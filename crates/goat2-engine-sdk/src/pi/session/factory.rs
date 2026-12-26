@@ -151,14 +151,16 @@ impl EngineFactory for PiFactory {
     /// returns `EngineError::Unsupported` so portable fork fallback remains safe.
     async fn fork(&self, spec: goat2_engine_api::NativeForkSpec) -> Result<EngineRef, EngineError> {
         if spec.source.driver != self.profile.driver() || spec.source.id.trim().is_empty() {
-            return Err(EngineError::Unsupported(
-                "fork: the source is not a session of this Pi profile".into(),
-            ));
+            return Err(EngineError::Unsupported(format!(
+                "fork: the source is not a session of {}",
+                self.profile.name()
+            )));
         }
         if spec.source_turn.is_some() {
-            return Err(EngineError::Unsupported(
-                "fork: Pi native fork supports whole sessions only".into(),
-            ));
+            return Err(EngineError::Unsupported(format!(
+                "fork: {} native fork supports whole sessions only",
+                self.profile.name()
+            )));
         }
         let raw_args = spec
             .target_instance
@@ -221,8 +223,9 @@ impl EngineFactory for PiFactory {
         process.shutdown().await;
         drop(inbound);
 
-        let state =
-            state.map_err(|e| EngineError::Transport(format!("fork: {}", call_reason(&e))))?;
+        let state = state.map_err(|e| {
+            EngineError::Transport(format!("fork: {}", call_reason(self.profile.name(), &e)))
+        })?;
         let forked_file = state
             .get("sessionFile")
             .and_then(Value::as_str)
@@ -232,9 +235,10 @@ impl EngineFactory for PiFactory {
                 EngineError::Transport("fork: get_state returned no persisted sessionFile".into())
             })?;
         if forked_file == spec.source.id.trim() {
-            return Err(EngineError::Unsupported(
-                "fork: Pi did not create a distinct forked session file".into(),
-            ));
+            return Err(EngineError::Unsupported(format!(
+                "fork: {} did not create a distinct forked session file",
+                self.profile.name()
+            )));
         }
         Ok(EngineRef {
             driver: self.profile.driver(),
@@ -297,7 +301,9 @@ impl EngineFactory for PiFactory {
         let cache_dir = match &self.cache_dir {
             Some(path) => path.clone(),
             None => PathBuf::from(std::env::var_os("HOME").ok_or_else(|| {
-                EngineError::StartFailed("HOME is not set; cannot locate Pi extension cache".into())
+                EngineError::StartFailed(
+                    "HOME is not set; cannot locate the extension cache".into(),
+                )
             })?)
             .join(".goat2/cache/pi"),
         };
@@ -320,15 +326,24 @@ impl EngineFactory for PiFactory {
             goat_args.extend(["--exclude-tools".into(), excluded.into()]);
             (None, None, Some(file))
         } else {
-            let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir)
-                .map_err(|e| EngineError::StartFailed(format!("Pi extension: {e}")))?;
+            let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir).map_err(|e| {
+                EngineError::StartFailed(format!("{} extension: {e}", self.profile.name()))
+            })?;
             let subagent_gate =
                 extension::SubagentGate::create(&cache_dir, spec.native_subagent_limit != Some(0))
-                    .map_err(|e| EngineError::StartFailed(format!("Pi subagent gate: {e}")))?;
+                    .map_err(|e| {
+                        EngineError::StartFailed(format!(
+                            "{} subagent gate: {e}",
+                            self.profile.name()
+                        ))
+                    })?;
             let external_mcp_config =
                 extension::ExternalMcpConfigFile::create(&cache_dir, &spec.external_mcp_servers)
                     .map_err(|e| {
-                        EngineError::StartFailed(format!("Pi external MCP config: {e}"))
+                        EngineError::StartFailed(format!(
+                            "{} external MCP config: {e}",
+                            self.profile.name()
+                        ))
                     })?;
             goat_args.extend(["--extension".into(), ext.as_os_str().into()]);
             (Some(ext), Some(subagent_gate), external_mcp_config)
@@ -341,9 +356,10 @@ impl EngineFactory for PiFactory {
         launch.args.extend(["--mode".into(), "rpc".into()]);
         if let Some(reference) = &spec.resume {
             if reference.driver != self.profile.driver() {
-                return Err(EngineError::StartFailed(
-                    "resume driver does not match Pi profile".into(),
-                ));
+                return Err(EngineError::StartFailed(format!(
+                    "resume driver does not match {}",
+                    self.profile.name()
+                )));
             }
             launch
                 .args
@@ -435,7 +451,10 @@ impl EngineFactory for PiFactory {
                 Ok(capabilities) => host_capabilities = capabilities,
                 Err(error) => {
                     process.shutdown().await;
-                    return Err(EngineError::StartFailed(call_reason(&error)));
+                    return Err(EngineError::StartFailed(call_reason(
+                        self.profile.name(),
+                        &error,
+                    )));
                 }
             }
         }
@@ -443,7 +462,10 @@ impl EngineFactory for PiFactory {
             Ok(v) => v,
             Err(e) => {
                 process.shutdown().await;
-                return Err(EngineError::StartFailed(call_reason(&e)));
+                return Err(EngineError::StartFailed(call_reason(
+                    self.profile.name(),
+                    &e,
+                )));
             }
         };
         let engine_ref = match state.get("sessionFile").and_then(Value::as_str) {
@@ -459,9 +481,10 @@ impl EngineFactory for PiFactory {
             && reference.id != engine_ref
         {
             process.shutdown().await;
-            return Err(EngineError::StartFailed(
-                "Pi resumed a different session file".into(),
-            ));
+            return Err(EngineError::StartFailed(format!(
+                "{} resumed a different session file",
+                self.profile.name()
+            )));
         }
         let mut startup = VecDeque::new();
         while let Ok(event) = inbound.try_recv() {

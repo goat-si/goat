@@ -2145,3 +2145,26 @@ fn pi_capabilities_advertise_native_resume() {
     let caps = crate::capabilities::for_driver(&EngineDriver::Pi).expect("pi capabilities");
     assert_eq!(caps.turns.supports_native_resume, Some(true));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_question_the_agent_does_not_wait_for_keeps_no_dead_prompt_alive() {
+    let (session, _inbound) = test_session();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    {
+        let mut state = session.shared.lock().await;
+        state
+            .pending_prompts
+            .insert("start".into(), PendingPrompt::Start(None));
+        let mut question = request(None);
+        question.runless = true;
+        question.method = "question".into();
+        question.form = Some(Form::Questions(Vec::new()));
+        state.requests.insert("later".into(), question);
+    }
+    watch_start_ack(session.shared.clone(), tx, "start".into());
+    let event = tokio::time::timeout(TIMEOUT * 2, rx.recv()).await;
+    assert!(
+        matches!(event, Ok(Some(EngineEvent::Exited { .. }))),
+        "{event:?}"
+    );
+}

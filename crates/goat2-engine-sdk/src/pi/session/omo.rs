@@ -97,8 +97,8 @@ pub(super) struct AppliedTier {
 
 impl PiSession {
     /// Fast mode carries the priority tier on models that have it; GOAT's extension command
-    /// carries every other tier and the models fast mode refuses. Fast mode belongs to a model,
-    /// so a model change applies the tier again.
+    /// carries every other tier and the models fast mode refuses. The engine remembers fast mode
+    /// per model, so an explicit tier is applied again after a model change.
     pub(super) async fn apply_service_tier(
         &self,
         tier: Option<String>,
@@ -111,15 +111,17 @@ impl PiSession {
         }
         let fast = matches!(tier.as_deref(), Some("priority" | "fast"));
         let mut fast_mode = false;
-        if omo && (fast || (applied.fast_mode && !model_changed)) {
+        let switched_off = tier.is_none() && applied.fast_mode && !model_changed;
+        if omo && (tier.is_some() || switched_off) {
             match self
                 .client
                 .call(json!({"type":"set_fast_mode","enabled":fast}))
                 .await
             {
                 Ok(_) => fast_mode = fast,
-                Err(CallError::Remote(_)) if fast => {}
-                Err(error) => return Err(err(error)),
+                // The model has no fast mode, unless it was just running with it.
+                Err(CallError::Remote(_)) if fast || !applied.fast_mode || model_changed => {}
+                Err(error) => return Err(self.err(error)),
             }
         }
         let command = tier.as_deref().filter(|_| !fast_mode);
@@ -129,7 +131,7 @@ impl PiSession {
                 .client
                 .call(json!({"type":"prompt","message":message.trim_end()}))
                 .await
-                .map_err(err)?;
+                .map_err(|error| self.err(error))?;
             if response
                 .get("disposition")
                 .and_then(Value::as_str)

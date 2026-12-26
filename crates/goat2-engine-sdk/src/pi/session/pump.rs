@@ -43,8 +43,8 @@ pub(super) async fn pump(
                         && record.get("success").and_then(Value::as_bool) == Some(true)
                         && changed_session(&state, &record["data"])
                     {
-                        let process = state.exit(
-                            "Pi session file changed; cannot safely resume this session",
+                        let process = state.exit_saying(
+                            "session file changed; cannot safely resume this session",
                             &tx,
                         );
                         drop(state);
@@ -95,6 +95,7 @@ pub(super) async fn pump(
                         }
                     }
                     if let Some(pending) = state.pending_prompts.remove(id) {
+                        let name = state.translator.name();
                         let success = record.get("success").and_then(Value::as_bool) == Some(true);
                         if let Some(input_ids) = state.steer_inputs.remove(id)
                             && let Some(turn_id) = state.turn.clone()
@@ -107,7 +108,7 @@ pub(super) async fn pump(
                                         turn_id,
                                         input_ids,
                                         status: SteerStatus::Cancelled {
-                                            reason: "Pi compact failed.".into(),
+                                            reason: format!("{name} compact failed."),
                                         },
                                     });
                                 }
@@ -162,7 +163,7 @@ pub(super) async fn pump(
                             if let Some(turn) = state.turn.clone() {
                                 // Pi's compact error text is not passed on (fixed reason).
                                 let reason = if is_compact {
-                                    "Pi compact failed.".to_owned()
+                                    format!("{name} compact failed.")
                                 } else if let Some(reason) = size_failure {
                                     reason
                                 } else {
@@ -281,10 +282,11 @@ pub(super) async fn pump(
                     state.goat_gate = on;
                     continue;
                 }
+                // Only GOAT's own gate, while it runs, asks a second time about a call.
                 let approved_call = (record["type"] == "extension_ui_request")
                     .then(|| take_call_id(&mut record))
                     .flatten()
-                    .is_some_and(|call| state.approved_calls.remove(&call));
+                    .is_some_and(|call| state.goat_gate && state.approved_calls.remove(&call));
                 match state
                     .answer_unattended(&record, approved_call, &client, &tx)
                     .await
@@ -336,7 +338,7 @@ pub(super) async fn pump(
                     state.wake = Some((key.clone(), vec![record]));
                     let _ = tx.send(EngineEvent::ContinuationRequested {
                         key,
-                        text: "Pi background activity".into(),
+                        text: format!("{} background activity", state.translator.name()),
                     });
                     continue;
                 }
@@ -376,8 +378,8 @@ pub(super) async fn pump(
                         if let Some((key, _)) = state.wake.take() {
                             let _ = tx.send(EngineEvent::ContinuationWithdrawn { key });
                         }
-                        let process = state.exit(
-                            "Pi background activity exceeded the buffered event limit",
+                        let process = state.exit_saying(
+                            "background activity exceeded the buffered event limit",
                             &tx,
                         );
                         drop(state);
@@ -778,10 +780,12 @@ fn spawn_pipes(
     EngineError,
 > {
     let mut child = ChildProcess::spawn(launch)
-        .map_err(|e| EngineError::Unavailable(format!("Pi process could not start: {e}")))?;
+        .map_err(|e| EngineError::Unavailable(format!("agent process could not start: {e}")))?;
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
         child.kill_group();
-        return Err(EngineError::StartFailed("Pi process has no stdio".into()));
+        return Err(EngineError::StartFailed(
+            "agent process has no stdio".into(),
+        ));
     };
     Ok((child, stdin, stdout))
 }

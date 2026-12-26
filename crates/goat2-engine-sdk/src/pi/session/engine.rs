@@ -65,17 +65,17 @@ impl EngineSession for PiSession {
             let state = self.shared.lock().await;
             if state.exited {
                 return TurnStartResult::Declined {
-                    reason: "Pi exited; the session is over".into(),
+                    reason: self.says("exited; the session is over"),
                 };
             }
             if state.unowned && state.wake.is_none() {
                 return TurnStartResult::RefusedUnowned {
-                    reason: "Pi has unowned native activity".into(),
+                    reason: self.says("has unowned native activity"),
                 };
             }
             if state.turn.is_some() {
                 return TurnStartResult::Declined {
-                    reason: "Pi turn already active".into(),
+                    reason: self.says("turn already active"),
                 };
             }
         }
@@ -116,12 +116,12 @@ impl EngineSession for PiSession {
         {
             if state.exited {
                 return TurnStartResult::Declined {
-                    reason: "Pi exited; the session is over".into(),
+                    reason: self.says("exited; the session is over"),
                 };
             }
             if state.unowned && state.wake.is_none() {
                 return TurnStartResult::RefusedUnowned {
-                    reason: "Pi has unowned native activity".into(),
+                    reason: self.says("has unowned native activity"),
                 };
             }
             state.translator.start_turn();
@@ -292,7 +292,7 @@ impl EngineSession for PiSession {
             || state.deferred_failure.is_some()
         {
             return SteerResult::Declined {
-                reason: "Pi turn is not active".into(),
+                reason: self.says("turn is not active"),
             };
         }
         let id = self.client.next_id();
@@ -347,7 +347,7 @@ impl EngineSession for PiSession {
         let abort_gen = {
             let mut state = self.shared.lock().await;
             if state.turn.as_deref() != Some(turn_id) {
-                return Err(EngineError::Transport("Pi turn is not active".into()));
+                return Err(EngineError::Transport(self.says("turn is not active")));
             }
             state.translator.interrupt();
             if state.compacting
@@ -367,7 +367,7 @@ impl EngineSession for PiSession {
                 for event in events {
                     let _ = self.events.send(event);
                 }
-                let process = state.exit("Pi stopped during compaction", &self.events);
+                let process = state.exit_saying("stopped during compaction", &self.events);
                 drop(state);
                 if let Some(process) = process {
                     process.lock().await.kill_group();
@@ -442,13 +442,13 @@ impl EngineSession for PiSession {
             self.finish_abort(turn_id, matches!(error, CallError::Remote(_)))
                 .await;
             abort_guard.disarmed = true;
-            return Err(err(error));
+            return Err(self.err(error));
         }
         let cleared = self
             .client
             .call(json!({"type":"clear_queue"}))
             .await
-            .map_err(err);
+            .map_err(|error| self.err(error));
         self.finish_abort(turn_id, false).await;
         abort_guard.disarmed = true;
         cleared.map(|_| ())
@@ -457,7 +457,7 @@ impl EngineSession for PiSession {
         let mut shared = self.shared.lock().await;
         if shared.exited {
             return Err(EngineError::Transport(
-                "Pi exited; the session is over".into(),
+                self.says("exited; the session is over"),
             ));
         }
         let request = shared
@@ -535,7 +535,10 @@ impl EngineSession for PiSession {
                     })
                     .is_err()
             {
-                return Err(EngineError::Transport("Too many Pi custom answers".into()));
+                return Err(EngineError::Transport(format!(
+                    "Too many {} custom answers",
+                    self.profile.name()
+                )));
             }
             queued = Some((route.prefix, value.to_owned()));
             body["value"] = json!(route.sentinel);
@@ -544,7 +547,7 @@ impl EngineSession for PiSession {
             if queued.is_some() {
                 CUSTOM_TOTAL.fetch_sub(1, Ordering::Relaxed);
             }
-            return Err(err(error));
+            return Err(self.err(error));
         }
         if let Some((prefix, value)) = queued {
             shared
@@ -638,7 +641,10 @@ pub(super) async fn wait_steer(
         _ => {
             finish_uncertain_steer(shared, client, tx, id).await;
             SteerResult::Unknown {
-                reason: "Pi did not acknowledge the steer".into(),
+                reason: format!(
+                    "{} did not acknowledge the steer",
+                    shared.lock().await.translator.name()
+                ),
             }
         }
     }

@@ -64,7 +64,10 @@ pub(in crate::pi) fn gate_signal(record: &Value) -> Option<bool> {
 
 /// Takes the call line off a confirm of GOAT's extension and returns the call id.
 pub(in crate::pi) fn take_call_id(record: &mut Value) -> Option<String> {
-    if s(record, "method") != Some("confirm") {
+    let title = s(record, "title")?;
+    if s(record, "method") != Some("confirm")
+        || !(title.starts_with("Allow ") && title.ends_with('?'))
+    {
         return None;
     }
     let (message, call) = s(record, "message")?.rsplit_once(CALL_LINE)?;

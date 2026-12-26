@@ -36,7 +36,8 @@ local model and a throwaway home:
 - **Fail closed.** Secret inputs and permanent grants are cancelled with a notice. `secret_input_v1` and
   `grant_select` are not declared. A request of an unknown kind is cancelled.
 - **Presets** (lane brief): approval-required is `ask`, which also asks before file reads.
-- **Fast mode** first for the priority tier, GOAT's command for every other tier or when it is refused.
+- **Fast mode** carries the priority tier. Any other explicit tier turns it off, also on a model just
+  switched to, and goes through GOAT's command, as does a priority tier the model refuses.
 - **Terminal.** `omo --session <file>` on full access only, as for Pi.
 
 ## Active Branches/SHAs
@@ -47,13 +48,16 @@ local model and a throwaway home:
 
 ## Verification Proofs
 
-- `tests/omo_rpc.rs`, `tests/omo_dialogs.rs`, `tests/omo_extension.rs`: 28 tests, all failing on the
-  baseline source and passing on the branch.
+- `tests/omo_rpc.rs`, `tests/omo_dialogs.rs`, `tests/omo_extension.rs`: 30 tests pass on the branch. The
+  first 28 were also run on the baseline source and failed there.
 - Live, GOAT's driver with omo 5.1.164 in all four runtime modes: one card per action, the question set
   answered, no computer tool, no global settings file written.
 - Live, the extension in Pi 1.12.0: tools listed and called, approvals unchanged.
 - The plan audit failed once. Its findings on allow rules, session approvals, the denial race and the
   secret reply shape changed the design above.
+- The first code review asked for changes. Fast mode after a model switch, the limits on the second-gate
+  answer and the engine name in session errors were fixed. Sending `scope` to every OmO host was kept: a
+  host without it changes the person's default either way (gap 4).
 - NOT RUN: a real provider turn, fast mode on a subscription model, a secret or grant prompt raised by a
   real extension, Linux and Windows, the workspace-wide suites.
 
@@ -65,5 +69,5 @@ local model and a throwaway home:
    to later OmO sessions on that model.
 3. On a host without permission presets, a failed extension load leaves the session without a gate, as
    before this change.
-4. Some session errors still say "Pi" for OmO ("Pi exited; the session is over"). The lane covered the
-   failure and event text.
+4. A host that does not know `scope` ignores it, so a model switch there still changes the person's
+   default, as before this change. OmO 5.1.164 knows it.

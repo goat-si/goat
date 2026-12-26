@@ -245,7 +245,7 @@ async fn run_version_probe(
         }
         Err(_) => {
             child.terminate_group().await;
-            return Err(EngineError::Transport("Pi version probe timed out".into()));
+            return Err(EngineError::Transport("version probe timed out".into()));
         }
     };
     let stderr = child.stderr_tail().into_bytes();
@@ -278,7 +278,10 @@ async fn connect(
     while let Some(program) = candidates.next() {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            return Err(EngineError::Transport("Pi discovery timed out".into()));
+            return Err(EngineError::Transport(format!(
+                "{} discovery timed out",
+                profile.name()
+            )));
         }
         let timeout = remaining.min(VERSION_TIMEOUT);
         let (status, stdout, stderr) = match run_version_probe(&program, env, timeout).await {
@@ -335,7 +338,10 @@ async fn connect(
                 return Err(EngineError::Transport(cause));
             }
         }
-        return Err(EngineError::Transport(super::session::call_reason(&error)));
+        return Err(EngineError::Transport(super::session::call_reason(
+            profile.name(),
+            &error,
+        )));
     }
     Ok(None)
 }
@@ -438,8 +444,8 @@ pub(super) async fn probe(
     .await;
     client.close_input().await;
     child.shutdown().await;
-    let (inventory, commands) =
-        inventory.map_err(|e| EngineError::Transport(super::session::call_reason(&e)))?;
+    let (inventory, commands) = inventory
+        .map_err(|e| EngineError::Transport(super::session::call_reason(profile.name(), &e)))?;
     let parsed = parse_models(&inventory, &state)?;
     let mut probe = inventory_probe(&program, profile, version, checked_at, parsed);
     probe.auth.uses_gemini_api = uses_gemini_api(&inventory);
@@ -551,10 +557,14 @@ pub(super) async fn discover_commands_for_cwd(
     child.shutdown().await;
     match commands {
         Ok(Ok(data)) => Ok(parse_commands(Some(&data))),
-        Ok(Err(error)) => Err(EngineError::Transport(super::session::call_reason(&error))),
-        Err(_) => Err(EngineError::Transport(
-            "Pi command discovery timed out".into(),
-        )),
+        Ok(Err(error)) => Err(EngineError::Transport(super::session::call_reason(
+            profile.name(),
+            &error,
+        ))),
+        Err(_) => Err(EngineError::Transport(format!(
+            "{} command discovery timed out",
+            profile.name()
+        ))),
     }
 }
 
@@ -700,7 +710,7 @@ fn parse_models(inventory: &Value, state: &Value) -> Result<Vec<ServerProviderMo
     let models = inventory
         .get("models")
         .and_then(Value::as_array)
-        .ok_or_else(|| EngineError::Transport("invalid Pi model inventory".into()))?;
+        .ok_or_else(|| EngineError::Transport("invalid model inventory".into()))?;
     let mut seen = HashSet::new();
     let mut parsed = Vec::new();
     for model in models {
@@ -709,13 +719,13 @@ fn parse_models(inventory: &Value, state: &Value) -> Result<Vec<ServerProviderMo
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| EngineError::Transport("invalid Pi model provider".into()))?;
+            .ok_or_else(|| EngineError::Transport("invalid model provider".into()))?;
         let id = model
             .get("id")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| EngineError::Transport("invalid Pi model id".into()))?;
+            .ok_or_else(|| EngineError::Transport("invalid model id".into()))?;
         let slug = format!("{provider}/{id}");
         if seen.insert(slug.clone()) {
             parsed.push(ServerProviderModel {

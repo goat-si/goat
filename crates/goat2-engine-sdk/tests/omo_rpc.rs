@@ -179,11 +179,13 @@ async fn model_and_thinking_changes_stay_in_the_session() {
     handle.session.shutdown().await;
 }
 
-async fn tiers(host: &Host, env: &[(&str, &str)], tiers: &[&str]) -> (Vec<Value>, Vec<Value>) {
+/// Applies each (model, tier) in turn; what fast mode and GOAT's command were told.
+async fn tiers(env: &[(&str, &str)], steps: &[(&str, &str)]) -> (Vec<Value>, Vec<Value>) {
+    let host = Host::new();
     let handle = host.start(RuntimeMode::FullAccess, env).await;
-    for tier in tiers {
+    for (slug, tier) in steps {
         let settings = TurnSettings::new(
-            model("p/a", &[("serviceTier", tier)]),
+            model(slug, &[("serviceTier", tier)]),
             RuntimeMode::FullAccess,
         );
         handle.session.set_config(&settings).await.unwrap();
@@ -203,20 +205,39 @@ async fn tiers(host: &Host, env: &[(&str, &str)], tiers: &[&str]) -> (Vec<Value>
 
 #[tokio::test]
 async fn fast_mode_carries_the_priority_tier_and_the_command_the_rest() {
-    let host = Host::new();
+    let fast_host = [("HOST_FAST", "1")];
     let (fast, commands) = tiers(
-        &host,
-        &[("HOST_FAST", "1")],
-        &["priority", "flex", "default"],
+        &fast_host,
+        &[
+            ("p/a", "priority"),
+            ("p/a", "priority"),
+            ("p/a", "flex"),
+            ("p/a", "default"),
+        ],
     )
     .await;
-    assert_eq!(fast, [json!(true), json!(false)]);
+    assert_eq!(fast, [true, false]);
     assert_eq!(commands, ["/goat-service-tier flex", "/goat-service-tier"]);
 
-    let host = Host::new();
-    let (fast, commands) = tiers(&host, &[], &["fast", "default"]).await;
-    assert_eq!(fast, [json!(true)], "refused once, never switched off");
-    assert_eq!(commands, ["/goat-service-tier fast", "/goat-service-tier"]);
+    // The engine remembers fast mode per model: an explicit tier is set on the new model too.
+    let (fast, commands) = tiers(&fast_host, &[("p/a", "priority"), ("p/b", "flex")]).await;
+    assert_eq!(fast, [true, false]);
+    assert_eq!(commands, ["/goat-service-tier flex"]);
+}
+
+#[tokio::test]
+async fn a_model_without_fast_mode_gets_every_tier_from_the_command() {
+    let (fast, commands) =
+        tiers(&[], &[("p/a", "fast"), ("p/a", "flex"), ("p/a", "default")]).await;
+    assert_eq!(fast, [true, false], "asked first, refused");
+    assert_eq!(
+        commands,
+        [
+            "/goat-service-tier fast",
+            "/goat-service-tier flex",
+            "/goat-service-tier"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -322,4 +343,17 @@ fn a_full_access_session_reopens_in_the_terminal() {
             Err(EngineError::Unsupported(_))
         ));
     }
+}
+
+#[tokio::test]
+async fn session_errors_carry_the_engines_own_name() {
+    let host = Host::new();
+    let handle = host.start(RuntimeMode::FullAccess, &[]).await;
+    let switched = TurnSettings::new(model("p/a", &[]), RuntimeMode::Auto);
+    let error = handle.session.set_config(&switched).await.unwrap_err();
+    assert!(error.to_string().contains("OmO runtime mode"), "{error}");
+    let unknown = TurnSettings::new(model("nameless", &[]), RuntimeMode::FullAccess);
+    let error = handle.session.set_config(&unknown).await.unwrap_err();
+    assert!(error.to_string().contains("OmO model"), "{error}");
+    handle.session.shutdown().await;
 }

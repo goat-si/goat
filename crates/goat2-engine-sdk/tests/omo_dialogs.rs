@@ -205,11 +205,22 @@ async fn one_approval_answers_both_gates_of_the_same_call_only() {
     let host = Host::new()
         .plays(
             "turn",
-            &[permission("native", "c1", "bash", "ls", Some("ls"))],
+            &[
+                gate(true),
+                permission("native", "c1", "bash", "ls", Some("ls")),
+            ],
         )
         .plays("reply1", &[confirm("same", "c1"), confirm("again", "c1")])
         .plays("reply3", &[confirm("other", "c2")])
-        .plays("reply4", &[settled()]);
+        .plays(
+            "reply4",
+            &[
+                gate(false),
+                permission("native2", "c3", "bash", "ls", Some("ls")),
+            ],
+        )
+        .plays("reply5", &[confirm("ungated", "c3")])
+        .plays("reply6", &[settled()]);
     let mode = RuntimeMode::ApprovalRequired;
     let mut handle = host.start(mode.clone(), &[]).await;
     turn(&handle, mode).await;
@@ -217,6 +228,8 @@ async fn one_approval_answers_both_gates_of_the_same_call_only() {
         ("native", None),
         ("again", Some("{\"command\":\"ls\"}")),
         ("other", Some("{\"command\":\"ls\"}")),
+        ("native2", None),
+        ("ungated", Some("{\"command\":\"ls\"}")),
     ] {
         let card = opened(&mut handle).await;
         assert_eq!(

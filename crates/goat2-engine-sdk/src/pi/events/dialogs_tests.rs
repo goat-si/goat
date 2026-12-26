@@ -169,7 +169,8 @@ fn questions_that_cannot_be_answered_are_not_shown() {
 
 #[test]
 fn only_a_trailing_call_line_of_a_confirm_is_taken() {
-    let confirm = |message: &str| json!({"method":"confirm","message":message});
+    let confirm =
+        |message: &str| json!({"method":"confirm","title":"Allow bash?","message":message});
     let mut record = confirm("run\n\nGOAT call: a\n\nGOAT call: b");
     assert_eq!(take_call_id(&mut record).as_deref(), Some("b"));
     assert_eq!(record["message"], "run\n\nGOAT call: a");
@@ -178,4 +179,7 @@ fn only_a_trailing_call_line_of_a_confirm_is_taken() {
         assert_eq!(take_call_id(&mut record), None);
         assert_eq!(record["message"], message);
     }
+    let mut other = confirm("run\n\nGOAT call: a");
+    other["title"] = json!("Deploy now?");
+    assert_eq!(take_call_id(&mut other), None, "not GOAT's question");
 }

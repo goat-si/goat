@@ -252,7 +252,7 @@ impl Dialect for PiDialect {
                     .unwrap_or_else(|| {
                         error
                             .map(Value::to_string)
-                            .unwrap_or_else(|| "Pi request failed".into())
+                            .unwrap_or_else(|| "request failed".into())
                     }),
             })
         };
@@ -415,6 +415,14 @@ impl Shared {
             self.approved_calls.insert(call);
         }
     }
+    /// [Self::exit] with a sentence about the engine, under its name.
+    fn exit_saying(
+        &mut self,
+        words: &str,
+        tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) -> Option<Arc<Mutex<ChildProcess>>> {
+        self.exit(format!("{} {words}", self.translator.name()), tx)
+    }
     /// Ends the session: settle accepted steers, clear pending work, send the one Exited, and
     /// return Pi's process for the caller to stop. None when Exited was already sent.
     fn exit(
@@ -472,6 +480,7 @@ impl Shared {
         }
     }
     fn cancel_unread(&mut self, tx: &mpsc::UnboundedSender<EngineEvent>) {
+        let name = self.translator.name();
         if let Some(turn_id) = &self.turn {
             let compact: Vec<String> = self
                 .pending_prompts
@@ -486,7 +495,7 @@ impl Shared {
                         turn_id: turn_id.clone(),
                         input_ids,
                         status: SteerStatus::Cancelled {
-                            reason: "Pi turn ended before the compact ran".into(),
+                            reason: format!("{name} turn ended before the compact ran"),
                         },
                     });
                 }
@@ -496,7 +505,7 @@ impl Shared {
                     turn_id: turn_id.clone(),
                     input_ids,
                     status: SteerStatus::Cancelled {
-                        reason: "Pi turn ended before reading the steer".into(),
+                        reason: format!("{name} turn ended before reading the steer"),
                     },
                 });
             }
@@ -562,14 +571,20 @@ fn collect_pi_redaction_secrets(spec: &SessionSpec) -> Vec<String> {
     needles
 }
 /// A call failure as GOAT may store it: Pi's own error text is never passed on.
-pub(super) fn call_reason(error: &CallError) -> String {
+pub(super) fn call_reason(name: &str, error: &CallError) -> String {
     match error {
-        CallError::Remote(_) => "Pi rejected the request.".into(),
+        CallError::Remote(_) => format!("{name} rejected the request."),
         other => other.to_string(),
     }
 }
-fn err(error: CallError) -> EngineError {
-    EngineError::Transport(call_reason(&error))
+impl PiSession {
+    /// A sentence about the engine, under the name the person knows it by.
+    fn says(&self, words: &str) -> String {
+        format!("{} {words}", self.profile.name())
+    }
+    fn err(&self, error: CallError) -> EngineError {
+        EngineError::Transport(call_reason(self.profile.name(), &error))
+    }
 }
 fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
