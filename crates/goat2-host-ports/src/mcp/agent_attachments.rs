@@ -250,6 +250,59 @@ pub async fn admit_in_thread(
     })
 }
 
+/// Admits and reads one UTF-8 text file (at most `ARTIFACT_MAX_TEXT_BYTES`) from `thread`'s
+/// workspace, thread folder or scratch folder. Shared by `artifact.create(path)`,
+/// `artifact.update(path)`, and `artifact.promote` so all three enforce identical fail-closed
+/// boundary, symlink, secret-path, size, digest and UTF-8 checks.
+pub async fn read_admitted_artifact_file<H: AttachmentHost + 'static>(
+    host: &H,
+    thread: &ThreadId,
+    raw: &str,
+    enforce_fence: bool,
+) -> Result<(String, String), SurfaceResult> {
+    use std::io::Read as _;
+
+    use goat2_contracts::ARTIFACT_MAX_TEXT_BYTES;
+    use sha2::{Digest as _, Sha256};
+
+    use crate::mcp::artifact_answers::{hex, invalid, unreadable};
+
+    let fenced = enforce_fence
+        .then(|| FencedCaller::of(thread.as_str()))
+        .flatten();
+    let candidates = thread_root_candidates(host, thread).await;
+    let owned = host.clone();
+    let raw = raw.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let roots = hold_roots_for(&owned, &candidates, fenced.as_ref())
+            .map_err(|e| admit_refusal(&raw, e))?;
+        let mut admitted = admit(&raw, &roots, Some(ARTIFACT_MAX_TEXT_BYTES))
+            .map_err(|e| admit_refusal(&raw, e))?;
+        let mut bytes = Vec::with_capacity(admitted.size_bytes as usize);
+        (&mut admitted.file)
+            .take(ARTIFACT_MAX_TEXT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| unreadable())?;
+        if bytes.len() as u64 != admitted.size_bytes
+            || hex(&Sha256::digest(&bytes)) != admitted.sha256
+        {
+            return Err(unreadable());
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| invalid("the file is not UTF-8 text; only text files become artifacts"))?;
+        Ok((admitted.name, text))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(refusal(
+            ErrorCode::Internal,
+            "internal",
+            "the file could not be checked",
+            true,
+        ))
+    })
+}
+
 fn in_flight() -> &'static Mutex<HashSet<String>> {
     static KEYS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     KEYS.get_or_init(Default::default)

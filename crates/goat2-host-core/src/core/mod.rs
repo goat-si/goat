@@ -238,6 +238,8 @@ pub struct Runtime {
     pub live_subagents: usize,
     /// A run is active or inputs are queued.
     pub busy: bool,
+    /// Notified when `busy` ends, which writes no line to the log ([Host::idle_signal]).
+    pub idle: Arc<tokio::sync::Notify>,
     /// `thread.report_result` for the active run.
     pub report: Option<(ReportOutcome, String)>,
     /// `user.send` kinds already sent in the active run.

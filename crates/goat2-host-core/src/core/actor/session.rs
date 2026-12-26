@@ -281,6 +281,7 @@ impl Actor {
         closed.extend(self.close_signins(&preserved, "the engine stopped"));
         // Runless requests live only as long as the session that raised them.
         self.settled_session_keys.clear();
+        self.cardless_session_requests.clear();
         let requests: Vec<RequestId> = self.session_requests.drain(..).map(|(_, id)| id).collect();
         closed.extend(self.close_signins(&requests, "the engine stopped"));
         if !closed.is_empty() {

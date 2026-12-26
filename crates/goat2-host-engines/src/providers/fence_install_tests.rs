@@ -4,6 +4,7 @@ use goat2_contracts::ProviderInstallPhase as Phase;
 use goat2_engine_api::vault_fence::{ThreadFence, fence_for_this_thread, run_as_own_device};
 
 use super::super::fence_support_tests::{Fence, Host, in_own_home};
+use super::super::install_recipes;
 use super::*;
 
 /// npm without npm. It says that it started, waits for the word of the test, and gives up on its own after a while.
@@ -110,6 +111,12 @@ fn what_a_person_installs_counts_where_it_was_written() {
     let test = "what_a_person_installs_counts_where_it_was_written";
     in_own_home(&name(test), async |home| {
         let machine = Machine::new(home);
+        // /usr/local/bin is always searched, and this machine can have a Codex there.
+        let recipe = install_recipes::recipe_for("codex").unwrap();
+        let dirs = install_recipes::search_dirs(std::env::var_os("PATH").as_deref(), Some(home));
+        let had_one = install_recipes::installed_files(recipe, &dirs)
+            .next()
+            .is_some();
         let (fence, _on) = on();
         let first = run_as_own_device(machine.start())
             .await
@@ -123,11 +130,19 @@ fn what_a_person_installs_counts_where_it_was_written() {
         machine.running().await;
         assert!(fence.is_held(), "agents could start");
         machine.go_on("1.0.0").await;
-        let end = machine.end().await;
-        assert_eq!((end.phase, end.message), (Phase::Succeeded, None));
+        let mut end = machine.end().await;
+        assert_eq!((&end.phase, &end.message), (&Phase::Succeeded, &None));
         let program = ("codex".to_owned(), machine.codex());
         assert_eq!(*fence.installed.lock().unwrap(), [program]);
         assert!(!fence.is_held());
+        let managed = Some(Some(goat2_contracts::ProviderInstallSource::Managed));
+        assert_eq!(end.source == managed, !had_one);
+        if had_one {
+            // GOAT never owns a second one, and the removal below needs one that it owns.
+            end.source = managed;
+            end.executable_path = Some(Some(machine.codex().display().to_string()));
+            machine.host.providers.note_install("codex", &end);
+        }
 
         // Another one while a session runs, and the removal, do not begin.
         let probe = serde_json::json!({

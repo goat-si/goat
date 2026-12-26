@@ -441,6 +441,8 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
 async fn coordinate_tap_dwells_between_touch_begin_and_end_and_is_not_screen_confirmed() {
     let driver = Arc::new(goat2_phone::MockPhoneDriver::new("sim-tap"));
     driver.set_locked(false);
+    // Input is refused until an observation names the app on the screen.
+    driver.set_foreground_bundle(Some("com.example.notes".to_owned()));
     let adapter = Arc::new(Goat2PhoneAdapter::with_mock(Arc::clone(&driver)));
     let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
         Arc::clone(&adapter),
@@ -455,6 +457,7 @@ async fn coordinate_tap_dwells_between_touch_begin_and_end_and_is_not_screen_con
         r#"
             const phone = await screen.phone('sim-tap');
             await phone.claimControl();
+            await phone.observe();
             const tap = await phone.tap({ x: 120, y: 240 });
             return { verdict: tap.verdict, screenVerified: tap.screenVerified };
         "#,

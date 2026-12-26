@@ -37,6 +37,8 @@ struct Outcome {
     requests: Vec<String>,
     dir: tempfile::TempDir,
     key: PathBuf,
+    /// The ML-DSA-65 key the release is signed with.
+    mldsa_key: String,
 }
 
 impl Outcome {
@@ -195,6 +197,7 @@ fn update(edit: impl FnOnce(&mut Setup)) -> Outcome {
         requests,
         dir,
         key: key_path,
+        mldsa_key: signer_pem,
     }
 }
 
@@ -224,12 +227,15 @@ fn a_cached_base_and_a_signed_patch_replace_the_archive_download() {
         let mut offline = options(done.dir.path(), String::new(), Some(done.key.clone()));
         offline.base_url = None;
         offline.archive = Some(kept);
-        assert_eq!(stage_and_publish(&offline).unwrap().version, NEW);
+        // The kept ML-DSA-65 signature is checked too, so this build has to trust the test's key.
+        let staged = stage_and_publish_trusting(&offline, None, Some(&done.mldsa_key));
+        assert_eq!(staged.unwrap().version, NEW);
     }
 }
 
 /// A custom feed may publish its sums under another name. It then has no place for a delta manifest, and
-/// updates by full download as it did before deltas.
+/// a build without an ML-DSA-65 key updates by full download as it did before deltas. It has no place for
+/// the ML-DSA-65 signature either, so a build with a key refuses it before the archive is fetched.
 #[test]
 fn a_feed_with_another_sums_name_downloads_the_full_archive() {
     let dir = tempfile::tempdir().unwrap();
@@ -257,7 +263,13 @@ fn a_feed_with_another_sums_name_downloads_the_full_archive() {
         routes
     });
     let opts = options(dir.path(), feed_url(&served), Some(key_path));
-    assert_eq!(stage_and_publish(&opts).unwrap().version, NEW);
+    let key = TestSigner::new(42).public_key_pem();
+    let refused = stage_and_publish_trusting(&opts, None, Some(&key)).unwrap_err();
+    assert!(refused.contains("must end with /SHA256SUMS"), "{refused}");
+    let asked = served.requests.lock().unwrap().clone();
+    assert!(!asked.iter().any(|path| path.ends_with(&asset())));
+    let staged = stage_and_publish_trusting(&opts, None, None);
+    assert_eq!(staged.unwrap().version, NEW);
     let requests = served.requests.lock().unwrap().clone();
     assert!(requests.iter().any(|path| path.ends_with(&asset())));
     assert!(!requests.iter().any(|path| path.contains("delta-manifest")));

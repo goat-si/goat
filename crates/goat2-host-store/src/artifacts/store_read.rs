@@ -395,7 +395,71 @@ impl ArtifactStore {
         if req.request.is_none() {
             return Err(err(Code::InvalidRequest, "a promote needs a request key"));
         }
-        self.create_keyed(req, Some(promote_payload(args_sha256)))
+        self.create_keyed(req, Some(("promote", promote_payload(args_sha256))))
+    }
+
+    /// Replay check for a path-based `artifact.create` (`opKind = "create"`), before reading disk.
+    pub fn create_path_replay(
+        &self,
+        key: &RequestKey,
+        args_sha256: &str,
+    ) -> Result<Option<WriteOutcome>, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        validate_key(key)?;
+        let key = ledger_key_for(key, "create");
+        let payload_sha256 = create_path_payload(args_sha256);
+        let hit = {
+            let conn = self.reader()?;
+            ledger_lookup(&conn, &key, &payload_sha256, self.now(), &self.inner.limits)?
+        };
+        hit.map(|hit| self.finish_replay(&key, hit)).transpose()
+    }
+
+    /// Commits a path-based `artifact.create` keyed by its call arguments (`opKind = "create"`).
+    pub fn create_from_path(
+        &self,
+        req: CreateArtifact,
+        args_sha256: &str,
+    ) -> Result<WriteOutcome, ArtifactStoreError> {
+        if req.request.is_none() {
+            return Err(err(
+                Code::InvalidRequest,
+                "a path create needs a request key",
+            ));
+        }
+        self.create_keyed(req, Some(("create", create_path_payload(args_sha256))))
+    }
+
+    /// Replay check for a path-based `artifact.update` (`opKind = "update"`), before reading disk.
+    pub fn update_path_replay(
+        &self,
+        key: &RequestKey,
+        args_sha256: &str,
+    ) -> Result<Option<WriteOutcome>, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        validate_key(key)?;
+        let key = ledger_key_for(key, "update");
+        let payload_sha256 = update_path_payload(args_sha256);
+        let hit = {
+            let conn = self.reader()?;
+            ledger_lookup(&conn, &key, &payload_sha256, self.now(), &self.inner.limits)?
+        };
+        hit.map(|hit| self.finish_replay(&key, hit)).transpose()
+    }
+
+    /// Commits a path-based `artifact.update` keyed by its call arguments (`opKind = "update"`).
+    pub fn update_from_path(
+        &self,
+        req: UpdateArtifact,
+        args_sha256: &str,
+    ) -> Result<WriteOutcome, ArtifactStoreError> {
+        if req.request.is_none() {
+            return Err(err(
+                Code::InvalidRequest,
+                "a path update needs a request key",
+            ));
+        }
+        self.update_keyed(req, Some(update_path_payload(args_sha256)))
     }
 }
 
