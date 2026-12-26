@@ -559,6 +559,7 @@ fn spawned(flavor: &dyn AcpFlavor, child: &str) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_subagents_transcript_is_read_and_scrubbed() {
     let dir = tempfile::tempdir().unwrap();
@@ -948,27 +949,21 @@ async fn a_one_answer_session_leaves_nothing_and_a_threads_session_stays() {
     assert!(sessions.join(SESSION).join("store.db").exists());
 }
 
-/// A folder that was there before the session is somebody's: an agent naming it removes nothing.
+/// A session made for another folder is somebody's: an agent naming it removes nothing.
 #[tokio::test]
-async fn an_older_or_unsafe_session_folder_is_never_removed() {
+async fn a_foreign_or_unsafe_session_folder_is_never_removed() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = dir.path().join("home/cursor/acp-sessions");
-    let older = sessions.join(SESSION);
-    std::fs::create_dir_all(&older).unwrap();
-    let age = || {
-        let born = std::fs::metadata(&older).and_then(|meta| meta.created());
-        born.unwrap().elapsed().unwrap_or_default()
-    };
-    while age() < Duration::from_millis(200) {
-        // discipline-allow: test-fixed-sleep the step of a poll on the folder's own birth time
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let foreign = sessions.join(SESSION);
+    std::fs::create_dir_all(&foreign).unwrap();
+    let meta = json!({"schemaVersion":1,"cwd":dir.path()}).to_string();
+    std::fs::write(foreign.join("meta.json"), meta).unwrap();
     title(
         Case::new("").env("FAKE_CURSOR_SESSION_ID", SESSION),
         dir.path(),
     )
     .await;
-    assert!(older.exists(), "an older session was removed");
+    assert!(foreign.exists(), "another folder's session was removed");
     let victim = dir.path().join("home/cursor/victim");
     std::fs::create_dir_all(&victim).unwrap();
     title(

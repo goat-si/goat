@@ -3,8 +3,8 @@
 //! When a run fails, `cursor-agent acp` sends one more `agent_message_chunk` that holds a blank line and
 //! the failure, and still answers `session/prompt` with `stopReason: "end_turn"` (`src/acp/agent-session.ts`
 //! `processPrompt`, checked on 2026.12.23). The turn would end as done although nothing was done. The
-//! CLI sends the failure whole, in a chunk of its own, while a model's reply streams in pieces: only a
-//! last chunk that is exactly such a message counts, so a reply that quotes one stays a reply.
+//! CLI sends the failure whole, in a chunk of its own after a blank line, while a model's reply streams in
+//! pieces: only a last chunk that is exactly that counts, so a reply that quotes one stays a reply.
 use goat2_engine_acp::{AgentEnv, PromptOutcomeCheck};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -21,7 +21,6 @@ const ACTIONS: [&str; 4] = [
 /// What the watched prompt of one session has said so far.
 #[derive(Debug, Default)]
 struct Tail {
-    any_text: bool,
     failure: Option<String>,
 }
 
@@ -34,11 +33,8 @@ pub struct ErrorWatch(Mutex<HashMap<String, SharedTail>>);
 
 /// The failure a chunk states: one of [ACTIONS], or `Error: ` followed by a JavaScript error's
 /// `<Name>Error: <message>` or by the CLI's `[unauthenticated]` message.
-fn failure_of(chunk: &str, first: bool) -> Option<String> {
-    if !first && !chunk.starts_with("\n\n") {
-        return None;
-    }
-    let text = chunk.trim();
+fn failure_of(chunk: &str) -> Option<String> {
+    let text = chunk.strip_prefix("\n\n")?.trim();
     if ACTIONS.contains(&text) {
         return Some(text.to_owned());
     }
@@ -62,8 +58,7 @@ impl ErrorWatch {
             Some("agent_message_chunk") => {
                 let text = update["content"]["text"].as_str().unwrap_or_default();
                 if !text.is_empty() {
-                    tail.failure = failure_of(text, !tail.any_text);
-                    tail.any_text = true;
+                    tail.failure = failure_of(text);
                 }
             }
             // The agent went on after it: the failure did not end the prompt.
@@ -164,6 +159,10 @@ mod tests {
             "\n\nError: see: below",
         ] {
             assert_eq!(outcome(&[chunk("Hi"), chunk(text)], "end_turn"), None);
+        }
+        // A whole reply in the same words, as a person can ask for one.
+        for text in ["Please sign in to continue", "Error: TypeError: x is null"] {
+            assert_eq!(outcome(&[chunk(text)], "end_turn"), None, "{text}");
         }
     }
 

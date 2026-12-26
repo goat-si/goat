@@ -5,8 +5,8 @@
 //! without this each of them stayed in the person's `session/list` for good.
 //!
 //! Nothing here follows a link or trusts a path from the agent: a session id is a hyphenated UUID, the
-//! folder must be a real folder in a real `acp-sessions`, and it must be younger than the launch of the
-//! agent that named it, since a folder that was there before is somebody else's.
+//! folder must be a real folder in a real `acp-sessions`, and its `meta.json` must name the one-answer
+//! folder it was made for, whose name holds a random token only GOAT made.
 use crate::args::{CursorDirs, one_answer_token, project_slug};
 use goat2_engine_acp::disposable::DisposableOwner;
 use goat2_engine_api::{EngineError, SessionHistory, SessionRemoval, SessionRemoved};
@@ -15,11 +15,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SESSIONS_DIR: &str = "acp-sessions";
-/// The kernel stamps a new folder with the time of its last clock tick, up to 10 ms ago.
-const BIRTH_SLACK: Duration = Duration::from_millis(20);
+/// A `meta.json` holds a path and a title.
+const MAX_META_BYTES: u64 = 256 * 1024;
 /// Most entries looked at in one session's folder.
 const MAX_ENTRIES: usize = 10_000;
 
@@ -29,10 +29,9 @@ pub(crate) fn is_session_id(id: &str) -> bool {
         .is_ok_and(|uuid| uuid.to_string() == id)
 }
 
-/// Where a session's agent was launched, and when.
+/// Where a session's agent was launched.
 #[derive(Debug, Clone)]
 pub(crate) struct Launched {
-    at: SystemTime,
     pub(crate) cwd: PathBuf,
     /// `cwd` resolved then: the one-answer folder is gone when its session ends.
     pub(crate) resolved: Option<PathBuf>,
@@ -49,7 +48,6 @@ impl Sessions {
     /// The agent is about to start in `cwd`.
     pub(crate) fn launching(&self, cwd: &Path) {
         *self.launched.lock().unwrap_or_else(PoisonError::into_inner) = Some(Launched {
-            at: SystemTime::now(),
             cwd: cwd.to_path_buf(),
             resolved: cwd.canonicalize().ok(),
         });
@@ -82,14 +80,18 @@ impl Sessions {
         let Some(launched) = self.launched().filter(|_| recorded == Some(owner.token())) else {
             return;
         };
-        // A folder that stays is no failure of the answer; it is only left behind.
-        let _ = remove_young(&dirs.config.join(SESSIONS_DIR), session, launched.at);
         if one_answer_token(&launched.cwd) != Some(owner.token()) {
             return;
         }
-        for cwd in std::iter::once(&launched.cwd).chain(launched.resolved.as_ref()) {
+        // A folder that stays is no failure of the answer; it is only left behind.
+        let cwds = [Some(&launched.cwd), launched.resolved.as_ref()];
+        let _ = remove_folder(&dirs.config.join(SESSIONS_DIR), session, |path| {
+            session_cwd(path).is_some_and(|cwd| cwds.contains(&Some(&cwd)))
+        });
+        // This name holds the owner's token itself.
+        for cwd in cwds.into_iter().flatten() {
             if let Some(slug) = project_slug(cwd) {
-                let _ = remove_young(&dirs.data.join("projects"), &slug, launched.at);
+                let _ = remove_folder(&dirs.data.join("projects"), &slug, |_| true);
             }
         }
     }
@@ -103,25 +105,35 @@ fn is_real_dir(path: &Path) -> bool {
 
 /// Whether both are the same file or folder.
 #[cfg(unix)]
-pub(crate) fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
 #[cfg(not(unix))]
-pub(crate) fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     matches!((a.created(), b.created()), (Ok(a), Ok(b)) if a == b) && a.len() == b.len()
 }
 
-/// Remove `parent/name`, both real folders, when it was made after `since`.
-fn remove_young(parent: &Path, name: &str, since: SystemTime) -> io::Result<()> {
+/// The folder Cursor made the session at `path` for (`cwd` in its `meta.json`).
+fn session_cwd(path: &Path) -> Option<PathBuf> {
+    let file = path.join("meta.json");
+    let meta = fs::symlink_metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > MAX_META_BYTES {
+        return None;
+    }
+    let meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+    meta.get("cwd")?.as_str().map(PathBuf::from)
+}
+
+/// Remove `parent/name`, both real folders, when it is `own`.
+fn remove_folder(parent: &Path, name: &str, own: impl Fn(&Path) -> bool) -> io::Result<()> {
     let path = parent.join(name);
     if !is_real_dir(parent) || !is_real_dir(&path) {
         return Ok(());
     }
-    // A file system that keeps no birth time proves nothing: the folder stays.
     let checked = fs::symlink_metadata(&path)?;
-    if checked.created()? + BIRTH_SLACK < since {
+    if !own(&path) {
         return Ok(());
     }
     remove_checked(&path, &checked)
@@ -228,10 +240,12 @@ mod tests {
     use super::*;
     use goat2_contracts::{EngineDriver, EngineRef};
     use goat2_engine_api::ProviderTarget;
+    use std::time::Duration;
 
     const ID: &str = "6f0c1c52-7c1e-4d0b-9a35-1f0f3f1f7a11";
 
-    fn session(dir: &Path) -> (CursorDirs, PathBuf) {
+    /// A session's folder as Cursor leaves it, made for `cwd`.
+    fn session(dir: &Path, cwd: &Path) -> (CursorDirs, PathBuf) {
         let dirs = CursorDirs {
             config: dir.join("config"),
             data: dir.join("data"),
@@ -239,7 +253,13 @@ mod tests {
         let path = dirs.config.join(SESSIONS_DIR).join(ID);
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("store.db"), "x").unwrap();
+        let meta = serde_json::json!({"schemaVersion": 1, "cwd": cwd});
+        fs::write(path.join("meta.json"), meta.to_string()).unwrap();
         (dirs, path)
+    }
+
+    fn one_answer_folder(owner: &DisposableOwner) -> PathBuf {
+        std::env::temp_dir().join(format!("goat2-acp-text-{}", owner.token()))
     }
 
     #[test]
@@ -263,8 +283,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let owner = DisposableOwner::new();
         let sessions = Sessions::default();
-        sessions.launching(dir.path());
-        let (dirs, path) = session(dir.path());
+        let cwd = one_answer_folder(&owner);
+        sessions.launching(&cwd);
+        let (dirs, path) = session(dir.path(), &cwd);
         sessions.ended(&dirs, ID, &owner);
         assert!(path.exists(), "never opened");
         sessions.opened(ID, &owner);
@@ -277,14 +298,37 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
     }
 
+    /// The agent names the session. One that Cursor made for another folder is somebody else's, also
+    /// when it is newer than the launch.
+    #[test]
+    fn a_session_made_for_another_folder_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = DisposableOwner::new();
+        let sessions = Sessions::default();
+        sessions.launching(&one_answer_folder(&owner));
+        let (dirs, path) = session(dir.path(), dir.path());
+        let stays = || {
+            sessions.opened(ID, &owner);
+            sessions.ended(&dirs, ID, &owner);
+            path.exists()
+        };
+        assert!(stays(), "made for another folder");
+        fs::remove_file(path.join("meta.json")).unwrap();
+        assert!(stays(), "made for nobody knows what");
+        // A launch in a person's folder makes no session GOAT may remove.
+        sessions.launching(dir.path());
+        session(dir.path(), dir.path());
+        assert!(stays(), "a person's folder");
+    }
+
     #[test]
     fn the_project_folder_of_a_one_answer_folder_goes_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let owner = DisposableOwner::new();
-        let cwd = std::env::temp_dir().join(format!("goat2-acp-text-{}", owner.token()));
+        let cwd = one_answer_folder(&owner);
         let sessions = Sessions::default();
         sessions.launching(&cwd);
-        let (dirs, _) = session(dir.path());
+        let (dirs, _) = session(dir.path(), &cwd);
         let projects = dirs.data.join("projects");
         let own = projects.join(project_slug(&cwd).unwrap());
         let other = projects.join("home-person-work");
@@ -303,10 +347,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let owner = DisposableOwner::new();
         let sessions = Sessions::default();
-        sessions.launching(dir.path());
+        let cwd = one_answer_folder(&owner);
+        sessions.launching(&cwd);
         let kept = dir.path().join("kept");
+        let (dirs, path) = session(dir.path(), &cwd);
         fs::create_dir_all(kept.join(ID)).unwrap();
-        let (dirs, path) = session(dir.path());
+        fs::copy(path.join("meta.json"), kept.join(ID).join("meta.json")).unwrap();
         fs::remove_dir_all(&path).unwrap();
         symlink(kept.join(ID), &path).unwrap();
         sessions.opened(ID, &owner);
@@ -324,7 +370,7 @@ mod tests {
     #[test]
     fn a_folder_that_took_the_checked_ones_place_stays() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, path) = session(dir.path());
+        let (_, path) = session(dir.path(), dir.path());
         let checked = fs::symlink_metadata(&path).unwrap();
         // The first folder still exists elsewhere, so its identity cannot be reused.
         fs::rename(&path, dir.path().join("moved")).unwrap();
@@ -340,7 +386,7 @@ mod tests {
     #[test]
     fn a_threads_session_goes_only_when_its_life_was_one_run() {
         let dir = tempfile::tempdir().unwrap();
-        let (dirs, path) = session(dir.path());
+        let (dirs, path) = session(dir.path(), dir.path());
         let now = unix_ms(SystemTime::now());
         let removal = |id: &str, runs: Vec<(i64, i64)>| SessionRemoval {
             session: EngineRef {

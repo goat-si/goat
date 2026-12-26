@@ -181,26 +181,10 @@ fn open_below(root: &Path, names: &[&str]) -> Option<fs::File> {
     anchored::open_file_at(&dir, name).ok()
 }
 
-/// Windows has no `openat`: each name is checked, then what was opened is compared with it.
+/// Windows has no `openat`, so a folder could be swapped for a link on the way: nothing is read there.
 #[cfg(not(unix))]
-fn open_below(root: &Path, names: &[&str]) -> Option<fs::File> {
-    let root = root.canonicalize().ok()?;
-    let mut path = root.clone();
-    let mut before = None;
-    for (at, name) in names.iter().enumerate() {
-        path.push(name);
-        let meta = fs::symlink_metadata(&path).ok()?;
-        let last = at + 1 == names.len();
-        if goat2_engine_api::private_fs::is_link_or_reparse_point(&meta)
-            || !(if last { meta.is_file() } else { meta.is_dir() })
-        {
-            return None;
-        }
-        before = Some(meta);
-    }
-    let file = fs::File::open(&path).ok()?;
-    let same = crate::disposable::same_file(&before?, &file.metadata().ok()?);
-    (same && path.canonicalize().ok()?.starts_with(&root)).then_some(file)
+fn open_below(_: &Path, _: &[&str]) -> Option<fs::File> {
+    None
 }
 
 /// The newest [MAX_READ_BYTES] of the regular file at `root`/`names`, and whether older bytes were left
