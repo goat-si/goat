@@ -1769,7 +1769,8 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   container: settings-detail / inline-size;
 }
 
-[data-settings-ld-back-bar] {
+[data-settings-ld-back-bar],
+[data-settings-ld-instead] {
   display: none;
 }
 
@@ -1813,6 +1814,10 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   [data-settings-ld-back-bar] {
     display: flex;
   }
+  [data-settings-ld-instead] {
+    display: block;
+    margin-bottom: 12px;
+  }
 }
 
 @container settings-list-detail-compact (max-width: 599.98px) {
@@ -1827,6 +1832,10 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
   }
   [data-settings-ld-back-bar] {
     display: flex;
+  }
+  [data-settings-ld-instead] {
+    display: block;
+    margin-bottom: 12px;
   }
 }
 
