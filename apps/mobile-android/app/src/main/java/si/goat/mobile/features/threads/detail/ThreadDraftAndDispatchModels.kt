@@ -11,8 +11,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.ComposerPromptSuggestion
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
 import si.goat.mobile.features.threads.AttachmentKind
@@ -68,9 +70,10 @@ data class PersistedThreadDraft(
     val attachments: List<ComposerAttachment> = emptyList(),
     val updatedAtMs: Long = 0L,
     val recipient: String = "",
+    val quote: QuotedMessage? = null,
 ) {
     val isEmpty: Boolean
-        get() = draftText.isEmpty() && attachments.isEmpty()
+        get() = draftText.isEmpty() && attachments.isEmpty() && quote == null
 }
 
 /** Persistence backend for [ThreadDraftStore] so unsent drafts survive app kill/relaunch. */
@@ -135,6 +138,7 @@ class SharedPreferencesThreadDraftPersistence(
                         if (record.recipient.isNotEmpty()) put("recipient", record.recipient)
                         put("attachments", attArray)
                         put("updatedAtMs", record.updatedAtMs)
+                        record.quote?.let(QuotedReplies::json)?.let { put(QuotedReplies.FIELD, JSONObject(it)) }
                     },
                 )
             }
@@ -183,6 +187,7 @@ class SharedPreferencesThreadDraftPersistence(
                     attachments = attachments,
                     updatedAtMs = obj.optLong("updatedAtMs", 0L),
                     recipient = obj.optString("recipient", ""),
+                    quote = QuotedReplies.of(obj),
                 )
                 if (!record.isEmpty) {
                     out[threadId] = record
@@ -197,6 +202,8 @@ data class ThreadDraftEntry(
     val draftText: String = "",
     val recipient: String = "", // The other bot these words of a bot chat are for.
     val attachments: List<ComposerAttachment> = emptyList(),
+    /** What the message will quote. It goes and stays with the draft, and is never part of [draftText]. */
+    val quote: QuotedMessage? = null,
     val draftRevision: Long = 0L,
     val isSending: Boolean = false,
     val sendReservationToken: Long = 0L,
@@ -211,10 +218,13 @@ data class ThreadDraftEntry(
     val inFlightActionIds: Set<String>
         get() = inFlightActionTokens.keys
 
+    /** Something the person made and did not send. */
+    val hasContent: Boolean
+        get() = draftText.isNotEmpty() || attachments.isNotEmpty() || quote != null
+
     val isIdleAndEmpty: Boolean
         get() = !isSending &&
-            draftText.isEmpty() &&
-            attachments.isEmpty() &&
+            !hasContent &&
             expandedToolCallIds.isEmpty() &&
             expandedRunFoldIds.isEmpty() &&
             expandedWorkGroupIds.isEmpty() &&
@@ -228,4 +238,5 @@ data class ThreadSendReservation(
     val draftText: String,
     val attachments: List<ComposerAttachment>,
     val token: Long = 0L,
+    val quote: QuotedMessage? = null,
 )

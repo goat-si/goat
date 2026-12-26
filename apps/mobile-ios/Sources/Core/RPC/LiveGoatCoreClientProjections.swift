@@ -449,7 +449,8 @@ enum LiveGoatCoreClientProjections {
                 attachments: decodeOutboxAttachments(payload?["attachments"]),
                 createdAt: createdAt,
                 waitReason: rec.waitReason,
-                status: status
+                status: status,
+                quote: GoatQuotedMessage(wire: payload?["quotedMessage"])
             )
         }
     }

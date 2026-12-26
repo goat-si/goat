@@ -49,15 +49,18 @@ extension ThreadDetailViewModel {
                 return .blocked
             }
             guard !feedback.isEmpty else { return .blocked }
+            let quote = composerQuote
             let answered = await declineForRedirect(first.decisionID) {
                 try await responder.declineThreadApprovalRequest(
                     threadID: self.threadID, machineID: self.machineID, requestID: first.decisionID,
-                    feedback: ComposerContextSerializer.prepareForSend(text: feedback).text
+                    // Feedback has no field for a quote.
+                    feedback: ComposerContextSerializer.prepareForSend(text: quote?.fallbackText(feedback) ?? feedback).text
                 )
             }
             guard answered else { return .blocked }
             // Text typed while the answer was on its way is a new draft and stays.
             if draftText == draft { draftText = "" }
+            if composerQuote == quote { composerQuote = nil }
             await refreshSilently()
             return .responded
         }

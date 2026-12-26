@@ -20,10 +20,10 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var settingsReceived = false
         var botChannels = false
         var slackChannel = false
-        var botModelPolicy = false
+        var botModelPolicy = false, quotedReply = false
         var botProposals = false
         var artifactsSupported = false
-        var helloBotModelPolicy = false
+        var helloBotModelPolicy = false, helloQuotedReply = false
         var hostMemory = false
         var goatBotHomeCapability = false
         var channelLedgerSupported = false
@@ -77,6 +77,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var supportsBotModelPolicy: Bool {
             botModelPolicy || helloBotModelPolicy
         }
+        var supportsQuotedReply: Bool { quotedReply || helloQuotedReply }
 
         /// True only when the host explicitly advertises `goatBotHome` capability or `host_status.poolBrain`.
         var supportsHome: Bool {
@@ -569,7 +570,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                     entry.isOwner = root["trustLevel"] as? String == "owner"
                     entry.scopes = parsedScopes
                     entry.hostMemory = parsedCaps.hostMemory
-                    entry.helloBotModelPolicy = parsedCaps.botModelPolicy
+                    entry.helloBotModelPolicy = parsedCaps.botModelPolicy; entry.helloQuotedReply = parsedCaps.quotedReply
                     entry.goatBotHomeCapability = parsedCaps.goatBotHome
                     entry.channelLedgerSupported = parsedCaps.channelLedger
                     if let platform = (root["platform"] as? String)?.lowercased() ?? (helloObj?["platform"] as? String)?.lowercased() {
@@ -600,13 +601,13 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 let didChange = mutateEnvLocked(environmentID) { entry -> Bool in
                     let nextPoolObserved = entry.poolMembershipObserved || parsed.poolPresent
                     let mut = !entry.hostStatusReceived || entry.mobileRoutineCrud != parsed.mobileRoutineCrud || entry.timeZone != parsed.timeZone
-                        || entry.botChannels != parsed.botChannels || entry.slackChannel != parsed.slackChannel || entry.botModelPolicy != parsed.botModelPolicy
+                        || entry.botChannels != parsed.botChannels || entry.slackChannel != parsed.slackChannel || entry.botModelPolicy != parsed.botModelPolicy || entry.quotedReply != parsed.quotedReply
                         || entry.botProposals != parsed.botProposals || entry.artifactsSupported != parsed.artifactsSupported
                         || entry.poolBrainSupported != parsed.poolBrainSupported || entry.poolBrainPrimarySetNodeID != parsed.poolBrainPrimarySetNodeID
                         || entry.poolBrainPrimaryNodeID != parsed.poolBrainPrimaryNodeID || entry.poolBrainAnsweringNodeID != parsed.poolBrainAnsweringNodeID
                         || entry.poolOwner != parsed.poolOwner || entry.poolMembershipObserved != nextPoolObserved
                     entry.hostStatusReceived = true; entry.mobileRoutineCrud = parsed.mobileRoutineCrud; entry.timeZone = parsed.timeZone
-                    entry.botChannels = parsed.botChannels; entry.slackChannel = parsed.slackChannel; entry.botModelPolicy = parsed.botModelPolicy
+                    entry.botChannels = parsed.botChannels; entry.slackChannel = parsed.slackChannel; entry.botModelPolicy = parsed.botModelPolicy; entry.quotedReply = parsed.quotedReply
                     entry.botProposals = parsed.botProposals; entry.artifactsSupported = parsed.artifactsSupported
                     entry.poolBrainSupported = parsed.poolBrainSupported; entry.poolBrainPrimarySetNodeID = parsed.poolBrainPrimarySetNodeID
                     entry.poolBrainPrimaryNodeID = parsed.poolBrainPrimaryNodeID; entry.poolBrainAnsweringNodeID = parsed.poolBrainAnsweringNodeID

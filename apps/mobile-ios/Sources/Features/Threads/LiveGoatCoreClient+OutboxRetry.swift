@@ -142,11 +142,18 @@ extension LiveGoatCoreClient {
     }
 
     public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry {
+        try await queueOutboxMessage(threadID: threadID, text: text, attachments: attachments, quote: nil)
+    }
+
+    public func queueOutboxMessage(
+        threadID: String, text: String, attachments: [ComposerAttachmentItem], quote: GoatQuotedMessage?
+    ) async throws -> OutboxMessageEntry {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID, wireTID = target.wireThreadID, cid = UUID().uuidString, eid = "outbox-\(cid)"
         var payload: [String: Any] = ["threadId": wireTID, "text": text, "mode": "followup"]
         if let m = target.remoteMachineWire { payload["machine"] = m }
         if !attachments.isEmpty { payload["attachments"] = Self.encodeLocalOutboxAttachments(attachments) }
+        payload["quotedMessage"] = quote?.wireObject
         let pJSON = LiveGoatCoreClientProjections.encodeJSON(payload), paths = attachments.map(\.localURI)
         _ = try bridge.enqueueOutbox(entryID: eid, clientRequestID: cid, environmentID: envID, scopeID: wireTID, kind: .threadMessage, payloadJSON: pJSON, attachmentPaths: paths)
         Self.recordLocalOutboxAttachmentPaths(paths, for: eid)
@@ -157,7 +164,7 @@ extension LiveGoatCoreClient {
         }
         notifyPendingOutboxChanged(environmentID: envID, threadID: wireTID, isNewThreadCreation: false)
         drainOutboxNowIfConnected(environmentID: envID)
-        return OutboxMessageEntry(id: eid, threadID: target.cacheScopedID, text: text, attachments: attachments, createdAt: Date(), status: .queued)
+        return OutboxMessageEntry(id: eid, threadID: target.cacheScopedID, text: text, attachments: attachments, createdAt: Date(), status: .queued, quote: quote)
     }
 
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
@@ -190,12 +197,15 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
         let (sendParams, sentAtts) = try await prepareOutboxPayloadForSend(environmentID: envID, threadID: tid, payloadObj: payloadObj, fallbackPayloadJSON: pJSON, entryID: entryID, expectedAttachmentPathCount: persisted?.attachmentPathCount ?? 0)
-        let rpcJSON = try await performCanonicalRPC(environmentID: envID, method: "send_input", paramsJSON: sendParams, clientRequestID: cid)
+        let rpcJSON = try await sendInput(sendParams, requestID: cid, environmentID: envID)
         do { try bridge.ackOutboxDelivered(clientRequestID: cid) } catch { _ = try? bridge.cancelOutbox(entryID: entryID) }
         _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
         Self.removeLocalOutboxAttachmentPaths(for: entryID); notifyPendingOutboxChanged(environmentID: envID, threadID: tid, isNewThreadCreation: false)
         let now = Date()
-        return ThreadMessageItem(id: LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) ?? entryID, role: .user, authorLabel: "You", body: (payloadObj["text"] as? String) ?? "", timestampLabel: "", isStreaming: false, createdAt: now, updatedAt: now, localTime: .now, attachments: sentAtts)
+        let inputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON)
+        var sent = ThreadMessageItem(id: inputID ?? entryID, role: .user, authorLabel: "You", body: (payloadObj["text"] as? String) ?? "", timestampLabel: "", isStreaming: false, createdAt: now, updatedAt: now, localTime: .now, attachments: sentAtts).hosted(as: inputID)
+        sent.quote = GoatQuotedMessage(wire: payloadObj["quotedMessage"])
+        return sent
     }
 
     public func cancelHostQueuedInput(threadID: String, machineID: String?, inputID: String) async throws {

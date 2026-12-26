@@ -408,6 +408,42 @@ exec \"$@\"
         assert_eq!(reason(&host, &caller, "updated").await, "asks");
     }
 
+    /// The settings show the number and the reasons.
+    #[tokio::test]
+    async fn the_host_says_which_sessions_run_behind_it() {
+        use goat2_host_projects::vault_fence::vault_fence_for_this_thread;
+        let (host, _dir, id, _caller) = person_run(RuntimeMode::FullAccess).await;
+        let status = async || host.vault_fence_status().await;
+        assert_eq!(status().await, None, "nobody can turn it on here");
+        let home = tempfile::tempdir().unwrap();
+        let now = host.runtime_of(&id).unwrap().process_generation;
+        let (fence, unconfirmed) = session(home.path(), &id, now, false).await;
+        let _seen = vault_fence_for_this_thread(Some(fence));
+        put(&host, &id, unconfirmed);
+        turn(&host, false);
+        assert_eq!(
+            status().await,
+            Some(Default::default()),
+            "the setting is off"
+        );
+        turn(&host, true);
+        let shown = status().await.unwrap();
+        assert_eq!((shown.enforced, shown.not_enforced.len()), (0, 1));
+        assert_eq!(shown.not_enforced[0].thread_id, id);
+
+        let other = tempfile::tempdir().unwrap();
+        let (_fence, confirmed) = session(other.path(), &id, now, true).await;
+        put(&host, &id, confirmed);
+        let shown = status().await.unwrap();
+        // On Linux a service that starts later is a gap, so no session counts there.
+        let expected = if cfg!(target_os = "macos") {
+            (1, 0)
+        } else {
+            (0, 1)
+        };
+        assert_eq!((shown.enforced, shown.not_enforced.len()), expected);
+    }
+
     #[tokio::test]
     async fn a_decline_and_a_run_without_a_person_still_count() {
         let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;

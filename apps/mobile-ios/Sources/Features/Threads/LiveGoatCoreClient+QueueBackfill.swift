@@ -333,7 +333,8 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
         let inputs: [ThreadQueuedInputSummary] = ((obj["queuedInputs"] as? [[String: Any]]) ?? []).compactMap { item in
             guard let id = item["inputId"] as? String, !id.isEmpty else { return nil }
             return ThreadQueuedInputSummary(
-                inputID: id, text: (item["text"] as? String) ?? "", mode: (item["mode"] as? String) ?? "followup"
+                inputID: id, text: (item["text"] as? String) ?? "", mode: (item["mode"] as? String) ?? "followup",
+                quote: GoatQuotedMessage(wire: item["quotedMessage"])
             )
         }
         return ThreadQueueStateSnapshot(

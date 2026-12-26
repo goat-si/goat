@@ -60,6 +60,7 @@ public struct GoatBotChatView: View {
             await viewModel.followParity()
         }
         .modifier(GoatBotDraftReplyPresentation(viewModel: viewModel))
+        .modifier(GoatQuoteSheetModifier(reveal: viewModel.quoteReveal))
         .modifier(GoatBotRequestedChatModifier(viewModel: viewModel, isOnScreen: isViewAppeared))
         .onAppear {
             guard !staticLayout else { return }
@@ -521,6 +522,11 @@ public struct GoatBotChatView: View {
                     isAtBottom: scrollTracker.anchor.isFollowingBottom,
                     contentFits: scrollTracker.contentFits
                 )
+            }
+            .onChange(of: viewModel.quoteReveal.target) { _, target in
+                guard let target else { return }
+                findRevealTargetID = target.rowID
+                findRevealRevision &+= 1
             }
             .onChange(of: findRevealRevision) { _, _ in
                 revealFindTarget()

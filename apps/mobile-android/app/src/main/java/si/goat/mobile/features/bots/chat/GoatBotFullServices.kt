@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.core.rpc.currentQuote
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.preview.PreviewFixtures
 import si.goat.mobile.features.settings.M4CResult
@@ -418,7 +419,7 @@ open class PreviewGoatBotFullService(
         val now = clock()
         current = current.copy(
             entries = current.entries +
-                GoatBotEntry.User(nextId("user"), text, now, GoatBotDelivery.SENT) +
+                GoatBotEntry.User(nextId("user"), text, now, GoatBotDelivery.SENT, quote = currentQuote()) +
                 GoatBotEntry.Bot(nextId("bot"), GoatBotFullFixtures.PREVIEW_REPLY, now),
         )
         return M4CResult.Success(current)
@@ -575,7 +576,7 @@ open class PreviewGoatBotFullService(
         }
         current = current.copy(
             entries = current.entries +
-                GoatBotEntry.User(nextId("user"), body, now, GoatBotDelivery.SENT) +
+                GoatBotEntry.User(nextId("user"), body, now, GoatBotDelivery.SENT, quote = currentQuote()) +
                 GoatBotEntry.Bot(nextId("bot"), GoatBotFullFixtures.PREVIEW_REPLY, now),
         )
         return M4CResult.Success(current)

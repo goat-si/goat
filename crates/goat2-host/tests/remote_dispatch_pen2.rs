@@ -26,6 +26,8 @@ mod external_jobs;
 mod fleet_update_apply;
 #[path = "remote_dispatch_pen2/fleet_update_report.rs"]
 mod fleet_update_report;
+#[path = "remote_dispatch_pen2/inside_origin.rs"]
+mod inside_origin;
 #[path = "remote_dispatch_pen2/launch_send_fence.rs"]
 mod launch_send_fence;
 #[path = "remote_dispatch_pen2/mark_read_many.rs"]
@@ -1513,6 +1515,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1568,6 +1571,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2427,6 +2431,7 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     peer_b
         .host
@@ -2758,6 +2763,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -3122,6 +3128,7 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
             }),
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -3211,6 +3218,7 @@ async fn remote_launch_names_a_bound_launcher_by_its_device_id_stored_and_served
             }),
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -5369,6 +5377,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -5458,6 +5467,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -5778,6 +5788,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                         attachments: Vec::new(),
                         context_records: Vec::new(),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                         run_id: RunId::new("run-seed-1"),
@@ -6344,6 +6355,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -6405,6 +6417,7 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -7536,6 +7549,7 @@ async fn narrowing_cancels_a_remote_thread_and_holds_its_queue() {
             client_request_id: "queued-after".into(),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
             thread_id: tid.clone(),
             text: "and then this".into(),
             mode: InputMode::Followup,
@@ -7756,6 +7770,7 @@ async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
             client_request_id: "queued-old".into(),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
             thread_id: tid.clone(),
             text: "and then this".into(),
             mode: InputMode::Followup,

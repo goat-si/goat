@@ -16,6 +16,10 @@ public protocol GoatBotFullServicing: Sendable {
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
     /// `mode` is the wire word for how the message joins a running turn: followup, steer or collect.
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws
+    /// The same with the message it quotes.
+    func send(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws
     /// Whether a message for this chat could go out now.
     func canReach(botID: String, chatID: String) async -> Bool
     /// Moves a message the host has queued into the running turn.
@@ -62,6 +66,14 @@ public extension GoatBotFullServicing {
     func connectionID(botID: String, chatID: String) -> String? { nil }
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws {
         try await send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey)
+    }
+    /// A service without quotes sends the quote as text above the message.
+    func send(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws {
+        try await send(
+            botID: botID, chatID: chatID, text: quote?.fallbackText(text) ?? text, attachments: attachments, clientKey: clientKey, mode: mode
+        )
     }
     var focusSurface: (any ThreadFocusSurfaceClient)? { nil }
     func canReach(botID: String, chatID: String) async -> Bool { true }

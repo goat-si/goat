@@ -227,8 +227,12 @@ impl McpSurface {
                 }
                 choice
             });
+        let mut timing = crate::screen::lanes::CellTiming::default();
         let (mut frame, waited, reset) = match outcome {
-            Ok(result) => (result.frame, result.waited, result.context_reset),
+            Ok(result) => {
+                timing = result.timing;
+                (result.frame, result.waited, result.context_reset)
+            }
             Err(error) => {
                 let (status, code, message) = if !landed_calls.lock().unwrap().is_empty() {
                     (
@@ -254,6 +258,15 @@ impl McpSurface {
                             "pending_limit",
                             "A screen cell is already pending.",
                         ),
+                        crate::screen::supervisor::SupervisorError::ScreenBusy => {
+                            timing.slot_ms =
+                                started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                            (
+                                "failed",
+                                "screen_busy",
+                                "This computer is running as many screen cells as it can; nothing ran.",
+                            )
+                        }
                         _ => (
                             "failed",
                             "runtime_unavailable",
@@ -265,6 +278,12 @@ impl McpSurface {
                 if code == "computer_use_emergency_stopped" {
                     err_frame["nextStep"] =
                         json!("Resume computer use explicitly before running screen automation.");
+                }
+                if code == "screen_busy" {
+                    err_frame["nextStep"] = json!(
+                        "Run the cell again shortly; other cells end within their own limits."
+                    );
+                    err_frame["nothingSent"] = json!(true);
                 }
                 (
                     json!({"status": status, "error": err_frame, "console": []}),
@@ -293,7 +312,12 @@ impl McpSurface {
         if status == goat2_contracts::ScreenRunStatus::Completed
             && let (Some(engine), Some(shown)) = (&self.options().app_engine, frame.get("value"))
         {
-            engine.note_cell_shown(&caller.thread_id, shown).await;
+            // Missing it only costs the next read its short form, so a busy engine is not waited for.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                engine.note_cell_shown(&caller.thread_id, shown),
+            )
+            .await;
         }
         let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
         // Named (returned or emitted) screenshots reach the model, else a completed cell's latest
@@ -338,6 +362,12 @@ impl McpSurface {
             )
         };
         let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        // Whatever is left belongs to finishing, so the parts add up to the whole.
+        timing.finish_ms = duration_ms
+            .saturating_sub(timing.slot_ms)
+            .saturating_sub(timing.start_ms)
+            .saturating_sub(timing.lane_ms)
+            .saturating_sub(timing.run_ms);
         let error_code = if status != goat2_contracts::ScreenRunStatus::Completed {
             let code = match status {
                 goat2_contracts::ScreenRunStatus::Stopped => {
@@ -392,6 +422,8 @@ impl McpSurface {
                 action: Some(action_str.to_owned()),
                 action_count: (action_count > 0).then(|| serde_json::Number::from(action_count)),
                 duration_ms: Some(serde_json::Number::from(duration_ms)),
+                waited_ms: (timing.waited_ms() > 0)
+                    .then(|| serde_json::Number::from(timing.waited_ms())),
                 steps: (!steps.is_empty()).then_some(steps),
                 calls: (!calls.is_empty()).then_some(calls),
                 targets: (!scrubbed_targets.is_empty()).then_some(scrubbed_targets),
@@ -548,6 +580,13 @@ impl McpSurface {
         }
         let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
             "status":status, "console":frame["console"], "availability":availability, "possiblyLandedCallIds":possibly_landed});
+        value["timing"] = json!({
+            "slotMs": timing.slot_ms,
+            "startMs": timing.start_ms,
+            "laneMs": timing.lane_ms,
+            "runMs": timing.run_ms,
+            "finishMs": timing.finish_ms,
+        });
         if let Some(result) = frame.get("value") {
             value["value"] = result.clone();
         }

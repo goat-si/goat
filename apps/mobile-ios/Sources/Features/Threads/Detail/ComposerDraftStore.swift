@@ -14,6 +14,9 @@ public struct ComposerDraftRecord: Codable, Sendable, Equatable {
     public let text: String
     public let attachments: [Attachment]
     public let updatedAt: Date
+    /// The quoted message, as the shared core writes it. A draft of an earlier build has none.
+    var quotedMessage: String?
+    var quote: GoatQuotedMessage? { quotedMessage.flatMap(GoatQuotedMessage.init(json:)) }
     public var attachmentItems: [ComposerAttachmentItem] {
         attachments.map { ComposerAttachmentItem(id: $0.id, fileName: $0.fileName, mimeType: $0.mimeType, sizeLabel: $0.sizeLabel, localURI: $0.localURI) }
     }
@@ -85,7 +88,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
             drafts[name] = ComposerDraftRecord(
                 text: texts.filter { !$0.isEmpty }.joined(separator: "\n\n"),
                 attachments: newer.attachments + older.attachments.filter { file in !newer.attachments.contains { $0.id == file.id } },
-                updatedAt: newer.updatedAt
+                updatedAt: newer.updatedAt, quotedMessage: newer.quotedMessage ?? older.quotedMessage
             )
         }
         return drafts
@@ -164,7 +167,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
                 )
             }
             guard changed else { return (existing, false) }
-            let updated = ComposerDraftRecord(text: existing.text, attachments: rebased, updatedAt: now)
+            let updated = ComposerDraftRecord(text: existing.text, attachments: rebased, updatedAt: now, quotedMessage: existing.quotedMessage)
             drafts[key] = updated
             return (updated, armWriteScheduleLocked())
         }
@@ -180,7 +183,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
             ComposerDraftRecord(text: rec.text, attachments: rec.attachments.map { att in
                 let uri = Self.rebaseAttachmentPath(att.localURI, roots: roots)
                 return ComposerDraftRecord.Attachment(ComposerAttachmentItem(id: att.id, fileName: att.fileName, mimeType: att.mimeType, sizeLabel: att.sizeLabel, localURI: uri), localURI: uri)
-            }, updatedAt: rec.updatedAt)
+            }, updatedAt: rec.updatedAt, quotedMessage: rec.quotedMessage)
         }
     }
 
@@ -260,12 +263,17 @@ public final class ComposerDraftStore: @unchecked Sendable {
         if backgroundIO { ioQueue.async(execute: remove) } else { remove() }
     }
 
-    public func setDraft(_ text: String, attachments: [ComposerAttachmentItem], for key: String, now: Date = Date(), pruneUnlisted: Bool = true) {
-        let text = ComposerSecretScanner.redactedForStorage(text)
+    /// `quote` left out keeps the one the draft has.
+    public func setDraft(
+        _ text: String, attachments: [ComposerAttachmentItem], quote: GoatQuotedMessage?? = nil, for key: String, now: Date = Date(),
+        pruneUnlisted: Bool = true
+    ) {
+        let text = ComposerSecretScanner.redactedForStorage(text), nextQuote = quote.map { $0?.redactedForStorage.json }
         let (shouldSchedule, pendingCopies, shouldPrune) = lock.withLock { () -> (Bool, [ComposerAttachmentItem], Bool) in
             let awaitsFile = !isHydrated || _hydrationFailed
             if awaitsFile { touchedKeysBeforeHydration.insert(key) }
-            if text.isEmpty && attachments.isEmpty {
+            let quoted = nextQuote ?? drafts[key]?.quotedMessage
+            if text.isEmpty && attachments.isEmpty && quoted == nil {
                 let removed = drafts.removeValue(forKey: key) != nil
                 if !backgroundIO && pruneUnlisted { pruneDirectory(key: key, keepingIDs: []) }
                 guard removed || awaitsFile else { return (false, [], backgroundIO && pruneUnlisted) }
@@ -285,7 +293,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
                 }
                 return copyDurableAttachment(item, key: key) { _attachmentError = $0 }
             }
-            drafts[key] = ComposerDraftRecord(text: text, attachments: nextAttachments, updatedAt: now)
+            drafts[key] = ComposerDraftRecord(text: text, attachments: nextAttachments, updatedAt: now, quotedMessage: quoted)
             if !backgroundIO && pruneUnlisted { pruneDirectory(key: key, keepingIDs: Set(attachments.map(\.id))) }
             return (armWriteScheduleLocked(), copies, backgroundIO && pruneUnlisted)
         }
@@ -299,7 +307,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
                     if self.lock.withLock({ () -> Bool in
                         guard let cur = self.drafts[key], let idx = cur.attachments.firstIndex(where: { $0.id == item.id && $0.localURI == item.localURI }) else { return false }
                         var updated = cur.attachments; updated[idx] = saved
-                        self.drafts[key] = ComposerDraftRecord(text: cur.text, attachments: updated, updatedAt: cur.updatedAt); return true
+                        self.drafts[key] = ComposerDraftRecord(text: cur.text, attachments: updated, updatedAt: cur.updatedAt, quotedMessage: cur.quotedMessage); return true
                     }) { rebound = true }
                 }
                 if shouldPrune {
@@ -326,7 +334,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
             do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); try data.write(to: target, options: .atomic) }
             catch { throw ComposerTerminalOutputError.writeFailed(error.localizedDescription) }
             let item = ComposerAttachmentItem(id: id, fileName: fileName, mimeType: mimeType, sizeLabel: StorageCacheBreakdown.formatBytes(Int64(data.count)), localURI: target.absoluteString)
-            drafts[key] = ComposerDraftRecord(text: existing?.text ?? "", attachments: existingAtts + [ComposerDraftRecord.Attachment(item, localURI: target.absoluteString)], updatedAt: now)
+            drafts[key] = ComposerDraftRecord(text: existing?.text ?? "", attachments: existingAtts + [ComposerDraftRecord.Attachment(item, localURI: target.absoluteString)], updatedAt: now, quotedMessage: existing?.quotedMessage)
             return (item, armWriteScheduleLocked())
         }
         if shouldSchedule { scheduler(Self.debounceSeconds) { [weak self] in self?.flush() } }
@@ -396,7 +404,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
                     try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.sortedKeys]
                     // The file never holds a key, not even one that an earlier build wrote.
-                    let clean = payload.mapValues { ComposerDraftRecord(text: ComposerSecretScanner.redactedForStorage($0.text), attachments: $0.attachments, updatedAt: $0.updatedAt) }
+                    let clean = payload.mapValues { ComposerDraftRecord(text: ComposerSecretScanner.redactedForStorage($0.text), attachments: $0.attachments, updatedAt: $0.updatedAt, quotedMessage: $0.quotedMessage) }
                     try enc.encode(FileShape(version: Self.schemaVersion, drafts: clean)).write(to: fileURL, options: .atomic)
                     lock.withLock { needsWriteRetry = false; _lastWriteError = nil }
                 } catch {
@@ -693,7 +701,7 @@ extension ComposerDraftStore {
         defer { removeAttachmentFolders(environmentID: environmentID) }
         guard !keys.isEmpty else { return }
         for key in keys {
-            setDraft("", attachments: [], for: key)
+            setDraft("", attachments: [], quote: .some(nil), for: key)
             postDraftChange(for: key)
         }
         flush()

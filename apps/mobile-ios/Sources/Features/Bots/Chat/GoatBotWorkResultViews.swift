@@ -63,7 +63,7 @@ struct GoatBotWorkResultsView: View {
         if let work = row.workResult {
             let key = Self.disclosureKey(row.id), isOpen = viewModel.isActivityLineOpen(key)
             let actions = GoatBotMessageActionsResolver.actionsForBotMessage(
-                text: work.plainText, isStreaming: false, canQuote: viewModel.chatCanSend
+                text: work.plainText, isStreaming: false, canQuote: viewModel.canQuoteReply
             )
             VStack(alignment: .leading, spacing: 0) {
                 line(
@@ -72,7 +72,7 @@ struct GoatBotWorkResultsView: View {
                     isOpen: isOpen, toggle: { viewModel.toggleActivityLine(key) }
                 )
                 .goatBotMessageActions(work.plainText, actions: actions) { action in
-                    if action == .quoteReply { viewModel.quoteReply(text: work.plainText) }
+                    if action == .quoteReply { viewModel.quoteReply(to: row) }
                 }
                 if isOpen { report(work, row: row) }
             }
@@ -129,10 +129,10 @@ struct GoatBotWorkResultsView: View {
                     parsedDocument: GoatBotReplyDocument.document(work.report, isStreaming: false), insideBorderedSurface: true,
                     onOpenThreadReference: { viewModel.navigation.openThread($0) }
                 )
-                .environment(\.messageSelectionQuote, !viewModel.chatCanSend ? nil : MessageSelectionQuote(
-                    title: GoatBotBubbleAction.quoteReply.title(locale: copyLocale), message: work.plainText,
-                    chat: ObjectIdentifier(viewModel), perform: viewModel.quoteReply(text:limit:)
-                ))
+                .environment(\.messageSelectionQuote, !viewModel.canQuoteReply ? nil : MessageSelectionQuote(
+                    title: GoatBotBubbleAction.quoteReply.title(locale: copyLocale), messageID: row.id, message: work.plainText,
+                    chat: ObjectIdentifier(viewModel)
+                ) { [weak viewModel] _, selected in viewModel?.quoteReply(toRow: row.id, selected: selected) })
             }
             if work.source == .routine {
                 link(BotL10n.chatWorkOpenRoutines(copyLocale)) { viewModel.navigation.openScheduledTasks() }

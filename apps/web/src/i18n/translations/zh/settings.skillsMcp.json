@@ -82,6 +82,7 @@
   "settings.skillsMcp.oauth.error.tooMany": "等待浏览器完成的登录过多。请完成其中一个或等待几分钟后重试。",
   "settings.skillsMcp.oauth.error.unsafe": "此服务器的登录指向 GOAT 不会访问的地址。",
   "settings.skillsMcp.oauth.error.unsupported": "此服务器不提供登录。",
+  "settings.skillsMcp.oauth.googleElsewhere": "请在那台电脑的“应用连接”中连接 Google 应用。",
   "settings.skillsMcp.oauth.needsSignIn": "登录已过期且无法续期。请重新登录。",
   "settings.skillsMcp.oauth.openPage": "打开登录页面",
   "settings.skillsMcp.oauth.pending": "请在浏览器中完成登录。",

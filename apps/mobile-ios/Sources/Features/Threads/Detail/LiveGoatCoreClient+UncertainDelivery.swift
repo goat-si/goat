@@ -61,7 +61,8 @@ extension LiveGoatCoreClient {
     /// Keeps a message whose send was cut off in the outbox. It goes out again under the same request ID, which the host
     /// accepts only once.
     func keepCutOffMessage(
-        entryID: String, environmentID: String, threadID: String, scopedThreadID: String, text: String, attachments: [ComposerAttachmentItem]
+        entryID: String, environmentID: String, threadID: String, scopedThreadID: String, text: String, attachments: [ComposerAttachmentItem],
+        quote: GoatQuotedMessage? = nil
     ) -> ComposerDispatchResult {
         invalidateOutboxEmptyCache(for: environmentID)
         if lock.withLock({ socketIDByEnv[environmentID] != nil }) {
@@ -69,12 +70,14 @@ extension LiveGoatCoreClient {
         }
         notifyPendingOutboxChanged(environmentID: environmentID, threadID: threadID, isNewThreadCreation: false)
         let entry = OutboxMessageEntry(
-            id: entryID, threadID: scopedThreadID, text: text, attachments: attachments, waitReason: .deliveryUncertain, status: .queued
+            id: entryID, threadID: scopedThreadID, text: text, attachments: attachments, waitReason: .deliveryUncertain, status: .queued,
+            quote: quote
         )
-        let message = ThreadMessageItem(
+        var message = ThreadMessageItem(
             id: entryID, role: .user, authorLabel: "You", body: text, timestampLabel: "", isStreaming: false,
             createdAt: entry.createdAt, localTime: .queued(entry)
         )
+        message.quote = quote
         return ComposerDispatchResult(message: message, runState: .idle)
     }
 

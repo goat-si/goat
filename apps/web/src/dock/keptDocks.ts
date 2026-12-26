@@ -6,11 +6,13 @@
 // outlives the page (a verified desktop owner's) this goes with it: one more entry of the composer draft store, with
 // its bounds, its writes and its rules between windows. Secret, sign-in and handoff cards never enter it.
 import { useSyncExternalStore } from "react";
+import type { QuotedMessage } from "@goat2/contracts-rs";
 import type { PendingUserInputDraftAnswer } from "@goat2/client/user-input-draft";
 import { composerDraftLoading, composerDraftUnread, getComposerDraft, setComposerDraftText, whenComposerDraftLoaded } from "../composer/composerDraftStore.ts";
 import type { HostClient } from "../host/client.ts";
-import { hostOwnerScopes } from "../host/hostIdentity.ts";
+import { hostDraftScope, hostOwnerScopes } from "../host/hostIdentity.ts";
 import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
+import { wordsBeside } from "../quote/quotedMessage.ts";
 import type { PendingArrivals } from "./pendingArrivals.ts";
 
 export type DockDrafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
@@ -25,6 +27,8 @@ export interface KeptDock {
   readonly arrivals?: PendingArrivals | undefined;
   /** The person's own message in this chat now: the one set aside, else the composer's text. This page only. */
   readonly own?: string | undefined;
+  /** The composer draft store key of that message, whose quote stays with it. This page only. */
+  readonly messageDraftKey?: string | null | undefined;
   /** Puts the set-aside message back into the composer's draft, also after the chat is gone. */
   readonly restore?: ((message: string) => void) | undefined;
 }
@@ -94,7 +98,7 @@ function stored({ drafts, indexes, message, shownMode }: KeptDock, open: Readonl
  * typed under a client nobody was confirmed for then go to the window's next client, after an earlier one if it has any.
  */
 registerTypedCarrier((from) => {
-  const left: Array<{ readonly thread: ReadonlyArray<unknown>; readonly dock: KeptDock }> = [];
+  const left: Array<{ readonly thread: ReadonlyArray<unknown>; readonly dock: KeptDock; readonly quote: QuotedMessage | undefined; readonly quoteKey: string | null }> = [];
   for (const [key, dock] of [...keptDocks]) {
     const thread = threadOf(key);
     if (thread === null) continue;
@@ -103,16 +107,19 @@ registerTypedCarrier((from) => {
     if (dock.message !== null) dock.restore?.(dock.message);
     const settled: KeptDock = { drafts: dock.drafts, indexes: dock.indexes, message: null, shownMode: null };
     keepDock(key, settled, own.draftKey, null);
-    left.push({ thread, dock: { ...settled, own: dock.own } });
+    left.push({ thread, dock: { ...settled, own: dock.own }, ...quoteOf(from, dock.messageDraftKey) });
   }
   return (to) => {
-    for (const { thread, dock } of left) {
+    for (const { thread, dock, quote, quoteKey } of left) {
       const { key, draftKey } = dockKeys(to, thread);
       const join = () => {
         const earlier = keptDock(key, draftKey);
         // The app quit while a question held the composer: the draft there is its answer, the message still waits here.
         // "suspended" owns nothing, so the next commit puts either the open question's answer or the message in place.
-        const message = earlier?.message == null ? null : joinTyped(earlier.message, dock.own ?? "");
+        const scope = hostDraftScope(to);
+        const kept = quoteKey !== null && scope !== null ? getComposerDraft(scope + quoteKey).quotedMessage : undefined;
+        const own = wordsBeside(kept, quote, dock.own ?? "");
+        const message = earlier?.message == null ? null : joinTyped(earlier.message, own);
         const drafts = joinAnswers(earlier?.drafts ?? {}, dock.drafts);
         keepDock(key, { drafts, indexes: { ...earlier?.indexes, ...dock.indexes }, message, shownMode: message === null ? null : "suspended" }, draftKey, null);
       };
@@ -121,6 +128,13 @@ registerTypedCarrier((from) => {
     }
   };
 });
+
+/** The quote of the message in the composer draft key, and that key without the client's scope. */
+function quoteOf(client: HostClient, key: string | null | undefined): { readonly quote: QuotedMessage | undefined; readonly quoteKey: string | null } {
+  const scope = hostDraftScope(client);
+  if (!key || scope === null || !key.startsWith(scope + ":")) return { quote: undefined, quoteKey: null };
+  return { quote: getComposerDraft(key).quotedMessage, quoteKey: key.slice(scope.length) };
+}
 
 function threadOf(key: string): ReadonlyArray<unknown> | null {
   try {

@@ -145,7 +145,7 @@ final class GoatBotChatApprovalController {
     }
 
     private func isAnswer(_ viewModel: GoatBotFullViewModel) -> Bool {
-        viewModel.botWorkClient != nil && viewModel.attachmentSlotsInUse == 0 && viewModel.addressedBotTarget == nil
+        viewModel.botWorkClient != nil && viewModel.attachmentSlotsInUse == 0 && viewModel.composerQuote == nil && viewModel.addressedBotTarget == nil
             && Self.soleCard(viewModel) != nil && GoatBotTypedApproval.isAnswer(viewModel.composerText)
     }
 
@@ -166,7 +166,8 @@ final class GoatBotChatApprovalController {
             }
         }
         // What was typed must still be the answer to the card still shown.
-        guard let target, viewModel.generation == opened, viewModel.composerText == text, Self.soleCard(viewModel) == card else {
+        guard let target, viewModel.generation == opened, viewModel.composerText == text, viewModel.composerQuote == nil,
+              Self.soleCard(viewModel) == card else {
             return .refused
         }
         viewModel.approvalsInFlight.insert(card.requestID)
@@ -225,7 +226,8 @@ struct GoatBotChatApprovalRow: View {
     var body: some View {
         if let error = approval.error {
             line(error, color: palette.danger.color)
-        } else if let target = approval.target, GoatBotChatApprovalController.soleCard(viewModel)?.requestID == target.binding.requestID {
+        } else if viewModel.composerQuote == nil, let target = approval.target,
+                  GoatBotChatApprovalController.soleCard(viewModel)?.requestID == target.binding.requestID {
             line(
                 GoatBotChatApprovalCopy.hint(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                 color: palette.foregroundMuted.color

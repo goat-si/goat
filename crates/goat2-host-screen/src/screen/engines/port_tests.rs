@@ -295,6 +295,30 @@ async fn chrome_handle_is_reauthorized_after_run_changes() {
     assert_eq!(chrome.ops().len(), 1);
 }
 
+/// A page that did not load is the answer: no second engine opens it, and the record does not speak of a tab.
+#[tokio::test]
+async fn a_page_that_did_not_load_is_not_opened_in_another_engine() {
+    let aside = FakeExternal::new(
+        BrowserEngine::Aside,
+        EngineDiagnosisState::Ready,
+        Box::new(|_| {
+            TabSend::Answered(ScreenTabOutcome::Unknown {
+                reason: serde_json::from_value(serde_json::json!("navigation_failed")).unwrap(),
+            })
+        }),
+    );
+    let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside]);
+    let mark = port.choice_mark();
+    port.send(&thread(), open("https://example.com/"), soon())
+        .await;
+    assert!(builtin.ops().is_empty());
+    let choice = port.choice_since(&thread(), mark).unwrap();
+    assert_eq!(
+        choice.attempts[0].reason.as_deref(),
+        Some("the page did not load")
+    );
+}
+
 #[tokio::test]
 async fn the_default_opens_in_goat_browser_without_checking_any_engine() {
     let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);

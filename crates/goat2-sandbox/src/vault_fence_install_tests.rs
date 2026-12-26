@@ -123,3 +123,31 @@ fn only_links_into_the_installation_and_existing_files_are_added() {
         [dir.1.join("app"), good, unit]
     );
 }
+
+/// An agent may change the permissions of a folder above a link. That must not take the link off the list.
+#[test]
+fn a_link_that_cannot_be_looked_at_is_not_left_out() {
+    let dir = Dir::new();
+    let host = dir.file("apps/goat/versions/1/goat2-host");
+    dir.file("apps/goat/versions/1/launcher");
+    let bin = dir.1.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let [link, broken, circle, missing] =
+        ["goat2-host", "broken", "circle", "missing"].map(|name| bin.join(name));
+    symlink(&host, &link).unwrap();
+    symlink("nowhere", &broken).unwrap();
+    symlink("circle", &circle).unwrap();
+    let links = [link.clone(), broken, circle, missing];
+    let paths = dir.paths(&host, &links, &[]).unwrap();
+    assert_eq!(paths, [dir.1.join("apps/goat"), link.clone()]);
+    let open = |mode| std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(mode));
+    open(0o000).unwrap();
+    // The system's own user looks everywhere.
+    let can_look = link.symlink_metadata().is_ok();
+    let as_link = dir.paths(&host, &links, &[]);
+    let as_file = dir.paths(&host, &[], std::slice::from_ref(&link));
+    open(0o755).unwrap();
+    if !can_look {
+        assert!(as_link.is_err() && as_file.is_err());
+    }
+}

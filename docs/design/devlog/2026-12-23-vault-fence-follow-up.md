@@ -405,7 +405,7 @@ Before `VAULT_FENCE_READY` becomes true:
 - [ ] The two tests for keyboard and mouse (`vault_fence_macos_input`) on the final code, started from a program with the Accessibility
   permission. They passed at `8e1b8165a4`. On the final code the control without the fence could not send input, because the
   program that ran it has no such permission.
-- [ ] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder.
+- [x] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder. It could. Section 9 says what changed.
 
 ## 7. Verification of the merged tree (2026-12-25)
 
@@ -456,3 +456,94 @@ and `rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env`.
 `cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install` and `a_running_thread_continues_there_with_its_unsaved_work`.
 
 NOT RUN: an independent review of this merge, a recording on a real phone or simulator, and what section 7 lists.
+
+## 9. Status, settings page and the folders of helpers (2026-12-26)
+
+Part 1 is on `goat2` as fc2c717d1b (#7362). `VAULT_FENCE_READY` is still false, so nobody can turn the fence on.
+
+- **Status.** A host on which the fence can be turned on says how many sessions run behind it, and names those that do not, with the reason. Only
+  windows of that host get it.
+- **Settings.** Settings > Vault & Secrets has the switch, what changes while it is on, and the sessions without the fence. The card is not there while
+  `VAULT_FENCE_READY` is false, because a switch that does nothing must not be shown. The page no longer says that agents cannot use saved
+  secrets: they ask through `secret.fetch`, and GOAT asks the person.
+- **Folders of helpers.** Agents run as the same user, so a folder with mode 0700 in the temporary folder is open to them. A program behind the fence
+  connected to a socket there, read a file next to it and changed it (`vault_fence_host_folders` without the new rule). Now `HostFolder` puts such a
+  folder into GOAT's data folder while a fence is installed. A folder that was made before stays where it is, and the policy of every later start hides
+  it by its name, and GOAT's own tools do not open it for a fenced agent either. What could not be removed stays hidden, and so does what an
+  earlier host left in the temporary folders. It is used for the sockets of the phone and device helpers, the profile of the headless browser, files on their way into an upload,
+  the script that catches Claude's sign-in page, the settings of Claude's text generation and of Codex without the fence, an installer's work
+  folder, the socket that hands a terminal its environment, screenshots of a simulator and answers of `codesign`.
+- **Not used** for folders that a program behind the fence reads itself (text generation of the other providers, images, memory), and not for
+  finished downloads, whose path the agent gets.
+- The computer use driver puts its socket into the data folder. Where that path is too long it used a known name elsewhere. While a fence is on it
+  does not start there.
+- The install script for another machine goes through a file that `scp` reads behind the fence, so agents can change it. With a fence GOAT compares its
+  SHA-256 over there before it runs.
+
+An independent review (Opus 5.6, high) of 674450824a found one P1, an import that broke the build on Windows, and four P2: GOAT's upload tools opened
+the hidden folders, sessions from before the switch were missing in the status, the texts were wrong for Linux, and a folder that could not be removed
+became visible again. All are fixed. On Linux no session holds in full, so the page counts none and lists them under "GOAT asks before these
+sessions use a secret".
+
+Two more places in the temporary folder were closed after that review:
+
+- **Downloads of the headless browser.** GOAT moved a finished download by its path into a folder that the agent may write to. An agent could put a link to
+  a closed folder in its place, and GOAT, which runs without the fence, then made a file there with a name and content that the
+  agent chose. A test showed this. Now the browser saves into a `HostFolder`, and on Unix GOAT holds the tab's folder open and follows no link below it.
+- **Decommission.** The program that removes GOAT read its plan from the temporary folder and trusted it. It now gets the SHA-256 of the plan as an argument
+  and does nothing with another plan. Its receipt replaces what lies at the path and is not written through a link.
+
+A second independent review (Opus 5.6, high) of 1e582d7af3 confirmed the fixes above and found two P1 and four P2. GOAT writes and removes files in folders
+that agents may write to, and a path that was checked can lead elsewhere a moment later. Fixed, all on Unix through folders that are held open:
+
+- **P1, worktrees (older code).** `worktree.remove` and `worktree.restore` read git's entry by path and then removed it by path. An agent could swap
+  `.git/worktrees` for a link in between and have GOAT remove a folder in the data folder. The new test removes that folder with the old code.
+- **P1, build.** The test file of the download folder had an unused import on Windows.
+- **P2, checkpoints (older code).** Restoring files checked the folders and then wrote by path.
+- **P2, decommission.** The file that lets the finalizer go lies in the data folder now. The log and the plan are made as new files.
+
+A third review, of d4375f80d4, found three P1. A constant was unused on Windows. The other two were gaps in the fix above: GOAT refused to hold a hidden folder, but not one
+with a hidden folder somewhere below it. With `.git/worktrees` as a link to the folder above the home folder, `worktree.restore` could have emptied the home folder, and a
+restored checkpoint could have been written into `~/Library/LaunchAgents`. The first fix compared paths, and a fourth review showed that macOS has a second one: `/System/Volumes/Data` holds the home folder too. Now
+`named_by_git::hold` gives a `HeldTree`. It knows what is guarded, and every folder above it, by identity, with links followed one at a time, and
+neither starts in such a folder nor steps into one. That covers second mounts as well. With the fence on, files can therefore not be restored in a working tree that has
+the data folder, a protected start file or a recorded program in it. Without the rule, the new tests fail.
+
+A fifth review found no way past `HeldTree` and one P1 from part 1 beside it. When the policy could not be built, the list of protected files for GOAT's own tools was
+empty and the tools went on. An agent can cause that, for example with the permissions of a folder above GOAT's installation. The list now says that it is incomplete, and then every such
+file is refused.
+
+A sixth review found two more P1 and two P2 of that kind in part 1, where a failed look counted as "nothing to protect". An agent can make a look fail with `chmod` on a folder of
+the person. Now a link to GOAT's launcher, a service file or the launcher itself that cannot be looked at stops every fenced start with a reason. A fence that fails for now
+holds agents back as before, and only a machine that cannot fence starts programs as without the setting. `$XDG_CONFIG_HOME/systemd/user` is protected as a whole, on
+Linux only when it exists as the agent starts. A seventh review found no P0 and no P1.
+
+The list of helper folders belongs to the whole process, so tests that ran side by side saw each other's folders and failed now and then. The
+fence now asks for that list through `HostEnv`, and only tests about these folders set it. Without it `vault_fence_host_folders` fails.
+
+Open, before the fence is made ready:
+
+- [ ] Downloads in the desktop app (`apps/desktop/src/preview/Downloads.ts`) and in the person's Chrome (`apps/chrome-extension/src/downloads.ts`) go to a
+  path that an agent can turn into a link. The review saw this in GOAT's code. Whether Electron and Chrome then write through the link was not
+  tried. If they do, this is a P1.
+- [ ] At most 64 folders of earlier hosts are hidden. An agent can make more with such names, so that after a restart of the host a real one may stay visible.
+  The host should say so and not count the fence as holding.
+- [ ] The log of a decommission is opened again by its path when the finalizer starts, so an agent has a moment to put a link there.
+- [ ] The two tests for keyboard and mouse, see section 6.
+
+NOT RUN: what section 7 lists, a real decommission, a download with the fence on in a real browser, the helpers of real phones with the fence on, and the settings page of a packaged app.
+
+Tests at cfe6d8b735, after the last review. On macOS: Clippy of the workspace with `-D warnings`, format, ratchets (`host-core-src-lines` 87,949 of 88,000), parity, discipline, layers
+and typecheck. The unit tests of twelve crates, 17 test files of `goat2-host` with the ignored ones, seven tests with the real launcher in `goat2-host-projects`,
+`goat2-sandbox`, 2,177 web tests and the settings page in Light and Dark. CI with `lane=rust`: lint on Linux and Windows, the unit tests on Windows and the job for the fence on Linux passed.
+
+One failure there was ours. The time of a file can be a few milliseconds behind the clock, so a private folder made right after the start could count as left by an earlier host. There is a
+margin of five seconds now.
+
+These fail as well, in code that this branch does not change:
+
+- `the_first_document_of_a_frame_is_watched_from_its_start`. It fails on `goat2` at daf46af20b too, on macOS and Linux: the password of the test page is in the console history that is read.
+- `paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence`. It does not expect `ui_thread_control.set_project/1`, which the host sends.
+- `every_row_cites_the_go_line_that_defines_it` on Linux and Windows, `the_bulk_walk_agrees_with_the_portable_walk` and `a_mutation_that_cannot_connect_is_a_plain_transport_failure` on macOS, and those that section 8 names.
+- Three tests ran into their time limit on the macOS runner and pass here: `the_listener_sockets_are_made_while_no_guarded_spawn_runs`, `grace_disable_and_shutdown_reap_the_inhibitor`
+  and `a_program_that_agents_could_have_changed_is_not_updated`.

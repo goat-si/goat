@@ -207,6 +207,8 @@ export class FakeBoards {
       const member = this.members.find((m) => m.threadKey === action.threadId && m.active);
       return { value: { action: "list_for_thread", result: { threadId: action.threadId, boards: member ? [{ summary: this.summary(), membership: member }] : [] } }, updates: [] };
     }
+    // Two of the demo's bots follow the demo board. A world without them has no shared conversation to show.
+    if (action.action === "list_bot_rooms") return { value: { action: "list_bot_rooms", result: { rooms: [{ boardId: BOARD_ID, ownerThreadId: FAKE_BOARD_OWNER_THREAD_ID, botIds: ["reviewer", "ci"], lastEventAt: this.events.at(-1)?.createdAt ?? this.now() }] } }, updates: [] };
     const boardId = "input" in action ? action.input.boardId : action.boardId;
     if (action.action === "summary") return { value: { action: "summary", boardId, ...(boardId === BOARD_ID ? { summary: this.summary() } : {}) }, updates: [] };
     if (boardId !== BOARD_ID) return this.fail("not_found");

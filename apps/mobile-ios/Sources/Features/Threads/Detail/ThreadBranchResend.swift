@@ -11,6 +11,8 @@ final class ThreadBranchResend {
         let text: String?
         let turn: Int?
         let planHash: String?
+        /// The edited message, when the run may have several.
+        var inputID: String?
     }
 
     static let shared = ThreadBranchResend()

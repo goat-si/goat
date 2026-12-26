@@ -183,7 +183,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             return OutboxMessageEntry(
                 id: entryID, threadID: target.cacheScopedID, text: trimmed,
                 attachments: LiveGoatCoreClientProjections.decodeOutboxAttachments(updatedPayload["attachments"]),
-                createdAt: createdAt, status: .queued
+                createdAt: createdAt, status: .queued, quote: GoatQuotedMessage(wire: updatedPayload["quotedMessage"])
             )
         }
 

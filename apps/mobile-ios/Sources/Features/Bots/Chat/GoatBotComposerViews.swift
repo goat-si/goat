@@ -183,6 +183,9 @@ struct GoatBotComposerBar: View {
         let hasAttachments = showsAttachmentStrip
         return GoatBotGlassGroup(spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
+                if let quote = viewModel.shownComposerQuote {
+                    GoatComposerQuoteView(quote: quote, onClose: viewModel.queuedEdit == nil ? { viewModel.removeComposerQuote() } : nil)
+                }
                 if hasAttachments {
                     GoatBotAttachmentStrip(
                         attachments: viewModel.attachments, imports: viewModel.pendingAttachmentImports, staticLayout: staticLayout,

@@ -371,6 +371,7 @@ async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

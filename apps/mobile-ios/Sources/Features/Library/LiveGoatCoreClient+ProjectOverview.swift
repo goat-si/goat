@@ -311,7 +311,7 @@ extension LiveGoatCoreClient {
             }
         }
         for key in keysToClear where draftStore.draft(for: key) != nil {
-            draftStore.setDraft("", attachments: [], for: key)
+            draftStore.setDraft("", attachments: [], quote: .some(nil), for: key)
         }
         draftStore.flushIfPending()
     }

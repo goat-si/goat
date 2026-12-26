@@ -276,8 +276,10 @@ extension GoatBotFullViewModel {
         }
         guard ComposerSecretState.shared.allowsText(composerText.trimmingCharacters(in: .whitespacesAndNewlines), in: secretScope),
               allowsAIData(to: target, resume: { $0.sendAddressed(text, to: target) }) else { return }
-        guard attachmentsBeingPrepared == 0, !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
+        guard attachmentsBeingPrepared == 0, !text.isEmpty || !attachments.isEmpty,
+              enqueueMessage(text, attachments: attachments, quote: composerQuote, to: target) else { return }
         composerText = ""
+        composerQuote = nil
         attachments = []
         clearAddressedBotTarget()
         draftStore?.flush()

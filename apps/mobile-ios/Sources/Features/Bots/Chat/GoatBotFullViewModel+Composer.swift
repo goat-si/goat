@@ -236,8 +236,9 @@ extension GoatBotFullViewModel {
         }
         guard canSubmit, ComposerSecretState.shared.allowsText(text, in: secretScope),
               allowsAIData(resume: { $0.send(followUp: followUp) }) else { return }
-        guard enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
+        guard enqueueMessage(text, attachments: attachments, quote: composerQuote, followUp: followUp) else { return }
         composerText = ""
+        composerQuote = nil
         attachments = []
         draftStore?.flush()
         face.cues.messageSent()

@@ -63,6 +63,7 @@ extension LiveGoatCoreClientFeedProjection {
                 inputAttribution: resolved.attribution,
                 scheduledTaskId: resolved.scheduledTaskId
             ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(item, attribution: resolved.attribution, inherited: inherited))
+                .hosted(as: GoatQuoteLog.itemID(item))
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             let intent = Self.projectedUserIntent(item["inputIntent"] as? String ?? item["intent"] as? String)
             entries.append(.message(ThreadFeedMessage(
@@ -92,7 +93,7 @@ extension LiveGoatCoreClientFeedProjection {
                     proposedPlan: planCard,
                     attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"]),
                     inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "", context: item["context"])
-                )
+                ).hosted(as: GoatQuoteLog.itemID(item))
             }
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             let phase = Self.projectedAnswerPhase(item["phase"] as? String)

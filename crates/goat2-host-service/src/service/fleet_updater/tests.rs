@@ -2953,10 +2953,37 @@ fn grok_agent_never_appears_as_cursor_update() {
     ] {
         let output = format!("CAND\tcursor\tpath\t/home/u/bin/agent\t{real}\t2.0.21\n");
         let facts = runtime_install::parse_probe(&output);
-        let install = runtime_install::installs(&facts)
-            .into_iter()
-            .find(|r| r.runtime == "cursor")
+        // Grok's `agent` is skipped during Cursor selection so machines without Cursor Agent
+        // omit the Cursor row rather than showing a spurious warning.
+        assert!(
+            runtime_install::installs(&facts)
+                .into_iter()
+                .all(|r| r.runtime != "cursor"),
+            "Grok-only probe must omit cursor row for {real}"
+        );
+        // Direct classify() defense-in-depth still marks Grok as OtherProgram, and
+        // install_snapshot suppresses current/available versions for any OtherProgram row.
+        let cand = facts
+            .candidates
+            .iter()
+            .find(|c| c.runtime == "cursor")
             .unwrap();
+        let kind = runtime_install::classify("cursor", cand);
+        assert!(matches!(
+            kind,
+            runtime_install::InstallKind::OtherProgram(_)
+        ));
+        let install = runtime_install::RuntimeInstall {
+            row: "cursor".into(),
+            runtime: "cursor".into(),
+            command: cand.command.clone(),
+            real: cand.real.clone(),
+            version_text: cand.version_text.clone(),
+            empty_version_exit_zero: false,
+            kind,
+            shadowed: Vec::new(),
+            first_on_path: true,
+        };
         let snap = install_snapshot(
             &install,
             Some("2.0.21".into()),

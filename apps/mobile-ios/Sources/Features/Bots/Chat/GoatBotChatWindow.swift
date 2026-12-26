@@ -7,6 +7,8 @@ struct GoatBotRowOrigin: Sendable, Equatable, Hashable {
     var runID: String?
     /// The line repeats a reply for the person ("user.notified" of the session).
     var isCopy = false
+    /// The ID a person's message left its phone or computer with.
+    var clientRequestID: String?
 
     static func == (_: Self, _: Self) -> Bool { true }
     func hash(into _: inout Hasher) {}
@@ -39,7 +41,11 @@ extension GoatBotPageProjection {
             runID: nonEmpty(entry["runId"]) ?? nonEmpty((entry["item"] as? [String: Any])?["runId"]) ?? run,
             isCopy: entry["type"] as? String == "user.notified" && nonEmpty(entry["source"])?.lowercased() == "session"
         )
-        for index in first..<rows.count { rows[index].origin = origin }
+        let messageID = GoatQuoteLog.messageID(of: entry)
+        for index in first..<rows.count {
+            rows[index].origin = origin
+            if rows[index].isQuotable { rows[index].hostMessageID = messageID }
+        }
     }
 }
 

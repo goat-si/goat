@@ -323,13 +323,17 @@ impl McpOAuthBroker {
             .guard
             .streaming_client_for(&checked)
             .map_err(|_| format!("Could not build upstream client for '{shown}'."))?;
-        let val = super::surface_probe::list_tools(
-            &client,
-            &checked.url,
-            &shown,
-            &authorization.unwrap_or_default(),
+        let val = tokio::time::timeout(
+            super::tools_list::DEADLINE,
+            super::tools_list::fetch(
+                &client,
+                &checked.url,
+                &shown,
+                &authorization.unwrap_or_default(),
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| format!("'{shown}' did not list its tools in time."))??;
         let Some(tools_arr) = val.pointer("/result/tools").and_then(Value::as_array) else {
             return Err("Upstream tools/list response missing result.tools array.".to_owned());
         };

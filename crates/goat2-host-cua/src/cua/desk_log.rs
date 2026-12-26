@@ -12,11 +12,16 @@ use goat2_contracts::{
 use super::approvals::AppAnswer;
 use super::manifest::app_key;
 
+mod app_admission;
 mod ids;
 mod late_cards;
 mod log_reads;
 mod provenance;
 
+pub use app_admission::{
+    CleanRuns, app_is_revoked, is_full_access_app_run_with_views, is_full_access_app_thread,
+};
+use app_admission::{is_late_input, is_unsent_agent_input};
 pub use ids::{
     ASK_PREFIX, PERSON_CARD_DEFAULT_TTL_MINUTES, REVOKED_PREFIX, approval_app, attempt_id,
     attempt_number, clamp_summary, foreground_request_id, is_attempt_of, is_person_cua_card,
@@ -69,8 +74,12 @@ fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::I
         slim.client_request_id = input.client_request_id.clone();
         return slim;
     }
-    if is_remote_launch_input_candidate(input) {
-        // Preserve the remote-launch key (`remote:...`) while dropping untrusted text/attachments.
+    if is_remote_launch_input_candidate(input)
+        || is_unsent_agent_input(input)
+        || is_late_input(input)
+    {
+        // Preserve the key of a remote launch or send (`remote:...`), which names the sender, while
+        // dropping untrusted text/attachments.
         slim.client_request_id = input.client_request_id.clone();
         return slim;
     }
@@ -108,15 +117,9 @@ fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::I
 impl crate::gate_log::Selector for DeskEvents {
     fn keep(&mut self, event: &LogEvent) -> Option<LogEvent> {
         match event {
-            LogEvent::InputAccepted(input)
-                if input.from == InputSource::User
-                    || is_dispatched_agent_input(input)
-                    || is_host_wake_input(input)
-                    || (matches!(input.from, InputSource::Child { .. })
-                        && input.kind.is_none()) =>
-            {
-                Some(LogEvent::InputAccepted(slim_desk_input(input)))
-            }
+            // Every input: who sent it decides app admission, and a run with an input the view does
+            // not know is refused (app_admission.rs).
+            LogEvent::InputAccepted(input) => Some(LogEvent::InputAccepted(slim_desk_input(input))),
             LogEvent::RunStarted(started) => {
                 let mut started = started.clone();
                 started.engine_ref = None;
@@ -257,6 +260,16 @@ impl crate::gate_log::Selector for DeskEvents {
         for (rev_open, rev_res) in keep_revokes {
             keep[rev_open] = true;
             keep[rev_res] = true;
+        }
+        // An app's latest revoke that no later Always allow lifted: full access asks for it again.
+        for (key, (opened, resolved)) in &last_revoke {
+            if last_allow
+                .get(key)
+                .is_none_or(|(_, allowed)| allowed < resolved)
+            {
+                keep[*opened] = true;
+                keep[*resolved] = true;
+            }
         }
         for (_, opened) in newest_revoke.values() {
             keep[*opened] = true;

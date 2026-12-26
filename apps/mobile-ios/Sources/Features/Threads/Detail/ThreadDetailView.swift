@@ -291,6 +291,7 @@ public struct ThreadDetailView: View {
             )
         )
         .modifier(ThreadHistoryJumpModifier(viewModel: viewModel, chrome: chrome, scrolledMessageID: $scrolledMessageID, findBarHeight: findBarHeight))
+        .modifier(ThreadQuoteRevealModifier(viewModel: viewModel, scrolledMessageID: $scrolledMessageID))
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
                 HistorySearchSheetView(

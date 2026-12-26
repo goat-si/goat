@@ -74,7 +74,8 @@ extension GoatBotFullViewModel {
     /// could not be kept; the alert says so and the draft stays.
     @discardableResult
     func enqueueMessage(
-        _ text: String, attachments sent: [ComposerAttachmentItem], followUp: ComposerFollowUpBehavior? = nil, to target: GoatBotComposerTarget? = nil
+        _ text: String, attachments sent: [ComposerAttachmentItem], quote: GoatQuotedMessage? = nil, followUp: ComposerFollowUpBehavior? = nil,
+        to target: GoatBotComposerTarget? = nil
     ) -> Bool {
         guard chatCanCompose, let bot, let chatID else { return false }
         let key = (target == nil ? "local-" : "local-bot-") + UUID().uuidString
@@ -82,7 +83,7 @@ extension GoatBotFullViewModel {
         let record = GoatBotOutboxRecord(
             clientKey: key, text: text, createdAt: createdAt.ISO8601Format(),
             bot: .init(environmentId: outboxEnvironmentID, threadId: chatID), serviceBotID: bot.id, mode: sendMode(followUp),
-            addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }
+            addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }, quotedMessage: GoatQuoteCore.isCommand(text) ? nil : quote
         )
         do {
             try outbox.submit(record, attachments: sent)
@@ -146,10 +147,11 @@ extension GoatBotFullViewModel {
 
     private func show(_ entry: GoatBotOutboxEntry, attachments: [ComposerAttachmentItem], createdAt: Date?) {
         let key = entry.record.clientKey
-        let row = GoatBotChatRow(
+        var row = GoatBotChatRow(
             id: key, kind: .user, text: entry.record.text, createdAt: createdAt ?? now(),
             delivery: GoatBotDelivery(entry, isOnline: isBotOnline), attachments: attachments.map(ThreadMessageAttachment.init(onPhone:))
         )
+        row.quote = entry.record.quotedMessage
         let match = Self.matchKey(row)
         let newest = rows.compactMap(\.origin.seq).max()
         optimisticNewestSeqByKey[key] = newest
@@ -175,7 +177,7 @@ extension GoatBotFullViewModel {
                 let record = GoatBotOutboxRecord(
                     clientKey: rowID, text: row.text, createdAt: row.createdAt.ISO8601Format(),
                     bot: .init(environmentId: outboxEnvironmentID, threadId: chatID), serviceBotID: bot.id, mode: sendMode(nil),
-                    addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }
+                    addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }, quotedMessage: row.quote
                 )
                 try outbox.submit(record, attachments: sentAttachmentsByKey[rowID] ?? [])
             }
@@ -191,6 +193,7 @@ extension GoatBotFullViewModel {
     public func edit(rowID: String) {
         guard canEdit(rowID: rowID), let row = rows.first(where: { $0.id == rowID }) else { return }
         composerText = row.draftText
+        composerQuote = row.quotedText.composerQuote
         discard(rowID: rowID)
     }
 

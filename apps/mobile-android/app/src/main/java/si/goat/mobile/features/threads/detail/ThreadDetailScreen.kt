@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import si.goat.mobile.features.quotes.LocalQuoteHighlight
+import si.goat.mobile.features.quotes.QuoteOriginalSheet
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.R
@@ -217,9 +219,10 @@ fun ThreadDetailScreen(
     }
     val canSteerNowFlow = remember(viewModel) { viewModel.uiState.map { it.isStreaming && it.canSteerActiveTurn }.distinctUntilChanged() }
     val canSteerNow by canSteerNowFlow.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.let { it.isStreaming && it.canSteerActiveTurn })
+    val quoteOriginals = rememberThreadQuoteOriginals(coreClient, threadKey, feedController, listState)
     val feedActions = remember(
         canSteerNow, feedController, viewModel, controlCoordinator, branchDispatcher, clipboard, resolvedOnOpenThread, wave11f, coreClient,
-        environmentId, rawId, navigator, workspaceRoot, actionSlice, pendingMessages,
+        environmentId, rawId, navigator, workspaceRoot, actionSlice, pendingMessages, quoteOriginals,
     ) {
         ThreadFeedActions(
             onToggleRunFold = feedController::toggleRunFold,
@@ -283,11 +286,11 @@ fun ThreadDetailScreen(
             currentEnvironmentId = environmentId,
             currentMachine = decodeRemoteMachineThreadId(rawId)?.nodeId,
             onRetryFileChangeDiff = feedController::retryFileChangeDiff,
-            onQuoteReply = { quoted ->
-                viewModel.updateDraftText(
-                    ThreadMessageActionsResolver.mergeQuotedIntoDraft(viewModel.uiState.value.draftText, quoted),
-                )
+            onQuoteReply = { item, words, selected ->
+                quoteOfMessage(item, words, resources.getString(R.string.quote_author_you), resources.getString(R.string.quote_author_assistant), selected)
+                    ?.let(viewModel::setQuote)
             },
+            onOpenQuote = quoteOriginals::open,
             onPreCompactFork = if (branchDispatcher.isAvailable) branchDispatcher::preCompactFork else null,
             branchOptions = { runId -> ThreadLogFactsStore.branchesFor(rawId).optionsFor(runId) { resources.getString(R.string.b22t_version, it) } },
             pendingMessages = pendingMessages,
@@ -300,6 +303,7 @@ fun ThreadDetailScreen(
     ThreadStatusSheetSlot(viewModel, coreClient, threadKey, branchDispatcher)
     val branchControls = rememberThreadBranchControls(session, draftStore, resolvedOnOpenThread)
     ThreadBranchEditSheet(branchControls)
+    QuoteOriginalSheet(quoteOriginals)
 
     Column(
         modifier = modifier
@@ -328,6 +332,7 @@ fun ThreadDetailScreen(
         val findReportProvider = remember(viewModel) { { viewModel.uiState.value.let { aiReportProvider(it.availableModels, it.composerSelection) } } }
         CompositionLocalProvider(
             LocalThreadBranchControls provides branchControls, LocalLiveViewThread provides liveViewThread, LocalAiReportProvider provides findReportProvider,
+            LocalQuoteHighlight provides quoteOriginals.highlight,
         ) {
             ThreadFeedPane(
                 coreClient = coreClient,
