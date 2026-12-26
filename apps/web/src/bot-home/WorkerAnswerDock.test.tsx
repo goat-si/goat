@@ -176,6 +176,7 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     const { client, transport } = connectedClient(asking("t-same", "approval", "Local ask"));
     const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
     transport.emit({ type: "card_changed", subId: cards.subId, card: asking("t-same", "question", "What should it be called?", { title: "Remote twin", machine: STUDIO }) });
+    await settle();
     const key = threadKey("t-same", STUDIO);
     const host = open(client, key);
     const f = feed(transport, "t-same", STUDIO);
