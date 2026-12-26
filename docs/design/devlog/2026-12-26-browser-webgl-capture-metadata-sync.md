@@ -47,6 +47,8 @@ headless shell (build 1259) and Electron 45.7.0.
 - The CSS size of a surface picture counts the scrollbars it shows. It was read without them, which also moved masks
   near the right edge (code review, P1).
 - Only a screen cell's result (`cellId`, entries with `imageRef`) loses metadata entries (code review, P1).
+- The shortened result text is escaped again as its frame did, so tool-call markup from a page stays inert (code review,
+  P1).
 - `mcp_over_acp.rs` is unchanged: over its limit the whole call fails, so no metadata arrives without its picture.
 
 ## Open
