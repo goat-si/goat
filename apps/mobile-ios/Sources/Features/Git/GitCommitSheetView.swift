@@ -8,6 +8,7 @@ public struct GitCommitSheetView: View {
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: GitCommitViewModel
+    @State private var asksToDiscard = false
     private let loadOnAppear: Bool
 
     public init(thread: GoatThreadRef, client: any GoatCoreClientProtocol) {
@@ -64,9 +65,10 @@ public struct GitCommitSheetView: View {
                 title: GitL10n.commitChanges(locale: effectiveLocale),
                 subtitle: viewModel.localizedBranchSubtitle(locale: effectiveLocale),
                 closeAccessibilityLabel: GitL10n.cancelCommit(locale: effectiveLocale),
-                onClose: closeSheet
+                onClose: { if viewModel.trimmedMessage.isEmpty { closeSheet() } else { asksToDiscard = true } }
             )
         )
+        .goatKeepsUnsavedText(!viewModel.trimmedMessage.isEmpty, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
         .task {
             if loadOnAppear {
                 await viewModel.load()
@@ -219,12 +221,7 @@ public struct GitCommitSheetView: View {
                 tone: .primary,
                 isDisabled: !viewModel.canCommit
             ) {
-                Task {
-                    let succeeded = await viewModel.submitCommit(featureBranch: false)
-                    if succeeded {
-                        closeSheet()
-                    }
-                }
+                commit(featureBranch: false)
             }
 
             GitSheetActionButton(
@@ -233,12 +230,7 @@ public struct GitCommitSheetView: View {
                 tone: .text,
                 isDisabled: !viewModel.canCommitOnNewBranch
             ) {
-                Task {
-                    let succeeded = await viewModel.submitCommit(featureBranch: true)
-                    if succeeded {
-                        closeSheet()
-                    }
-                }
+                commit(featureBranch: true)
             }
         }
     }
@@ -252,11 +244,16 @@ public struct GitCommitSheetView: View {
         return (name.isEmpty ? path : name, directory.isEmpty ? nil : directory)
     }
 
-    private func closeSheet() {
-        if let navigator {
-            navigator.goBack()
-        } else {
-            dismiss()
+    private func commit(featureBranch: Bool) {
+        let sheet = navigator?.topSheet
+        Task {
+            if await viewModel.submitCommit(featureBranch: featureBranch) { close(in: sheet) }
         }
+    }
+
+    private func closeSheet() { close(in: navigator?.topSheet) }
+
+    private func close(in sheet: GoatPresentedLayer.ID?) {
+        if let navigator { navigator.close(.gitCommit(viewModel.thread), in: sheet) } else { dismiss() }
     }
 }

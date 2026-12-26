@@ -5,7 +5,6 @@ struct UsageTokensPane: View {
     @Environment(\.locale) private var locale
     @Bindable var viewModel: UsageViewModel
     var onSelectMachine: (UsageMachineLedgerRow) -> Void
-    var onManageChatGPTUsage: () -> Void
 
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -173,24 +172,6 @@ struct UsageTokensPane: View {
 
     @ViewBuilder
     private var content: some View {
-        if !viewModel.chatGPTUsageAccounts.isEmpty {
-            Section {
-                HStack(spacing: 8) {
-                    GoatProviderGlyph(provider: "codex", size: 18)
-                    Text(GoatL10n.sourceText("ChatGPT shared usage"))
-                        .foregroundStyle(palette.foreground.color)
-                    Spacer()
-                    Button(GoatL10n.sourceText("Manage usage"), action: onManageChatGPTUsage)
-                }
-                // Only the button opens ChatGPT; a tap on the label does nothing (ChatGptUsageSummary.tsx:27-44).
-                .buttonStyle(.settingsRowAction)
-                .listRowBackground(palette.card.color)
-                Text(GoatL10n.sourceText("\(viewModel.chatGPTUsageAccounts.joined(separator: ", ")). Open ChatGPT with the account you connected."))
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .listRowBackground(palette.card.color)
-            }
-        }
         if viewModel.selectedPeer == nil && !viewModel.snapshot.duplicateSources.isEmpty {
             Section {
                 Text(GoatL10n.sourceText("Counted once across environments sharing a transcript directory: \(viewModel.snapshot.duplicateSources.joined(separator: ", "))"))

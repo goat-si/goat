@@ -8,7 +8,7 @@ extension ThreadDetailViewModel {
     public func forkThread(runID: String? = nil, worktree: ThreadForkWorktreeOptions? = nil) async -> ThreadSummary? {
         guard forkingRunID == nil else { return nil }
         guard let actions = ThreadSessionActionsClientResolver.resolve(client) else {
-            sessionActionAlert = ComposerAlert(title: "Could not fork thread", message: "Forking is unavailable on this host.")
+            sessionActionAlert = ComposerAlert(title: GoatL10n.sourceText("Could not fork thread"), message: GoatL10n.sourceText("Forking is unavailable on this host."))
             return nil
         }
         let sentinel = runID ?? "__thread__"
@@ -35,7 +35,7 @@ extension ThreadDetailViewModel {
             openedForkedThread = forked
             return forked
         } catch {
-            sessionActionAlert = ComposerAlert(title: "Could not fork thread", message: error.localizedDescription)
+            sessionActionAlert = ComposerAlert(title: GoatL10n.sourceText("Could not fork thread"), message: error.localizedDescription)
             return nil
         }
     }
@@ -89,7 +89,7 @@ extension ThreadDetailViewModel {
         guard let entry = editingQueuedEntry, !isSavingQueuedEdit else { return false }
         guard let trimmed = preparedSecretText(draftText) else { return false }
         guard !trimmed.isEmpty else {
-            sendErrorMessage = "Queued message text cannot be empty."
+            sendErrorMessage = GoatL10n.sourceText("Queued message text cannot be empty.")
             return false
         }
         guard inFlightOutboxIDs.insert(entry.id).inserted else {
@@ -168,6 +168,9 @@ extension ThreadDetailViewModel {
     /// send itself and never on whatever the draft holds after it (RN ThreadDetailScreen.tsx:1295-1333).
     @discardableResult
     public func sendDraft(action: ComposerSendAction = .primary) async -> Bool {
+        if draftReachesAIProvider {
+            guard await agreesToAIData() else { return false }
+        }
         if editingQueuedEntry != nil {
             return await saveEditedQueuedMessage()
         }
@@ -176,11 +179,11 @@ extension ThreadDetailViewModel {
         guard !awaitingQuestionAnswer, !hidesOpenRequest else { return false }
         if sendsBeforeLoading { return await sendBeforeLoading() }
         guard case .loaded(let loadedDetail) = loadState else {
-            sendErrorMessage = "Cannot send while thread is not loaded."
+            sendErrorMessage = GoatL10n.sourceText("Cannot send while thread is not loaded.")
             return false
         }
         if let scopedMachineID = machineID, loadedDetail.summary.machineID != scopedMachineID {
-            sendErrorMessage = "Thread belongs to a different host."
+            sendErrorMessage = GoatL10n.sourceText("Thread belongs to a different host.")
             return false
         }
         let rawDraft = draftText
@@ -275,6 +278,8 @@ extension ThreadDetailViewModel {
             confirmSentMessage(optimistic, with: result.message)
             // The answer says only that a turn runs. The card says whether that turn takes a message.
             applyTurnControl()
+            // The demo has answered already, and no computer tells the page so.
+            if isDemoMode { await refreshSilently() }
             return true
         } catch _ where hostHasMessage(requestID) {
             // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
@@ -310,17 +315,18 @@ extension ThreadDetailViewModel {
     }
 
     public func queueCurrentDraftToOutbox() async {
+        guard await agreesToAIData() else { return }
         guard !isSending, !isStagingAttachments else { return }
         if sendsBeforeLoading {
             _ = await sendBeforeLoading()
             return
         }
         guard case .loaded(let loadedDetail) = loadState else {
-            sendErrorMessage = "Cannot queue while thread is not loaded."
+            sendErrorMessage = GoatL10n.sourceText("Cannot queue while thread is not loaded.")
             return
         }
         if let scopedMachineID = machineID, loadedDetail.summary.machineID != scopedMachineID {
-            sendErrorMessage = "Thread belongs to a different host."
+            sendErrorMessage = GoatL10n.sourceText("Thread belongs to a different host.")
             return
         }
         let rawDraft = draftText
@@ -374,6 +380,7 @@ extension ThreadDetailViewModel {
     }
 
     public func retryOutboxEntry(id: String) async {
+        guard await agreesToAIData() else { return }
         guard !inFlightOutboxIDs.contains(id) else { return }
         inFlightOutboxIDs.insert(id)
         sendErrorMessage = nil
@@ -464,6 +471,14 @@ extension ThreadDetailViewModel {
         ThreadSlashInterceptRegistry.shared.remove(for: self)
     }
 
+    /// An empty box sends nothing, and a command such as /status stays on this phone.
+    private var draftReachesAIProvider: Bool {
+        if editingQueuedEntry != nil { return true }
+        guard stagedAttachments.isEmpty else { return true }
+        return !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && resolveTypedSlashIntercept(text: draftText, attachmentCount: 0) == nil
+    }
+
     func resolveTypedSlashIntercept(text: String, attachmentCount: Int) -> ComposerSendInterceptKind? {
         let handlers = ThreadSlashInterceptRegistry.shared.handlers(for: self)
         return ComposerSendIntercept.resolve(
@@ -496,8 +511,8 @@ extension ThreadDetailViewModel {
                 _ = await forkThread()
             } else if isMachineOffline || connection.phase != .connected {
                 sessionActionAlert = ComposerAlert(
-                    title: "Could not fork thread",
-                    message: "Connect to this environment to fork this thread."
+                    title: GoatL10n.sourceText("Could not fork thread"),
+                    message: GoatL10n.sourceText("Connect to this environment to fork this thread.")
                 )
             } else {
                 _ = await forkThread()
@@ -557,8 +572,8 @@ extension ThreadDetailViewModel {
         guard !isForceStoppingRun else { return false }
         guard let forceClient = ThreadForceStopClientResolver.resolve(client) else {
             sessionActionAlert = ComposerAlert(
-                title: "Could not force stop the agent",
-                message: "Force stop is unavailable on this host."
+                title: GoatL10n.sourceText("Could not force stop the agent"),
+                message: GoatL10n.sourceText("Force stop is unavailable on this host.")
             )
             return false
         }
@@ -586,7 +601,7 @@ extension ThreadDetailViewModel {
             ThreadRunStopCoordinator.shared.setForceStopping(false, for: self)
             if !Self.isCancellation(error) {
                 sessionActionAlert = ComposerAlert(
-                    title: "Could not force stop the agent",
+                    title: GoatL10n.sourceText("Could not force stop the agent"),
                     message: error.localizedDescription
                 )
             }
@@ -598,21 +613,21 @@ extension ThreadDetailViewModel {
         let normalized = (response.outcome ?? response.status).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == "releasing" || normalized == "pending" {
             return ComposerAlert(
-                title: "Turn stopped; the agent is still shutting down",
-                message: "The stop request was accepted and the agent process is finishing shutdown."
+                title: GoatL10n.sourceText("Turn stopped; the agent is still shutting down"),
+                message: GoatL10n.sourceText("The stop request was accepted and the agent process is finishing shutdown.")
             )
         }
         if normalized == "shared" {
             let count = response.sharedWithThreadIDs.count
             let message: String = if count == 0 {
-                "Newer work is using it."
+                GoatL10n.sourceText("Newer work is using it.")
             } else if count == 1 {
-                "It is shared with 1 working thread. Stop that thread to free it."
+                GoatL10n.sourceText("It is shared with 1 working thread. Stop that thread to free it.")
             } else {
-                "It is shared with \(count) working threads. Stop those to free it."
+                GoatL10n.sourceText("It is shared with \(count) working threads. Stop those to free it.")
             }
             return ComposerAlert(
-                title: "Turn stopped; the agent process kept running",
+                title: GoatL10n.sourceText("Turn stopped; the agent process kept running"),
                 message: message
             )
         }

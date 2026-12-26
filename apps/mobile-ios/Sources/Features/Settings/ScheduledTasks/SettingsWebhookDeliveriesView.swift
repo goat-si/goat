@@ -57,7 +57,7 @@ public final class SettingsWebhookAndAppEventsModel {
                 scheduledTaskID: scheduledTaskID,
                 deliveryID: deliveryID
             )
-            statusMessage = "Replayed delivery \(result.deliveryID)"
+            statusMessage = GoatL10n.sourceText("Replayed delivery \(result.deliveryID)")
             await loadWebhookDeliveries()
             return result
         } catch {
@@ -78,7 +78,7 @@ public final class SettingsWebhookAndAppEventsModel {
                 scheduledTaskID: scheduledTaskID,
                 body: trimmed.isEmpty ? nil : trimmed
             )
-            statusMessage = "Sent test webhook \(result.deliveryID)"
+            statusMessage = GoatL10n.sourceText("Sent test webhook \(result.deliveryID)")
             await loadWebhookDeliveries()
             return result
         } catch {
@@ -106,7 +106,7 @@ public final class SettingsWebhookAndAppEventsModel {
             ]), let json = String(data: data, encoding: .utf8) {
                 _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(environmentID: environmentID, section: .webhooks, payloadJSON: json)
             }
-            statusMessage = "Webhook token rotated"
+            statusMessage = GoatL10n.sourceText("Webhook token rotated")
             return result
         } catch {
             errorMessage = error.localizedDescription
@@ -144,7 +144,7 @@ public final class SettingsWebhookAndAppEventsModel {
                 text: trimmed.isEmpty ? nil : trimmed
             )
             appEventAttempts.insert(attempt, at: 0)
-            statusMessage = "Test app event \(attempt.outcome)"
+            statusMessage = GoatL10n.sourceText("Test app event \(attempt.outcome)")
             return attempt
         } catch {
             errorMessage = error.localizedDescription
@@ -156,11 +156,14 @@ public final class SettingsWebhookAndAppEventsModel {
 /// Recessed-precision subview displaying webhook deliveries with replay, test, and token rotation.
 public struct SettingsWebhookDeliveriesView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable public var model: SettingsWebhookAndAppEventsModel
 
     public init(model: SettingsWebhookAndAppEventsModel) {
         self.model = model
     }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public var body: some View {
         ScrollView {
@@ -177,20 +180,20 @@ public struct SettingsWebhookDeliveriesView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("TEST & ROTATE")
+                    Text(GoatL10n.sourceText("TEST & ROTATE", locale: effectiveLocale))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.foregroundMuted.color)
-                    TextField("JSON payload", text: $model.testWebhookBody)
+                    TextField(GoatL10n.sourceText("JSON payload", locale: effectiveLocale), text: $model.testWebhookBody)
                         .font(.footnote.monospaced())
                         .padding(10)
                         .background(palette.groupedCard.color)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     HStack(spacing: 10) {
-                        Button("Send test") { Task { _ = await model.sendTestWebhook() } }
+                        Button(GoatL10n.sourceText("Send test", locale: effectiveLocale)) { Task { _ = await model.sendTestWebhook() } }
                             .buttonStyle(.borderedProminent)
                             .tint(palette.primary.color)
                             .disabled(model.isBusy)
-                        Button("Rotate token") { Task { _ = await model.rotateToken() } }
+                        Button(GoatL10n.sourceText("Rotate token", locale: effectiveLocale)) { Task { _ = await model.rotateToken() } }
                             .buttonStyle(.bordered)
                             .tint(palette.foreground.color)
                             .disabled(model.isBusy)
@@ -205,13 +208,13 @@ public struct SettingsWebhookDeliveriesView: View {
                 )
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("RECENT DELIVERIES")
+                    Text(GoatL10n.sourceText("RECENT DELIVERIES", locale: effectiveLocale))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.foregroundMuted.color)
                     if model.isLoading && model.deliveries.isEmpty {
                         ProgressView().controlSize(.small)
                     } else if model.deliveries.isEmpty {
-                        Text("No webhook deliveries recorded yet.")
+                        Text(GoatL10n.sourceText("No webhook deliveries recorded yet.", locale: effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                     } else {
@@ -226,7 +229,7 @@ public struct SettingsWebhookDeliveriesView: View {
                                         .foregroundStyle(palette.foregroundMuted.color)
                                 }
                                 Spacer(minLength: 8)
-                                Button("Replay") {
+                                Button(GoatL10n.sourceText("Replay", locale: effectiveLocale)) {
                                     Task { _ = await model.replayDelivery(item.id) }
                                 }
                                 .font(.footnote.weight(.medium))
@@ -249,7 +252,7 @@ public struct SettingsWebhookDeliveriesView: View {
             .padding(16)
         }
         .background(palette.screen.color.ignoresSafeArea())
-        .navigationTitle("Webhook deliveries")
+        .navigationTitle(GoatL10n.sourceText("Webhook deliveries", locale: effectiveLocale))
         .task(id: model.scheduledTaskID) {
             await model.loadWebhookDeliveries()
         }

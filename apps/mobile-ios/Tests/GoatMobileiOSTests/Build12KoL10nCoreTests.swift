@@ -102,12 +102,12 @@ final class Build12KoL10nCoreTests: XCTestCase {
             librarySections: []
         )
         let hubEmptyKo = ThreadsEmptyState.derive(loadState: .loaded(emptySnap), locale: ko)
-        XCTAssertEqual(hubEmptyKo.title, "허브 연결")
-        XCTAssertEqual(hubEmptyKo.detail, "허브에 표시된 QR 코드를 스캔하면 이곳에서 세션을 확인할 수 있습니다.")
+        XCTAssertEqual(hubEmptyKo.title, "컴퓨터 연결")
+        XCTAssertEqual(hubEmptyKo.detail, "GOAT2는 내 Mac, Windows, Linux 컴퓨터의 코딩 에이전트를 조작해요. 컴퓨터의 GOAT에 표시된 QR 코드를 스캔하세요.")
         XCTAssertEqual(hubEmptyKo.localizedActionTitle(locale: ko), "QR 코드 스캔")
 
         let hubEmptyEn = ThreadsEmptyState.derive(loadState: .loaded(emptySnap), locale: en)
-        XCTAssertEqual(hubEmptyEn.title, "Connect your hub")
+        XCTAssertEqual(hubEmptyEn.title, "Pair your computer")
         XCTAssertEqual(hubEmptyEn.localizedActionTitle(locale: en), "Scan QR code")
 
         let readySnap = WorkspaceSnapshot(

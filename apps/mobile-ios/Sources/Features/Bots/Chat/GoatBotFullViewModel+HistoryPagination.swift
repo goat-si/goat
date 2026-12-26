@@ -103,6 +103,7 @@ extension GoatBotFullViewModel {
         streamEpoch += 1
         let epoch = streamEpoch
         let stream = service.chatEvents(botID: canonicalServiceBotID(for: bot), chatID: chatID)
+        let connection = currentConnection()
         streamTask = Task { [weak self] in
             do {
                 for try await event in stream {
@@ -112,12 +113,12 @@ extension GoatBotFullViewModel {
                 }
                 // The stream has nothing more to say, but the chat is still open.
                 guard let self, captured == self.generation, epoch == self.streamEpoch, !Task.isCancelled else { return }
-                self.recoverChat(after: GoatBotRosterSyncing(), generation: captured)
+                self.recoverChat(after: GoatBotRosterSyncing(), generation: captured, startedOn: connection)
             } catch {
                 guard let self, captured == self.generation, epoch == self.streamEpoch,
                       !(error is CancellationError), !Task.isCancelled else { return }
                 self.showRecoveryBanner(error)
-                self.recoverChat(after: error, generation: captured)
+                self.recoverChat(after: error, generation: captured, startedOn: connection)
             }
         }
     }
@@ -363,11 +364,7 @@ extension GoatBotFullViewModel {
         if GoatBotRefusal.isRefusal(error) { return BotL10n.notPermitted(locale) }
         switch error {
         case GoatCoreError.environmentOffline(let name): return BotL10n.computerOffline(name, locale)
-        case GoatCoreError.rpcFailure(BotL10n.botUnavailable(Locale(identifier: "en"))): return BotL10n.botUnavailable(locale)
-        case GoatCoreError.rpcFailure(let message) where message.hasPrefix("Permission required to "):
-            // English names the action.
-            return GoatSupportedLocale.resolve(from: locale) == .en ? message : BotL10n.notPermitted(locale)
-        default: return nil
+        default: return GoatBotClientSentence.text(for: error, locale: locale)
         }
     }
 }

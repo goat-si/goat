@@ -690,7 +690,7 @@ struct ComposerContextChipsStripView: View {
                                 .contentShape(Rectangle().inset(by: -4))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(GoatL10n.isKoreanLocale(locale) ? "\(chip.label) 컨텍스트 제거" : "Remove \(chip.label) context")
+                        .accessibilityLabel(GoatL10n.sourceText("Remove \(chip.label) context", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     }
                     .padding(.leading, 8).padding(.trailing, 3).frame(height: 26)
                     .background(palette.recessedTray.color, in: Capsule())

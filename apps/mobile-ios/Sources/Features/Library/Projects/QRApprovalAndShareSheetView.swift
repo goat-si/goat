@@ -421,7 +421,7 @@ public struct QrApprovalSheetView: View {
                     .foregroundStyle(palette.foreground.color)
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
-            .accessibilityLabel("Close")
+            .accessibilityLabel(GoatL10n.sourceText("Close"))
         }
     }
 

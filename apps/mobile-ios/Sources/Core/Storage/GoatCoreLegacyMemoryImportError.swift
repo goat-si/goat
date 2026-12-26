@@ -15,7 +15,7 @@ public struct GoatCoreLegacyMemoryImportError: Error, Codable, Equatable, Sendab
     public init(issue: Issue, operationId: String? = nil, capacity: GoatCoreLegacyMemoryCapacityExceeded? = nil) {
         self.issue = issue; self.operationId = operationId; self.capacity = capacity
     }
-    public var errorDescription: String? { "Memory import failed (\(issue.rawValue))." }
+    public var errorDescription: String? { GoatL10n.sourceText("Memory import failed (\(issue.rawValue)).") }
     private enum CodingKeys: String, CodingKey, CaseIterable { case tag = "_tag", issue, operationId, capacity }
     private struct AnyKey: CodingKey {
         let stringValue: String

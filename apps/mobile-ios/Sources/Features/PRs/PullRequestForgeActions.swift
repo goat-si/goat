@@ -215,7 +215,7 @@ extension PullRequestDetailViewModel {
             showFeedback(done.string(locale), isError: false)
             return true
         } catch {
-            showFeedback(error.localizedDescription, isError: true)
+            showFeedback(PullRequestErrorText.message(error, locale: locale), isError: true)
             return false
         }
     }

@@ -223,7 +223,7 @@ public final class PullRequestsViewModel {
             return .error(message)
         }
         if !listErrors.isEmpty {
-            return .error(listErrors.joined(separator: "\n"))
+            return .error(listErrors.map { PullRequestErrorText.known($0) }.joined(separator: "\n"))
         }
         if environments.isEmpty && hasLoadedOnce {
             return .connectEnvironment
@@ -354,7 +354,7 @@ public final class PullRequestsViewModel {
                 return
             }
             guard gen == listGeneration else { return }
-            loadState = .failed(error.localizedDescription)
+            loadState = .failed(PullRequestErrorText.message(error))
         }
     }
 
@@ -396,13 +396,13 @@ public final class PullRequestsViewModel {
             let page = try await client.loadPullRequestList(request: request)
             guard gen == listGeneration else { return }
             applyPageLocally(page, appending: true)
-            if page.nextCursor != nil { loadMoreError = page.errors.first }
+            if page.nextCursor != nil { loadMoreError = page.errors.first.map { PullRequestErrorText.known($0) } }
             await syncAndFilterOffMainActor(replacingAll: false)
         } catch is CancellationError {
             return
         } catch {
             guard gen == listGeneration else { return }
-            loadMoreError = error.localizedDescription
+            loadMoreError = PullRequestErrorText.message(error)
         }
     }
 
@@ -487,7 +487,7 @@ public final class PullRequestsViewModel {
         } catch {
             activeAlert = PullRequestListAlert(
                 title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
-                message: error.localizedDescription
+                message: PullRequestErrorText.message(error)
             )
             return nil
         }
@@ -512,7 +512,7 @@ public final class PullRequestsViewModel {
         } catch {
             activeAlert = PullRequestListAlert(
                 title: GoatL10n.sourceText("Couldn't update this \(ForgeText.term(entry.changeRequestSingular))"),
-                message: error.localizedDescription
+                message: PullRequestErrorText.message(error)
             )
         }
     }

@@ -30,11 +30,11 @@ public final class DevicePreviewViewModel {
 
     /// DeviceStreamWebView.tsx: the viewer gets 15 s to start.
     public static let bootstrapTimeoutMs: UInt64 = 15_000
-    public static let bootstrapTimeoutMessage = "Device viewer could not start. Reconnect to try again."
-    public static let streamStoppedMessage = "Device viewer stopped. Reconnect to try again."
+    public static var bootstrapTimeoutMessage: String { GoatL10n.sourceText("Device viewer could not start. Reconnect to try again.") }
+    public static var streamStoppedMessage: String { GoatL10n.sourceText("Device viewer stopped. Reconnect to try again.") }
     /// DeviceStreamWebView.tsx:201-202 (onError, onHttpError).
-    public static let viewerLoadFailedMessage = "Device viewer could not load. Reconnect to try again."
-    public static let actionErrorMessage = "Could not send device action. Try again."
+    public static var viewerLoadFailedMessage: String { GoatL10n.sourceText("Device viewer could not load. Reconnect to try again.") }
+    public static var actionErrorMessage: String { GoatL10n.sourceText("Could not send device action. Try again.") }
 
     public let threadId: String
     public let isRemoteThread: Bool

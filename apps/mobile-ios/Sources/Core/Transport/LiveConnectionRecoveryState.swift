@@ -8,15 +8,19 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     struct CloseRecord { let socketID: String, code: UInt16, refusalReason: String? }
     struct Intervals {
         /// How long a foreground socket may stay silent before it is probed.
-        var heartbeat: TimeInterval = 20
-        var heartbeatProbeTimeout: TimeInterval = 8
+        var heartbeat: TimeInterval = LiveFastRecovery.heartbeat
+        var heartbeatProbeTimeout: TimeInterval = LiveFastRecovery.probeTimeout
+        /// When a read on screen gets no answer (`LiveGoatCoreClient+FastRecovery.swift`).
+        var stallDelay: TimeInterval = LiveFastRecovery.stallDelay
+        var slowProbeTimeout: TimeInterval = LiveFastRecovery.probeTimeout
+        var slowProbeSpacing: TimeInterval = LiveFastRecovery.slowProbeSpacing
         /// A dial younger than this survives a manual refresh, so repeated pulls cannot keep cancelling it.
         var freshDialGrace: TimeInterval = 3
         /// The longest a manual refresh holds its spinner.
         var settleDeadline: TimeInterval = 8
-        /// RN REMOTE_THREAD_RETRY_POLICY (packages/goat2-client/src/remoteThreadRecovery.ts): 1 s doubling to 30 s.
-        var threadRetryBase: TimeInterval = 1
-        var threadRetryMax: TimeInterval = 30
+        /// Sooner than RN REMOTE_THREAD_RETRY_POLICY (packages/goat2-client/src/remoteThreadRecovery.ts), which doubles 1 s to 30 s.
+        var threadRetryBase: TimeInterval = LiveFastRecovery.threadRetryBase
+        var threadRetryMax: TimeInterval = LiveFastRecovery.threadRetryMax
     }
 
     private struct Heard { let socketID: String, atNs: UInt64 }
@@ -31,6 +35,9 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     private var closeByEnv: [String: CloseRecord] = [:]
     private var heartbeatItem: DispatchWorkItem?
     private var heartbeatGeneration: UInt64 = 0
+    private var slowProbeAtNsByEnv: [String: UInt64] = [:]
+    /// Sockets closed in a row because a probe got no answer, and when the last one was.
+    private var probeClosuresByEnv: [String: (count: Int, atNs: UInt64)] = [:]
     private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var onlinePeersByEnv: [String: Set<String>] = [:]
     /// environment -> subscription id -> key ("threadId", or "nodeId::threadId" for a relayed one) of threads that caught up.
@@ -80,6 +87,43 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     }
 
     var hasHeartbeat: Bool { lock.withLock { heartbeatItem != nil } }
+
+    /// How long a probe waits. An answer queues behind a page that is still arriving, and only whole frames are heard, so on a slow
+    /// link a working socket can look dead. After a closure the next probe waits twice as long. A page that arrives does not change
+    /// that: a small one gets through where the large one behind it does not.
+    func probeTimeout(_ base: TimeInterval, environmentID: String, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> TimeInterval {
+        let closures = probeClosures(environmentID: environmentID, nowNs: nowNs)
+        guard closures > 0 else { return base }
+        return min(max(base, LiveFastRecovery.longestProbe), base * pow(2, Double(min(closures, 10))))
+    }
+
+    /// The sockets of this machine that probes closed in a row, each within the memory of the one before.
+    func probeClosures(environmentID: String, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Int {
+        lock.withLock { probeClosuresLocked(environmentID, nowNs) }
+    }
+
+    private func probeClosuresLocked(_ environmentID: String, _ nowNs: UInt64) -> Int {
+        guard let last = probeClosuresByEnv[environmentID],
+              nowNs &- last.atNs < UInt64(LiveFastRecovery.probeClosureMemory * 1_000_000_000) else { return 0 }
+        return last.count
+    }
+
+    func noteProbeClosure(environmentID: String, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        lock.withLock { probeClosuresByEnv[environmentID] = (probeClosuresLocked(environmentID, nowNs) + 1, nowNs) }
+    }
+
+    /// The app comes back to another connection, maybe on another network.
+    func forgetProbeClosures() { lock.withLock { probeClosuresByEnv = [:] } }
+
+    /// True when no slow read had this machine's socket asked within the spacing.
+    func claimSlowProbe(environmentID: String) -> Bool {
+        let now = DispatchTime.now().uptimeNanoseconds
+        return lock.withLock {
+            if let last = slowProbeAtNsByEnv[environmentID], now &- last < UInt64(intervals.slowProbeSpacing * 1_000_000_000) { return false }
+            slowProbeAtNsByEnv[environmentID] = now
+            return true
+        }
+    }
 
     // MARK: Why a socket closed
 

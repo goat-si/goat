@@ -382,8 +382,8 @@ public enum NewTaskProjectPickerModel {
         let environments = context?.environments ?? []
         if environments.isEmpty {
             return NewTaskProjectEmptyState(
-                title: GoatL10n.sourceText("Connect your hub"),
-                detail: GoatL10n.sourceText("Connect your hub before creating a task."),
+                title: DemoModeText.pairTitle.string(),
+                detail: DemoModeText.pairBeforeTask.string(),
                 isLoading: false
             )
         }

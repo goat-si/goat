@@ -51,6 +51,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
     private var drafts: [String: ComposerDraftRecord] = [:]
     private var writeScheduled = false, needsWriteRetry = false, pendingFlushAfterHydration = false, isHydrated = false, _hydrationFailed = false
     private var touchedKeysBeforeHydration: Set<String> = []
+    private var writesPaused = false
     private var _lastWriteError, _attachmentError: String?
     private var pinnedAttachmentIDs: [String: [String: Int]] = [:]
 
@@ -213,7 +214,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     private func hydrateFromDisk(async: Bool) {
         var loaded: [String: ComposerDraftRecord] = [:]; var readError: String?
-        do { loaded = try readDrafts() } catch { readError = "Composer drafts could not be read: \(error.localizedDescription)" }
+        do { loaded = try readDrafts() } catch { readError = GoatL10n.sourceText("Composer drafts could not be read: \(error.localizedDescription)") }
         let (hydratedKeys, shouldFlush) = lock.withLock { () -> ([String], Bool) in
             if let readError {
                 _hydrationFailed = true; _lastWriteError = readError; isHydrated = true
@@ -383,12 +384,14 @@ public final class ComposerDraftStore: @unchecked Sendable {
     private func performFlush() {
         enum Snap { case deferHydration, failed, ready([String: ComposerDraftRecord]) }
         writeLock.withLock {
+            guard !lock.withLock({ if writesPaused { writeScheduled = false }; return writesPaused }) else { return }
             retryFailedHydration()
             let snap: Snap = lock.withLock {
                 writeScheduled = false
                 if backgroundIO && !isHydrated { pendingFlushAfterHydration = true; return .deferHydration }
                 if _hydrationFailed {
-                    needsWriteRetry = true; _lastWriteError = "Composer drafts were not saved because the existing drafts file could not be read."
+                    needsWriteRetry = true
+                    _lastWriteError = GoatL10n.sourceText("Composer drafts were not saved because the existing drafts file could not be read.")
                     return .failed
                 }
                 return .ready(drafts)
@@ -405,11 +408,37 @@ public final class ComposerDraftStore: @unchecked Sendable {
                     try enc.encode(FileShape(version: Self.schemaVersion, drafts: clean)).write(to: fileURL, options: .atomic)
                     lock.withLock { needsWriteRetry = false; _lastWriteError = nil }
                 } catch {
-                    lock.withLock { needsWriteRetry = true; _lastWriteError = "Composer drafts could not be saved: \(error.localizedDescription)" }
+                    let message = GoatL10n.sourceText("Composer drafts could not be saved: \(error.localizedDescription)")
+                    lock.withLock { needsWriteRetry = true; _lastWriteError = message }
                 }
                 postErrorChange()
             }
         }
+    }
+
+    /// Writes what is waiting, and returns once it is on disk.
+    func flushAndWait() {
+        flushIfPending()
+        if backgroundIO { ioQueue.sync {} }
+    }
+
+    /// Returns once no write runs. The file belongs to the caller until `reloadAndResumeWrites` (the end of Demo Mode).
+    func pauseWrites() {
+        writeLock.withLock { lock.withLock { writesPaused = true } }
+        if backgroundIO { ioQueue.sync {} }
+    }
+
+    /// Forgets what is in memory and reads the file again.
+    func reloadAndResumeWrites() {
+        writeLock.withLock {
+            lock.withLock {
+                drafts = [:]; pinnedAttachmentIDs = [:]; touchedKeysBeforeHydration = []
+                writeScheduled = false; needsWriteRetry = false; pendingFlushAfterHydration = false
+                isHydrated = false; _hydrationFailed = false; _lastWriteError = nil; _attachmentError = nil
+                writesPaused = false
+            }
+        }
+        if backgroundIO { ioQueue.async { [weak self] in self?.hydrateFromDisk(async: true) } } else { hydrateFromDisk(async: false) }
     }
 
     private func safeComponent(_ v: String) -> String { v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? String(v.hashValue) }
@@ -429,7 +458,10 @@ public final class ComposerDraftStore: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
             try FileManager.default.copyItem(at: src, to: target)
             return ComposerDraftRecord.Attachment(item, localURI: target.absoluteString)
-        } catch { onError("A draft attachment could not be saved: \(error.localizedDescription)"); return ComposerDraftRecord.Attachment(item) }
+        } catch {
+            onError(GoatL10n.sourceText("A draft attachment could not be saved: \(error.localizedDescription)"))
+            return ComposerDraftRecord.Attachment(item)
+        }
     }
 
     private func pruneDirectory(key: String, keepingIDs ids: Set<String>) {

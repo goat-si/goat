@@ -42,7 +42,7 @@ struct SettingsBotProfileSection: View {
     @State private var choosingPhoto = false
     #endif
     var body: some View {
-        Section("Profile") {
+        Section(GoatL10n.sourceText("Profile", locale: copyLocale)) {
             if let snapshot = model.snapshot {
                 if let main = snapshot.bots.first(where: { $0.isMain }) {
                     Button {
@@ -67,34 +67,34 @@ struct SettingsBotProfileSection: View {
                                 Text(main.name)
                             }
                             Spacer()
-                            Text(SettingsBotProfileRow.value(snapshot: snapshot, loadFailed: false))
+                            Text(SettingsBotProfileRow.value(snapshot: snapshot, loadFailed: false, locale: copyLocale))
                         }
                     }.disabled(!snapshot.connected || !snapshot.writable || model.busy)
                     .sheet(isPresented: $editing) {
                         let original = editBaseline ?? main
                         NavigationStack {
                             Form {
-                                TextField("Name", text: $name)
+                                TextField(GoatL10n.sourceText("Name", locale: copyLocale), text: $name)
                                     .onChange(of: name) { _, value in if value.count > 64 { name = String(value.prefix(64)) } }
-                                Text("Changes reach the bot when it starts its next conversation session.").font(.footnote)
-                                Picker(GoatL10n.sourceText("Runtime mode"), selection: $runtimeMode) {
+                                Text(GoatL10n.sourceText("Changes reach the bot when it starts its next conversation session.", locale: copyLocale)).font(.footnote)
+                                Picker(GoatL10n.sourceText("Runtime mode", locale: copyLocale), selection: $runtimeMode) {
                                     Text(ComposerRuntimeMode.approvalRequired.label).tag("approval-required")
                                     Text(ComposerRuntimeMode.autoAcceptEdits.label).tag("auto-accept-edits")
                                     Text(ComposerRuntimeMode.auto.label).tag("auto")
                                     Text(ComposerRuntimeMode.fullAccess.label).tag("full-access")
                                 }
-                                Toggle("Final confirmation before external actions", isOn: $finalConfirm)
-                                Text("Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.").font(.footnote)
-                                TextField("Purpose", text: $purpose, axis: .vertical)
+                                Toggle(GoatL10n.sourceText("Final confirmation before external actions", locale: copyLocale), isOn: $finalConfirm)
+                                Text(GoatL10n.sourceText("Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.", locale: copyLocale)).font(.footnote)
+                                TextField(GoatL10n.sourceText("Purpose", locale: copyLocale), text: $purpose, axis: .vertical)
                                     .onChange(of: purpose) { _, value in if value.count > 4000 { purpose = String(value.prefix(4000)) } }
                                 if snapshot.supportsInstructions {
-                                    TextField("Instructions", text: $instructions, axis: .vertical)
+                                    TextField(GoatL10n.sourceText("Instructions", locale: copyLocale), text: $instructions, axis: .vertical)
                                         .onChange(of: instructions) { _, value in if value.count > 16_384 { instructions = String(value.prefix(16_384)) } }
                                 }
-                                Picker("Face", selection: Binding(get: { avatar }, set: { value in
+                                Picker(GoatL10n.sourceText("Face", locale: copyLocale), selection: Binding(get: { avatar }, set: { value in
                                     avatar = value; clearAvatarImage = true; avatarPath = nil
                                 })) {
-                                    ForEach(SettingsBotAvatarOptions.faces, id: \.self) { face in Text(face.capitalized).tag(face) }
+                                    ForEach(SettingsBotAvatarOptions.faces, id: \.self) { face in Text(faceName(face)).tag(face) }
                                 }
                                 if let path = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL) {
                                     SettingsBotAvatarPreview(model: model, path: path, size: 80, crop: crop)
@@ -103,15 +103,15 @@ struct SettingsBotProfileSection: View {
                                     SettingsBotFace(avatar: avatar, color: color, size: 80, isPreview: true).padding(.vertical, 12)
                                 }
                                 if (original.avatarImageURL != nil && !clearAvatarImage) || avatarPath != nil {
-                                    Picker("Image crop", selection: $crop) {
-                                        Text("Circle").tag("circle"); Text("Rounded").tag("rounded"); Text("Square").tag("square")
+                                    Picker(GoatL10n.sourceText("Image crop", locale: copyLocale), selection: $crop) {
+                                        Text(GoatL10n.sourceText("Circle", locale: copyLocale)).tag("circle"); Text(GoatL10n.sourceText("Rounded", locale: copyLocale)).tag("rounded"); Text(GoatL10n.sourceText("Square", locale: copyLocale)).tag("square")
                                     }
-                                    Button("Use animated face") { clearAvatarImage = true; avatarPath = nil }
+                                    Button(GoatL10n.sourceText("Use animated face", locale: copyLocale)) { clearAvatarImage = true; avatarPath = nil }
                                 }
                                 #if os(iOS)
                                 if snapshot.supportsAvatarUpload {
                                     Button { choosingPhoto = true } label: {
-                                        Label(avatarPath == nil ? "Choose photo" : "Photo selected", systemImage: "photo")
+                                        Label(avatarPath == nil ? GoatL10n.sourceText("Choose photo", locale: copyLocale) : GoatL10n.sourceText("Photo selected", locale: copyLocale), systemImage: "photo")
                                     }.disabled(model.busy)
                                     .sheet(isPresented: $choosingPhoto) {
                                         SettingsBotPhotoPicker { data in
@@ -129,25 +129,26 @@ struct SettingsBotProfileSection: View {
                                     get: { avatarPath }, set: { value in avatarPath = value; if value != nil { clearAvatarImage = false } }
                                 ))
                                 if snapshot.supportsColor {
-                                    Picker("Color", selection: Binding(
+                                    Picker(GoatL10n.sourceText("Color", locale: copyLocale), selection: Binding(
                                         get: { color.map(SettingsBotColorOption.selection) }, set: { color = $0 }
                                     )) {
-                                        Text("Neutral").tag(Optional<String>.none)
+                                        Text(GoatL10n.sourceText("Neutral", locale: copyLocale)).tag(Optional<String>.none)
                                         if let color, SettingsBotColorOption.preset(for: color) == nil {
-                                            Text("Custom").tag(Optional(color))
+                                            Text(GoatL10n.sourceText("Custom", locale: copyLocale)).tag(Optional(color))
                                         }
                                         ForEach(SettingsBotColorOption.all, id: \.value) { option in
-                                            Text(option.name).tag(Optional(option.value))
+                                            Text(BotL10n.faceColor(option.name, copyLocale)).tag(Optional(option.value))
                                         }
                                     }.disabled(model.busy)
                                 }
-                                if let error = model.error { Text(error) }
+                                if let error = model.error { Text(SettingsBotSentence.text(error, locale: copyLocale)) }
                             }
-                                .navigationTitle("Edit profile")
+                                .navigationTitle(GoatL10n.sourceText("Edit profile", locale: copyLocale))
+                                .modifier(AIDataConsentPrompt(scope: model.aiDataScope))
                                 .toolbar {
-                                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = false } }
+                                    ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.sourceText("Cancel", locale: copyLocale)) { editing = false } }
                                     ToolbarItem(placement: .confirmationAction) {
-                                        Button("Save") {
+                                        Button(GoatL10n.sourceText("Save", locale: copyLocale)) {
                                             Task {
                                                 let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
                                                 let cleanPurpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -183,13 +184,18 @@ struct SettingsBotProfileSection: View {
         }
     }
 
+    /// English keeps the short names of this picker, such as "Tri".
+    private func faceName(_ face: String) -> String {
+        GoatSupportedLocale.resolve(from: copyLocale) == .en ? face.capitalized : BotL10n.faceShape(face, fallback: face.capitalized, copyLocale)
+    }
+
     /// RN keeps the Profile row with no main bot, while loading and after a failed read: "GOAT Bot", disabled,
     /// with the reason as its value (SettingsGoatBotRouteScreen.tsx:369-390).
     private func unstartedRow(snapshot: SettingsBotProfileSnapshot?, loadFailed: Bool) -> some View {
         HStack {
             Label("GOAT Bot", systemImage: "person.crop.circle")
             Spacer()
-            Text(SettingsBotProfileRow.value(snapshot: snapshot, loadFailed: loadFailed))
+            Text(SettingsBotProfileRow.value(snapshot: snapshot, loadFailed: loadFailed, locale: copyLocale))
         }
         .disabled(true)
     }

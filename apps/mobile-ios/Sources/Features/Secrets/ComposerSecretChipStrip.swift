@@ -100,7 +100,7 @@ enum SecretAnswerText {
     static func withoutKeys(_ text: String) -> String { ComposerSecretScanner.replacingSecrets(in: text) { $0.suggestedName } }
 }
 
-/// The two steps before a key goes out as text. Every composer uses this one.
+/// The two steps before a key goes out as text. Every composer uses this one, so it also asks before the first message to an AI provider.
 struct SecretTextWarning: ViewModifier {
     let scope: String
     /// Whether the key can stay on this phone as a chip. Composers without chips can only take it out of the text.
@@ -113,6 +113,7 @@ struct SecretTextWarning: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .modifier(AIDataConsentPrompt(scope: scope))
             .alert(SecretVaultL10n.pasteWarningTitle(), isPresented: shows(.found)) {
                 Button(keepsPrivate ? SecretVaultL10n.pick("비공개로 두기", "Keep private") : SecretVaultL10n.pick("키 지우기", "Remove the key")) {
                     state.dismissWarning(scope)

@@ -102,7 +102,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
                   "fileTtlSeconds": (intake["routeTrust"] as? [String: Any])?["fileTtlSeconds"] ?? NSNull(),
               ]),
               let route = details.route
-        else { throw GoatCoreError.rpcFailure(message: "The machine sent an unreadable connection report.") }
+        else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The machine sent an unreadable connection report.")) }
         // Only the site is read here. Keys and the machine id stay in the raw offer, which the shared Rust code checks.
         let offer = intake["offer"] as? [String: Any]
         let meta = offer?["meta"] as? [String: Any]

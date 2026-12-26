@@ -130,7 +130,7 @@ struct ReviewHunkNoticeBar: View {
                         .goatMinTouchTarget()
                 }
             case .failed(let message):
-                Text(message)
+                Text(ThreadReviewHunkL10n.displayedError(message, locale: locale))
                     .font(.subheadline)
                     .foregroundStyle(palette.danger.color)
                     .fixedSize(horizontal: false, vertical: true)

@@ -226,9 +226,7 @@ extension LiveGoatCoreClient {
         var modelsByHost: [String: [GoatNoteWorkModelOption]] = [:]
         for host in hosts {
             let catalog = allModels[host.id]
-            modelsByHost[host.id] = (catalog?.models ?? []).map {
-                GoatNoteWorkModelOption(id: $0.id, label: $0.displayName, providerLabel: $0.providerLabel)
-            }
+            modelsByHost[host.id] = (catalog?.models ?? []).map(GoatNoteWorkModelOption.init)
         }
         return GoatNoteWorkTargetsSnapshot(hosts: hosts, projectsByHost: projectsByHost, modelsByHost: modelsByHost)
     }
@@ -271,7 +269,7 @@ extension LiveGoatCoreClient {
                 return true
             }
         }
-        let lower = error.localizedDescription.lowercased()
+        let lower = error.englishDescription.lowercased()
         return lower.contains("noteconflicterror") || lower.contains("changed on the hub") || lower.contains("changed_on_disk")
     }
 
@@ -302,7 +300,7 @@ extension LiveGoatCoreClient {
                 || msg.contains("method not found")
                 || msg.contains("not supported")
         }
-        let desc = error.localizedDescription.lowercased()
+        let desc = error.englishDescription.lowercased()
         return desc.contains("not a valid client frame")
             || desc.contains("unknown variant")
             || desc.contains("unknown method")

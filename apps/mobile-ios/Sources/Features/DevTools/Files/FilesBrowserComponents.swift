@@ -100,7 +100,12 @@ struct NewFolderSheet: View {
                     .disabled(viewModel.isCreatingFolder)
                     .onChange(of: name) { _, _ in viewModel.clearFolderError() }
                 Text(GoatL10n.sourceText("Use / for nested folders, like a/b.")).font(.caption)
-                if let error = viewModel.folderError { Text(error).foregroundStyle(palette.danger.color) }
+                if let error = viewModel.folderError {
+                    let start = initialName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Text(error == "Type the new folder's name after \(start)."
+                         ? GoatL10n.sourceText("Type the new folder's name after \(start).") : error)
+                        .foregroundStyle(palette.danger.color)
+                }
                 Button {
                     Task { if await viewModel.createFolder(name, startPath: initialName) { dismiss() } }
                 } label: {

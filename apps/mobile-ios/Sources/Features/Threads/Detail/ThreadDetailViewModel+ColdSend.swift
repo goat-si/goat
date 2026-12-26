@@ -27,7 +27,7 @@ extension ThreadDetailViewModel {
         // These need the thread itself.
         guard ComposerSideChatCommand.parse(rawDraft) == nil,
               resolveTypedSlashIntercept(text: rawDraft, attachmentCount: attachments.count) == nil else {
-            sendErrorMessage = "Cannot send while thread is not loaded."
+            sendErrorMessage = GoatL10n.sourceText("Cannot send while thread is not loaded.")
             return false
         }
         guard isComputerConnected || !keepsSecretsOutOfOutbox(outgoingSecretIDs) else {

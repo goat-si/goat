@@ -14,9 +14,9 @@ final class Build26PullRequestTextTests: XCTestCase {
             "PullRequestActivityContentView", "PullRequestGuideView", "PRReviewDiscussionModels", "PRInlineReviewSheets",
             "PullRequestDetailView", "PullRequestDetailViewModel", "PullRequestNumberFormatting",
         ]
-        // Words inside a call that shows or speaks them. Prompts for an agent and code samples are not shown.
+        // Words inside a call that shows or speaks them. sourceText( looks its words up in the catalog. Prompts for an agent and code samples are not shown.
         let shown = try NSRegularExpression(pattern:
-            #"(?:Text|Label|Button|Picker|PrimaryButton|SecondaryButton|accessibilityLabel|showFeedback)\(\s*(?:[^"()]*\?\s*)?"[^"]*[A-Za-z]{3,}"#
+            #"(?:(?<!source)Text|Label|Button|Picker|PrimaryButton|SecondaryButton|accessibilityLabel|showFeedback)\(\s*(?:[^"()]*\?\s*)?"[^"]*[A-Za-z]{3,}"#
                 + #"|(?:title|message|confirmTitle|fallback|label|roleLabel): "[^"]*[A-Za-z]{3,}|return "[^"]*[A-Z][a-z]{3,}"#
         )
         var screens = try files.map { file in

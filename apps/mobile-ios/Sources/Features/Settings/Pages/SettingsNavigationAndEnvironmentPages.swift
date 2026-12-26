@@ -25,10 +25,6 @@ public struct SettingsNavigationPage: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKorean: Bool {
-        GoatL10n.isKoreanLocale(effectiveLocale)
-    }
-
     public var body: some View {
         SettingsInsetList(title: SettingsRouteName.settingsNavigation.localizedTitle(locale: effectiveLocale)) {
             Section {
@@ -43,7 +39,7 @@ public struct SettingsNavigationPage: View {
                             Text(GoatL10n.string(tab.titleKey, locale: effectiveLocale))
                                 .goatFont(.body)
                                 .foregroundStyle(palette.foreground.color)
-                            Text(isKorean ? "탭 \(index + 1)" : "Tab \(index + 1)")
+                            Text(GoatL10n.sourceText("Tab \(index + 1)", locale: effectiveLocale))
                                 .goatFont(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -52,15 +48,13 @@ public struct SettingsNavigationPage: View {
                     .listRowBackground(palette.card.color)
                 }
             } header: {
-                Text(isKorean ? "탭 순서" : "Tab order")
+                Text(GoatL10n.sourceText("Tab order", locale: effectiveLocale))
                     .goatFont(.caption, emphasized: true)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)
             } footer: {
                 Text(
-                    isKorean
-                        ? "설정을 포함해 섹션이 여섯 개 이상일 때 탭 사용자 지정을 사용할 수 있어요."
-                        : "Tab customization becomes available when there are six sections, including Settings."
+                    GoatL10n.sourceText("Tab customization becomes available when there are six sections, including Settings.", locale: effectiveLocale)
                 )
                 .goatFont(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -112,7 +106,7 @@ public struct SettingsEnvironmentControlsPage: View {
                 writableContent(serverModel)
             } else {
                 Section {
-                    Text("Select a connected environment to manage these host settings.")
+                    Text(GoatL10n.sourceText("Select a connected environment to manage these host settings.", locale: effectiveLocale))
                         .goatFont(.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .listRowBackground(palette.card.color)
@@ -129,7 +123,7 @@ public struct SettingsEnvironmentControlsPage: View {
                 set: { if !$0 { serverModel?.allowedAppErrorAlert = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { serverModel?.allowedAppErrorAlert = nil }
+            Button(GoatL10n.sourceText("OK", locale: effectiveLocale), role: .cancel) { serverModel?.allowedAppErrorAlert = nil }
         } message: {
             Text(serverModel?.allowedAppErrorAlert?.message ?? "")
         }
@@ -150,7 +144,7 @@ public struct SettingsEnvironmentControlsPage: View {
             Section {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Loading host settings…")
+                    Text(GoatL10n.sourceText("Loading host settings…", locale: effectiveLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -158,7 +152,7 @@ public struct SettingsEnvironmentControlsPage: View {
             }
         } else if !model.hasConnectedSelection {
             Section {
-                Text("Use the filter above to select a connected environment.")
+                Text(GoatL10n.sourceText("Use the filter above to select a connected environment.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.card.color)
@@ -176,7 +170,7 @@ public struct SettingsEnvironmentControlsPage: View {
                 }
             } else if !model.canWriteSettings {
                 Section {
-                    Text("This phone has read-only access for settings on the selected computer.")
+                    Text(GoatL10n.sourceText("This phone has read-only access for settings on the selected computer.", locale: effectiveLocale))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .listRowBackground(palette.card.color)
