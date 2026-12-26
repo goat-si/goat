@@ -743,6 +743,39 @@ export function withLongBotAnswer(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Verification scene "bot-reply-group" (owner 2026-12-26): one group of replies that hold a table, code and plain words, then the
+ * short group whose second reply holds a list and a quote (e2e/bot-reply-group.spec.ts). */
+export function withBotReplyGroup(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-reviewer"];
+  if (!t) return w;
+  const exchange = (run: string, minute: number, question: string, replies: readonly string[]) => {
+    const when = at(15, minute);
+    t.lines.push(
+      line(0, when, userIn("in-" + run, question)),
+      line(0, when, { type: "run.started", runId: run, inputIds: ["in-" + run], generation: 1, engineRef: null }),
+      ...replies.map((text, i) => line(0, when, say("t-reviewer", run, run + "-" + i, when, text))),
+      line(0, when, { type: "run.finished", runId: run, outcome: "completed" }),
+    );
+  };
+  exchange("run-g1", 8, "What changed since the last deploy?", [
+    "Two services changed.",
+    "| Service | From | To |\n| --- | --- | --- |\n| API | 2.4.0 | 2.4.1 |\n| Worker | 1.9.2 | 1.9.3 |",
+    "```sh\ngoat deploy staging --version 2.4.1\n```",
+    "The web app did not change.",
+  ]);
+  exchange("run-g2", 9, "Is staging healthy?", [
+    "Checking staging now.",
+    "Staging runs `2.4.1` and every health check passes:\n\n- **API**: 200 in 41 ms\n- **Worker queue**: empty\n\n> The last alert closed at 14:52.",
+    "Nothing else needs you.",
+  ]);
+  // No open question, so Reply is free to use.
+  t.lines = t.lines.filter((l) => l.type !== "request.opened" && !(l.type === "item.completed" && l.item.type === "user_input_request"));
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.card = { ...t.card, status: "idle", appliedSeq: t.lines.length, needsYou: null };
+  delete t.card.activeRunId;
+  return w;
+}
+
 /** Verification scene "bot-file-links" (owner bug 2026-12-11): the Reviewer bot answers with links to a folder and files
  * outside its workspace, as a bot does after writing notes under the person's documents (e2e/bot-file-links.spec.ts), a
  * file:// link to a line range, and the study guide it saved as an artifact (e2e/bot-panel-links.spec.ts, owner 2026-12-12). */

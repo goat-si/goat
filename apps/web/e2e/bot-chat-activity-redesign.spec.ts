@@ -12,7 +12,7 @@ async function saveShot(page: Page, name: string) {
 }
 
 for (const scheme of ["dark", "light"] as const) {
-  test(`bot chat right-side hover actions & redesigned activity drawer (${scheme})`, async ({ page }) => {
+  test(`bot chat message actions & redesigned activity drawer (${scheme})`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
     await page.goto("/?fake=2R-1");
@@ -20,18 +20,13 @@ for (const scheme of ["dark", "light"] as const) {
       scheme === "dark",
     );
 
-    // 1. Bot bubble hover actions attach cleanly to the right side with zero bottom meta bloat.
+    // 1. An answer that ends its group shows its actions under the bubble, without hover.
     const answer = page.locator(ANSWER_ROW).first();
     await expect(answer).toBeVisible();
     const actions = answer.locator('[data-bot-slot="actions"]');
     await expect(actions).toHaveCount(1);
 
-    // Move pointer away first so we assert rest state (opacity 0).
     await page.mouse.move(10, 10);
-    await expect.poll(() => actions.evaluate((el) => Number(getComputedStyle(el).opacity))).toBe(0);
-
-    // Hover the bot message row -> right-side actions reveal beside the bubble.
-    await answer.hover();
     await expect.poll(() => actions.evaluate((el) => Number(getComputedStyle(el).opacity))).toBe(1);
 
     const geometry = await answer.evaluate((row, bubbleSel) => {
@@ -43,9 +38,8 @@ for (const scheme of ["dark", "light"] as const) {
       return { bubble, slot, v1MetaHidden, titles };
     }, BUBBLE);
 
-    expect(geometry.slot.left).toBeGreaterThanOrEqual(geometry.bubble.right - 1);
-    expect(geometry.slot.top).toBeGreaterThanOrEqual(geometry.bubble.top - 2);
-    expect(geometry.slot.bottom).toBeLessThanOrEqual(geometry.bubble.bottom + 2);
+    expect(geometry.slot.top).toBeGreaterThanOrEqual(geometry.bubble.bottom - 1);
+    expect(geometry.slot.bottom).toBeLessThanOrEqual(geometry.bubble.bottom + 32);
     expect(geometry.v1MetaHidden).toBe(true);
     expect(geometry.titles).toBe(0);
     await expect(actions.locator("button[data-bot-copy]")).toBeVisible();
@@ -53,6 +47,7 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(actions.locator("[data-bot-time]")).toBeVisible();
 
     // Verify compact 2-line task rows in the Activity panel.
+    await expect(page.locator("[data-task-subline]").first()).toBeVisible();
     const sublineHeights = await page.locator("[data-task-subline]").evaluateAll((els) =>
       els.map((el) => el.getBoundingClientRect().height),
     );

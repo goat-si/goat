@@ -206,7 +206,7 @@ describe("BotChat message actions and reply quote (RM-05)", () => {
     expect(transport.sent.find((f) => f.type === "send_input")).not.toHaveProperty("quotedMessage");
   });
 
-  it("Copy and Reply mount as right-side hover icon actions on every bot bubble and hide v1's bottom meta row", async () => {
+  it("Copy and Reply mount on the last bubble of a group, a menu on the ones before it, and v1's bottom meta row is hidden", async () => {
     const { transport, host } = await openBotChat();
     act(() => {
       // A running turn: v1 shows its earlier answers without a meta row.
@@ -236,10 +236,13 @@ describe("BotChat message actions and reply quote (RM-05)", () => {
     const last = row(host, "msg-2");
     const v1Copy = last.querySelector('button[aria-label="Copy message"]:not([data-bot-copy])');
     expect(v1Copy).not.toBeNull();
-    // v1's bottom meta container is tagged for hiding; unified right-side actions carry both Copy and Reply.
+    // v1's bottom meta container is tagged for hiding; the bot chat's own actions carry both Copy and Reply.
     expect(v1Copy?.parentElement?.hasAttribute("data-bot-v1-meta")).toBe(true);
     expect(last.querySelector('[data-bot-slot="actions"] button[data-bot-copy]')).not.toBeNull();
     expect(last.querySelector('[data-bot-slot="actions"] button[data-bot-reply]')).not.toBeNull();
+    // The first bubble now has another of its group under it: one menu button instead of the row.
+    const earlier = row(host, "msg-1").querySelector('[data-bot-slot="actions"]')!;
+    expect([...earlier.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual(["Message actions"]);
   });
 });
 
@@ -259,10 +262,11 @@ describe("BotChat proactive messages", () => {
     // The buttons a person can reach: v1's own meta buttons are hidden by the bot chat (data-bot-v1-meta).
     const buttons = (id: string) =>
       [...row(host, id).querySelectorAll("button")].filter((button) => !button.closest("[data-bot-v1-meta]")).map((button) => button.getAttribute("aria-label") ?? button.textContent);
-    const usual = buttons("msg-1");
-    expect(usual).toEqual(["Copy this message", "Reply to this message"]);
+    // Three replies in a row: a menu on the first two, Copy and Reply on the last.
+    expect(buttons("msg-1")).toEqual(["Message actions"]);
+    expect(buttons("notify:2")).toEqual(["Message actions"]);
+    expect(buttons("notify:3")).toEqual(["Copy this message", "Reply to this message"]);
     for (const id of ["notify:2", "notify:3"]) {
-      expect(buttons(id)).toEqual(usual);
       expect(row(host, id).querySelector('a[href="https://github.com/goat-si/goat/pull/4812"]')?.textContent).toContain("PR #4812");
     }
   });
@@ -279,12 +283,11 @@ describe("BotChat unread jump pill (RM-11)", () => {
     expect(pill?.textContent).toContain("2 new messages");
     expect(row(host, "msg-2").querySelector("[data-bot-unread-divider]")).not.toBeNull();
     expect(row(host, "msg-3").querySelector("[data-bot-unread-divider]")).toBeNull();
-    // The divider sits above the answer; the answer keeps its own right-side hover actions slot.
+    // The divider sits above the answer; the answer keeps its own actions, a menu because another reply follows it.
     await flush();
     const marked = row(host, "msg-2");
     expect(marked.querySelector('[data-bot-slot="divider"] button')).toBeNull();
-    expect(marked.querySelectorAll('[data-bot-slot="actions"] button[data-bot-reply]').length).toBe(1);
-    expect(marked.querySelector('[data-bot-slot="actions"] button[data-bot-copy]')).not.toBeNull();
+    expect(marked.querySelectorAll('[data-bot-slot="actions"] button[data-bot-message-menu]').length).toBe(1);
 
     act(() => pill?.querySelector<HTMLButtonElement>("button[data-bot-unread-jump]")?.click());
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
