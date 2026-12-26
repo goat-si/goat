@@ -1150,19 +1150,22 @@ fn helper_handles_abandoned_request_then_recycle_and_eof_without_failure() {
     assert!(err.is_err());
     assert_eq!(backend.consecutive_failures(), 0);
 
-    // Wait until the worker finishes id=2 (with `recycling: true`) and exits cleanly (code 0).
-    wait_for("slow_then_recycle exit", Duration::from_secs(20), || {
-        process_gone(pid)
-    });
-
-    // `is_loaded` must drain events first, settle id=2, see `recycling: true`, and transition
-    // cleanly without incrementing failure count.
-    assert!(!backend.is_loaded());
+    // Wait until the worker finishes id=2 (with `recycling: true`), exits cleanly (code 0), and
+    // `is_loaded()` drains events, settles id=2, reaps the worker, and transitions cleanly without
+    // incrementing failure count.
+    wait_for(
+        "slow_then_recycle to settle and unload cleanly",
+        Duration::from_secs(20),
+        || !backend.is_loaded(),
+    );
     assert_eq!(
         backend.consecutive_failures(),
         0,
         "settled abandoned request + clean recycle must not record a failure"
     );
+    wait_for("slow_then_recycle reaped", Duration::from_secs(20), || {
+        process_gone(pid)
+    });
 }
 
 #[cfg(target_os = "linux")]

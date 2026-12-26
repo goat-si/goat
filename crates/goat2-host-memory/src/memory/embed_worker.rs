@@ -317,7 +317,6 @@ where
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        last_activity = Instant::now();
         needs_idle_trim = true;
         let (mut response, is_embed) = match serde_json::from_slice::<Request>(&line) {
             Ok(request) => {

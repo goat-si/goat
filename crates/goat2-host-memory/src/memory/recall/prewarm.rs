@@ -572,7 +572,7 @@ mod tests {
         let svc = MemoryService::open(tmp.path().to_path_buf(), "dev-pressure", true, false)
             .expect("open");
         svc.write_file(goat2_memory::EditRequest {
-            path: "projects/alpha.md".to_owned(),
+            path: "concepts/alpha.md".to_owned(),
             content: "# Alpha\n\n## Current\n- Build pipeline runs nightly deploy checks.\n"
                 .to_owned(),
             base_revision: None,
