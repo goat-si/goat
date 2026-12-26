@@ -5,7 +5,9 @@ use serde_json::{Map, Value};
 use super::actions::InboxRequestFacts;
 use super::fleet::InboxReadiness;
 use super::{InboxRequestKind, is_codex_hooks, is_owner_only_request};
-use crate::feed_projection::requests::{parse_approval_options, project_inbox_object};
+use crate::feed_projection::requests::{
+    parse_approval_options, project_inbox_object, resolve_inbox_approval_exact,
+};
 use crate::indexes::js_trim;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +113,14 @@ pub(super) fn read(item: &Value) -> Option<Record> {
     } else {
         InboxReadiness::NeedsLoading
     };
+    let pending_item = pending
+        .and_then(|pending| pending.get("item"))
+        .and_then(Value::as_object);
+    let dock_item = object
+        .get("dock")
+        .and_then(Value::as_object)
+        .and_then(|dock| dock.get("item"))
+        .and_then(Value::as_object);
     let machine = object.get("machine").and_then(Value::as_object);
     Some(Record {
         title: trimmed(object, "title").unwrap_or_default(),
@@ -128,6 +138,8 @@ pub(super) fn read(item: &Value) -> Option<Record> {
             .collect(),
             has_options: has_entries(Some(object), "options"),
             secret_kind: None,
+            exact: kind == InboxRequestKind::Approval
+                && resolve_inbox_approval_exact(approval, pending_item, dock_item),
         },
         routed_to_parent: trimmed(object, "routedTo").as_deref() == Some("parent"),
         item_id,

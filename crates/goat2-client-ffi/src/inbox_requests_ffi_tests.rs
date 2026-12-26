@@ -234,3 +234,141 @@ fn refused_input_is_an_error_and_an_escalation_is_never_sent() {
         FfiInboxAnswerFailure::Closed
     );
 }
+
+#[test]
+fn p1_3_ffi_inbox_open_requests_and_fleet_preserve_approval_exact() {
+    let lines = json!([
+        {
+            "seq": 1,
+            "type": "request.opened",
+            "requestId": "req-false",
+            "runId": "run-1",
+            "itemId": "it-false",
+            "kind": "approval",
+            "summary": "Run unsandboxed command"
+        },
+        {
+            "seq": 2,
+            "type": "item.completed",
+            "runId": "run-1",
+            "item": {
+                "id": "it-false",
+                "type": "approval_request",
+                "requestId": "req-false",
+                "requestKind": "command",
+                "prompt": "cargo test",
+                "exact": false
+            }
+        },
+        {
+            "seq": 3,
+            "type": "request.opened",
+            "requestId": "req-true",
+            "runId": "run-1",
+            "itemId": "it-true",
+            "kind": "approval",
+            "summary": "Run exact command"
+        },
+        {
+            "seq": 4,
+            "type": "item.completed",
+            "runId": "run-1",
+            "item": {
+                "id": "it-true",
+                "type": "approval_request",
+                "requestId": "req-true",
+                "requestKind": "command",
+                "prompt": "cargo test",
+                "exact": true
+            }
+        },
+        {
+            "seq": 5,
+            "type": "request.opened",
+            "requestId": "req-legacy",
+            "runId": "run-1",
+            "itemId": "it-legacy",
+            "kind": "approval",
+            "summary": "Legacy host without exact"
+        },
+        {
+            "seq": 6,
+            "type": "item.completed",
+            "runId": "run-1",
+            "item": {
+                "id": "it-legacy",
+                "type": "approval_request",
+                "requestId": "req-legacy",
+                "requestKind": "command",
+                "prompt": "cargo test"
+            }
+        }
+    ]);
+    let open = inbox_open_requests(lines.to_string()).expect("open requests");
+    assert_eq!(open.len(), 3);
+    assert!(!open[0].facts.exact, "exact: false must survive FFI");
+    assert!(open[1].facts.exact, "exact: true must survive FFI");
+    assert!(
+        !open[2].facts.exact,
+        "omitted legacy exact must fail closed to false"
+    );
+
+    // Fleet list items propagate exact into FfiInboxRow.facts.exact and fail closed on omitted/false.
+    let handle = InboxFleetHandle::new();
+    handle.set_computers(vec![FfiInboxComputer {
+        environment_id: "env-1".into(),
+        node_id: Some("node-1".into()),
+        name: Some("Mac".into()),
+        is_connected: true,
+    }]);
+    let items = json!([
+        {
+            "id": "pending:thr-1:req-true",
+            "source": "pending_request",
+            "kind": "approval",
+            "status": "open",
+            "title": "Exact",
+            "createdAt": "2026-12-26T00:00:02Z",
+            "pending": {
+                "threadId": "thr-1",
+                "requestId": "req-true",
+                "approval": { "kind": "command", "prompt": "ls" },
+                "item": { "type": "approval_request", "exact": true }
+            }
+        },
+        {
+            "id": "pending:thr-1:req-false",
+            "source": "pending_request",
+            "kind": "approval",
+            "status": "open",
+            "title": "Hidden facts",
+            "createdAt": "2026-12-26T00:00:01Z",
+            "pending": {
+                "threadId": "thr-1",
+                "requestId": "req-false",
+                "approval": { "kind": "command", "prompt": "ls" },
+                "item": { "type": "approval_request", "exact": false }
+            }
+        }
+    ]);
+    handle
+        .apply_list("env-1".into(), items.to_string())
+        .expect("apply_list");
+    let rows = handle.rows();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].facts.exact);
+    assert!(!rows[1].facts.exact);
+
+    // Wire inbox & log-line projections also expose exact accurately.
+    let wire_exact =
+        crate::mobile_wire_ffi::wire_project_inbox_item(items[0].to_string()).expect("wire exact");
+    let wire_false =
+        crate::mobile_wire_ffi::wire_project_inbox_item(items[1].to_string()).expect("wire false");
+    assert!(wire_exact.exact);
+    assert!(!wire_false.exact);
+
+    let line_proj = crate::mobile_wire_ffi::wire_classify_log_line(lines[1].to_string(), None)
+        .expect("wire_classify_log_line");
+    let parsed: Value = serde_json::from_str(&line_proj.projected_json).expect("json");
+    assert_eq!(parsed["event"]["item"]["exact"], json!(false));
+}
