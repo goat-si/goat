@@ -480,7 +480,7 @@ impl InputMarks {
     }
 }
 
-fn load_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> std::io::Result<T> {
+pub(super) fn load_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> std::io::Result<T> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
@@ -488,7 +488,7 @@ fn load_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> std::io::Re
     }
 }
 
-fn save_json<T: Serialize>(value: &T, path: &Path) -> std::io::Result<()> {
+pub(super) fn save_json<T: Serialize>(value: &T, path: &Path) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
     std::fs::write(&tmp, bytes)

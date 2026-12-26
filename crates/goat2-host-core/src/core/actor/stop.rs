@@ -195,7 +195,7 @@ impl Actor {
             .as_ref()
             .is_some_and(|i| i.stopped_by == Some(goat2_contracts::StoppedBy::Person))
         {
-            crate::bot::guards::child_reports_answered_by_thread(&self.host, &self.id);
+            crate::bot::guards::held_results_stopped(&self.host, &self.id);
         }
         let children_stopped = if cascade {
             self.stop_wait_children_with_hold(&run_id, hold)
@@ -314,7 +314,7 @@ impl Actor {
             return Ok(None);
         }
         if mark_person {
-            crate::bot::guards::child_reports_answered_by_thread(&self.host, &self.id);
+            crate::bot::guards::held_results_stopped(&self.host, &self.id);
             let active = active.cloned();
             self.stop_person_cards(active.as_ref());
         }
@@ -390,9 +390,6 @@ impl Actor {
                     run.cascade_hold = true;
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
-                if mark_person && !already_stopping {
-                    crate::bot::guards::child_reports_stopped(&self.host, &run_id);
-                }
                 self.stop_wait_children_with_hold(&run_id, cascade_hold);
                 // A fenced watchdog Stop acknowledges the already-stopping run without sending
                 // a second interrupt, which could fail and tear down the engine session.

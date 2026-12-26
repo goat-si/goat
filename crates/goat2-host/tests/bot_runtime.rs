@@ -22,6 +22,9 @@ use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript, assistant_item}
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 
+#[path = "bot_runtime/held_results.rs"]
+mod held_results;
+
 struct T {
     host: Host,
     fake: FakeEngine,
@@ -134,6 +137,10 @@ async fn setup_steering_opts(steering: bool, change: impl FnOnce(&mut HostOption
 }
 
 async fn reopen(t: T) -> T {
+    reopen_opts(t, |_| {}).await
+}
+
+async fn reopen_opts(t: T, change: impl FnOnce(&mut HostOptions)) -> T {
     let T { host, fake, dir } = t;
     host.shutdown().await;
     drop(host);
@@ -145,13 +152,9 @@ async fn reopen(t: T) -> T {
         .map(|s| ThreadId::new(s.thread_id.clone()))
         .collect();
     let stall = StallRecorder::open(&path).unwrap();
-    let host = Host::open(
-        options(path, 2),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        stall,
-    )
-    .unwrap();
+    let mut opts = options(path, 2);
+    change(&mut opts);
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&settled).await.unwrap();
     T { host, fake, dir }
@@ -2161,6 +2164,8 @@ async fn child_report_fixture_with_coalesce(coalesce: Duration) -> (T, ThreadId)
         opts.bot_guards.fixed_after = Duration::from_secs(60);
         opts.bot_guards.child_result_fallback_after = Duration::from_secs(2);
         opts.bot_guards.child_result_streaming_grace = Duration::from_secs(1);
+        opts.bot_guards.child_result_hold_max = Duration::from_secs(2);
+        opts.bot_guards.child_failure_hold_max = Duration::from_secs(2);
         opts.bot_guards.check_every = Duration::from_millis(50);
     })
     .await;
@@ -2240,7 +2245,7 @@ async fn child_report_fixture_with_coalesce(coalesce: Duration) -> (T, ThreadId)
 }
 
 #[tokio::test]
-async fn child_report_fallback_is_redacted_and_clamped() {
+async fn child_report_fallback_is_short_and_quotes_nothing() {
     let (t, id) = child_report_fixture().await;
     eventually("fallback", || {
         notified(&t, &id)
@@ -2259,7 +2264,8 @@ async fn child_report_fallback_is_redacted_and_clamped() {
             .text
             .contains("ghp_abcdefghijklmnopqrstuvwxyz1234567890ABCD")
     );
-    assert!(lines[0].text.ends_with('…'));
+    assert_eq!(lines[0].text, "Do the work finished.");
+    assert!(lines[0].work.is_some());
 }
 
 #[tokio::test]
@@ -2371,28 +2377,44 @@ async fn child_report_fallback_waits_for_streaming_grace() {
 }
 
 #[tokio::test]
-async fn person_stop_cancels_child_report_fallback() {
+async fn a_persons_stop_leaves_a_short_line_for_the_report() {
     let (t, id) = child_report_fixture().await;
     command(&t, serde_json::json!({"type":"stop_thread", "reqId":"stop-fallback", "clientRequestId":"stop-fallback", "threadId":id})).await.unwrap();
     eventually("stopped", || !running(&t, &id)).await;
-    tokio::time::sleep(Duration::from_millis(3_200)).await;
-    assert!(
-        !notified(&t, &id)
+    // The bot will not tell it any more, so the host does, in one short line and without a wake.
+    eventually("the line", || {
+        notified(&t, &id)
             .iter()
             .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
-    );
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    let lines: Vec<_> = notified(&t, &id)
+        .into_iter()
+        .filter(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].text, "Do the work finished.");
 }
 
 #[tokio::test]
-async fn person_stop_cancels_queued_child_report_fallback() {
+async fn a_persons_stop_leaves_a_short_line_for_a_queued_report() {
     let (t, id) = child_report_fixture_with_coalesce(Duration::from_secs(5)).await;
     command(&t, serde_json::json!({"type":"stop_thread", "reqId":"stop-queued-fallback", "clientRequestId":"stop-queued-fallback", "threadId":id})).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(3_200)).await;
-    assert!(
-        !notified(&t, &id)
+    // The bot will not tell it any more, so the host does, in one short line and without a wake.
+    eventually("the line", || {
+        notified(&t, &id)
             .iter()
             .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
-    );
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+    let lines: Vec<_> = notified(&t, &id)
+        .into_iter()
+        .filter(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].text, "Do the work finished.");
 }
 
 #[tokio::test]

@@ -158,6 +158,19 @@ class Beta26BotRawTest {
     }
 
     @Test
+    fun aShortLineOpensToTheReportOfTheLog() = runTest {
+        val work = JSONObject().put("kind", "child").put("threadId", "thr-w").put("runId", "run-thr-w").put("title", "빌드 확인").put("state", "completed")
+        val chat = open(
+            reported(2, "thr-w", "completed", "모두 통과했어요. password=hunter2hunter2\nNEEDS INPUT: none"),
+            fallback(3, "빌드 확인 완료.").put("work", work),
+        )
+        val result = chat.results().single().results.single()
+        assertEquals("빌드 확인", result.title)
+        assertEquals("모두 통과했어요. password=[REDACTED]", result.body)
+        assertFalse(result.needsAnswer)
+    }
+
+    @Test
     fun aNewerComputerNamesTheWork() = runTest {
         val work = JSONObject().put("kind", "child").put("threadId", "thr-w").put("runId", "run-w").put("title", "빌드 확인").put("state", "failed")
         val chat = open(fallback(2, "빌드 확인 실패: 디스크가 가득 찼어요").put("work", work))

@@ -1,4 +1,5 @@
 use super::*;
+use goat2_contracts::ChildResultStatus;
 use std::time::Duration;
 
 fn test_host() -> (tempfile::TempDir, Host) {
@@ -18,22 +19,30 @@ fn test_host() -> (tempfile::TempDir, Host) {
 }
 
 fn insert_test_report(host: &Host, input: &InputId, run: &RunId) {
-    host.bot_services()
-        .guards
-        .lock()
-        .unwrap()
-        .child_reports
-        .insert(
-            input.clone(),
-            ChildReport {
-                thread: ThreadId::new("thread"),
-                run: Some(run.clone()),
-                worker: (ThreadId::new("child"), None),
-                title: "worker".into(),
-                status: ChildResultStatus::Completed,
-                summary: "done".into(),
-            },
-        );
+    use goat2_host_ports::bot::held_results::{HeldResult, Reader};
+    let result = HeldResult {
+        input_id: input.clone(),
+        thread_id: ThreadId::new("thread"),
+        worker_id: ThreadId::new("child"),
+        worker_run: None,
+        title: "worker".into(),
+        status: ChildResultStatus::Completed,
+        silent: false,
+        reported_at_ms: 0,
+        reader: Some(Reader {
+            run_id: run.clone(),
+            after_seq: 0,
+        }),
+        wake: None,
+        line_due: false,
+    };
+    held_results::with_held(host, |b| (b.hold(result), ()));
+}
+
+fn is_held(host: &Host, input: &InputId) -> bool {
+    held_results::held(host, &ThreadId::new("thread"))
+        .iter()
+        .any(|h| &h.input_id == input)
 }
 
 #[test]
@@ -43,9 +52,9 @@ fn dropped_wake_remains_pending_and_unbound() {
     let run = RunId::new("run");
     insert_test_report(&host, &input, &run);
     drop_inputs(&host, &run, std::slice::from_ref(&input));
-    let guards = host.bot_services().guards.lock().unwrap();
-    assert!(guards.child_reports.contains_key(&input));
-    assert!(guards.child_reports[&input].run.is_none());
+    let held = held_results::held(&host, &ThreadId::new("thread"));
+    assert_eq!(held[0].input_id, input);
+    assert!(held[0].reader.is_none());
 }
 
 #[test]
@@ -69,15 +78,7 @@ fn final_answer_settles_new_child_after_an_earlier_result() {
         &RunOutcome::Completed,
         "final answer",
     );
-    assert!(
-        !host
-            .bot_services()
-            .guards
-            .lock()
-            .unwrap()
-            .child_reports
-            .contains_key(&input)
-    );
+    assert!(!is_held(&host, &input));
 }
 
 #[tokio::test]
@@ -231,6 +232,8 @@ async fn child_fallback_retries_after_a_transient_append_failure() {
         &InputId::new("wake"),
         None,
     );
+    // No wake: the line is due at once, and its first write fails.
+    held_results::person_stopped(&host, &thread);
     let work = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let work = host
@@ -258,16 +261,6 @@ async fn child_fallback_retries_after_a_transient_append_failure() {
     assert_eq!(work.state, ChildResultStatus::Completed);
     assert_eq!(work.thread_id, Some(ThreadId::new("child")));
     host.shutdown().await;
-}
-
-#[test]
-fn child_fallback_redacts_and_clamps_title() {
-    let secret = "ghp_abcdefghijklmnopqrstuvwxyz1234567890ABCD";
-    let title = format!("{secret} {}", "가".repeat(150));
-    let text = format_child_fallback(&title, &ChildResultStatus::Completed, "done");
-    assert!(!text.contains(secret), "{text}");
-    assert!(text.ends_with("… 완료: done"), "{text}");
-    assert!(text.chars().count() <= 80 + " 완료: done".chars().count());
 }
 
 #[test]
@@ -312,21 +305,6 @@ fn promise_chain_nudges_once_then_notices_once() {
     assert_eq!(chain.violation(), PromiseAction::Nudge);
     assert_eq!(chain.violation(), PromiseAction::Notice);
     assert_eq!(chain.violation(), PromiseAction::None);
-}
-
-#[test]
-fn child_fallback_redacts_and_clamps_summary() {
-    let secret = "ghp_abcdefghijklmnopqrstuvwxyz1234567890ABCD";
-    let summary = format!("{secret} {}", "a".repeat(300));
-    let text = format_child_fallback(
-        "Worker",
-        &goat2_contracts::ChildResultStatus::Completed,
-        &summary,
-    );
-    assert!(text.starts_with("Worker finished: "));
-    assert!(!text.contains(secret));
-    assert!(text.ends_with('…'));
-    assert!(text.chars().count() <= "Worker finished: ".chars().count() + 240);
 }
 
 #[test]
@@ -676,14 +654,7 @@ fn a_placeholder_after_the_ack_keeps_the_child_report() {
         &RunOutcome::Completed,
         "Checking. NO_REPLY",
     );
-    assert!(
-        host.bot_services()
-            .guards
-            .lock()
-            .unwrap()
-            .child_reports
-            .contains_key(&input)
-    );
+    assert!(is_held(&host, &input));
 }
 
 /// Review P1 (goat2_fix-bot-codex-no-response): a child that has not ended but does no work (no
@@ -1034,14 +1005,7 @@ fn a_no_reply_with_a_leaked_prompt_echo_is_no_answer() {
         &RunOutcome::Completed,
         LEAKED_NO_REPLY,
     );
-    assert!(
-        host.bot_services()
-            .guards
-            .lock()
-            .unwrap()
-            .child_reports
-            .contains_key(&input)
-    );
+    assert!(is_held(&host, &input));
 }
 
 #[test]

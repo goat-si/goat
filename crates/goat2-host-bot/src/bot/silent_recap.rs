@@ -1,7 +1,7 @@
 //! H-35(a): Silent worker recap for `goat2-host-bot`.
 //!
 //! When a delegated worker stops silently (`WatchdogAlert::SilentDeath`) or returns an empty /
-//! placeholder summary (`watch_child_report`), builds a deterministic, bounded, double-redacted
+//! placeholder summary (`guards::held_results`), builds a deterministic, bounded, double-redacted
 //! factual recap from a single tail page of the worker's thread log. Raw command argv, file paths,
 //! and live/static secrets never leave this module.
 
@@ -82,27 +82,6 @@ impl SilentWorkerRecap {
             out.push_str(snippet);
         }
         out
-    }
-
-    /// Single-line factual summary used by `watch_child_report` fallback when the worker returned
-    /// no summary or a silent placeholder.
-    pub fn format_for_fallback(&self) -> String {
-        if let Some(snippet) = &self.last_assistant_snippet {
-            return snippet.clone();
-        }
-        if let Some(reason) = &self.stop_reason {
-            return format!("{} ({reason})", self.status.label());
-        }
-        if self.command_count > 0 || self.file_edit_count > 0 || self.tool_call_count > 0 {
-            return format!(
-                "{}: {} command(s), {} file edit(s), {} tool call(s)",
-                self.status.label(),
-                self.command_count,
-                self.file_edit_count,
-                self.tool_call_count
-            );
-        }
-        String::new()
     }
 }
 
@@ -267,28 +246,6 @@ pub(crate) fn enrich_notice(
     Some(text)
 }
 
-/// Returns `existing_summary` when meaningful, otherwise synthesizes a concise redacted fallback
-/// summary from the worker's tail log so silent workers never produce a bare `"finished."` line.
-pub(crate) fn resolve_fallback_summary(
-    host: &Host,
-    worker_thread_id: &ThreadId,
-    existing_summary: &str,
-) -> String {
-    // A turn echo the agent leaked into its summary is never part of it.
-    let stripped = strip_leaked_turn_echo(existing_summary.trim());
-    let trimmed = stripped.trim();
-    if !trimmed.is_empty() && !is_no_reply_placeholder(trimmed) {
-        return if trimmed.len() == existing_summary.trim().len() {
-            existing_summary.to_owned()
-        } else {
-            trimmed.to_owned()
-        };
-    }
-    build_silent_recap(host, worker_thread_id)
-        .map(|recap| recap.format_for_fallback())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,6 +375,6 @@ mod tests {
         assert_eq!(recap.status, SilentRecapStatus::FailedSilently);
         assert_eq!(recap.last_assistant_snippet, None);
         assert_eq!(recap.stop_reason.as_deref(), Some("upstream timeout"));
-        assert!(recap.format_for_fallback().contains("upstream timeout"));
+        assert!(recap.format_for_bot().contains("upstream timeout"));
     }
 }

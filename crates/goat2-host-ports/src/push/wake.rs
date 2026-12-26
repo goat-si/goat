@@ -89,12 +89,22 @@ pub struct RunWakes {
 
 impl RunWakes {
     pub fn input_accepted(&mut self, accepted: &InputAccepted) {
-        self.note_input(&accepted.input_id, &accepted.from);
+        // A wake that asks a bot to report its workers' results rings as their reports do.
+        let wake =
+            if (accepted.client_request_id).starts_with(crate::bot::held_results::HELD_WAKE_KEY) {
+                Wake::Child
+            } else {
+                Wake::of(&accepted.from)
+            };
+        self.inputs.insert(accepted.input_id.clone(), wake);
     }
 
     /// Who wrote an input, from its input.accepted line or the durable queue.
     pub fn note_input(&mut self, input: &InputId, source: &InputSource) {
-        self.inputs.insert(input.clone(), Wake::of(source));
+        // The queue does not know the kind of a wake: what the live line said stays.
+        let known = self.inputs.map.get(input).copied().unwrap_or_default();
+        self.inputs
+            .insert(input.clone(), known.max(Wake::of(source)));
     }
 
     /// A run holds the strongest wake among its inputs; one with none (a continuation) is automated.

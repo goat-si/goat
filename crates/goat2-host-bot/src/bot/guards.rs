@@ -4,7 +4,8 @@
 //! result (`session`), else at 20 s a host progress line (`fallback`) unless the session is
 //! already composing its answer, else at 55 s the fixed line (`fixed`). A run that ends with a
 //! final answer but no `result` sends that answer as the result.
-//! Child-result fallback deadlines are not carried across a host restart.
+//! Results of background work the bot has not told the person are held across a restart
+//! ([held_results]).
 //!
 //! Lifted from GOAT v1 (goat origin/dev 916b5ccc1b2):
 //! - `channels/ChannelSessionFirst.ts:59-62` ACK_MS 20_000, FIXED_LINE_MS 55_000,
@@ -37,8 +38,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use goat2_contracts::{
-    ChildResultStatus, InputId, LogEvent, NotificationSource, NotifiedWork, NotifiedWorkKind,
-    NotifyKind, RunId, RunOutcome, ThreadId, TurnItemBody, UserNotified,
+    InputId, LogEvent, NotificationSource, NotifyKind, RunId, RunOutcome, ThreadId, TurnItemBody,
+    UserNotified,
 };
 
 use crate::bot::HostBots as _;
@@ -132,7 +133,6 @@ struct RunState {
 pub struct Guards {
     pending: HashMap<InputId, Pending>,
     runs: HashMap<RunId, RunState>,
-    child_reports: HashMap<InputId, ChildReport>,
     promise_nudged_chains: HashMap<ThreadId, ChainState>,
     scheduled_runs: HashSet<RunId>,
     fast_tier_runs: HashSet<RunId>,
@@ -142,15 +142,17 @@ pub struct Guards {
     obligations: reply_sink::Stored<goat2_host_ports::bot::reply_sink::ReplyObligations>,
     /// Internal marks of inputs not yet run ([reply_sink]).
     marks: reply_sink::Stored<goat2_host_ports::bot::reply_sink::InputMarks>,
+    /// Results of background work the person has not been told ([held_results]).
+    held: reply_sink::Stored<goat2_host_ports::bot::held_results::HeldResults>,
+    /// Threads whose held results a task looks after.
+    held_watched: HashSet<ThreadId>,
 }
 
-mod promise_and_reports;
+pub mod held_results;
+mod promise;
 pub mod reply_sink;
-pub use promise_and_reports::format_child_fallback;
-pub use promise_and_reports::{
-    check_promise, child_reports_answered_by_thread, child_reports_stopped, mark_fast_tier,
-    schedule_created, schedule_finished, watch_child_report,
-};
+pub use held_results::{format_child_fallback, watch_child_report};
+pub use promise::{check_promise, mark_fast_tier, schedule_created, schedule_finished};
 
 #[derive(Debug)]
 struct ChainState {
@@ -295,17 +297,6 @@ impl ChainState {
     }
 }
 
-#[derive(Debug, Clone)]
-struct ChildReport {
-    thread: ThreadId,
-    run: Option<RunId>,
-    /// The worker's own thread and run, for [goat2_contracts::UserNotified::work].
-    worker: (ThreadId, Option<RunId>),
-    title: String,
-    status: ChildResultStatus,
-    summary: String,
-}
-
 /// Items of a bot run seen in the log, in order, for [observe].
 #[derive(Debug)]
 pub(crate) enum Seen {
@@ -330,6 +321,7 @@ pub(crate) enum Seen {
 /// those threads' items.
 pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[goat2_contracts::LogLine]) {
     reply_sink::observe_inputs(host, thread, lines);
+    held_results::observe_inputs(host, lines);
     crate::bot::work_ledger::observe_person_resume(host, thread, lines);
     note_cancelled(host, thread, lines);
     if !lines
@@ -438,6 +430,7 @@ pub(crate) fn start(host: &Host) {
     });
     host.track(&task);
     reply_sink::start(host);
+    held_results::start(host);
 }
 
 async fn observe(host: &Host, seen: Seen) {
@@ -930,16 +923,12 @@ async fn fixed(host: &Host, input: &InputId) {
 /// The inputs a run carries (start or accepted steer).
 pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
     reply_sink::bind_marks(host, run, inputs);
+    held_results::bind(host, run, inputs);
     let mut guards = host
         .bot_services()
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for id in inputs {
-        if let Some(report) = guards.child_reports.get_mut(id) {
-            report.run = Some(run.clone());
-        }
-    }
     let mut bound = Vec::new();
     for id in inputs {
         if let Some(p) = guards.pending.get_mut(id) {
@@ -962,17 +951,13 @@ pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
 /// The start or steer that carried these inputs was not taken: they wait in the queue again
 /// (their guard goes on as queued, a receipt already sent stays).
 pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
+    held_results::unbind(host, run, inputs);
     let mut guards = host
         .bot_services()
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for id in inputs {
-        if let Some(report) = guards.child_reports.get_mut(id)
-            && report.run.as_ref() == Some(run)
-        {
-            report.run = None;
-        }
         if let Some(p) = guards.pending.get_mut(id)
             && p.run.as_ref() == Some(run)
         {
@@ -986,17 +971,13 @@ pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
 /// These inputs will never run (refused for good, or held behind a resend request the person
 /// answers): their guards end without a line.
 pub(crate) fn drop_inputs(host: &Host, run: &RunId, inputs: &[InputId]) {
+    held_results::unbind(host, run, inputs);
     let mut guards = host
         .bot_services()
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for id in inputs {
-        if let Some(report) = guards.child_reports.get_mut(id)
-            && report.run.as_ref() == Some(run)
-        {
-            report.run = None;
-        }
         guards.pending.remove(id);
     }
     forget_inputs(&mut guards, run, inputs);
@@ -1087,17 +1068,13 @@ pub(crate) fn may_send(host: &Host, run: &RunId, kind: NotifyKind) -> bool {
 }
 
 /// The session sent a line for `run` (under the fence, after it was written).
-pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
+pub(crate) fn sent(host: &Host, thread: &ThreadId, run: &RunId, kind: NotifyKind, text: &str) {
     let mut guards = host
         .bot_services()
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if kind == NotifyKind::Result {
-        guards
-            .child_reports
-            .retain(|_, r| r.run.as_ref() != Some(run));
-    }
+    let is_result = kind == NotifyKind::Result;
     let Guards { pending, runs, .. } = &mut *guards;
     let state = runs.entry(run.clone()).or_default();
     // Each line answers one message, the oldest still owed it (a run carries several messages
@@ -1141,6 +1118,11 @@ pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
         && p.receipt.is_none()
     {
         p.receipt = Some(Source::Session);
+    }
+    if is_result {
+        let persons = !state.inputs.is_empty();
+        drop(guards);
+        held_results::answered(host, thread, run, persons);
     }
 }
 
@@ -1222,17 +1204,16 @@ fn run_lines(
         } else {
             state.inputs.iter().any(|i| !state.answered.contains(i))
         };
-        // A run whose results were all sent earlier settles a waiting child report with a real
-        // final answer. A result still owed settles it only once that result is written (below,
-        // [child_reports_stopped]); a placeholder or an answer that only repeats the ack never does.
-        if !owed && !text.is_empty() {
-            guards
-                .child_reports
-                .retain(|_, report| report.run.as_ref() != Some(run));
-        }
         (state, text, owed, unacknowledged, lang, scheduled)
     };
+    let persons = !state.inputs.is_empty();
     if !owed {
+        // A run whose results were all sent earlier settles held results with a real final
+        // answer. A result still owed settles them only once it is written (below); a placeholder
+        // or an answer that only repeats the ack never does.
+        if !text.is_empty() {
+            held_results::answered(host, thread, run, persons);
+        }
         return sent(&state);
     }
     let (text, source, kind) = if !text.is_empty() {
@@ -1240,6 +1221,13 @@ fn run_lines(
         (text, NotificationSource::Session, NotifyKind::Result)
     } else {
         match outcome {
+            // The engine failed on a worker's wake: the lines of the results it carried say so
+            // more usefully than a failure the person did not cause.
+            RunOutcome::Failed | RunOutcome::KnownUnknown
+                if !persons && held_results::run_failed(host, run) =>
+            {
+                return sent(&state);
+            }
             RunOutcome::Failed | RunOutcome::KnownUnknown => (
                 SESSION_FAILED.to_owned(),
                 NotificationSource::Fixed,
@@ -1272,7 +1260,7 @@ fn run_lines(
                     )
                 }
             }
-            // A worker's wake with nothing to say (its child fallback still reports), or stopped:
+            // A worker's wake with nothing to say (its results stay held, [held_results]), or stopped:
             // no line.
             RunOutcome::Completed | RunOutcome::Interrupted | RunOutcome::Unknown(_) => {
                 return sent(&state);
@@ -1304,7 +1292,7 @@ fn run_lines(
                 match retry_line(&host, &thread, &run, after, &event).await {
                     Ok(()) => {
                         if session_answer {
-                            child_reports_stopped(&host, &run);
+                            held_results::answered(&host, &thread, &run, persons);
                         }
                         if result_line {
                             reply_sink::late_reply(&host, &thread, &run);
@@ -1325,7 +1313,7 @@ fn run_lines(
             sent(&state)
         };
     } else if session_answer {
-        child_reports_stopped(host, run);
+        held_results::answered(host, thread, run, persons);
     }
     if result_line {
         Reply::Sent

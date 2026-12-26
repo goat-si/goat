@@ -67,7 +67,13 @@ impl McpSurface {
         ) {
             Ok(_) => {
                 if caller.kind == ThreadKind::Bot {
-                    crate::bot::guards::sent(self, &caller.run_id, args.kind, &args.text);
+                    crate::bot::guards::sent(
+                        self,
+                        &caller.thread_id,
+                        &caller.run_id,
+                        args.kind,
+                        &args.text,
+                    );
                 }
                 SurfaceResult::ok(json!({ "sent": true }))
             }
