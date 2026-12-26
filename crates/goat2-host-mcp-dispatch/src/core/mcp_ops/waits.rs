@@ -33,12 +33,16 @@ impl McpSurface {
         };
         // The result of a request to another bot goes to this wait and not to a wake.
         let (asker, asked) = (&caller.thread_id, args.input_id.clone());
-        let awaited = goat2_host_bot::bot::board_collab::expect_result_of(
-            self,
-            asker,
-            &caller.run_id,
-            asked.as_ref(),
-        );
+        let awaited = (args.return_reply == Some(true))
+            .then(|| {
+                goat2_host_bot::bot::board_collab::expect_result_of(
+                    self,
+                    (asker, &caller.run_id),
+                    &args.thread_id,
+                    asked.as_ref(),
+                )
+            })
+            .flatten();
         if let Some(peer_host) = remote_host {
             let mut res =
                 crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)

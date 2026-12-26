@@ -12,6 +12,7 @@ use goat2_contracts::{
     Actor, DeliveryOutcome, InputAccepted, InputId, InputSource, LogEvent, RequestId, RunId,
     ThreadId,
 };
+use goat2_host_core::bot::runtime::RoutineChange;
 use goat2_host_ports::core::queue_policy::is_person_authored;
 use goat2_host_ports::core::usage_limit::RETRY_INPUT_PREFIX;
 use goat2_host_ports::scheduled_tasks::is_scheduled_firing_id;
@@ -40,6 +41,40 @@ pub(super) fn of_run(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Curs
 /// The exchange of the newest message of a person, or routine firing, among the inputs of `run`, read from the thread's
 /// log. A log that cannot be read says none.
 fn person_in_log(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> {
+    // A routine a bot set up inside an exchange goes on with it.
+    let goes_on = |i: &InputAccepted| {
+        is_scheduled_firing_id(&i.client_request_id)
+            && with_flows(host, |f| {
+                (false, f.ledger.inputs.iter().any(|p| p.id == i.input_id))
+            })
+            .0
+    };
+    newest_taken(host, thread, run, |i| starts_afresh(i) && !goes_on(i))
+}
+
+/// The exchange of the newest message a person wrote themselves among the inputs of `run`. A routine firing is none.
+fn person_asked(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> {
+    newest_taken(host, thread, run, written_by_person)
+}
+
+fn newest_taken(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    wanted: impl Fn(&InputAccepted) -> bool,
+) -> Option<Cursor> {
+    let taken = taken_by(host, thread, run)?;
+    (taken.iter().rev().find(|i| wanted(i))).map(|i| Cursor::root(&first_sent(&i.input_id)))
+}
+
+/// The inputs `run` of `thread` was given.
+pub(super) fn inputs_of(host: &Host, thread: &ThreadId, run: &RunId) -> Vec<InputId> {
+    let taken = taken_by(host, thread, run).unwrap_or_default();
+    taken.into_iter().map(|i| i.input_id).collect()
+}
+
+/// What `run` of `thread` was given, the oldest first. None: the log cannot be read.
+fn taken_by(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Vec<InputAccepted>> {
     let lines = host.store().read_after(thread, 0).ok()?;
     let mut taken: HashSet<&InputId> = HashSet::new();
     let mut accepted: Vec<&InputAccepted> = Vec::new();
@@ -58,17 +93,8 @@ fn person_in_log(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> 
             _ => {}
         }
     }
-    // A routine a bot set up inside an exchange goes on with it.
-    let goes_on = |i: &InputAccepted| {
-        is_scheduled_firing_id(&i.client_request_id)
-            && with_flows(host, |f| {
-                (false, f.ledger.inputs.iter().any(|p| p.id == i.input_id))
-            })
-            .0
-    };
-    (accepted.into_iter().rev())
-        .find(|i| taken.contains(&i.input_id) && starts_afresh(i) && !goes_on(i))
-        .map(|i| Cursor::root(&first_sent(&i.input_id)))
+    let given = accepted.into_iter().filter(|i| taken.contains(&i.input_id));
+    Some(given.cloned().collect())
 }
 
 /// The person's own work that `run` of `thread` carries, if any.
@@ -122,13 +148,16 @@ pub(super) fn has_persons_message(host: &Host, thread: &ThreadId, run: &RunId) -
 
 /// Whether this input alone leads back to a person: their own message, or a routine firing.
 fn starts_afresh(i: &InputAccepted) -> bool {
-    is_scheduled_firing_id(&i.client_request_id)
-        || is_person_authored(
-            &i.from,
-            i.created_by.as_ref(),
-            i.sender_thread_id.as_ref(),
-            i.creation_source.as_ref(),
-        )
+    is_scheduled_firing_id(&i.client_request_id) || written_by_person(i)
+}
+
+fn written_by_person(i: &InputAccepted) -> bool {
+    is_person_authored(
+        &i.from,
+        i.created_by.as_ref(),
+        i.sender_thread_id.as_ref(),
+        i.creation_source.as_ref(),
+    )
 }
 
 /// Hook (`thread` accepted `input`): store the place of the work behind it. A person's own message needs none, and an
@@ -160,10 +189,8 @@ pub(super) fn accepted(host: &Host, thread: &ThreadId, input: &InputAccepted) {
         .0;
         return place(host, thread, &input.input_id, at);
     }
-    // The engine goes on by itself with what the last run began.
     if input.from == InputSource::System && key.starts_with(CONTINUATION) {
-        let at = last_run(host, thread).and_then(|run| of_run(host, thread, &run));
-        return place(host, thread, &input.input_id, at);
+        return place(host, thread, &input.input_id, engine_goes_on(host, thread));
     }
     // A thread this one launched reports or has ended: it goes on where the launch stood.
     if let InputSource::Child { thread_id } = &input.from
@@ -236,20 +263,31 @@ pub fn work_started(host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &
 /// How the key of an input begins with which the engine goes on by itself.
 const CONTINUATION: &str = "continuation:";
 
-/// The run of `thread` that works now, else the one that ended last.
-fn last_run(host: &Host, thread: &ThreadId) -> Option<RunId> {
-    if let Some(run) = host
-        .store()
-        .fold(thread)
-        .and_then(|fold| fold.active_run_id)
-    {
-        return Some(run);
-    }
+/// Where the engine goes on by itself. It does not say which run began the work, so the last one counts. When that one was
+/// hidden board work and a run a person can see came before it, either can be behind this: the person sees the answer, and
+/// nothing is handed on.
+fn engine_goes_on(host: &Host, thread: &ThreadId) -> Option<Cursor> {
     let lines = host.store().read_after(thread, 0).ok()?;
-    lines.into_iter().rev().find_map(|line| match line.event {
-        LogEvent::RunStarted(started) => Some(started.run_id),
-        _ => None,
+    let since = chrono::Utc::now() - chrono::Duration::milliseconds(super::FLOW_TTL_MS);
+    let mut runs = (lines.iter().rev())
+        .take_while(|line| {
+            chrono::DateTime::parse_from_rfc3339(&line.at).is_ok_and(|at| at >= since)
+        })
+        .filter_map(|line| match &line.event {
+            LogEvent::RunStarted(started) => Some(&started.run_id),
+            _ => None,
+        });
+    let at = of_run(host, thread, runs.next()?)?;
+    let doubtful = with_flows(host, |f| {
+        let hidden =
+            |run: &RunId| (f.ledger.stood(run)).is_some_and(|at| f.ledger.is_internal(&at.flow));
+        (
+            false,
+            f.ledger.is_internal(&at.flow) && runs.any(|run| !hidden(run)),
+        )
     })
+    .0;
+    Some(if doubtful { nowhere() } else { at })
 }
 
 fn routine(task: &str) -> String {
@@ -260,62 +298,141 @@ fn routine_now(task: &str) -> String {
     format!("{ROUTINE}-now:{task}")
 }
 
-/// Where a routine goes on that `run` set up or starts now. None: at the start, because a person asked for it.
-fn routine_place(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> {
-    let bot = owning_bot(host, thread).is_some();
-    match of_run(host, thread, run) {
-        Some(at) if at.is_root() && at.hop == 0 => None,
-        Some(at) => Some(at),
-        None => bot.then(nowhere),
+/// Who sets up, changes or starts a routine.
+struct By {
+    /// The person's own message in the run that does it.
+    asked: Option<Cursor>,
+    /// Where that run stands. None: no bot and no exchange is behind it.
+    at: Option<Cursor>,
+}
+
+impl By {
+    fn run(host: &Host, thread: &ThreadId, run: &RunId) -> Self {
+        let bot = owning_bot(host, thread).is_some();
+        Self {
+            asked: person_asked(host, thread, run),
+            at: of_run(host, thread, run).or_else(|| bot.then(nowhere)),
+        }
     }
 }
+
+/// Whether `run` of `thread` carries a message a person wrote themselves.
+pub(super) fn is_asked_by_person(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
+    person_asked(host, thread, run).is_some()
+}
+
+/// Stores where the firings of the routine `task` go on.
+///
+/// A routine a person asked for has no place: each firing is a start of its own. One a bot set up stays where that bot
+/// stood, or two bots could go on for ever through routines. When a bot changes or starts a person's routine, only the next
+/// firing goes on from there, except with a new schedule, which holds for all of them. The answers of a routine a person can
+/// see stay visible, whoever changes it.
+fn routine_goes_on(
+    f: &mut super::Flows,
+    task: &str,
+    change: RoutineChange,
+    by: By,
+    thread: &ThreadId,
+    now_ms: i64,
+) -> bool {
+    let (lasting, next) = (routine(task), routine_now(task));
+    let known = (f.ledger.work.iter().find(|p| p.id == lasting)).map(|p| p.at.clone());
+    if change == RoutineChange::RunNow {
+        let Some(at) = by.asked.or(by.at) else {
+            return false;
+        };
+        let at = match &known {
+            Some(known) if f.ledger.is_internal(&known.flow) => at,
+            Some(_) => seen(f, at, true),
+            None => seen(f, at, false),
+        };
+        return f.ledger.raise_work(&next, at, thread, now_ms);
+    }
+    if by.asked.is_some() {
+        return f.ledger.end_work(&lasting) | f.ledger.end_work(&next);
+    }
+    let Some(at) = by.at else {
+        return false;
+    };
+    match (change, &known) {
+        (RoutineChange::Created, _) => f.ledger.raise_work(&lasting, at, thread, now_ms),
+        (_, Some(known)) => {
+            let at = match f.ledger.is_internal(&known.flow) {
+                true => at,
+                false => seen(f, at, true),
+            };
+            f.ledger.raise_work(&lasting, at, thread, now_ms)
+        }
+        (RoutineChange::Schedule, None) => {
+            let at = seen(f, at, false);
+            f.ledger.raise_work(&lasting, at, thread, now_ms)
+        }
+        (_, None) => {
+            let at = seen(f, at, false);
+            f.ledger.raise_work(&next, at, thread, now_ms)
+        }
+    }
+}
+
+/// `at` for work whose answer a person sees: hidden board work goes on in the conversation that pays for it. Without
+/// `serves` it is the person's work and no part of the request `at` belongs to.
+fn seen(f: &super::Flows, at: Cursor, serves: bool) -> Cursor {
+    let at = match f.ledger.is_internal(&at.flow) {
+        false => at,
+        true => {
+            let payer = (f.ledger.flows.iter().find(|flow| flow.id == at.flow))
+                .and_then(|flow| flow.continues.clone())
+                .filter(|payer| !f.ledger.is_internal(payer));
+            let Some(flow) = payer else {
+                return nowhere();
+            };
+            Cursor {
+                flow,
+                hop: at.hop,
+                parent: None,
+            }
+        }
+    };
+    match serves || at.parent.as_deref() == Some(GONE) {
+        true => at,
+        false => Cursor { parent: None, ..at },
+    }
+}
+
+const GONE: &str = "gone";
 
 /// A place in no exchange: work there is done and hands nothing on.
 fn nowhere() -> Cursor {
     Cursor {
         flow: "root_gone".to_owned(),
         hop: 1,
-        parent: Some("gone".to_owned()),
+        parent: Some(GONE.to_owned()),
     }
 }
 
-/// `run` of `thread` made or changed the routine `task`. Its firings go on from here, or a bot could go on for ever
-/// through routines it sets up.
-pub fn routine_set_up(host: &Host, thread: &ThreadId, run: &RunId, task: &str) {
+/// `run` of `thread` made, changed or is about to start the routine `task`.
+pub fn routine_changed(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    task: &str,
+    change: RoutineChange,
+) {
     if !crate::bot::runtime::installed(host) {
         return;
     }
-    let at = routine_place(host, thread, run);
+    let by = By::run(host, thread, run);
     let now_ms = chrono::Utc::now().timestamp_millis();
     with_flows(host, |f| {
-        let changed = match at {
-            Some(at) => f.ledger.raise_work(&routine(task), at, thread, now_ms),
-            None => f.ledger.end_work(&routine(task)),
-        };
-        (changed, ())
+        (routine_goes_on(f, task, change, by, thread, now_ms), ())
     });
 }
 
-/// `run` of `thread` starts the routine `task` now: this one firing goes on from here.
-pub fn routine_runs_now(host: &Host, thread: &ThreadId, run: &RunId, task: &str) {
-    if !crate::bot::runtime::installed(host) {
-        return;
+/// The call that started the routine `task` now is over. When it fired nothing new, the place of that firing goes.
+pub fn routine_ran(host: &Host, task: &str) {
+    if crate::bot::runtime::installed(host) {
+        with_flows(host, |f| (f.ledger.end_work(&routine_now(task)), ()));
     }
-    let Some(at) = routine_place(host, thread, run) else {
-        return;
-    };
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    with_flows(host, |f| {
-        (
-            f.ledger.raise_work(&routine_now(task), at, thread, now_ms),
-            (),
-        )
-    });
-}
-
-/// The start of [routine_runs_now] was refused.
-pub fn routine_did_not_run(host: &Host, task: &str) {
-    work_ended(host, &routine_now(task));
 }
 
 /// The routine `task` is about to fire as the input `firing`.
@@ -327,19 +444,22 @@ pub(crate) fn routine_fires(host: &Host, task: &str, firing: &str) {
     with_flows(host, |f| {
         let (now, lasting) = (routine_now(task), routine(task));
         let known = |id: &str| f.ledger.work.iter().find(|p| p.id == id).cloned();
-        let Some(place) = known(&now).or_else(|| known(&lasting)) else {
-            return (false, ());
+        // A person's exchange opens again when it is needed. Any other is gone for good.
+        let gone = |p: &super::Placed<String>| {
+            !p.at.is_root() && !f.ledger.flows.iter().any(|f| f.id == p.at.flow)
         };
+        // What a bot did to a person's routine in an exchange that is long over does not matter any more.
+        let once = known(&now).filter(|p| !gone(p) || f.ledger.is_stopped(&p.at.flow));
+        let Some(place) = once.or_else(|| known(&lasting)) else {
+            return (f.ledger.end_work(&now), ());
+        };
+        let nowhere = (gone(&place) || f.ledger.is_stopped(&place.at.flow)).then(nowhere);
         // Its place is kept for as long as it goes on firing.
         if let Some(lasting) = f.ledger.work.iter_mut().find(|p| p.id == lasting) {
             lasting.at_ms = now_ms;
         }
         f.ledger.end_work(&now);
-        let gone = !place.at.is_root() && !f.ledger.flows.iter().any(|f| f.id == place.at.flow);
-        let at = match gone || f.ledger.is_stopped(&place.at.flow) {
-            true => nowhere(),
-            false => place.at,
-        };
+        let at = nowhere.unwrap_or(place.at);
         let thread = place.thread.unwrap_or_else(|| ThreadId::new(""));
         f.ledger.start_work(firing, at, &thread, None, now_ms);
         (true, ())
@@ -371,24 +491,24 @@ pub(crate) fn launch_arrives(
     .0
 }
 
-/// A bot on the machine `node` set up the routine `task` here, or starts it `now`.
+/// A bot on the machine `node` set up, changed or is about to start the routine `task` here.
 pub(crate) fn routine_arrives(
     host: &Host,
     node: &str,
     caller: &ThreadId,
     task: &str,
-    now: bool,
+    change: RoutineChange,
     place: &goat2_host_peer::rpc::PeerExchange,
 ) {
-    let work = match now {
-        true => routine_now(task),
-        false => routine(task),
-    };
     let now_ms = chrono::Utc::now().timestamp_millis();
     with_flows(host, |f| {
         // No room for a further exchange: the routine runs and hands nothing on.
         let at = arrives(f, node, caller, place, now_ms).unwrap_or_else(|_| nowhere());
-        (f.ledger.raise_work(&work, at, caller, now_ms), ())
+        let by = By {
+            asked: place.asked.then(|| at.clone()),
+            at: Some(at),
+        };
+        (routine_goes_on(f, task, change, by, caller, now_ms), ())
     });
 }
 

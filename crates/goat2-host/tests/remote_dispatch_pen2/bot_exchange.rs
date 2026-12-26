@@ -707,3 +707,299 @@ async fn a_routine_set_up_on_another_machine_goes_on_with_the_count() {
     assert_eq!(hop, 1);
     assert!(flow.as_str().unwrap().starts_with("peer_peer-b_"), "{flow}");
 }
+
+/// A machine opened again on its old folder.
+async fn make_tuned_peer_at(
+    node_id: &str,
+    members: &[&str],
+    path: &std::path::Path,
+    generation: u64,
+    tune: impl FnOnce(&mut HostOptions),
+) -> (PeerNodeHarness, Vec<ThreadId>) {
+    let mut opts = HostOptions::new(
+        path.to_path_buf(),
+        generation,
+        "ui-token".into(),
+        "/tmp".into(),
+    )
+    .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
+    .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
+    opts.memory_sample = Duration::from_secs(3600);
+    opts.child_coalesce = Duration::from_millis(10);
+    opts.collect_window = Duration::from_millis(10);
+    tune(&mut opts);
+    // A restarted peer's aborted router task lets go of the old store a moment later.
+    let start = Instant::now();
+    let (store, report) = loop {
+        match LaneAStore::open(path) {
+            Ok(opened) => break opened,
+            Err(error) if start.elapsed() < Duration::from_secs(10) => {
+                let _ = error;
+                tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
+            }
+            Err(error) => panic!("store of {node_id} stays locked: {error:?}"),
+        }
+    };
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let fake = FakeEngine::new(manual_script());
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(path).unwrap(),
+    )
+    .unwrap();
+    let machine: MachineRef =
+        serde_json::from_value(serde_json::json!({"nodeId": node_id, "name": node_id})).unwrap();
+    host.set_machine(machine);
+    let access = PeerAccess::new(node_id);
+    access.set_members(
+        members
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<BTreeSet<_>>(),
+    );
+    let (streams, rx) = mpsc::channel(32);
+    let router = peer_router(Arc::new(host.clone()), access.clone(), WsOptions::default());
+    let server = tokio::spawn(serve_peers(rx, router));
+    let harness = PeerNodeHarness {
+        _dir: tempfile::tempdir().unwrap(),
+        host,
+        fake,
+        access,
+        streams,
+        server,
+    };
+    (harness, settled)
+}
+
+fn with_runner(opts: &mut HostOptions) {
+    opts.bot_runtime = Some(goat2_host::bot::runtime::BotService::FACTORY);
+    opts.scheduler_runner = Some(Arc::new(goat2_host_scheduler::SchedulerDispatch));
+}
+
+async fn pair_with_runner() -> Pair {
+    let peer = |node| make_peer_with(node, &["peer-a", "peer-b"], manual_script(), with_runner);
+    let (a, b) = (peer("peer-a").await, peer("peer-b").await);
+    delegation_delivery::connect(&a, &b);
+    let (bot_a, bot_b) = (main_bot(&a.host), main_bot(&b.host));
+    Pair { a, b, bot_a, bot_b }
+}
+
+async fn project_on(peer: &PeerNodeHarness) -> String {
+    let folder = peer._dir.path().join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = serde_json::json!({
+        "type": "create_project", "reqId": "p", "clientRequestId": "p", "title": "Notes", "workspaceRoot": folder
+    });
+    let project: ClientFrame = serde_json::from_value(project).unwrap();
+    let made = peer.host.command(project).await.unwrap();
+    made.project_created.unwrap().project.id.to_string()
+}
+
+/// The person asks the bot on A for a daily routine on B. It fires a day later.
+async fn daily_routine(hours: i64) -> String {
+    let p = pair_with_runner().await;
+    let project = project_on(&p.b).await;
+    person(&p.a, &p.bot_a, "ask the bot over there every day").await;
+    let ca = reads(&p.a, &p.bot_a, "ask the bot over there every day").await;
+    let args = serde_json::json!({
+        "host": "peer-b", "projectId": project, "prompt": "ask for the price", "title": "Daily", "clientRequestId": "k",
+        "schedule": {"type": "interval", "everyMs": 86400000}
+    });
+    let made = (p.a.host.mcp())
+        .surface_remote(&ca, "schedule.create", &args)
+        .await
+        .unwrap();
+    let task = unwrap_ok(made)["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(p.a.fake.finish_turn(&p.bot_a, "It is set up."));
+    let Pair { a, b, bot_b, .. } = p;
+    b.host.shutdown().await;
+    b.server.abort();
+    let dir = b._dir;
+    drop(b.host);
+    let path = dir.path().join("bot-exchanges.json");
+    let mut ledger = goat2_host::bot::board_collab::Ledger::load(&path).unwrap();
+    for flow in &mut ledger.flows {
+        flow.updated_at_ms -= hours * 60 * 60 * 1000;
+    }
+    ledger.save(&path).unwrap();
+    let (b, settled) =
+        make_tuned_peer_at("peer-b", &["peer-a", "peer-b"], dir.path(), 2, with_runner).await;
+    b.host.start(&settled).await.unwrap();
+    let ran = b
+        .host
+        .run_scheduled_task_now(&task, None)
+        .await
+        .unwrap()
+        .to_mcp_json();
+    let lane = ThreadId::new(ran["threadId"].as_str().unwrap());
+    let caller = reads(&b, &lane, "ask for the price").await;
+    let args =
+        serde_json::json!({"threadId": bot_b, "text": "what is the price", "clientRequestId": "m"});
+    let sent = (b.host.mcp())
+        .thread_send(&caller, serde_json::from_value(args).unwrap())
+        .await;
+    let out = reason(&sent);
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+    out
+}
+
+#[tokio::test]
+async fn a_routine_on_another_machine_asks_at_once() {
+    assert_eq!(daily_routine(0).await, "sent");
+}
+
+#[tokio::test]
+async fn a_routine_on_another_machine_asks_a_day_later() {
+    assert_eq!(daily_routine(25).await, "sent");
+}
+
+/// The change of a routine on B is refused. The person's routine there must stay as it was.
+#[tokio::test]
+async fn a_refused_change_leaves_the_routine_of_the_person_alone() {
+    let p = pair_with_runner().await;
+    person(&p.b, &p.bot_b, "remind me").await;
+    let cb = reads(&p.b, &p.bot_b, "remind me").await;
+    let args = serde_json::json!({"prompt": "say the reminder", "title": "Reminder", "bindToCurrentThread": true, "clientRequestId": "k",
+        "schedule": {"type": "interval", "everyMs": 86400000}});
+    let made =
+        p.b.host
+            .mcp()
+            .schedule_create(&cb, serde_json::from_value(args).unwrap())
+            .await;
+    let task = unwrap_ok(made)["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(p.b.fake.finish_turn(&p.bot_b, "I will."));
+    let has_place = || {
+        std::fs::read_to_string(p.b._dir.path().join("bot-exchanges.json"))
+            .is_ok_and(|text| text.contains(&format!("routine:{task}")))
+    };
+    assert!(!has_place());
+    person(&p.a, &p.bot_a, "look at the routines").await;
+    let ca = reads(&p.a, &p.bot_a, "look at the routines").await;
+    let args =
+        serde_json::json!({"host": "peer-b", "scheduledTaskId": task, "bindToCurrentThread": true});
+    let changed = (p.a.host.mcp())
+        .surface_remote(&ca, "schedule.update", &args)
+        .await
+        .unwrap();
+    assert!(
+        matches!(changed, SurfaceResult::Error { .. }),
+        "{changed:?}"
+    );
+    assert!(
+        !has_place(),
+        "a refused call moved the person's routine into the exchange of another machine"
+    );
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}
+
+/// The person at A reads and stops the exchange of a conversation on B.
+#[tokio::test]
+async fn a_person_reads_and_stops_the_exchange_of_another_machine() {
+    let p = pair().await;
+    person(&p.b, &p.bot_b, "compare the prices").await;
+    let cb = reads(&p.b, &p.bot_b, "compare the prices").await;
+    unwrap_ok(send(&p.b, &cb, ("peer-a", &p.bot_a), "look up the price").await);
+    reads(&p.a, &p.bot_a, "look up the price").await;
+    until("a card", || card(&p.b, &p.bot_b).is_some()).await;
+    let id = card(&p.b, &p.bot_b).unwrap().exchange_id;
+    let frame = |kind: &str, more: serde_json::Value| {
+        let mut f = serde_json::json!({"type": kind, "reqId": kind, "clientRequestId": kind, "threadId": p.bot_b, "machine": {"nodeId": "peer-b", "name": "peer-b"}});
+        for (k, v) in more.as_object().unwrap() {
+            f[k] = v.clone();
+        }
+        serde_json::from_value::<ClientFrame>(f).unwrap()
+    };
+    let list =
+        p.a.host
+            .command(frame("bot_exchange_list", serde_json::json!({})))
+            .await
+            .unwrap();
+    assert_eq!(list.bot_exchanges.unwrap().exchanges.len(), 1);
+    let page =
+        p.a.host
+            .command(frame(
+                "bot_exchange_read",
+                serde_json::json!({"exchangeId": id}),
+            ))
+            .await
+            .unwrap();
+    assert_eq!(page.bot_exchange_page.unwrap().legs.len(), 1);
+    p.a.host
+        .command(frame(
+            "bot_exchange_action",
+            serde_json::json!({"exchangeId": id, "action": "stop"}),
+        ))
+        .await
+        .unwrap();
+    until("the run on A ended", || {
+        p.a.host
+            .runtime_of(&p.bot_a)
+            .is_none_or(|rt| rt.active_run.is_none())
+    })
+    .await;
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}
+
+/// B refuses to change a routine that may do more than the caller.
+#[tokio::test]
+async fn a_change_refused_by_the_other_machine_leaves_the_routine_alone() {
+    let p = pair_with_runner().await;
+    person(&p.b, &p.bot_b, "remind me").await;
+    let cb = reads(&p.b, &p.bot_b, "remind me").await;
+    let args = serde_json::json!({"prompt": "say the reminder", "title": "Reminder", "bindToCurrentThread": true, "clientRequestId": "k",
+        "schedule": {"type": "interval", "everyMs": 86400000}});
+    let made =
+        p.b.host
+            .mcp()
+            .schedule_create(&cb, serde_json::from_value(args).unwrap())
+            .await;
+    let task = unwrap_ok(made)["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let has_place = || {
+        std::fs::read_to_string(p.b._dir.path().join("bot-exchanges.json"))
+            .is_ok_and(|text| text.contains(&format!("routine:{task}")))
+    };
+    assert!(!has_place());
+    let lower = goat2_contracts::ThreadChanged {
+        runtime_mode: Some(RuntimeMode::Auto),
+        ..Default::default()
+    };
+    p.a.host
+        .append(&p.bot_a, vec![LogEvent::ThreadChanged(Box::new(lower))])
+        .unwrap();
+    person(&p.a, &p.bot_a, "look at the routines").await;
+    let ca = reads(&p.a, &p.bot_a, "look at the routines").await;
+    let args =
+        serde_json::json!({"host": "peer-b", "scheduledTaskId": task, "prompt": "something else"});
+    let changed = (p.a.host.mcp())
+        .surface_remote(&ca, "schedule.update", &args)
+        .await
+        .unwrap();
+    assert!(
+        matches!(changed, SurfaceResult::Error { .. }),
+        "{changed:?}"
+    );
+    assert!(
+        !has_place(),
+        "a refused call moved the person's routine into the exchange of another machine"
+    );
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}

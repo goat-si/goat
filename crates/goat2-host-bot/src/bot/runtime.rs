@@ -346,10 +346,14 @@ impl BotRuntime for BotService {
         node: &str,
         caller: &ThreadId,
         task: &str,
-        now: bool,
+        change: goat2_host_core::bot::runtime::RoutineChange,
         place: &goat2_host_peer::rpc::PeerExchange,
     ) {
-        super::board_collab::routine_arrives(host, node, caller, task, now, place)
+        super::board_collab::routine_arrives(host, node, caller, task, change, place)
+    }
+
+    fn routine_ran(&self, host: &Host, task: &str) {
+        super::board_collab::routine_ran(host, task)
     }
 
     fn launch_arrives(

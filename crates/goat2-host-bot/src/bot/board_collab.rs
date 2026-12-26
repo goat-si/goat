@@ -52,10 +52,7 @@ pub(crate) use approvals::{approval_refused, approved_hand_off};
 pub use cards::about;
 pub use ledger::*;
 pub(crate) use origin::{launch_arrives, routine_arrives, routine_fires};
-pub use origin::{
-    routine_did_not_run, routine_runs_now, routine_set_up, thread_launched, work_ended,
-    work_started,
-};
+pub use origin::{routine_changed, routine_ran, thread_launched, work_ended, work_started};
 pub(crate) use post_wakes::admit_board_wake;
 pub use remote::{RemoteTarget, launch_place, prepare_remote, surface};
 pub(crate) use remote::{receive, take_result, take_stop};
@@ -690,6 +687,10 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
             }
             // A cancelled input settles its request, and a question or a run's end changes a card.
             LogEvent::InputChanged(change) if change.cancelled == Some(true) => {
+                recheck(host, thread);
+            }
+            // Archived: nobody goes on with what waits there.
+            LogEvent::ThreadChanged(change) if matches!(change.archived_at, Some(Some(_))) => {
                 recheck(host, thread);
             }
             LogEvent::RequestResolved(_) => {

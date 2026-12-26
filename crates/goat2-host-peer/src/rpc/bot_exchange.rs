@@ -33,6 +33,9 @@ pub struct PeerExchange {
     /// The sender holds private connector output.
     #[serde(default)]
     pub private: bool,
+    /// A person's own message asked for this, in the very run that sends it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
 }
 
 /// The end of a request, told to the machine it came from.

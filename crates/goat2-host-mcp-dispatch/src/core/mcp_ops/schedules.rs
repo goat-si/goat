@@ -1,6 +1,7 @@
 //! report_result and the schedule writes: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::bot::runtime::RoutineChange;
 use crate::core::scope_ceiling::{self, TaskReach};
 use crate::scheduled_tasks::scope::creator_folder;
 
@@ -354,7 +355,7 @@ impl McpSurface {
         }
         match self.schedule_create_as(args, target_project_id, bound_thread_id, creator) {
             Ok(view) => {
-                self.routine_set_up(caller, &view.scheduled_task_id);
+                self.routine_changed(caller, &view.scheduled_task_id, RoutineChange::Created);
                 if caller.kind == ThreadKind::Bot {
                     crate::bot::guards::schedule_created(self, &caller.run_id);
                 }
@@ -377,6 +378,10 @@ impl McpSurface {
         }
         let event_driven = (args.schedule.as_ref()).is_some_and(|t| t.kind.is_event_driven());
         let mutates_execution = args.mutates_execution();
+        let change = match args.schedule {
+            Some(_) => RoutineChange::Schedule,
+            None => RoutineChange::Other,
+        };
         let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
             caller,
@@ -453,16 +458,16 @@ impl McpSurface {
             asked,
         );
         if mutates_execution && matches!(changed, SurfaceResult::Ok { .. }) {
-            self.routine_set_up(caller, &task_id);
+            self.routine_changed(caller, &task_id, change);
         }
         changed
     }
 
     /// What a routine sends other bots counts with the run that set it up.
-    fn routine_set_up(&self, caller: &Caller, task: &str) {
+    fn routine_changed(&self, caller: &Caller, task: &str, change: RoutineChange) {
         if outside_client_for_caller(caller).is_none() {
             let (thread, run) = (&caller.thread_id, &caller.run_id);
-            goat2_host_bot::bot::board_collab::routine_set_up(self, thread, run, task);
+            goat2_host_bot::bot::board_collab::routine_changed(self, thread, run, task, change);
         }
     }
 
@@ -554,21 +559,16 @@ impl McpSurface {
             .as_ref()
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
-        if outside_client_for_caller(caller).is_none() {
-            let (thread, run) = (&caller.thread_id, &caller.run_id);
-            goat2_host_bot::bot::board_collab::routine_runs_now(self, thread, run, &args.task_id);
-        }
+        self.routine_changed(caller, &args.task_id, RoutineChange::RunNow);
         drop(fenced);
 
-        match self
+        let ran = self
             .run_scheduled_task_now(&args.task_id, Some(&caller_project_id))
-            .await
-        {
+            .await;
+        goat2_host_bot::bot::board_collab::routine_ran(self, &args.task_id);
+        match ran {
             Ok(outcome) => SurfaceResult::ok(outcome.to_mcp_json()),
-            Err(e) => {
-                goat2_host_bot::bot::board_collab::routine_did_not_run(self, &args.task_id);
-                schedule_error_to_surface(e)
-            }
+            Err(e) => schedule_error_to_surface(e),
         }
     }
 }

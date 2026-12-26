@@ -228,6 +228,7 @@ pub fn launch_place(
     let now_ms = chrono::Utc::now().timestamp_millis();
     let private = host.holds_private_output(from_thread);
     let external = crate::bot::capabilities::is_external_boundary(host, from_thread);
+    let asked = origin::is_asked_by_person(host, from_thread, run);
     let place = with_flows(host, |f| {
         let changed =
             (at.as_ref()).is_some_and(|at| f.ledger.launch_on(at, &from.id, node, now_ms));
@@ -249,6 +250,7 @@ pub fn launch_place(
             internal: flow.is_some_and(|f| f.visibility.is_internal()),
             external: external || flow.is_some_and(|f| f.external),
             private,
+            asked,
         };
         (changed, place)
     });
@@ -290,6 +292,7 @@ fn place_for(
             internal: flow.is_none_or(|f| f.visibility.is_internal()),
             external: flow.is_some_and(|f| f.external),
             private: host.holds_private_output(from_thread),
+            asked: false,
         };
         (false, place)
     })

@@ -622,6 +622,16 @@ pub struct Ledger {
     /// Exchanges of other machines that were stopped before their work came here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_marks: Vec<StopMark>,
+    /// Stopped exchanges the host no longer keeps, while work a run of theirs set up can still wake a bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<StoppedFlow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoppedFlow {
+    pub id: String,
+    pub at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1149,11 +1159,10 @@ impl Ledger {
 
     /// Whether a person stopped the exchange `flow` belongs to.
     pub fn is_stopped(&self, flow: &str) -> bool {
-        let Some(flow) = self.flows.iter().find(|f| f.id == flow) else {
-            return false;
-        };
-        let payer = flow.continues.as_ref().unwrap_or(&flow.id);
-        (self.flows.iter()).any(|f| &f.id == payer && f.stopped_at_ms.is_some())
+        let kept = self.flows.iter().find(|f| f.id == flow);
+        let payer = kept.and_then(|f| f.continues.as_deref()).unwrap_or(flow);
+        (self.flows.iter()).any(|f| f.id == payer && f.stopped_at_ms.is_some())
+            || self.stopped.iter().any(|s| s.id == payer || s.id == flow)
     }
 
     /// Whether the work at `at` was made by a stopped exchange. Work of the person themselves was not.
@@ -1170,6 +1179,31 @@ impl Ledger {
         });
         hop || (self.inputs.iter())
             .any(|p| &p.id == input && p.person.is_none() && self.is_withdrawn(&p.at))
+    }
+
+    /// Where a run with `inputs` stands without the work of stopped exchanges. None: it carries nothing else that has a
+    /// place.
+    pub fn left_after_stop(&self, inputs: &[InputId]) -> Option<Cursor> {
+        let requests = self
+            .flows
+            .iter()
+            .filter(|f| !self.is_stopped(&f.id))
+            .flat_map(|flow| {
+                (flow.hops.iter())
+                    .filter(|h| h.input.as_ref().is_some_and(|i| inputs.contains(i)))
+                    .map(|h| Cursor {
+                        flow: flow.id.clone(),
+                        hop: h.hop,
+                        parent: match h.carried {
+                            true => h.parent.clone(),
+                            false => Some(h.delivery.clone()),
+                        },
+                    })
+            });
+        let placed = (self.inputs.iter())
+            .filter(|p| inputs.contains(&p.id) && !self.is_stopped(&p.at.flow))
+            .map(|p| p.at.clone());
+        requests.chain(placed).max_by_key(|at| at.hop)
     }
 
     /// The machines that got work of the exchange `id`.
@@ -1480,7 +1514,8 @@ impl Ledger {
             shown_in: None,
             shown: Shown::default(),
             extra_hops: 0,
-            stopped_at_ms: None,
+            // Forgotten after a person stopped it: it opens as it was.
+            stopped_at_ms: (self.stopped.iter().find(|s| s.id == id)).map(|s| s.at_ms),
             refused: Vec::new(),
             peer: None,
             unconfirmed: Vec::new(),
@@ -1816,6 +1851,13 @@ impl Ledger {
             };
             flow.over_at_ms = (age >= ttl).then(|| flow.over_at_ms.unwrap_or(now_ms));
         }
+        let stopped: Vec<StoppedFlow> = (self.flows.iter())
+            .filter(|f| self.is_stopped(&f.id))
+            .map(|f| StoppedFlow {
+                id: f.id.clone(),
+                at_ms: f.stopped_at_ms.unwrap_or(now_ms),
+            })
+            .collect();
         self.flows.retain(|f| match (f.over_at_ms, &f.shown_in) {
             (Some(over), Some(_)) => now_ms.saturating_sub(over) < CARD_CLOSES_MS,
             (Some(_), None) => false,
@@ -1836,6 +1878,17 @@ impl Ledger {
             .retain(|p| now_ms.saturating_sub(p.at_ms) < WORK_TTL_MS);
         self.posts
             .retain(|p| now_ms.saturating_sub(p.at_ms) < FLOW_TTL_MS);
+        let forgotten = |id: &String| !self.flows.iter().any(|f| &f.id == id);
+        for stopped in stopped.into_iter().filter(|s| forgotten(&s.id)) {
+            if !self.stopped.iter().any(|s| s.id == stopped.id) {
+                self.stopped.push(stopped);
+            }
+        }
+        let places = (self.work.iter().map(|p| &p.at.flow))
+            .chain(self.inputs.iter().map(|p| &p.at.flow))
+            .chain(self.stood.iter().map(|p| &p.at.flow));
+        let in_use: std::collections::HashSet<&String> = places.collect();
+        self.stopped.retain(|s| in_use.contains(&s.id));
         self.stop_marks
             .retain(|m| now_ms.saturating_sub(m.at_ms) < STOP_MARK_TTL_MS);
     }

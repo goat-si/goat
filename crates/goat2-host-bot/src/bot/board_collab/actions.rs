@@ -241,6 +241,23 @@ pub(super) async fn withdraw(host: &Host, thread: &ThreadId) {
     if !withdrawn || theirs || origin::has_persons_message(host, thread, &run) {
         return;
     }
+    // It also works for an exchange nobody stopped: it goes on there.
+    let inputs = origin::inputs_of(host, thread, &run);
+    let goes_on = with_flows(host, |f| {
+        let Some(left) = f.ledger.left_after_stop(&inputs) else {
+            return (false, false);
+        };
+        let hop = f.runs.get(&run).map_or(left.hop, |at| at.hop.max(left.hop));
+        let at = Cursor { hop, ..left };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let changed = f.ledger.stand(&run, &at, now_ms);
+        f.runs.insert(run.clone(), at);
+        (changed, true)
+    })
+    .0;
+    if goes_on {
+        return;
+    }
     let args = InterruptArgs {
         thread_id: thread.clone(),
         run_id: Some(run),

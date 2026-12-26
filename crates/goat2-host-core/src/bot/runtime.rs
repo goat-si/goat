@@ -53,6 +53,17 @@ pub struct PeerMessage<'a> {
     pub exchange: Option<&'a goat2_host_peer::rpc::PeerExchange>,
 }
 
+/// What an agent does to a routine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutineChange {
+    Created,
+    /// It fires at other times from now on.
+    Schedule,
+    /// Anything else, such as its text or whether it is on.
+    Other,
+    RunNow,
+}
+
 fn no_exchanges() -> crate::api::SurfaceResult {
     crate::api::SurfaceResult::err(
         crate::api::ErrorCode::FailedPrecondition,
@@ -130,17 +141,19 @@ pub trait BotRuntime: Send + Sync + 'static {
     ) -> Result<(), crate::api::SurfaceResult> {
         Ok(())
     }
-    /// An agent on the machine `node` set up the routine `task` here, or starts it `now`.
+    /// An agent on the machine `node` set up, changed or is about to start the routine `task` here.
     fn routine_arrives(
         &self,
         _: &Host,
         _node: &str,
         _caller: &ThreadId,
         _task: &str,
-        _now: bool,
+        _: RoutineChange,
         _: &goat2_host_peer::rpc::PeerExchange,
     ) {
     }
+    /// The call of such an agent to start the routine `task` now is over.
+    fn routine_ran(&self, _: &Host, _task: &str) {}
     /// The person approved a message between bots. The ticket is told which input it became. Err: refused.
     #[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope
     fn approved_hand_off(

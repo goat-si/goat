@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use goat2_host_peer::rpc::PeerExchangeResult;
 
-use super::{Flow, Flows, Hop, PeerAsker, Return, cards, remote, with_flows};
+use super::{Flow, Flows, Hop, PeerAsker, Return, cards, origin, remote, with_flows};
 use crate::bot::capabilities;
 use crate::core::Host;
 use crate::core::actor::{Msg, NewInput};
@@ -125,14 +125,17 @@ fn settled(host: &Host, delivery: &str) -> Option<Settled> {
         runs.push(run);
         inputs.insert(0, input);
     }
+    // An archived conversation wakes no more, so what it said last stands.
+    let quiet = (card.as_ref()).is_some_and(|card| card.archived_at.is_some());
     if work
         .iter()
         .any(|(work, thread)| will_wake(host, work, thread))
+        && !quiet
     {
         return None;
     }
     // The run goes on once the usage limit is over, or a person says otherwise.
-    if is_limited(&fold) {
+    if is_limited(&fold) && !quiet {
         return None;
     }
     let asks = (fold.open_requests.iter())
@@ -155,7 +158,7 @@ fn settled(host: &Host, delivery: &str) -> Option<Settled> {
             && h.about.purpose != Some(BotMessagePurposeKnown::Status)
             && !h.machine.as_ref().is_some_and(|m| m.unknown)
     });
-    if asks || works || waits {
+    if (asks || works || waits) && !quiet {
         return None;
     }
     let last = runs.last()?;
@@ -383,8 +386,9 @@ async fn deliver_one(host: &Host, delivery: &str) {
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
     if settled.sent_back {
+        let private = host.holds_private_output(&settled.request.to_thread);
         with_flows(host, |f| {
-            let line = f.ledger.sent_back(delivery);
+            let line = f.ledger.sent_back(delivery).filter(|_| !private);
             let settled = f.ledger.settle(delivery, true, line, now_ms);
             (f.ledger.set_return(delivery, Return::Done) | settled, ())
         });
@@ -680,6 +684,8 @@ pub struct Awaited {
     host: Host,
     delivery: String,
     run: RunId,
+    /// The wait named the thread and no input.
+    by_thread: bool,
 }
 
 /// `run` sends `delivery` and waits for its result. Called before the send, so the result cannot come first.
@@ -692,6 +698,7 @@ pub fn expect_reply(host: &Host, delivery: &str, run: &RunId) -> Option<Awaited>
         host: host.clone(),
         delivery: delivery.to_owned(),
         run: run.clone(),
+        by_thread: false,
     })
 }
 
@@ -711,6 +718,18 @@ impl Awaited {
             answer["replyUnavailable"] = json!(why);
             answer
         };
+        // The wait took whatever the thread said next, which need not be about this request.
+        if self.by_thread {
+            let about = (find(&self.host, &self.delivery)).and_then(|(_, request)| {
+                let run = answer["reply"]["runId"].as_str()?;
+                let input = request.input?;
+                let runs = origin::inputs_of(&self.host, &request.to_thread, &RunId::new(run));
+                Some(runs.contains(&input))
+            });
+            if about != Some(true) {
+                return answer;
+            }
+        }
         const WORKING: &str =
             "The bot is still working on it. Its result comes to this conversation.";
         if self.on_another_machine().await == Some(false) {
@@ -788,24 +807,40 @@ pub fn returns_by_itself(host: &Host, asker: &ThreadId, input: Option<&InputId>)
     with_flows(host, |f| (false, request_of(f, asker, input).is_some())).0
 }
 
-/// `run` of `asker` waits for the result of `input`, which it sent before.
+/// A run of `asker` waits for the text of the reply to `input`, which was sent before, or for the next one of `target`.
 pub fn expect_result_of(
     host: &Host,
-    asker: &ThreadId,
-    run: &RunId,
+    (asker, run): (&ThreadId, &RunId),
+    target: &ThreadId,
     input: Option<&InputId>,
 ) -> Option<Awaited> {
-    let input = input.filter(|_| crate::bot::runtime::installed(host))?;
+    if !crate::bot::runtime::installed(host) {
+        return None;
+    }
     let delivery = with_flows(host, |f| {
-        let delivery = request_of(f, asker, input).filter(|d| f.waiting.insert(d.clone()));
-        (false, delivery)
+        let input = match input {
+            Some(input) => Some(input.clone()),
+            None => only_request(f, asker, target),
+        };
+        let delivery = input.and_then(|input| request_of(f, asker, &input));
+        (false, delivery.filter(|d| f.waiting.insert(d.clone())))
     })
     .0?;
     Some(Awaited {
         host: host.clone(),
         delivery,
         run: run.clone(),
+        by_thread: input.is_none(),
     })
+}
+
+/// The input of the one request of `asker` that `target`, on this machine, still works on.
+fn only_request(f: &Flows, asker: &ThreadId, target: &ThreadId) -> Option<InputId> {
+    let mut open = (f.ledger.flows.iter().flat_map(|f| &f.hops))
+        .filter(|h| h.machine.is_none() && &h.to_thread == target)
+        .filter_map(|h| h.input.clone())
+        .filter(|input| request_of(f, asker, input).is_some());
+    open.next().filter(|_| open.next().is_none())
 }
 
 /// How long a reply waits for the other machine to say that it is the result.

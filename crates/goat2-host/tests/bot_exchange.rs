@@ -20,6 +20,10 @@ mod origins;
 mod prs;
 #[path = "bot_exchange/results.rs"]
 mod results;
+#[path = "bot_exchange/routines.rs"]
+mod routines;
+#[path = "bot_exchange/stops_and_waits.rs"]
+mod stops_and_waits;
 #[path = "bot_exchange/wakes.rs"]
 mod wakes;
 #[path = "bot_exchange/world.rs"]
