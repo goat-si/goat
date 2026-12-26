@@ -138,6 +138,11 @@ impl AndroidTools for FakeAndroidTools {
             .find(|d| d.id == serial && d.booted)
             .map(|d| d.name)
     }
+
+    /// A fake phone never names its app.
+    async fn apps_on_screen(&self, _serial: &str) -> Option<Vec<String>> {
+        None
+    }
 }
 
 impl FakeHubState {

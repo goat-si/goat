@@ -18,7 +18,8 @@ use goat2_contracts::{
     Actor, BotRole, ClientFrame, InputMode, InputSource, LogEvent, NotifyKind, RunId, ThreadId,
 };
 use goat2_host::api::{
-    BotNotesChangeArgs, Caller, McpHost, SurfaceResult, ThreadSendArgs, UserSendArgs, WsHost,
+    BotNotesChangeArgs, Caller, McpHost, SurfaceResult, ThreadLive, ThreadSendArgs, UserSendArgs,
+    WsHost,
 };
 use goat2_host::bot::board_collab::{self, FLOWS_FILE, Ledger};
 use goat2_host::bot::guards::GuardOptions;
@@ -284,9 +285,26 @@ fn inputs_with(t: &T, id: &ThreadId, text: &str) -> usize {
         .count()
 }
 
+/// Ends the run of `id` and waits until the host is done with its end. `active_run` is cleared before
+/// `run.finished` and an owed reply are stored, and a wake can set it again at once.
 async fn finish(t: &T, id: &ThreadId, answer: &str) {
+    let run = active_run(t, id).expect("a run to finish");
+    let (mut live, _) = t.host.watch(id);
     assert!(t.fake.finish_turn(id, answer));
-    eventually("the run ended", || active_run(t, id).is_none()).await;
+    let finished = async {
+        loop {
+            if let ThreadLive::Line(line) = live.recv().await.expect("the thread's live lines")
+                && matches!(&line.event, LogEvent::RunFinished(f) if f.run_id == run)
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), finished)
+        .await
+        .expect("the run ended");
+    // The bot guards run after `run.finished`, under the thread's fence.
+    drop(t.host.fence_lock(id).lock().await);
 }
 
 /// P0-05: bot A's board work hands work to bot B. A mark that cannot be stored sends nothing; a
