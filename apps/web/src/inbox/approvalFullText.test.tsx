@@ -13,7 +13,8 @@ import { ASK_DETAIL, cutWithEllipsis, LONG_ASKS, newHostAsk, oldHostAsk } from "
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { loadDeferredSurfaces } from "../surfaces.ts";
 import { InboxScreen } from "./InboxScreen.tsx";
-import { inboxPendingRequestsForThread } from "./feed.ts";
+import { dockRequests } from "../dock/requests.ts";
+import { inboxPendingRequestsForThread, withWholeHostApproval } from "./feed.ts";
 import { installGoat2InboxPort, setGoat2InboxSource, type Goat2InboxResolve, type Goat2InboxSource } from "./source.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -193,6 +194,16 @@ describe("a long command in the Inbox", () => {
     const source = { connected: true, waiting: [], cards: {}, threads: { "t-app": { open: [request], items: { "req-app": waiting }, caughtUp: true } }, inbox: { loaded: true, items: [list], unavailable: null } };
     const [approval] = inboxPendingRequestsForThread(source as unknown as Goat2InboxSource, "t-app")?.approvals ?? [];
     expect([approval?.reason, approval?.incomplete]).toEqual([reason, "cut"]);
+  });
+
+  it("follows the item of its thread in the detail too, and the list only while that item is missing", () => {
+    const reason = "{\n... 812 more characters not shown (sha256 " + "0a".repeat(32) + ")";
+    const waiting = makeItem("t-app", "r1", "it-1", AT, { type: "approval_request", requestId: "req-app", requestKind: "command", prompt: "Screen tool", reason } as never);
+    const request = { requestId: "req-app", runId: "r1", itemId: "it-1", kind: "approval", summary: "Screen tool", at: AT };
+    const list = listed({ title: "Screen tool", context: "Screen tool" }, { approval: { kind: "command", prompt: "Screen tool" } });
+    const shown = (items: object) => withWholeHostApproval(dockRequests([request as never], items as never), list as never)?.approvals.map((approval) => [approval.reason, approval.incomplete]);
+    expect(shown({ "req-app": waiting })).toEqual([[reason, "cut"]]);
+    expect(shown({})).toEqual([[undefined, undefined]]);
   });
 
   it("keeps the panel of a hook notice while its item is not loaded", async () => {
