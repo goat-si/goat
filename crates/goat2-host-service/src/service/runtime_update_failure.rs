@@ -7,13 +7,25 @@
 #[must_use]
 pub fn needs_person(error: &str) -> Option<String> {
     let lower = error.to_ascii_lowercase();
-    // Cursor Agent's `agent update` without a signed-in account (macmini-cf, macmini).
+    // Cursor Agent's `agent update` strictly requires a signed-in session on that machine.
+    // Cursor publishes no auth-free self-update flag, and piping an unsigned remote shell script
+    // (`curl https://cursor.com/install | bash`) during unattended fleet/background updates is
+    // intentionally rejected. Returning `Some(...)` latches the row as `needs_person`
+    // (`Held::GaveUp`) after one attempt without blocking other runtime or server updates or
+    // spamming retries.
+    let is_cursor_context = lower.contains("agent update")
+        || lower.contains("cursor-agent")
+        || lower.contains("cursor");
     if lower.contains("[unauthenticated]")
         || lower.contains("not authenticated")
         || lower.contains("not logged in")
         || lower.contains("authentication required")
         || lower.contains("please sign in")
-        || (lower.contains("agent update") && lower.contains("unauthenticated"))
+        || (is_cursor_context
+            && (lower.contains("unauthenticated")
+                || lower.contains("please log in")
+                || lower.contains("login required")
+                || lower.contains("sign in required")))
     {
         return Some(
             "Not signed in on that machine: sign in there first (Cursor Agent: agent login), then update it again".to_owned(),
@@ -130,5 +142,28 @@ mod tests {
         // Windows EPERM when a running .exe / Desktop binary is locked is NOT a folder ownership error.
         let win_lock = "ocx update --desktop --json on this machine exited with code 1: Error: EPERM: operation not permitted, unlink 'C:\\Users\\super\\AppData\\Local\\OpenCodex\\ocx.exe'";
         assert_eq!(needs_person(win_lock), None);
+    }
+
+    #[test]
+    fn cursor_scoped_login_phrases_require_cursor_context() {
+        for cursor_auth in [
+            "agent update on this machine exited with code 1: Please log in first",
+            "cursor-agent update exited with code 1: Login required to check updates",
+            "cursor update exited with code 1: Sign in required",
+        ] {
+            assert!(
+                needs_person(cursor_auth).is_some_and(|m| m.contains("agent login")),
+                "{cursor_auth}"
+            );
+        }
+        // Generic login phrases from unrelated runtimes (e.g. private npm registry / proxy)
+        // must never be mislabeled as Cursor Agent login or latch permanent GaveUp.
+        for non_cursor in [
+            "npm install -g @openai/codex exited with code 1: Please log in to your private registry",
+            "grok update exited with code 1: Login required",
+            "agy update exited with code 1: Sign in required",
+        ] {
+            assert_eq!(needs_person(non_cursor), None, "{non_cursor}");
+        }
     }
 }

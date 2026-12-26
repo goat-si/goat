@@ -82,7 +82,7 @@ it("BotSidebar renders delayed loading skeleton, handles pinned-bot search clean
             connection="connecting"
             onNewBot={() => {}}
             onOpenPalette={() => {}}
-            connectHub={null}
+            owner={null} onOpenRoom={() => {}}
           />
         </HostProvider>,
       );
@@ -102,7 +102,7 @@ it("BotSidebar renders delayed loading skeleton, handles pinned-bot search clean
             connection="open"
             onNewBot={() => {}}
             onOpenPalette={() => {}}
-            connectHub={null}
+            owner={null} onOpenRoom={() => {}}
           />
         </HostProvider>,
       );
@@ -110,15 +110,17 @@ it("BotSidebar renders delayed loading skeleton, handles pinned-bot search clean
     const input = host.querySelector<HTMLInputElement>("[data-bot-sidebar-search]");
     expect(input).not.toBeNull();
     await page.elementLocator(input!).fill("GOAT");
-    expect(host.querySelector('[data-tile="bot-main"]')).not.toBeNull();
+    expect(host.querySelector('[data-bot-row="bot-main"]')).not.toBeNull();
     expect(host.querySelector("[data-bot-search-empty]")).toBeNull();
 
     // 3. Searching with 0 matches shows actionable Clear search empty state
     await page.elementLocator(input!).fill("nonexistent-xyz");
     const empty = host.querySelector("[data-bot-search-empty]");
-    expect(empty?.textContent).toContain("No bots match this search.");
+    expect(empty?.textContent).toContain("No bots or chats match this search.");
     const clearBtn = host.querySelector<HTMLButtonElement>("[data-bot-search-empty-clear]");
     expect(clearBtn).not.toBeNull();
+    expect(getComputedStyle(clearBtn!).borderTopStyle).toBe("solid");
+    expect(parseFloat(getComputedStyle(clearBtn!).borderRadius)).toBeGreaterThan(0);
     await act(async () => clearBtn?.click());
     expect(input?.value).toBe("");
     expect(host.querySelector("[data-bot-search-empty]")).toBeNull();

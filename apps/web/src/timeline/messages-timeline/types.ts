@@ -68,6 +68,8 @@ type MessagesTimelineRowContent =
       groupedEntries: WorkLogEntry[];
       isExpandedToolGroup: boolean;
       displayLabel?: string;
+      /** Count of consecutive identical unresolved failed tool calls coalesced into this row. */
+      repeatCount?: number;
       /** The changed files of a run that failed before any assistant text, drawn under the row with its error. */
       turnDiffSummary?: TurnDiffSummary | undefined;
     }

@@ -30,6 +30,7 @@ internal enum class ThreadNotice(@StringRes val id: Int, val english: String) {
     CANCEL_FAILED(R.string.b23t_notice_cancel_failed, "Could not cancel the queued message."),
     EDIT_FAILED(R.string.b23t_notice_edit_failed, "Could not edit the queued message."),
     EDIT_FILES(R.string.b23t_notice_edit_files, "Remove attachments from the composer before editing this message."),
+    EDIT_QUOTE(R.string.quote_edit_blocked, "Remove the quote from the composer before editing this message."),
     UNREAD_FAILED(R.string.b23t_notice_unread_failed, "Could not clear the unread count."),
 }
 

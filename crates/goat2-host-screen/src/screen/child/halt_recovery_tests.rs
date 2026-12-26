@@ -195,7 +195,7 @@ async fn only_a_whole_fresh_read_of_the_same_window_lifts_the_cells_halt() {
 #[test]
 fn only_a_whole_window_read_counts_as_fresh() {
     use super::super::app_port::AppMethod;
-    use super::app_call::fresh_window_read;
+    use crate::screen::app_port::fresh_window_read;
     assert!(fresh_window_read(
         AppMethod::GetAccessibilityTree,
         &json!({})

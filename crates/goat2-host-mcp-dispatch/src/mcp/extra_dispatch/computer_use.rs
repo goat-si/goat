@@ -79,12 +79,12 @@ pub(super) async fn handle_computer_use_request(
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
     // Owner policy: in `RuntimeMode::FullAccess`, Computer Use auto-admits all non-excluded apps
-    // and actions with zero human approval prompts for person-started top-level runs and verified
-    // FullAccess dispatched child/launched runs with no explicit same-run denial, and retains
+    // and actions with zero human approval prompts, whoever started the run (owner 2026-12-26),
+    // with no explicit same-run denial, and retains
     // thread-scoped `@App` / `@Window` mention admission for bound scheduled / follow-up runs on
     // the same FullAccess thread (#4443).
     let full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
-    let full_access = caller_full_access_cua_run(host, caller).await;
+    let full_access = caller_full_access_app_run(host, caller, &requested_apps).await;
 
     let mut unapproved = Vec::new();
     let mut mention_admitted_apps = Vec::new();
@@ -100,7 +100,9 @@ pub(super) async fn handle_computer_use_request(
                 );
             }
             Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
-            None if full_access => {}
+            // One app at a time: a revoked one asks without bringing back the others' cards.
+            None if full_access
+                || caller_full_access_app_run(host, caller, std::slice::from_ref(app)).await => {}
             None if full_access_thread
                 && current_thread_mentioned_app(host, &caller.thread_id, &app.app).await =>
             {
@@ -112,7 +114,7 @@ pub(super) async fn handle_computer_use_request(
     }
 
     let app_names: Vec<String> = requested_apps.iter().map(|a| a.app.clone()).collect();
-    // Owner policy: in `RuntimeMode::FullAccess` on a person-started non-Plan run, Computer Use
+    // Owner policy: in `RuntimeMode::FullAccess` on a non-Plan run, Computer Use
     // auto-admits non-excluded apps with zero human approval prompts while still enforcing
     // explicit `AppAnswer::Deny`, excluded-app protection, Plan mode, and post-fence checks.
     if full_access {
@@ -139,7 +141,7 @@ pub(super) async fn handle_computer_use_request(
                 );
             }
         }
-        let still_full_access = caller_full_access_cua_run(host, caller).await;
+        let still_full_access = caller_full_access_app_run(host, caller, &requested_apps).await;
         if still_full_access {
             return SurfaceResult::ok(json!({
                 "granted": true,
@@ -519,7 +521,7 @@ pub(super) async fn handle_computer_use_update(
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
     let mut full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
-    let mut full_access = caller_full_access_cua_run(host, caller).await;
+    let mut full_access = caller_full_access_app_run(host, caller, &requested_apps).await;
 
     if requested_apps.is_empty() {
         return SurfaceResult::ok(json!({
@@ -554,7 +556,7 @@ pub(super) async fn handle_computer_use_update(
                 );
             }
         }
-        let still_full_access = caller_full_access_cua_run(host, caller).await;
+        let still_full_access = caller_full_access_app_run(host, caller, &requested_apps).await;
         if still_full_access {
             return SurfaceResult::ok(json!({
                 "updated": true,
@@ -581,7 +583,9 @@ pub(super) async fn handle_computer_use_update(
                 );
             }
             Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
-            None if full_access => {}
+            // One app at a time: a revoked one asks without bringing back the others' cards.
+            None if full_access
+                || caller_full_access_app_run(host, caller, std::slice::from_ref(app)).await => {}
             None if full_access_thread
                 && current_thread_mentioned_app(host, &caller.thread_id, &app.app).await =>
             {

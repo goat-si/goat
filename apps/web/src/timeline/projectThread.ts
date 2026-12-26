@@ -14,7 +14,8 @@
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
 import { workspacePreparationLog } from "@goat2/client/runtime/state/turnItemPresentation";
-import type { ChatAttachment } from "@goat2/contracts-rs";
+import type { ChatAttachment, QuotedMessage } from "@goat2/contracts-rs";
+import { withQuote } from "../quote/quotedMessage.ts";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
 import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
@@ -182,16 +183,16 @@ function withAgentSender(
   return item;
 }
 
-function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Encoded {
+function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null, quote?: QuotedMessage): Encoded {
   if (item.type === "command_execution" && Array.isArray(item.commandActions)) {
     return { ...item, commandActions: commandActionsForV1(item.commandActions), nodeId: null } as unknown as Encoded;
   }
   if (item.type === "user_message") {
-    return withExtractedCapabilityContext({
+    return withExtractedCapabilityContext(withQuote({
       ...item,
       attachments: attachmentMetadata(item.attachments),
       nodeId: null,
-    } as Record<string, unknown>) as unknown as Encoded;
+    } as Record<string, unknown>, quote)) as unknown as Encoded;
   }
   if (item.type === "assistant_message" && Array.isArray(item.attachments) && item.attachments.length > 0) {
     return {
@@ -290,6 +291,7 @@ function keyed(enc: Encoded, owners: ItemIdOwners, runId: string | null, key: st
   if (key === enc.id) return enc;
   const e = { ...enc } as Record<string, unknown>;
   e["id"] = key;
+  if (typeof e["messageId"] === "string") e["hostMessageId"] ??= e["messageId"];
   if (typeof e["messageId"] === "string") e["messageId"] = e["messageId"] === enc.id ? key : String(e["messageId"]) + key.slice(String(enc.id).length);
   if (typeof e["parentItemId"] === "string") e["parentItemId"] = owners.key(e["parentItemId"], runId);
   return e as unknown as Encoded;
@@ -366,7 +368,7 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
         id,
         runId: item.runId === null ? null : qualify(item.runId),
         parentItemId: parent === null ? null : qualifyHistoryItemId(source.threadId, parent.itemId, parent.runId),
-        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId) } : {}),
+        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId), hostMessageId: item.hostMessageId ?? original.messageId ?? item.messageId } : {}),
       };
       visibleTurnItems.push({ ...row, position: visibleTurnItems.length, visibility: source.inherited ? "inherited" : row.visibility, sourceItemId: id, item: qualified } as OrchestrationV2ProjectedTurnItem);
     }
@@ -402,6 +404,7 @@ export function projectGoat2Lines(
       creationSource?: string | undefined;
       childThreadId?: string | undefined;
       attachments?: readonly ChatAttachment[] | undefined;
+      quotedMessage?: QuotedMessage | undefined;
     }
   >();
   const shown = new Set<string>();
@@ -626,7 +629,7 @@ export function projectGoat2Lines(
     }
     if (botThread && a.from === "child" && showBotNotice(inputId, runId, a.at, a)) return;
     order.push(
-      withExtractedCapabilityContext({
+      withExtractedCapabilityContext(withQuote({
         ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
         type: "user_message",
         // Another agent's message is never drawn as the person's own, also before (or without) the engine's echo.
@@ -634,10 +637,11 @@ export function projectGoat2Lines(
         creationSource: a.from !== "child" && a.createdBy === "agent" ? a.creationSource ?? "mcp" : "web",
         ...(a.senderThreadId ? { senderThreadId: a.senderThreadId } : {}),
         messageId: a.clientRequestId ? userMessageIdForRequest(a.clientRequestId) : inputId,
+        hostMessageId: inputId,
         inputIntent: intent,
         text: a.text,
         attachments: attachmentMetadata(a.attachments ?? []),
-      }) as unknown as Encoded,
+      }, a.quotedMessage)) as unknown as Encoded,
     );
   };
 
@@ -671,6 +675,7 @@ export function projectGoat2Lines(
               creationSource: q.creationSource,
               childThreadId: q.source.kind === "child" ? q.source.threadId : undefined,
               attachments: q.attachments,
+              quotedMessage: q.quotedMessage,
             });
           }
         }
@@ -697,6 +702,7 @@ export function projectGoat2Lines(
           clientRequestId: line.clientRequestId || undefined,
           childThreadId: line.from.kind === "child" ? line.from.threadId : undefined,
           attachments: line.attachments,
+          quotedMessage: line.quotedMessage,
         });
         break;
       case "input.changed":
@@ -778,16 +784,16 @@ export function projectGoat2Lines(
           const echo = acceptedInput?.createdBy !== "agent" && acceptedInput?.from === "system"
             ? { ...item, createdBy: "system" as const } : withAgentSender(item, acceptedInput);
           if (acceptedInput?.from === "system" && !acceptedInput.clientRequestId) {
-            place(keyed(fromTurnItem(echo), owners, line.runId, owners.claim(item.id, line.runId)));
+            place(keyed(fromTurnItem(echo, null, acceptedInput?.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
           if (acceptedInput?.clientRequestId) {
-            const rewritten = { ...echo, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
-            place(keyed(fromTurnItem(rewritten), owners, line.runId, owners.claim(item.id, line.runId)));
+            const rewritten = { ...echo, hostMessageId: item.messageId, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
+            place(keyed(fromTurnItem(rewritten, null, acceptedInput.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
           if (echo !== item) {
-            place(keyed(fromTurnItem(echo), owners, line.runId, owners.claim(item.id, line.runId)));
+            place(keyed(fromTurnItem(echo, null, acceptedInput?.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
         }

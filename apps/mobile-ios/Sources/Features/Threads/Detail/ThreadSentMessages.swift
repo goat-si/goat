@@ -143,7 +143,9 @@ extension ThreadDetailViewModel {
     }
 
     /// The first look of a message this screen sends: its text, its files and small copies of its photos.
-    func showSentMessage(_ text: String, files: [ComposerAttachmentItem] = [], requestID: String) async -> ThreadMessageItem {
+    func showSentMessage(
+        _ text: String, files: [ComposerAttachmentItem] = [], requestID: String, quote: GoatQuotedMessage? = nil
+    ) async -> ThreadMessageItem {
         let rowID = "optimistic-\(requestID)"
         let hold = holdSentFiles(files)
         let pictures = files.isEmpty ? [] : await PhonePhotoThumbnails.shared.pictures(of: files)
@@ -153,6 +155,7 @@ extension ThreadDetailViewModel {
             localTime: .sending, attachments: files.map(ThreadMessageAttachment.init(onPhone:))
         )
         message.clientRequestID = requestID
+        message.quote = quote
         message = sentMessages.adopting(message)
         pendingOptimisticMessages.append(message)
         upsertMessage(message, countAsUnread: false)

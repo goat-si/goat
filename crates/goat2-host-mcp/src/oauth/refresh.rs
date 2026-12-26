@@ -384,6 +384,12 @@ impl McpOAuthBroker {
         if self.store.save(rec).is_err() {
             tracing::warn!(server = %rec.server, "could not record that MCP OAuth needs sign-in");
         }
+        if let Some(svc) = self.connectors_service()
+            && let Err(error) =
+                svc.mark_oauth_session_expired(&rec.server, rec.account_id.as_deref())
+        {
+            tracing::warn!(server = %rec.server, %error, "could not record that a connector needs sign-in");
+        }
         self.note_change();
         tracing::info!(server = %rec.server, "MCP OAuth session needs sign-in again");
     }

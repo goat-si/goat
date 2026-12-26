@@ -413,6 +413,20 @@ async fn local_snapshot(
             .map(|connector| connector.id.clone())
             .collect();
     }
+    if let Some(api) = s.host.mcp_oauth_api() {
+        snap.own_client_ids = snap
+            .catalog
+            .iter()
+            .filter(|entry| entry.requires_app_registration)
+            .filter(|entry| {
+                api.has_sealed_connector_secret(&format!(
+                    "connector-vault-{}-oauth_client_id",
+                    entry.id
+                ))
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
+    }
     finish(&s, &headers, json_response(StatusCode::OK, json!(snap)))
 }
 
@@ -719,6 +733,18 @@ async fn post_install(
         Ok(v) => v,
         Err(r) => return *r,
     };
+    if goat2_host_ports::connectors::catalog::find_catalog_entry(&req.preset_id)
+        .is_some_and(|entry| entry.unavailable_reason.is_some())
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "connector_unavailable", "message": "This app cannot be connected yet." }),
+            ),
+        );
+    }
     let taken = import::configured_servers(&s);
     if find_catalog_entry(&req.preset_id).is_some_and(|e| e.tier == ConnectorTier::Tier2Declarative)
     {

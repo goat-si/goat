@@ -1,6 +1,6 @@
 // Remote machines' cards and thread views in the HostClient store (L1 S2): machine-scoped keys, remote history
 // paging and subscription failures (split out of client.test.ts to keep it under the file-size ratchet).
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld } from "./demoWorld.ts";
@@ -60,30 +60,37 @@ describe("remote machines' cards and thread views", () => {
     await call;
   });
   it("keeps same-id cards and subscriptions on different machines separate", () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-    transport.open();
-    const cardsSub = transport.sent.find(f => f.type === "subscribe_cards")!;
-    if (cardsSub.type !== "subscribe_cards") throw new Error("missing cards subscription");
-    const card = demoWorld().threads["t-main"]!.card;
-    const machine = { nodeId: "peer-a", name: "Peer A" };
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...card, machine, title: "Remote" } });
-    const key = `:remote:${JSON.stringify([machine.nodeId, card.id])}`;
-    expect(client.getSnapshot().state.cards[card.id]?.title).toBe(card.title);
-    expect(client.getSnapshot().state.cards[key]?.title).toBe("Remote");
-    const unwatchLocal = client.watchThread(card.id);
-    const unwatchRemote = client.watchThread(key);
-    const [local, remote] = subscribes(transport).slice(-2);
-    expect(local).toMatchObject({ threadId: card.id });
-    expect(remote).toMatchObject({ threadId: card.id, machine });
-    transport.emit({ type: "thread_caught_up", subId: remote!.subId, threadId: card.id, machine, cursor: { epoch: "e", seq: 1 } });
-    expect(client.getSnapshot().state.threads[key]?.caughtUp).toBe(true);
-    expect(client.getSnapshot().state.threads[card.id]?.caughtUp).toBe(false);
-    transport.emit({ type: "card_removed", subId: cardsSub.subId, threadId: card.id, machine, cardSeq: card.cardSeq + 1 });
-    expect(client.getSnapshot().state.cards[key]).toBeUndefined();
-    expect(client.getSnapshot().state.cards[card.id]).toBeDefined();
-    unwatchLocal(); unwatchRemote();
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+      transport.open();
+      const cardsSub = transport.sent.find(f => f.type === "subscribe_cards")!;
+      if (cardsSub.type !== "subscribe_cards") throw new Error("missing cards subscription");
+      const card = demoWorld().threads["t-main"]!.card;
+      const machine = { nodeId: "peer-a", name: "Peer A" };
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...card, machine, title: "Remote" } });
+      vi.advanceTimersByTime(150);
+      const key = `:remote:${JSON.stringify([machine.nodeId, card.id])}`;
+      expect(client.getSnapshot().state.cards[card.id]?.title).toBe(card.title);
+      expect(client.getSnapshot().state.cards[key]?.title).toBe("Remote");
+      const unwatchLocal = client.watchThread(card.id);
+      const unwatchRemote = client.watchThread(key);
+      const [local, remote] = subscribes(transport).slice(-2);
+      expect(local).toMatchObject({ threadId: card.id });
+      expect(remote).toMatchObject({ threadId: card.id, machine });
+      transport.emit({ type: "thread_caught_up", subId: remote!.subId, threadId: card.id, machine, cursor: { epoch: "e", seq: 1 } });
+      expect(client.getSnapshot().state.threads[key]?.caughtUp).toBe(true);
+      expect(client.getSnapshot().state.threads[card.id]?.caughtUp).toBe(false);
+      transport.emit({ type: "card_removed", subId: cardsSub.subId, threadId: card.id, machine, cardSeq: card.cardSeq + 1 });
+      vi.advanceTimersByTime(150);
+      expect(client.getSnapshot().state.cards[key]).toBeUndefined();
+      expect(client.getSnapshot().state.cards[card.id]).toBeDefined();
+      unwatchLocal(); unwatchRemote();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("routes remote history and reports subscription failures until retry", async () => {
@@ -96,6 +103,7 @@ describe("remote machines' cards and thread views", () => {
     const machine = { nodeId: "peer-a", name: "Peer A" };
     const key = `:remote:${JSON.stringify([machine.nodeId, card.id])}`;
     transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...card, machine } });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
     client.getSnapshot();
     const stop = client.watchThread(key);
     const first = subscribes(transport).at(-1)!;
@@ -149,6 +157,7 @@ describe("remote machines' cards and thread views", () => {
     const machine = { nodeId: "peer-a", name: "Peer A" };
     const key = `:remote:${JSON.stringify([machine.nodeId, card.id])}`;
     transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...card, machine } });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
     client.getSnapshot();
     const stop = client.watchThread(key);
     const sub = subscribes(transport).at(-1)!;

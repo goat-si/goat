@@ -518,6 +518,15 @@ pub struct ScreenRunMeta {
     #[ts(optional, type = "number")]
     #[schemars(with = "f64")]
     pub duration_ms: Option<serde_json::Number>,
+    /// The part of duration_ms the cell spent waiting for other cells.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub waited_ms: Option<serde_json::Number>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

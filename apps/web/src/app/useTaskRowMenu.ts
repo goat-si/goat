@@ -2,6 +2,7 @@
 // included, with the confirmations, host commands and delete undo the sidebar uses (ThreadMode archiveThread,
 // deleteThread). Archive and Delete wait while the task runs. Keys are store keys (threadKey: machine-scoped for a remote
 // worker).
+import { deletingHere } from "../threads/threadsDeletedHere.ts";
 import type { ContextMenuItem } from "@goat2/contracts";
 import { useRef } from "react";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
@@ -84,7 +85,7 @@ export function useTaskRowMenu(client: HostClient, open: (key: string) => void, 
       inFlight: inFlight.current,
       deleteContext: { softDeleteReceipts: client.softDeleteReceipts(), machine: card.machine ?? null },
       onConfirmed: () => {
-        void client.deleteThread(key, card.machine ?? undefined).then((r) => {
+        void deletingHere(key, () => client.deleteThread(key, card.machine ?? undefined)).then((r) => {
           if (!r.ok) {
             failed(webT("sidebar.childMenu.deleteFailed", { reason: r.error?.message ? localizeHostError(r.error.message) : "" }));
             return;

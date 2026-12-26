@@ -338,6 +338,7 @@ mod tests {
             request_hash: None,
             starts_run: true,
             model_override: None,
+            quoted_message: None,
         };
         let run = goat2_contracts::RunId::new("run-owner");
         host.append(

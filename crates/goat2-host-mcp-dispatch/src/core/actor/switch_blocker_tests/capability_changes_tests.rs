@@ -124,6 +124,7 @@ async fn dynamic_capability_delta_injects_cua_and_screen_code_on_enable_and_pres
                         caller_run: None,
                         target_boundary: None,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 )

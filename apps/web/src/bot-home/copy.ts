@@ -49,8 +49,6 @@ function buildBotHomeCopy(locale: WebLocale) {
     copyMessageLabel: t("botHome.copyMessageLabel", undefined, locale),
     reply: t("botHome.reply", undefined, locale),
     replyLabel: t("botHome.replyLabel", undefined, locale),
-    replyingTo: t("botHome.replyingTo", undefined, locale),
-    cancelReply: t("botHome.cancelReply", undefined, locale),
     newMessagesOne: t("botHome.newMessagesOne", undefined, locale),
     newMessagesMany: t("botHome.newMessagesMany", undefined, locale),
     jumpToNewLabel: t("botHome.jumpToNewLabel", undefined, locale),

@@ -899,18 +899,6 @@ final class Build20BotsCrossProviderTests: XCTestCase {
             [.edit, .copy, .selectText, .share, .quoteReply, .cancelQueued]
         )
 
-        // Quote formatting & idempotent merge
-        let longText = String(repeating: "a", count: 450)
-        let formattedLong = GoatBotMessageActionsResolver.formatQuotedReply(longText)
-        XCTAssertTrue(formattedLong.hasPrefix("> "))
-        XCTAssertTrue(formattedLong.contains("…\n\n"))
-        let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(existingDraft: "My reply", messageText: "Line 1\nLine 2")
-        XCTAssertEqual(merged, "> Line 1\n> Line 2\n\nMy reply")
-        XCTAssertEqual(
-            GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(existingDraft: merged, messageText: "Line 1\nLine 2"),
-            merged
-        )
-
         // ViewModel quoteReply + cancelQueued + editMessageAction on server-queued row + error propagation
         let bot = GoatBotFullBot(
             id: "env::bot", name: "GOAT Bot", machineName: "Mac", machineID: "env",
@@ -923,8 +911,10 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         await waitUntil { vm.loadPhase == .loaded }
 
         let focusBefore = vm.composerFocusRequestRevision
-        vm.quoteReply(text: "Bot answer")
-        XCTAssertEqual(vm.composerText, "> Bot answer\n\n")
+        vm.composerText = "My reply"
+        vm.quoteReply(to: GoatBotChatRow(id: "answer-1", kind: .bot, text: "Bot answer", createdAt: Date()))
+        XCTAssertEqual(vm.composerText, "My reply")
+        XCTAssertEqual(vm.composerQuote?.excerpt, "Bot answer")
         XCTAssertGreaterThan(vm.composerFocusRequestRevision, focusBefore)
 
         // Server cancel_queued failure must propagate to banner and keep row visible
@@ -933,8 +923,9 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         XCTAssertEqual(vm.banner, "Queue revision mismatch")
         XCTAssertTrue(vm.rows.contains(where: { $0.id == "inp-server-9" }))
 
-        // Clear quote draft so editMessageAction can proceed without triggering the unsent-draft guard.
+        // Clear the draft and its quote so editMessageAction can proceed without triggering the unsent-draft guard.
         vm.composerText = ""
+        vm.removeComposerQuote()
         // Editing loads the text into the composer. The message stays in the queue, with its files, until Send (Build 26 D2-NEW-01).
         await service.setCancelQueuedError(nil)
         await vm.editMessageAction(rowID: "inp-server-9")

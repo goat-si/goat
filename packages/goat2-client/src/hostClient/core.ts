@@ -56,7 +56,7 @@ export class HostClientCore extends HostClientFrames {
         for (const watch of this.previewFrameWatches) if (watch.subId === null && watch.remoteMachine) this.subscribePreviewFrameWatch(watch);
       }
       stage(4);
-      if (this.hostFlags.remoteThreadContextSupported !== null || this.hostFlags.botModelPolicySupported !== null) this.flushOutbox();
+      if (this.hostFlags.remoteThreadContextSupported !== null || this.hostFlags.botModelPolicySupported !== null || this.hostFlags.quotedReplySupported !== null) this.flushOutbox();
     });
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));

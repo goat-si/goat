@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,8 +25,11 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.LocalBotLinks
+import si.goat.mobile.features.quotes.GoatQuoteBlock
+import si.goat.mobile.features.quotes.GoatQuoteStyle
 import si.goat.mobile.features.richcontent.selection.LocalMessageQuote
 import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
 
@@ -81,6 +85,25 @@ internal fun GoatBotUserBubbleText(
                 },
             )
         }
+    }
+}
+
+/** The bubble of the person's message. A quote sits above the words in the same bubble, and without one the words are the bubble. */
+@Composable
+internal fun GoatBotQuotedBubble(
+    quote: QuotedMessage?,
+    bubble: Modifier,
+    onOpenQuote: ((QuotedMessage) -> Unit)?,
+    words: @Composable (Modifier) -> Unit,
+) {
+    if (quote == null) return words(bubble)
+    Column(bubble) {
+        GoatQuoteBlock(
+            quote.authorLabel, quote.excerpt, GoatQuoteStyle.SENT,
+            Modifier.padding(start = BUBBLE_HORIZONTAL, end = BUBBLE_HORIZONTAL, top = BUBBLE_VERTICAL),
+            onClick = onOpenQuote?.let { open -> { open(quote) } },
+        )
+        words(Modifier)
     }
 }
 

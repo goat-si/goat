@@ -29,15 +29,14 @@ fn sidecar_socket_dir_fits_unix_sun_path_limit_and_binds_real_listener() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = crate::sidecar::make_uid_scoped_socket_dir().expect("create socket dir");
-    let sock = dir.join("daemon.sock");
+    let sock = dir.path().join("daemon.sock");
     let len = sock.as_os_str().as_encoded_bytes().len();
-    let mode = std::fs::symlink_metadata(&dir)
+    let mode = std::fs::symlink_metadata(dir.path())
         .unwrap()
         .permissions()
         .mode()
         & 0o777;
     let bind_res = std::os::unix::net::UnixListener::bind(&sock);
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         len < 104,
         "sidecar socket path ({len} bytes) exceeds macOS 104-byte sun_path limit: {}",
@@ -55,28 +54,28 @@ fn sidecar_socket_dir_fits_unix_sun_path_limit_and_binds_real_listener() {
     let deep = std::path::PathBuf::from(format!("/tmp/{}", "a".repeat(80)));
     let fallback_dir =
         crate::sidecar::make_uid_scoped_socket_dir_in(&deep, "daemon.sock").expect("fallback dir");
-    let fallback_sock = fallback_dir.join("daemon.sock");
+    let fallback_sock = fallback_dir.path().join("daemon.sock");
     let fallback_len = fallback_sock.as_os_str().as_encoded_bytes().len();
-    let fallback_mode = std::fs::symlink_metadata(&fallback_dir)
+    let fallback_mode = std::fs::symlink_metadata(fallback_dir.path())
         .unwrap()
         .permissions()
         .mode()
         & 0o777;
     let fallback_bind = std::os::unix::net::UnixListener::bind(&fallback_sock);
-    let _ = std::fs::remove_dir_all(&fallback_dir);
     assert_eq!(
-        fallback_dir.parent(),
+        fallback_dir.path().parent(),
         Some(std::path::Path::new("/tmp")),
         "expected /tmp fallback, got {}",
-        fallback_dir.display()
+        fallback_dir.path().display()
     );
     assert!(
         fallback_dir
+            .path()
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with("g2p-")),
         "expected g2p-* dir name, got {}",
-        fallback_dir.display()
+        fallback_dir.path().display()
     );
     assert!(
         fallback_len < 104,

@@ -124,8 +124,6 @@
   "settings.memory.editor.conflictChangedTitle": "Modifié sur un autre appareil pendant votre édition",
   "settings.memory.editor.conflictDeletedBody": "Cette page a été supprimée pendant votre édition. Gardez vos modifications pour la recréer, ou annulez.",
   "settings.memory.editor.conflictDeletedTitle": "Supprimé sur un autre appareil pendant votre édition",
-  "settings.memory.editor.discardChanges": "Abandonner les modifications",
-  "settings.memory.editor.discardPrompt": "Vous avez des modifications non enregistrées. Abandonner les modifications et ouvrir {path} ?",
   "settings.memory.editor.done": "Terminé",
   "settings.memory.editor.editing": "Modification de {path}",
   "settings.memory.editor.keepEditing": "Continuer la modification",
