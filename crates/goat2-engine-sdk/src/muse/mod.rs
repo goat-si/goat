@@ -7,9 +7,13 @@ mod approvals;
 mod attachments;
 mod factory;
 mod failure;
+mod fork;
 mod items;
 mod launch;
+#[cfg(test)]
+mod msp_tests;
 mod probe;
+mod program;
 mod screen_approval;
 mod session;
 mod text_generation;

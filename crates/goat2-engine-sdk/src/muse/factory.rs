@@ -6,9 +6,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use goat2_contracts::{EngineRef, ProviderCapabilities, ProviderProbeResult, ProviderSetup};
 use goat2_engine_api::{
-    EngineError, EngineFactory, EngineHandle, ProbeOptions, ProbeOutcome, ProbeUsageUpdate,
-    ProviderTarget, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec, TerminalLaunch,
-    TextGenerationRequest,
+    EngineError, EngineFactory, EngineHandle, NativeForkSpec, ProbeOptions, ProbeOutcome,
+    ProbeUsageUpdate, ProviderTarget, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec,
+    TerminalLaunch, TextGenerationRequest,
 };
 use serde_json::Value;
 
@@ -62,6 +62,10 @@ impl EngineFactory for MuseFactory {
         super::session::start_session(spec, gate, self.attachments.clone()).await
     }
 
+    async fn fork(&self, spec: NativeForkSpec) -> Result<EngineRef, EngineError> {
+        super::fork::fork_session(spec).await
+    }
+
     /// `muse resume <uuid>` with the serve launch and the thread's permission profile.
     fn terminal_resume(
         &self,
@@ -93,15 +97,19 @@ impl EngineFactory for MuseFactory {
         Ok(super::probe::probe(&MuseLaunch::from_spec(target.launch.as_ref())).await)
     }
 
-    /// Muse's probe reports no usage limits (the helper probe has no `usage` field).
+    /// The probe's host also reads the subscription usage (`usage/read`). A host that observed nothing keeps
+    /// what the sessions reported.
     async fn probe_instance_full(
         &self,
         target: &ProviderTarget,
         _options: &ProbeOptions,
     ) -> Result<ProbeOutcome, EngineError> {
+        let launch = MuseLaunch::from_spec(target.launch.as_ref());
+        let instance_id = target.instance_id.as_str();
+        let (probe, usage) = super::probe::probe_with_usage(&launch, Some(instance_id)).await;
         Ok(ProbeOutcome {
-            probe: self.probe_instance(target).await?,
-            usage: ProbeUsageUpdate::Unchanged,
+            probe,
+            usage: usage.map_or(ProbeUsageUpdate::Unchanged, ProbeUsageUpdate::Snapshot),
         })
     }
 

@@ -2,7 +2,11 @@
 //! `schema` overrides the initialize schema; `withholdSessionMcp` removes that grant;
 //! `models` is the model/list result; `ignoreEof` keeps the process alive after EOF;
 //! `overloaded` maps method names to a number of initial overloaded replies; `delayMs` maps method
-//! names to a pause in milliseconds before their answer.
+//! names to a pause in milliseconds before their answer; `results` maps method names to the result that
+//! replaces the default one, or to an array with one result per call (the last repeats); `errors` maps
+//! method names to the `data.kind` every call is refused with; `refuse` maps method names to the first call
+//! refused with `commandRejected`; `ignoreTerm` ignores SIGTERM. `before` is `after` for plain
+//! notifications sent ahead of the answer.
 //! `after` maps method names to arrays of arrays of frames, one array per occurrence;
 //! frames are JSON-RPC objects, or `{ "method": ..., "params": ... }` notifications.
 //! `{ "garbage": "..." }` emits a literal line; `{ "exit": true }` exits immediately. `{ "serverRequest": "method",
@@ -37,6 +41,11 @@ fn main() {
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or_else(|| json!({}));
+    #[cfg(unix)]
+    if scenario.get("ignoreTerm").and_then(Value::as_bool) == Some(true) {
+        // SAFETY: sets this process's own disposition before any thread starts.
+        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    }
     if std::env::args().any(|arg| arg == "--version") {
         if scenario.get("versionFailure").and_then(Value::as_bool) == Some(true) {
             std::process::exit(1);
@@ -109,9 +118,33 @@ fn main() {
                 Some(("notInitialized", -32002))
             } else if occurrence < overloaded {
                 Some(("overloaded", -32001))
+            } else if let Some(kind) = scenario
+                .get("errors")
+                .and_then(|v| v.get(method))
+                .and_then(Value::as_str)
+            {
+                Some((kind, -32000))
+            } else if scenario
+                .get("refuse")
+                .and_then(|v| v.get(method))
+                .and_then(Value::as_u64)
+                .is_some_and(|first| occurrence >= first)
+            {
+                Some(("commandRejected", -32030))
             } else {
                 None
             };
+            let early = scenario
+                .get("before")
+                .and_then(|v| v.get(method))
+                .and_then(|v| v.get(occurrence as usize))
+                .and_then(Value::as_array);
+            for frame in early.into_iter().flatten() {
+                let mut frame = frame.clone();
+                substitute(&mut frame, &session, &turn);
+                frame["jsonrpc"] = json!("2.0");
+                emit(&frame);
+            }
             if let Some((kind, code)) = error {
                 emit(
                     &json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":kind,"data":{"kind":kind,"retryable":kind == "overloaded"}}}),
@@ -131,7 +164,7 @@ fn main() {
                     } else {
                         requested
                     };
-                    json!({"schema":scenario.get("schema").cloned().unwrap_or_else(|| json!({"version":1,"fingerprint":FINGERPRINT})),"grantedCapabilities":granted})
+                    json!({"schema":scenario.get("schema").cloned().unwrap_or_else(|| json!({"version":1,"fingerprint":FINGERPRINT})),"grantedCapabilities":granted,"serverInfo":{"name":"muse","version":"1.4.6"}})
                 }
                 "session/start" | "session/resume" => {
                     if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
@@ -160,6 +193,17 @@ fn main() {
                 }
                 _ => json!({"commandId":params.get("commandId")}),
             };
+            let scripted = scenario.get("results").and_then(|v| v.get(method));
+            let result = match scripted {
+                Some(Value::Array(each)) => each.get(occurrence as usize).or(each.last()),
+                other => other,
+            }
+            .cloned()
+            .map(|mut scripted| {
+                substitute(&mut scripted, &session, &turn);
+                scripted
+            })
+            .unwrap_or(result);
             // `delayMs` maps a method to a pause before its answer (a slow admission).
             if let Some(ms) = scenario
                 .get("delayMs")

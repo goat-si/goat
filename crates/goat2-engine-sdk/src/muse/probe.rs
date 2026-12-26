@@ -3,18 +3,67 @@ use std::{collections::HashSet, time::Duration};
 
 use goat2_contracts::{
     ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult,
-    ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
+    ProviderUsageSnapshot, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel,
+    ServerProviderState,
 };
 use goat2_engine_api::agent_memory_limit::MemoryLimit;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
 use super::launch::{MuseLaunch, ServeMode, spawn_and_initialize};
+use super::usage::parse_subscription_usage;
+use super::wire::MspClient;
 use crate::process::{ChildProcess, Launch};
 
 const VERSION_LIMIT: usize = 65536;
 
+/// The provider of a launch that selects none.
+const DEFAULT_PROVIDER: &str = "meta";
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(4);
+const USAGE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The provider id a catalog routes to. Without a `--provider` in the launch only Meta's catalog counts;
+/// with one, the catalog names the id that profile resolves to.
+fn catalog_provider<'a>(catalog: &'a Value, launch: &MuseLaunch) -> Option<&'a str> {
+    let id = catalog.get("providerId")?.as_str()?;
+    let expected = launch.provider().is_some() || id == DEFAULT_PROVIDER;
+    (expected && !id.trim().is_empty()).then_some(id)
+}
+
+/// The `providerId` a session of this launch starts and changes models with.
+pub(crate) async fn resolve_provider(client: &MspClient, launch: &MuseLaunch) -> String {
+    let Some(selected) = launch.provider() else {
+        return DEFAULT_PROVIDER.to_string();
+    };
+    let catalog = client
+        .request("model/list", Some(json!({})), CATALOG_TIMEOUT)
+        .await
+        .unwrap_or_default();
+    catalog_provider(&catalog, launch)
+        .unwrap_or(selected)
+        .to_string()
+}
+
 pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
+    probe_with_usage(launch, None).await.0
+}
+
+/// [probe], plus the account's last observed subscription usage when `instance_id` asks for it. None when
+/// Muse has observed nothing or cannot say.
+pub(crate) async fn probe_with_usage(
+    launch: &MuseLaunch,
+    instance_id: Option<&str>,
+) -> (ProviderProbeResult, Option<ProviderUsageSnapshot>) {
+    let mut usage = None;
+    let result = probe_host(launch, instance_id, &mut usage).await;
+    (result, usage)
+}
+
+async fn probe_host(
+    launch: &MuseLaunch,
+    instance_id: Option<&str>,
+    usage: &mut Option<ProviderUsageSnapshot>,
+) -> ProviderProbeResult {
     let mut result = ProviderProbeResult {
         installed: false,
         version: None,
@@ -110,10 +159,15 @@ pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
     };
     let catalog = host
         .client
-        .request("model/list", Some(json!({})), Duration::from_secs(4))
+        .request("model/list", Some(json!({})), CATALOG_TIMEOUT)
         .await;
+    if let Some(instance_id) = instance_id
+        && catalog.is_ok()
+    {
+        *usage = read_usage(&host.client, instance_id).await;
+    }
     host.close().await;
-    match catalog.ok().and_then(|value| models(&value)) {
+    match catalog.ok().and_then(|value| models(&value, launch)) {
         Some(models) => {
             let live = !models.is_empty();
             result.status = if live {
@@ -129,6 +183,15 @@ pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
         None => result.message = Some("Muse SDK could not read the model catalog".into()),
     }
     result
+}
+
+async fn read_usage(client: &MspClient, instance_id: &str) -> Option<ProviderUsageSnapshot> {
+    let answer = client
+        .request("usage/read", None, USAGE_TIMEOUT)
+        .await
+        .ok()?;
+    let usage = parse_subscription_usage(answer.get("usage")?, instance_id)?;
+    serde_json::from_value(usage).ok()
 }
 
 enum VersionError {
@@ -256,10 +319,8 @@ fn title_case(text: &str) -> String {
     out
 }
 
-fn models(catalog: &Value) -> Option<Vec<ServerProviderModel>> {
-    if catalog.get("providerId")?.as_str()? != "meta" {
-        return None;
-    }
+fn models(catalog: &Value, launch: &MuseLaunch) -> Option<Vec<ServerProviderModel>> {
+    let provider = catalog_provider(catalog, launch)?;
     let entries = catalog.get("models")?.as_array()?;
     let mut seen = HashSet::new();
     let labels = [
@@ -274,7 +335,7 @@ fn models(catalog: &Value) -> Option<Vec<ServerProviderModel>> {
     ];
     let mut models = Vec::new();
     for m in entries {
-        if m.get("providerId").and_then(Value::as_str) != Some("meta") {
+        if m.get("providerId").and_then(Value::as_str) != Some(provider) {
             continue;
         }
         let Some(id) = m.get("modelId").and_then(Value::as_str) else {
@@ -377,12 +438,18 @@ mod tests {
     #[test]
     fn catalog_matches_helper_rules() {
         let input = json!({"providerId":"meta", "models":[{"providerId":"meta","modelId":"muse-test-model","isDefault":true,"variants":["none","bad","ultra"],"defaultReasoningEffort":"ultra","reasoningEffortVariants":[{"tier":"ultra","description":"deep"}]},{"providerId":"meta","modelId":"muse-test-model"},{"providerId":"other","modelId":"ignored"},{"providerId":"meta","modelId":"plain","displayLabel":" Plain "}]});
-        let actual = serde_json::to_value(models(&input).unwrap()).unwrap();
+        let actual = serde_json::to_value(models(&input, &MuseLaunch::default()).unwrap()).unwrap();
         assert_eq!(
             actual,
             json!([{"slug":"muse-test-model","name":"Muse Test Model","isCustom":false,"isDefault":true,"capabilities":{"optionDescriptors":[{"type":"select","id":"reasoningEffort","label":"Reasoning","currentValue":"ultra","options":[{"id":"none","label":"None"},{"id":"ultra","label":"Ultra","isDefault":true,"description":"deep"}]}]}},{"slug":"plain","name":"Plain","isCustom":false,"isDefault":false,"capabilities":{"optionDescriptors":[{"type":"select","id":"reasoningEffort","label":"Reasoning","currentValue":"high","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High","isDefault":true},{"id":"xhigh","label":"Extra High"},{"id":"max","label":"Max"}]}]}}])
         );
-        assert!(models(&json!({"providerId":"other","models":[]})).is_none());
+        let other = json!({"providerId":"other","models":[]});
+        assert!(models(&other, &MuseLaunch::default()).is_none());
+        let launch = MuseLaunch {
+            args: vec!["--provider=profile".into()],
+            ..Default::default()
+        };
+        assert_eq!(models(&other, &launch), Some(Vec::new()));
     }
     #[test]
     fn title_case_follows_the_js_word_boundary() {

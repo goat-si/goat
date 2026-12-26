@@ -15,8 +15,9 @@ use std::time::Duration;
 use goat2_engine_api::LaunchSpec;
 use goat2_engine_api::agent_memory_limit::MemoryLimit;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
+use super::program::{FileIdentity, RunningCli};
 use super::wire::{MspClient, MspError, MspInbound, ServerRequests};
 use crate::process::{ChildProcess, Launch, StartupOutput};
 
@@ -28,6 +29,9 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// spawn.js `SIGTERM_GRACE_MS`: TERM to KILL.
 const TERM_GRACE: Duration = Duration::from_secs(2);
+
+/// TERM to KILL when the person forces a stop.
+const FORCED_TERM_GRACE: Duration = Duration::from_millis(300);
 
 /// The client identity sent in the Muse handshake.
 fn client_info() -> Value {
@@ -137,6 +141,20 @@ impl MuseLaunch {
         self
     }
 
+    /// The provider profile the launch selects (`--provider <mode>` or `--provider=<mode>`), if any.
+    pub(crate) fn provider(&self) -> Option<&str> {
+        let mut found = None;
+        let mut args = self.args.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            if arg == "--provider" {
+                found = args.next();
+            } else if let Some(value) = arg.strip_prefix("--provider=") {
+                found = Some(value);
+            }
+        }
+        found.map(str::trim).filter(|value| !value.is_empty())
+    }
+
     /// The program the child runs.
     pub(crate) fn program(&self) -> PathBuf {
         self.binary.clone().unwrap_or_else(|| PathBuf::from("muse"))
@@ -238,6 +256,7 @@ pub(crate) struct MuseHost {
     pub(crate) process: ChildProcess,
     /// `initialize` result `grantedCapabilities`.
     pub(crate) granted_capabilities: Vec<String>,
+    pub(crate) cli: RunningCli,
 }
 
 impl MuseHost {
@@ -248,13 +267,42 @@ impl MuseHost {
 
     /// spawn.js shutdown: end the input, let the host drain, then end the process group.
     pub(crate) async fn close(self) {
-        close_parts(&self.client, self.process).await;
+        let mut process = self.process;
+        stop(&self.client, &mut process).await;
     }
 }
 
-/// [MuseHost::close] over parts a session already split.
-pub(crate) async fn close_parts(client: &MspClient, mut process: ChildProcess) {
-    stop(client, &mut process).await;
+/// [MuseHost::close] over parts a session already split. Once `forced` turns true, the drain and the long
+/// TERM grace end: TERM, [FORCED_TERM_GRACE], KILL, and the child is reaped.
+pub(crate) async fn close_parts(
+    client: &MspClient,
+    mut process: ChildProcess,
+    mut forced: watch::Receiver<bool>,
+) {
+    let force = async {
+        if forced.wait_for(|forced| *forced).await.is_err() {
+            // The session is gone: nobody can force the stop any more.
+            std::future::pending::<()>().await;
+        }
+    };
+    let stopped = tokio::select! {
+        biased;
+        () = force => false,
+        _ = stop(client, &mut process) => true,
+    };
+    if stopped {
+        return;
+    }
+    let kill = async {
+        let term = tokio::time::timeout(FORCED_TERM_GRACE, process.terminate_group());
+        if term.await.is_err() {
+            process.kill_group();
+            process.terminate_group().await;
+        }
+    };
+    // A write stuck on a child that stopped reading must not delay the kill.
+    let input = tokio::time::timeout(FORCED_TERM_GRACE, client.close_input());
+    let _ = tokio::join!(input, kill);
 }
 
 async fn stop(client: &MspClient, process: &mut ChildProcess) -> crate::process::ExitSummary {
@@ -275,26 +323,53 @@ pub(crate) async fn spawn_and_initialize(
     let mut command = launch.command(Some(mode), &[]);
     command.memory_limit = memory_limit;
     command.kill_grace = TERM_GRACE;
+    let configured = command.clone();
+    let mut tried = Vec::new();
     let mut candidates = command.cli_candidates().peekable();
     while let Some(program) = candidates.next() {
         command.program = program;
+        // Before the spawn: a CLI replaced from here on is a different one.
+        tried.push(FileIdentity::of(&command));
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(LaunchError::Handshake(MspError::Timeout));
         }
         match spawn_one(&command, mode, remaining).await {
             Err(error) if error.can_try_next() && candidates.peek().is_some() => continue,
-            result => return result,
+            Err(error) => return Err(error),
+            Ok(started) => {
+                return Ok(MuseHost {
+                    client: started.client,
+                    inbound: started.inbound,
+                    process: started.process,
+                    granted_capabilities: started.hello.granted_capabilities,
+                    cli: RunningCli::new(configured, tried, started.hello.version),
+                });
+            }
         }
     }
     Err(LaunchError::NotFound)
+}
+
+/// What the host said in its `initialize` answer.
+struct Hello {
+    granted_capabilities: Vec<String>,
+    version: Option<String>,
+}
+
+/// One started candidate.
+struct Started {
+    client: MspClient,
+    inbound: mpsc::UnboundedReceiver<MspInbound>,
+    process: ChildProcess,
+    hello: Hello,
 }
 
 async fn spawn_one(
     command: &Launch,
     mode: ServeMode,
     timeout: Duration,
-) -> Result<MuseHost, LaunchError> {
+) -> Result<Started, LaunchError> {
     let mut process = ChildProcess::spawn(command).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             LaunchError::NotFound
@@ -309,11 +384,11 @@ async fn spawn_one(
     let (stdout, empty) = StartupOutput::observe(stdout);
     let (client, inbound) = MspClient::start(stdin, stdout, mode.server_requests());
     match handshake(&client, mode, timeout).await {
-        Ok(granted_capabilities) => Ok(MuseHost {
+        Ok(hello) => Ok(Started {
             client,
             inbound,
             process,
-            granted_capabilities,
+            hello,
         }),
         Err(error) => {
             let exit = stop(&client, &mut process).await;
@@ -341,13 +416,13 @@ async fn spawn_one(
     }
 }
 
-/// `initialize` -> checks -> `initialized`. Returns the granted capabilities. A fingerprint other than the
+/// `initialize` -> checks -> `initialized`. A fingerprint other than the
 /// one the SDK pins is accepted (MSP evolves additively; the helper ignored the SDK's warning too).
 async fn handshake(
     client: &MspClient,
     mode: ServeMode,
     timeout: Duration,
-) -> Result<Vec<String>, LaunchError> {
+) -> Result<Hello, LaunchError> {
     let deadline = tokio::time::Instant::now() + timeout;
     let params = json!({
         "clientInfo": client_info(),
@@ -385,6 +460,12 @@ async fn handshake(
                 .collect()
         })
         .unwrap_or_default();
+    let version = result
+        .pointer("/serverInfo/version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|version| !version.is_empty() && version.len() <= 64)
+        .map(str::to_string);
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     match tokio::time::timeout(
         remaining.max(Duration::from_millis(1)),
@@ -392,7 +473,10 @@ async fn handshake(
     )
     .await
     {
-        Ok(Ok(())) => Ok(granted),
+        Ok(Ok(())) => Ok(Hello {
+            granted_capabilities: granted,
+            version,
+        }),
         Ok(Err(error)) => Err(LaunchError::Handshake(error)),
         Err(_) => Err(LaunchError::Handshake(MspError::Timeout)),
     }
@@ -430,6 +514,24 @@ mod tests {
             }
             .args(),
             ["serve", "--disable-shell", "--disable-write"]
+        );
+    }
+
+    #[test]
+    fn the_last_provider_flag_names_the_provider() {
+        let provider = |args: &[&str]| {
+            let launch = MuseLaunch {
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                ..Default::default()
+            };
+            launch.provider().map(str::to_string)
+        };
+        assert_eq!(provider(&["--base-url", "x"]), None);
+        assert_eq!(provider(&["--provider"]), None);
+        assert_eq!(provider(&["--provider", " "]), None);
+        assert_eq!(
+            provider(&["--provider", "a", "--provider=b"]).as_deref(),
+            Some("b")
         );
     }
 
