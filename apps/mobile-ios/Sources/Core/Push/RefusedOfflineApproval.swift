@@ -81,7 +81,14 @@ public final class RefusedOfflineApprovalStore: @unchecked Sendable {
     public var pending: [RefusedOfflineApproval] { lock.withLock { read() } }
 
     public func record(_ approval: RefusedOfflineApproval) {
-        lock.withLock { write(read().filter { $0.id != approval.id } + [approval]) }
+        let sanitized = RefusedOfflineApproval(
+            id: approval.id,
+            environmentID: approval.environmentID,
+            machineID: approval.machineID,
+            threadID: approval.threadID,
+            reason: approval.reason.map { PushSecretRedactor.redact($0).text }
+        )
+        lock.withLock { write(read().filter { $0.id != sanitized.id } + [sanitized]) }
         NotificationCenter.default.post(name: .goatOfflineApprovalRefused, object: self)
     }
 

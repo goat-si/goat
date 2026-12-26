@@ -90,12 +90,9 @@ public struct FileMediaActionsPlatform: Sendable {
     public static var live: FileMediaActionsPlatform {
         FileMediaActionsPlatform(
             copyText: { text in
+                _ = GoatSecurePasteboard.copy(text, sensitivity: .auto())
                 #if canImport(UIKit)
-                UIPasteboard.general.string = text
                 GoatHaptics.shared.tactileStep()
-                #elseif canImport(AppKit)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
                 #endif
             },
             copyImageData: { data, _ in

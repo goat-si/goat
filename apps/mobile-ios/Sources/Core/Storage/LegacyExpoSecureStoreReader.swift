@@ -12,6 +12,7 @@ public final class LegacyExpoSecureStoreReader: Sendable {
     public let accessGroup: String?
     private let backend: any KeychainStorageBackend
     private let protectedDataGate: ProtectedDataGate
+    private let accessibilityMigrator = KeychainAccessibilityMigrator()
 
     public init(
         legacyServiceBase: String = LegacyExpoSecureStoreReader.defaultLegacyServiceBase,
@@ -43,10 +44,11 @@ public final class LegacyExpoSecureStoreReader: Sendable {
     }
 
     /// Native accessibility used when migrating `key` into native Keychain storage.
+    /// Always `*ThisDeviceOnly` (P1-7); actual migration also preserves any stricter source attribute.
     public static func migratedAccessibility(for key: String) -> KeychainAccessibility {
         LegacyExpoSecureStoreKeys.isDeviceOnlyKey(key)
             ? .whenUnlockedThisDeviceOnly
-            : .afterFirstUnlock
+            : .afterFirstUnlockThisDeviceOnly
     }
 
     /// Awaits protected-data availability before querying `expo-secure-store` Keychain entries.
@@ -135,8 +137,31 @@ public final class LegacyExpoSecureStoreReader: Sendable {
             accessGroup: accessGroup
         )
         if !overwriteExistingNative {
-            switch backend.copyMatching(nativeLookupQuery) {
-            case .found:
+            switch backend.copyMatchingWithAttributes(nativeLookupQuery) {
+            case .found(let existing):
+                if backend.supportsAccessibilityAttributes {
+                    guard let current = existing.accessibility else {
+                        throw LegacySecureStoreError.keychainStatus(errSecParam)
+                    }
+                    if !current.isThisDeviceOnly {
+                        let upStatus = accessibilityMigrator.upgradeExistingIfNeeded(
+                            backend: backend,
+                            query: nativeLookupQuery,
+                            minimumAccessibility: Self.migratedAccessibility(for: key)
+                        )
+                        if upStatus == errSecInteractionNotAllowed {
+                            return .postponedInteractionNotAllowed
+                        }
+                        if upStatus != errSecSuccess && upStatus != errSecItemNotFound {
+                            throw LegacySecureStoreError.keychainStatus(upStatus)
+                        }
+                    }
+                }
+                // Also harden any lingering backup-able legacy Expo source / alias entries in-place
+                // to `*ThisDeviceOnly` (non-destructively preserving rollback reads on this device).
+                guard try upgradeLegacySourcesToThisDeviceOnly(forKey: key, namespace: namespace, authMode: authMode) else {
+                    return .postponedInteractionNotAllowed
+                }
                 return .alreadyPresentInNative
             case .interactionNotAllowed:
                 return .postponedInteractionNotAllowed
@@ -147,7 +172,7 @@ public final class LegacyExpoSecureStoreReader: Sendable {
             }
         }
 
-        let resolved: (service: String, matchedKey: String, data: Data)?
+        let resolved: (service: String, matchedKey: String, data: Data, accessibility: KeychainAccessibility?)?
         do {
             resolved = try resolveEntry(forKey: key, namespace: namespace, authMode: authMode)
         } catch LegacySecureStoreError.interactionNotAllowed {
@@ -158,7 +183,12 @@ public final class LegacyExpoSecureStoreReader: Sendable {
             return .notPresent
         }
 
-        let targetAccessibility = Self.migratedAccessibility(for: key)
+        // Preserve any stricter source accessibility (e.g. `.whenUnlocked` -> `.whenUnlockedThisDeviceOnly`),
+        // never downgrading an unlocked-only legacy item to `.afterFirstUnlock*`.
+        let targetAccessibility = KeychainAccessibility.stronger(
+            existing: resolved.accessibility,
+            target: Self.migratedAccessibility(for: key)
+        )
         let writeItem = NativeKeychainWriteItem(
             service: nativeService,
             logicalKey: key,
@@ -167,9 +197,25 @@ public final class LegacyExpoSecureStoreReader: Sendable {
             accessibility: targetAccessibility
         )
         let writeStatus: OSStatus = overwriteExistingNative
-            ? backend.upsert(writeItem)
+            ? accessibilityMigrator.upsertPreservingStrongestAccessibility(backend: backend, item: writeItem)
             : backend.addIfAbsent(writeItem)
         if writeStatus == errSecDuplicateItem && !overwriteExistingNative {
+            if backend.supportsAccessibilityAttributes {
+                let upStatus = accessibilityMigrator.upgradeExistingIfNeeded(
+                    backend: backend,
+                    query: nativeLookupQuery,
+                    minimumAccessibility: targetAccessibility
+                )
+                if upStatus == errSecInteractionNotAllowed {
+                    return .postponedInteractionNotAllowed
+                }
+                if upStatus != errSecSuccess && upStatus != errSecItemNotFound {
+                    throw LegacySecureStoreError.keychainStatus(upStatus)
+                }
+            }
+            guard try upgradeLegacySourcesToThisDeviceOnly(forKey: key, namespace: namespace, authMode: authMode) else {
+                return .postponedInteractionNotAllowed
+            }
             return .alreadyPresentInNative
         }
         if writeStatus == errSecInteractionNotAllowed {
@@ -183,6 +229,12 @@ public final class LegacyExpoSecureStoreReader: Sendable {
         case .found(let verifiedData):
             guard verifiedData == resolved.data else {
                 throw LegacySecureStoreError.migrationVerificationMismatch(key: key)
+            }
+            // Upgrade the legacy Expo source (and alias, if present) in-place to `*ThisDeviceOnly`
+            // so sensitive secrets cannot be extracted from iCloud/iTunes backups via the old slot
+            // while still preserving same-device rollback compatibility.
+            guard try upgradeLegacySourcesToThisDeviceOnly(forKey: key, namespace: namespace, authMode: authMode) else {
+                return .postponedInteractionNotAllowed
             }
             return .migrated(
                 matchedService: resolved.service,
@@ -198,6 +250,47 @@ public final class LegacyExpoSecureStoreReader: Sendable {
         }
     }
 
+    /// Non-destructively upgrades any lingering legacy Expo Keychain items (canonical key and
+    /// `t3code` alias across candidate services) in-place to `*ThisDeviceOnly`, preserving
+    /// `.whenUnlocked` strictness so old backup-able copies cannot leak into backups.
+    /// Returns `false` when device lock (`errSecInteractionNotAllowed`) requires postponing,
+    /// and throws on unexpected Keychain errors so the cutover sentinel is never falsely written.
+    private func upgradeLegacySourcesToThisDeviceOnly(
+        forKey key: String,
+        namespace: LegacySecureStoreNamespace,
+        authMode: ExpoSecureStoreAuthMode
+    ) throws -> Bool {
+        guard backend.supportsAccessibilityAttributes else { return true }
+        var keys = [key]
+        if namespace == .migratingStorage, let alias = LegacyExpoSecureStoreKeys.legacyAliasKey(for: key) {
+            keys.append(alias)
+        }
+        let minTarget = Self.migratedAccessibility(for: key)
+        for candidateKey in keys {
+            for service in candidateServices(authMode: authMode) {
+                let legacyQuery = LegacyKeychainLookupQuery(
+                    service: service,
+                    logicalKey: candidateKey,
+                    accessGroup: accessGroup
+                )
+                let status = accessibilityMigrator.upgradeExistingIfNeeded(
+                    backend: backend,
+                    query: legacyQuery,
+                    minimumAccessibility: minTarget
+                )
+                switch status {
+                case errSecSuccess, errSecItemNotFound:
+                    continue
+                case errSecInteractionNotAllowed:
+                    return false
+                default:
+                    throw LegacySecureStoreError.keychainStatus(status)
+                }
+            }
+        }
+        return true
+    }
+
     /// Explicit opt-in Keychain deletion helper for post-cutover cleanup or rollback.
     /// Never called automatically during migration (legacy Expo entries remain intact until cleanup is requested).
     @discardableResult
@@ -207,27 +300,27 @@ public final class LegacyExpoSecureStoreReader: Sendable {
             logicalKey: key,
             accessGroup: accessGroup
         )
-        return backend.delete(query)
+        return accessibilityMigrator.delete(backend: backend, query: query)
     }
 
     private func resolveEntry(
         forKey key: String,
         namespace: LegacySecureStoreNamespace,
         authMode: ExpoSecureStoreAuthMode
-    ) throws -> (service: String, matchedKey: String, data: Data)? {
+    ) throws -> (service: String, matchedKey: String, data: Data, accessibility: KeychainAccessibility?)? {
         if let primary = try readRawWithMatchedService(forKey: key, authMode: authMode) {
             if namespace == .migratingStorage,
                LegacyExpoSecureStoreKeys.legacyAliasKey(for: key) != nil,
                primary.data == Data(LegacyExpoSecureStoreKeys.removedStorageTombstone.utf8) {
                 return nil
             }
-            return (primary.service, key, primary.data)
+            return (primary.service, key, primary.data, primary.accessibility)
         }
 
         if namespace == .migratingStorage,
            let alias = LegacyExpoSecureStoreKeys.legacyAliasKey(for: key),
            let legacy = try readRawWithMatchedService(forKey: alias, authMode: authMode) {
-            return (legacy.service, alias, legacy.data)
+            return (legacy.service, alias, legacy.data, legacy.accessibility)
         }
 
         return nil
@@ -236,16 +329,16 @@ public final class LegacyExpoSecureStoreReader: Sendable {
     private func readRawWithMatchedService(
         forKey key: String,
         authMode: ExpoSecureStoreAuthMode
-    ) throws -> (service: String, data: Data)? {
+    ) throws -> (service: String, data: Data, accessibility: KeychainAccessibility?)? {
         for service in candidateServices(authMode: authMode) {
             let query = LegacyKeychainLookupQuery(
                 service: service,
                 logicalKey: key,
                 accessGroup: accessGroup
             )
-            switch backend.copyMatching(query) {
-            case .found(let data):
-                return (service, data)
+            switch backend.copyMatchingWithAttributes(query) {
+            case .found(let record):
+                return (service, record.data, record.accessibility)
             case .notFound:
                 continue
             case .interactionNotAllowed:

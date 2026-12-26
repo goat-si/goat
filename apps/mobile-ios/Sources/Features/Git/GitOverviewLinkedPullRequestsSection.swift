@@ -200,11 +200,6 @@ struct GitOverviewLinkedPullRequestsSection: View {
     }
 
     private func copyLink(_ url: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = url
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url, forType: .string)
-        #endif
+        GoatSecurePasteboard.copy(url, sensitivity: .auto())
     }
 }

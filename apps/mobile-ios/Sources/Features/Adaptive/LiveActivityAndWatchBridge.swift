@@ -194,6 +194,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     var showsRequestTextProvider: @MainActor () -> Bool = {
         SettingsPreferences.app.isHydrated && SettingsNotificationPrivacySync.mode(.app) == .fullPreview
     }
+    var isDeviceUnlockedProvider: @Sendable () -> Bool = { WatchApprovalSecurityPolicy.defaultIsDeviceUnlocked() }
     let actionLedger = LiveActivityActionLedger()
     let mainActorState = MainActorState()
 
@@ -328,7 +329,8 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
                 isLowPowerMode: { lowPower() }
             )
         }
-        let clientProvider = self.clientProvider
+        let actionServiceProvider = self.actionServiceProvider
+        let isUnlocked = self.isDeviceUnlockedProvider
         let coord = LocalAgentActivityCoordinator(
             liveActivity: liveBridge,
             watch: watchBridge,
@@ -336,25 +338,14 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
             hasLiveActivity: { !liveDriver.currentActivityIDs().isEmpty },
             now: now,
             newToken: tokenProvider,
+            isDeviceUnlocked: isUnlocked,
             respondToApproval: { ref, hostDecision in
-                guard let client = clientProvider() else {
-                    // Retryable transient error (never WatchApprovalClosedError, which permanently suppresses retries).
-                    throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Client not ready to deliver Watch approval."))
-                }
-                let action: InboxDecisionAction = (hostDecision == "accept") ? .approve : .deny
-                do {
-                    // The projector takes the id of the Inbox item for a request's id.
-                    let decisionID = await InboxAnswerRef.decisionID(
-                        environmentID: ref.environmentID, threadID: ref.threadID, itemID: ref.requestID, for: client
-                    )
-                    try await client.resolveDecision(decisionID: decisionID, action: action)
-                } catch {
-                    let text = "\(error.englishDescription) \(String(describing: error))".lowercased()
-                    if text.contains("not found") || text.contains("already") || text.contains("closed") || text.contains("settled") {
-                        throw WatchApprovalClosedError()
-                    }
-                    throw error
-                }
+                try await WatchApprovalSecurityPolicy.executeLiveWatchDecision(
+                    ref: ref,
+                    hostDecision: hostDecision,
+                    actionServiceProvider: actionServiceProvider,
+                    isDeviceUnlocked: isUnlocked
+                )
             }
         )
         mainActorState.liveActivityBridge = liveBridge
@@ -479,6 +470,7 @@ public final class LocalAgentActivityCoordinator {
     private let hasLiveActivity: @MainActor () -> Bool
     private let now: @MainActor () -> Date
     private let newToken: @MainActor () -> String
+    private let isDeviceUnlocked: @Sendable () -> Bool
     private let respondToApproval: @MainActor (LocalApprovalRef, String) async throws -> Void
 
     private var stopped = false
@@ -494,6 +486,7 @@ public final class LocalAgentActivityCoordinator {
         hasLiveActivity: @escaping @MainActor () -> Bool,
         now: @escaping @MainActor () -> Date,
         newToken: @escaping @MainActor () -> String,
+        isDeviceUnlocked: @escaping @Sendable () -> Bool = { WatchApprovalSecurityPolicy.defaultIsDeviceUnlocked() },
         respondToApproval: @escaping @MainActor (LocalApprovalRef, String) async throws -> Void
     ) {
         self.liveActivity = liveActivity
@@ -502,6 +495,7 @@ public final class LocalAgentActivityCoordinator {
         self.hasLiveActivity = hasLiveActivity
         self.now = now
         self.newToken = newToken
+        self.isDeviceUnlocked = isDeviceUnlocked
         self.respondToApproval = respondToApproval
         self.cardShown = liveActivitySupported() && hasLiveActivity()
         self.approvalReplies = nil
@@ -569,6 +563,9 @@ public final class LocalAgentActivityCoordinator {
     public func handleWatchDecision(_ reply: WatchApprovalReply) async throws {
         if stopped {
             throw WatchApprovalNotWaitingError()
+        }
+        if reply.decision == .approve && !isDeviceUnlocked() {
+            throw WatchApprovalLockedError()
         }
         guard let ref = issuer.action(matching: reply) else {
             throw WatchApprovalNotWaitingError()

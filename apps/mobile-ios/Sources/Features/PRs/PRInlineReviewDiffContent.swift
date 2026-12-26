@@ -351,13 +351,7 @@ public struct PRInlineReviewDiffContent: View {
 
     private func copySelectedLine() {
         guard let text = viewModel.copySelectedLine() else { return }
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #endif
-        #if canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        _ = NSPasteboard.general.setString(text, forType: .string)
-        #endif
+        _ = GoatSecurePasteboard.copy(text, sensitivity: .auto())
     }
 
     /// Line prefixes match DiffViewerComponents.diffLineRow.

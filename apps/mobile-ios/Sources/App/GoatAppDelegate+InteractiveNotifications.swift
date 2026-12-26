@@ -533,11 +533,13 @@ public enum InteractiveNotificationActionCoordinator {
     }
 
     /// Executes an interactive Quick Reply, Approve, or Deny action with bounded timeout.
+    /// Quick-approve fails closed unless backed by a verified single-use `ApprovalAlertReceipt`.
     public static func handleAction(
         actionIdentifier: String,
         userText: String?,
         userInfo: [AnyHashable: Any],
         client: any GoatCoreClientProtocol,
+        provenance: NotificationApprovalProvenance = .unverified,
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         await handleAction(
@@ -545,6 +547,7 @@ public enum InteractiveNotificationActionCoordinator {
             userText: userText,
             payload: extractPayload(from: userInfo),
             client: client,
+            provenance: provenance,
             timeoutSeconds: timeoutSeconds
         )
     }
@@ -556,11 +559,13 @@ public enum InteractiveNotificationActionCoordinator {
         userText: String?,
         payload: InteractiveNotificationPayload,
         client: any GoatCoreClientProtocol,
+        provenance: NotificationApprovalProvenance = .unverified,
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         guard isInteractiveAction(actionIdentifier) else { return .ignored }
         var payload = payload
-        if let live = await LiveGoatCoreClient.resolveLiveClient(from: client) {
+        let liveClient = await LiveGoatCoreClient.resolveLiveClient(from: client)
+        if let live = liveClient {
             payload = payload.resolvingPushMachine(live.pairedEnvironmentID(forPushMachine:))
         }
         let clampedTimeout = max(0.05, timeoutSeconds)
@@ -569,12 +574,33 @@ public enum InteractiveNotificationActionCoordinator {
             guard let requestID = payload.requestID else {
                 return .rejected("Missing requestId for approval action.")
             }
-            let action: InboxDecisionAction = (actionIdentifier == approveActionIdentifier) ? .approve : .deny
+            let isApprove = (actionIdentifier == approveActionIdentifier)
+            guard case .verified(let receipt) = provenance else {
+                return .rejected("Unverified approval notification; open GOAT to review.")
+            }
+            guard receipt.requestID == requestID,
+                  receipt.categoryIdentifier == needsYouApprovalCategoryIdentifier else {
+                return .rejected("Approval receipt does not match notification target.")
+            }
+            let action: InboxDecisionAction = isApprove ? .approve : .deny
             return await runWithTimeout(seconds: clampedTimeout) { [payload] in
                 do {
                     let decisionID = await InboxAnswerRef.decisionID(
                         environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
                     )
+                    if isApprove, let live = liveClient {
+                        if let refusal = await NotificationActionSecurityGuard.verifyFreshApprovalOnLiveClient(
+                            receipt: receipt,
+                            payload: payload,
+                            requestID: requestID,
+                            decisionID: decisionID,
+                            live: live
+                        ) {
+                            return .rejected(refusal)
+                        }
+                        try await live.resolveDecision(decisionID: decisionID, action: .approve, queuesOffline: false)
+                        return .accepted
+                    }
                     try await client.resolveDecision(decisionID: decisionID, action: action)
                     return .accepted
                 } catch {
