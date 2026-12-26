@@ -157,19 +157,24 @@ public struct ThreadListLifecycleSnapshot: Sendable, Equatable {
     public var calls: Set<ThreadListCall>
     /// Per machine: true keeps deleted threads 7 days, false deletes permanently; absent is unknown.
     public var softDeleteReceipts: [String: Bool]
+    /// The host's `pinOrderKey` of each pinned thread that has one, by thread id. Pinned rows sort by it (unkeyed after),
+    /// as the web sidebar does (`sortPinnedThreadsByOrderKey`, `ThreadSidebarProjectsView.tsx`).
+    public var pinOrderKeys: [String: String]
 
     public init(
         lifecycles: [String: ThreadListLifecycle] = [:],
         capabilities: [String: ThreadListCapabilities] = [:],
         snoozePresets: [String: [ThreadListSnoozePreset]] = [:],
         calls: Set<ThreadListCall> = [],
-        softDeleteReceipts: [String: Bool] = [:]
+        softDeleteReceipts: [String: Bool] = [:],
+        pinOrderKeys: [String: String] = [:]
     ) {
         self.lifecycles = lifecycles
         self.capabilities = capabilities
         self.snoozePresets = snoozePresets
         self.calls = calls
         self.softDeleteReceipts = softDeleteReceipts
+        self.pinOrderKeys = pinOrderKeys
     }
 
     /// A client without `ThreadListActionsClient`: no lifecycle, no extra calls.

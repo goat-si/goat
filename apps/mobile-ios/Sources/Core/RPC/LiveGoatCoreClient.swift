@@ -502,31 +502,28 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let rec = lifecycles[t.id]
             let raised = rec.map { LiveThreadListCatalogStore.raisedHandWhileSnoozed($0) } ?? false
             if !raised && (rec?.snoozedUntil.map { $0 > now } ?? false) { return 5 }
+            let attn = t.status == .approval || t.status == .input || rec?.needsInput == true || rec?.hasChildAttention == true
+                || t.childCounts.needsYou > 0 || parentAttention.contains(t.id)
+            let work = t.status == .working || t.status == .waiting || rec?.isWorking == true || rec?.isWaiting == true
+                || t.childCounts.running > 0 || parentWorking.contains(t.id)
             let isFoldedChild = t.organizedParent == .unspecified && (
                 t.parentThreadID != nil || (t.launchOrigin.map {
                     foldsUnderLauncherRow(launchedByKind: $0.kind, via: $0.via, launcherEnvironmentID: $0.environmentID, isSubagentLineage: t.parentThreadID != nil, pinned: t.isPinned)
                 } ?? false)
             )
-            // The list draws every pinned root that is not snoozed first, in `pinOrderKey` order, whatever its state
-            // (web `ThreadSidebarProjectsView.tsx`), so the page keeps them together and in that order.
-            if t.isPinned && !isFoldedChild { return -1 }
-            let attn = t.status == .approval || t.status == .input || rec?.needsInput == true || rec?.hasChildAttention == true
-                || t.childCounts.needsYou > 0 || parentAttention.contains(t.id)
-            let work = t.status == .working || t.status == .waiting || rec?.isWorking == true || rec?.isWaiting == true
-                || t.childCounts.running > 0 || parentWorking.contains(t.id)
             if isFoldedChild { return attn ? 0 : 7 }
             if attn { return 0 }
             if work { return 1 }
             let woke = rec.map { LiveThreadListCatalogStore.isWoke($0, localVisitedMs: visitedMsByID[t.id], raisedHand: raised, nowMs: nowMs) } ?? false
             if t.unreadCount > 0 || woke { return 2 }
             if rec?.settled == true { return 6 }
-            return 4
+            return t.isPinned ? 3 : 4
         }
 
         return threads.enumerated().map { ($0.offset, $0.element, browseTier($0.element)) }.sorted { l, r in
             if l.2 != r.2 { return l.2 < r.2 }
             switch l.2 {
-            case -1:
+            case 3:
                 switch (pinOrderKeys[l.1.id], pinOrderKeys[r.1.id]) {
                 case let (a?, b?) where a != b: return a < b
                 case (_?, nil): return true

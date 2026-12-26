@@ -303,11 +303,11 @@ public enum ThreadListPartition {
         var items: [ThreadListItem] = []
         if !pinned.isEmpty {
             items.append(.pinnedHeader(count: pinned.count))
-            // The listed order is the host's `pinOrderKey` order (`LiveGoatCoreClient.sortBrowsePageThreads`).
-            for (index, thread) in pinned.enumerated() {
+            let ordered = orderedByPinKey(pinned, keys: lifecycle.pinOrderKeys)
+            for (index, thread) in ordered.enumerated() {
                 appendRow(
                     thread, variant: .card, snoozed: false, pinned: true,
-                    moveIndex: index, moveCount: pinned.count, into: &items
+                    moveIndex: index, moveCount: ordered.count, into: &items
                 )
             }
         }
@@ -374,5 +374,19 @@ public enum ThreadListPartition {
             if !groups.isEmpty { layout.unreadGroupsByRowID[thread.id] = groups }
         }
         return layout
+    }
+
+    /// Web `sortPinnedThreadsByOrderKey`: keyed pins by key, then unkeyed pins, each group in listed order. The listed
+    /// order alone is not enough: the list merges the host page with selected, held and live rows after it.
+    static func orderedByPinKey(_ pinned: [ThreadSummary], keys: [String: String]) -> [ThreadSummary] {
+        guard !keys.isEmpty else { return pinned }
+        return pinned.enumerated().sorted { lhs, rhs in
+            switch (keys[lhs.element.id], keys[rhs.element.id]) {
+            case let (left?, right?) where left != right: return left < right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
     }
 }

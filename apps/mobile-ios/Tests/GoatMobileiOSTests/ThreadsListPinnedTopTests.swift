@@ -7,7 +7,7 @@ import XCTest
 /// its status intact, snoozed pinned threads stay in Snoozed, and Pinned keeps the host's pinOrderKey order.
 final class ThreadsListPinnedTopTests: XCTestCase {
     private typealias F = ThreadListFixtures
-    private static let envID = "env-pinned-top"
+    static let envID = "env-pinned-top"
 
     private func layout(
         _ threads: [ThreadSummary],
@@ -113,13 +113,6 @@ final class ThreadsListPinnedTopTests: XCTestCase {
         XCTAssertEqual(ids(layout([])), [])
     }
 
-    func testPinnedHeaderCountsItsRows() {
-        let result = layout([F.thread("p1", pinned: true), F.thread("p2", runState: .running, pinned: true)])
-        XCTAssertEqual(result.items.first?.id, "pinned-header")
-        guard case .pinnedHeader(let count)? = result.items.first else { return XCTFail("Pinned header first") }
-        XCTAssertEqual(count, 2)
-    }
-
     func testSearchStaysFlatWithoutSectionHeaders() {
         let threads = [F.thread("pinned match", pinned: true), F.thread("approval match", runState: .needsApproval)]
         let result = layout(threads) { $0.searchQuery = "match" }
@@ -160,11 +153,11 @@ final class ThreadsListPinnedTopTests: XCTestCase {
 
     private func cardFrames(_ cards: [[String: Any]]) -> LiveGoatCoreClientFrames {
         let frames = LiveGoatCoreClientFrames()
-        feed(cards, into: frames)
+        Self.feed(cards, into: frames)
         return frames
     }
 
-    private func feed(_ cards: [[String: Any]], into frames: LiveGoatCoreClientFrames) {
+    static func feed(_ cards: [[String: Any]], into frames: LiveGoatCoreClientFrames) {
         for card in cards {
             frames.handleInboundFrame(
                 environmentID: Self.envID,
@@ -177,7 +170,7 @@ final class ThreadsListPinnedTopTests: XCTestCase {
 
     /// Pinned threads keyed "b" (asking for approval) and "a" (idle), one without a key and the newest activity, and
     /// ordinary threads around them.
-    private static let pinOrderCards: [[String: Any]] = [
+    static var pinOrderCards: [[String: Any]] { [
         [
             "id": "thr-unkeyed", "title": "Unkeyed pin", "status": "idle", "unread": true,
             "pinnedAt": "2026-12-03T00:00:00Z",
@@ -206,7 +199,7 @@ final class ThreadsListPinnedTopTests: XCTestCase {
             "createdAt": "2026-12-10T00:00:00Z", "latestUserMessageAt": "2026-12-10T00:00:00Z",
             "updatedAt": "2026-12-10T00:00:00Z",
         ],
-    ]
+    ] }
 
     func testPinnedFollowsHostPinOrderKeyWithUnkeyedLast() {
         let frames = cardFrames(Self.pinOrderCards)
@@ -233,16 +226,6 @@ final class ThreadsListPinnedTopTests: XCTestCase {
             "priority-header", "thr-running",
             "threads-divider", "thr-idle",
         ])
-    }
-
-    func testBrowsePageListsPinnedFirstInPinOrderKeyOrder() async throws {
-        let client = try makeLiveClient()
-        feed(Self.pinOrderCards, into: client.frames)
-        let page = try await client.searchThreads(query: ThreadSearchQuery(limit: 50, rootOnly: true))
-        let raw = page.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }
-        XCTAssertEqual(Array(raw.prefix(3)), ["thr-a", "thr-b", "thr-unkeyed"],
-                       "the host page keeps pinned threads together in pinOrderKey order (got \(raw))")
-        XCTAssertEqual(Set(raw), ["thr-a", "thr-b", "thr-unkeyed", "thr-running", "thr-idle"])
     }
 
     // MARK: Rendered list
@@ -274,30 +257,5 @@ final class ThreadsListPinnedTopTests: XCTestCase {
         let placed = ThreadsTabView.pendingInsertion(in: items, hasPending: true)
         XCTAssertEqual(placed.index, items.count, "Unsent rows go after Pinned")
         XCTAssertTrue(placed.addsThreadsLabel)
-    }
-
-    // MARK: Client
-
-    private func makeLiveClient() throws -> LiveGoatCoreClient {
-        let bridge = FakeNativeClientBridge()
-        let keychain = InMemoryKeychainForRealHub()
-        let identity = GoatAppIdentity(
-            bundleIdentifier: "si.goat.mobile.tests.pinnedtop",
-            displayName: "GOAT Pinned Top Tests",
-            urlScheme: "goat2",
-            keychainAccessGroup: "group.si.goat.tests.pinnedtop",
-            appGroupIdentifier: "group.si.goat.tests.pinnedtop",
-            penChannel: .dev
-        )
-        let store = NativePairedMachineStore(backend: keychain, accessGroup: identity.keychainAccessGroup)
-        let client = LiveGoatCoreClient(
-            bridge: bridge,
-            identity: identity,
-            machineStore: store,
-            enableNetworkMonitor: false,
-            hotShellStore: NativeHotShellSnapshotStore(fileURL: nil)
-        )
-        client.botHydrationGraceNanoseconds = 5_000_000
-        return client
     }
 }

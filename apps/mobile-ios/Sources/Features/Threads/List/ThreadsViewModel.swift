@@ -194,6 +194,7 @@ public final class ThreadsViewModel {
         /// `snoozePresets` minute rollovers must never bust `cachedLayouts`.
         let lifecycles: [String: ThreadListLifecycle]
         let capabilities: [String: ThreadListCapabilities]
+        let pinOrderKeys: [String: String]
         let searchQuery: String
         let machineID: String?
         let projectName: String?
@@ -366,6 +367,7 @@ public final class ThreadsViewModel {
             threads: threads,
             lifecycles: lifecycle.lifecycles,
             capabilities: lifecycle.capabilities,
+            pinOrderKeys: lifecycle.pinOrderKeys,
             searchQuery: query,
             machineID: selectedMachineID,
             projectName: resolvedProject,
