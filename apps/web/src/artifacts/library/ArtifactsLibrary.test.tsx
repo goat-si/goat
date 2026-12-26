@@ -254,32 +254,46 @@ describe("the mark for an incomplete list", () => {
   });
 
   it("names every machine once, and keeps the popover while the missing ones are asked again", async () => {
-    const retry = vi.fn();
+    // As the library does: asking again empties its trouble in the same step.
+    let again: ArtifactLibrary = complete;
+    const retry = vi.fn(() => h.render(again));
     const missing = [machine("Elm"), machine("Fjord"), machine("Grove")];
     const partial: ArtifactLibrary = { ...complete, retry, trouble: missing.map((one) => ({ machine: one, message: "offline" })), limited: [machine("Atlas"), missing[0]!] };
+    again = { ...complete, retry, reading: true };
     const h = show(partial);
     expect(h.mark()?.getAttribute("aria-label")).toBe("Some artifacts may be missing");
-    expect(h.said()).toBe("Some artifacts may be missing");
+    expect(h.said()).toBe("Some artifacts may be missing (Elm, Fjord, Grove, Atlas)");
     expect(h.popup()).toBeNull();
     await act(async () => h.mark()!.click());
     expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).toContain("Elm, Fjord, Grove");
     expect(h.popup()?.querySelector("[data-library-limited]")?.textContent).toContain("on Atlas.");
-    const again = h.popup()!.querySelector<HTMLButtonElement>("[data-library-trouble] button")!;
-    await act(async () => again.click());
+    const button = h.popup()!.querySelector<HTMLButtonElement>("[data-library-trouble] button")!;
+    await act(async () => button.click());
     expect(retry).toHaveBeenCalledTimes(1);
-    // The library has no trouble to tell of until the machines answer.
-    h.render({ ...complete, retry, reading: true });
+    // One has answered that it is still away: the others are not dropped from the list meanwhile.
+    h.render({ ...partial, reading: true, trouble: partial.trouble.slice(0, 1) });
     expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).toContain("Elm, Fjord, Grove");
-    expect(again.isConnected).toBe(true);
-    expect(again.getAttribute("aria-disabled")).toBe("true");
-    await act(async () => again.click());
+    expect(button.isConnected).toBe(true);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => button.click());
     expect(retry).toHaveBeenCalledTimes(1);
     h.render(partial);
-    expect(again.getAttribute("aria-disabled")).toBe("false");
-    await act(async () => again.click());
-    h.render({ ...complete, retry, reading: true });
+    expect(button.getAttribute("aria-disabled")).toBe("false");
+    // Failed again: a later read does not hold what was asked then.
+    h.render({ ...partial, reading: true, trouble: partial.trouble.slice(0, 1) });
+    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).not.toContain("Fjord");
+    h.render(partial);
+    button.focus();
+    await act(async () => button.click());
     h.render({ ...complete, retry });
     expect(h.mark()).toBeNull();
+    // The keyboard stays where the mark stood, from the popover and from the mark.
+    await act(async () => {});
+    expect(document.activeElement?.getAttribute("role")).toBe("status");
+    h.render(partial);
+    h.mark()!.focus();
+    h.render({ ...complete, retry });
+    expect(document.activeElement?.getAttribute("role")).toBe("status");
     // A later page on its way does not bring the answered ones back.
     h.render({ ...complete, retry, reading: true });
     expect(h.mark()).toBeNull();

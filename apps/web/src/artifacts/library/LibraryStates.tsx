@@ -1,10 +1,11 @@
 // What the Artifacts page says when there is nothing to list, when a machine is missing, and after an archive.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { InfoIcon, TriangleAlertIcon } from "../../components/solar";
 import { EmptyState } from "../../components/ui/empty.tsx";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover.tsx";
 import { HintTooltip } from "../../HintTooltip.tsx";
 import { useWebT } from "../../i18n/index.ts";
+import { useStableCallback } from "../../lib/useLatest.ts";
 import { ArtifactsIcon } from "../ArtifactIcons.tsx";
 import type { ArtifactLibrary } from "./useArtifactLibrary.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -88,25 +89,38 @@ export function LibraryGaps({ gaps, retrying = false, onRetry, onSearchAgain }: 
 /** One quiet mark while the list may be incomplete, with the reasons a press away: it never takes a row from the list. */
 export function LibraryNotices({ library }: { readonly library: ArtifactLibrary }) {
   const t = useWebT();
-  // Asking again empties the library's trouble until the machines answer. What was asked about stays shown meanwhile, so
-  // the open popover and its button do not vanish under the press.
+  const name = useMachineName();
+  // Asking again empties the library's trouble until the machines answer. What was asked about stays shown until every
+  // answer is in, so the open popover and its button do not vanish under the press.
   const [asked, setAsked] = useState<ArtifactLibrary["trouble"]>([]);
-  const retrying = library.trouble.length === 0 && asked.length > 0 && library.reading;
-  if (asked.length > 0 && library.trouble.length === 0 && !library.reading) setAsked([]);
+  const retrying = asked.length > 0 && library.reading;
+  if (asked.length > 0 && !library.reading) setAsked([]);
   const gaps: Gaps = retrying ? { ...library, trouble: asked } : library;
   const partial = hasLibraryGaps(gaps);
   const label = t("artifacts.library.partial");
+  // Named, so that one more machine is said too.
+  const machines = [...new Set([...gaps.trouble.map((one) => one.machine), ...gaps.limited, ...gaps.unsearched, ...gaps.indexing].map(name))].join(", ");
+  const status = useRef<HTMLSpanElement | null>(null);
+  // The mark and its popover go when the last machine has answered. The keyboard then stays where they stood.
+  const mark = useRef<HTMLElement | null>(null);
+  const holdMark = useStableCallback((el: HTMLElement | null) => {
+    mark.current = el;
+    return () => {
+      mark.current = null;
+      if (el !== null && el === document.activeElement) status.current?.focus();
+    };
+  });
   return (
     <>
-      <span className="artifact-sr-only" role="status">{partial ? label : null}</span>
+      <span ref={status} className="artifact-sr-only" role="status" tabIndex={-1}>{partial ? label + " (" + machines + ")" : null}</span>
       {partial ? (
         <Popover>
           <HintTooltip label={label}>
-            <PopoverTrigger className="library-icon-button library-notices" data-library-notices="" aria-label={label}>
+            <PopoverTrigger ref={holdMark} className="library-icon-button library-notices" data-library-notices="" aria-label={label}>
               {gaps.trouble.length > 0 ? <TriangleAlertIcon size={16} aria-hidden /> : <InfoIcon size={16} aria-hidden />}
             </PopoverTrigger>
           </HintTooltip>
-          <PopoverPopup align="start" width="md" contentGrows data-library-notices-popup="">
+          <PopoverPopup align="start" width="md" contentGrows finalFocus={() => mark.current ?? status.current} data-library-notices-popup="">
             <PopoverTitle>{label}</PopoverTitle>
             <LibraryGaps gaps={gaps} retrying={retrying} onRetry={() => { setAsked(library.trouble); library.retry(); }} onSearchAgain={library.searchAgain} />
           </PopoverPopup>
