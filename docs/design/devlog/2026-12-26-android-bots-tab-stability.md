@@ -79,7 +79,7 @@ Commands run in `apps/mobile-android` on this branch (Linux, JDK 21, Android SDK
   81 tests, 0 failed apart from the base's `Wave12FGoatBotFullTest` locale test.
 - Observed: `node scripts/check-native-mobile-ratchets.ts --android`: all three Android ratchets PASS (0 files at 800+ lines).
 - Review: Codex gpt-6.1-terra (high), round 1 on `e334bed0e2`: P0 none, P1 one (older hosts ignore `maxBytes`), fixed in
-  `801c418e3b`.
+  `801c418e3b`. Round 2 on `801c418e3b`: P0 none, P1 none.
 - NOT RUN: `testDevDebugUnitTest` and `testProductionDebugUnitTest` (CI `ci:mobile` runs them), `assemblePreviewDebug`, and a
   live check on the `goat-dev` emulator or a Samsung device.
 - NOT RUN: `scripts/disk-preflight.sh` passing: it reported 136 GB free but exits 1 on this Linux VM because cargo there does not
