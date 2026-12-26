@@ -962,6 +962,29 @@ fn derive_project_key_disambiguates_colliding_cwd_basenames() {
         std::os::unix::fs::symlink(&dir_a, &alias).unwrap();
         let real_alias = derive_project_key(None, Some(alias.to_str().unwrap()), &tid);
         assert_eq!(real_a, real_alias, "symlink must resolve to same key");
+
+        // Distinct real Unix directories with literal backslash or trailing whitespace MUST NOT collide.
+        let bs_dir = dir.path().join(r"a\b");
+        let nested_dir = dir.path().join("a").join("b");
+        fs::create_dir_all(&bs_dir).unwrap();
+        fs::create_dir_all(&nested_dir).unwrap();
+        let key_bs = derive_project_key(None, Some(bs_dir.to_str().unwrap()), &tid);
+        let key_nested = derive_project_key(None, Some(nested_dir.to_str().unwrap()), &tid);
+        assert_ne!(
+            key_bs, key_nested,
+            "Unix directory containing literal backslash must not collide with nested slash directory"
+        );
+
+        let plain_ws = dir.path().join("ws-space");
+        let trailing_ws = dir.path().join("ws-space ");
+        fs::create_dir_all(&plain_ws).unwrap();
+        fs::create_dir_all(&trailing_ws).unwrap();
+        let key_plain = derive_project_key(None, Some(plain_ws.to_str().unwrap()), &tid);
+        let key_trailing = derive_project_key(None, Some(trailing_ws.to_str().unwrap()), &tid);
+        assert_ne!(
+            key_plain, key_trailing,
+            "Unix directory with trailing whitespace must not collide with trimmed sibling"
+        );
     }
 
     // Explicit project_id remains backward-compatible.
@@ -989,7 +1012,7 @@ fn derive_project_key_disambiguates_colliding_cwd_basenames() {
     );
     assert_eq!(
         derive_project_key(None, Some(r"\\?\UNC\server\share\App"), &tid),
-        derive_project_key(None, Some("//server/share/App/"), &tid)
+        derive_project_key(None, Some(r"\\server\share\App\"), &tid)
     );
     let root_key = derive_project_key(None, Some("/"), &tid);
     assert!(root_key.starts_with("local-workspace-"), "got {root_key}");

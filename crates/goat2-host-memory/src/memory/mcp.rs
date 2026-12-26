@@ -697,7 +697,9 @@ pub fn derive_project_key(
     if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
         return sanitize_key(pid);
     }
-    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+    // Check emptiness with trim(), but preserve exact leading/trailing path whitespace because
+    // directories like `/tmp/foo ` and `/tmp/foo` are distinct on POSIX filesystems.
+    if let Some(dir) = cwd.filter(|s| !s.trim().is_empty()) {
         let normalized = normalize_cwd_for_project_key(dir);
         let basename = basename_from_normalized_cwd(&normalized);
         let slug_raw = sanitize_key(basename);
@@ -715,16 +717,42 @@ pub fn derive_project_key(
     format!("local-{}", sanitize_key(thread_id.as_str()))
 }
 
-fn normalize_cwd_for_project_key(trimmed: &str) -> String {
-    let candidate = match std::fs::canonicalize(trimmed) {
+fn normalize_cwd_for_project_key(raw: &str) -> String {
+    let candidate = match std::fs::canonicalize(raw) {
         Ok(canon) => canon.to_string_lossy().into_owned(),
-        Err(_) => trimmed.to_owned(),
+        Err(_) => raw.to_owned(),
     };
     normalize_path_lexically(&candidate)
 }
 
+fn is_windows_style_path(raw: &str) -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    if raw.starts_with(r"\\?\") || raw.starts_with(r"\\") {
+        return true;
+    }
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
 fn normalize_path_lexically(raw: &str) -> String {
-    // Strip Windows verbatim prefixes (`\\?\UNC\server\share` -> `//server/share`, `\\?\C:\...` -> `C:\...`).
+    if !is_windows_style_path(raw) {
+        // POSIX path: preserve `\` and whitespace inside path components verbatim; only `/` is a
+        // directory separator.
+        let (prefix, rest, rooted) = if let Some(abs) = raw.strip_prefix('/') {
+            ("/", abs, true)
+        } else {
+            ("", raw, false)
+        };
+        return normalize_slash_segments(prefix, rest, rooted);
+    }
+
+    // Windows path: strip verbatim prefixes (`\\?\UNC\server\share` -> `//server/share`,
+    // `\\?\C:\...` -> `C:\...`) and unify `\` to `/`.
     let stripped: std::borrow::Cow<'_, str> = if let Some(rest) = raw
         .strip_prefix(r"\\?\UNC\")
         .or_else(|| raw.strip_prefix(r"\\?\unc\"))
@@ -756,6 +784,10 @@ fn normalize_path_lexically(raw: &str) -> String {
         (String::new(), unified.as_str(), false)
     };
 
+    normalize_slash_segments(&prefix, rest, rooted)
+}
+
+fn normalize_slash_segments(prefix: &str, rest: &str, rooted: bool) -> String {
     let mut stack: Vec<&str> = Vec::new();
     for seg in rest.split('/') {
         match seg {
@@ -779,7 +811,7 @@ fn normalize_path_lexically(raw: &str) -> String {
         if prefix.is_empty() {
             ".".to_owned()
         } else {
-            prefix
+            prefix.to_owned()
         }
     } else {
         let joined = stack.join("/");
