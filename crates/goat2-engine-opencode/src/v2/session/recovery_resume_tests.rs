@@ -518,23 +518,21 @@ async fn external_stdio_and_http_mcp_servers_are_forwarded_reserved_names_skippe
         ),
         "accepted"
     );
-    let adds = fake.calls_of("mcp.add");
+    // External servers register at once and may arrive in any order; GOAT's own is always last.
+    let mut adds = fake.calls_of("mcp.add");
+    assert_eq!(adds.pop().unwrap()["server"], "goat-thread-v2-ext");
+    adds.sort_by_key(|a| a["server"].as_str().unwrap().to_owned());
     let servers: Vec<Value> = adds.iter().map(|a| a["server"].clone()).collect();
     assert_eq!(
         servers,
-        [
-            json!("fs_goat"),
-            json!("linear_goat"),
-            json!("broken_goat"),
-            json!("goat-thread-v2-ext")
-        ]
-    );
-    assert_eq!(
-        adds[0]["config"],
-        json!({"type": "local", "command": ["npx", "-y", "@mcp/fs"], "environment": {"API_KEY": "sk-oc2-stdio-secret-11111"}})
+        [json!("broken_goat"), json!("fs_goat"), json!("linear_goat")]
     );
     assert_eq!(
         adds[1]["config"],
+        json!({"type": "local", "command": ["npx", "-y", "@mcp/fs"], "environment": {"API_KEY": "sk-oc2-stdio-secret-11111"}})
+    );
+    assert_eq!(
+        adds[2]["config"],
         json!({"type": "remote", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer oc2-http-secret-22222"}, "oauth": false})
     );
     assert_eq!(adds[0]["location"]["directory"], "/tmp");

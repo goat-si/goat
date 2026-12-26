@@ -36,6 +36,26 @@ fn full_access_and_restricted_bases_match_the_helper() {
     );
 }
 
+/// The action OpenCode takes for a permission with no more specific pattern: the last match wins.
+fn action<'a>(rules: &'a [Rule], permission: &str) -> Option<&'a str> {
+    rules
+        .iter()
+        .rfind(|r| (r.permission == permission || r.permission == "*") && r.pattern == "*")
+        .map(|r| r.action.as_str())
+}
+
+#[test]
+fn auto_allows_workspace_edits_and_still_asks_for_the_rest() {
+    let auto = permission_rules(&RuntimeMode::Auto);
+    assert_eq!(auto, permission_rules(&RuntimeMode::AutoAcceptEdits));
+    assert_eq!(action(&auto, "edit"), Some("allow"));
+    for gated in ["bash", "external_directory", "webfetch", "doom_loop"] {
+        assert_eq!(action(&auto, gated), Some("ask"), "{gated}");
+    }
+    let approval = permission_rules(&RuntimeMode::ApprovalRequired);
+    assert_eq!(action(&approval, "edit"), Some("ask"));
+}
+
 #[test]
 fn child_rules_keep_native_restrictions_and_drop_child_allows() {
     let native = vec![
@@ -183,6 +203,20 @@ fn unchanged_policies_need_no_update() {
     let mut longer = base.clone();
     longer.push(subagent_deny());
     assert!(permission_update_needed(&base, &longer));
+    // OpenCode adds what GOAT writes to the rules the session has.
+    let mut added = permission_rules(&RuntimeMode::ApprovalRequired);
+    added.extend(base.clone());
+    assert!(!permission_update_needed(&added, &base));
+    base_after_another_mode_is_the_one_that_counts(&added);
+}
+
+/// Without metadata too (an older server), a stricter mode never keeps the allows of the last one.
+fn base_after_another_mode_is_the_one_that_counts(native: &[Rule]) {
+    let policy = resume_permission_rules(&RuntimeMode::ApprovalRequired, native, None);
+    assert_eq!(
+        policy.permission,
+        permission_rules(&RuntimeMode::ApprovalRequired)
+    );
 }
 
 #[test]
@@ -207,4 +241,95 @@ fn question_ids_slug_the_header() {
     );
     assert_eq!(question_id(1, "   "), "question-1");
     assert_eq!(question_id(3, "Größe"), "question-3-gr-e");
+}
+
+#[test]
+fn plan_denies_edits_in_every_mode_and_leaves_no_trace_when_it_ends() {
+    for mode in [
+        RuntimeMode::FullAccess,
+        RuntimeMode::Auto,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::ApprovalRequired,
+    ] {
+        let mut native = permission_rules(&mode);
+        native.push(rule("edit", "*", "deny"));
+        native.push(rule("webfetch", "*", "allow"));
+        native.push(subagent_deny());
+        let metadata = meta(json!({
+            "goatPermissionBase": rules_json(&permission_rules(&mode)),
+            "goatSubagentDeny": true,
+        }));
+        let plan = session_policy(&mode, true, &native, Some(&metadata));
+        assert_eq!(action(&plan.permission, "edit"), Some("deny"));
+        assert_eq!(plan.permission.last(), Some(&subagent_deny()));
+        assert!(owns_plan_deny(Some(&plan.metadata)));
+        assert!(owns_subagent_deny(&plan.permission, Some(&plan.metadata)));
+        // Again in Plan nothing changes, and after it the session's own edit deny is still there.
+        let again = session_policy(&mode, true, &plan.permission, Some(&plan.metadata));
+        assert_eq!(again.permission, plan.permission);
+        let after = session_policy(&mode, false, &plan.permission, Some(&plan.metadata));
+        assert_eq!(after.permission, native);
+        assert!(!owns_plan_deny(Some(&after.metadata)));
+    }
+    let plain = session_policy(&RuntimeMode::Auto, false, &[], None);
+    assert!(!plain.metadata.contains_key("goatPlanDeny"));
+}
+
+#[test]
+fn a_child_keeps_an_edit_deny_that_follows_its_parents_base() {
+    let mode = RuntimeMode::Auto;
+    let mut native = inherited_only(&permission_rules(&mode));
+    native.push(plan_deny());
+    let rules = child_permission_rules(&mode, &native, &[], false, None);
+    assert_eq!(action(&rules, "edit"), Some("deny"));
+    let parent = |plan, was_plan| Parent {
+        mode: &mode,
+        plan,
+        was_plan,
+        subagents_denied: true,
+    };
+    let (rules, metadata) = child_policy(&parent(false, true), &native, &[], None);
+    assert_eq!(action(&rules, "edit"), Some("allow"));
+    assert_eq!(rules.last(), Some(&subagent_deny()));
+    assert_eq!(metadata["goatPlanDeny"], json!(false));
+    // Without Plan the deny is the child's own.
+    let (rules, _) = child_policy(&parent(false, false), &native, &[], None);
+    assert_eq!(action(&rules, "edit"), Some("deny"));
+}
+
+#[cfg(unix)]
+#[test]
+fn granted_folders_open_only_themselves() {
+    let roots = |paths: &[&str]| -> Vec<(String, String)> {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        external_directory_rules(&paths)
+            .into_iter()
+            .map(|rule| {
+                assert_eq!(rule.permission, "external_directory");
+                (rule.pattern, rule.action)
+            })
+            .collect()
+    };
+    let allow = |pattern: &str| (pattern.to_owned(), "allow".to_owned());
+    assert_eq!(
+        roots(&["/work/extra/", "/work/extra", "/a b"]),
+        [
+            allow("/work/extra"),
+            allow("/work/extra/**"),
+            allow("/a b"),
+            allow("/a b/**")
+        ]
+    );
+    assert!(
+        roots(&[
+            "/",
+            "",
+            "extra",
+            "../up",
+            "/work/../etc",
+            "/work/*",
+            "/w?rk"
+        ])
+        .is_empty()
+    );
 }
