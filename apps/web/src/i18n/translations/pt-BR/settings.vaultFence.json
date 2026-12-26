@@ -1,6 +1,7 @@
 {
   "settings.vaultFence.change.claude": "O Claude ignora os hooks e os servidores MCP de um projeto.",
-  "settings.vaultFence.change.files": "Eles não podem alterar os arquivos de inicialização do shell nem os programas que o GOAT executa.",
+  "settings.vaultFence.change.files": "Eles não podem alterar os arquivos de inicialização do shell, os programas que o GOAT executa nem os scripts citados nas configurações do Claude e do Codex.",
+  "settings.vaultFence.change.mcp": "Os servidores MCP das configurações do GOAT sempre são executados atrás da barreira, mesmo em sessões que não estão atrás dela.",
   "settings.vaultFence.change.restart": "Ao ativar ou desativar, uma sessão em execução reinicia antes do próximo turno.",
   "settings.vaultFence.change.signIns": "Eles não podem usar logins do cofre de senhas do sistema, por exemplo os do git e do gh.",
   "settings.vaultFence.change.tools": "Agentes atrás da barreira não podem controlar apps ou celulares, abrir os terminais do GOAT, usar o Docker nem trabalhar em outras máquinas.",
@@ -10,6 +11,7 @@
   "settings.vaultFence.description": "As sessões do Codex com acesso total não conseguem ler a pasta de dados do GOAT. Onde a barreira se mantém por completo, elas usam os segredos salvos sem perguntar a cada vez.",
   "settings.vaultFence.enforced": "Sessões cuja barreira está totalmente ativa agora: {count}",
   "settings.vaultFence.gaps": "O GOAT pergunta antes de estas sessões usarem um segredo",
+  "settings.vaultFence.limit": "Sessões sem a barreira, como as do Claude no macOS, ainda podem ler seus segredos salvos. Se uma delas executar um arquivo do projeto alterado por um agente atrás da barreira, esse arquivo também poderá lê-los.",
   "settings.vaultFence.saveFailed": "A barreira do Vault não foi alterada. Tente novamente.",
   "settings.vaultFence.secretUse": "Um agente pode pedir ao GOAT para usar um segredo em uma solicitação web. O GOAT não mostra o valor ao agente e pergunta a você primeiro, a menos que a barreira da sessão esteja totalmente ativa.",
   "settings.vaultFence.title": "Barreira do Vault"

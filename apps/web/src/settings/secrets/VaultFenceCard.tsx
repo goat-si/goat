@@ -56,6 +56,7 @@ const CHANGES: readonly WebTranslationKey[] = [
   "settings.vaultFence.change.files",
   "settings.vaultFence.change.updates",
   "settings.vaultFence.change.claude",
+  "settings.vaultFence.change.mcp",
   "settings.vaultFence.change.restart",
 ];
 
@@ -102,6 +103,8 @@ export function VaultFenceCard() {
       <SettingRow first label={title} description={t("settings.vaultFence.description")}>
         <Toggle on={pending ?? on ?? false} disabled={on === null || pending !== null} label={title} onChange={(next) => void change(next)} />
       </SettingRow>
+      {/* Before the switch is used, and never folded away: this is what the fence does not do. */}
+      <p data-vault-fence-limit="" style={{ ...NOTE, color: INK }}>{t("settings.vaultFence.limit")}</p>
       {error !== null ? (
         <p role="alert" style={{ ...text(12, DANGER_TEXT), margin: 0 }}>
           <HostErrorText message={error} />

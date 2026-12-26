@@ -1,6 +1,7 @@
 {
   "settings.vaultFence.change.claude": "Claude ignora los hooks y los servidores MCP de un proyecto.",
-  "settings.vaultFence.change.files": "No pueden cambiar los archivos de inicio del shell ni los programas que ejecuta GOAT.",
+  "settings.vaultFence.change.files": "No pueden cambiar los archivos de inicio del shell, los programas que ejecuta GOAT ni los scripts que nombran los ajustes de Claude y Codex.",
+  "settings.vaultFence.change.mcp": "Los servidores MCP de los ajustes de GOAT siempre se ejecutan tras la barrera, también en sesiones que no lo están.",
   "settings.vaultFence.change.restart": "Al activarla o desactivarla, una sesión en curso se reinicia antes de su siguiente turno.",
   "settings.vaultFence.change.signIns": "No pueden usar los inicios de sesión del almacén de contraseñas del sistema, por ejemplo los de git y gh.",
   "settings.vaultFence.change.tools": "Los agentes tras la barrera no pueden controlar apps ni teléfonos, abrir las terminales de GOAT, usar Docker ni trabajar en otras máquinas.",
@@ -10,6 +11,7 @@
   "settings.vaultFence.description": "Las sesiones de Codex con acceso completo no pueden leer la carpeta de datos de GOAT. Donde la barrera se mantiene por completo, usan los secretos guardados sin preguntarte cada vez.",
   "settings.vaultFence.enforced": "Sesiones cuya barrera se mantiene por completo ahora: {count}",
   "settings.vaultFence.gaps": "GOAT pregunta antes de que estas sesiones usen un secreto",
+  "settings.vaultFence.limit": "Las sesiones sin la barrera, como las de Claude en macOS, aún pueden leer tus secretos guardados. Si una de ellas ejecuta un archivo del proyecto que cambió un agente tras la barrera, ese archivo también puede leerlos.",
   "settings.vaultFence.saveFailed": "No se cambió la barrera de Vault. Inténtalo de nuevo.",
   "settings.vaultFence.secretUse": "Un agente puede pedir a GOAT que use un secreto en una solicitud web. GOAT no muestra el valor al agente y te pregunta primero, salvo que la barrera de la sesión se mantenga por completo.",
   "settings.vaultFence.title": "Barrera de Vault"
