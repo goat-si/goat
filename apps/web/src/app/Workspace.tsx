@@ -563,8 +563,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           }}
           onOpenPalette={() => openPalette()}
           owner={<BotHomeOwner onOpenComputers={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} />}
-          appConnections={<AppConnectionsButton place="header" />}
-          appConnectionsDock={<AppConnectionsButton place="dock" />}
+          appConnections={<AppConnectionsButton />}
           onOpenRoom={(threadId) => { showSharedBoard(threadId); setUi({ mode: "threads", threadId }); }}
           onPrewarm={(target) => prewarmBotSidebarTarget(client, target)}
           onSelectBot={() => {

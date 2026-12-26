@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.PendingUserInput
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -94,6 +95,8 @@ data class GoatBotWorkResult(
 
 sealed interface GoatBotEntry {
     val id: String
+    /** Stays the same while an entry stands in the chat, also when its [id] changes. */
+    val rowKey: String get() = id
     val createdAtMillis: Long
     val side: GoatBotSide
 
@@ -133,17 +136,34 @@ sealed interface GoatBotEntry {
         val tone: GoatBotBotTone = GoatBotBotTone.REPLY,
         val proactive: Boolean = false,
         val options: List<String> = emptyList(),
+        /** What answers each of [options]. Null when the words themselves do. */
+        val optionValues: List<String>? = null,
+        /** The whole request when one tap cannot answer it: several questions, several choices, or no options at all. */
+        val form: PendingUserInput? = null,
         val answerIndex: Int? = null,
         val askId: String? = null,
         val questionId: String? = null,
         val answeredText: String? = null,
+        /** False when [answeredText] names offered options, as with several choices. */
+        val isOwnAnswer: Boolean = true,
+        val allowsOwnAnswer: Boolean = true,
+        /** False when the engine that asked is gone. An answer would reach nobody. */
+        val isAwaited: Boolean = true,
+        /** False while only the item of the turn is here. An option can be chosen then, and sent once the request came. */
+        val isRequestHere: Boolean = true,
+        /** The turn and the item of a question that was here before its request. The request brings a new [id], and what was chosen has to stay. */
+        val questionKey: String? = null,
+        /** Closed without an answer. */
+        val isWithdrawn: Boolean = false,
         val failure: GoatBotFailure? = null,
         /** What the computer calls the message in its log. */
         val hostMessageId: String? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
+        override val rowKey: String get() = questionKey ?: id
         val isQuestionOpen: Boolean
-            get() = options.isNotEmpty() && answerIndex == null && answeredText.isNullOrBlank()
+            get() = isQuestion && !isWithdrawn && answerIndex == null && answeredText.isNullOrBlank()
+        val isQuestion: Boolean get() = options.isNotEmpty() || form != null
     }
 
     data class WorkLog(
@@ -236,7 +256,7 @@ sealed interface GoatBotChatRow {
         val hasFooter: Boolean = true,
     ) : GoatBotChatRow {
         override val key: String
-            get() = entry.id
+            get() = entry.rowKey
     }
 }
 
@@ -346,19 +366,11 @@ object GoatBotComposerRules {
 }
 
 object GoatBotQuestionCopy {
-    const val CHOICES = "Choices"
-    const val SOMETHING_ELSE = "Something else"
-    const val SOMETHING_ELSE_HINT = "Type your own answer in the message field"
     const val SENDING = "Sending…"
 
     fun choiceLetter(index: Int): String = if (index in 0..25) ('A' + index).toString() else (index + 1).toString()
 
     fun choiceLabel(index: Int, option: String): String = "${choiceLetter(index)}. $option"
-
-    fun answeredLabel(index: Int, picked: String, sending: Boolean): String {
-        val spoken = "You answered ${choiceLetter(index)}: $picked"
-        return if (sending) "$spoken, sending" else spoken
-    }
 }
 
 data class GoatBotStarter(val id: String, val label: String, val draft: String)

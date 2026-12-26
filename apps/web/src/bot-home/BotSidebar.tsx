@@ -1,6 +1,5 @@
-// Bot Home's left side: whose home this is with App Connections and New bot on top, the main and pinned bots, every
-// conversation (bots and what several bots share) and, at the bottom, App Connections again beside the search. The chat
-// opens to the right of it, so a wide window reads as list and conversation and a narrow one shows this as a sheet.
+// Bot Home's left side: the main and pinned bots, conversations, and one fixed bottom dock for the computer,
+// search, App Connections and New bot. A wide window shows the list beside the chat, a narrow one shows a sheet.
 // Threads never show here: those that need the person live in Inbox and Threads. Pinning has a visible button; dragging
 // and right-click are shortcuts for it, never the only way. Pins are the host's (botPins.ts), so every device shows them.
 // A bot made with New bot gets an undoable pin offer instead of being pinned silently.
@@ -11,6 +10,7 @@ import { useClient, useHostContext, useHostSelector } from "../host/HostProvider
 import { botThreadKey } from "../host/cardSelectors.ts";
 import type { BotRowData } from "../host/store.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { V1Boundary } from "../V1Boundary.tsx";
 import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 import * as P from "../paper/parts.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -46,9 +46,8 @@ export interface BotSidebarProps {
   readonly onOpenRoom: (threadId: string) => void;
   /** Whose home this is and whether its computers answer (BotHomeOwner in the app). */
   readonly owner: ReactNode;
-  /** The App Connections buttons, on top beside New bot and at the bottom beside the search. */
+  /** The deferred App Connections launcher in the bottom dock. */
   readonly appConnections?: ReactNode;
-  readonly appConnectionsDock?: ReactNode;
   /** The main bot has a proactive update this window has not shown yet (proactiveAttention.tsx). */
   readonly proactiveUnread?: boolean | undefined;
 }
@@ -71,7 +70,7 @@ function ClearIcon() {
   );
 }
 
-export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, onOpenRoom, owner, appConnections, appConnectionsDock, proactiveUnread = false }: BotSidebarProps) {
+export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, onOpenRoom, owner, appConnections, proactiveUnread = false }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
   const client = useClient();
   const { now } = useHostContext();
@@ -149,7 +148,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
   const pinOffer = confirmed ? (
     <div role="status" data-pin-suggestion="pinned" className="bh-offer bh-card" data-done="">
       <span className="bh-offer-text">{fillCopy(copy.suggestPinned, { name: confirmed.name })}</span>
-      <Button size="xs" variant="outline" onClick={() => { setJustPinned(null); void unpin(confirmed.botId); }}>{copy.undo}</Button>
+      <V1Boundary style={{ display: "contents" }}>
+        <Button size="xs" variant="outline" onClick={() => { setJustPinned(null); void unpin(confirmed.botId); }}>{copy.undo}</Button>
+      </V1Boundary>
       <button type="button" className="bh-icon-btn" data-small="" aria-label={copy.close} onClick={() => setJustPinned(null)}><ClearIcon /></button>
     </div>
   ) : offered && !pinned.includes(offered.botId) ? (
@@ -161,13 +162,13 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           {copy.suggestPinBody}
         </span>
       </div>
-      <div className="bh-offer-actions">
+      <V1Boundary className="bh-offer-actions">
         <Button size="xs" variant="ghost-muted" onClick={() => setUi({ pinSuggestion: null })}>{copy.suggestPinNotNow}</Button>
         <Button size="xs" variant="outline" data-pin-suggestion-accept="" onClick={() => {
           const id = offered.botId;
           void pin(id).then((ok) => { if (ok) { setUi({ pinSuggestion: null }); setJustPinned(id); } });
         }}><PinGlyph off={false} />{copy.pin}</Button>
-      </div>
+      </V1Boundary>
     </section>
   ) : null;
 
@@ -177,15 +178,6 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
     <P.Sidebar>
       {/* display: contents keeps the sidebar's column layout and resizing; the font reaches every child. */}
       <div {...prewarm.containerProps} data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
-        <header className="bh-top" data-bot-sidebar-header="">
-          {owner}
-          {appConnections ? <span className="bh-slot" {...prewarm.propsFor("\0app-connections")}>{appConnections}</span> : null}
-          <HintTooltip label={copy.newBotLabel}>
-            <button type="button" className="bh-icon-btn" data-new-bot-button="" aria-label={copy.newBotLabel} onClick={onNewBot} {...prewarm.propsFor("\0new-bot")}>
-              <PlusIcon />
-            </button>
-          </HintTooltip>
-        </header>
         <div className="bh-scroll" data-bot-roster="" {...dropOnList}>
           {pinOffer}
           {shelf.length > 0 ? (
@@ -233,7 +225,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           ) : searching && !empty ? (
             <div role="status" data-bot-search-empty="" className="bh-message">
               <p>{copy.searchNoMatch}</p>
-              <Button size="sm" variant="outline" data-bot-search-empty-clear="" onClick={() => { setQuery(""); searchInput.current?.focus(); }}>{copy.clearSearch}</Button>
+              <V1Boundary style={{ display: "contents" }}>
+                <Button size="sm" variant="outline" data-bot-search-empty-clear="" onClick={() => { setQuery(""); searchInput.current?.focus(); }}>{copy.clearSearch}</Button>
+              </V1Boundary>
             </div>
           ) : loading ? (
             <div role="status" aria-busy="true" data-bot-roster-state="loading">
@@ -250,14 +244,17 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
                 ))}
               </div>
             </div>
-          ) : empty ? (
-            <div role="status" data-bot-roster-state="offline" className="bh-message"><p>{copy.botsOffline}</p></div>
           ) : null}
         </div>
+        {connection === "closed" ? (
+          <div className="bh-offline" role="status" data-bot-sidebar-offline="" aria-description={empty ? copy.botsOffline : undefined}>
+            {copy.hubHostOffline}
+          </div>
+        ) : null}
         <footer className="bh-dock" data-bot-home-dock="">
-          {appConnectionsDock ? <span className="bh-slot">{appConnectionsDock}</span> : null}
+          {owner}
           <label className="bh-search" {...prewarm.propsFor("\0palette")}>
-            <SearchChromeIcon size={15} />
+            <span className="bh-search-icon"><SearchChromeIcon size={15} /></span>
             <input ref={searchInput} type="search" value={query} data-bot-sidebar-search="" placeholder={copy.search} aria-label={copy.searchLabel}
               aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
               onChange={(e) => setQuery(e.target.value)}
@@ -274,6 +271,12 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
               </button>
             ) : null}
           </label>
+          {appConnections ? <span className="bh-slot" {...prewarm.propsFor("\0app-connections")}>{appConnections}</span> : null}
+          <HintTooltip label={copy.newBotLabel}>
+            <button type="button" className="bh-icon-btn" data-new-bot-button="" aria-label={copy.newBotLabel} onClick={onNewBot} {...prewarm.propsFor("\0new-bot")}>
+              <PlusIcon />
+            </button>
+          </HintTooltip>
         </footer>
       </div>
     </P.Sidebar>
