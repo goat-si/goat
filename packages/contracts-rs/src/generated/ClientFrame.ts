@@ -30,6 +30,7 @@ import type { BotFastRoutingConfig } from "./BotFastRoutingConfig.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
+import type { BrowserCaptureRedaction } from "./BrowserCaptureRedaction.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
 import type { ChatApprovalTargetBinding } from "./ChatApprovalTargetBinding.ts";
@@ -467,6 +468,11 @@ enableAgentBrowserAccess?: boolean,
  * entry that is not a host name refuses the update. A person's setting.
  */
 blockedBrowserHosts?: Array<string>,
+/**
+ * Sets [crate::HostSettings::browser_capture_redaction]. Absent leaves it; null and unknown values
+ * refuse the update. A person's setting.
+ */
+browserCaptureRedaction?: BrowserCaptureRedaction,
 /**
  * Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
  */

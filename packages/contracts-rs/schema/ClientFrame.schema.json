@@ -2492,6 +2492,26 @@
       ],
       "type": "string"
     },
+    "BrowserCaptureRedaction": {
+      "description": "Which pages a browser capture is screened on.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every site, local ones included.",
+          "type": "string"
+        },
+        {
+          "const": "skip-localhost",
+          "description": "Every site except the ones this computer serves to itself ([is_loopback_origin]).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No site.",
+          "type": "string"
+        }
+      ]
+    },
     "CardCursor": {
       "description": "Position in the card stream: the local card index, plus (R-D, owner option B 2026-11-30) one position per\nremote machine whose cards this subscription receives.",
       "properties": {
@@ -14310,6 +14330,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "browserCaptureRedaction": {
+          "$ref": "#/$defs/BrowserCaptureRedaction",
+          "description": "Sets [crate::HostSettings::browser_capture_redaction]. Absent leaves it; null and unknown values\nrefuse the update. A person's setting."
         },
         "claudeOAuthUsageChecks": {
           "description": "Sets [crate::HostSettings::claude_oauth_usage_checks].",

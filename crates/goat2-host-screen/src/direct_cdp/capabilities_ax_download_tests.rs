@@ -238,6 +238,7 @@ async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
     let policy = Arc::new(|| AgentPolicy {
         agent_access: true,
         blocked_hosts: Vec::new(),
+        capture_redaction: None,
     });
     let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
     let (_tx, rx) = mpsc::unbounded_channel();

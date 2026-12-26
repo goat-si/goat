@@ -420,6 +420,16 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     keywords: ["blocked hosts", "blocked sites", "blocklist", "domains", "browser", "차단 사이트", "호스트 차단", "브라우저 차단"],
   }),
   defineExtraEntry({
+    id: "browser-capture-redaction",
+    titleKey: "settings.search.browserCapture.title",
+    descriptionKey: "settings.search.browserCapture.description",
+    sectionKey: "settings.section.browser",
+    path: SETTINGS_BROWSER_PATH,
+    pageLabelKey: "settings.section.browser",
+    targetId: "agent-browser-capture",
+    keywords: ["redaction", "screenshot", "recording", "password", "localhost", "캡처", "스크린샷", "가리기", "비밀번호", "로컬호스트"],
+  }),
+  defineExtraEntry({
     id: "browser-chrome-extension",
     titleKey: "settings.search.browserChromeExtension.title",
     descriptionKey: "settings.search.browserChromeExtension.description",

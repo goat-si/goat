@@ -853,6 +853,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       const capabilities = [
         // blocked_browser_hosts: this desktop enforces the host's agent browser policy (Track 6A-2).
         "blocked_browser_hosts",
+        // browser_capture_redaction: it reads the person's capture setting in that policy.
+        "browser_capture_redaction",
         ...(deps.permissionGuideAvailable ? ["permission_guide"] : []),
         ...(canHost ? [] : ["tabs_unavailable"]),
         // tab_list: this desktop names its open agent tabs after it attaches; tabs_listed: it has named them all. Only

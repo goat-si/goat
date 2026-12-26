@@ -315,6 +315,16 @@ class Beta16SettingsHandoffTest {
     // ---- S5-04: Writable Server Controls + Computer Use + Strictly Read-Only Strict Input Guards ----
 
     @Test
+    fun captureRedactionIsReadFromTheHostAndLeftOutWhenItIsUnknown() {
+        val read = { json: String -> ServerControlsWireCodec.decodeFromHostSettings(org.json.JSONObject(json)).browserCaptureRedaction }
+        assertEquals("skip-localhost", read("""{"browserCaptureRedaction":"skip-localhost"}"""))
+        assertNull(read("{}"))
+        assertEquals("On every site except localhost", si.goat.mobile.features.settings.pages.captureRedactionLabel("skip-localhost"))
+        assertEquals("Off", si.goat.mobile.features.settings.pages.captureRedactionLabel("off"))
+        assertNull(si.goat.mobile.features.settings.pages.captureRedactionLabel("some-later-mode"))
+    }
+
+    @Test
     fun s5_04_serverControlsWireCodecEncodesCanonicalKeysAndNeverEncodesStrictInputGuards() {
         val patch = ServerControlsPatch(
             enableCua = true,

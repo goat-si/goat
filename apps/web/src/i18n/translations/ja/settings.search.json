@@ -13,6 +13,8 @@
   "settings.search.browserAgentAccess.title": "エージェントのブラウザ利用",
   "settings.search.browserBlockedHosts.description": "エージェントが開けないようにブロックするウェブサイトとサブドメインの一覧です。",
   "settings.search.browserBlockedHosts.title": "ブロック中のブラウザサイト",
+  "settings.search.browserCapture.description": "スクリーンショット、録画、PDF でパスワードと機密情報を隠す範囲を選びます。",
+  "settings.search.browserCapture.title": "ブラウザのキャプチャで機密情報を隠す",
   "settings.search.browserChromeExtension.description": "ローカルのNative Messagingで外部のChromeまたはChromiumを接続します。",
   "settings.search.browserChromeExtension.title": "Chrome拡張機能ブリッジ",
   "settings.search.browserDefaultAppearance.description": "新しい内蔵ブラウザーのタブが要求する、ライトまたはダークの配色です。",

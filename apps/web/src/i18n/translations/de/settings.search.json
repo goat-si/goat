@@ -13,6 +13,8 @@
   "settings.search.browserAgentAccess.title": "Agenten-Browserzugriff",
   "settings.search.browserBlockedHosts.description": "Websites und Subdomains, die Agenten niemals öffnen dürfen.",
   "settings.search.browserBlockedHosts.title": "Gesperrte Websites",
+  "settings.search.browserCapture.description": "Lege fest, wo Screenshots, Aufzeichnungen und PDFs Passwörter und Geheimnisse verbergen.",
+  "settings.search.browserCapture.title": "Geheimnisse in Browser-Aufnahmen verbergen",
   "settings.search.browserChromeExtension.description": "Verbinde deinen externen Chrome- oder Chromium-Browser über lokales Native Messaging.",
   "settings.search.browserChromeExtension.title": "Chrome-Erweiterungsbrücke",
   "settings.search.browserDefaultAppearance.description": "Bevorzugtes helles oder dunkles Farbschema, das neue Tabs des integrierten Browsers anfordern.",

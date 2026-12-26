@@ -240,6 +240,7 @@ pub(super) fn update_settings_frame(
         prompt_suggestions: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
+        browser_capture_redaction: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,

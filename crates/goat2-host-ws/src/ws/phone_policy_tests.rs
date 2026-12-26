@@ -967,3 +967,25 @@ fn branching_needs_an_owner_phone_and_files_need_the_filesystem_scopes() {
         }
     }
 }
+
+/// The phone apps show where captures hide secrets; only the computer's own window changes it.
+#[test]
+fn a_phone_cannot_change_where_captures_hide_secrets() {
+    for extra in [
+        serde_json::json!({}),
+        serde_json::json!({"promptSuggestions": true}),
+    ] {
+        let mut update = serde_json::json!({
+            "type": "update_settings", "reqId": "r", "clientRequestId": "c",
+            "browserCaptureRedaction": "off",
+        });
+        update
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let update: ClientFrame = serde_json::from_value(update).unwrap();
+        assert_eq!(phone_frame_policy(&update), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed(&update));
+        assert!(!temporary_web_frame_allowed(&update));
+    }
+}

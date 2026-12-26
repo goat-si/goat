@@ -763,6 +763,7 @@ fn browser_policy(
         generation,
         agent_access,
         blocked_browser_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+        capture_redaction: None,
     }
 }
 
@@ -791,6 +792,48 @@ fn sent_policies(held: &Held) -> Vec<goat2_contracts::screen_relay::ScreenBrowse
             _ => None,
         })
         .collect()
+}
+
+/// A desktop from before the setting refuses a policy with a key it does not know, and with it every tab request.
+#[tokio::test]
+async fn only_a_desktop_that_reads_the_capture_setting_is_sent_it() {
+    use goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction::Off;
+    for reads in [false, true] {
+        let relay = relay();
+        let mut policy = browser_policy(1, true, &[]);
+        policy.capture_redaction = Some(Off);
+        assert!(relay.set_browser_policy(policy.clone()));
+        let held: Held = Arc::default();
+        let gates = held.clone();
+        relay.attach_desktop(
+            ScreenRelayEpoch::new(EPOCH).unwrap(),
+            Arc::new(move |frame, gate| {
+                gates.lock().unwrap().push((frame, gate));
+                true
+            }),
+            DesktopCaps {
+                guide: false,
+                blocked_hosts: true,
+                tabs_available: true,
+                tab_list: false,
+                tabs_listed: false,
+                capture_redaction: reads,
+            },
+        );
+        policy.generation = 2;
+        assert!(relay.set_browser_policy(policy));
+        let soon = Instant::now() + Duration::from_millis(50);
+        relay.send(&ThreadId::new("t"), open(), soon).await;
+        let sent: Vec<_> = sent_policies(&held)
+            .into_iter()
+            .map(|p| p.capture_redaction)
+            .collect();
+        assert_eq!(
+            sent,
+            vec![reads.then_some(Off); 3],
+            "attach, change, request"
+        );
+    }
 }
 
 /// A desktop that did not list "blocked_browser_hosts" never gets a request under a restrictive policy (nothing

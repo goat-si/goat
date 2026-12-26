@@ -279,6 +279,17 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "Vec<String>")]
                 blocked_browser_hosts: Option<Vec<String>>,
+                /// Sets [crate::HostSettings::browser_capture_redaction]. Absent leaves it; null and unknown values
+                /// refuse the update. A person's setting.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::browser_capture_redaction::BrowserCaptureRedaction")]
+                browser_capture_redaction:
+                    Option<crate::browser_capture_redaction::BrowserCaptureRedaction>,
                 /// Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
                 #[serde(
                     default,

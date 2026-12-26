@@ -6,6 +6,7 @@ import {
   agentBrowserPolicy,
   installAgentBrowserPolicy,
   isBlockedBrowserUrl,
+  isLoopbackOrigin,
   parseAgentBrowserPolicy,
   resetAgentBrowserPolicyFloor,
 } from "./browserPolicy.ts";
@@ -14,7 +15,7 @@ import { checkAgentEgressUrl, checkAgentPopupOpenUrl, evaluateAgentWebRequest } 
 const publicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
 let generation = 0;
 const install = (agentAccess: boolean, blockedBrowserHosts: string[]) =>
-  installAgentBrowserPolicy({ generation: ++generation, agentAccess, blockedBrowserHosts });
+  installAgentBrowserPolicy({ generation: ++generation, agentAccess, blockedBrowserHosts, captureRedaction: "all" });
 
 afterEach(() => {
   install(true, []);
@@ -104,9 +105,32 @@ test("a malformed or older policy never replaces the installed one; the floor re
   ]) {
     assert.equal(parseAgentBrowserPolicy(bad), null, JSON.stringify(bad));
   }
-  assert.equal(installAgentBrowserPolicy({ generation: installed.generation - 1, agentAccess: true, blockedBrowserHosts: [] }), false);
+  assert.equal(installAgentBrowserPolicy({ generation: installed.generation - 1, agentAccess: true, blockedBrowserHosts: [], captureRedaction: "all" }), false);
   assert.deepEqual(agentBrowserPolicy(), installed);
   resetAgentBrowserPolicyFloor();
-  assert.equal(installAgentBrowserPolicy({ generation: 0, agentAccess: true, blockedBrowserHosts: [] }), true);
+  assert.equal(installAgentBrowserPolicy({ generation: 0, agentAccess: true, blockedBrowserHosts: [], captureRedaction: "all" }), true);
   generation = 0;
+});
+
+test("the capture setting is read from the policy: absent screens every site, an unknown value voids the policy", () => {
+  const policy = { generation: 1, agentAccess: true, blockedBrowserHosts: [] };
+  assert.equal(parseAgentBrowserPolicy(policy)?.captureRedaction, "all", "a host from before the setting");
+  for (const mode of ["all", "skip-localhost", "off"]) {
+    assert.equal(parseAgentBrowserPolicy({ ...policy, captureRedaction: mode })?.captureRedaction, mode);
+  }
+  for (const mode of ["none", "", null, false]) {
+    assert.equal(parseAgentBrowserPolicy({ ...policy, captureRedaction: mode }), null, String(mode));
+  }
+});
+
+test("only a parsed loopback host counts as local", () => {
+  for (const origin of ["http://localhost:3000", "https://LOCALHOST/a", "http://127.0.0.1:5173/", "http://[::1]:8080", "http://app.localhost:3000/"]) {
+    assert.equal(isLoopbackOrigin(origin), true, origin);
+  }
+  for (const origin of [
+    "https://localhost.evil.com", "https://127.0.0.1.evil.com", "https://example.com/?u=http://localhost", "https://localhost@evil.com/",
+    "https://evil-localhost/", "http://127.0.0.2/", "http://0.0.0.0/", "http://192.168.0.10/", "file:///localhost", "null", "localhost", "",
+  ]) {
+    assert.equal(isLoopbackOrigin(origin), false, origin);
+  }
 });

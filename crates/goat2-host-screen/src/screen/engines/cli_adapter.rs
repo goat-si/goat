@@ -509,6 +509,7 @@ impl WrappedCliBrowserEngine {
                 generation: 0,
                 agent_access: true,
                 blocked_browser_hosts: Vec::new(),
+                capture_redaction: None,
             }),
             checked: Mutex::new(None),
             tabs: Mutex::new(HashMap::new()),

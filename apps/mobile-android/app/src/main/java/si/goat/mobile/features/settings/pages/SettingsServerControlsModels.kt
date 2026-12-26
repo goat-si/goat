@@ -242,6 +242,7 @@ object ServerControlsWireCodec {
             blockedBrowserHosts = obj.optJSONArray("blockedBrowserHosts")?.let(::stringList) ?: fallback.blockedBrowserHosts,
             enableCua = enableCua,
             cuaStrictInputGuards = strictGuards,
+            browserCaptureRedaction = if (obj.has("browserCaptureRedaction")) obj.optString("browserCaptureRedaction") else fallback.browserCaptureRedaction,
             cuaAllowedApps = obj.optJSONArray("cuaAllowedApps")?.let(::stringList) ?: fallback.cuaAllowedApps,
             disabledBuiltInSkills = obj.optJSONArray("disabledBuiltInSkills")?.let(::stringList) ?: fallback.disabledBuiltInSkills,
             disabledGlobalSkills = obj.optJSONArray("disabledGlobalSkills")?.let(::stringList) ?: fallback.disabledGlobalSkills,

@@ -588,6 +588,7 @@ fn blocking_policy(agent_access: bool) -> ScreenBrowserPolicy {
         generation: 1,
         agent_access,
         blocked_browser_hosts: vec!["bank.example".to_owned()],
+        capture_redaction: None,
     }
 }
 

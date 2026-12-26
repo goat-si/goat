@@ -112,13 +112,15 @@ async fn dns_rebinding_and_policy_are_refused() {
     let policy = AgentPolicy {
         agent_access: true,
         blocked_hosts: vec!["example.org".into()],
+        capture_redaction: None,
     };
     assert!(policy.refusal("blob:https://sub.example.org/id").is_some());
     assert!(policy.refusal("not a url").is_some());
     assert!(
         AgentPolicy {
             agent_access: false,
-            blocked_hosts: vec![]
+            blocked_hosts: vec![],
+            capture_redaction: None,
         }
         .refusal("about:blank")
         .is_some()

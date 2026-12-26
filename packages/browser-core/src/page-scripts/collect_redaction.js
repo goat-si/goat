@@ -109,6 +109,6 @@
     if (!fullPage && visual && (visual.offsetLeft || visual.offsetTop)) return {ok:false};
     const pageScale = visual ? visual.scale : 1;
     walk(topDocument, topDocument, 0, 0, {x:0,y:0,width:fullPage ? docWidth : viewportWidth,height:fullPage ? docHeight : viewportHeight});
-    return {ok:true,dpr:topWindow.devicePixelRatio,viewportWidth,viewportHeight,pageScale,scrollX:topWindow.scrollX,scrollY:topWindow.scrollY,docWidth,docHeight,fields,texts,opaque,overflow};
+    return {ok:true,origin:String(topWindow.origin),dpr:topWindow.devicePixelRatio,viewportWidth,viewportHeight,pageScale,scrollX:topWindow.scrollX,scrollY:topWindow.scrollY,docWidth,docHeight,fields,texts,opaque,overflow};
   } catch (_) { return {ok:false}; }
 })

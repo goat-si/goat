@@ -13,6 +13,8 @@
   "settings.search.browserAgentAccess.title": "Доступ агентов к браузеру",
   "settings.search.browserBlockedHosts.description": "Сайты и поддомены, которые агентам запрещено открывать.",
   "settings.search.browserBlockedHosts.title": "Заблокированные сайты браузера",
+  "settings.search.browserCapture.description": "Выберите, где снимки экрана, записи и PDF скрывают пароли и секреты.",
+  "settings.search.browserCapture.title": "Скрывать секреты на снимках браузера",
   "settings.search.browserChromeExtension.description": "Подключите внешний браузер Chrome или Chromium через локальный Native Messaging.",
   "settings.search.browserChromeExtension.title": "Мост расширения Chrome",
   "settings.search.browserDefaultAppearance.description": "Предпочтительная светлая или тёмная схема, которую запрашивают новые вкладки встроенного браузера.",

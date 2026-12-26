@@ -20,6 +20,7 @@ import type { EmulatedViewport } from "../screen/ScreenTabEmulate.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import { artifactSiteSlug } from "./artifactSiteSlug.ts";
+import type { CaptureExemption } from "./captureRedactionPolicy.ts";
 import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
 import type { ControlSessions } from "./ControlSession.ts";
@@ -158,11 +159,10 @@ export const createScreencast = (deps: {
   readonly backgroundThrottling?: BackgroundThrottlingController;
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly isClosing: (tabId: string) => boolean;
-  readonly resolvePopup?: (
-    tabId: string,
-  ) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
+  readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
   /** A tab that must keep running while hidden: ending a capture leaves its guest unthrottled. */
   readonly mustStayAwake?: (tabId: string) => boolean;
+  readonly captureExemption?: (tabId: string) => CaptureExemption;
 }) => {
   const { port, store } = deps;
   const throttling =
@@ -577,6 +577,8 @@ export const createScreencast = (deps: {
           tabId,
           webContentsId: wc.id,
           log: port.log,
+          // A stored poster is skipped for a sensitive page whatever the setting says.
+          exemption: options?.idlePoster ? undefined : deps.captureExemption?.(tabId),
           ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
           ...(keepHiddenFrameIds && keepHiddenFrameIds.length > 0 ? { keepHiddenFrameIds } : {}),
         });
@@ -771,10 +773,7 @@ export const createScreencast = (deps: {
    * JPEG only: one capture, then one encode per box of IDLE_POSTER_BOXES until a JPEG fits IDLE_POSTER_MAX_BYTES; an
    * image that cannot be resized or encoded as JPEG, or that stays over the cap in the smallest box, is null.
    */
-  const captureIdlePoster = (
-    tabId: string,
-    filledSecrets: ReadonlyArray<string> = [],
-  ): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
+  const captureIdlePoster = (tabId: string, filledSecrets: ReadonlyArray<string> = []): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
     withCaptureLock(tabId, async () => {
       // Secrets filled by agents are matched too: an echo of one is sensitive, so the poster is skipped, not masked.
       const { image, sensitive } = await captureRedactedUnlocked(tabId, {

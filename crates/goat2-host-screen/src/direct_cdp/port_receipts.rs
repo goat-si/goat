@@ -82,6 +82,7 @@ pub(super) fn agent_policy(policy: &ScreenBrowserPolicy) -> AgentPolicy {
     AgentPolicy {
         agent_access: policy.agent_access,
         blocked_hosts: policy.blocked_browser_hosts.clone(),
+        capture_redaction: policy.capture_redaction,
     }
 }
 

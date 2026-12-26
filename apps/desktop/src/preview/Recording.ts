@@ -36,6 +36,7 @@ import type {
 } from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { recordingFileExtension, requestRecordingCaptureExpression } from "./recordingCaptureDetails.ts";
+import type { CaptureExemption } from "./captureRedactionPolicy.ts";
 import { prepareRecordingRedaction, type RecordingRedaction } from "./RecordingRedaction.ts";
 import type { Screencast } from "./Screencast.ts";
 import { RECORDING_CURSOR_CHANNEL } from "./GuestProtocol.ts";
@@ -114,6 +115,7 @@ export const createRecording = (deps: {
   readonly isClosing: (tabId: string) => boolean;
   readonly withTabLifecycleLock: <A>(tabId: string, work: () => Promise<A>) => Promise<A>;
   readonly getFilledSecrets?: (tabId: string) => ReadonlyArray<string>;
+  readonly captureExemption?: (tabId: string) => CaptureExemption;
   readonly subscribeFilledSecrets?: (listener: () => void) => () => void;
 }) => {
   const { port, store, screencast } = deps;
@@ -220,6 +222,7 @@ export const createRecording = (deps: {
             timers: port,
             onPrivate: (isPrivate) => emitPrivate(tabId, isPrivate),
             isCurrent: () => !wc.isDestroyed() && deps.control.get(wc.id) === control,
+            exemption: deps.captureExemption?.(tabId),
             ...(getFilledSecrets ? { getFilledSecrets: () => getFilledSecrets(tabId) } : {}),
             ...(subscribeFilledSecrets ? { subscribeFilledSecrets } : {}),
           }),

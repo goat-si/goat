@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::attention::GoatBotAlerts;
+use crate::browser_capture_redaction::BrowserCaptureRedaction;
 use crate::memory::{MemoryDreamModelConfig, MemoryEpisodicRetention};
 use crate::model::{ModelSelection, ProviderOptionSelection, ProviderOptionSelectionValue};
 use crate::skills_mcp::{AgentToolListing, McpServerConfig};
@@ -577,6 +578,16 @@ pub struct HostSettings {
     )]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub blocked_browser_hosts: Vec<String>,
+    /// Where browser captures hide passwords, secrets and other sensitive content (default: everywhere except pages this
+    /// computer serves to itself). A person's setting. A secret GOAT filled and the blocked hosts stay guarded in every
+    /// mode. A value from a newer build screens every site.
+    #[serde(
+        default,
+        deserialize_with = "crate::browser_capture_redaction::deserialize_lenient"
+    )]
+    #[ts(as = "Option<BrowserCaptureRedaction>", optional)]
+    #[schemars(with = "BrowserCaptureRedaction")]
+    pub browser_capture_redaction: BrowserCaptureRedaction,
     /// Whether the agent cursor overlay is shown during screen automation (default true).
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
@@ -939,6 +950,7 @@ impl Default for HostSettings {
             default_execution_machine: crate::execution_machine::default_execution_machine(),
             enable_agent_browser_access: true,
             blocked_browser_hosts: Vec::new(),
+            browser_capture_redaction: BrowserCaptureRedaction::SkipLocalhost,
             show_agent_cursor: true,
             cursor_name_label: CursorNameLabel::Minimal,
             cursor_window_border: true,
@@ -1087,6 +1099,11 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
             deserialize_with = "crate::blocked_browser_hosts::deserialize"
         )]
         blocked_browser_hosts: Vec<String>,
+        #[serde(
+            default,
+            deserialize_with = "crate::browser_capture_redaction::deserialize_lenient"
+        )]
+        browser_capture_redaction: BrowserCaptureRedaction,
         #[serde(default = "default_true")]
         show_agent_cursor: bool,
         #[serde(default)]
@@ -1210,6 +1227,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         default_execution_machine: f.default_execution_machine,
         enable_agent_browser_access: f.enable_agent_browser_access,
         blocked_browser_hosts: f.blocked_browser_hosts,
+        browser_capture_redaction: f.browser_capture_redaction,
         show_agent_cursor: f.show_agent_cursor,
         cursor_name_label: f.cursor_name_label,
         cursor_window_border: f.cursor_window_border,

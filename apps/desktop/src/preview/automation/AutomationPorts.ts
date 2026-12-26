@@ -974,6 +974,7 @@ export function createAutomationPorts(deps: {
     /** Hibernation poster & live recording secret guard (P4-E / R1-P1-1 / B4). */
     posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
       ({ fenced: fence.hasTabFence(runtimeTabId), filledSecrets: fence.allFilledSecrets() }),
+    captureTaint: (runtimeTabId: string) => fence.captureTaint(runtimeTabId, agentTabs.get(runtimeTabId)?.threadKey),
     onFilledSecretsChanged: (listener: () => void): (() => void) => fence.onSecretsChanged(listener),
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {

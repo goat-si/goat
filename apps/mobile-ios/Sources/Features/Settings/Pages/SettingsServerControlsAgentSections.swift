@@ -267,6 +267,21 @@ struct SettingsServerControlsAgentSections: View {
             }
             .padding(.vertical, 4)
             .listRowBackground(palette.card.color)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(GoatL10n.sourceText("Hide passwords and secrets in captures", locale: effectiveLocale))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                Text(model.captureRedactionValueLabel)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                Text(GoatL10n.sourceText("Changed on GOAT desktop or web.", locale: effectiveLocale))
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+            .listRowBackground(palette.card.color)
         } header: {
             sectionHeader("Preview browser")
         }
