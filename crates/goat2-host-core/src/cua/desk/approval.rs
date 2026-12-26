@@ -180,9 +180,7 @@ impl ApprovalDesk for HostDesk {
         matches!(
             self.state(thread, &foreground_request_id(thread, run), None)
                 .await,
-            Ok(RequestState::Decided(
-                AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
-            ))
+            Ok(RequestState::Decided(AppAnswer::AllowOnce))
         )
     }
 
@@ -418,14 +416,12 @@ impl ApprovalDesk for HostDesk {
         .await
     }
 
-    /// Resume is the person's Approve (or Always allow) on that request; Decline keeps the pause.
+    /// Resume is the person's Approve on that request; Decline keeps the pause.
     async fn resumed(&self, thread: &ThreadId, run: &RunId, paused_at: i64) -> bool {
         matches!(
             self.state(thread, &resume_request_id(thread, run, paused_at), None)
                 .await,
-            Ok(RequestState::Decided(
-                AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
-            ))
+            Ok(RequestState::Decided(AppAnswer::AllowOnce))
         )
     }
 
