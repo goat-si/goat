@@ -408,13 +408,14 @@ it("keeps an answer that is the word decline, in Bot chat", async () => {
   expect(text).not.toContain("Question closed");
 });
 
-// The page starts after the question. The host writes how it ended and what the bot is told together.
+// The page starts after the question. The host writes how it ended and what the bot is told together. Neither says whether it
+// was a question: an approval or a secret of the bot ends in the same words.
 it.each([
-  ["declined", { outcome: "decline" }, "decline", "Question closed"],
-  ["declined with a reason", { outcome: "decline", text: "Too early" }, "Too early", "Question closed"],
-  ["declined, and the page starts after that too", null, "decline", "Question closed"],
-  ["withdrawn", { outcome: "cancel" }, "withdrawn", "Question closed"],
-  ["expired, and the page starts after that too", null, "expired", "Question closed"],
+  ["declined", { outcome: "decline" }, "decline", "Request closed"],
+  ["declined with a reason", { outcome: "decline", text: "Too early" }, "Too early", "Request closed"],
+  ["declined, and the page starts after that too", null, "decline", "Request closed"],
+  ["withdrawn", { outcome: "cancel" }, "withdrawn", "Request closed"],
+  ["expired, and the page starts after that too", null, "expired", "Request closed"],
   ["answered with that very word", { outcome: "answered", text: "decline" }, "decline", "Answered · decline"],
   ["answered", { outcome: "answered", text: "Canary" }, "Canary", "Answered · Canary"],
 ])("says in Bot chat how a question ended that is not loaded: %s", async (_name, resolved, words, shown) => {
@@ -427,7 +428,34 @@ it.each([
   ]);
   expect(text).toContain("I go on.");
   expect(text).toContain(shown);
-  if (shown === "Question closed") expect(text).not.toMatch(/Answered|Too early/);
+  if (shown === "Request closed") expect(text).not.toMatch(/Answered|Too early/);
+});
+
+// The page starts after the host's own message too, so only the engine's copy of it is there. It names no request.
+it.each([["decline", "Request closed"], ["Canary", "Answered · Canary"]])("says in Bot chat how a question ended when only the engine's copy is loaded: %s", async (words, shown) => {
+  const { text, clientRequestId: _id } = told(1, "ask_6", "Which channel?", words) as unknown as { readonly text: string; readonly clientRequestId: string };
+  const chat = await botChatOf([
+    started(1, "r1", []),
+    makeLine(2, at(2), { type: "item.completed", runId: "r1", engineLocator: null, item: makeItem(THREAD, "r1", "u-told", at(2), {
+      type: "user_message", messageId: "m-told", text, createdBy: "system", creationSource: "provider", inputIntent: "turn_start", attachments: [] }) } as never),
+    answer(3, "r1", "a1", "I go on."),
+    finished(4, "r1"),
+  ]);
+  expect(chat).toContain("I go on.");
+  expect(chat).toContain(shown);
+  if (words === "decline") expect(chat).not.toContain("Answered");
+});
+
+// Here the opening line names the kind, and how it ended is not there yet.
+it.each([["question", "Question closed"], ["decision", "Question closed"], ["approval", "Request closed"], ["secret", "Request closed"]])("names a loaded %s in Bot chat when it ended", async (kind, shown) => {
+  const text = await botChatOf([
+    makeLine(1, at(1), { type: "request.opened", requestId: "ask_7", runId: null, itemId: null, kind, origin: "agent", summary: "Ship the canary?" } as never),
+    told(2, "ask_7", "Ship the canary?", "expired"),
+    started(3, "r1", ["told-ask_7"]),
+    answer(4, "r1", "a1", "I go on."),
+    finished(5, "r1"),
+  ]);
+  expect(text).toContain(shown);
 });
 
 it("suppresses NO_REPLY followed by leaked user/<USER_REQUEST>/<ADDITIONAL_METADATA> watchdog echo and strips trailing leaked XML blocks from real replies", async () => {

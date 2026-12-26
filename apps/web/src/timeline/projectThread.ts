@@ -550,17 +550,18 @@ export function projectGoat2Lines(
     const told = botInputNotice(input);
     if (!told) return false;
     const requestId = clientRequestId?.startsWith("answer:") ? clientRequestId.slice("answer:".length) : null;
-    const notice = requestId === null || asks.has(requestId) ? told : unloadedQuestionNotice(told, endedUnloaded.get(requestId));
+    const known = asks.get(requestId ?? "");
+    const notice = known ? told : unloadedQuestionNotice(told, endedUnloaded.get(requestId ?? ""));
     if (notice.kind === "hidden") return true;
     // Another thread's own words keep their sender: the row shows who wrote them (CrossThreadRow.tsx), and the bot chat
     // keeps only the ones from another bot (botChatRows.ts).
     if (notice.kind === "update" && input.senderThreadId != null) return false;
     const message = botNoticeText(notice, {
-      answered: webT("botChat.answered"),
-      update: webT("botChat.threadUpdate"),
-      closed: webT("botChat.questionClosed"), withNote: (answer, note) => webT("ux.runtime.askAnswer.withNote", { answer, note }),
+      answered: webT("botChat.answered"), update: webT("botChat.threadUpdate"),
+      closed: webT(known?.opened.kind === "question" || known?.opened.kind === "decision" ? "botChat.questionClosed" : "botChat.requestClosed"),
+      withNote: (answer, note) => webT("ux.runtime.askAnswer.withNote", { answer, note }),
     });
-    const prior = notice.kind !== "update" && requestId !== null ? asks.get(requestId) : undefined;
+    const prior = notice.kind !== "update" ? known : undefined;
     // A question that ended without an answer says how already. What the bot is told says less, or calls it an answer.
     if (prior?.endedUnanswered) return true;
     if (prior) {

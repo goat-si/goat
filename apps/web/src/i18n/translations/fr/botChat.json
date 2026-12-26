@@ -4,6 +4,7 @@
   "botChat.cancelEditing": "Annuler la modification",
   "botChat.questionClosed": "Question fermée",
   "botChat.readFailed": "Impossible de charger cette discussion. {reason}",
+  "botChat.requestClosed": "Demande fermée",
   "botChat.stopTurnFailed": "Impossible d’arrêter le tour Codex.",
   "botChat.threadUpdate": "Mise à jour d’un autre fil",
   "botChat.turnLostThread": "Ce tour Codex ne détient plus ce fil.",
