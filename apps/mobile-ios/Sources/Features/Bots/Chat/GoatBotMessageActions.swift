@@ -44,6 +44,8 @@ public enum GoatBotBubbleAction: String, CaseIterable, Sendable, Equatable {
     case edit
     case cancelQueued
     case delete
+    /// Only on what the AI wrote (App Review 1.2).
+    case report
 
     public var isDestructive: Bool {
         self == .cancelQueued || self == .delete
@@ -78,6 +80,8 @@ public enum GoatBotBubbleAction: String, CaseIterable, Sendable, Equatable {
         case .delete:
             return BotL10n.text(locale, en: "Delete", de: "Löschen", es: "Eliminar", fr: "Supprimer",
                                 ja: "削除", ko: "삭제", ptBR: "Excluir", ru: "Удалить", zh: "删除")
+        case .report:
+            return AppStoreComplianceL10n.report(locale)
         }
     }
 
@@ -91,6 +95,7 @@ public enum GoatBotBubbleAction: String, CaseIterable, Sendable, Equatable {
         case .edit: "pencil"
         case .cancelQueued: "xmark.circle"
         case .delete: "trash"
+        case .report: "flag"
         }
     }
 }
@@ -108,6 +113,7 @@ public enum GoatBotMessageActionsResolver {
         if !isStreaming, canQuote {
             actions.append(.quoteReply)
         }
+        if !isStreaming { actions.append(.report) }
         return actions
     }
 
@@ -255,7 +261,7 @@ final class GoatBotSelectTextState {
         case .copy: GoatBotPasteboard.copy(message)
         case .selectText: text = message
         case .share: shareText = message
-        case .quoteReply, .retry, .edit, .cancelQueued, .delete: break
+        case .quoteReply, .retry, .edit, .cancelQueued, .delete, .report: break
         }
     }
 
@@ -305,6 +311,7 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
     let onAction: (GoatBotBubbleAction) -> Void
     @ViewBuilder let caption: () -> Caption
     @State private var selection = GoatBotSelectTextState()
+    @Environment(\.problemReporter) private var problemReporter
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
@@ -316,6 +323,8 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
             if let chat { chat.quoteReply(toRow: rowID) } else { onAction(action) }
         case .retry, .edit, .cancelQueued, .delete:
             onAction(action)
+        case .report:
+            Task { await problemReporter?.start(.reply(text, provider: chat?.aiDataRecipient.provider), locale: effectiveLocale) }
         }
     }
 
@@ -451,6 +460,7 @@ private struct GoatBotSelectableText: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.font = UIFont.preferredFont(forTextStyle: .body)
         view.textContainerInset = UIEdgeInsets(top: 8, left: 12, bottom: 24, right: 12)
+        view.stopTextDrag()
         return view
     }
 

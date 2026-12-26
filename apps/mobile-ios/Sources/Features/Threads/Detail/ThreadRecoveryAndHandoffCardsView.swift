@@ -29,6 +29,7 @@ enum ThreadParityTimestampFormatter {
 struct ThreadHumanHandoffCardView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     let card: ThreadHumanHandoffCard
     let isResponding: Bool
     /// The request comes from a saved page. Its buttons are off, but no answer is on its way.
@@ -75,7 +76,7 @@ struct ThreadHumanHandoffCardView: View {
                 }
                 // A live computer use grant says when it ends below, so the request's expiry line is for open requests.
                 if card.isPending, let expiresAt = card.expiresAt, !expiresAt.isEmpty {
-                    Text("Expires \(ThreadParityTimestampFormatter.displayString(for: expiresAt))")
+                    Text(GoatL10n.sourceText("Expires \(ThreadParityTimestampFormatter.displayString(for: expiresAt))", locale: effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -89,22 +90,22 @@ struct ThreadHumanHandoffCardView: View {
 
             if card.state == .pending {
                 ThreadWrappingButtons {
-                    actionButton("Review request", primary: true, disabled: disabled) { onAction(.review) }
-                    actionButton("Decline", primary: false, disabled: disabled) { onAction(.decline) }
+                    actionButton(GoatL10n.sourceText("Review request", locale: effectiveLocale), primary: true, disabled: disabled) { onAction(.review) }
+                    actionButton(GoatL10n.sourceText("Decline", locale: effectiveLocale), primary: false, disabled: disabled) { onAction(.decline) }
                     if card.canCancel {
-                        actionButton("Cancel request", primary: false, disabled: disabled) { onAction(.cancel) }
+                        actionButton(GoatL10n.sourceText("Cancel request", locale: effectiveLocale), primary: false, disabled: disabled) { onAction(.cancel) }
                     }
                 }
             } else if card.state == .opened {
                 ThreadWrappingButtons {
                     // Taken over elsewhere or reopened here: ask the host for the link and code again.
                     if human == nil {
-                        actionButton("Review request", primary: false, disabled: disabled) { onAction(.review) }
+                        actionButton(GoatL10n.sourceText("Review request", locale: effectiveLocale), primary: false, disabled: disabled) { onAction(.review) }
                     }
-                    actionButton("Mark completed", primary: true, disabled: disabled) { onAction(.complete) }
-                    actionButton("Decline", primary: false, disabled: disabled) { onAction(.decline) }
+                    actionButton(GoatL10n.sourceText("Mark completed", locale: effectiveLocale), primary: true, disabled: disabled) { onAction(.complete) }
+                    actionButton(GoatL10n.sourceText("Decline", locale: effectiveLocale), primary: false, disabled: disabled) { onAction(.decline) }
                     if card.canCancel {
-                        actionButton("Cancel request", primary: false, disabled: disabled) { onAction(.cancel) }
+                        actionButton(GoatL10n.sourceText("Cancel request", locale: effectiveLocale), primary: false, disabled: disabled) { onAction(.cancel) }
                     }
                 }
             } else if let until = card.computerUseGrantLiveUntil(now: Date()) {
@@ -117,7 +118,7 @@ struct ThreadHumanHandoffCardView: View {
             }
 
             if isResponding, !isUnconfirmed {
-                Text("Waiting for thread update…")
+                Text(GoatL10n.sourceText("Waiting for thread update…", locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -148,6 +149,8 @@ struct ThreadHumanHandoffCardView: View {
 
 /// In-thread `UsageLimitRecoveryCard` (RN `UsageLimitRecoveryCard.tsx`): retry, switch model/account, or dismiss.
 struct ThreadUsageLimitRecoveryCardView: View {
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Environment(\.goatPalette) private var palette
     let card: ThreadUsageLimitRecoveryCard
     let isBusy: Bool
@@ -157,12 +160,12 @@ struct ThreadUsageLimitRecoveryCardView: View {
 
     private var resetLabel: String {
         if card.resetUnknown {
-            return "The provider did not say when this limit resets."
+            return GoatL10n.sourceText("The provider did not say when this limit resets.", locale: effectiveLocale)
         }
         if let raw = card.resetAt, !raw.isEmpty {
-            return "Usage limit resets \(ThreadParityTimestampFormatter.displayString(for: raw))."
+            return GoatL10n.sourceText("Usage limit resets \(ThreadParityTimestampFormatter.displayString(for: raw)).", locale: effectiveLocale)
         }
-        return "The provider did not report a reset time. Retry manually when your limit is available."
+        return GoatL10n.sourceText("The provider did not report a reset time. Retry manually when your limit is available.", locale: effectiveLocale)
     }
 
     var body: some View {
@@ -170,7 +173,7 @@ struct ThreadUsageLimitRecoveryCardView: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 13, weight: .medium))
-                Text("Usage limit reached")
+                Text(GoatL10n.sourceText("Usage limit reached", locale: effectiveLocale))
                     .font(.system(size: 14, weight: .semibold))
             }
             .foregroundStyle(palette.warning.color)
@@ -187,10 +190,10 @@ struct ThreadUsageLimitRecoveryCardView: View {
 
             ThreadWrappingButtons {
                 if let onRetry {
-                    actionButton("Retry now", primary: true, disabled: isBusy, action: onRetry)
+                    actionButton(GoatL10n.sourceText("Retry now", locale: effectiveLocale), primary: true, disabled: isBusy, action: onRetry)
                 }
-                actionButton("Switch model", primary: onRetry == nil, disabled: isBusy, action: onSwitchModel)
-                actionButton("Not now", primary: false, disabled: isBusy, action: onDismiss)
+                actionButton(GoatL10n.sourceText("Switch model", locale: effectiveLocale), primary: onRetry == nil, disabled: isBusy, action: onSwitchModel)
+                actionButton(GoatL10n.sourceText("Not now", locale: effectiveLocale), primary: false, disabled: isBusy, action: onDismiss)
             }
         }
         .padding(16)

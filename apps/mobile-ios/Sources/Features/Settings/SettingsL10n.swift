@@ -25,9 +25,9 @@ enum SettingsL10n {
         GoatL10n.sourceText(en, ko: ko.text, locale: locale)
     }
 
-    /// The same for English held in a constant.
+    /// The same for English held in a constant. Generic, so text with a value in it is never read as a plain String here.
     @_disfavoredOverload
-    static func pair(en: String, ko: String, locale: Locale? = nil) -> String {
-        GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: en), ko: ko, locale: locale)
+    static func pair(en: some StringProtocol, ko: String, locale: Locale? = nil) -> String {
+        GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: String(en)), ko: ko, locale: locale)
     }
 }

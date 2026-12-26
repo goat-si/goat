@@ -245,12 +245,13 @@ public struct ThreadsTabView: View {
         var titles: [String: String] = [:]
         titles.reserveCapacity(allThreads.count * 2)
         for thread in allThreads {
+            let title = GoatThreadTitle.display(thread.title)
             if titles[thread.id] == nil {
-                titles[thread.id] = thread.title
+                titles[thread.id] = title
             }
             let raw = HostScopedThreadID.rawThreadID(from: thread.id)
             if titles[raw] == nil {
-                titles[raw] = thread.title
+                titles[raw] = title
             }
         }
         return ThreadsTerminalsView(
@@ -512,7 +513,7 @@ public struct ThreadsTabView: View {
     }
 
     private func listEmpty(resolvedMachines: [MachineSummary], projectOptions: [ThreadProjectOption]) -> ThreadsListEmptyState? {
-        let machineLabel = viewModel.selectedMachineID.map { id in resolvedMachines.first { $0.id == id }?.name ?? "this environment" }
+        let machineLabel = viewModel.selectedMachineID.map { id in resolvedMachines.first { $0.id == id }?.name ?? GoatL10n.sourceTextInContext("threads-in", "this environment", locale: effectiveLocale) }
         // The host search page is RN's paging; native has no separate message search, so "Search failed" (RN
         // `threadSearch.failed`) has no source until the host reports message matches apart from titles.
         return ThreadsListEmptyState.derive(

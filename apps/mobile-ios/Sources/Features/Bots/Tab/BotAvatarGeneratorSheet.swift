@@ -42,6 +42,7 @@ struct BotAvatarGeneratorSheet: View {
                 }
             }
         }
+        .modifier(AIDataConsentPrompt(scope: model.aiDataScope))
         .task { await model.load() }
         .onChange(of: model.isDone) { _, done in if done { dismiss() } }
         .onDisappear { model.close() }

@@ -42,6 +42,6 @@ extension ProjectsManagerViewModel {
 
 public enum AddProjectRepositoryLookupCopy {
     // RN: packages/client-runtime/src/operations/projects.ts:118
-    public static let incompleteGitHubOwner = "Enter the full owner/repository name."
+    public static var incompleteGitHubOwner: String { GoatL10n.sourceText("Enter the full owner/repository name.") }
 }
 

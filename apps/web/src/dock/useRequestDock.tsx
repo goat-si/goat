@@ -781,6 +781,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
             activeTypeLabel={activeTypeLabel}
             onReview={unfoldDeferred}
             {...(arrivals.fresh.length > 0 ? { mark: <DockNewMark /> } : {})}
+            {...(approval?.incomplete && !(listing && deferState.openId !== approval.requestId) ? { note: t("dock.placeholder.declineRedirect") } : {})}
             t={t}
           />
         ) : (

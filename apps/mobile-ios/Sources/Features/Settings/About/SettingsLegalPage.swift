@@ -20,7 +20,7 @@ public struct SettingsLegalPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.screen.color)
-        .navigationTitle(SettingsRouteName.settingsLegal.title)
+        .navigationTitle(model.documentName)
         .modifier(SettingsDeviceIOSChrome())
         .toolbar { toolbar }
     }
@@ -37,7 +37,15 @@ public struct SettingsLegalPage: View {
         }
     }
 
+    /// Scrolls, so that large text on a small phone keeps every button in reach.
     private func error(_ detail: String) -> some View {
+        ViewThatFits(in: .vertical) {
+            errorContent(detail)
+            ScrollView { errorContent(detail) }
+        }
+    }
+
+    private func errorContent(_ detail: String) -> some View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.largeTitle)
@@ -57,10 +65,27 @@ public struct SettingsLegalPage: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.foreground.color)
-            Button(model.openInBrowserTitle) { model.openInBrowser() }
+            quietButton(model.openInBrowserTitle) { model.openInBrowser() }
+            // The address stays readable and can be copied: a phone without a mail app cannot open the button's link.
+            Text(model.contactText)
+                .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
+                .padding(.top, 8)
+            quietButton(model.contactTitle) { model.writeToContact() }
         }
         .padding(32)
+    }
+
+    private func quietButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .foregroundStyle(palette.foreground.color)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     @ToolbarContentBuilder
@@ -78,6 +103,8 @@ public struct SettingsLegalPage: View {
 
 #if os(iOS)
 struct LegalDocumentWebView: UIViewRepresentable {
+    /// For the whole page. WebKit alone waits a minute for each file, with only a spinner on screen.
+    static let timeout: Duration = .seconds(20)
     let model: SettingsLegalViewModel
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
@@ -100,17 +127,21 @@ struct LegalDocumentWebView: UIViewRepresentable {
         context.coordinator.reloadGeneration = model.reloadGeneration
         model.loadStarted()
         webView.load(URLRequest(url: model.documentURL))
+        context.coordinator.limitLoad(of: webView)
     }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.deadline?.cancel() }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let model: SettingsLegalViewModel
         var reloadGeneration = -1
+        fileprivate(set) var deadline: Task<Void, Never>?
 
         init(model: SettingsLegalViewModel) { self.model = model }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
             let url = navigationAction.request.url ?? model.documentURL
-            if model.allowsNavigation(to: url) {
+            if model.allowsNavigation(to: url, isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true) {
                 decisionHandler(.allow)
             } else {
                 decisionHandler(.cancel)
@@ -119,6 +150,19 @@ struct LegalDocumentWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             model.loadFinished(url: webView.url ?? model.documentURL)
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { model.documentArrived() }
+
+        /// Stopping the load shows what has arrived.
+        func limitLoad(of webView: WKWebView) {
+            deadline?.cancel()
+            deadline = Task { [weak webView, model] in
+                try? await Task.sleep(for: LegalDocumentWebView.timeout)
+                guard !Task.isCancelled, let webView, model.showsProgress else { return }
+                webView.stopLoading()
+                model.loadTimedOut()
+            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {

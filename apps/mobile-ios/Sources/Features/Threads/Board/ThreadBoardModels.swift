@@ -41,14 +41,16 @@ public enum ThreadBoardMemberStatus: String, Sendable, Equatable, Codable {
     case muted
     case departed
 
-    public var displayLabel: String {
+    public var displayLabel: String { displayLabel(locale: GoatL10n.activeLocale) }
+
+    public func displayLabel(locale: Locale) -> String {
         switch self {
-        case .working: return "Working"
-        case .waiting: return "Waiting"
-        case .needsYou: return "Needs you"
-        case .done: return "Done"
-        case .muted: return "Muted"
-        case .departed: return "Left the board"
+        case .working: return GoatL10n.sourceText("Working", locale: locale)
+        case .waiting: return GoatL10n.sourceText("Waiting", locale: locale)
+        case .needsYou: return GoatL10n.sourceText("Needs you", locale: locale)
+        case .done: return GoatL10n.sourceText("Done", locale: locale)
+        case .muted: return GoatL10n.sourceTextInContext("board", "Muted", locale: locale)
+        case .departed: return GoatL10n.sourceText("Left the board", locale: locale)
         }
     }
 }
@@ -61,6 +63,15 @@ public enum ThreadBoardFilter: String, Sendable, Equatable, CaseIterable, Identi
     case resolved = "Resolved"
 
     public var id: String { rawValue }
+
+    public func title(locale: Locale) -> String {
+        switch self {
+        case .all: return GoatL10n.sourceText("All", locale: locale)
+        case .urgent: return GoatL10n.sourceText("Urgent", locale: locale)
+        case .unresolved: return GoatL10n.sourceText("Needs you", locale: locale)
+        case .resolved: return GoatL10n.sourceText("Resolved", locale: locale)
+        }
+    }
 }
 
 /// Shared board goal displayed above outcomes (`PHIL-07` data before lists).
@@ -395,17 +406,17 @@ public enum ThreadBoardError: Error, LocalizedError, Sendable, Equatable {
     public var errorDescription: String? {
         switch self {
         case .boardUnavailable:
-            return "Board is unavailable."
+            return GoatL10n.sourceText("Board is unavailable.")
         case .readOnly:
-            return "This board is read-only."
+            return GoatL10n.sourceText("This board is read-only.")
         case .forbidden:
-            return "Update GOAT on the machine that owns this board to clear items from here."
+            return GoatL10n.sourceText("Update GOAT on the machine that owns this board to clear items from here.")
         case .postNotFound:
-            return "This update is unavailable."
+            return GoatL10n.sourceText("This update is unavailable.")
         case .emptyMessage:
-            return "Enter a message before posting to the board."
+            return GoatL10n.sourceText("Enter a message before posting to the board.")
         case .transport(let message):
-            return message.isEmpty ? "Could not reach the board. Try again." : message
+            return message.isEmpty ? GoatL10n.sourceText("Could not reach the board. Try again.") : message
         }
     }
 }

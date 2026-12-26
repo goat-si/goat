@@ -116,6 +116,7 @@ extension SettingsPageDestinations {
                     bundleIdentifier: context.identity.bundleIdentifier,
                     penChannel: context.identity.penChannel
                 ),
+                canOpen: { !context.hostedByNavigator || context.canOpenExternal($0) },
                 onOpen: open
             )) { SettingsAboutPage(model: $0) }) },
             .settingsDiagnostics: { _, _ in AnyView(SettingsStatefulPage(SettingsDiagnosticsViewModel(
@@ -158,7 +159,7 @@ extension SettingsPageDestinations {
             builders[.settingsAccountDelete] = { _, _ in
                 let machine = context.machines().first { $0.status == .online || $0.status == .degraded }
                     ?? context.machines().first
-                    ?? SettingsMachineRecord(id: "", label: "Computer", status: .offline)
+                    ?? SettingsMachineRecord(id: "", label: GoatL10n.sourceText("Computer"), status: .offline)
                 return AnyView(SettingsAccountDeleteLoaderHost(machine: machine, service: accountService, store: deletionStore))
             }
         }
@@ -227,7 +228,7 @@ extension SettingsPageDestinations {
                     )
                     serverModel.projectSelected = context.scope.selection.selectedProjectKey != nil
                     let primaryEnvID = targetIDs.first ?? currentMachines.first(where: \.isOnline)?.id
-                    let primaryLabel = currentMachines.first(where: { $0.id == primaryEnvID })?.label ?? "Computer"
+                    let primaryLabel = currentMachines.first(where: { $0.id == primaryEnvID })?.label ?? GoatL10n.sourceText("Computer")
                     let skillsModel: SettingsSkillsModel? = (page == .agentBehavior && primaryEnvID != nil)
                         ? SettingsSkillsModel(
                             environmentID: primaryEnvID ?? "",
@@ -520,6 +521,22 @@ private struct SettingsLegalModalHost: View {
             onClose: { dismiss() },
             onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
         )) { SettingsLegalPage(model: $0) }
+    }
+}
+
+/// One document of trygoat.ai over the page that links to it. A page that does not load shows why, a retry and a contact.
+struct LegalDocumentSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let document: LegalDocument
+
+    var body: some View {
+        NavigationStack {
+            SettingsStatefulPage(SettingsLegalViewModel(
+                document: document,
+                onClose: { dismiss() },
+                onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
+            )) { SettingsLegalPage(model: $0) }
+        }
     }
 }
 

@@ -114,41 +114,15 @@ impl Actor {
                 (PreviousRun::Unreadable, false)
             }
         };
-        // An engine can take seconds to get here. A disconnect that put up its fence meanwhile did not see
-        // this start, and the run would read text that is about to go. Held until run.started is written.
-        let connectors = self.host.inner.mcp.connectors().cloned();
-        let starting = connectors.as_ref().map(|svc| {
-            svc.google_purges
-                .starts
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-        });
-        if self.host.new_run_pressure_held() || self.host.purge_fences(&self.id) {
-            drop(starting);
-            self.requeue_overflow(permit);
+        if self.is_fenced() {
+            self.start_only.take();
+            self.phase = Phase::Idle;
             return;
         }
-        self.start_only.take();
-        if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
-            let continuations: Vec<InputId> =
-                self.continuations.iter().map(|(i, _)| i.clone()).collect();
-            if !batch
-                .iter()
-                .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
-            {
-                self.settle_after = None;
-            }
-        }
-        if continuation.is_some() {
-            self.continuations
-                .retain(|(id, _)| *id != batch[0].input_id);
-        }
-        self.host.runtime_update(&self.id, |rt| {
-            rt.latest_run_background_wake = is_background_wake;
-            rt.run_has_person = batch.iter().any(|q| q.source.is_human());
-        });
-        // Send boundary: on disk before anything reaches the engine.
-        // A failed write fences the thread (inside the fence like every actor write).
+        let saved_snooze = (
+            self.usage_limit_snooze.clone(),
+            self.usage_limit_snooze_attempted_until.clone(),
+        );
         let mut start_events = self.withdraw_usage_limit_events("a new run started");
         start_events.push(LogEvent::RunStarted(RunStarted {
             run_id: run_id.clone(),
@@ -156,13 +130,68 @@ impl Actor {
             generation: self.host.inner.opts.host_generation,
             engine_ref,
         }));
-        let carry = self.carry_cua_answers(&run_id, &input_ids);
+        let carry = self.peek_cua_answers(&run_id, &input_ids);
         start_events.extend(carry.with_start);
-        if self.write_durable(start_events).is_err() {
-            self.phase = Phase::Idle;
-            return;
+        let run_has_person = batch.iter().any(|q| q.source.is_human());
+        let connectors = self.host.inner.mcp.connectors().cloned();
+        let guard = self.host.async_publish_order(&self.id).lock_owned().await;
+        let (host, id) = (self.host.clone(), self.id.clone());
+        let written = goat2_host_ports::core::queue_revision::run_blocking_with_deadline(
+            guard,
+            "begin_run",
+            move || {
+                let _starting = connectors.as_ref().map(|svc| {
+                    svc.google_purges
+                        .starts
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                });
+                if host.new_run_pressure_held() || host.purge_fences(&id) {
+                    return Ok(false);
+                }
+                host.runtime_update(&id, |rt| {
+                    rt.latest_run_background_wake = is_background_wake;
+                    rt.run_has_person = run_has_person;
+                });
+                host.append_with_blocking(&id, start_events, None, true)?;
+                Ok(true)
+            },
+        )
+        .await;
+        match written {
+            Ok(false) => {
+                (
+                    self.usage_limit_snooze,
+                    self.usage_limit_snooze_attempted_until,
+                ) = saved_snooze;
+                self.requeue_overflow(permit);
+                return;
+            }
+            Ok(true) => {
+                self.start_only.take();
+                if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
+                    let conts: Vec<InputId> =
+                        self.continuations.iter().map(|(i, _)| i.clone()).collect();
+                    if !batch
+                        .iter()
+                        .all(|q| crate::thread_actions::rules::is_automatic(q, &conts))
+                    {
+                        self.settle_after = None;
+                    }
+                }
+                if continuation.is_some() {
+                    self.continuations
+                        .retain(|(id, _)| *id != batch[0].input_id);
+                }
+                self.commit_cua_answers(&input_ids);
+            }
+            Err(err) => {
+                self.start_only.take();
+                self.write_failed(&err, OnRefused::Fence);
+                self.phase = Phase::Idle;
+                return;
+            }
         }
-        drop(starting);
         self.carry_always_allows(&run_id, &carry.always_allows);
         if selected && let Some(reply) = self.start_reply.take() {
             let _ = reply.send(Ok(Some(run_id.clone())));
@@ -709,7 +738,7 @@ impl Actor {
                 if let Some(handoff_item) = handoff_completed {
                     events.push(LogEvent::ItemCompleted(Box::new(handoff_item)));
                 }
-                if self.append(events).is_some() {
+                if self.append_async(events).await.is_some() {
                     self.portable_delivered = true;
                 } else {
                     self.host.running_items_clear(&self.id);

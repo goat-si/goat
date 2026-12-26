@@ -52,8 +52,9 @@ public func buildIncomingShareDraft(
         // RN: incoming-share-model.ts:292-302
         if attachments.count >= IncomingShareCopy.attachmentLimit {
             if !warnedLimit {
-                let noun = payload.shareType == .image ? "images" : "files"
-                warnings.append("Only the first \(IncomingShareCopy.attachmentLimit) shared \(noun) were attached.")
+                warnings.append(payload.shareType == .image
+                    ? GoatL10n.sourceText("Only the first \(IncomingShareCopy.attachmentLimit) shared images were attached.")
+                    : GoatL10n.sourceText("Only the first \(IncomingShareCopy.attachmentLimit) shared files were attached."))
                 warnedLimit = true
             }
             await releaseOwnedShareFiles(fileReader, [uri])
@@ -64,7 +65,7 @@ public func buildIncomingShareDraft(
         if payload.shareType != .image {
             // RN: incoming-share-model.ts:309-380
             if uri.isEmpty {
-                warnings.append("One shared file could not be read.")
+                warnings.append(GoatL10n.sourceText("One shared file could not be read."))
                 continue
             }
             var persisted: String?
@@ -79,15 +80,15 @@ public func buildIncomingShareDraft(
                     }
                 }
                 guard var sizeBytes = size else {
-                    warnings.append("The size of '\(name)' could not be determined.")
+                    warnings.append(GoatL10n.sourceText("The size of '\(name)' could not be determined."))
                     if let persisted { await releaseOwnedShareFiles(fileReader, [persisted]) }
                     await releaseOwnedShareFiles(fileReader, [uri])
                     continue
                 }
                 if sizeBytes <= 0 || sizeBytes > IncomingShareCopy.fileByteLimit {
                     warnings.append(sizeBytes <= 0
-                        ? "'\(name)' is empty or could not be read."
-                        : "'\(name)' exceeds the 50 MB attachment limit.")
+                        ? GoatL10n.sourceText("'\(name)' is empty or could not be read.")
+                        : GoatL10n.sourceText("'\(name)' exceeds the 50 MB attachment limit."))
                     if let persisted { await releaseOwnedShareFiles(fileReader, [persisted]) }
                     await releaseOwnedShareFiles(fileReader, [uri])
                     continue
@@ -98,8 +99,8 @@ public func buildIncomingShareDraft(
                     if let stored = await fileReader.readSize(copy) { sizeBytes = stored }
                     if sizeBytes <= 0 || sizeBytes > IncomingShareCopy.fileByteLimit {
                         warnings.append(sizeBytes <= 0
-                            ? "'\(name)' is empty or could not be read."
-                            : "'\(name)' exceeds the 50 MB attachment limit.")
+                            ? GoatL10n.sourceText("'\(name)' is empty or could not be read.")
+                            : GoatL10n.sourceText("'\(name)' exceeds the 50 MB attachment limit."))
                         await releaseOwnedShareFiles(fileReader, [copy, uri])
                         continue
                     }
@@ -116,7 +117,7 @@ public func buildIncomingShareDraft(
                 retained = kept
             } catch {
                 let message = (error as? any LocalizedError)?.errorDescription ?? ""
-                warnings.append(message.isEmpty ? "Could not read '\(name)'." : message)
+                warnings.append(message.isEmpty ? GoatL10n.sourceText("Could not read '\(name)'.") : message)
                 if let persisted { await releaseOwnedShareFiles(fileReader, [persisted]) }
             }
             await releaseOwnedShareFiles(fileReader, [uri].filter { $0 != retained })
@@ -124,17 +125,17 @@ public func buildIncomingShareDraft(
         }
         // RN: incoming-share-model.ts:382-451
         if uri.isEmpty || !mime.hasPrefix("image/") {
-            warnings.append("One shared item was not a supported image.")
+            warnings.append(GoatL10n.sourceText("One shared item was not a supported image."))
             await releaseOwnedShareFiles(fileReader, [uri])
             continue
         }
         if !IncomingShareCopy.imageMimes.contains(mime) {
-            warnings.append("'\(name)' is not a supported image type.")
+            warnings.append(GoatL10n.sourceText("'\(name)' is not a supported image type."))
             await releaseOwnedShareFiles(fileReader, [uri])
             continue
         }
         if let known = payload.sizeBytes, known > IncomingShareCopy.imageByteLimit {
-            warnings.append("'\(name)' exceeds the 10 MB attachment limit.")
+            warnings.append(GoatL10n.sourceText("'\(name)' exceeds the 10 MB attachment limit."))
             await releaseOwnedShareFiles(fileReader, [uri])
             continue
         }
@@ -142,7 +143,7 @@ public func buildIncomingShareDraft(
             let base64 = try await fileReader.readBase64(uri)
             let sizeBytes = payload.sizeBytes ?? estimatedBase64ByteSize(base64)
             if sizeBytes <= 0 || sizeBytes > IncomingShareCopy.imageByteLimit {
-                warnings.append("'\(name)' exceeds the 10 MB attachment limit.")
+                warnings.append(GoatL10n.sourceText("'\(name)' exceeds the 10 MB attachment limit."))
             } else {
                 let dataURL = "data:\(mime);base64,\(base64)"
                 attachments.append(IncomingShareAttachment(
@@ -157,7 +158,7 @@ public func buildIncomingShareDraft(
                 ))
             }
         } catch {
-            warnings.append("Could not read '\(name)'.")
+            warnings.append(GoatL10n.sourceText("Could not read '\(name)'."))
         }
         // The draft keeps the bytes, so the temporary file is released either way.
         await releaseOwnedShareFiles(fileReader, [uri])

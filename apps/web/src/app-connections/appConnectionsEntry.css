@@ -10,3 +10,70 @@
   top: 4px;
   width: 7px;
 }
+.ac-entry-inspector {
+  align-items: center;
+  appearance: none;
+  background: var(--surface-card);
+  border: var(--card-outline);
+  border-radius: var(--radius-card);
+  box-sizing: border-box;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 64px;
+  flex-direction: column;
+  font: inherit;
+  gap: 2px;
+  justify-content: center;
+  max-width: 72px;
+  min-height: 0;
+  min-width: 64px;
+  padding: 8px 4px;
+  text-align: center;
+}
+.ac-entry-inspector:hover { background: var(--surface-row-hover); color: var(--fg-primary); }
+.ac-entry-inspector:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 1px; }
+.ac-entry-inspector svg { flex: 0 0 auto; }
+.ac-entry-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ac-entry-label-short { font-size: 12px; line-height: 14px; }
+.ac-entry-label-full,
+.ac-entry-secondary { display: none; }
+.ac-entry-inspector .ac-entry-dot {
+  box-shadow: 0 0 0 2px var(--surface-card);
+  right: 4px;
+  top: 4px;
+}
+.bh-inspector-connections-footer:has(> .bh-inspector-section, > .bh-inspector-pool-loading) > .ac-entry-inspector { margin-top: 28px; }
+.bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) > .ac-entry-inspector {
+  align-items: center;
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: 20px minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 2px;
+  justify-content: start;
+  max-width: none;
+  min-height: 40px;
+  min-width: 0;
+  padding: 8px 12px;
+  text-align: start;
+  width: 100%;
+}
+.bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) > .ac-entry-inspector > svg { grid-row: 1 / span 2; }
+.bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) > .ac-entry-inspector .ac-entry-label-short { display: none; }
+.bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) > .ac-entry-inspector .ac-entry-label-full,
+.bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) > .ac-entry-inspector .ac-entry-secondary {
+  display: block;
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ac-entry-secondary { color: var(--fg-secondary); font-size: 12px; line-height: 16px; }

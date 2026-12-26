@@ -15,9 +15,7 @@ use std::sync::Weak;
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
-use goat2_contracts::{
-    PullRequestRef, PullRequestState, ThreadCard, ThreadId, ThreadKind, ThreadStatus,
-};
+use goat2_contracts::{PullRequestRef, PullRequestState, ThreadId};
 use tokio::sync::broadcast;
 
 use super::{Host, Inner};
@@ -26,28 +24,16 @@ use crate::api::CardUpdate;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const SYNC_CONCURRENCY: usize = 4;
 const SETTLED_BACKFILL_LIMIT: usize = 50;
-const BASE_BACKOFF: Duration = Duration::from_secs(60);
-const MAX_BACKOFF: Duration = Duration::from_secs(600);
-
 mod linked;
+use goat2_host_ports::core::pr_sync_cards::{
+    BackoffState, Parts, SeenCard, card_idle, discovery_key, event_refresh, is_periodic_card,
+    is_settled_card, is_syncable_card,
+};
 use goat2_host_ports::core::pr_sync_rechecks as rechecks;
 use rechecks::BackfillQueue;
 pub(crate) use rechecks::SweepPolicy;
 #[cfg(test)]
 use rechecks::{FingerprintCadence, NoPrRechecks, ProbeCursor};
-
-fn event_refresh(old: Option<&SeenCard>, next: &SeenCard) -> Option<bool> {
-    let Some(old) = old else { return Some(false) };
-    let run_finished = !matches!(old.status, ThreadStatus::Idle | ThreadStatus::Failed)
-        && matches!(next.status, ThreadStatus::Idle | ThreadStatus::Failed);
-    if run_finished || old.settled && !next.settled {
-        Some(true)
-    } else if old.archived && !next.archived || old.cwd != next.cwd || old.branch != next.branch {
-        Some(false)
-    } else {
-        None
-    }
-}
 
 fn spawn_sweep(
     future: impl std::future::Future<Output = ()> + Send + 'static,
@@ -57,70 +43,6 @@ fn spawn_sweep(
 
 fn sweep_work(pending: Vec<ThreadId>, targets: Vec<ThreadId>) -> (Vec<ThreadId>, Vec<ThreadId>) {
     (pending, targets)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SeenCard {
-    status: ThreadStatus,
-    archived: bool,
-    settled: bool,
-    cwd: Option<String>,
-    branch: Option<String>,
-}
-
-impl SeenCard {
-    fn of(card: &ThreadCard) -> Self {
-        Self {
-            status: card.status.clone(),
-            archived: card.archived_at.is_some(),
-            settled: card.settled_at.is_some(),
-            cwd: card.effective_cwd.clone(),
-            branch: card.workspace.as_ref().and_then(|w| w.branch.clone()),
-        }
-    }
-}
-
-#[derive(Default)]
-struct BackoffState {
-    entries: HashMap<ThreadId, (u32, Instant)>,
-}
-
-impl BackoffState {
-    fn is_backed_off(&self, tid: &ThreadId, now: Instant) -> bool {
-        self.entries
-            .get(tid)
-            .is_some_and(|(_, next_allowed)| *next_allowed > now)
-    }
-
-    fn record_success(&mut self, tid: &ThreadId) {
-        self.entries.remove(tid);
-    }
-
-    fn record_failure(&mut self, tid: &ThreadId, now: Instant) {
-        let count = self
-            .entries
-            .get(tid)
-            .map(|(n, _)| n.saturating_add(1))
-            .unwrap_or(1);
-        let shift = count.saturating_sub(1).min(4);
-        let delay = BASE_BACKOFF.saturating_mul(1u32 << shift).min(MAX_BACKOFF);
-        self.entries.insert(tid.clone(), (count, now + delay));
-    }
-}
-
-fn is_syncable_card(card: &ThreadCard) -> bool {
-    card.machine.is_none() && card.kind != ThreadKind::Bot && card.archived_at.is_none()
-}
-
-/// Automatic discovery skips child work; an explicit per-thread read remains available.
-/// GOAT 1 `ThreadPullRequestService.ts:155-160` excludes subagent children from sweeps.
-fn is_periodic_card(card: &ThreadCard) -> bool {
-    is_syncable_card(card) && card.kind != ThreadKind::Worker && card.parent.is_none()
-}
-
-fn is_settled_card(card: &ThreadCard) -> bool {
-    card.settled_at.is_some()
-        || card.settled_override == Some(goat2_contracts::SettledOverride::Settled)
 }
 
 /// Synchronize one thread's branch PR discovery and open linked PR snapshots.
@@ -145,33 +67,6 @@ pub(crate) async fn sync_thread_now(
     sync_thread_parts(host, thread_id, refresh, true, true)
         .await
         .result()
-}
-
-/// What one thread's sync did: discovery and the linked pull request refresh report separately.
-#[derive(Debug, Default)]
-struct Parts {
-    changed: bool,
-    discovery_err: Option<String>,
-    refresh_err: Option<String>,
-}
-
-impl Parts {
-    fn merge(&mut self, other: Parts) {
-        self.changed |= other.changed;
-        self.discovery_err = self.discovery_err.take().or(other.discovery_err);
-        self.refresh_err = self.refresh_err.take().or(other.refresh_err);
-    }
-
-    /// A linked refresh failure fails the sync; a discovery failure only when nothing changed.
-    fn result(self) -> Result<bool, String> {
-        if let Some(err) = self.refresh_err {
-            return Err(err);
-        }
-        match self.discovery_err {
-            Some(err) if !self.changed => Err(err),
-            _ => Ok(self.changed),
-        }
-    }
 }
 
 async fn sync_thread_parts(
@@ -320,31 +215,6 @@ fn collect_sweep_targets(host: &Host) -> Vec<ThreadId> {
 pub(crate) async fn sweep_once(host: &Host, refresh: bool) -> usize {
     let targets = collect_sweep_targets(host);
     run_batch(host, targets, refresh, None, refresh, false).await
-}
-
-/// GOAT 1 `ThreadPullRequestService.ts:213-246`: a project/worktree/branch is one discovery group.
-fn discovery_key(card: &ThreadCard) -> Option<String> {
-    let cwd = crate::worktree::wiring::thread_cwd_candidate(card)?;
-    let branch = card
-        .workspace
-        .as_ref()
-        .and_then(|workspace| workspace.branch.as_deref());
-    Some(format!(
-        "{:?}",
-        (card.project_id.as_ref().map(|id| id.as_str()), cwd, branch)
-    ))
-}
-
-fn card_idle(card: &ThreadCard) -> Duration {
-    chrono::DateTime::parse_from_rfc3339(&card.updated_at)
-        .ok()
-        .and_then(|updated| {
-            chrono::Utc::now()
-                .signed_duration_since(updated)
-                .to_std()
-                .ok()
-        })
-        .unwrap_or_default()
 }
 
 struct SweepMember {

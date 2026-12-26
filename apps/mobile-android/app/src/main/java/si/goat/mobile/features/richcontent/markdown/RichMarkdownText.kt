@@ -200,20 +200,24 @@ internal fun canOpenMarkdownFileLinks(navigator: GoatNavigator, scope: RichConte
         scope.environmentId.isNotBlank() &&
         !scope.threadId.isNullOrBlank()
 
+/**
+ * An empty piece is left out. Compose keeps an icon or chip that starts where such a piece is as one of no width, never lays it out, and
+ * then the whole screen fails to draw.
+ */
 private fun withClickableLinks(text: AnnotatedString, onClick: (String) -> Unit): AnnotatedString {
     val links = text.getStringAnnotations(LINK_TAG, 0, text.length)
     if (links.isEmpty()) return text
     return AnnotatedString.Builder().apply {
         var cursor = 0
         links.forEach { link ->
-            if (link.start < cursor) return@forEach
-            append(text.subSequence(cursor, link.start))
+            if (link.start < cursor || link.start == link.end) return@forEach
+            if (cursor < link.start) append(text.subSequence(cursor, link.start))
             withLink(LinkAnnotation.Clickable(link.item) { onClick(link.item) }) {
                 append(text.subSequence(link.start, link.end))
             }
             cursor = link.end
         }
-        append(text.subSequence(cursor, text.length))
+        if (cursor < text.length) append(text.subSequence(cursor, text.length))
     }.toAnnotatedString()
 }
 
@@ -227,7 +231,7 @@ private fun openMarkdownLink(
 ) {
     if (RichContentWebLinks.isWeb(href)) {
         val openInApp = scope?.onOpenWebLink ?: { url -> ForgeLinks.open(navigator, scope, url) }
-        if (!openInApp(href)) RichContentWebLinks.openBrowser(context, href)
+        if (!openInApp(href)) RichContentWebLinks.openBrowserOrSay(context, href)
         return
     }
     openInAppMarkdownLink(navigator, scope, href, lookups, onThreadUnavailable)

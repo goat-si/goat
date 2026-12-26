@@ -4,14 +4,17 @@ import SwiftUI
 /// (web ProjectScriptsCard). Its member folders have a section of their own.
 struct SettingsProjectOverviewActionsSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsProjectOverviewModel
     @Binding var sheet: SettingsProjectEditSheet?
     @Binding var removal: SettingsProjectEditRemoval?
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     var body: some View {
         let members = model.selectedMembers
         let presentations = members.compactMap { model.actionsPresentation(for: $0) }
-        Section("Actions") {
+        Section(GoatL10n.sourceText("Actions", locale: effectiveLocale)) {
             ForEach(Array(presentations.enumerated()), id: \.element.member.id) { _, item in
                 checkoutActions(item, showCheckout: members.count > 1)
                     .listRowBackground(palette.groupedCard.color)
@@ -38,11 +41,11 @@ struct SettingsProjectOverviewActionsSection: View {
             }
 
             if item.optedOut {
-                Text("Actions are turned off for this project. Repository setup and inherited actions do not run here.")
+                Text(GoatL10n.sourceText("Actions are turned off for this project. Repository setup and inherited actions do not run here.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else if item.effectiveScripts.isEmpty {
-                Text(item.notice ?? "No actions.")
+                Text(item.notice ?? GoatL10n.sourceText("No actions.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
@@ -64,8 +67,8 @@ struct SettingsProjectOverviewActionsSection: View {
 
             if item.optedOut {
                 actionButton(
-                    title: "Use inherited actions",
-                    description: item.refusal ?? "Removes this project's empty action list so inherited actions run again.",
+                    title: GoatL10n.sourceText("Use inherited actions", locale: effectiveLocale),
+                    description: item.refusal ?? GoatL10n.sourceText("Removes this project's empty action list so inherited actions run again.", locale: effectiveLocale),
                     disabled: item.refusal != nil || item.isSaving,
                     loading: item.isSaving
                 ) {
@@ -74,8 +77,8 @@ struct SettingsProjectOverviewActionsSection: View {
                 }
             } else if item.canTurnOff {
                 actionButton(
-                    title: "Turn off actions for this project",
-                    description: item.refusal ?? "Saves an empty action list for this project, so repository setup and inherited actions stop running here.",
+                    title: GoatL10n.sourceText("Turn off actions for this project", locale: effectiveLocale),
+                    description: item.refusal ?? GoatL10n.sourceText("Saves an empty action list for this project, so repository setup and inherited actions stop running here.", locale: effectiveLocale),
                     disabled: item.refusal != nil || item.isSaving,
                     loading: item.isSaving
                 ) {

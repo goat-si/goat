@@ -153,13 +153,13 @@ public struct IncomingSharePresentationTransition: Sendable, Equatable {
 }
 
 public enum IncomingShareCopy {
-    public static let unsupportedComposer = "The shared content is not supported by the composer."
-    public static let noLongerAvailable = "The shared content is no longer available."
-    public static let reservedElsewhere = "The shared content is already reserved for another project draft."
-    public static let reservationChanged = "The shared content reservation changed before it could be released."
-    public static let importTitle = "Could not import shared content"
-    public static let dismiss = "Dismiss"
-    public static let retry = "Retry"
+    public static var unsupportedComposer: String { GoatL10n.sourceText("The shared content is not supported by the composer.") }
+    public static var noLongerAvailable: String { GoatL10n.sourceText("The shared content is no longer available.") }
+    public static var reservedElsewhere: String { GoatL10n.sourceText("The shared content is already reserved for another project draft.") }
+    public static var reservationChanged: String { GoatL10n.sourceText("The shared content reservation changed before it could be released.") }
+    public static var importTitle: String { GoatL10n.sourceText("Could not import shared content") }
+    public static var dismiss: String { GoatL10n.sourceText("Dismiss") }
+    public static var retry: String { GoatL10n.sourceText("Retry") }
     public static let imageByteLimit = 10 * 1024 * 1024
     public static let fileByteLimit = 50 * 1024 * 1024
     public static let attachmentLimit = 100
@@ -220,8 +220,9 @@ public func buildIncomingShareDraft(id: String, createdAtMs: Int64, payloads: [I
         }
         if attachments.count >= IncomingShareCopy.attachmentLimit {
             if !warnedLimit {
-                let noun = payload.shareType == .image ? "images" : "files"
-                warnings.append("Only the first \(IncomingShareCopy.attachmentLimit) shared \(noun) were attached.")
+                warnings.append(payload.shareType == .image
+                    ? GoatL10n.sourceText("Only the first \(IncomingShareCopy.attachmentLimit) shared images were attached.")
+                    : GoatL10n.sourceText("Only the first \(IncomingShareCopy.attachmentLimit) shared files were attached."))
                 warnedLimit = true
             }
             continue
@@ -230,19 +231,19 @@ public func buildIncomingShareDraft(id: String, createdAtMs: Int64, payloads: [I
         let name = shareDisplayName(payload, index: index, mimeType: mime)
         if payload.shareType == .image {
             if !mime.hasPrefix("image/") {
-                warnings.append("One shared item was not a supported image.")
+                warnings.append(GoatL10n.sourceText("One shared item was not a supported image."))
                 continue
             }
             if !IncomingShareCopy.imageMimes.contains(mime) {
-                warnings.append("'\(name)' is not a supported image type.")
+                warnings.append(GoatL10n.sourceText("'\(name)' is not a supported image type."))
                 continue
             }
             guard let size = payload.sizeBytes else {
-                warnings.append("Could not read '\(name)'.")
+                warnings.append(GoatL10n.sourceText("Could not read '\(name)'."))
                 continue
             }
             if size <= 0 || size > IncomingShareCopy.imageByteLimit {
-                warnings.append("'\(name)' exceeds the 10 MB attachment limit.")
+                warnings.append(GoatL10n.sourceText("'\(name)' exceeds the 10 MB attachment limit."))
                 continue
             }
             // RN: apps/mobile/src/features/sharing/incoming-share-model.ts:415-445
@@ -251,15 +252,15 @@ public func buildIncomingShareDraft(id: String, createdAtMs: Int64, payloads: [I
             continue
         }
         guard let size = payload.sizeBytes else {
-            warnings.append("The size of '\(name)' could not be determined.")
+            warnings.append(GoatL10n.sourceText("The size of '\(name)' could not be determined."))
             continue
         }
         if size <= 0 {
-            warnings.append("'\(name)' is empty or could not be read.")
+            warnings.append(GoatL10n.sourceText("'\(name)' is empty or could not be read."))
             continue
         }
         if size > IncomingShareCopy.fileByteLimit {
-            warnings.append("'\(name)' exceeds the 50 MB attachment limit.")
+            warnings.append(GoatL10n.sourceText("'\(name)' exceeds the 50 MB attachment limit."))
             continue
         }
         // RN: apps/mobile/src/features/sharing/incoming-share-model.ts:369-376

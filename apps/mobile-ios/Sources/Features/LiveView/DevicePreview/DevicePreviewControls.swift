@@ -247,6 +247,8 @@ struct DevicePreviewShakeListener: View {
 /// than one device; expanded adds "One device open" or "N devices open".
 public struct DevicePreviewButton: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     public let count: Int
     public let compact: Bool
     public let action: () -> Void
@@ -264,7 +266,7 @@ public struct DevicePreviewButton: View {
                     .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(palette.icon.color)
                 if !compact {
-                    Text(count == 1 ? "One device open" : "\(count) devices open")
+                    Text(GoatL10n.sourceText(count == 1 ? "One device open" : "\(count) devices open", locale: language))
                         .goatFont(.caption, emphasized: true)
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
@@ -287,7 +289,7 @@ public struct DevicePreviewButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(count == 1 ? "View device" : "View \(count) devices")
-        .accessibilityHint("Watch and control devices open in this thread")
+        .accessibilityLabel(GoatL10n.sourceText(count == 1 ? "View device" : "View \(count) devices", locale: language))
+        .accessibilityHint(GoatL10n.sourceText("Watch and control devices open in this thread", locale: language))
     }
 }

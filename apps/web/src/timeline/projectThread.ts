@@ -51,6 +51,7 @@ import {
 // The timeline draws and finds in the host's folded turns from Goat2ThreadInput.foldedTurns and foldPages (Perf-R6a).
 export { hostFoldedTurnsByRunId, threadFindHistory } from "./messages-timeline/turnFolds.ts";
 import { decodeInto, type DecodeCache } from "./projectThreadDecode.ts";
+import { unloadedQuestionNotice } from "./unloadedQuestionNotice.ts";
 export { createDecodeCache, type DecodeCache } from "./projectThreadDecode.ts";
 
 export interface Goat2ThreadInput {
@@ -490,7 +491,9 @@ export function projectGoat2Lines(
     if (!resolved) return webT(approval ? "ux.runtime.approvalWaiting" : "ux.runtime.askWaiting", { question });
     return webT(approval ? "ux.runtime.approvalResolved" : "ux.runtime.askResolved", { question, answer: localizeAskAnswer(askAnswer(r, resolved)) });
   };
-  const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
+  const asks = new Map<string, { opened: RequestOpened; entry: Encoded; endedUnanswered?: boolean }>();
+  // How requests ended whose request.opened is not loaded.
+  const endedUnloaded = new Map<string, string>();
   // Same open set as deriveThread: a checkpoint adds its fold, request.opened adds, request.resolved removes.
   // A later checkpoint does not clear the set. Fold-only resend requests have no line here and are omitted.
   const openByRequestId = new Map<string, { itemId: string | null; runId: string | null }>();
@@ -544,8 +547,10 @@ export function projectGoat2Lines(
     inputId: string, runId: string | null, at: string, input: Parameters<typeof botInputNotice>[0],
     clientRequestId?: string,
   ) => {
-    const notice = botInputNotice(input);
-    if (!notice) return false;
+    const told = botInputNotice(input);
+    if (!told) return false;
+    const requestId = clientRequestId?.startsWith("answer:") ? clientRequestId.slice("answer:".length) : null;
+    const notice = requestId === null || asks.has(requestId) ? told : unloadedQuestionNotice(told, endedUnloaded.get(requestId));
     if (notice.kind === "hidden") return true;
     // Another thread's own words keep their sender: the row shows who wrote them (CrossThreadRow.tsx), and the bot chat
     // keeps only the ones from another bot (botChatRows.ts).
@@ -555,13 +560,15 @@ export function projectGoat2Lines(
       update: webT("botChat.threadUpdate"),
       closed: webT("botChat.questionClosed"),
     });
-    const prior = notice.kind !== "update" && clientRequestId?.startsWith("answer:")
-      ? asks.get(clientRequestId.slice("answer:".length)) : undefined;
+    const prior = notice.kind !== "update" && requestId !== null ? asks.get(requestId) : undefined;
+    // A question that ended without an answer says how already. What the bot is told says less, or calls it an answer.
+    if (prior?.endedUnanswered) return true;
     if (prior) {
       prior.entry["message"] = message;
       prior.entry["updatedAt"] = at;
     } else {
-      const noticeId = notice.kind === "answer" ? `decision-answer:${inputId}` : `input:${inputId}`;
+      // The bot chat keeps what became of a question by this name (botChatRows.ts).
+      const noticeId = notice.kind !== "update" ? `decision-answer:${inputId}` : `input:${inputId}`;
       place({ ...base(threadId, noticeId, runId, at, "completed", ordinal++), type: "system_notice", message, severity: "info" } as Encoded);
     }
     return true;
@@ -893,8 +900,9 @@ export function projectGoat2Lines(
         const a = asks.get(line.requestId);
         if (a) {
           a.entry["message"] = formatAskNotice(a.opened, line);
+          a.endedUnanswered = line.outcome !== "answered" && line.outcome !== "decided";
           a.entry["updatedAt"] = line.at;
-        }
+        } else endedUnloaded.set(line.requestId, line.outcome);
         break;
       }
       case "thread.changed": {

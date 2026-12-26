@@ -400,7 +400,7 @@ extension LiveGoatCoreClientProjections {
             let canRespond = questionCanRespond(item)
             let card: ThreadAskRequestCard = !qs.isEmpty
                 ? ThreadAskRequestCard(decisionID: reqID, questions: qs, dismissible: (item["dismissible"] as? Bool) ?? true, canRespond: canRespond, answeredText: nil)
-                : ThreadAskRequestCard(decisionID: reqID, questions: [ThreadUserInputQuestion(id: reqID, header: "", question: ((item["questions"] as? [[String: Any]])?.first?["question"] as? String) ?? "Input requested", options: (((item["questions"] as? [[String: Any]])?.first?["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String) ?? ($0["value"] as? String) }.map { ThreadUserInputOption(label: $0) })], canRespond: canRespond)
+                : ThreadAskRequestCard(decisionID: reqID, questions: [ThreadUserInputQuestion(id: reqID, header: "", question: ((item["questions"] as? [[String: Any]])?.first?["question"] as? String) ?? GoatL10n.sourceText("Input requested"), options: (((item["questions"] as? [[String: Any]])?.first?["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String) ?? ($0["value"] as? String) }.map { ThreadUserInputOption(label: $0) })], canRespond: canRespond)
             attachAskRequest(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
         default: break
         }

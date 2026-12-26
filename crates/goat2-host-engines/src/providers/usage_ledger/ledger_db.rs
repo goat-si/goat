@@ -4,8 +4,9 @@
 //! and rewritten after every changed scan. Here it lives in `<cursor file stem>.sqlite3`: the host keeps
 //! only per-file cursor metadata, a scan loads the events of the files it changes and writes them back
 //! one file at a time inside a single transaction, and snapshots stream from SQL
-//! ([`super::ledger_db_query`]). The legacy JSON file is the rollback checkpoint: imported once,
-//! re-exported whenever archived history changes ([`super::ledger_db_import`]).
+//! ([`super::ledger_db_query`]). Any legacy JSON file is imported once and unlinked after verified
+//! SQLite migration; legacy checkpoint re-export is disabled by default and gated behind
+//! `GOAT2_USAGE_LEDGER_LEGACY_EXPORT=1` ([`super::ledger_db_import`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -28,10 +29,12 @@ use super::ledger_db_import::{
 };
 use super::ledger_db_query::{EVENT_COLUMNS, Grouping, read_event, visit_deduped};
 use super::ledger_db_rollup::{
-    SCHEMA_V2, apply_cursor_delta, clear_cached_wire_snapshot, cursor_dedup_keys,
-    invalidate_rollups, is_rollup_valid, load_dir_mtimes, query_bucket_from_rollups,
-    query_snapshot_from_rollups, read_cached_wire_snapshot, rebuild_rollups, save_dir_mtimes,
-    write_cached_wire_snapshot,
+    PRUNE_BATCH_EVENTS, PRUNE_COOLDOWN_SECS, SCHEMA_V2, apply_cursor_delta,
+    clear_cached_wire_snapshot, clear_frozen_rollups, cursor_dedup_keys,
+    ensure_frozen_rollup_table, fold_frozen_into_bucket, fold_frozen_into_snapshot,
+    invalidate_rollups, is_rollup_valid, load_dir_mtimes, prune_old_raw_events,
+    query_bucket_from_rollups, query_snapshot_from_rollups, read_cached_wire_snapshot,
+    rebuild_rollups, save_dir_mtimes, write_cached_wire_snapshot,
 };
 use super::pricing_catalog::PricingCatalog;
 use super::scanner::{
@@ -73,6 +76,18 @@ pub(super) const FINGERPRINT_ABSENT: &str = "absent";
 /// Set when the one VACUUM that turns an older `auto_vacuum = NONE` file into an incremental one
 /// failed for a reason other than a busy lock (a full disk, say), so later scans do not repeat it.
 const META_AUTO_VACUUM_CONVERSION: &str = "auto_vacuum_conversion";
+/// Opt-in environment flag for writing the legacy `usage-ledger-cursor.json` rollback checkpoint
+/// on archive changes (disabled by default to avoid synchronously rewriting 100+ MB JSON inside
+/// the SQLite write transaction).
+const LEGACY_EXPORT_ENV: &str = "GOAT2_USAGE_LEDGER_LEGACY_EXPORT";
+
+fn legacy_export_enabled_from_env() -> bool {
+    std::env::var(LEGACY_EXPORT_ENV).is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// Bounded incremental vacuum steps after a bulk retention prune (16 * 256 = up to 4096 pages = 16 MiB).
+const POST_PRUNE_RECLAIM_STEPS: usize = 16;
+
 /// Files above this size keep `auto_vacuum = NONE`: the conversion rewrites the whole file through
 /// the WAL while it holds the write lock.
 const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -221,6 +236,16 @@ pub(super) fn load_events(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Us
     rows.collect()
 }
 
+/// Reads one cursor's `(seq, UsageEvent)` pairs in recorded order so partial prefix pruning
+/// never causes `seq` collisions on subsequent appends or tail rewrites.
+fn load_events_with_seq(conn: &Connection, id: i64) -> rusqlite::Result<Vec<(i64, UsageEvent)>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT seq, {EVENT_COLUMNS} FROM events WHERE cursor_id = ?1 ORDER BY seq"
+    ))?;
+    let rows = stmt.query_map([id], |row| Ok((row.get(0)?, read_event(row, 1)?)))?;
+    rows.collect()
+}
+
 fn delete_cursor(
     conn: &Connection,
     id: i64,
@@ -303,22 +328,32 @@ fn write_cursor_with_rollup(
     };
     let with_events = with_events || !had_existing_id;
     if with_events {
-        let old_events = if had_existing_id {
-            load_events(conn, id)?
+        let old_pairs = if had_existing_id {
+            load_events_with_seq(conn, id)?
         } else {
             Vec::new()
         };
-        let prefix = old_events
+        let prefix = old_pairs
             .iter()
             .zip(cursor.events.iter())
-            .take_while(|(a, b)| a == b)
+            .take_while(|((_, a), b)| a == *b)
             .count();
-        if had_existing_id && prefix < old_events.len() {
+        if had_existing_id && prefix < old_pairs.len() {
+            let delete_from_seq = old_pairs[prefix].0;
             conn.prepare_cached("DELETE FROM events WHERE cursor_id = ?1 AND seq >= ?2")?
-                .execute(params![id, prefix as i64])?;
+                .execute(params![id, delete_from_seq])?;
         }
         if prefix < cursor.events.len() {
-            insert_events_from(conn, id, prefix, &cursor.events[prefix..])?;
+            let start_seq = if prefix == 0 {
+                0usize
+            } else {
+                usize::try_from(old_pairs[prefix - 1].0)
+                    .map_err(|_| {
+                        rusqlite::Error::ToSqlConversionFailure("invalid stored event seq".into())
+                    })?
+                    .saturating_add(1)
+            };
+            insert_events_from(conn, id, start_seq, &cursor.events[prefix..])?;
         }
         if let Some(catalog) = rollup_catalog {
             let rank_keys = if rank_changed {
@@ -326,9 +361,14 @@ fn write_cursor_with_rollup(
             } else {
                 Vec::new()
             };
+            let removed: Vec<UsageEvent> = old_pairs
+                .into_iter()
+                .skip(prefix)
+                .map(|(_, ev)| ev)
+                .collect();
             apply_cursor_delta(
                 conn,
-                &old_events[prefix..],
+                &removed,
                 &cursor.events[prefix..],
                 &rank_keys,
                 catalog,
@@ -378,6 +418,7 @@ pub(super) fn clear_all(conn: &Connection) -> rusqlite::Result<()> {
          DELETE FROM cursors WHERE active >= 0;
          DELETE FROM dir_mtimes;",
     )?;
+    clear_frozen_rollups(conn)?;
     invalidate_rollups(conn)
 }
 
@@ -390,6 +431,8 @@ pub(crate) struct LedgerDb {
     legacy_path: PathBuf,
     generation: i64,
     known_ids: HashSet<i64>,
+    /// Whether `archive_changed` exports a legacy JSON rollback checkpoint (opt-in only).
+    legacy_checkpoint_export: bool,
     /// A cleanly rolled-back cancelled scan left `store` mutated in memory; reload metadata from
     /// SQLite before the next scan while keeping `poisoned = false` so drop marks clean close.
     store_needs_reload: bool,
@@ -399,6 +442,15 @@ pub(crate) struct LedgerDb {
     /// Whether opening this connection ran `PRAGMA quick_check`.
     #[cfg(test)]
     checked_on_open: bool,
+    /// Optional deterministic clock override for retention tests.
+    #[cfg(test)]
+    prune_now_override: Option<DateTime<Utc>>,
+    /// Cooldown between completed prune passes (overridable in tests).
+    #[cfg(test)]
+    prune_cooldown_secs: i64,
+    /// Per-pass prune batch limit (overridable in tests).
+    #[cfg(test)]
+    prune_batch_limit: usize,
 }
 
 impl std::fmt::Debug for LedgerDb {
@@ -471,10 +523,17 @@ impl LedgerDb {
             legacy_path: legacy_path.to_path_buf(),
             generation: 0,
             known_ids: HashSet::new(),
+            legacy_checkpoint_export: legacy_export_enabled_from_env(),
             store_needs_reload: false,
             poisoned: false,
             #[cfg(test)]
             checked_on_open: opened.checked,
+            #[cfg(test)]
+            prune_now_override: None,
+            #[cfg(test)]
+            prune_cooldown_secs: PRUNE_COOLDOWN_SECS,
+            #[cfg(test)]
+            prune_batch_limit: PRUNE_BATCH_EVENTS,
         };
         db.reconcile_legacy()
             .map_err(|e| format!("legacy import: {e}"))?;
@@ -483,13 +542,14 @@ impl LedgerDb {
     }
 
     /// Imports the legacy file when the database has never seen this version of it: the first open,
-    /// or after an older build rewrote it (its history then covers everything the database cannot
-    /// re-read from the source logs, because every archive change was exported to it).
+    /// or after an older build rewrote it. Once SQLite holds the verified migration and legacy
+    /// checkpoint export is disabled (the default), any stale `usage-ledger-cursor.json` regular
+    /// file is unlinked after commit so 100+ MB legacy JSON does not remain on disk.
     fn reconcile_legacy(&mut self) -> Result<(), String> {
         let conn = &self.conn;
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| e.to_string())?;
-        let result = (|| -> Result<(), String> {
+        let result = (|| -> Result<Option<String>, String> {
             let current = legacy_fingerprint(&self.legacy_path).map_err(|e| e.to_string())?;
             let recorded = meta_get(conn, META_CHECKPOINT).map_err(|e| e.to_string())?;
             let current_value = current
@@ -499,7 +559,7 @@ impl LedgerDb {
                 if recorded.is_none() {
                     meta_set(conn, META_CHECKPOINT, &current_value).map_err(|e| e.to_string())?;
                 }
-                return Ok(());
+                return Ok(current);
             }
             conn.execute_batch("SAVEPOINT legacy_import")
                 .map_err(|e| e.to_string())?;
@@ -510,6 +570,7 @@ impl LedgerDb {
                         .map_err(|e| e.to_string())?;
                     meta_set(conn, META_CHECKPOINT, &current_value).map_err(|e| e.to_string())?;
                     tracing::info!(files, events, "usage ledger history imported into SQLite");
+                    Ok(Some(current_value))
                 }
                 ImportOutcome::Invalid(reason) => {
                     conn.execute_batch("ROLLBACK TO legacy_import; RELEASE legacy_import")
@@ -519,11 +580,56 @@ impl LedgerDb {
                     meta_set(conn, META_CHECKPOINT, FINGERPRINT_ABSENT)
                         .map_err(|e| e.to_string())?;
                     tracing::warn!(%reason, kept = %kept.display(), "invalid usage ledger cursor file set aside");
+                    Ok(None)
                 }
             }
-            Ok(())
         })();
-        finish_txn(conn, result)
+        let unlink_candidate = finish_txn(conn, result)?;
+        if !self.legacy_checkpoint_export
+            && let Some(expected_fp) = unlink_candidate
+        {
+            self.unlink_stale_legacy_checkpoint(&expected_fp);
+        }
+        Ok(())
+    }
+
+    /// Best-effort removal of a stale `usage-ledger-cursor.json` after SQLite holds its verified
+    /// migration. Re-checks the file fingerprint and non-symlink regular-file status before unlink
+    /// so a concurrent older build rewriting the file cannot have its newer checkpoint deleted.
+    fn unlink_stale_legacy_checkpoint(&self, expected_fp: &str) {
+        let Ok(meta) = std::fs::symlink_metadata(&self.legacy_path) else {
+            return;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return;
+        }
+        let Ok(Some(current_fp)) = legacy_fingerprint(&self.legacy_path) else {
+            return;
+        };
+        if current_fp != expected_fp {
+            return;
+        }
+        match std::fs::remove_file(&self.legacy_path) {
+            Ok(()) => {
+                let _ = in_immediate(&self.conn, |conn| {
+                    if meta_get(conn, META_CHECKPOINT)?.as_deref() == Some(expected_fp) {
+                        meta_set(conn, META_CHECKPOINT, FINGERPRINT_ABSENT)?;
+                    }
+                    Ok(())
+                });
+                tracing::info!(
+                    bytes = meta.len(),
+                    "removed migrated legacy usage-ledger-cursor.json"
+                );
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    "could not remove migrated legacy usage-ledger-cursor.json"
+                );
+            }
+        }
     }
 
     /// Cursor metadata of every stored cursor (events stay in the database).
@@ -674,11 +780,11 @@ impl LedgerDb {
         }
         let result = self.scan_in_txn(store, config, pricing, full_sweep, cancel);
         match result {
-            Ok(done) => {
+            Ok((stats, dirty, pruned_any)) => {
                 if !is_cancelled(cancel) {
-                    self.after_scan_hygiene();
+                    self.after_scan_hygiene(pruned_any, cancel);
                 }
-                Ok(done)
+                Ok((stats, dirty))
             }
             Err(DbScanError::Cancelled) => {
                 if !self.conn.is_autocommit() {
@@ -708,14 +814,33 @@ impl LedgerDb {
     /// shared budget go back to the file system (a bounded batch) and the WAL is truncated when no
     /// other connection holds it. Scans delete and rewrite event rows and rebuild rollups, so without
     /// this the file and its WAL stay at their high-water mark. Failures only skip the work.
-    fn after_scan_hygiene(&self) {
+    fn after_scan_hygiene(&self, reclaimed_bulk: bool, cancel: &AtomicBool) {
         if !self.conn.is_autocommit() {
             return;
         }
         if let Err(err) = self.convert_legacy_auto_vacuum() {
             tracing::debug!(%err, "usage ledger auto_vacuum conversion skipped");
         }
-        if let Err(err) = sqlite_space::maintain(&self.conn) {
+        if reclaimed_bulk {
+            for _ in 0..POST_PRUNE_RECLAIM_STEPS {
+                if is_cancelled(cancel) {
+                    return;
+                }
+                match sqlite_space::reclaim_after_commit(&self.conn) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::debug!(%err, "usage ledger bulk space reclaim deferred");
+                        break;
+                    }
+                }
+            }
+            if !is_cancelled(cancel)
+                && let Err(err) = sqlite_space::truncate_wal_if_idle(&self.conn)
+            {
+                tracing::debug!(%err, "usage ledger WAL truncation deferred");
+            }
+        } else if let Err(err) = sqlite_space::maintain(&self.conn) {
             tracing::debug!(%err, "usage ledger space reclaim deferred");
         }
     }
@@ -760,7 +885,7 @@ impl LedgerDb {
         pricing: Option<&PricingCatalog>,
         full_sweep: bool,
         cancel: &AtomicBool,
-    ) -> Result<(ScanStats, bool), DbScanError> {
+    ) -> Result<(ScanStats, bool, bool), DbScanError> {
         if is_cancelled(cancel) {
             return Err(DbScanError::Cancelled);
         }
@@ -844,10 +969,53 @@ impl LedgerDb {
             save_dir_mtimes(&self.conn, &next_dir_mtimes)
                 .map_err(|e| DbScanError::Failed(format!("save dir mtimes: {e}")))?;
         }
-        if archive_changed {
-            // Written before COMMIT and recorded in the same transaction: an archive change commits
-            // only together with a checkpoint that holds it. If the export fails nothing commits and
-            // the next scan tries again.
+        let mut pruned_any = false;
+        if !self.legacy_checkpoint_export
+            && let (Some(cat), Some(retention_days)) = (pricing, config.raw_event_retention_days)
+            && is_rollup_valid(&self.conn, cat).map_err(|e| DbScanError::Failed(e.to_string()))?
+        {
+            #[cfg(test)]
+            let (prune_now, cooldown, batch_limit) = (
+                self.prune_now_override.unwrap_or_else(Utc::now),
+                self.prune_cooldown_secs,
+                self.prune_batch_limit,
+            );
+            #[cfg(not(test))]
+            let (prune_now, cooldown, batch_limit) =
+                (Utc::now(), PRUNE_COOLDOWN_SECS, PRUNE_BATCH_EVENTS);
+            let outcome = prune_old_raw_events(
+                &self.conn,
+                prune_now,
+                retention_days,
+                cooldown,
+                batch_limit,
+                cat,
+                cancel,
+            )
+            .map_err(|e| {
+                if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)
+                    || is_cancelled(cancel)
+                {
+                    DbScanError::Cancelled
+                } else {
+                    DbScanError::Failed(format!("retention prune: {e}"))
+                }
+            })?;
+            if outcome.deleted_raw_events > 0 {
+                pruned_any = true;
+                self.sync_pruned_cursors(store, &outcome.touched_cursors)
+                    .map_err(|e| DbScanError::Failed(format!("sync pruned cursors: {e}")))?;
+                tracing::info!(
+                    deleted_raw_events = outcome.deleted_raw_events,
+                    deleted_resolved_keys = outcome.deleted_resolved_keys,
+                    touched_cursors = outcome.touched_cursors.len(),
+                    "collapsed >{retention_days}d usage ledger events into frozen rollups"
+                );
+            }
+        }
+        if archive_changed && self.legacy_checkpoint_export {
+            // Opt-in legacy rollback checkpoint (GOAT2_USAGE_LEDGER_LEGACY_EXPORT=1): written
+            // before COMMIT and recorded in the same transaction.
             let fingerprint =
                 export_checkpoint(&self.conn, &self.legacy_path, cancel).map_err(|e| {
                     if e.kind() == std::io::ErrorKind::Interrupted || is_cancelled(cancel) {
@@ -859,7 +1027,7 @@ impl LedgerDb {
             meta_set(&self.conn, META_CHECKPOINT, &fingerprint)
                 .map_err(|e| DbScanError::Failed(e.to_string()))?;
         }
-        if !archive_changed && is_cancelled(cancel) {
+        if !(archive_changed && self.legacy_checkpoint_export) && is_cancelled(cancel) {
             return Err(DbScanError::Cancelled);
         }
         let generation = self.generation + 1;
@@ -869,7 +1037,46 @@ impl LedgerDb {
             .execute_batch("COMMIT")
             .map_err(|e| DbScanError::Failed(format!("commit: {e}")))?;
         self.generation = generation;
-        Ok((stats, dirty))
+        Ok((stats, dirty, pruned_any))
+    }
+
+    /// Updates `cursors.state` and in-memory [`CursorStore`] metadata (`stored_events`,
+    /// `pruned_before_secs`, `row_hash`) for cursors whose `>90d` events were pruned.
+    fn sync_pruned_cursors(
+        &self,
+        store: &mut CursorStore,
+        touched: &HashMap<i64, (u64, Option<i64>)>,
+    ) -> rusqlite::Result<()> {
+        let mut update_stmt = self
+            .conn
+            .prepare_cached("UPDATE cursors SET state = ?2 WHERE id = ?1")?;
+        let mut apply_one =
+            |placement: Placement<'_>, cursor: &mut FileCursor| -> rusqlite::Result<()> {
+                let Some(id) = cursor.slot.id else {
+                    return Ok(());
+                };
+                let Some(&(stored_events, new_watermark)) = touched.get(&id) else {
+                    return Ok(());
+                };
+                cursor.slot.stored_events = stored_events;
+                if let Some(wm) = new_watermark {
+                    let merged = cursor.pruned_before_secs.map_or(wm, |prev| prev.max(wm));
+                    if cursor.pruned_before_secs != Some(merged) {
+                        cursor.pruned_before_secs = Some(merged);
+                        let state = state_json(cursor)?;
+                        update_stmt.execute(params![id, state])?;
+                        cursor.slot.row_hash = row_hash(placement, &state);
+                    }
+                }
+                Ok(())
+            };
+        for (key, cursor) in store.files.iter_mut() {
+            apply_one(Placement::Active(key), cursor)?;
+        }
+        for (ord, cursor) in store.archived_files.iter_mut().enumerate() {
+            apply_one(Placement::Archived(ord), cursor)?;
+        }
+        Ok(())
     }
 
     /// Writes every cursor's final placement and state, deletes cursors that left the store, and
@@ -930,8 +1137,9 @@ impl LedgerDb {
     }
 
     /// Builds a multi-window snapshot using pre-aggregated SQLite rollups (rebuilding them once
-    /// if missing or if the pricing catalog changed). Falls back to [`Self::visit_snapshot`] only
-    /// when keyed in-memory `direct` events are present.
+    /// if missing or if the pricing catalog changed). Falls back to streaming `visit_deduped` +
+    /// `rollup_frozen_buckets` inside one read transaction only when keyed in-memory `direct`
+    /// events are present.
     pub(crate) fn snapshot_from_rollups<Tz: TimeZone>(
         &self,
         now: DateTime<Utc>,
@@ -946,8 +1154,23 @@ impl LedgerDb {
         }
         if direct.iter().any(|ev| ev.dedup_key.is_some()) {
             let mut acc = SnapshotAccumulator::new(now, today_start, tz, Some(catalog));
-            self.visit_snapshot(direct, &mut |ev| acc.add(ev))?;
-            return Ok(acc.finish());
+            self.conn
+                .execute_batch("BEGIN")
+                .map_err(|e| e.to_string())?;
+            let result = (|| -> Result<UsageLedgerSnapshot, String> {
+                visit_deduped(
+                    &self.conn,
+                    None,
+                    direct,
+                    Grouping::ProviderAndKey,
+                    false,
+                    &mut |ev| acc.add(ev),
+                )
+                .map_err(|e| e.to_string())?;
+                fold_frozen_into_snapshot(&self.conn, &mut acc).map_err(|e| e.to_string())?;
+                Ok(acc.finish())
+            })();
+            return finish_txn(&self.conn, result);
         }
         self.conn
             .execute_batch("BEGIN")
@@ -999,8 +1222,30 @@ impl LedgerDb {
     ) -> Result<UsageBucketReport, String> {
         if direct.iter().any(|ev| ev.dedup_key.is_some()) {
             let mut acc = WindowAccumulator::new(window, now, today_start, tz, Some(catalog));
-            self.visit_snapshot(direct, &mut |ev| acc.add(ev))?;
-            return Ok(acc.finish());
+            let cutoff: Option<DateTime<Utc>> = match window {
+                UsageWindow::All => None,
+                UsageWindow::Today => Some(today_start),
+                UsageWindow::Week7d => Some(now - chrono::Duration::days(7)),
+                UsageWindow::Month30d => Some(now - chrono::Duration::days(30)),
+                UsageWindow::Quarter90d => Some(now - chrono::Duration::days(90)),
+            };
+            self.conn
+                .execute_batch("BEGIN")
+                .map_err(|e| e.to_string())?;
+            let result = (|| -> Result<UsageBucketReport, String> {
+                visit_deduped(
+                    &self.conn,
+                    None,
+                    direct,
+                    Grouping::ProviderAndKey,
+                    false,
+                    &mut |ev| acc.add(ev),
+                )
+                .map_err(|e| e.to_string())?;
+                fold_frozen_into_bucket(&self.conn, cutoff, &mut acc).map_err(|e| e.to_string())?;
+                Ok(acc.finish())
+            })();
+            return finish_txn(&self.conn, result);
         }
         self.conn
             .execute_batch("BEGIN")
@@ -1133,20 +1378,6 @@ impl LedgerDb {
         }
     }
 
-    /// Streams the deduplicated history (plus `direct` events) in legacy order inside one read transaction.
-    pub(crate) fn visit_snapshot(
-        &self,
-        direct: &[UsageEvent],
-        f: &mut dyn FnMut(&UsageEvent),
-    ) -> Result<(), String> {
-        self.conn
-            .execute_batch("BEGIN")
-            .map_err(|e| e.to_string())?;
-        let result = visit_deduped(&self.conn, None, direct, Grouping::ProviderAndKey, false, f)
-            .map_err(|e| e.to_string());
-        finish_txn(&self.conn, result)
-    }
-
     /// Every stored event in legacy raw order (cursor rank, then sequence); tests and diagnostics.
     pub(crate) fn all_raw_events(&self) -> Result<Vec<UsageEvent>, String> {
         let result = (|| -> rusqlite::Result<Vec<UsageEvent>> {
@@ -1172,6 +1403,23 @@ impl LedgerDb {
     #[cfg(test)]
     pub(crate) fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_legacy_checkpoint_export(&mut self, enabled: bool) {
+        self.legacy_checkpoint_export = enabled;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_prune_controls(
+        &mut self,
+        now_override: Option<DateTime<Utc>>,
+        cooldown_secs: i64,
+        batch_limit: usize,
+    ) {
+        self.prune_now_override = now_override;
+        self.prune_cooldown_secs = cooldown_secs;
+        self.prune_batch_limit = batch_limit;
     }
 
     /// Whether opening this connection ran `PRAGMA quick_check`.
@@ -1507,6 +1755,7 @@ fn open_checked(db_path: &Path) -> Result<Opened, OpenFailure> {
         .map_err(classify)?;
     }
     add_credential_column(&conn).map_err(classify)?;
+    ensure_frozen_rollup_table(&conn).map_err(classify)?;
     // In use from here on: a crash before its clean close leaves it dirty for the next open.
     in_immediate(&conn, |conn| {
         let holders = read_holders(conn)?.saturating_add(1);

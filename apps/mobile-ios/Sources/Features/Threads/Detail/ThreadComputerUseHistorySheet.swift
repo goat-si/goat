@@ -1,8 +1,8 @@
 import SwiftUI
 
 enum ThreadComputerUseL10n {
-    static func pick(_ en: String, _ ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, _ ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     static func historyTitle(_ l: Locale) -> String { pick("Computer use history", "컴퓨터 조작 기록", l) }
@@ -15,7 +15,7 @@ enum ThreadComputerUseL10n {
 
     static func verdict(_ verdict: ThreadComputerUseHistoryEntry.Verdict, _ l: Locale) -> String {
         switch verdict {
-        case .sent: pick("Done", "실행됨", l)
+        case .sent: GoatL10n.sourceTextInContext("computer-use-verdict", "Done", locale: l)
         case .refused: pick("Refused", "거부됨", l)
         case .unknown: pick("Result unknown", "결과 알 수 없음", l)
         }

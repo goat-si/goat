@@ -41,28 +41,28 @@ extension ThreadDetailViewModel {
     public var sideChatAllowed: Bool { sideChatEligible && canOpenSideChat }
 
     func startSideChat(_ command: ComposerSideChatCommand) async {
-        let unavailable = "Side chat unavailable"
+        let unavailable = GoatL10n.sourceText("Side chat unavailable")
         // RN handles /side and /btw locally and never sends them into the parent thread; without a way to open
         // the side chat here, it is refused (RN title).
         guard canOpenSideChat else {
             // Native only: RN always has a side chat route; this screen does not pass an opener yet.
-            sideChatAlert = ComposerAlert(title: unavailable, message: "This screen cannot open side chats yet.")
+            sideChatAlert = ComposerAlert(title: unavailable, message: GoatL10n.sourceText("This screen cannot open side chats yet."))
             return
         }
         if connection.phase != .connected || isMachineOffline {
-            sideChatAlert = ComposerAlert(title: unavailable, message: "Connect to this environment with permission to operate threads.")
+            sideChatAlert = ComposerAlert(title: unavailable, message: GoatL10n.sourceText("Connect to this environment with permission to operate threads."))
             return
         }
         guard sideChatEligible else {
-            sideChatAlert = ComposerAlert(title: unavailable, message: "Side chats cannot start from side chats or subagents.")
+            sideChatAlert = ComposerAlert(title: unavailable, message: GoatL10n.sourceText("Side chats cannot start from side chats or subagents."))
             return
         }
         guard stagedAttachments.isEmpty else {
-            sideChatAlert = ComposerAlert(title: "Side chats take text only", message: "Remove the attachments and context, then send it again.")
+            sideChatAlert = ComposerAlert(title: GoatL10n.sourceText("Side chats take text only"), message: GoatL10n.sourceText("Remove the attachments and context, then send it again."))
             return
         }
         guard !isStartingSideChat else {
-            sideChatAlert = ComposerAlert(title: unavailable, message: "Wait for the current side chat to finish starting.")
+            sideChatAlert = ComposerAlert(title: unavailable, message: GoatL10n.sourceText("Wait for the current side chat to finish starting."))
             return
         }
         isStartingSideChat = true
@@ -75,7 +75,7 @@ extension ThreadDetailViewModel {
             if draftText == submitted && stagedAttachments == submittedAttachments { draftText = "" }
             openedSideChat = child
         } catch {
-            sideChatAlert = ComposerAlert(title: "Side chat not started", message: error.localizedDescription)
+            sideChatAlert = ComposerAlert(title: GoatL10n.sourceText("Side chat not started"), message: error.localizedDescription)
         }
     }
 

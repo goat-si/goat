@@ -12,10 +12,17 @@ extension SecretRequestForm {
 
     func submission(_ kind: SecretFieldKind) -> InboxSecretSubmission {
         switch kind {
-        case .value, .code: InboxSecretSubmission(value: value.trimmingCharacters(in: .whitespacesAndNewlines))
-        case .login: InboxSecretSubmission(username: username, password: value, authenticatorKey: setupKey.isEmpty ? nil : setupKey)
+        // As typed, like the web app: spaces can belong to a secret.
+        case .value: InboxSecretSubmission(value: value)
+        case .code: InboxSecretSubmission(value: value.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .login: InboxSecretSubmission(username: username, password: value, authenticatorKey: typedSetupKey)
         case .card: InboxSecretSubmission(card: card)
         }
+    }
+
+    private var typedSetupKey: String? {
+        let key = setupKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key.isEmpty ? nil : key
     }
 
     /// A vault name from the agent's label. A label that is itself a key is never used.
@@ -45,8 +52,8 @@ struct SecretRequestFields: View {
             case .card:
                 SecretEntryField(label: SecretVaultL10n.pick("카드 번호", "Card number"), text: card("number"), kind: .number, isMasked: false, offersPaste: false)
                 HStack(spacing: 10) {
-                    SecretEntryField(label: "MM", text: card("expiryMonth"), kind: .number, isMasked: false, offersPaste: false)
-                    SecretEntryField(label: "YYYY", text: card("expiryYear"), kind: .number, isMasked: false, offersPaste: false)
+                    SecretEntryField(label: SecretVaultL10n.pick("MM", "MM"), text: card("expiryMonth"), kind: .number, isMasked: false, offersPaste: false)
+                    SecretEntryField(label: SecretVaultL10n.pick("YYYY", "YYYY"), text: card("expiryYear"), kind: .number, isMasked: false, offersPaste: false)
                     SecretEntryField(label: "CVC", text: card("cvc"), kind: .number, offersPaste: false)
                 }
                 SecretEntryField(label: SecretVaultL10n.pick("카드에 적힌 이름", "Name on card"), text: card("name"), isMasked: false, offersPaste: false)

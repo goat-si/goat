@@ -14,6 +14,7 @@ struct ConnectAppsGoogleConsentSheet: View {
     /// Pictures only. The app always starts without the tick.
     var startsTicked = false
     @State private var isTicked = false
+    @State private var showsPrivacyPolicy = false
     /// A second tap meant for the question before must not answer this one.
     @State private var takesAnswer = false
 
@@ -37,14 +38,16 @@ struct ConnectAppsGoogleConsentSheet: View {
             }
         } footer: {
             buttons
-            Link(destination: ConnectAppsGoogle.privacyPolicy) {
+            Button { showsPrivacyPolicy = true } label: {
                 Text(t(.consentPrivacy))
                     .goatScaledFont(size: 14, weight: .medium)
                     .underline()
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             }
+            .buttonStyle(.plain)
         }
+        .sheet(isPresented: $showsPrivacyPolicy) { LegalDocumentSheet(document: .privacy) }
         .onAppear { if startsTicked { isTicked = true } }
         .task {
             try? await Task.sleep(for: .milliseconds(600))

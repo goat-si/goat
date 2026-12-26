@@ -116,7 +116,7 @@ public struct GoatBotRouteScreen: View {
         })
     }
 
-    private static func makeViewModel(
+    static func makeViewModel(
         route: GoatRoute,
         workspace: WorkspaceViewModel,
         state: GoatBotRouteState
@@ -127,7 +127,8 @@ public struct GoatBotRouteScreen: View {
         )
         GoatBotOutbox.shared.attach(workspace.client)
         GoatBotLiveVoiceMachineWatch.shared.follow(client: workspace.client)
-        model.outbox = .shared
+        // The shared outbox can write to the real database. A demo's messages live as long as its screen.
+        model.outbox = workspace.isDemoMode ? GoatBotOutbox() : .shared
         Self.request(route, on: model)
         model.navigation = Self.navigation(
             workspace: workspace,
@@ -137,6 +138,7 @@ public struct GoatBotRouteScreen: View {
         )
         model.deferHomeLoad = true
         model.draftStore = .live
+        model.unsentFiles = .shared
         model.seed(from: workspace.snapshot)
         model.loadAvatar = { [client = workspace.client] env, path in
             if let botCalls = client as? any GoatBotClientCalls {
@@ -148,6 +150,7 @@ public struct GoatBotRouteScreen: View {
             await workspace?.refresh()
         }
         model.liveVoiceClient = workspace.client as? any GoatCoreLiveVoiceProviding
+        model.isDemo = workspace.isDemoMode
         return model
     }
 

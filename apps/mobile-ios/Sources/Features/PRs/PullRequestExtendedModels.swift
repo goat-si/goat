@@ -387,8 +387,8 @@ public protocol PullRequestExtendedOperationsProviding: Sendable {
 // MARK: - EN / KO Localization
 
 public enum PullRequestExtendedL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func tabWorkflows(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -498,6 +498,21 @@ public enum PullRequestExtendedL10n {
         case "inactive": return pick("Inactive", ko: "비활성", locale: locale)
         case nil: return pick("Waiting", ko: "대기 중", locale: locale)
         case let other?: return other
+        }
+    }
+
+    /// The state of a workflow run or job. English keeps the provider's own word.
+    static func runState(_ state: String, locale: Locale) -> String {
+        guard GoatSupportedLocale.resolve(from: locale) != .en else { return state }
+        switch state.lowercased() {
+        case "completed": return GoatL10n.sourceText("Completed", locale: locale)
+        case "cancelled": return GoatL10n.sourceText("Cancelled", locale: locale)
+        case "skipped": return GoatL10n.sourceText("Skipped", locale: locale)
+        case "neutral": return GoatL10n.sourceText("Neutral", locale: locale)
+        case "timed_out": return GoatL10n.sourceText("Timed out", locale: locale)
+        case "action_required": return GoatL10n.sourceText("Action required", locale: locale)
+        case "waiting": return deploymentStatus(nil, locale: locale)
+        default: return deploymentStatus(state, locale: locale)
         }
     }
 }
