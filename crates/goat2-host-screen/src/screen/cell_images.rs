@@ -4,8 +4,9 @@
 //! returned, or passed to `screen.emitImage`) are attached in capture order. A completed cell that
 //! names none still gets its latest capture, so a screenshot is not dropped because the cell
 //! returned something else, unless the cell filled a secret, login, card or one-time code. A
-//! failed, stopped or timed-out cell carries all it had taken: each one was masked and checked when it
-//! was taken, and a later refusal says nothing about it. It carries none when it filled a secret.
+//! failed, stopped or timed-out cell carries all it had taken: each came back from a finished call, in
+//! the form a completed cell would carry, and a later refusal says nothing about it. It carries none when
+//! it filled a secret.
 //!
 //! Callers use [`select_attached_images`] so every dropped capture is explicitly accounted for
 //! (`dropped_count`, `dropped_image_refs`, `dropped_reason`, and [`AttachedImagesReport::dropped_note`])

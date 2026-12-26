@@ -43,6 +43,7 @@ Baseline: `goat2` @ `9ec4b97e2f`, 2026-12-26. Observed in real Chrome unless mar
   `host_status` has `screenRelayRefusalDiagnostic`, because an older host refuses a reply with a field it does not know.
 - **One more try after a timeout, and its answer is final** (brief). A page that moves during that try is not tried again.
 - **Cells that end early keep their screenshots unless they filled a secret** (brief). This includes cells a person stopped.
+  They come as a completed cell would carry them. Pictures of a device or an app are not redacted in either case.
 - **A saved `.jpg` is encoded by the host from the masked PNG** (lane), so the browser request stays as it was.
 
 ## Verification Proofs
@@ -70,9 +71,9 @@ The pull request lists the results on its final commit.
 - A value that is set, copied to visible text and cleared in one step leaves no trace. After the decision the baseline
   accepts such a copy from any field that is not drawn, a password field too (observed on the baseline), and so does this
   change. Before the decision the baseline masked every change. This change still does so beside a secret field that is not
-  drawn, and where a style or a stylesheet may have drawn text as dots. A copy from a field that no rule calls secret is
-  judged by its own text, as it is after the decision. A rule that a script adds to a stylesheet and removes in the same
-  step is not seen, and neither is a field that comes and goes in an iframe before the helper is in it. Next step: note
+  drawn or an empty field that asks for no secret, and where a style or a stylesheet may have drawn text as dots. A copy
+  from a field that no rule calls secret is judged by its own text, as it is after the decision. A rule that a script adds
+  to a stylesheet and removes in the same step is not seen, and neither is a field that comes and goes in an iframe before the helper is in it. Next step: note
   values as they are set, which needs a hook in the page.
 - A page with a stylesheet of another site that cannot be read, and that changes a class and a text in one step at every
   frame, is still refused, as on the baseline.

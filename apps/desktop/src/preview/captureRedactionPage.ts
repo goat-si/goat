@@ -38,7 +38,7 @@ export function captureRedactionPage(
 
   const roots = new Set<Document | ShadowRoot>(), knownRoots = new Set<ShadowRoot>();
   const shownElements = new WeakSet<Element>();
-  const hiddenEmptyShown = new WeakSet<Element>();
+  const hiddenEmptyShown = new WeakSet<Element>(), shownWhileEmpty = new WeakSet<Element>();
   /** The value each shown field had when it was shown: a different value masks it again. */
   const shownValues = new Map<Element, string>();
   const shownOwners = new WeakSet<Element>();
@@ -705,7 +705,7 @@ export function captureRedactionPage(
     ...(hasTextSecurityMask(element) ? { maskedByCss: true } : {}), ...(hiddenEmpty ? { hiddenEmpty: true } : {}),
   });
   const notes = changes?.({
-    FIELDS, OWNERS, knownRoots, shownElements, shownOwners, hiddenEmptyShown, maskedTextNodes, maskedElements, maskAllText: () => maskAllTextFlag,
+    FIELDS, OWNERS, knownRoots, shownElements, shownOwners, hiddenEmptyShown, shownWhileEmpty, maskedTextNodes, maskedElements, maskAllText: () => maskAllTextFlag,
     all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); }, valueOf,
     describeField: (element, index) => describeField(element, index, valueOf(element), hiddenEmptyShown.has(element)),
   });
@@ -894,7 +894,7 @@ export function captureRedactionPage(
           if (!isHiddenEmptyField(element, valueOf(element))) continue;
           hiddenEmptyShown.add(element);
         } else { hiddenEmptyShown.delete(element); }
-        shownElements.add(element);
+        shownElements.add(element); if (decision.whileEmpty?.includes(index)) shownWhileEmpty.add(element);
         shownValues.set(element, fieldValues[index] ?? "");
       }
       for (const index of decision.mask) { const text = texts[index]; if (text) maskText(text); }

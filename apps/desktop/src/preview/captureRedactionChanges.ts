@@ -13,6 +13,8 @@ export interface CaptureChangePage {
   readonly shownElements: WeakSet<Element>;
   readonly shownOwners: WeakSet<Element>;
   readonly hiddenEmptyShown: WeakSet<Element>;
+  /** Fields main shows only because they are empty (FrameDecision.whileEmpty). */
+  readonly shownWhileEmpty: WeakSet<Element>;
   readonly maskedTextNodes: ReadonlySet<Text>;
   readonly maskedElements: ReadonlySet<Element>;
   readonly maskAllText: () => boolean;
@@ -55,8 +57,8 @@ export interface CaptureChanges {
    */
   readonly early: (records: ReadonlyArray<MutationRecord>, reading: boolean) => ReadonlyArray<MutationRecord>;
   /**
-   * Whether a field that is not drawn holds a secret, such as a form token, or is empty and could take one. A value can
-   * be set, copied and cleared in one step, which leaves no trace: changes from before the decision are not harmless then.
+   * Whether a field that is not drawn holds a secret, such as a form token, or a field is empty and could take one. A
+   * value can be set, copied and cleared in one step, which leaves no trace: changes from before the decision are not harmless then.
    */
   readonly couldTakeSecret: () => boolean;
   /** Whether changes are held back. A closed shadow root found after them may have hidden what they show. */
@@ -290,7 +292,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     const drawn = sheetsDrawDots();
     return drawn === "yes" || (drawn === "maybe" && records.some((record) => record.type === "attributes" && record.attributeName !== "style"));
   };
-  const couldTakeSecret = (): boolean => page.allFields().some((el) => page.hiddenEmptyShown.has(el) || (!shownElements.has(el) && !holdsNoText(el)));
+  const couldTakeSecret = (): boolean => page.allFields().some((el) => page.hiddenEmptyShown.has(el) || page.shownWhileEmpty.has(el) || (!shownElements.has(el) && !holdsNoText(el)));
   const seeFields = (root: Document | ShadowRoot): void => {
     for (const el of root.querySelectorAll(page.FIELDS)) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el);
   };

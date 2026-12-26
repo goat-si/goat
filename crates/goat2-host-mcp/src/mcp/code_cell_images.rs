@@ -28,8 +28,9 @@ impl CellImages {
     }
 
     /// The pictures to attach. A cell that ended early keeps those it had taken: each came back from a
-    /// finished call. (A cell that fills secrets is a screen cell, with rules of its own.) `value` counts those that are missing: `replayed` counts screenshots
-    /// that a resumed cell answered from its journal, which keeps no pictures.
+    /// finished call, which attaches the same picture when it is made directly. (A cell that fills secrets
+    /// is a screen cell, with rules of its own.) `value` counts those that are missing: `replayed`
+    /// counts screenshots that a resumed cell answered from its journal, which keeps no pictures.
     pub(super) fn attach(
         self,
         completed: bool,

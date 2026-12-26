@@ -46,6 +46,8 @@ export interface FrameDecision {
   readonly maskAllText: boolean;
   /** Of show: hidden empty fields that would be shown in sight too, so that they may come into view. */
   readonly plain?: ReadonlyArray<number>;
+  /** Shown fields that would be masked if they held anything: an instruction not to write a secret there is no proof. */
+  readonly whileEmpty?: ReadonlyArray<number>;
 }
 
 export interface FrameVerification {
