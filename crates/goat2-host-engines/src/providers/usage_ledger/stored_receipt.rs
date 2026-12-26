@@ -10,9 +10,12 @@ use chrono::{DateTime, Local, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
-use super::aggregate::{WindowAccumulator, start_of_day_in_tz, window_contains_with_day_start};
+use super::aggregate::{
+    RollupBucketRow, WindowAccumulator, start_of_day_in_tz, window_contains_with_day_start,
+};
 use super::ledger_db::db_path_for;
 use super::ledger_db_query::{Grouping, visit_deduped};
+use super::ledger_db_rollup::visit_frozen_buckets_for_window;
 use super::pricing_catalog::PricingCatalog;
 use super::types::{UsageBucketReport, UsageEvent, UsageLedgerConfig, UsageWindow};
 
@@ -66,6 +69,13 @@ fn read_in<Tz: TimeZone>(
     let mut events: Vec<[u8; 32]> = Vec::new();
     conn.execute_batch("BEGIN")
         .map_err(|_| StoredUsageError::Unreadable)?;
+    let cutoff = match window {
+        UsageWindow::Today => Some(today_start),
+        UsageWindow::Week7d => Some(now - chrono::Duration::days(7)),
+        UsageWindow::Month30d => Some(now - chrono::Duration::days(30)),
+        UsageWindow::Quarter90d => Some(now - chrono::Duration::days(90)),
+        UsageWindow::All => None,
+    };
     visit_deduped(
         &conn,
         None,
@@ -80,6 +90,20 @@ fn read_in<Tz: TimeZone>(
         },
     )
     .map_err(|_| StoredUsageError::Damaged)?;
+    let has_frozen: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rollup_frozen_buckets')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| StoredUsageError::Damaged)?;
+    if has_frozen {
+        visit_frozen_buckets_for_window(&conn, cutoff, &mut |row| {
+            bucket.add_rollup(row);
+            events.push(frozen_bucket_digest(row));
+        })
+        .map_err(|_| StoredUsageError::Damaged)?;
+    }
     events.sort_unstable();
     let mut all = Sha256::new();
     for event in &events {
@@ -87,13 +111,7 @@ fn read_in<Tz: TimeZone>(
     }
     Ok(StoredUsage {
         bucket: bucket.finish(),
-        from: match window {
-            UsageWindow::Today => Some(today_start),
-            UsageWindow::Week7d => Some(now - chrono::Duration::days(7)),
-            UsageWindow::Month30d => Some(now - chrono::Duration::days(30)),
-            UsageWindow::Quarter90d => Some(now - chrono::Duration::days(90)),
-            UsageWindow::All => None,
-        },
+        from: cutoff,
         events_sha256: format!("{:x}", all.finalize()),
     })
 }
@@ -169,6 +187,31 @@ fn event_digest(event: &UsageEvent) -> [u8; 32] {
         tokens.output_tokens,
         tokens.reasoning_tokens,
         event.reported_cost_usd.map(f64::to_bits),
+    ]);
+    Sha256::digest(fields.to_string()).into()
+}
+
+/// Deterministic digest for a durable frozen rollup row (`>90d` pruned events).
+fn frozen_bucket_digest(row: &RollupBucketRow) -> [u8; 32] {
+    let fields = serde_json::json!([
+        "frozen-rollup-v1",
+        row.bucket_30m,
+        row.provider.as_str(),
+        row.session_id,
+        row.model,
+        row.first_seen.map(|at| at.timestamp_micros()),
+        row.last_seen.map(|at| at.timestamp_micros()),
+        row.event_count,
+        row.input_tokens,
+        row.cache_read_tokens,
+        row.cache_write_tokens,
+        row.output_tokens,
+        row.reasoning_tokens,
+        row.estimated_cost_pico.to_string(),
+        row.reported_cost_pico.map(|v| v.to_string()),
+        row.effective_cost_pico.to_string(),
+        row.priced_event_count,
+        row.unpriced_event_count,
     ]);
     Sha256::digest(fields.to_string()).into()
 }

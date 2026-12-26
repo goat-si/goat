@@ -13,9 +13,12 @@ use std::thread::JoinHandle;
 
 use goat2_mesh::cards::MirrorChange;
 use goat2_mesh::remote::CardMirror;
-use goat2_thread_store::remote_card_cache::{CacheError, RemoteCardCache};
+use goat2_thread_store::remote_card_cache::{CacheError, PeerDeltaBatchItem, RemoteCardCache};
 
 use crate::remote_links::REMOTE_CARDS_CAP;
+
+/// Maximum consecutive queued deltas committed in a single SQLite write transaction.
+const MAX_DELTA_BATCH: usize = 64;
 
 enum Message {
     /// A card change and its machine's purge count when it was queued.
@@ -66,7 +69,15 @@ impl Writer {
             .spawn(move || {
                 let mut cache = cache;
                 let mut untrusted = HashSet::new();
-                while let Ok(message) = receiver.recv() {
+                let mut carry: Option<Message> = None;
+                loop {
+                    let message = match carry.take() {
+                        Some(msg) => msg,
+                        None => match receiver.recv() {
+                            Ok(msg) => msg,
+                            Err(_) => return,
+                        },
+                    };
                     let lifecycle: Vec<MirrorChange> = lock(&lanes).lifecycle.drain(..).collect();
                     for change in lifecycle {
                         apply(&mut cache, &mut untrusted, change);
@@ -81,6 +92,33 @@ impl Writer {
                         Message::Park(parked, release) => {
                             let _ = parked.send(());
                             let _ = release.recv();
+                        }
+                        Message::Change(change @ MirrorChange::Delta { .. }, purges) => {
+                            let mut batch = Vec::with_capacity(MAX_DELTA_BATCH);
+                            batch.push((change, purges));
+                            while batch.len() < MAX_DELTA_BATCH {
+                                if !lock(&lanes).lifecycle.is_empty() {
+                                    break;
+                                }
+                                match receiver.try_recv() {
+                                    Ok(Message::Change(
+                                        next @ MirrorChange::Delta { .. },
+                                        next_purges,
+                                    )) => {
+                                        batch.push((next, next_purges));
+                                    }
+                                    Ok(other) => {
+                                        carry = Some(other);
+                                        break;
+                                    }
+                                    Err(mpsc::TryRecvError::Empty) => break,
+                                    Err(mpsc::TryRecvError::Disconnected) => {
+                                        carry = Some(Message::Stop);
+                                        break;
+                                    }
+                                }
+                            }
+                            apply_delta_batch(&mut cache, &mut untrusted, &lanes, batch);
                         }
                         Message::Change(change, purges) => {
                             let node = match &change {
@@ -164,6 +202,77 @@ impl Drop for Writer {
             && thread.join().is_err()
         {
             tracing::warn!("remote card cache writer panicked");
+        }
+    }
+}
+
+fn apply_delta_batch(
+    cache: &mut RemoteCardCache,
+    untrusted: &mut HashSet<String>,
+    lanes: &Mutex<Shared>,
+    raw_batch: Vec<(MirrorChange, u64)>,
+) {
+    let valid: Vec<MirrorChange> = {
+        let shared = lock(lanes);
+        raw_batch
+            .into_iter()
+            .filter_map(|(change, purges)| {
+                let MirrorChange::Delta { ref machine, .. } = change else {
+                    return None;
+                };
+                if shared.purges.get(&machine.node_id).copied().unwrap_or(0) != purges {
+                    return None;
+                }
+                if untrusted.contains(&machine.node_id) {
+                    return None;
+                }
+                Some(change)
+            })
+            .collect()
+    };
+    if valid.is_empty() {
+        return;
+    }
+    let items: Vec<PeerDeltaBatchItem<'_>> = valid
+        .iter()
+        .filter_map(|change| match change {
+            MirrorChange::Delta {
+                machine,
+                epoch,
+                seq,
+                cards,
+                removals,
+            } => Some(PeerDeltaBatchItem {
+                node_id: &machine.node_id,
+                remote_epoch: epoch.as_str(),
+                remote_seq: *seq,
+                cards,
+                removals,
+                name: &machine.name,
+                max_cards: REMOTE_CARDS_CAP,
+            }),
+            _ => None,
+        })
+        .collect();
+    match cache.apply_peer_delta_batch(&items) {
+        Ok(failures) => {
+            for (node, error) in failures {
+                if untrusted.insert(node.clone()) {
+                    tracing::warn!(
+                        node_id = %node,
+                        %error,
+                        "remote card cache lost trust; waiting for a snapshot"
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            let mut seen = HashSet::new();
+            for item in &items {
+                if seen.insert(item.node_id) {
+                    invalidate(cache, untrusted, item.node_id, &error);
+                }
+            }
         }
     }
 }
@@ -426,6 +535,61 @@ mod tests {
                 .load_machine_cursor("node")
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn batched_deltas_commit_healthy_machines_and_isolate_stale_machine_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("batch.sqlite");
+        let writer = Writer::start(RemoteCardCache::open(&path).unwrap()).unwrap();
+        let healthy = MachineRef {
+            node_id: "healthy".into(),
+            name: "Healthy".into(),
+        };
+        let failing = MachineRef {
+            node_id: "failing".into(),
+            name: "Failing".into(),
+        };
+        for m in [&healthy, &failing] {
+            writer.enqueue(MirrorChange::Snapshot {
+                machine: m.clone(),
+                epoch: Epoch::new("one"),
+                seq: 1,
+                cards: vec![],
+            });
+        }
+        writer.flush();
+
+        // Park writer so a burst of deltas across both machines drains into one batch.
+        let release = park(&writer);
+        writer.enqueue(delta(&healthy, 2));
+        writer.enqueue(delta(&failing, 2));
+        // Wrong epoch for `failing`, followed by a valid-looking seq 4 for `failing` (must NOT advance!)
+        writer.enqueue(MirrorChange::Delta {
+            machine: failing.clone(),
+            epoch: Epoch::new("wrong"),
+            seq: 3,
+            cards: vec![],
+            removals: vec![],
+        });
+        writer.enqueue(delta(&failing, 4));
+        writer.enqueue(delta(&healthy, 3));
+        release.send(()).unwrap();
+        writer.flush();
+
+        let reopened = RemoteCardCache::open(&path).unwrap();
+        assert_eq!(
+            reopened
+                .load_machine_cursor("healthy")
+                .unwrap()
+                .unwrap()
+                .remote_seq,
+            3
+        );
+        assert!(
+            reopened.load_machine_cursor("failing").unwrap().is_none(),
+            "failing machine must be purged and later same-batch deltas ignored"
         );
     }
 }
