@@ -1,5 +1,4 @@
-//! The Rust login client against the Go login service (`pen/internal/logintest/cmd/logintest`, built from this
-//! checkout and run as a child in a scratch home): device start and poll with auto-approval, pending and slow_down,
+//! The Rust login client against the in-process login service (a port of Go `pen/internal/logintest`): device start and poll with auto-approval, pending and slow_down,
 //! register and its conflicts, entitlement refresh, early access, vouch, forget and account deletion.
 #[path = "p2g_support.rs"]
 mod p2g_support;
@@ -30,8 +29,7 @@ async fn sign_in(c: &Client, id: &PenIdentity, name: &str) -> Token {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_flow_register_refresh_vouch_forget_and_delete() {
-    let bin = p2g_support::build_logintest();
-    let svc = p2g_support::LoginTest::start(&bin, Some(APPROVE));
+    let svc = p2g_support::login_service(Some(APPROVE));
     let c = Client::new(&format!("{}/", svc.url));
     assert_eq!(c.url, svc.url);
     let keys = c.keys(&ctx()).await.unwrap().unwrap();
@@ -350,8 +348,7 @@ async fn device_flow_register_refresh_vouch_forget_and_delete() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pending_sign_in_polls_slow_down_and_the_wait_ends_with_its_context() {
-    let bin = p2g_support::build_logintest();
-    let svc = p2g_support::LoginTest::start(&bin, None);
+    let svc = p2g_support::login_service(None);
     let c = Client::new(&svc.url);
     let id = PenIdentity::generate().unwrap();
     let st = c.start(&ctx(), Some(&id), "node-a").await.unwrap();

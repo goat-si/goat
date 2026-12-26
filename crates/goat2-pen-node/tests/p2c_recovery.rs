@@ -1,4 +1,4 @@
-//! P2-C relay recovery, live against Go `relay serve --plain`: a node whose configured relay is gone opens fallback
+//! P2-C relay recovery, live against Rust `relay serve --plain`: a node whose configured relay is gone opens fallback
 //! uplinks on this build's other relays after three failed checks (the checks run on an injected clock), learns the
 //! relay a member answered on, closes the other fallbacks once a learned uplink is up, and reopens the learned relay
 //! after a restart; a learned file of another configured list, or a relay off the list, is never used, and a relay

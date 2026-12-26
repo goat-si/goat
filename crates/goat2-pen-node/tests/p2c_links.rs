@@ -1,4 +1,4 @@
-//! P2-C live tests: `Daemon::install(&LinksLane)` against Go `relay serve --plain` built from this checkout. The
+//! P2-C live tests: `Daemon::install(&LinksLane)` against Rust `relay serve --plain`. The
 //! uplink comes up and is listed; the zero-relay gate holds and releases it; a second uplink with the node's identity
 //! makes the relay end the node's uplink 4409 and the node takes it back; op `relays` adds, removes and refuses relays;
 //! a wake jump on an injected clock redials every uplink, a normal tick and a 10 s step do not; renewal moves the

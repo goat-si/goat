@@ -882,7 +882,7 @@ impl GoPhone {
         case: &serde_json::Value,
         env: &[(&str, &str)],
     ) -> Self {
-        let mut cmd = p2d::go_command(&go_phone_bin(), &std::env::temp_dir());
+        let mut cmd = p2d::peer_command(&go_phone_bin(), &std::env::temp_dir());
         let hex: String = noise_priv.iter().map(|b| format!("{b:02x}")).collect();
         cmd.env("P2H_PHONE", mode)
             .env("P2H_NOISE_PRIV", hex)

@@ -1,9 +1,9 @@
 //! Shared fixtures of lane P2-D's live tests (`p2d_go_initiator.rs`, `p2d_go_relay.rs`), included with `#[path]`:
-//! the Go `goat2-pen` binary and the P1-A Go initiator built from this checkout, Go `relay serve --plain` children,
+//! the P1-A Go initiator built from this checkout, Rust `relay serve --plain` children,
 //! scratch homes, daemons in this process with the sessions lane, mesh edits (admit, revoke), a link to the Go
 //! initiator over its framed stdio, an echo desk and an uplink driver for the tests.
 //!
-//! Every home is a fresh temporary folder, never a live data home; every Go child runs with the host's runtime
+//! Every home is a fresh temporary folder, never a live data home; every child runs with the host's runtime
 //! variables scrubbed (AGENTS.md self-hosting rule), proves it started (its ready line) before any test deadline, and
 //! is killed and reaped on drop.
 #![allow(dead_code)]
@@ -59,12 +59,6 @@ fn go_build(out: &str, pkg: &str) -> PathBuf {
     out
 }
 
-/// `goat2-pen` from this checkout, built once per test binary.
-pub fn goat2_pen() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| go_build("p2d-goat2-pen", ".")).clone()
-}
-
 /// The P1-A Go initiator fixture (`session.InitiateHandshake` and `Confirm` over framed stdio).
 pub fn initiator_bin() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
@@ -77,8 +71,8 @@ pub fn initiator_bin() -> PathBuf {
     .clone()
 }
 
-/// A command for a Go child: host variables scrubbed, `HOME` in `home`.
-pub fn go_command(bin: &Path, home: &Path) -> Command {
+/// A command for a peer child: host variables scrubbed, `HOME` in `home`.
+pub fn peer_command(bin: &Path, home: &Path) -> Command {
     let mut cmd = Command::new(bin);
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.env("HOME", home);
@@ -98,19 +92,19 @@ impl Drop for Reaped {
 }
 
 /// One `goat2-pen relay serve --plain` child.
-pub struct GoRelay {
+pub struct PenRelay {
     _child: Reaped,
     pub url: String,
     _home: tempfile::TempDir,
 }
 
-impl GoRelay {
+impl PenRelay {
     pub fn spawn() -> Self {
         let home = tempfile::Builder::new()
             .prefix("p2d-relay-")
             .tempdir_in("/tmp")
             .unwrap();
-        let mut cmd = go_command(&goat2_pen(), home.path());
+        let mut cmd = peer_command(goat2_pen_testkit::pen_binary(), home.path());
         cmd.args(["relay", "serve", "--plain", "--listen", "127.0.0.1:0"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -439,7 +433,7 @@ impl GoInitiator {
     /// Spawns the initiator for a case given as JSON text (a `rawPayload` keeps its member order).
     pub fn spawn_text(case: &str) -> Self {
         let home = std::env::temp_dir();
-        let mut cmd = go_command(&initiator_bin(), &home);
+        let mut cmd = peer_command(&initiator_bin(), &home);
         cmd.arg("-case")
             .arg(case)
             .stdin(Stdio::piped())
