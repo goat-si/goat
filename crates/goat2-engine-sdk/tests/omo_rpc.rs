@@ -179,6 +179,42 @@ async fn model_and_thinking_changes_stay_in_the_session() {
     handle.session.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_host_that_can_only_change_the_default_model_is_not_asked_to_switch() {
+    let old = [("HOST_OLD", "1")];
+    let host = Host::new();
+    let handle = host.start(RuntimeMode::FullAccess, &old).await;
+    let set = |slug, options| TurnSettings::new(model(slug, options), RuntimeMode::FullAccess);
+    let error = handle
+        .session
+        .set_config(&set("p/b", &[]))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("update OmO"), "{error}");
+    // The model it already runs needs no switch.
+    let same = set("p/a", &[("thinking", "high")]);
+    handle.session.set_config(&same).await.unwrap();
+    assert_eq!(host.sent("set_thinking_level")[0]["scope"], "turn");
+    handle.session.shutdown().await;
+
+    let request = TextGenerationRequest {
+        thread_id: None,
+        model: "p/b".into(),
+        reasoning_effort: None,
+        prompt: "title".into(),
+        output_schema: json!({}),
+        cwd: std::env::temp_dir(),
+        timeout: Duration::from_secs(20),
+    };
+    let error = host
+        .factory()
+        .generate_text(&host.target(&[], &old), request)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("update OmO"), "{error}");
+    assert_eq!(host.sent("set_model"), [] as [Value; 0]);
+}
+
 /// Applies each (model, tier) in turn; what fast mode and GOAT's command were told.
 async fn tiers(env: &[(&str, &str)], steps: &[(&str, &str)]) -> (Vec<Value>, Vec<Value>) {
     let host = Host::new();

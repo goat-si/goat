@@ -240,8 +240,8 @@ fn concrete(patterns: &[&str]) -> bool {
 }
 
 impl Translator {
-    /// The permission prompt a select is, for any engine that sends the request as fields, and
-    /// mhc's title-only form.
+    /// The permission prompt a select is: OmO and mhc send the request as fields, and mhc also
+    /// has a title-only form. Pi has no permission prompts, so its selects stay plain choices.
     pub(in crate::pi) fn permission_prompt(&self, event: &Value) -> Option<PermissionPrompt> {
         self.structured_permission(event).or_else(|| {
             let (head, detail) = self.mhc_permission(event)?;
@@ -270,7 +270,10 @@ impl Translator {
     }
 
     fn structured_permission(&self, event: &Value) -> Option<PermissionPrompt> {
-        if s(event, "method") != Some("select") || event["grantSelect"] == true {
+        if self.driver == "pi"
+            || s(event, "method") != Some("select")
+            || event["grantSelect"] == true
+        {
             return None;
         }
         let request = event.get("permissionRequest")?.as_object()?;

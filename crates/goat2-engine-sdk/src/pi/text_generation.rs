@@ -17,7 +17,10 @@ use goat2_engine_api::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::session::{PiFactory, PiProfile, base_launch, exit_when_idle, spawn};
+use super::session::{
+    MODEL_SCOPE, PiFactory, PiProfile, base_launch, call_reason, capabilities, exit_when_idle,
+    model_scope_missing, spawn,
+};
 use super::{LAUNCH_FLAG_OPTIONS, LAUNCH_VALUE_OPTIONS, resolve_launch_args};
 use crate::jsonl::Inbound;
 
@@ -330,8 +333,13 @@ async fn run_session(
             "provider": provider,
             "modelId": model_id,
         });
-        // As in a session (turn_control.rs): unscoped, it would replace the person's default.
         if profile == PiProfile::Omo {
+            let known = capabilities(client)
+                .await
+                .map_err(|error| EngineError::Transport(call_reason(name, &error)))?;
+            if !known.contains(MODEL_SCOPE) {
+                return Err(model_scope_missing(name));
+            }
             set_model["scope"] = json!("session");
         }
         client.call(set_model).await.map_err(|_| {

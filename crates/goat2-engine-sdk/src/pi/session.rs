@@ -44,6 +44,7 @@ mod turn_control;
 mod dialog_lifecycle_tests;
 
 pub(super) use factory::{base_launch, exit_when_idle};
+pub(super) use omo::{MODEL_SCOPE, capabilities, model_scope_missing};
 use prompt::*;
 use pump::*;
 pub(super) use pump::{spawn, spawn_discovery};

@@ -103,10 +103,6 @@ impl PiSession {
             .await;
         }
     }
-    /// An engine that predates the scope ignores the field.
-    fn scopes_model(&self) -> bool {
-        self.profile == PiProfile::Omo || self.host_capabilities.contains("session_model_scope")
-    }
     // v1 adapter.ts:2550-2621, match reported model pairs before slug splitting.
     pub(super) async fn apply_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
         if settings.runtime_mode != self.runtime_mode {
@@ -183,7 +179,10 @@ impl PiSession {
         let reported_model = if model_changed && let Some((provider, id)) = selected {
             // Unscoped, the switch also becomes the person's default model for every new session.
             let mut request = json!({"type":"set_model","provider":provider,"modelId":id});
-            if self.scopes_model() {
+            if self.profile == PiProfile::Omo {
+                if !self.host_capabilities.contains(MODEL_SCOPE) {
+                    return Err(model_scope_missing(self.profile.name()));
+                }
                 request["scope"] = json!("session");
             }
             self.client
@@ -218,7 +217,7 @@ impl PiSession {
                 || live.get("thinkingLevel").and_then(Value::as_str) != Some(level.as_str()))
         {
             let mut request = json!({"type":"set_thinking_level","level":level});
-            if self.scopes_model() {
+            if self.profile == PiProfile::Omo {
                 request["scope"] = json!("turn");
             }
             self.client

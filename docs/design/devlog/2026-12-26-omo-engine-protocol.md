@@ -26,7 +26,10 @@ local model and a throwaway home:
 
 - **Handshake.** OmO sessions send `get_protocol_info`, `set_client_info` and `set_permission_preset`
   before `get_state`. A refusal is an older host and is skipped. A lost transport fails the start.
-- **Scopes.** OmO always sends `scope`, text generation included. Pi and mhc requests are unchanged.
+- **Scopes.** A model switch is sent only to an OmO host that lists `session_model_scope`. Any other host
+  would change the person's default, so GOAT refuses the switch and asks for an update, text generation
+  included. The model the session already runs needs no switch. Thinking changes always send
+  `scope: "turn"`, which has no capability of its own. Pi and mhc requests are unchanged.
 - **One question per action.** GOAT's extension keeps deciding, so the person's own OmO allow rules
   cannot widen a GOAT mode. Its confirm names the tool call, and the driver answers it only when the
   person already approved that call's own prompt. GOAT's MCP tools are asked about by the extension,
@@ -39,6 +42,8 @@ local model and a throwaway home:
 - **Fast mode** carries the priority tier. Any other explicit tier turns it off, also on a model just
   switched to, and goes through GOAT's command, as does a priority tier the model refuses.
 - **Terminal.** `omo --session <file>` on full access only, as for Pi.
+- **mhc.** Structured permission prompts and the 1 ms limits (one-shot processes only) follow the same
+  rules as OmO, as the lane brief asks. Its title-only prompts are unchanged.
 
 ## Active Branches/SHAs
 
@@ -56,8 +61,8 @@ local model and a throwaway home:
 - The plan audit failed once. Its findings on allow rules, session approvals, the denial race and the
   secret reply shape changed the design above.
 - The first code review asked for changes. Fast mode after a model switch, the limits on the second-gate
-  answer and the engine name in session errors were fixed. Sending `scope` to every OmO host was kept: a
-  host without it changes the person's default either way (gap 4).
+  answer and the engine name in session errors were fixed. The second review led to the refusal under
+  Scopes and to plain choices staying as they were on Pi.
 - NOT RUN: a real provider turn, fast mode on a subscription model, a secret or grant prompt raised by a
   real extension, Linux and Windows, the workspace-wide suites.
 
@@ -69,5 +74,5 @@ local model and a throwaway home:
    to later OmO sessions on that model.
 3. On a host without permission presets, a failed extension load leaves the session without a gate, as
    before this change.
-4. A host that does not know `scope` ignores it, so a model switch there still changes the person's
-   default, as before this change. OmO 5.1.164 knows it.
+4. On an OmO host without `session_model_scope` a thread can only run the default model. OmO 5.1.164 has
+   the capability.

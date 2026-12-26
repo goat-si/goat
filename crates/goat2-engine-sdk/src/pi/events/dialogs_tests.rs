@@ -28,14 +28,16 @@ fn prompt(permission: &str, patterns: Value, extra: Value) -> Value {
 }
 
 #[test]
-fn a_structured_permission_is_an_approval_whatever_the_engine() {
-    for driver in ["pi", "omo", "mhc"] {
+fn a_structured_permission_is_an_approval_except_on_pi() {
+    for driver in ["omo", "mhc"] {
         let read = translator(driver)
             .permission_prompt(&prompt("read", json!(["a.txt"]), json!({})))
             .unwrap();
         assert_eq!(read.kind, ProviderRequestKind::FileRead, "{driver}");
         assert_eq!(read.call.as_deref(), Some("call"));
     }
+    let read = prompt("read", json!(["a.txt"]), json!({}));
+    assert!(translator("pi").permission_prompt(&read).is_none());
     // The title alone is a permission prompt for mhc only, as before.
     let mut titled = prompt("edit", json!(["a"]), json!({}));
     titled.as_object_mut().unwrap().remove("permissionRequest");

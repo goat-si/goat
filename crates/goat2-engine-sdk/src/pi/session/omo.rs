@@ -48,6 +48,30 @@ fn unless_refused(result: Result<Value, CallError>) -> Result<Option<Value>, Cal
     }
 }
 
+/// What an engine lists when set_model can leave the person's default model alone.
+pub(in crate::pi) const MODEL_SCOPE: &str = "session_model_scope";
+
+/// Without [MODEL_SCOPE] the engine ignores the scope and changes the default, so GOAT asks for
+/// nothing.
+pub(in crate::pi) fn model_scope_missing(name: &str) -> EngineError {
+    EngineError::Unsupported(format!(
+        "this {name} version can only switch models by changing your default model; update {name}"
+    ))
+}
+
+/// The capabilities the engine reports; none when it is too old to be asked.
+pub(in crate::pi) async fn capabilities(client: &Client) -> Result<HashSet<String>, CallError> {
+    let info = unless_refused(client.call(json!({"type":"get_protocol_info"})).await)?;
+    Ok(info
+        .as_ref()
+        .and_then(|info| info.get("capabilities")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect())
+}
+
 /// Introduce GOAT to the engine and put the session on its mode's preset. Returns the
 /// capabilities the engine reports; an engine too old for a step skips it, and GOAT's extension
 /// gates the session alone.
@@ -56,15 +80,7 @@ pub(super) async fn handshake(
     mode: &RuntimeMode,
     plan: bool,
 ) -> Result<HashSet<String>, CallError> {
-    let info = unless_refused(client.call(json!({"type":"get_protocol_info"})).await)?;
-    let capabilities: HashSet<String> = info
-        .as_ref()
-        .and_then(|info| info.get("capabilities")?.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let capabilities = capabilities(client).await?;
     unless_refused(
         client
             .call(json!({

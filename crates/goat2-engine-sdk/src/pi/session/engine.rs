@@ -460,15 +460,17 @@ impl EngineSession for PiSession {
                 self.says("exited; the session is over"),
             ));
         }
-        let request = shared
-            .requests
-            .get(key)
-            .ok_or_else(|| EngineError::Transport("unknown Pi UI request".into()))?;
+        let request = shared.requests.get(key).ok_or_else(|| {
+            EngineError::Transport(format!("unknown {} UI request", self.profile.name()))
+        })?;
         if request
             .deadline
             .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
         {
-            return Err(EngineError::Transport("expired Pi UI request".into()));
+            return Err(EngineError::Transport(format!(
+                "expired {} UI request",
+                self.profile.name()
+            )));
         }
         let method = request.method.clone();
         let approval_key = request.approval_key.clone();
