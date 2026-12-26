@@ -114,20 +114,15 @@ impl Actor {
                 (PreviousRun::Unreadable, false)
             }
         };
-        enum StartWriteOutcome {
-            Written,
-            Requeue,
-        }
-
         if self.is_fenced() {
             self.start_only.take();
             self.phase = Phase::Idle;
             return;
         }
-        // Snapshot usage-limit snooze fields before building withdrawal events; if the blocking
-        // pressure/purge gate requeues this start, restore them so no actor state is lost.
-        let saved_usage_limit_snooze = self.usage_limit_snooze.clone();
-        let saved_usage_limit_snooze_attempted = self.usage_limit_snooze_attempted_until.clone();
+        let saved_snooze = (
+            self.usage_limit_snooze.clone(),
+            self.usage_limit_snooze_attempted_until.clone(),
+        );
         let mut start_events = self.withdraw_usage_limit_events("a new run started");
         start_events.push(LogEvent::RunStarted(RunStarted {
             run_id: run_id.clone(),
@@ -138,56 +133,48 @@ impl Actor {
         let carry = self.peek_cua_answers(&run_id, &input_ids);
         start_events.extend(carry.with_start);
         let run_has_person = batch.iter().any(|q| q.source.is_human());
-        // An engine can take seconds to get here. A disconnect that put up its fence meanwhile did
-        // not see this start, and the run would read text that is about to go. Hold
-        // `google_purges.starts.read()` inside `spawn_blocking` across the check and the durable
-        // `run.started` write (strict DAG: `async_publish_order(id)` -> `google_purges.starts` ->
-        // `publish_order(id)`).
         let connectors = self.host.inner.mcp.connectors().cloned();
-        let async_guard = self.host.async_publish_order(&self.id).lock_owned().await;
-        let host = self.host.clone();
-        let id = self.id.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let _async_guard = async_guard;
-            let _starting = connectors.as_ref().map(|svc| {
-                svc.google_purges
-                    .starts
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-            });
-            if host.new_run_pressure_held() || host.purge_fences(&id) {
-                return Ok(StartWriteOutcome::Requeue);
-            }
-            host.runtime_update(&id, |rt| {
-                rt.latest_run_background_wake = is_background_wake;
-                rt.run_has_person = run_has_person;
-            });
-            // Send boundary: on disk before anything reaches the engine.
-            host.append_with_blocking(&id, start_events, None, true)?;
-            Ok(StartWriteOutcome::Written)
-        })
-        .await
-        .map_err(|err| {
-            crate::store::StoreError::Io(std::io::Error::other(format!(
-                "begin_run durable write blocking task failed: {err}"
-            )))
-        })
-        .and_then(|res| res);
-        match outcome {
-            Ok(StartWriteOutcome::Requeue) => {
-                self.usage_limit_snooze = saved_usage_limit_snooze;
-                self.usage_limit_snooze_attempted_until = saved_usage_limit_snooze_attempted;
+        let guard = self.host.async_publish_order(&self.id).lock_owned().await;
+        let (host, id) = (self.host.clone(), self.id.clone());
+        let written = goat2_host_ports::core::queue_revision::run_blocking_with_deadline(
+            guard,
+            "begin_run",
+            move || {
+                let _starting = connectors.as_ref().map(|svc| {
+                    svc.google_purges
+                        .starts
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                });
+                if host.new_run_pressure_held() || host.purge_fences(&id) {
+                    return Ok(false);
+                }
+                host.runtime_update(&id, |rt| {
+                    rt.latest_run_background_wake = is_background_wake;
+                    rt.run_has_person = run_has_person;
+                });
+                host.append_with_blocking(&id, start_events, None, true)?;
+                Ok(true)
+            },
+        )
+        .await;
+        match written {
+            Ok(false) => {
+                (
+                    self.usage_limit_snooze,
+                    self.usage_limit_snooze_attempted_until,
+                ) = saved_snooze;
                 self.requeue_overflow(permit);
                 return;
             }
-            Ok(StartWriteOutcome::Written) => {
+            Ok(true) => {
                 self.start_only.take();
                 if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
-                    let continuations: Vec<InputId> =
+                    let conts: Vec<InputId> =
                         self.continuations.iter().map(|(i, _)| i.clone()).collect();
                     if !batch
                         .iter()
-                        .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
+                        .all(|q| crate::thread_actions::rules::is_automatic(q, &conts))
                     {
                         self.settle_after = None;
                     }

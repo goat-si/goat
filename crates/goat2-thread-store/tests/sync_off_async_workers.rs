@@ -139,31 +139,49 @@ fn store_append_async_does_not_block_current_thread_runtime_and_preserves_seq_or
         .unwrap();
 
     rt.block_on(async {
-        let hold = testing::hold_log_syncs(&store);
+        let (armed_tx, armed_rx) = std::sync::mpsc::channel();
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                let hold = testing::hold_log_syncs(&store);
+                armed_tx.send(()).unwrap();
+                assert!(
+                    hold.wait_for_waiters(1, Duration::from_secs(10)),
+                    "append_async never reached sync barrier"
+                );
+                let _ = reached_tx.send(());
+                let _ = release_rx.recv();
+                drop(hold);
+            })
+        };
+        armed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
         let s1 = store.clone();
         let id1 = id.clone();
         let first =
             tokio::spawn(async move { s1.append_async(id1, vec![input("i1", "t1")]).await });
 
-        let progressed = tokio::time::timeout(Duration::from_secs(2), async {
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            while !hold.wait_for_waiters(1, Duration::from_millis(10)) {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "append_async never reached sync barrier"
-                );
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            for _ in 0..5 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            drop(hold);
-        })
-        .await;
+        tokio::time::timeout(Duration::from_secs(5), reached_rx)
+            .await
+            .expect("append_async never reached sync barrier")
+            .unwrap();
+
+        let (ping_tx, ping_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move { ping_tx.send(()).unwrap() });
+        tokio::time::timeout(Duration::from_secs(2), ping_rx)
+            .await
+            .expect(
+                "current_thread runtime stalled while Store::append_async waited at sync barrier",
+            )
+            .unwrap();
         assert!(
-            progressed.is_ok(),
-            "current_thread runtime stalled while Store::append_async waited at sync barrier"
+            !first.is_finished(),
+            "append_async returned past sync barrier"
         );
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
         assert_eq!(first.await.unwrap().unwrap().card.applied_seq, 2);
 
         // Concurrent burst: 20 async appends must produce contiguous monotonic seqs 3..=22.

@@ -4,8 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
-use goat2_contracts::{Fold, QueuedInput, ThreadId, ThreadQueueSnapshot};
+use goat2_contracts::{Fold, LogEvent, QueuedInput, ThreadId, ThreadQueueSnapshot};
 use serde_json::json;
 
 use crate::api::{CommandError, Reason, command_error};
@@ -255,6 +257,155 @@ pub fn write_revisions_temp_file(
     let target = data_dir.join(QUEUE_REVISIONS_FILE);
     let tmp = write_json_temp(&target, revisions)?;
     Ok((tmp, target))
+}
+
+/// Whether a committed event batch mutates a thread's queue state and therefore advances its
+/// monotonic `queueRevision`.
+pub fn events_touch_queue(events: &[LogEvent]) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            e,
+            LogEvent::InputAccepted(_)
+                | LogEvent::InputChanged(_)
+                | LogEvent::InputDelivered(_)
+                | LogEvent::InputSteering(_)
+                | LogEvent::RunFinished(_)
+        ) || matches!(e, LogEvent::RunStarted(s) if !s.input_ids.is_empty())
+            || matches!(
+                e,
+                LogEvent::RequestResolved(r)
+                    if r.outcome == goat2_contracts::RequestOutcome::Resend
+            )
+    })
+}
+
+/// Drain pending in-memory `queue-revisions.json` changes to disk outside the `held_queues` lock,
+/// re-locking only to atomically rename when `snap_gen > flushed_gen`.
+pub fn flush_dirty_revisions(held_queues: &Mutex<QueueHoldStore>) {
+    loop {
+        let snapshot = {
+            let Ok(qs) = held_queues.lock() else {
+                return;
+            };
+            match qs.snapshot_dirty_revisions() {
+                Some(snap) => snap,
+                None => return,
+            }
+        };
+        let (snap_gen, dir, revisions) = snapshot;
+        let (tmp, target) = match write_revisions_temp_file(&dir, &revisions) {
+            Ok(paths) => paths,
+            Err(err) => {
+                tracing::warn!(target: "goat2_host_core::core", %err, "could not write queue-revisions temp file");
+                return;
+            }
+        };
+        let commit = {
+            let Ok(mut qs) = held_queues.lock() else {
+                let _ = std::fs::remove_file(&tmp);
+                return;
+            };
+            qs.commit_revisions_temp(snap_gen, &tmp, &target)
+        };
+        if let Err(err) = commit {
+            tracing::warn!(target: "goat2_host_core::core", %err, "could not commit queue-revisions.json");
+            return;
+        }
+    }
+}
+
+/// Spawn the single persistent 50 ms debounced `queue-revisions.json` flusher holding a `Weak`
+/// reference to the host state so it never delays `Drop` and exits immediately on shutdown.
+pub fn spawn_debounced_revision_worker<T: Send + Sync + 'static>(
+    weak: Weak<T>,
+    notify: Arc<tokio::sync::Notify>,
+    is_shutting_down: impl Fn(&T) -> bool + Send + Sync + 'static,
+    held_queues: impl Fn(&T) -> &Mutex<QueueHoldStore> + Send + Sync + 'static,
+) -> tokio::task::JoinHandle<()> {
+    const DEBOUNCE: Duration = Duration::from_millis(50);
+    let held_queues = Arc::new(held_queues);
+    tokio::spawn(async move {
+        loop {
+            notify.notified().await;
+            tokio::time::sleep(DEBOUNCE).await;
+            let Some(state) = weak.upgrade() else {
+                return;
+            };
+            if is_shutting_down(&state) {
+                return;
+            }
+            let get_queues = Arc::clone(&held_queues);
+            let _ = tokio::task::spawn_blocking(move || flush_dirty_revisions(get_queues(&state)))
+                .await;
+        }
+    })
+}
+
+struct AsyncOrderMap {
+    threads: HashMap<ThreadId, Weak<tokio::sync::Mutex<()>>>,
+    prune_at: usize,
+}
+
+impl Default for AsyncOrderMap {
+    fn default() -> Self {
+        Self {
+            threads: HashMap::new(),
+            prune_at: 256,
+        }
+    }
+}
+
+/// Per-thread async FIFO mutex table acquired before entering `spawn_blocking` and moved into the
+/// blocking task (`OwnedMutexGuard`). Weak entries prevent unbounded growth on deleted threads.
+#[derive(Default)]
+pub struct AsyncPublishOrders {
+    inner: Mutex<AsyncOrderMap>,
+}
+
+impl AsyncPublishOrders {
+    pub fn get(&self, id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut state = self.inner.lock().expect("async publish order");
+        if let Some(existing) = state.threads.get(id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if state.threads.len() >= state.prune_at {
+            state.threads.retain(|_, v| v.strong_count() > 0);
+            state.prune_at = (state.threads.len() * 2).max(256);
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        state.threads.insert(id.clone(), Arc::downgrade(&lock));
+        lock
+    }
+}
+
+/// Run `work` on `tokio::task::spawn_blocking` while holding `async_guard` across the entire
+/// blocking execution (preserving cancellation-safe per-thread FIFO order) and propagating any
+/// active `CALL_BRAIN_DEADLINE`. Maps `JoinError` to `StoreError::Io` (fail-closed).
+pub async fn run_blocking_with_deadline<R, F>(
+    async_guard: tokio::sync::OwnedMutexGuard<()>,
+    label: &'static str,
+    work: F,
+) -> goat2_host_store::StoreResult<R>
+where
+    R: Send + 'static,
+    F: FnOnce() -> goat2_host_store::StoreResult<R> + Send + 'static,
+{
+    let deadline = crate::brain_deadline::CALL_BRAIN_DEADLINE
+        .try_with(|d| *d)
+        .ok();
+    tokio::task::spawn_blocking(move || {
+        let _async_guard = async_guard;
+        match deadline {
+            Some(d) => crate::brain_deadline::CALL_BRAIN_DEADLINE.sync_scope(d, work),
+            None => work(),
+        }
+    })
+    .await
+    .map_err(|err| {
+        goat2_host_store::StoreError::Io(std::io::Error::other(format!(
+            "{label} blocking task failed: {err}"
+        )))
+    })?
 }
 
 /// Verify optimistic CAS on `expected_queue_revision` against `current_revision`.
