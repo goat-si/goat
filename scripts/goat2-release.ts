@@ -506,12 +506,26 @@ export async function validateReleaseGates(
       );
     }
 
-    const promotedNightly =
+    let promotedNightly =
       explicitPromoted ?? findPublishedNightlyForSha(allPublishedReleases, shortSha);
     if (!promotedNightly) {
       throw new ReleaseGateError(
         `Stable release blocked: no published nightly release found for commit ${shortSha}. Cut and publish a nightly first.`,
       );
+    }
+    if (verifiedExplicitPromoted === null) {
+      if (!ports.verifyPromotedNightly) {
+        throw new ReleaseGateError(
+          "Stable promotion requires a release verifier that checks the Nightly manifest and signed SHA256SUMS.",
+        );
+      }
+      const verified = await ports.verifyPromotedNightly(promotedNightly.tagName);
+      if (verified.commit !== resolvedSha) {
+        throw new ReleaseGateError(
+          `Verified Nightly ${verified.tagName} binds to ${verified.commit}, expected Stable commit ${resolvedSha}.`,
+        );
+      }
+      promotedNightly = { tagName: verified.tagName, baseVersion: verified.baseVersion };
     }
 
     return {

@@ -75,6 +75,7 @@ jobs:
       request_id: ${{ steps.request.outputs.request_id }}
       parent_run_attempt: ${{ steps.request.outputs.parent_run_attempt }}
       promoted_web_dist: ${{ steps.reuse.outputs.web_dist_reusable }}
+      promoted_nightly_tag: ${{ steps.request.outputs.promoted_nightly_tag }}
     steps:
       - name: Checkout this run's commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,7 +102,7 @@ jobs:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_PARENT_RUN_ID: ${{ inputs.parent_run_id }}
           INPUT_REQUEST_ID: ${{ inputs.request_id }}
-          INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          INPUT_PROMOTED_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
         run: node scripts/release/windows-handoff.ts check-request
 
       - name: Check the commit is on goat2
@@ -153,11 +154,11 @@ jobs:
 
       - name: Verify promoted Nightly channel-safe artifacts
         id: reuse
-        if: steps.request.outputs.channel == 'stable' && inputs.nightly_tag != ''
+        if: steps.request.outputs.channel == 'stable' && steps.request.outputs.promoted_nightly_tag != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PROMOTED_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          PROMOTED_NIGHTLY_TAG: ${{ steps.request.outputs.promoted_nightly_tag }}
           SHA: ${{ steps.request.outputs.sha }}
           TRUSTED_PUBLIC_KEY_FILE: apps/desktop/resources/release-public-key.pem
         run: |

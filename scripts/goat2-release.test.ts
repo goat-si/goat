@@ -363,6 +363,12 @@ NodeTest.test("validateReleaseGates and planReleaseCut enforce all stable promot
     () => planReleaseCut(makeInput({ channel: "stable", version: "0.2.0" }), mismatchedBase.ports),
     /does not match promoted nightly base version "0.1.0"/,
   );
+
+  const unverifiedAutoNightly = makePassingPorts({ verifyPromotedNightly: undefined });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput({ channel: "stable" }), unverifiedAutoNightly.ports),
+    /requires a release verifier that checks the Nightly manifest and signed SHA256SUMS/,
+  );
 });
 
 NodeTest.test("planReleaseCut refuses existing local, remote, or published tag collisions", async () => {
