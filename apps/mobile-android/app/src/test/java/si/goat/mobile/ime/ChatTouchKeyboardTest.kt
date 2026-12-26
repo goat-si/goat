@@ -134,8 +134,10 @@ class ChatTouchKeyboardTest {
         keyboard.setComposingText("하", 1)
         settle()
         assertEquals(name, "하", answer.text)
+        assertEquals("$name: 하 is being composed", androidx.compose.ui.text.TextRange(0, 1), answer.composition)
         // The person taps where the cursor goes and goes on typing: the keyboard turns 하 into 한 in the same syllable.
         tap(center("Answer"))
+        assertEquals("$name: the tap leaves the syllable open", androidx.compose.ui.text.TextRange(0, 1), answer.composition)
         keyboard.setComposingText("한", 1)
         settle()
         assertTrue("$name: the answer keeps the focus", answerFocused)
