@@ -3427,6 +3427,191 @@ async fn part2_fields_carry_what_the_host_knows() {
     );
 }
 
+fn ask_of(kind: goat2_host::api::AskKind, summary: &str) -> goat2_host::api::RequestAskArgs {
+    let option = |id: &str| goat2_contracts::DecisionOption {
+        id: id.into(),
+        label: id.into(),
+        consequence: format!("{id} it is"),
+    };
+    let options = if kind == goat2_host::api::AskKind::Decision {
+        vec![option("a"), option("b")]
+    } else {
+        Vec::new()
+    };
+    goat2_host::api::RequestAskArgs {
+        kind,
+        summary: summary.into(),
+        detail: None,
+        options,
+        recommended: None,
+        questions: Vec::new(),
+        expires_at: None,
+        non_blocking: None,
+        client_request_id: None,
+    }
+}
+
+fn asked_requests(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RequestOpened> {
+    events(t, id)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::RequestOpened(o) => Some(o),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A person sees at most 200 characters of an ask's summary. A longer one says that it was cut, and
+/// the whole text is in the context, in front of the agent's own.
+#[tokio::test]
+async fn an_ask_longer_than_its_summary_reaches_the_person_whole() {
+    use goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS;
+    use goat2_host::api::AskKind;
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "long-ask", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let english = "Delete the old release folders on the build machine and then ".repeat(5);
+    let korean = "이 배포를 승인하면 모든 기기에 새 버전이 설치됩니다. ".repeat(9);
+    let coder = "\u{1f469}\u{200d}\u{1f4bb}";
+    let emoji = format!("{}{}", "a".repeat(198), coder.repeat(4));
+    // One syllable of three characters, as macOS writes file names.
+    let jamo = "\u{1112}\u{1161}\u{11ab}".repeat(80);
+    let cases = [
+        // (text, what is left of it before the ellipsis when that is known)
+        (english.trim(), None),
+        (korean.trim(), None),
+        (emoji.as_str(), Some("a".repeat(198))),
+        (jamo.as_str(), Some("\u{1112}\u{1161}\u{11ab}".repeat(66))),
+    ];
+    for kind in [AskKind::Question, AskKind::Approval, AskKind::Decision] {
+        for (text, kept) in &cases {
+            for detail in [None, Some("  It frees 40 GB.  ")] {
+                let what = format!("{kind:?} {:?} {detail:?}", text.chars().next());
+                let mut ask = ask_of(kind, text);
+                ask.detail = detail.map(Into::into);
+                let asked = t.host.mcp().request_ask(&me, ask).await;
+                let SurfaceResult::NeedsHuman { handoff, .. } = asked else {
+                    panic!("{what}: {asked:?}")
+                };
+                let opened = asked_requests(&t, &id).pop().unwrap();
+                assert_eq!(opened.request_id.as_str(), handoff.handoff_id, "{what}");
+                assert_eq!(opened.summary, handoff.title, "{what}");
+                let shown = opened.summary.chars().count();
+                assert!(shown <= NEEDS_YOU_SUMMARY_MAX_CHARS, "{what}: {shown}");
+                let head = opened.summary.strip_suffix('…').expect(&what);
+                assert!(text.starts_with(head) && head.len() > 100, "{what}: {head}");
+                match kept {
+                    Some(kept) => assert_eq!(head, kept, "{what}: a whole character"),
+                    // A word is not cut in two.
+                    None => assert!(text[head.len()..].starts_with(' '), "{what}: {head}"),
+                }
+                let whole = match detail {
+                    Some(detail) => format!("{text}\n\n{}", detail.trim()),
+                    None => (*text).to_owned(),
+                };
+                assert_eq!(opened.context.as_deref(), Some(whole.as_str()), "{what}");
+            }
+        }
+    }
+    // The detail has the whole text already: it is not shown twice.
+    let mut ask = ask_of(AskKind::Approval, english.trim());
+    let detail = format!("{} It frees 40 GB.", english.trim());
+    ask.detail = Some(detail.clone());
+    t.host.mcp().request_ask(&me, ask).await;
+    let opened = asked_requests(&t, &id).pop().unwrap();
+    assert!(opened.summary.ends_with('…'), "{}", opened.summary);
+    assert_eq!(opened.context.as_deref(), Some(detail.as_str()));
+}
+
+/// A summary that fits is not touched, and a key names one request however long its text is.
+#[tokio::test]
+async fn an_ask_that_fits_stays_as_it_is_and_a_long_one_keeps_its_key() {
+    use goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS;
+    use goat2_host::api::AskKind;
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "fitting-ask", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let exact = "가".repeat(NEEDS_YOU_SUMMARY_MAX_CHARS);
+    for (summary, detail) in [
+        ("Which branch? ", None),
+        ("Which branch? ", Some("main or dev")),
+        (exact.as_str(), None),
+    ] {
+        let mut ask = ask_of(AskKind::Question, summary);
+        ask.detail = detail.map(Into::into);
+        t.host.mcp().request_ask(&me, ask).await;
+        let opened = asked_requests(&t, &id).pop().unwrap();
+        assert_eq!(opened.summary, summary);
+        assert_eq!(opened.context.as_deref(), detail);
+    }
+    // Only white space is too much: nothing was cut.
+    let padded = format!("Which branch?{}", " ".repeat(NEEDS_YOU_SUMMARY_MAX_CHARS));
+    let ask = ask_of(AskKind::Question, &padded);
+    t.host.mcp().request_ask(&me, ask).await;
+    let opened = asked_requests(&t, &id).pop().unwrap();
+    assert_eq!(opened.summary, "Which branch?");
+    assert_eq!(opened.context, None);
+    let before = asked_requests(&t, &id).len();
+    let mut ask = ask_of(AskKind::Approval, &"Delete the old folders ".repeat(20));
+    ask.client_request_id = Some("long-1".into());
+    let first = t.host.mcp().request_ask(&me, ask.clone()).await;
+    let again = t.host.mcp().request_ask(&me, ask).await;
+    assert!(matches!(first, SurfaceResult::NeedsHuman { .. }));
+    assert_eq!(first, again);
+    assert_eq!(asked_requests(&t, &id).len(), before + 1);
+}
+
+/// Text that does not fit in the summary and the context is not shown in part: nothing is asked,
+/// and the agent is told how much fits.
+#[tokio::test]
+async fn an_ask_too_long_for_a_person_is_refused_before_it_opens() {
+    use goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS;
+    use goat2_host::api::AskKind;
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "too-long-ask", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    for (summary, detail) in [
+        ("s".repeat(REQUEST_CONTEXT_MAX_CHARS + 1), None),
+        (
+            "s".repeat(300),
+            Some("d".repeat(REQUEST_CONTEXT_MAX_CHARS - 301)),
+        ),
+    ] {
+        let mut ask = ask_of(AskKind::Approval, &summary);
+        ask.detail = detail;
+        ask.client_request_id = Some(format!("too-long-{}", summary.len()));
+        let refused = t.host.mcp().request_ask(&me, ask).await;
+        let SurfaceResult::Error { error } = refused else {
+            panic!("{refused:?}")
+        };
+        assert_eq!(error.reason, "invalid_params");
+        assert!(error.message.contains("4001"), "{}", error.message);
+        assert!(error.message.contains("4000"), "{}", error.message);
+        assert!(asked_requests(&t, &id).is_empty());
+    }
+    // One character less fits.
+    let mut ask = ask_of(AskKind::Approval, &"s".repeat(300));
+    ask.detail = Some("d".repeat(REQUEST_CONTEXT_MAX_CHARS - 302));
+    let asked = t.host.mcp().request_ask(&me, ask).await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let opened = asked_requests(&t, &id).pop().unwrap();
+    let context = opened.context.unwrap();
+    assert_eq!(context.chars().count(), REQUEST_CONTEXT_MAX_CHARS);
+    // The agent's own detail is cut as before, now with a mark.
+    let mut ask = ask_of(AskKind::Approval, "Delete it?");
+    ask.detail = Some("d".repeat(REQUEST_CONTEXT_MAX_CHARS + 50));
+    t.host.mcp().request_ask(&me, ask).await;
+    let context = asked_requests(&t, &id).pop().unwrap().context.unwrap();
+    assert_eq!(context.chars().count(), REQUEST_CONTEXT_MAX_CHARS);
+    assert!(context.ends_with("d…"));
+}
+
 #[tokio::test]
 async fn a_late_item_goes_to_its_origin_run_and_never_to_another() {
     let t = setup(manual()).await;

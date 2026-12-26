@@ -16,6 +16,69 @@ fn upload_resolve_refusal(error: crate::assets::uploads::ResolveError) -> Surfac
     command_surface(Err(crate::api::command_error(reason, error.to_string())))
 }
 
+/// Text of at most max characters, the last one an ellipsis when it was cut. The cut is at a space
+/// near the end, or else between whole characters.
+fn cut_with_ellipsis(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_owned();
+    }
+    let limit = max - 1;
+    let near = limit - limit / 5;
+    // Back over marks, joiners and the later parts of a Korean syllable: they belong to the
+    // character before them.
+    let joins = |at: usize| {
+        chars[at - 1] == '\u{200d}'
+            || matches!(
+                chars[at],
+                '\u{200d}'
+                    | '\u{300}'..='\u{36f}'
+                    | '\u{1160}'..='\u{11ff}'
+                    | '\u{20e3}'
+                    | '\u{fe00}'..='\u{fe0f}'
+                    | '\u{1f3fb}'..='\u{1f3ff}'
+            )
+    };
+    let end = (near..=limit)
+        .rev()
+        .find(|&at| chars[at].is_whitespace())
+        .or_else(|| (1..=limit).rev().find(|&at| !joins(at)))
+        .unwrap_or(limit);
+    let head: String = chars[..end].iter().collect();
+    format!("{}…", head.trim_end())
+}
+
+/// What a person is shown of an agent's ask: its summary, and its context. A summary that is too
+/// long ends with an ellipsis, and its whole text goes in front of the agent's detail. Err with the
+/// length when the two do not fit in the context.
+fn shown_ask(summary: &str, detail: Option<&str>) -> Result<(String, Option<String>), usize> {
+    let detail = detail.map(str::trim).filter(|d| !d.is_empty());
+    let fits = |text: &str| text.chars().count() <= NEEDS_YOU_SUMMARY_MAX_CHARS;
+    // White space around it is nothing to read.
+    let whole = if fits(summary) {
+        summary
+    } else {
+        summary.trim()
+    };
+    if fits(whole) {
+        let context = detail.map(|d| cut_with_ellipsis(d, REQUEST_CONTEXT_MAX_CHARS));
+        return Ok((whole.to_owned(), context));
+    }
+    let context = match detail {
+        Some(detail) if detail.contains(whole) => detail.to_owned(),
+        Some(detail) => format!("{whole}\n\n{detail}"),
+        None => whole.to_owned(),
+    };
+    let length = context.chars().count();
+    if length > REQUEST_CONTEXT_MAX_CHARS {
+        return Err(length);
+    }
+    Ok((
+        cut_with_ellipsis(whole, NEEDS_YOU_SUMMARY_MAX_CHARS),
+        Some(context),
+    ))
+}
+
 impl McpSurface {
     /// The [McpHost::html_render] effect.
     pub(super) async fn mcp_html_render(
@@ -205,7 +268,11 @@ impl McpSurface {
                 "approval requests cannot be non-blocking",
             );
         }
-        let summary = clamp_chars(&args.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
+        let shown = shown_ask(&args.summary, args.detail.as_deref());
+        let summary = match &shown {
+            Ok((summary, _)) => summary.clone(),
+            Err(_) => cut_with_ellipsis(args.summary.trim(), NEEDS_YOU_SUMMARY_MAX_CHARS),
+        };
         let response_for = |request_id: &RequestId, state: &str| {
             if non_blocking {
                 SurfaceResult::ok(json!({
@@ -265,6 +332,19 @@ impl McpSurface {
                 return response_for(&request_id, "resolved");
             }
         }
+        // Never a part of what is asked: a person could approve what they cannot see.
+        let (_, context) = match shown {
+            Ok(shown) => shown,
+            Err(length) => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    format!(
+                        "Nothing was asked. summary and detail have {length} characters together, and a person is shown at most {REQUEST_CONTEXT_MAX_CHARS}. Ask again with a shorter text and a new clientRequestId."
+                    ),
+                );
+            }
+        };
         // Questions with choices: the waiting item goes into the timeline first, so the card
         // renders them (as for an engine's user_input_request), and the request points at it.
         let mut events = if kind == RequestKind::Question {
@@ -312,12 +392,7 @@ impl McpSurface {
             kind: kind.clone(),
             summary: summary.clone(),
             // `detail` is what the person needs to know to decide (v1 DecisionItem.context).
-            context: args
-                .detail
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty())
-                .map(|d| clamp_chars(d, goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS)),
+            context,
             options: (kind == RequestKind::Decision).then(|| args.options.clone()),
             recommended: if kind == RequestKind::Decision {
                 args.recommended.clone()
