@@ -142,6 +142,10 @@ pub(super) async fn read_item(
         .ok_or_else(|| EngineError::Transport("Muse answered an unreadable item".into()))
 }
 
+fn has_result(native: &Value) -> bool {
+    native.get("result").is_some_and(|result| !result.is_null())
+}
+
 fn result_text(native: &Value) -> Option<&str> {
     let result = native.get("result")?;
     ["text", "summary"]
@@ -185,7 +189,7 @@ pub(super) async fn read_subagent_detail(
     let Some(mut native) = find() else {
         return Ok(None);
     };
-    if result_text(&native).is_none() {
+    if !has_result(&native) {
         let ready = string(&native, "controlStatus") == Some("resultReady");
         let Some(child) = string(&native, "subagentId").filter(|_| ready) else {
             return Ok(None);
@@ -202,7 +206,7 @@ pub(super) async fn read_subagent_detail(
                 tokio::pin!(changed);
                 // Registered before the look, so no change between the two is missed.
                 changed.as_mut().enable();
-                if let Some(native) = find().filter(|native| result_text(native).is_some()) {
+                if let Some(native) = find().filter(has_result) {
                     return Some(native);
                 }
                 changed.await;

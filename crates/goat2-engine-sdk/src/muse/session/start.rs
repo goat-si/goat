@@ -214,8 +214,8 @@ pub(crate) async fn start_session(
         runtime_mode: &runtime_mode,
         provider_id: &provider_id,
     };
-    let mut host = match open_session(&host, &spec, opening).await {
-        Ok(()) => host,
+    let (mut host, model) = match open_session(&host, &spec, opening).await {
+        Ok(model) => (host, model),
         Err(auth) => {
             host.close().await;
             return Err(start_failed(auth));
@@ -256,7 +256,7 @@ pub(crate) async fn start_session(
         .unwrap_or_else(|| model_instance_id.clone());
     let state = State::new(
         runtime_mode,
-        spec.engine.model_selection.model.clone(),
+        model.unwrap_or_else(|| spec.engine.model_selection.model.clone()),
         compose_preamble(spec.instructions.as_ref(), resume.is_some()),
     );
     let MuseHost {
@@ -340,12 +340,12 @@ struct Opening<'a> {
 }
 
 /// `session/start` or `session/resume` (+ `session/setApprovalMode`). Err(true) when the failure looked
-/// like a sign-in problem.
+/// like a sign-in problem. Ok: the model the session runs, when Muse names it (a resumed one keeps its own).
 async fn open_session(
     host: &MuseHost,
     spec: &SessionSpec,
     opening: Opening<'_>,
-) -> Result<(), bool> {
+) -> Result<Option<String>, bool> {
     let Opening {
         id,
         resume,
@@ -410,7 +410,10 @@ async fn open_session(
             .await
             .map_err(|error| error.looks_like_auth())?;
     }
-    Ok(())
+    Ok(result
+        .pointer("/session/modelId")
+        .and_then(Value::as_str)
+        .map(str::to_string))
 }
 
 #[cfg(test)]

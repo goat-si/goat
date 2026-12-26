@@ -128,15 +128,24 @@ async fn work_left_running_by_the_foreground_protects_the_process_until_it_ends(
             ]],
         } }));
         let mut handle = fixture.start(RuntimeMode::ApprovalRequired).await;
-        start_turn(&handle, "go", RuntimeMode::ApprovalRequired).await;
-        until(&mut handle, finished).await;
+        let turn = start_turn(&handle, "go", RuntimeMode::ApprovalRequired).await;
+        let events = until(&mut handle, finished).await;
+        assert!(events.iter().filter_map(completed_item).next().is_none());
         assert!(handle.session.has_pending_background_work());
         handle
             .session
             .set_config(&settings(RuntimeMode::AutoAcceptEdits))
             .await
             .unwrap();
-        until(&mut handle, |e| matches!(e, EngineEvent::TokenUsage { .. })).await;
+        let late = until(&mut handle, |e| matches!(e, EngineEvent::TokenUsage { .. })).await;
+        let ended: Vec<_> = late
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ItemCompleted { turn_id, .. } => Some(turn_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended, [turn], "its row is filed once, when it ends");
         assert!(!handle.session.has_pending_background_work());
         handle.session.shutdown().await;
     }

@@ -338,6 +338,7 @@ async fn a_subagents_result_is_read_from_its_item_and_consumed_only_when_missing
         "turn/start": [[
             agent("item/completed", "done", "completed", 1, result.clone()),
             agent("item/started", "busy", "inProgress", 1, json!({ "controlStatus": "running" })),
+            agent("item/completed", "blank", "completed", 1, json!({ "controlStatus": "resultReady", "result": { "summary": "" } })),
             agent("item/started", "ready", "inProgress", 1, json!({ "controlStatus": "resultReady" })),
             completed(),
         ]],
@@ -359,6 +360,7 @@ async fn a_subagents_result_is_read_from_its_item_and_consumed_only_when_missing
     let steps = serde_json::to_string(&detail.activity).unwrap();
     assert!(steps.contains("look") && !steps.contains(SECRET), "{steps}");
     assert!(read("busy").await.is_none());
+    assert_eq!(read("blank").await.unwrap().result, None);
     assert!(read("unknown").await.is_none());
     assert!(
         fixture.frames("subagent/readResult").is_empty(),

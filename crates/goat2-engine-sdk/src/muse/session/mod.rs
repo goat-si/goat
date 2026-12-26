@@ -356,7 +356,8 @@ impl EngineSession for MuseSession {
                 "the model belongs to another Muse instance".into(),
             ));
         }
-        match mode::sync_mode(inner, &settings.runtime_mode).await {
+        let config = inner.config_lock.lock().await;
+        match mode::sync_mode(inner, &settings.runtime_mode, &config).await {
             Ok(()) => {}
             Err(ModeError::NeedsNewProcess) => {
                 return Err(EngineError::Unsupported(turns::NEEDS_FRESH_HOST.into()));
@@ -365,7 +366,7 @@ impl EngineSession for MuseSession {
                 return Err(EngineError::Transport(turns::MODE_NOT_CHANGED.into()));
             }
         }
-        mode::sync_model(inner, &settings.model_selection)
+        mode::sync_model(inner, &settings.model_selection, &config)
             .await
             .map_err(|_| EngineError::Transport("Muse did not change the model".into()))
     }

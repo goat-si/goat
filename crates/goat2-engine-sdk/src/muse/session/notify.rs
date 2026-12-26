@@ -305,6 +305,9 @@ impl Inner {
         match method {
             "item/started" | "item/updated" | "item/completed" => self.on_item(state, method, p),
             "item/delta" => self.on_delta(state, p),
+            "turn/foregroundCompleted" if string(&p, "turnId") == Some(turn.native.as_str()) => {
+                turn.foreground_completed = true;
+            }
             "turn/completed" if string(&p, "turnId") == Some(turn.native.as_str()) => {
                 self.on_turn_completed(state, &p)
             }
@@ -446,7 +449,18 @@ impl Inner {
             .collect();
         for mut native in open {
             let item_id = string(&native, "itemId").unwrap_or_default().to_string();
-            if is_agent(&native) {
+            self.delta(
+                &mut state.delta_kinds,
+                &turn.id,
+                &item_id,
+                "",
+                true,
+                "assistant_text",
+            );
+            let background_tool = string(&native, "kind") == Some("toolCall")
+                && (turn.foreground_completed
+                    || native.get("background").and_then(Value::as_bool) == Some(true));
+            if is_agent(&native) || (background_tool && terminal_completed) {
                 let agent = turn.agents.remove(&item_id).unwrap_or_default();
                 let mut left = Outliving {
                     turn_id: turn.id.clone(),
@@ -462,14 +476,6 @@ impl Inner {
                 }
                 continue;
             }
-            self.delta(
-                &mut state.delta_kinds,
-                &turn.id,
-                &item_id,
-                "",
-                true,
-                "assistant_text",
-            );
             native["status"] = json!(if terminal_completed {
                 "completed"
             } else {

@@ -152,3 +152,81 @@ async fn the_provider_comes_from_the_launch_and_the_catalog() {
     assert_eq!(handle.engine_ref.driver, EngineDriver::Muse);
     handle.session.shutdown().await;
 }
+
+#[tokio::test]
+async fn no_other_change_gets_between_a_turns_mode_and_the_turn() {
+    use goat2_engine_api::{SendGate, SendPermit, SendRefused};
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    #[derive(Default)]
+    struct Held {
+        asked: Notify,
+        open: Notify,
+    }
+    #[async_trait::async_trait]
+    impl SendGate for Held {
+        async fn acquire(&self) -> Result<SendPermit, SendRefused> {
+            self.asked.notify_one();
+            self.open.notified().await;
+            Ok(SendPermit::new(()))
+        }
+    }
+    let fixture = Fixture::new(json!({}));
+    let handle = fixture.start(RuntimeMode::Auto).await;
+    let gate = Arc::new(Held::default());
+    let strict = settings(RuntimeMode::ApprovalRequired);
+    let loose = settings(RuntimeMode::Auto);
+    let held: Arc<dyn SendGate> = Arc::clone(&gate) as Arc<dyn SendGate>;
+    let start = handle
+        .session
+        .start_turn_gated(input("go"), &strict, Some(held));
+    let change = async {
+        // The turn's mode is set and its start waits to be written.
+        gate.asked.notified().await;
+        let change = handle.session.set_config(&loose);
+        tokio::pin!(change);
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut change).await;
+        assert!(early.is_err(), "the change waits for the turn");
+        gate.open.notify_one();
+        change.await.unwrap();
+    };
+    let (started, ()) = tokio::join!(start, change);
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let log = std::fs::read_to_string(fixture.root.join("frames.jsonl")).unwrap();
+    let order: Vec<_> = log
+        .lines()
+        .filter_map(|line| {
+            ["promptUnmatched", "onRequest", "turn/start"]
+                .into_iter()
+                .find(|w| line.contains(w))
+        })
+        .collect();
+    assert_eq!(
+        order,
+        ["onRequest", "promptUnmatched", "turn/start", "onRequest"]
+    );
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_resumed_session_on_another_model_is_moved_to_the_threads() {
+    let fixture = Fixture::new(json!({ "results": { "session/resume": {
+        "session": { "sessionId": "$sessionId", "modelId": "muse-old" },
+        "history": { "mode": "none", "noneReason": "excluded" },
+    } } }));
+    let mut spec = fixture.spec(RuntimeMode::FullAccess);
+    spec.resume = Some(goat2_contracts::EngineRef {
+        driver: EngineDriver::Muse,
+        id: "old".into(),
+    });
+    let handle = MuseFactory::new().start(spec).await.unwrap();
+    start_turn(&handle, "go", RuntimeMode::FullAccess).await;
+    assert_eq!(
+        fixture.frames("session/setModel")[0]["model"]["modelId"],
+        "muse-a"
+    );
+    handle.session.shutdown().await;
+}

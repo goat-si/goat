@@ -23,7 +23,7 @@ pub(super) struct Agent {
     children: BTreeMap<String, WorkflowChild>,
 }
 
-/// An agent still running when its turn ended.
+/// An agent or background tool call still running when its turn ended.
 pub(super) struct Outliving {
     /// The GOAT turn its rows belong to.
     pub(super) turn_id: String,
@@ -32,8 +32,11 @@ pub(super) struct Outliving {
 }
 
 impl Inner {
-    /// Report one revision of an agent. Its own finished row is the caller's.
+    /// Report one revision of an agent. Its own finished row is the caller's. A tool call reports nothing here.
     pub(super) fn agent_progress(&self, agent: &mut Agent, turn_id: &str, native: &Value) {
+        if !is_agent(native) {
+            return;
+        }
         let row = format!("{turn_id}:{}", string(native, "itemId").unwrap_or_default());
         let instance = &self.config.model_instance_id;
         if !agent.started && string(native, "status") == Some("inProgress") {
@@ -77,7 +80,7 @@ impl Inner {
         }
     }
 
-    /// An item notification for an agent whose turn already ended. True when it was one.
+    /// An item notification for one whose turn already ended. True when it was one.
     pub(super) fn notify_outliving(&self, state: &mut State, method: &str, p: &Value) -> bool {
         if !matches!(method, "item/started" | "item/updated" | "item/completed") {
             return false;
@@ -126,7 +129,7 @@ impl Inner {
         self.item_changed.notify_waiters();
     }
 
-    /// The process ends: so do the agents it still ran.
+    /// The process ends: so does what it still ran.
     pub(super) fn cancel_outliving(&self, state: &mut State) {
         for (_, mut agent) in std::mem::take(&mut state.outliving) {
             agent.native["status"] = json!("cancelled");

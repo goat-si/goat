@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::Inner;
 use super::compact;
-use super::mode::{ModeError, sync_mode, sync_model};
+use super::mode::{ConfigGuard, ModeError, sync_mode, sync_model};
 use super::state::{State, Turn, Wake};
 use crate::jsonl::WriteCancel;
 use crate::muse::attachments::{build_input_parts, build_text_parts};
@@ -153,10 +153,11 @@ async fn admit(
         return declined("Muse host is closed");
     }
     // The turn never runs in a looser mode than the thread's.
-    if let Err(refused) = apply_mode(inner, settings).await {
+    let config = inner.config_lock.lock().await;
+    if let Err(refused) = apply_mode(inner, settings, &config).await {
         return refused;
     }
-    if let Err(error) = sync_model(inner, &settings.model_selection).await {
+    if let Err(error) = sync_model(inner, &settings.model_selection, &config).await {
         return admission_failed(inner, &error, false);
     }
     let id = mint_command_id();
@@ -208,6 +209,7 @@ async fn admit(
             Some(start_cancel(inner)),
         )
         .await;
+    drop(config);
     let ack = match answer {
         Ok(ack) => ack,
         Err(error) => return admission_failed(inner, &error, true),
@@ -239,14 +241,17 @@ async fn admit(
     TurnStartResult::Accepted { turn_id: id }
 }
 
-async fn apply_mode(inner: &Arc<Inner>, settings: &TurnSettings) -> Result<(), TurnStartResult> {
-    sync_mode(inner, &settings.runtime_mode)
+async fn apply_mode(
+    inner: &Arc<Inner>,
+    settings: &TurnSettings,
+    config: &ConfigGuard<'_>,
+) -> Result<(), TurnStartResult> {
+    sync_mode(inner, &settings.runtime_mode, config)
         .await
         .map_err(|error| match error {
             ModeError::NeedsNewProcess => declined(NEEDS_FRESH_HOST),
             ModeError::Failed(error) => {
-                // Nothing of the turn went out. A sign-in problem is still reported.
-                let _ = admission_failed(inner, &error, false);
+                report_sign_in(inner, &error);
                 declined(MODE_NOT_CHANGED)
             }
         })
@@ -306,9 +311,7 @@ pub(super) fn admission_failed(
             }
         }
     }
-    if error.looks_like_auth() {
-        inner.emit(json!({ "type": "auth_required", "turnId": null, "url": null, "message": "Muse requires sign-in" }));
-    }
+    report_sign_in(inner, error);
     // P0-01.8: refused by the send gate, or never written: nothing reached Muse.
     match error {
         MspError::Size(error) => return declined(&error.to_string()),
@@ -323,6 +326,12 @@ pub(super) fn admission_failed(
     } else {
         inner.lock().uncertain = true;
         unknown("Muse turn admission is unknown")
+    }
+}
+
+fn report_sign_in(inner: &Arc<Inner>, error: &MspError) {
+    if error.looks_like_auth() {
+        inner.emit(json!({ "type": "auth_required", "turnId": null, "url": null, "message": "Muse requires sign-in" }));
     }
 }
 
@@ -358,7 +367,8 @@ pub(super) async fn start_continuation(
     if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
         return declined("Muse continuation settings do not match");
     }
-    if let Err(refused) = apply_mode(inner, settings).await {
+    let config = inner.config_lock.lock().await;
+    if let Err(refused) = apply_mode(inner, settings, &config).await {
         return refused;
     }
     let mut state = inner.lock();

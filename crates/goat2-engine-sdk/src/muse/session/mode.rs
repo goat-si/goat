@@ -33,10 +33,17 @@ pub(super) enum ModeError {
     Failed(MspError),
 }
 
+/// The right to change mode and model. A start holds it until Muse admitted its turn, so no other change
+/// gets between the turn's settings and the turn.
+pub(super) type ConfigGuard<'a> = tokio::sync::MutexGuard<'a, ()>;
+
 /// Put `mode` in effect. The session keeps its old mode unless Muse confirmed the new one.
-pub(super) async fn sync_mode(inner: &Arc<Inner>, mode: &RuntimeMode) -> Result<(), ModeError> {
+pub(super) async fn sync_mode(
+    inner: &Arc<Inner>,
+    mode: &RuntimeMode,
+    _config: &ConfigGuard<'_>,
+) -> Result<(), ModeError> {
     let wanted = safe_mode(mode);
-    let _one_at_a_time = inner.config_lock.lock().await;
     let current = {
         let mut state = inner.lock();
         let crosses =
@@ -72,8 +79,8 @@ pub(super) async fn sync_mode(inner: &Arc<Inner>, mode: &RuntimeMode) -> Result<
 pub(super) async fn sync_model(
     inner: &Arc<Inner>,
     selection: &ModelSelection,
+    _config: &ConfigGuard<'_>,
 ) -> Result<(), MspError> {
-    let _one_at_a_time = inner.config_lock.lock().await;
     if inner.lock().model == selection.model {
         return Ok(());
     }

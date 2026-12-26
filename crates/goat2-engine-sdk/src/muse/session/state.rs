@@ -37,6 +37,8 @@ pub(super) struct Turn {
     pub(super) adopted_wake: Option<String>,
     /// `session/compact` runs, not a Muse turn (session/compact.rs).
     pub(super) compacting: bool,
+    /// `turn/foregroundCompleted`: what still runs is background work.
+    pub(super) foreground_completed: bool,
     /// The turn's subagents and workflows, by native item id.
     pub(super) agents: HashMap<String, Agent>,
     pub(super) done: watch::Sender<bool>,
@@ -57,6 +59,7 @@ impl Turn {
             joined: HashSet::new(),
             adopted_wake: None,
             compacting: false,
+            foreground_completed: false,
             agents: HashMap::new(),
             done: watch::channel(false).0,
         }
@@ -105,7 +108,7 @@ pub(super) struct State {
     pub(super) needs_new_process: bool,
     pub(super) background: BackgroundTasks,
     pub(super) finished: FinishedItems,
-    /// Agents still running after their turn, by native item id.
+    /// Agents and background tool calls still running after their turn, by native item id.
     pub(super) outliving: BTreeMap<String, Outliving>,
     pub(super) active: Option<Turn>,
     pub(super) closed: bool,
