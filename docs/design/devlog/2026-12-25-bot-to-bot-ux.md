@@ -140,6 +140,12 @@ run cannot hand on. Stop reaches it, and no
 text from it is shown in the conversation. This holds for workers and ordinary threads too. Only a post by a run without a
 place opens a flow at hop 0, as today. The place of the author is saved with the post, so a restart cannot lose it (E17).
 
+**One asker per run (since host review, round 4).** Visible work in one run is for one asker, besides what a person writes to it.
+Work for another asker waits for the next run, and so does the result a person waits for while a run works for a bot. The asker is
+the conversation that made the request in that exchange. An answer goes on with the work its request was made for. So an answer,
+a count and a stop never reach another exchange, and no code has to divide a shared run. Several requests of one asker still share
+a run, and what that run sets up holds all of them open.
+
 ### D3. The hop after a result
 
 The next hop is 1 plus the hop the run has reached (D2). The host derives it from stored requests, however the bot learned
@@ -634,6 +640,29 @@ set up now speaks in the chat.
 
 One test for private answers failed about once in forty runs. It looked for the digits 4200 in the whole card, and seven of 900
 further runs had them in a timestamp or a random id. The answer itself was never there. The test looks for its words now.
+
+### Host review, round 4
+
+The same reviewer checked `d1ca9a3edf`. All six findings of round 3 are closed and there is no P0. Four new P1 and two P2 came from
+runs that work for two exchanges, and from waits that name only the thread. Rounds 2 to 4 each found faults in how a shared run was
+divided, so runs are not shared between askers any more (D2, "One asker per run"). The code that divided them is gone.
+
+| Finding | Change |
+|---|---|
+| P1. Questions back to an asker get past the limit in a shared run | One asker per run. A place never moves to another exchange |
+| P1. Stop ends a run that holds a result from another machine | The result gets a run of its own, which Stop does not touch |
+| P1. A remote wait by thread takes another reply for the result | The other machine names the run that answered. The wait takes the result only when its reply is from that run |
+| P1. The second asker of a shared run gets an interim word | One asker per run. Several requests of the same asker are held open together |
+| P2. A routine firing renews the exchange of an ordinary thread | Only a message a person wrote does |
+| P2. The external mark is lost when the place moves | The place does not move |
+
+The other machine also sends the name of its bot now. Before, a quote could show the name of the machine as its author.
+
+What changes for a person. A bot that is busy for one bot answers a second one after that, where it used to take both into one run.
+Agents that message a worker busy with its own bot's task wait for the end of that run too.
+
+Nine new tests cover this. All nine fail on the source of `d1ca9a3edf` and pass now. One older test, two workers that message each
+other, relied on joining a busy worker and lets it finish first now. Three older tests of shared runs are replaced.
 
 ### Shared quote type
 

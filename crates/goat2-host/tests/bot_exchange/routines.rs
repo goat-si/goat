@@ -326,7 +326,7 @@ async fn a_run_whose_cause_is_in_doubt_gives_a_routine_no_new_count() {
         })
         .await;
     }
-    assert!(sent < ROUNDS, "{sent} hand-offs without a person, no limit");
+    assert_eq!(sent, 0, "a run in doubt gave its routine a new count");
 }
 
 /// The person asks on a board for a reminder. When it fires, they can read it.
@@ -411,4 +411,35 @@ async fn a_moved_routine_asks_after_a_day() {
 #[tokio::test]
 async fn a_moved_routine_the_person_edited_asks_after_a_day() {
     assert_eq!(moved(true).await, "sent");
+}
+
+/// Nobody knows why this thread wakes. All that shares one exchange until a person writes, and its own routine is no person.
+#[tokio::test]
+async fn a_routine_does_not_renew_the_exchange_of_an_ordinary_thread() {
+    let w = World::new().await;
+    let (_, b, _) = w.bots();
+    w.person(&b, "stay busy").await;
+    w.caller(&b).await;
+    let t = w.ordinary_thread("notes").await;
+    let mut id = None;
+    for n in 0..3 {
+        let text = format!("something {n}.");
+        w.wake(&t, &text).await;
+        w.read(&t, &text).await;
+        let c = w.caller(&t).await;
+        ok(&w.queue(&c, &b, &format!("check {n}.")).await);
+        if id.is_none() {
+            id = Some(routine(&w, &t, "look again").await);
+        }
+        let now = json!({"taskId": id, "clientRequestId": format!("r{n}")});
+        let now = serde_json::from_value(now).unwrap();
+        ok(&w.host.mcp().schedule_run(&c, now).await);
+        w.finish(&t, "Asked.").await;
+        eventually("the firing", || {
+            w.inputs(&t, "look again").len() == n + 1 && w.active_run(&t).is_some()
+        })
+        .await;
+        w.finish(&t, "Looked.").await;
+    }
+    assert_eq!(w.flows().len(), 1);
 }

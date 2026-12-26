@@ -93,14 +93,28 @@ fn settled(host: &Host, delivery: &str) -> Option<Settled> {
             request,
         });
     }
+    // The asker can send more while the run works. What the run set up is then for all of it.
+    let together: Vec<&str> = (flow.hops.iter())
+        .filter(|h| {
+            h.delivery == delivery || (h.taken_by.is_some() && h.taken_by == request.taken_by)
+        })
+        .filter(|h| !h.carried && !h.answers && h.asked_from() == request.asked_from())
+        .map(|h| h.delivery.as_str())
+        .collect();
     // The request itself, and each report, result or wake that brought its work back to the same thread.
     let mut parts: Vec<(InputId, Option<RunId>)> = (flow.hops.iter())
-        .filter(|h| h.delivery == delivery || (h.carried && h.parent.as_deref() == Some(delivery)))
+        .filter(|h| {
+            h.delivery == delivery
+                || (h.carried && h.parent.as_deref().is_some_and(|d| together.contains(&d)))
+        })
         .map(|h| Some((h.input.clone()?, h.taken_by.clone())))
         .collect::<Option<_>>()?;
     let (follow_ups, work) = with_flows(host, |f| {
-        let ups = (f.ledger).follow_ups(&flow.id, delivery, &request.to_thread);
-        (false, (ups, f.ledger.work_for(&flow.id, delivery)))
+        let ups = (together.iter())
+            .flat_map(|d| f.ledger.follow_ups(&flow.id, d, &request.to_thread))
+            .collect::<Vec<_>>();
+        let work = together.iter().flat_map(|d| f.ledger.work_for(&flow.id, d));
+        (false, (ups, work.collect::<Vec<_>>()))
     })
     .0;
     for up in follow_ups {
@@ -142,9 +156,9 @@ fn settled(host: &Host, delivery: &str) -> Option<Settled> {
         .any(|r| r.run_id.as_ref().is_some_and(|run| runs.contains(run)));
     let works = with_flows(host, |f| {
         let of_request = f.ledger.workers.iter().any(|w| {
-            let first = w.flow.as_ref() == Some(&flow.id) && w.parent.as_deref() == Some(delivery);
-            let second = (w.person.as_ref()).is_some_and(|at| at.serves(&flow.id, delivery));
-            (first || second) && fold.running_child_ids.contains(&w.thread)
+            w.flow.as_ref() == Some(&flow.id)
+                && w.parent.as_deref().is_some_and(|d| together.contains(&d))
+                && fold.running_child_ids.contains(&w.thread)
         });
         (false, of_request)
     })
@@ -152,7 +166,7 @@ fn settled(host: &Host, delivery: &str) -> Option<Settled> {
     let waits = flow.hops.iter().any(|h| {
         !h.carried
             && !h.answers
-            && h.parent.as_deref() == Some(delivery)
+            && h.parent.as_deref().is_some_and(|d| together.contains(&d))
             && matches!(h.ret, Return::Open | Return::Owed)
             // A note brings nothing back, and nobody knows whether one without a receipt was ever read.
             && h.about.purpose != Some(BotMessagePurposeKnown::Status)
@@ -508,11 +522,13 @@ async fn report_back(host: &Host, delivery: &str, settled: Settled, peer: PeerAs
         exchange_id,
         request_id,
         thread_id: target.clone(),
+        from_name: Some(name_of(host, &settled.request)),
         answered: settled.sent_back || answer.text.is_some(),
         sent_back: settled.sent_back,
         not_started: answer.not_started,
         text: answer.text,
         message_id: answer.message,
+        run_id: answer.run,
         truncated: answer.truncated,
         reason: answer.reason,
         limit_reached,
@@ -556,6 +572,7 @@ pub(super) async fn hand_back(
     let answer = Answer {
         text: result.text.clone(),
         message: result.message_id.clone(),
+        run: result.run_id.clone(),
         truncated: result.truncated,
         reason: result.reason.clone(),
         not_started: result.not_started,
@@ -591,6 +608,7 @@ struct Answer {
     text: Option<String>,
     /// The item it is from.
     message: Option<String>,
+    run: Option<RunId>,
     truncated: bool,
     reason: Option<String>,
     not_started: bool,
@@ -634,6 +652,7 @@ async fn answer_of(host: &Host, settled: &Settled) -> Answer {
             return Answer {
                 text,
                 message: message_at(host, target, reply.reply_seq),
+                run: reply.run_id,
                 truncated: reply.reply_truncated == Some(true),
                 ..Answer::default()
             };
@@ -720,16 +739,17 @@ impl Awaited {
         };
         // The wait took whatever the thread said next, which need not be about this request.
         if self.by_thread {
-            let about = match find(&self.host, &self.delivery) {
-                // Only that machine knows which run took it, and it says so when the request has ended.
-                Some((_, request)) if request.machine.is_some() => self.on_another_machine().await,
-                found => found.and_then(|(_, request)| {
-                    let run = answer["reply"]["runId"].as_str()?;
-                    let input = request.input?;
-                    let runs = origin::inputs_of(&self.host, &request.to_thread, &RunId::new(run));
-                    Some(runs.contains(&input))
-                }),
-            };
+            // Only the other machine knows which run answered, and it says so when the request has ended.
+            self.on_another_machine().await;
+            let about = (find(&self.host, &self.delivery)).and_then(|(_, request)| {
+                let run = RunId::new(answer["reply"]["runId"].as_str()?);
+                if let Some(machine) = &request.machine {
+                    return Some(machine.answer_run.as_ref() == Some(&run));
+                }
+                let input = request.input?;
+                let taken = origin::inputs_of(&self.host, &request.to_thread, &run);
+                Some(taken.contains(&input))
+            });
             if about != Some(true) {
                 return answer;
             }

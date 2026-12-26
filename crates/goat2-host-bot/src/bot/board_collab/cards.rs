@@ -189,24 +189,14 @@ pub(super) fn still_works(host: &Host, flow: &Flow) -> bool {
     }
 }
 
-fn goes_on_for_others(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
-    origin::has_persons_message(host, thread, run) || {
-        let inputs = origin::inputs_of(host, thread, run);
-        with_flows(host, |f| {
-            (false, f.ledger.left_after_stop(&inputs).is_some())
-        })
-        .0
-    }
-}
-
 fn leg_state(host: &Host, flow: &Flow, hop: &Hop) -> BotExchangeLegState {
     let Some(input) = &hop.input else {
         return BotExchangeLegState::Queued;
     };
     if hop.ret == Return::Dropped {
-        // A run that also works for a person or for another exchange goes on as theirs.
+        // Work of a stopped exchange that a person's own run carries goes on as theirs.
         let theirs = (hop.taken_by.as_ref())
-            .is_some_and(|run| goes_on_for_others(host, &hop.to_thread, run));
+            .is_some_and(|run| origin::has_persons_message(host, &hop.to_thread, run));
         let going = queued(host, &hop.to_thread, input) || work_on(host, flow, hop).running;
         return match going && !theirs {
             true => BotExchangeLegState::Stopping,

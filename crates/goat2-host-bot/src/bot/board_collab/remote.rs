@@ -59,10 +59,6 @@ pub fn prepare_remote(
         (crate::api::WsHost::remote_cards(host)).and_then(|hub| hub.card(to.node, to.thread));
     let to_bot = card.as_ref().is_some_and(|c| c.bot_id.is_some());
     let (cursor, internal) = run_standing(host, from_thread, from_run);
-    let cursor = cursor.map(|at| match internal {
-        true => at,
-        false => for_asker(host, from_thread, from_run, to.thread, &at),
-    });
     let follows = cursor
         .as_ref()
         .is_some_and(|at| !at.is_root() || at.hop > 0);
@@ -139,6 +135,7 @@ fn admit_there(
         outdated: !to.keeps_count,
         unknown: false,
         not_started: false,
+        answer_run: None,
     };
     let shown_in = conversation_behind(host, from_thread);
     let external = crate::bot::capabilities::is_external_boundary(host, from_thread);
@@ -670,12 +667,16 @@ pub(crate) async fn take_result(
             changed |= !flow.halted;
             flow.halted = true;
         }
-        if result.not_started
-            && let Some(machine) = (f.ledger.flows.iter_mut().flat_map(|f| f.hops.iter_mut()))
-                .find(|h| h.delivery == request.delivery)
-                .and_then(|h| h.machine.as_mut())
+        if let Some(machine) = (f.ledger.flows.iter_mut().flat_map(|f| f.hops.iter_mut()))
+            .find(|h| h.delivery == request.delivery)
+            .and_then(|h| h.machine.as_mut())
         {
-            machine.not_started = true;
+            machine.not_started = result.not_started;
+            machine.answer_run.clone_from(&result.run_id);
+            let said = result.from_name.as_deref();
+            machine.name =
+                (machine.name.take()).or_else(|| said.map(goat2_secret_redaction::redact_text));
+            changed = true;
         }
         (
             changed,

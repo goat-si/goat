@@ -1,7 +1,7 @@
 //! What a wait takes, what Stop leaves alone, and how a request ends in a conversation that goes silent.
 
 use goat2_contracts::{ClientFrame, LogEvent, ThreadId};
-use goat2_host::api::{McpHost, SurfaceResult, WsHost};
+use goat2_host::api::{McpHost, WsHost};
 use goat2_host::bot::board_collab;
 use goat2_host::engine::EngineEvent;
 use goat2_host_mcp_dispatch::HostMcp as _;
@@ -10,7 +10,7 @@ use serde_json::json;
 use super::common::{asked, results, within};
 use super::world::{World, eventually, ok, outcome};
 
-async fn stop(w: &World, thread: &ThreadId) {
+pub async fn stop(w: &World, thread: &ThreadId) {
     let card = board_collab::list(&w.host, thread).exchanges.remove(0);
     let stop: ClientFrame = serde_json::from_value(json!({"type":"bot_exchange_action","reqId":thread,"clientRequestId":thread,"threadId":thread,"exchangeId":card.exchange_id,"action":"stop"})).unwrap();
     w.host.command(stop).await.unwrap();
@@ -59,27 +59,6 @@ async fn a_wait_by_thread_brings_the_result_once() {
     let told = format!("{waited:?}").contains("It costs 42.");
     let woken = within(4, || !results(&w, &a).is_empty()).await;
     assert!(told != woken, "told {told}, woken {woken}");
-}
-
-/// B works in one run for two exchanges. The person stops the first one.
-#[tokio::test]
-async fn stop_leaves_the_request_of_another_exchange_alone() {
-    let w = World::new().await;
-    let (a, b, c) = w.bots();
-    asked(&w, &a, &b).await;
-    w.person(&c, "is it in stock").await;
-    ok(&w.send(&w.caller(&c).await, &b, "look up the stock").await);
-    w.finish(&c, "I asked Scout.").await;
-    w.read(&b, "look up the stock").await;
-    let run = w.active_run(&b);
-    assert_eq!(board_collab::list(&w.host, &c).exchanges.len(), 1);
-    stop(&w, &a).await;
-    w.settle().await;
-    assert_eq!(
-        w.active_run(&b),
-        run,
-        "Stop ended the work of the other exchange"
-    );
 }
 
 /// B reached its usage limit and is then archived.
@@ -235,7 +214,7 @@ async fn an_archived_bot_ends_a_queued_request() {
     assert!(within(10, || !results(&w, &a).is_empty()).await);
 }
 
-/// B works for A. C only told it something in passing. Stop ends B's run.
+/// B works for A. C only told it something in passing. Stop ends B's run, and B still reads the note.
 #[tokio::test]
 async fn a_note_does_not_keep_stopped_work_alive() {
     use goat2_contracts::BotMessagePurposeKnown as Purpose;
@@ -247,43 +226,13 @@ async fn a_note_does_not_keep_stopped_work_alive() {
         .send_for(&w.caller(&c).await, &b, Purpose::Status, "the shop is open")
         .await);
     w.finish(&c, "Told.").await;
+    stop(&w, &a).await;
+    assert!(
+        within(5, || w.active_run(&b).is_none()).await,
+        "the stopped work goes on, card {:?}",
+        w.leg_states(&a)
+    );
     w.read(&b, "the shop is open").await;
-    stop(&w, &a).await;
-    assert!(
-        within(5, || w.active_run(&b).is_none()).await,
-        "the stopped work goes on, card {:?}",
-        w.leg_states(&a)
-    );
-}
-
-/// B already answered C, and still works for A. Stop ends B's run.
-#[tokio::test]
-async fn an_answered_request_does_not_keep_stopped_work_alive() {
-    use goat2_contracts::BotMessagePurposeKnown as Purpose;
-    let w = World::new().await;
-    let (a, b, c) = w.bots();
-    asked(&w, &a, &b).await;
-    w.person(&c, "is it in stock").await;
-    ok(&w.send(&w.caller(&c).await, &b, "look up the stock").await);
-    w.finish(&c, "I asked Scout.").await;
-    w.read(&b, "look up the stock").await;
-    ok(&w
-        .send_for(&w.caller(&b).await, &c, Purpose::Answer, "It is in stock.")
-        .await);
-    w.read(&c, "It is in stock.").await;
-    w.settle().await;
-    let answered = goat2_contracts::BotExchangeLegState::Answered;
-    assert_eq!(
-        w.leg_states(&c),
-        [answered],
-        "the answer belongs to the bot that asked"
-    );
-    stop(&w, &a).await;
-    assert!(
-        within(5, || w.active_run(&b).is_none()).await,
-        "the stopped work goes on, card {:?}",
-        w.leg_states(&a)
-    );
 }
 
 /// The wait by thread moves to the background when the person writes.
@@ -324,40 +273,4 @@ async fn a_wait_by_thread_in_the_background_brings_the_result_once() {
         })
         .collect();
     assert_eq!(keys.len(), 1, "{keys:?}");
-}
-
-/// B starts a worker while it works for A and C. The person stops A's exchange.
-#[tokio::test]
-async fn stop_leaves_the_worker_of_a_shared_run() {
-    let w = World::new().await;
-    let (a, b, c) = w.bots();
-    asked(&w, &a, &b).await;
-    w.person(&c, "is it in stock").await;
-    ok(&w.send(&w.caller(&c).await, &b, "look up the stock").await);
-    w.finish(&c, "I asked Scout.").await;
-    w.read(&b, "look up the stock").await;
-    let started = w
-        .host
-        .mcp()
-        .thread_start(
-            &w.caller(&b).await,
-            goat2_host::api::thread_start_input("count the stock"),
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = started else {
-        panic!("{started:?}")
-    };
-    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
-    w.caller(&worker).await;
-    let run = w.active_run(&worker);
-    stop(&w, &a).await;
-    w.settle().await;
-    assert_eq!(
-        w.active_run(&worker),
-        run,
-        "Stop ended the worker the other exchange needs"
-    );
-    // Nobody needs it any more once the other exchange is stopped too.
-    stop(&w, &c).await;
-    eventually("the worker ends", || w.active_run(&worker).is_none()).await;
 }

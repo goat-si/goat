@@ -24,6 +24,8 @@ mod results;
 mod routines;
 #[path = "bot_exchange/stops_and_waits.rs"]
 mod stops_and_waits;
+#[path = "bot_exchange/two_askers.rs"]
+mod two_askers;
 #[path = "bot_exchange/wakes.rs"]
 mod wakes;
 #[path = "bot_exchange/world.rs"]
@@ -218,9 +220,12 @@ async fn workers_of_two_bots_are_counted() {
     w.person(&b, "watch the prices").await;
     let wa = worker_of(&w, &w.caller(&a).await, "collect prices").await;
     let wb = worker_of(&w, &w.caller(&b).await, "check prices").await;
-    let (ca, cb) = (w.caller(&wa).await, w.caller(&wb).await);
+    let ca = w.caller(&wa).await;
     ok(&w.send(&ca, &wb, "hop one").await);
+    // It waits for the end of what the worker does for its own bot.
+    w.finish(&wb, "Checked.").await;
     w.read(&wb, "hop one").await;
+    let cb = w.caller(&wb).await;
     ok(&w.send(&cb, &wa, "hop two").await);
     w.read(&wa, "hop two").await;
     ok(&w.send(&ca, &wb, "hop three").await);

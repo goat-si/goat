@@ -97,16 +97,18 @@ fn taken_by(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Vec<InputAcce
     Some(given.cloned().collect())
 }
 
-/// What `run` of `thread`, which stands at `at`, works for besides: a person's own message, else a request of another
-/// exchange. What the run sets up is for that too, so it outlives a stop of the exchange `at` is in.
-pub(super) fn beside(host: &Host, thread: &ThreadId, run: &RunId, at: &Cursor) -> Option<Cursor> {
-    if at.is_root() {
-        return None;
+/// The person's own work that `run` of `thread`, which stands at `at`, carries besides, if any. What the run sets up is for
+/// that too, so it outlives a stop of the exchange.
+pub(super) fn persons_work(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    at: &Cursor,
+) -> Option<Cursor> {
+    match at.is_root() {
+        true => None,
+        false => person_in_log(host, thread, run),
     }
-    person_in_log(host, thread, run).or_else(|| {
-        let inputs = inputs_of(host, thread, run);
-        with_flows(host, |f| (false, f.ledger.other_work(&inputs, &at.flow))).0
-    })
 }
 
 /// Where a run of a thread that is no bot's stands when its cause is not known. All such runs since a person last wrote
@@ -117,7 +119,7 @@ fn ordinary_work(host: &Host, thread: &ThreadId) -> Option<Cursor> {
     }
     let lines = host.store().read_after(thread, 0).ok()?;
     let written = lines.iter().rev().find_map(|line| match &line.event {
-        LogEvent::InputAccepted(i) if starts_afresh(i) => Some(i.input_id.as_str()),
+        LogEvent::InputAccepted(i) if written_by_person(i) => Some(i.input_id.as_str()),
         _ => None,
     });
     // A bot on another machine launched it, and no person has written here since: it goes on with that bot's exchange.
@@ -259,7 +261,7 @@ pub fn work_started(host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &
         return;
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let person = run.and_then(|run| beside(host, thread, run, &at));
+    let person = run.and_then(|run| persons_work(host, thread, run, &at));
     with_flows(host, |f| {
         (f.ledger.start_work(work, at, thread, person, now_ms), ())
     });

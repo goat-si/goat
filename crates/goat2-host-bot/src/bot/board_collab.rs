@@ -342,10 +342,7 @@ pub fn prepare_about(
     if !super::runtime::installed(host) {
         return Ok(None);
     }
-    let mut standing = run_standing(host, from_thread, from_run);
-    if let (Some(at), false) = (&standing.0, standing.1) {
-        standing.0 = Some(for_asker(host, from_thread, from_run, to_thread, at));
-    }
+    let standing = run_standing(host, from_thread, from_run);
     let message = Message {
         from_thread,
         from_run,
@@ -355,21 +352,6 @@ pub fn prepare_about(
         about,
     };
     prepare_from(host, &message, standing)
-}
-
-/// Where a message to `to_thread` belongs that a run standing at `at` sends. A run can work on requests of several
-/// exchanges. What it tells one asker belongs to the request of that asker.
-fn for_asker(
-    host: &Host,
-    thread: &ThreadId,
-    run: &RunId,
-    to_thread: &ThreadId,
-    at: &Cursor,
-) -> Cursor {
-    let inputs = origin::inputs_of(host, thread, run);
-    with_flows(host, |f| (false, f.ledger.asked_by(&inputs, to_thread, at)))
-        .0
-        .unwrap_or_else(|| at.clone())
 }
 
 /// A message about to be sent.
@@ -774,7 +756,7 @@ fn worker_started(host: &Host, thread: &ThreadId, worker: &ThreadId, by_item: &s
         false => Visibility::Conversation,
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let person = (cursor.as_ref()).and_then(|at| origin::beside(host, thread, &run, at));
+    let person = (cursor.as_ref()).and_then(|at| origin::persons_work(host, thread, &run, at));
     with_flows(host, |f| {
         (
             f.ledger
@@ -802,7 +784,7 @@ fn worker_reported(host: &Host, thread: &ThreadId, worker: &ThreadId, input: &In
         hop: found.hop,
         parent: found.parent.clone(),
     });
-    // The exchange was stopped, and the worker was for other work too: that still gets its report.
+    // The exchange was stopped, and the worker was the person's too: they still get its report.
     let stopped =
         (at.as_ref()).is_some_and(|at| with_flows(host, |f| (false, f.ledger.is_withdrawn(at))).0);
     if stopped && let Some(person) = &found.person {
@@ -899,8 +881,8 @@ fn hidden_input(f: &Flows, input: &InputId) -> Option<bool> {
 }
 
 /// Whether `input` may go into the turn of `run`. Hidden work would hide the answer of a visible run, and the answer to a
-/// visible request would stay hidden in an internal run, so each waits for a run of its own. A person's own message may
-/// always go in: the host sees to it that it gets its reply.
+/// visible request would stay hidden in an internal run, so each waits for a run of its own. So does visible work for
+/// someone else ([ledger::WorksFor]). A person's own message may always go in: the host sees to it that it gets its reply.
 pub(crate) fn may_join(host: &Host, run: &RunId, input: &InputId) -> bool {
     let internal = is_internal_run(host, run);
     with_flows(host, |f| {
@@ -911,7 +893,11 @@ pub(crate) fn may_join(host: &Host, run: &RunId, input: &InputId) -> bool {
             Some(false) => !internal,
             None => true,
         };
-        (false, joins)
+        let one_asker = match (f.ledger.works_for(input), f.ledger.run_works_for(run)) {
+            (Some(new), Some(known)) => new == known,
+            _ => true,
+        };
+        (false, joins && one_asker)
     })
     .0
 }
@@ -920,6 +906,7 @@ pub(crate) fn may_join(host: &Host, run: &RunId, input: &InputId) -> bool {
 pub(crate) fn batch_len(host: &Host, inputs: &[InputId]) -> usize {
     with_flows(host, |f| {
         let mut kind = None;
+        let mut works_for = None;
         let other = inputs.iter().position(|input| {
             // Work of a stopped exchange is about to be taken back ([actions::withdraw]).
             if f.ledger.withdrawn(input) {
@@ -928,7 +915,10 @@ pub(crate) fn batch_len(host: &Host, inputs: &[InputId]) -> usize {
             let hidden = hidden_input(f, input);
             let differs = kind.is_some() && hidden.is_some() && kind != hidden;
             kind = kind.or(hidden);
-            differs
+            let whom = f.ledger.works_for(input);
+            let elsewhere = works_for.is_some() && whom.is_some() && works_for != whom;
+            works_for = works_for.take().or(whom);
+            differs || elsewhere
         });
         (false, other.unwrap_or(inputs.len()))
     })

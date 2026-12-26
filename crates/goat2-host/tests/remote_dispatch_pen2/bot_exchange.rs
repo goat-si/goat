@@ -9,21 +9,21 @@ use goat2_contracts::{
 };
 use goat2_host::api::WsHost as _;
 
-struct Pair {
-    a: PeerNodeHarness,
-    b: PeerNodeHarness,
+pub(super) struct Pair {
+    pub(super) a: PeerNodeHarness,
+    pub(super) b: PeerNodeHarness,
     /// The conversation of the main bot on each machine.
-    bot_a: ThreadId,
-    bot_b: ThreadId,
+    pub(super) bot_a: ThreadId,
+    pub(super) bot_b: ThreadId,
 }
 
-fn main_bot(host: &Host) -> ThreadId {
+pub(super) fn main_bot(host: &Host) -> ThreadId {
     (host.bots().into_iter().find(|b| b.role == BotRole::Main))
         .unwrap()
         .session_thread_id
 }
 
-async fn pair() -> Pair {
+pub(super) async fn pair() -> Pair {
     let peer = |node| make_peer_with(node, &["peer-a", "peer-b"], manual_script(), |_| {});
     let (a, b) = (peer("peer-a").await, peer("peer-b").await);
     delegation_delivery::connect(&a, &b);
@@ -31,7 +31,7 @@ async fn pair() -> Pair {
     Pair { a, b, bot_a, bot_b }
 }
 
-async fn until(what: &str, done: impl Fn() -> bool) {
+pub(super) async fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(
@@ -42,7 +42,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-async fn person(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) {
+pub(super) async fn person(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) {
     let frame = serde_json::json!({
         "type": "send_input", "reqId": text, "clientRequestId": text, "threadId": thread, "text": text, "mode": "followup"
     });
@@ -51,7 +51,7 @@ async fn person(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) {
 }
 
 /// A run of `thread` was given `text`.
-async fn reads(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) -> Caller {
+pub(super) async fn reads(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) -> Caller {
     until(&format!("{thread} reads {text}"), || {
         peer.fake.calls().into_iter().any(|call| match call {
             FakeCall::Turn {
@@ -67,7 +67,7 @@ async fn reads(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) -> Caller 
     wait_for_active_caller(&peer.host, &peer.fake, thread).await
 }
 
-async fn send(
+pub(super) async fn send(
     from: &PeerNodeHarness,
     caller: &Caller,
     to: (&str, &ThreadId),
@@ -89,7 +89,7 @@ fn reason(result: &SurfaceResult) -> String {
     }
 }
 
-fn card(peer: &PeerNodeHarness, thread: &ThreadId) -> Option<BotExchangeSummary> {
+pub(super) fn card(peer: &PeerNodeHarness, thread: &ThreadId) -> Option<BotExchangeSummary> {
     (peer
         .host
         .store()
@@ -103,7 +103,7 @@ fn card(peer: &PeerNodeHarness, thread: &ThreadId) -> Option<BotExchangeSummary>
     })
 }
 
-async fn act(
+pub(super) async fn act(
     peer: &PeerNodeHarness,
     thread: &ThreadId,
     action: BotExchangeActionKnown,
@@ -302,7 +302,7 @@ fn a_reaches_b_by(p: &Pair, link: Link) {
     }));
 }
 
-async fn leg_when(
+pub(super) async fn leg_when(
     peer: &PeerNodeHarness,
     thread: &ThreadId,
     state: BotExchangeLegState,
@@ -314,7 +314,7 @@ async fn leg_when(
     card(peer, thread).unwrap()
 }
 
-fn inputs_with(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) -> usize {
+pub(super) fn inputs_with(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) -> usize {
     (peer.host.store().read_after(thread, 0).unwrap().iter())
         .filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains(text)))
         .count()

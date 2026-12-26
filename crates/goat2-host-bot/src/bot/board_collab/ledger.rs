@@ -206,6 +206,9 @@ pub struct Remote {
     /// It was taken from the queue there before a run took it.
     #[serde(default)]
     pub not_started: bool,
+    /// The run there that gave the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_run: Option<RunId>,
 }
 
 /// A request that came from another machine.
@@ -301,11 +304,20 @@ pub struct InternalWorker {
     /// Kept here because the worker can outlive its flow.
     #[serde(default, skip_serializing_if = "Visibility::is_internal")]
     pub visibility: Visibility,
-    /// What the starting run worked for besides: a person's own message, or a request of another exchange. The worker is for
-    /// that when the exchange `flow` is in was stopped.
+    /// The person's own work that the starting run carried too. The worker is theirs when the exchange is stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<Cursor>,
     pub at_ms: i64,
+}
+
+/// Whom visible work is done for. A run works for one of them at a time, besides what a person writes to it. Otherwise its
+/// answer, its count and a stop of one exchange would reach another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorksFor {
+    /// The person of this conversation: what follows from their own messages and routines.
+    Person,
+    /// The conversation that asked in this exchange, when it is known.
+    Asker(String, Option<ThreadId>),
 }
 
 /// The place an input or a run has in an exchange.
@@ -1193,57 +1205,66 @@ impl Ledger {
         besides.as_ref().is_some_and(|at| !self.is_withdrawn(at))
     }
 
-    /// Where a run with `inputs` stands without the work of stopped exchanges. None: it works for nothing else.
-    pub fn left_after_stop(&self, inputs: &[InputId]) -> Option<Cursor> {
-        self.other_work(inputs, "")
-    }
-
-    /// The open work among `inputs` outside the exchange `but` and outside every stopped one. A note asks for nothing, and an
-    /// answered request needs nothing more.
-    pub fn other_work(&self, inputs: &[InputId], but: &str) -> Option<Cursor> {
-        let elsewhere = |flow: &str| flow != but && !self.is_stopped(flow);
-        let requests = (self.flows.iter().filter(|f| elsewhere(&f.id))).flat_map(|flow| {
-            (flow.hops.iter())
-                .filter(|h| h.input.as_ref().is_some_and(|i| inputs.contains(i)))
-                .filter(|h| !h.is_note() && h.answered.is_none())
-                .map(|h| Cursor {
-                    flow: flow.id.clone(),
-                    hop: h.hop,
-                    parent: match h.carried {
-                        true => h.parent.clone(),
-                        false => Some(h.delivery.clone()),
-                    },
-                })
-        });
-        let placed = (self.inputs.iter())
-            .filter(|p| inputs.contains(&p.id) && elsewhere(&p.at.flow))
-            .map(|p| p.at.clone());
-        requests.chain(placed).max_by_key(|at| at.hop)
-    }
-
-    /// The open request among `inputs` that `asker` made in another exchange than the one `at` stands in, where `asker` made
-    /// none. Within one exchange the place never moves, or its count would drop.
-    pub fn asked_by(&self, inputs: &[InputId], asker: &ThreadId, at: &Cursor) -> Option<Cursor> {
-        let asked = |flow: &Flow| {
-            (flow.hops.iter())
-                .filter(|h| !h.carried && !h.is_note() && h.asked_from() == Some(asker))
-                .filter(|h| h.input.as_ref().is_some_and(|i| inputs.contains(i)))
-                .max_by_key(|h| h.sent_at_ms)
-                .cloned()
+    /// Whom `input` is worked on for, when a person can see that work. None: it stands in no exchange, as a person's own
+    /// message, or it is hidden.
+    pub fn works_for(&self, input: &InputId) -> Option<WorksFor> {
+        let hop = (self.flows.iter())
+            .flat_map(|f| f.hops.iter().map(move |h| (f, h)))
+            .find(|(_, h)| h.input.as_ref() == Some(input));
+        let (flow, parent) = match hop {
+            Some((flow, h)) if h.carried => (flow.id.as_str(), h.parent.as_deref()),
+            Some((flow, h)) => (flow.id.as_str(), Some(h.delivery.as_str())),
+            None => {
+                let at = &self.inputs.iter().find(|p| &p.id == input)?.at;
+                (at.flow.as_str(), at.parent.as_deref())
+            }
         };
-        if (self.flows.iter()).any(|f| f.id == at.flow && asked(f).is_some()) {
-            return None;
+        (!self.is_internal(flow)).then(|| self.asker_of(flow, parent))
+    }
+
+    /// Who asked for the work that stands at `parent` of `flow`. An answer goes on with the work its request was made for.
+    fn asker_of(&self, flow: &str, parent: Option<&str>) -> WorksFor {
+        let hops = self
+            .flows
+            .iter()
+            .filter(|f| f.id == flow)
+            .flat_map(|f| &f.hops);
+        let known: Vec<&Hop> = hops.collect();
+        let mut at = parent;
+        // As long as the exchange at most. The bound ends a damaged one.
+        for _ in 0..=known.len() {
+            let Some(delivery) = at else {
+                break;
+            };
+            let Some(hop) = known.iter().find(|h| h.delivery == delivery) else {
+                return WorksFor::Asker(flow.to_owned(), None);
+            };
+            if !hop.answers && !hop.carried {
+                return WorksFor::Asker(flow.to_owned(), hop.asked_from().cloned());
+            }
+            let request = known
+                .iter()
+                .find(|h| Some(&h.delivery) == hop.parent.as_ref());
+            at = match hop.answers {
+                true => request.and_then(|h| h.parent.as_deref()),
+                false => hop.parent.as_deref(),
+            };
         }
-        (self.flows.iter())
-            .filter(|f| f.id != at.flow && !f.visibility.is_internal() && !self.is_stopped(&f.id))
-            .filter_map(|f| Some((f, asked(f)?)))
-            .filter(|(_, h)| !h.answers && h.answered.is_none())
-            .max_by_key(|(_, h)| h.sent_at_ms)
-            .map(|(f, h)| Cursor {
-                flow: f.id.clone(),
-                hop: h.hop,
-                parent: Some(h.delivery),
-            })
+        match flow.starts_with(ROOT_PREFIX) {
+            true => WorksFor::Person,
+            false => WorksFor::Asker(flow.to_owned(), None),
+        }
+    }
+
+    /// Whom the run `run` works for so far.
+    pub fn run_works_for(&self, run: &RunId) -> Option<WorksFor> {
+        let hops = (self.flows.iter().flat_map(|f| &f.hops))
+            .filter(|h| h.taken_by.as_ref() == Some(run))
+            .filter_map(|h| h.input.as_ref());
+        let placed = (self.inputs.iter())
+            .filter(|p| p.taken_by.as_ref() == Some(run))
+            .map(|p| &p.id);
+        hops.chain(placed).find_map(|input| self.works_for(input))
     }
 
     /// The machines that got work of the exchange `id`.

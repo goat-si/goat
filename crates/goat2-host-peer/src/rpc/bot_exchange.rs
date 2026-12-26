@@ -1,7 +1,7 @@
 //! What two machines tell each other about a bot-to-bot conversation ([crate::peer::MESH_CAP_BOT_EXCHANGE]). The receiver
 //! keeps its own record and never lowers a count because of what a peer says.
 
-use goat2_contracts::{BotMessagePurposeKnown, ThreadId};
+use goat2_contracts::{BotMessagePurposeKnown, RunId, ThreadId};
 use serde::{Deserialize, Serialize};
 
 /// Longest answer that travels. The rest is read in the thread.
@@ -46,6 +46,9 @@ pub struct PeerExchangeResult {
     pub request_id: String,
     /// The thread that worked on it.
     pub thread_id: ThreadId,
+    /// The name of its bot, or its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
     pub answered: bool,
     /// The bot sent the result itself, as a message.
     #[serde(default)]
@@ -58,6 +61,9 @@ pub struct PeerExchangeResult {
     /// The message or item the text is from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// The run the text is from. A wait for the next reply of the thread tells by it whether it has the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
     #[serde(default)]
     pub truncated: bool,
     /// Why there is no answer.
