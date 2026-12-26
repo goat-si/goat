@@ -40,12 +40,13 @@ pub(crate) const SNAPSHOT_STALE_LIMIT: Duration = Duration::from_secs(15);
 
 fn default_push_relay_url(data_dir: &Path) -> Option<String> {
     let node = pen_node(data_dir);
-    let channel = match node.channel {
-        goat2_mesh::pen::PenChannel::Release => "release",
-        goat2_mesh::pen::PenChannel::Dev => "dev",
+    let ch = if node.channel == goat2_mesh::pen::PenChannel::Dev {
+        "dev"
+    } else {
+        "release"
     };
     let allowed = goat2_host_mesh::phones::allowed_relays(node.channel);
-    goat2_host_core::push::config::default_pen_push_relay(&node.dir, &allowed, channel)
+    goat2_host_core::push::config::default_pen_push_relay(&node.dir, &allowed, ch)
 }
 
 /// Resolves push relay config from `GOAT2_PUSH_RELAY_URL`, `push-relay.json`, or channel default.
@@ -54,37 +55,26 @@ pub fn push_relay_config(
     allow_default: bool,
 ) -> Option<goat2_host_core::push::config::PushRelayConfig> {
     goat2_host_core::push::config::PushRelayConfig::load_with_default(data_dir, || {
-        allow_default
-            .then(|| default_push_relay_url(data_dir))
-            .flatten()
+        allow_default.then(|| default_push_relay_url(data_dir))?
     })
 }
 
-struct GuardedPenCredentials {
-    data_dir: PathBuf,
-    pen_home: PathBuf,
-    allow_default: bool,
-    base_url: String,
-    account_override: Option<String>,
-}
+struct GuardedPenCreds(PathBuf, bool, String, Option<String>);
 
-impl goat2_host_ports::push::doorbell::CredentialSource for GuardedPenCredentials {
+impl goat2_host_ports::push::doorbell::CredentialSource for GuardedPenCreds {
     fn load(
         &self,
     ) -> Result<
         goat2_host_core::push::credentials::PushCredentials,
         goat2_host_core::push::credentials::CredError,
     > {
+        let pen_home = pen_node(&self.0).dir;
         goat2_host_core::push::config::PushRelayConfig::load_guarded_credentials(
-            &self.data_dir,
-            &self.pen_home,
-            &self.base_url,
-            self.account_override.as_deref(),
-            || {
-                self.allow_default
-                    .then(|| default_push_relay_url(&self.data_dir))
-                    .flatten()
-            },
+            &self.0,
+            &pen_home,
+            &self.2,
+            self.3.as_deref(),
+            || self.1.then(|| default_push_relay_url(&self.0))?,
         )
     }
 }
@@ -95,17 +85,13 @@ pub fn push_relay_for_server(
     allow_default: bool,
 ) -> Option<goat2_host_ports::push::doorbell::Relay> {
     let cfg = push_relay_config(data_dir, allow_default)?;
-    let creds = GuardedPenCredentials {
-        data_dir: data_dir.to_path_buf(),
-        pen_home: pen_node(data_dir).dir,
+    let creds = Arc::new(GuardedPenCreds(
+        data_dir.to_path_buf(),
         allow_default,
-        base_url: cfg.base_url.clone(),
-        account_override: cfg.account_override.clone(),
-    };
-    Some(goat2_host_ports::push::doorbell::Relay {
-        cfg,
-        creds: Arc::new(creds),
-    })
+        cfg.base_url.clone(),
+        cfg.account_override.clone(),
+    ));
+    Some(goat2_host_ports::push::doorbell::Relay { cfg, creds })
 }
 
 /// Where this machine's phones send push requests: resolved relay and this node's entitlement account.
