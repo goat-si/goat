@@ -17,8 +17,11 @@ pub(crate) const MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_SSE_ID_BYTES: usize = 4 * 1024;
 /// Maximum byte length of a single SSE `event:` field name.
 pub(crate) const MAX_SSE_EVENT_NAME_BYTES: usize = 256;
-/// Bounded queue capacity for background-pumped SSE events.
+/// Bounded queue capacity (event count) for background-pumped SSE events.
 pub(crate) const PUMP_CHANNEL_CAPACITY: usize = 256;
+/// Bounded aggregate queued payload bytes for background-pumped SSE events (32 MiB) so a slow
+/// consumer cannot accumulate `PUMP_CHANNEL_CAPACITY * MAX_EVENT_BYTES` (~4 GiB) in memory.
+pub(crate) const PUMP_MAX_QUEUED_BYTES: usize = 32 * 1024 * 1024;
 
 /// One dispatched event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,9 +242,13 @@ impl SseStream {
 /// the TS SDK's subscription does) and a silence bound counts from the last bytes received,
 /// comments and keep-alives included (the helper's `onActivity` timer, opencode2/runtime.ts:322-327),
 /// whether or not the consumer is polling. Dropping it stops the task and closes the connection.
+type QueuedEvent = Result<(SseEvent, tokio::sync::OwnedSemaphorePermit), HttpError>;
+
 pub(crate) struct PumpedEvents {
-    events: tokio::sync::mpsc::Receiver<Result<SseEvent, HttpError>>,
+    events: tokio::sync::mpsc::Receiver<QueuedEvent>,
     task: tokio::task::JoinHandle<()>,
+    #[cfg(test)]
+    byte_budget: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for PumpedEvents {
@@ -255,7 +262,19 @@ impl PumpedEvents {
     /// bound, `Some(Err(_))` on a failed connection, `None` when the server ended the stream.
     /// Nothing follows an error.
     pub(crate) async fn next(&mut self) -> Option<Result<SseEvent, HttpError>> {
-        self.events.recv().await
+        match self.events.recv().await {
+            Some(Ok((event, permit))) => {
+                drop(permit);
+                Some(Ok(event))
+            }
+            Some(Err(error)) => Some(Err(error)),
+            None => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn available_byte_budget(&self) -> usize {
+        self.byte_budget.available_permits()
     }
 }
 
@@ -309,22 +328,31 @@ impl SseStream {
     }
 
     /// Drain this stream on a background task with a silence bound counted from the last bytes
-    /// received (None = no bound) and a bounded queue of [PUMP_CHANNEL_CAPACITY] events. See
-    /// [PumpedEvents].
+    /// received (None = no bound) and bounded count ([PUMP_CHANNEL_CAPACITY]) plus aggregate byte
+    /// ([PUMP_MAX_QUEUED_BYTES]) backpressure. See [PumpedEvents].
     pub(crate) fn pump(self, silence: Option<std::time::Duration>) -> PumpedEvents {
-        self.pump_with_capacity(silence, PUMP_CHANNEL_CAPACITY)
+        self.pump_with_bounds(silence, PUMP_CHANNEL_CAPACITY, PUMP_MAX_QUEUED_BYTES)
     }
 
-    pub(crate) fn pump_with_capacity(
+    pub(crate) fn pump_with_bounds(
         mut self,
         silence: Option<std::time::Duration>,
         capacity: usize,
+        max_queued_bytes: usize,
     ) -> PumpedEvents {
+        let budget_cap = max_queued_bytes.clamp(1, u32::MAX as usize);
+        let budget = Arc::new(tokio::sync::Semaphore::new(budget_cap));
+        #[cfg(test)]
+        let byte_budget = Arc::clone(&budget);
         let (tx, events) = tokio::sync::mpsc::channel(capacity.max(1));
         let task = tokio::spawn(async move {
             loop {
                 while let Some(event) = self.ready.pop_front() {
-                    if tx.send(Ok(event)).await.is_err() {
+                    let charge = event_queued_bytes(&event).min(budget_cap) as u32;
+                    let Ok(permit) = budget.clone().acquire_many_owned(charge).await else {
+                        return;
+                    };
+                    if tx.send(Ok((event, permit))).await.is_err() {
                         return;
                     }
                 }
@@ -338,8 +366,22 @@ impl SseStream {
                 }
             }
         });
-        PumpedEvents { events, task }
+        PumpedEvents {
+            events,
+            task,
+            #[cfg(test)]
+            byte_budget,
+        }
     }
+}
+
+fn event_queued_bytes(event: &SseEvent) -> usize {
+    event
+        .data
+        .len()
+        .saturating_add(event.event.len())
+        .saturating_add(event.id.as_deref().map_or(0, str::len))
+        .max(1)
 }
 
 #[cfg(test)]

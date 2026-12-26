@@ -203,6 +203,8 @@ async fn pumped_streams_count_silence_from_raw_bytes_and_end_cleanly() {
 async fn sse_pump_bounds_queue_and_delivers_all_events_in_order() {
     use axum::body::Body;
     use axum::response::Response;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     let total = 32usize;
@@ -227,7 +229,7 @@ async fn sse_pump_bounds_queue_and_delivers_all_events_in_order() {
         .sse_strict(Request::get("/burst"))
         .await
         .unwrap()
-        .pump_with_capacity(Some(Duration::from_secs(5)), 2);
+        .pump_with_bounds(Some(Duration::from_secs(5)), 2, 1024);
 
     for i in 0..total {
         let ev = pumped
@@ -239,6 +241,79 @@ async fn sse_pump_bounds_queue_and_delivers_all_events_in_order() {
         assert_eq!(ev.id.as_deref(), Some("shared"));
     }
     assert!(pumped.next().await.is_none());
+
+    // Slow-consumer variable-size test: large events saturate the byte budget well below the
+    // count limit (capacity = 256) and still make forward progress without deadlock as drained.
+    let emitted = Arc::new(AtomicUsize::new(0));
+    let emitted_srv = Arc::clone(&emitted);
+    let large_payload = "x".repeat(4096);
+    let app2 = axum::Router::new().route(
+        "/large-stream",
+        get(move || {
+            let emitted_srv = Arc::clone(&emitted_srv);
+            let large_payload = large_payload.clone();
+            async move {
+                let stream = futures_util::stream::unfold(0usize, move |idx| {
+                    let emitted_srv = Arc::clone(&emitted_srv);
+                    let large_payload = large_payload.clone();
+                    async move {
+                        if idx >= 12 {
+                            return None;
+                        }
+                        emitted_srv.fetch_add(1, Ordering::SeqCst);
+                        // Alternating small and large payloads (including > byte budget) prove
+                        // byte-bounded backpressure never deadlocks on single oversized events.
+                        let chunk = if idx % 2 == 0 {
+                            format!("data: {{\"i\":{idx},\"pad\":\"{large_payload}\"}}\n\n")
+                        } else {
+                            format!("data: {{\"i\":{idx}}}\n\n")
+                        };
+                        Some((
+                            Ok::<_, std::io::Error>(axum::body::Bytes::from(chunk)),
+                            idx + 1,
+                        ))
+                    }
+                });
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }
+        }),
+    );
+    let base2 = serve(app2).await;
+    let http2 = Http::new(&base2, None).unwrap();
+    // High count cap (256), tight byte cap (2048 B < 4096 B event) proves byte budget saturates
+    // under a slow consumer before draining, clamps per-event charge safely without deadlocking,
+    // and delivers all 12 events in order as the consumer drains.
+    let mut pumped2 = http2
+        .sse_strict(Request::get("/large-stream"))
+        .await
+        .unwrap()
+        .pump_with_bounds(Some(Duration::from_secs(5)), 256, 2048);
+
+    // Wait for the background pump task to saturate the byte budget on the first large event.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while pumped2.available_byte_budget() > 0 && tokio::time::Instant::now() < deadline {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        pumped2.available_byte_budget(),
+        0,
+        "byte budget must saturate while slow consumer holds unread large event"
+    );
+
+    for i in 0..12usize {
+        let ev = pumped2
+            .next()
+            .await
+            .expect("variable-size event")
+            .expect("valid variable-size event");
+        assert_eq!(ev.json().unwrap()["i"], i);
+    }
+    assert!(pumped2.next().await.is_none());
+    assert_eq!(pumped2.available_byte_budget(), 2048);
+    assert_eq!(emitted.load(Ordering::SeqCst), 12);
 }
 
 /// A body stream that yields each chunk after its delay (ms).
