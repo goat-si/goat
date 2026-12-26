@@ -438,6 +438,9 @@ async fn session(
     mesh: &MeshParts,
     pen_seen: Option<&Arc<tokio::sync::Notify>>,
 ) -> Result<String, String> {
+    if host.this_machine().is_none() {
+        return Err("this machine's identity is not known yet".into());
+    }
     let mut first_watch = watch_snapshots(node).await.map_err(|e| e.to_string())?;
     let first = first_watch
         .snapshots

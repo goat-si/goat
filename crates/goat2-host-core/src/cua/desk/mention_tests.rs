@@ -25,6 +25,7 @@ fn issue_4443_mentioned_app_admitted_in_respects_person_authoring_revokes_and_ex
             source: None,
             request_hash: None,
             model_override: None,
+            quoted_message: None,
             starts_run: true,
         })
     };
@@ -51,6 +52,7 @@ fn issue_4443_mentioned_app_admitted_in_respects_person_authoring_revokes_and_ex
             source: None,
             request_hash: None,
             model_override: None,
+            quoted_message: None,
             starts_run: true,
         })
     };
@@ -262,6 +264,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -302,6 +305,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -329,7 +333,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
     );
     assert_eq!(admitted_err.code(), "computer_use_driver_missing");
 
-    // 2. Unmentioned app on the same scheduled wake STILL requires approval.
+    // 2. An app nobody mentioned needs no card either in full access (owner 2026-12-26).
     let unmentioned_err = engine
         .call(
             mk_ctx(&tid_a, &run2),
@@ -337,10 +341,11 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
             serde_json::json!({"bundle_id": "com.apple.iCal"}),
         )
         .await
-        .expect_err("unmentioned app must ask");
-    assert_eq!(unmentioned_err.code(), "app_needs_approval");
+        .expect_err("no driver attached");
+    assert_eq!(unmentioned_err.code(), "computer_use_driver_missing");
 
-    // 3. Different thread (tid_b) on a scheduled wake does NOT inherit tid_a's mention!
+    // 3. A mention belongs to its own thread: tid_b does not get tid_a's (its full access admits the
+    //    app without one).
     crate::core::commands::ask(&host, &tid_b, |tx| {
         Msg::Input(
             NewInput {
@@ -359,6 +364,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -374,8 +380,8 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
             serde_json::json!({"bundle_id": "com.anysphere.sand"}),
         )
         .await
-        .expect_err("other thread must ask");
-    assert_eq!(other_err.code(), "app_needs_approval");
+        .expect_err("no driver attached");
+    assert_eq!(other_err.code(), "computer_use_driver_missing");
 
     // 4. Explicit revoke via HostDesk::revoke durably strips mention admission on tid_a!
     desk.revoke(&tid_a, "com.anysphere.sand").unwrap();
@@ -463,6 +469,7 @@ fn issue_4443_compaction_never_resurrects_revoked_mention_in_multi_app_or_non_re
         source: None,
         request_hash: None,
         model_override: None,
+        quoted_message: None,
         starts_run: true,
     });
     let (rev_open_a, rev_res_a) = mk_revoke("com.example.AppA");
@@ -505,6 +512,7 @@ fn issue_4443_compaction_never_resurrects_revoked_mention_in_multi_app_or_non_re
         source: None,
         request_hash: None,
         model_override: None,
+        quoted_message: None,
         starts_run: true,
     });
     let (rev_open_2, rev_res_2) = mk_revoke("com.example.AppA");

@@ -352,6 +352,25 @@ pub struct PullRequestRef {
     pub number: NonZeroU32,
 }
 
+impl PullRequestRef {
+    /// The check of every client frame that names a pull request.
+    pub fn is_valid(&self) -> bool {
+        let valid_host = !self.host.is_empty()
+            && self.host.trim() == self.host
+            && self.host.len() <= 512
+            && !self.host.chars().any(char::is_control)
+            && !self.host.contains(['/', '@', '?', '#', '\\']);
+        let valid_repo = self.repository.len() <= 2048
+            && !self.repository.chars().any(char::is_control)
+            && self.repository.split('/').count() >= 2
+            && self
+                .repository
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != ".." && part == part.trim());
+        valid_host && valid_repo
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestMergeQueueRemoval {

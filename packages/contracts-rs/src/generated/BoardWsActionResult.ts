@@ -13,6 +13,7 @@ import type { BoardStatusResult } from "./BoardStatusResult.ts";
 import type { BoardSummary } from "./BoardSummary.ts";
 import type { BoardThreadBoards } from "./BoardThreadBoards.ts";
 import type { BoardWakeResult } from "./BoardWakeResult.ts";
+import type { BotRooms } from "./BotRooms.ts";
 
 /**
  * Answer to a `board_action` (`commandResult.value.boardAction`), tagged like the action.
@@ -21,4 +22,4 @@ export type BoardWsActionResult = { "action": "channel", result: BoardChannelRes
 /**
  * Absent when the owner never created a board.
  */
-summary?: BoardSummary, } | { "action": "list_for_thread", result: BoardThreadBoards, } | { "action": "join_thread", result: BoardJoinResult, } | { "action": "status", result: BoardStatusResult, } | { "action": "wake", result: BoardWakeResult, };
+summary?: BoardSummary, } | { "action": "list_for_thread", result: BoardThreadBoards, } | { "action": "list_bot_rooms", result: BotRooms, } | { "action": "join_thread", result: BoardJoinResult, } | { "action": "status", result: BoardStatusResult, } | { "action": "wake", result: BoardWakeResult, };

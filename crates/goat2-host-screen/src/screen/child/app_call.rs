@@ -187,7 +187,7 @@ impl CellState<'_> {
                 if method.is_effecting() {
                     landed.locked().insert(call_id);
                 }
-                let fresh_read = fresh_window_read(method, &args);
+                let fresh_read = screen::app_port::fresh_window_read(method, &args);
                 let target_id = accepted
                     .as_ref()
                     .and_then(|r| r.get("id"))
@@ -352,18 +352,4 @@ impl CellState<'_> {
         record_screen_call(actions, &frame, &response, call_started);
         Ok(Flow::Continue)
     }
-}
-
-/// A desktop read that walks the window again: a full, depth-limited or diff read. A page of an
-/// earlier read (`after`, `within`) shows nothing new, and a query read shows only its hits, so
-/// neither lifts a cell's halt.
-pub(super) fn fresh_window_read(method: screen::app_port::AppMethod, args: &Value) -> bool {
-    matches!(
-        method,
-        screen::app_port::AppMethod::GetAccessibilityTree
-            | screen::app_port::AppMethod::GetWindowState
-    ) && ["after", "within", "withinBase", "query"]
-        .iter()
-        .all(|key| args.get(*key).is_none())
-        && args.get("mode").and_then(Value::as_str) != Some("query")
 }

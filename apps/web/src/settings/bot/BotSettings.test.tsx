@@ -85,7 +85,7 @@ function mount(transport: Transport, props: Partial<Parameters<typeof BotSetting
   ));
   renderWith(props.botId ?? null);
   cleanup = () => { act(() => root.unmount()); host.remove(); };
-  return { host, client, onSelectBot, onOpenSettings, onBotDeleted, rerender: renderWith };
+  return { host, client, onSelectBot, onOpenSettings, onBotDeleted, rerender: renderWith, away: () => act(() => root.render(null)) };
 }
 
 async function mountFake(botId: string | null = null) {
@@ -642,6 +642,33 @@ for (const order of ["bot-first", "result-first"] as const) {
     rerender("scout");
     expect(cardOf(host, "Identity")!.querySelector<HTMLInputElement>('input[aria-label="Name"]')!.value).toBe("Scout draft");
     expect(cardOf(host, "Instructions")!.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Draft rules");
+  });
+
+  it("keeps unsaved edits when the page is left, and names a newer version before replacing it", async () => {
+    const { host, transport, subId, away, rerender } = mountManual("scout");
+    const name = () => cardOf(host, "Identity")!.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    const rules = () => cardOf(host, "Instructions")!.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => setValue(name(), "Scout draft"));
+    act(() => setValue(rules(), "Draft rules"));
+    away();
+    expect(host.textContent).toBe("");
+    rerender("scout");
+    expect(name().value).toBe("Scout draft");
+    expect(rules().value).toBe("Draft rules");
+    expect(button(cardOf(host, "Instructions")!, "Save")).not.toBeNull();
+
+    act(() => transport.emit({ type: "bot_changed", subId, bot: { ...SCOUT, instructions: "Written elsewhere" } }));
+    const instructions = cardOf(host, "Instructions")!;
+    expect(rules().value).toBe("Draft rules");
+    expect(instructions.textContent).toContain("This changed while you were writing.");
+    expect(button(instructions, "Replace with mine")).not.toBeNull();
+    // The other card has nothing newer.
+    expect(button(cardOf(host, "Identity")!, "Save")).not.toBeNull();
+    act(() => button(instructions, "Use the new version")!.click());
+    expect(rules().value).toBe("Written elsewhere");
+    away();
+    rerender("scout");
+    expect(rules().value).toBe("Written elsewhere");
   });
 
   it("lets the Archived section collapse even while an archived bot is selected", async () => {

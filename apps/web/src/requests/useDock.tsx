@@ -44,6 +44,8 @@ export function useComposerDock(input: {
   machine?: MachineRef;
   /** Where typed answers are kept across a remount when the thread's machine is not passed for routing (P1-04.1). */
   draftScope?: string | null;
+  /** The composer draft store key of the person's message, whose quote stays with it. */
+  messageDraftKey?: string | null;
   openRequests: ReadonlyArray<RequestOpened>;
   requestItems: Readonly<Record<string, TurnItem>>;
   /** The thread has lines before the loaded ones (a request's item may be there). */
@@ -84,6 +86,7 @@ export function useComposerDock(input: {
     // A remote thread's id can repeat on another machine: its typed answers are kept under both (node id, stable).
     draftScope: kept?.key ?? null,
     keptDraftKey: kept?.draftKey ?? null,
+    messageDraftKey: input.messageDraftKey ?? null,
     openRequests: live ? input.openRequests : [],
     requestItems: live ? input.requestItems : {},
     draft: input.draft,

@@ -39,19 +39,91 @@ export interface StoredReadState {
   readonly firstSeenAnswers?: Record<string, string> | undefined;
   readonly readMarks?: Record<string, string> | undefined;
 }
+/** Maximum off-page/settled readPositions entries retained in UiState when hostReadState is true (P1-1). */
+export const MAX_READ_POSITIONS = 100;
+
+/** Keeps at most the `max` newest entries (JS object insertion order) of a readPositions map. */
+export function capReadPositions(
+  positions: Record<string, ReadPosition> | undefined,
+  max = MAX_READ_POSITIONS,
+): Record<string, ReadPosition> | undefined {
+  if (!positions) return positions;
+  const keys = Object.keys(positions);
+  if (keys.length <= max) return positions;
+  const kept: Record<string, ReadPosition> = {};
+  for (const key of keys.slice(-max)) {
+    const val = positions[key];
+    if (val !== undefined) kept[key] = val;
+  }
+  return kept;
+}
+
+export interface PrunedReadStateOptions {
+  readonly hostReadState?: boolean;
+  /** True when the host card already reflects or supersedes this local read position. */
+  readonly isConfirmedByHost?: (id: string, pos: ReadPosition) => boolean;
+  /** True when a live loaded card still needs this local read override (exempt from the settled cap). */
+  readonly isPendingLiveRead?: (id: string, pos: ReadPosition) => boolean;
+  readonly maxReadPositions?: number;
+}
+
 /**
- * After a full card sync: the stored read state without threads the host no longer sends, and without the old readMarks
- * map (nothing reads it); null when nothing changes.
+ * After a full card sync: the stored read state without threads the host no longer sends, without the old readMarks
+ * map (nothing reads it), and when `hostReadState` is true without host-confirmed `readPositions` (plus an LRU cap
+ * on excess non-pending entries); null when nothing changes.
  */
-export function prunedReadState(st: StoredReadState, known: (id: string) => boolean): Required<StoredReadState> | null {
-  const gone = [st.readPositions, st.firstSeenAnswers].flatMap((m) => (m ? Object.keys(m).filter((id) => !known(id)) : []));
-  if (gone.length === 0 && Object.keys(st.readMarks ?? {}).length === 0) return null;
-  const without = <V,>(map: Record<string, V> | undefined): Record<string, V> => {
-    const out = { ...map };
-    for (const id of gone) delete out[id];
-    return out;
-  };
-  return { readPositions: without(st.readPositions), firstSeenAnswers: without(st.firstSeenAnswers), readMarks: {} };
+export function prunedReadState(
+  st: StoredReadState,
+  known: (id: string) => boolean,
+  options?: PrunedReadStateOptions,
+): Required<StoredReadState> | null {
+  const hostRead = options?.hostReadState === true;
+  const maxPos = options?.maxReadPositions ?? MAX_READ_POSITIONS;
+  const posInput = st.readPositions ?? {};
+  const firstInput = st.firstSeenAnswers ?? {};
+  let changed = Object.keys(st.readMarks ?? {}).length > 0;
+
+  const firstSeenAnswers: Record<string, string> = {};
+  for (const [id, val] of Object.entries(firstInput)) {
+    if (known(id)) firstSeenAnswers[id] = val;
+    else changed = true;
+  }
+
+  const keptPositions: Array<[string, ReadPosition, boolean]> = [];
+  for (const [id, pos] of Object.entries(posInput)) {
+    if (!known(id)) {
+      changed = true;
+      continue;
+    }
+    if (hostRead && options?.isConfirmedByHost?.(id, pos)) {
+      changed = true;
+      continue;
+    }
+    const pendingLive = hostRead && (options?.isPendingLiveRead?.(id, pos) ?? false);
+    keptPositions.push([id, pos, pendingLive]);
+  }
+
+  // Enforce the LRU cap only on non-pending entries when hostReadState is true (live unconfirmed reads stay exempt).
+  let readPositions: Record<string, ReadPosition>;
+  if (hostRead) {
+    const nonPendingCount = keptPositions.reduce((n, [, , pending]) => n + (pending ? 0 : 1), 0);
+    let dropNonPending = Math.max(0, nonPendingCount - maxPos);
+    if (dropNonPending > 0) changed = true;
+    readPositions = {};
+    for (const [id, pos, pending] of keptPositions) {
+      if (!pending && dropNonPending > 0) {
+        dropNonPending -= 1;
+        continue;
+      }
+      readPositions[id] = pos;
+    }
+  } else {
+    readPositions = {};
+    for (const [id, pos] of keptPositions) readPositions[id] = pos;
+  }
+
+  if (!changed) return null;
+  return { readPositions, firstSeenAnswers, readMarks: {} };
 }
 
 /** A remembered answer matches the card's: its key, or the excerpt itself as older builds stored it. */

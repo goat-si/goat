@@ -6,11 +6,13 @@ struct GoatBotQueuedEdit: Equatable {
     let fileCount: Int
     /// The words the edit started from. Another device may change them meanwhile.
     let original: String
+    /// Shown while the words change. The computer keeps it with the message.
+    var quote: GoatQuotedMessage?
 }
 
 extension GoatBotFullViewModel {
     func beginQueuedEdit(_ row: GoatBotChatRow) {
-        queuedEdit = GoatBotQueuedEdit(rowID: row.id, fileCount: row.attachments.count, original: row.text)
+        queuedEdit = GoatBotQueuedEdit(rowID: row.id, fileCount: row.attachments.count, original: row.text, quote: row.quotedText.quote)
         composerText = row.draftText(namingMachine: true)
         requestComposerFocusForCustomAnswer()
     }
@@ -37,23 +39,25 @@ extension GoatBotFullViewModel {
         }
         guard queued.text == edit.original else {
             // Said once. Sending again replaces the other device's words.
-            queuedEdit = GoatBotQueuedEdit(rowID: edit.rowID, fileCount: queued.attachments.count, original: queued.text)
+            queuedEdit = GoatBotQueuedEdit(rowID: edit.rowID, fileCount: queued.attachments.count, original: queued.text, quote: queued.quotedText.quote)
             banner = BotL10n.queuedEditConflict(GoatL10n.activeLocale)
             return
         }
         guard ComposerSecretState.shared.allowsText(text, in: secretScope) else { return }
         guard modelSwitchState.queuedActionsInFlight.insert(edit.rowID).inserted else { return }
         defer { modelSwitchState.queuedActionsInFlight.remove(edit.rowID) }
+        // A quote written in the text by an earlier build stays above the changed words.
+        let changedText = queued.quotedText.replacingBody(text)
         let captured = generation, typed = composerText
         do {
             try await service.editQueued(
-                botID: canonicalServiceBotID(for: bot), chatID: chatID, inputID: edit.rowID, text: text
+                botID: canonicalServiceBotID(for: bot), chatID: chatID, inputID: edit.rowID, text: changedText
             )
             guard captured == generation else { return }
             replaceRows(rows.map { row in
                 guard row.id == edit.rowID else { return row }
                 var changed = row
-                changed.text = text
+                changed.text = changedText
                 return changed
             })
             guard queuedEdit == edit else { return }

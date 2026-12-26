@@ -221,6 +221,7 @@ pub fn slim_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::In
     input.text = String::new();
     input.attachments = Vec::new();
     input.context_records = Vec::new();
+    input.quoted_message = None;
     input.client_request_id = String::new();
     input
 }
@@ -675,6 +676,7 @@ pub mod fixture {
             request_hash: None,
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         })
     }
 

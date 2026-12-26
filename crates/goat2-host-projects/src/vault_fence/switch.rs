@@ -6,13 +6,15 @@
 use std::net::TcpListener as StdListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::SystemTime;
 
+use goat2_engine_api::vault_fence::hide_left_folders;
 use goat2_host_kit::net::{PortGuard, bind_exclusive};
 use goat2_host_kit::settings::SettingsStore;
 use tokio::net::TcpListener;
 
 use super::fence::{AskChosen, FenceConfig, VaultFence};
-use super::{VAULT_FENCE_READY, programs::Programs};
+use super::{VAULT_FENCE_READY, policy::PRIVATE_STARTS, programs::Programs};
 
 /// The fence that is installed in this process, None while the setting is off.
 pub fn current() -> Option<Arc<VaultFence>> {
@@ -61,6 +63,7 @@ fn everywhere(change: Change<'_>) {
 /// What a host did before it had a runtime.
 struct Early {
     fence: Arc<VaultFence>,
+    made: SystemTime,
     /// The main port, when the system chose it.
     listener: Option<(StdListener, PortGuard)>,
 }
@@ -83,6 +86,7 @@ fn start_early_in(place: &Place, config: FenceConfig, port: u16) -> Option<Early
     if !settings.get().vault_fence_enabled && !is_on_unread(&settings, &config.data_dir) {
         return None;
     }
+    let made = SystemTime::now();
     let fence = VaultFence::new(config);
     // Bound now, because the login shell must not reach the port that this host serves on later.
     let listener = (port == 0).then(bind_without_runtime).and_then(|bound| {
@@ -98,7 +102,11 @@ fn start_early_in(place: &Place, config: FenceConfig, port: u16) -> Option<Early
     fence.record_settings();
     place(Change::Install(&fence));
     fence.prepare();
-    Some(Early { fence, listener })
+    Some(Early {
+        fence,
+        made,
+        listener,
+    })
 }
 
 /// A port chosen by the system, as [bind_exclusive] binds it. Its runtime starts no thread and ends here.
@@ -124,6 +132,11 @@ fn is_on_unread(settings: &SettingsStore, data_dir: &Path) -> bool {
         .is_ok_and(|file| file["settings"]["vaultFenceEnabled"] == true)
 }
 
+/// Whether a person can turn the fence on here.
+pub fn is_offered() -> bool {
+    VAULT_FENCE_READY || current().is_some()
+}
+
 /// Listen on the main port, deny it to fenced agents, and keep the fence in step with the setting from now on. Without
 /// [VAULT_FENCE_READY] this is [bind_exclusive]. Call it once this host holds its data folder.
 pub fn serve(
@@ -141,6 +154,24 @@ pub fn serve(
     serve_in(Arc::new(everywhere), config, early, port, settings)
 }
 
+/// Private folders of a host that ended without removing them. This one, which holds the data folder, made its own after
+/// `started`.
+fn remove_left_folders(data_dir: &Path, started: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(data_dir.join(PRIVATE_STARTS)) else {
+        return;
+    };
+    // The time of a file can be some milliseconds behind the clock, or whole seconds coarse. What an earlier host made just
+    // before stays hidden, and goes the next time.
+    let long_enough = std::time::Duration::from_secs(5);
+    for entry in entries.flatten() {
+        let is_left = (entry.metadata().and_then(|meta| meta.modified()))
+            .is_ok_and(|at| at + long_enough < started);
+        if is_left && let Err(error) = std::fs::remove_dir_all(entry.path()) {
+            tracing::warn!(%error, "a private folder of an earlier run was not removed");
+        }
+    }
+}
+
 fn serve_in(
     place: Place,
     config: FenceConfig,
@@ -148,6 +179,13 @@ fn serve_in(
     port: u16,
     settings: &SettingsStore,
 ) -> Result<(TcpListener, PortGuard), String> {
+    hide_left_folders();
+    remove_left_folders(
+        &config.data_dir,
+        early
+            .as_ref()
+            .map_or_else(SystemTime::now, |early| early.made),
+    );
     let (fence, held) = early.map_or((None, None), |early| (Some(early.fence), early.listener));
     let bound = match held.filter(|_| port == 0) {
         Some((listener, guard)) => {

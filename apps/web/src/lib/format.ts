@@ -1,19 +1,21 @@
 import { uiText, type UiTextKey } from "./uiText.ts";
 import { uiDateTimeFormat } from "../uiDateTime.ts";
 
+type TextLocale = Parameters<typeof uiDateTimeFormat>[1];
+
 // Times as the boards show them: "3:41 PM" today, "Yesterday", else "Nov 26", in the UI language ("오후 3:41", "어제",
-// "11월 26일" in Korean).
-export function shortTime(iso: string | null, now: Date): string {
+// "11월 26일" in Korean). A component passes the language it renders in, so a change of language is a change of input.
+export function shortTime(iso: string | null, now: Date, locale?: TextLocale): string {
   if (!iso) return "";
   const d = new Date(iso);
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(now) - day(d)) / 86400000);
-  if (diff === 0) return clock(iso);
-  if (diff === 1) return uiText("time.yesterday");
-  return uiDateTimeFormat({ month: "short", day: "numeric" }).format(d);
+  if (diff === 0) return clock(iso, locale);
+  if (diff === 1) return uiText("time.yesterday", undefined, locale);
+  return uiDateTimeFormat({ month: "short", day: "numeric" }, locale).format(d);
 }
-export function clock(iso: string): string {
-  return uiDateTimeFormat({ hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+export function clock(iso: string, locale?: TextLocale): string {
+  return uiDateTimeFormat({ hour: "numeric", minute: "2-digit" }, locale).format(new Date(iso));
 }
 type DurationPart = readonly [count: number, unit: "h" | "m" | "s"];
 

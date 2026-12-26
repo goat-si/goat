@@ -31,6 +31,11 @@ public final class ThreadDetailViewModel {
     public var draftText: String = "" {
         didSet { persistDraft() }
     }
+    /// The message the next one quotes. It is part of the draft.
+    public internal(set) var composerQuote: GoatQuotedMessage? {
+        didSet { if composerQuote != oldValue { persistDraft() } }
+    }
+    let quoteReveal = GoatQuoteReveal()
     @ObservationIgnored var composerMentions = ComposerMentionText()
     public var sendErrorMessage: String?
     /// Each increase asks the thread screen to dismiss the keyboard (RN `collapseComposer`).

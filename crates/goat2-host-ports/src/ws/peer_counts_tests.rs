@@ -124,6 +124,7 @@ fn peer_thread_counts_copy_no_card() {
         client_request_id: "k_q".into(),
         starts_run: false,
         model_override: None,
+        quoted_message: None,
     });
     store.append(&ThreadId::new("t1"), vec![queued]).unwrap();
     store.cards_calls.store(0, Ordering::SeqCst);

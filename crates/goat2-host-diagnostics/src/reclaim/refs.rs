@@ -173,8 +173,14 @@ impl<'a> Search<'a> {
         &mut self,
         path: &Path,
         own: Option<&'a str>,
-        stack: &mut Vec<(PathBuf, Option<&'a str>)>,
+        brain_dir: Option<&Path>,
+        stack: &mut Vec<(PathBuf, Option<&'a str>, Option<PathBuf>)>,
     ) -> io::Result<()> {
+        if let Some(brain) = brain_dir
+            && is_ephemeral_brain_path(brain, path)
+        {
+            return Ok(());
+        }
         let meta = std::fs::symlink_metadata(path)?;
         if meta.is_dir() {
             // Tool output and an agent's scratch files say nothing about who owns a conversation.
@@ -185,7 +191,7 @@ impl<'a> Search<'a> {
                 let entry = entry?;
                 // A record can name a conversation by its file name alone.
                 self.scan(entry.file_name().as_encoded_bytes(), own);
-                stack.push((entry.path(), own));
+                stack.push((entry.path(), own, brain_dir.map(Path::to_path_buf)));
             }
             return Ok(());
         }
@@ -199,6 +205,32 @@ impl<'a> Search<'a> {
             self.read(file, own)
         }
     }
+}
+
+/// Ephemeral brain subtrees/duplicates strictly anchored under `profile/brain/<uuid>/` that hold
+/// tool output overflow, task logs, temp media, or chunked copies of transcripts. Authoritative
+/// conversation references live in `conversations/<uuid>.db`, `brain/<uuid>/.system_generated/subagents/`,
+/// `brain/<uuid>/.system_generated/messages/`, `brain/<uuid>/.system_generated/logs/transcript.jsonl`,
+/// and `threads/`/`deleted-threads/`.
+fn is_ephemeral_brain_path(brain: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(brain) else {
+        return false;
+    };
+    let parts: Vec<_> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    matches!(
+        parts.as_slice(),
+        [".tempmediaStorage"]
+            | [".system_generated", "steps"]
+            | [".system_generated", "tasks"]
+            | [".system_generated", "logs", "chunks"]
+            | [".system_generated", "logs", "transcript_full.jsonl"]
+    )
 }
 
 /// Looks for the names of the conversations `asked` about, each given with the profile it is in: the
@@ -225,8 +257,8 @@ pub(super) fn mentioned(
         found: HashSet::new(),
         by: HashMap::new(),
     };
-    // Each with the conversation in question whose file it is.
-    let mut stack: Vec<(PathBuf, Option<&str>)> = Vec::new();
+    // Each with the conversation in question whose file it is, and optional anchored brain dir.
+    let mut stack: Vec<(PathBuf, Option<&str>, Option<PathBuf>)> = Vec::new();
     for entry in std::fs::read_dir(data_dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -237,7 +269,7 @@ pub(super) fn mentioned(
             kind.is_file() && !SKIP.iter().any(|skip| name.starts_with(skip))
         };
         if wanted {
-            stack.push((entry.path(), None));
+            stack.push((entry.path(), None, None));
         }
     }
     for profile in profiles {
@@ -246,7 +278,7 @@ pub(super) fn mentioned(
             let name = entry.file_name().to_string_lossy().into_owned();
             let list = SKIP_LISTS.iter().any(|list| name.starts_with(list));
             if entry.file_type()?.is_file() && !list {
-                stack.push((entry.path(), None));
+                stack.push((entry.path(), None, None));
             }
         }
         for folder in ["brain", "conversations"] {
@@ -263,15 +295,18 @@ pub(super) fn mentioned(
                 let own = name
                     .get(..36)
                     .and_then(|id| asked.get(&(profile.clone(), id.to_owned())));
-                stack.push((entry.path(), own.map(|(_, id)| id.as_str())));
+                let path = entry.path();
+                let brain_dir = (folder == "brain" && super::areas::is_conversation_id(&name))
+                    .then(|| path.clone());
+                stack.push((path, own.map(|(_, id)| id.as_str()), brain_dir));
             }
         }
     }
-    while let Some((path, own)) = stack.pop() {
+    while let Some((path, own, brain_dir)) = stack.pop() {
         if stop() {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
-        match search.visit(&path, own, &mut stack) {
+        match search.visit(&path, own, brain_dir.as_deref(), &mut stack) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 return Err(io::Error::other(format!("{}: {e}", path.display())));
             }

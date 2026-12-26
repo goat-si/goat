@@ -64,6 +64,20 @@ Host=gpu-box
         parse_opencodex_role_from_json("{\"link\":{\"role\":\"child\"}}"),
         Some(OpenCodexRole::Child)
     );
+    assert_eq!(
+        parse_opencodex_role_from_json(
+            "(node:1234) ExperimentalWarning: test\n{\"schemaVersion\":1,\"runtimeRole\":\"client\"}\n"
+        ),
+        Some(OpenCodexRole::Child)
+    );
+    assert_eq!(
+        parse_opencodex_role_from_json("\x1b[33mnotice\x1b[0m\n{\"link\":{\"role\":\"home\"}}\n"),
+        Some(OpenCodexRole::Home)
+    );
+    assert_eq!(
+        parse_opencodex_role_from_json("{\"runtimeRole\":\"standalone\"}"),
+        None
+    );
 
     let probe = "\
 REC\tPATH\t/home/u/.local/bin:/usr/bin\n\

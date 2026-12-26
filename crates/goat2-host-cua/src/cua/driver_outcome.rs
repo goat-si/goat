@@ -641,6 +641,10 @@ pub fn normalize_driver_effect(structured: &mut Value) {
     let Some(map) = structured.as_object_mut() else {
         return;
     };
+    if activation_proven(map) {
+        map.insert("effect".into(), Value::String("confirmed".into()));
+        return;
+    }
     if str_of(map.get("effect")) != Some("none") {
         return;
     }
@@ -654,6 +658,29 @@ pub fn normalize_driver_effect(structured: &mut Value) {
     };
     map.insert("driver_effect".into(), Value::String("none".into()));
     map.insert("effect".into(), Value::String(effect.into()));
+}
+
+/// The pinned macOS driver checks a `bring_to_front` itself and says so with `status: "activated"`,
+/// `activated: true` and a `bring_to_front_*_verified` code, but sends no `effect`. An effect it does
+/// send always wins.
+fn activation_proven(reply: &Map<String, Value>) -> bool {
+    !reply.contains_key("effect")
+        && str_of(reply.get("status")) == Some("activated")
+        && is_true(reply.get("activated"))
+        && str_of(reply.get("code"))
+            .is_some_and(|code| code.starts_with("bring_to_front_") && code.ends_with("_verified"))
+}
+
+/// Whether the system took a `bring_to_front` request whose result the driver could not verify, as
+/// it answers while a sheet or dialog of the app holds the focus.
+pub(crate) fn activation_accepted_unverified(tool: &str, structured: Option<&Value>) -> bool {
+    tool == "bring_to_front"
+        && structured.and_then(Value::as_object).is_some_and(|reply| {
+            is_true(reply.get("request_accepted"))
+                && str_of(reply.get("code")).is_some_and(|code| {
+                    code.starts_with("bring_to_front_") && code.ends_with("_unverified")
+                })
+        })
 }
 
 fn safety_value(safety: &ActionOutcomeSafety) -> Value {
