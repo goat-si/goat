@@ -219,6 +219,7 @@ describe("new bot pin offer (A3)", () => {
     // Not pinned silently.
     expect(hostPins(client)).not.toContain(botId);
     expect(offer.textContent).toContain("Pin Helper?");
+    expect(qa(offer, '[data-v1] [data-slot="button"]')).toHaveLength(2);
 
     await click(q(offer, "[data-pin-suggestion-accept]"), "Pin");
     const done = await waitFor(() => q(container, '[data-pin-suggestion="pinned"]'), "the pin");
@@ -226,6 +227,7 @@ describe("new bot pin offer (A3)", () => {
     expect(store.get().pinSuggestion).toBeNull();
     expect(done.getAttribute("role")).toBe("status");
     expect(done.textContent).toContain("Helper is pinned.");
+    expect(q(done, '[data-v1] [data-slot="button"]')?.textContent).toBe("Undo");
 
     await click([...done.querySelectorAll("button")].find((b) => b.textContent === "Undo") ?? null, "Undo");
     await waitFor(() => !hostPins(client).includes(botId ?? ""), "the pin to go");

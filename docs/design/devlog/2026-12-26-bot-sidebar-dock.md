@@ -54,3 +54,11 @@ At `ceb20a0bee`, a 168 px sidebar left 28 px of editable width beside Clear. In 
 The focused BotSidebar, AppConnectionsDialog and deferredSurface Vitest run passed 54 tests. The five browser suites above passed 34 tests, including the stronger minimum-width assertion. Five additional Chromium checks passed in English light and Korean dark and on touch. A simulated expired connector drove the real deferred watcher. The grid showed one 7 px attention dot, which disappeared when the connector recovered. Both “Revi” and “검색어” fit beside Clear without horizontal scrolling.
 
 NOT RUN: full repository checks and opt-in CI for this CSS and test follow-up.
+
+## Shared button styles in production
+
+On `af1b812314`, Chromium against `vite preview` after `pnpm --filter @goat2/web build` showed browser-default 2 px outset borders and no corner radius on Clear search, Not now, Pin and Undo. The shared CSS was loaded but scoped to descendants of `[data-v1]`. The affected buttons sat outside that scope in `apps/web/src/bot-home/BotSidebar.tsx:148–167,223–225`.
+
+Applied the existing V1Boundary only to the affected actions. Two regression assertions failed on the parent before the fix. The focused BotSidebar, MainSurfacesPolish, BotSidebarPinnedWidth and BotSidebarSignals Vitest run then passed all 44 tests. Rebuilt and checked all four controls in English light and Korean dark against the same buttons inside the shared style scope. Clear search measured 28 px high with a 10 px radius, and the pin actions measured 24 px high with a 6 px radius. Both pin offers fit at 168 px.
+
+NOT RUN: full suite and opt-in CI for this scoped styling fix.

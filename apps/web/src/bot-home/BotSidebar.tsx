@@ -10,6 +10,7 @@ import { useClient, useHostContext, useHostSelector } from "../host/HostProvider
 import { botThreadKey } from "../host/cardSelectors.ts";
 import type { BotRowData } from "../host/store.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { V1Boundary } from "../V1Boundary.tsx";
 import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 import * as P from "../paper/parts.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -147,7 +148,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
   const pinOffer = confirmed ? (
     <div role="status" data-pin-suggestion="pinned" className="bh-offer bh-card" data-done="">
       <span className="bh-offer-text">{fillCopy(copy.suggestPinned, { name: confirmed.name })}</span>
-      <Button size="xs" variant="outline" onClick={() => { setJustPinned(null); void unpin(confirmed.botId); }}>{copy.undo}</Button>
+      <V1Boundary style={{ display: "contents" }}>
+        <Button size="xs" variant="outline" onClick={() => { setJustPinned(null); void unpin(confirmed.botId); }}>{copy.undo}</Button>
+      </V1Boundary>
       <button type="button" className="bh-icon-btn" data-small="" aria-label={copy.close} onClick={() => setJustPinned(null)}><ClearIcon /></button>
     </div>
   ) : offered && !pinned.includes(offered.botId) ? (
@@ -159,13 +162,13 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           {copy.suggestPinBody}
         </span>
       </div>
-      <div className="bh-offer-actions">
+      <V1Boundary className="bh-offer-actions">
         <Button size="xs" variant="ghost-muted" onClick={() => setUi({ pinSuggestion: null })}>{copy.suggestPinNotNow}</Button>
         <Button size="xs" variant="outline" data-pin-suggestion-accept="" onClick={() => {
           const id = offered.botId;
           void pin(id).then((ok) => { if (ok) { setUi({ pinSuggestion: null }); setJustPinned(id); } });
         }}><PinGlyph off={false} />{copy.pin}</Button>
-      </div>
+      </V1Boundary>
     </section>
   ) : null;
 
@@ -222,7 +225,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           ) : searching && !empty ? (
             <div role="status" data-bot-search-empty="" className="bh-message">
               <p>{copy.searchNoMatch}</p>
-              <Button size="sm" variant="outline" data-bot-search-empty-clear="" onClick={() => { setQuery(""); searchInput.current?.focus(); }}>{copy.clearSearch}</Button>
+              <V1Boundary style={{ display: "contents" }}>
+                <Button size="sm" variant="outline" data-bot-search-empty-clear="" onClick={() => { setQuery(""); searchInput.current?.focus(); }}>{copy.clearSearch}</Button>
+              </V1Boundary>
             </div>
           ) : loading ? (
             <div role="status" aria-busy="true" data-bot-roster-state="loading">
