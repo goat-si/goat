@@ -20,11 +20,14 @@ browser. Asked for by the owner on 2026-12-26.
   and is screened. A frame of another site inside a local page stays screened on the desktop and covered in the headless
   browser, which cannot read it.
 - **A filled secret wins over the setting.** The desktop marks the tab, the thread, the origin and the value right before it
-  types, so no capture runs between the two. It remembers 4,096 values; past that every page is screened until the app quits. The mark lasts until the tab closes (tab) or the app quits (thread and
-  origin). The refusal of screenshots on a filled page did not change. The headless browser still refuses secret fills.
+  types, so no capture runs between the two. A capture looks for the values of every thread. The desktop remembers
+  4,096 values; past that it takes no screenshot, recording or PDF until the app quits, in any mode, because a value it
+  no longer knows could show. The mark lasts until the tab closes (tab) or the app quits (thread and origin). The refusal of screenshots on a filled page did not change. The headless browser still refuses secret fills.
 - **A known secret on any page brings screening back for that page.** On the desktop that is a value GOAT filled, shown in
   a page or a frame the setting leaves out. In the headless browser it is a value in use in the host (vault and handoff
-  values, tokens). A frame of another site in the headless browser cannot be read, so under `off` it is shown unchecked.
+  values, tokens). There, text that a stylesheet adds has no box to cover, so a page that shows a known secret that way
+  is refused in every mode. A frame that another process renders cannot be read, so under `off` it is covered while the
+  host has any secret in use.
 - **Read again after the pixels.** A setting, a page or a fill that changed during a capture voids it.
 - **A running recording goes private in the same turn** a fill starts or the setting changes, until its masks are in place.
 - **PDFs follow the same rule.** The document's own origin decides there too, and in the headless browser the page is
@@ -45,8 +48,13 @@ view was never masked.
   and the PDF secret that only a print stylesheet shows.
 - Independent review of `0d37983d56` found five P1 cases, all fixed after it: the PDF origin, the order of value and
   typing, text from stylesheets, the 250 ms a recording took to follow the setting, and values past the per-thread cap.
+- Independent review of `715a40eb7a` found three more P1 cases, all fixed after it with a failing test first: ordinary
+  looking values past the app-wide cap, a screenshot that looked only for its own thread's values, and stylesheet text
+  in headless screenshots. Two review rounds is the limit, so these last fixes had no independent review.
 - NOT RUN: iOS Simulator, Android device, a packaged desktop app, the full CI suite.
 
 ## Open gaps
 
-- Under `off`, the headless browser shows another site's frame without looking for known secrets in it.
+- The desktop does not read text that a stylesheet adds, in any mode. It did not before this setting either.
+- The headless case of a frame in another process is tested on the browser's document tree only: the Chrome used for the
+  tests renders such frames in the page's own process.

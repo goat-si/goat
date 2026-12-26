@@ -17,7 +17,7 @@ import type { ActionContext } from "./AutomationActions.ts";
 import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 
 const MAX_FILLED_SECRETS_PER_THREAD = 256;
-/** Values captures look for on every page. Past it, no page is left out of screening until the app restarts. */
+/** Values captures look for on every page. Past it no capture is taken until the app restarts. */
 const MAX_FILLED_VALUES = 4_096;
 
 const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
@@ -317,6 +317,7 @@ export function createSecretFence(): SecretFence {
       tab: filledValues.size > MAX_FILLED_VALUES || filledTabs.has(runtimeTabId) || (threadKey !== undefined && filledThreads.has(threadKey)),
       origins: filledOrigins,
       values: allFilledSecrets(),
+      forgot: filledValues.size > MAX_FILLED_VALUES,
     }),
 
     recordFill(input): void {

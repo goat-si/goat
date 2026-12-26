@@ -214,7 +214,7 @@ export const prepareCaptureRedaction = async (input: {
   readonly token?: string;
   /** Secrets previously filled on this thread; fields/text echoing them stay masked. */
   readonly filledSecrets?: ReadonlyArray<string>;
-  /** Frames the person's setting leaves unscreened. Never consulted while filledSecrets holds one. */
+  /** The person's setting and every value GOAT filled. It leaves no frame unscreened while filledSecrets holds one. */
   readonly exemption?: CaptureExemption | undefined;
   /** Non-sensitive subframes that navigated during an earlier capture attempt and must stay opaquely masked. */
   readonly documentSize?: { width: number; height: number };
@@ -229,7 +229,7 @@ export const prepareCaptureRedaction = async (input: {
   const key = `goat2CaptureRedaction${token}`;
   const hasFilledSecrets = Boolean(input.filledSecrets && input.filledSecrets.length > 0);
   const exemption = hasFilledSecrets ? undefined : input.exemption;
-  const filledSecrets = (): ReadonlyArray<string> => input.filledSecrets ?? exemption?.filled() ?? [];
+  const filledSecrets = (): ReadonlyArray<string> => [...new Set([...(input.filledSecrets ?? []), ...(input.exemption?.filled() ?? [])])];
   const keepHiddenFrames = new Set(hasFilledSecrets ? [] : (input.keepHiddenFrameIds ?? []));
   const refuse = (
     reason: PreviewCaptureRedactionError["reason"],
@@ -285,6 +285,10 @@ export const prepareCaptureRedaction = async (input: {
     });
   };
 
+  const refuseForgotten = (): void => {
+    if (input.exemption?.forgot()) throw refuse("mask-failed", new Error("GOAT filled more values than it can look for"));
+  };
+  refuseForgotten();
   if (exemption?.everything()) return unscreened(exemption, send, refuse);
 
   /** Held until cleanup: the cross-process iframes stay attached whatever observation or a recording does meanwhile. */
@@ -941,6 +945,7 @@ export const prepareCaptureRedaction = async (input: {
   return {
     verify: async () => {
       try {
+        refuseForgotten();
         await verifyFrames();
         refuseChangesWhileHiding();
         await waitForPaint();

@@ -343,6 +343,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       const documentOrigin = frameOrigin(tree.frameTree);
       const mode = printScreening(ref, documentOrigin);
       if (mode !== "off" && hasForeignFrame(tree.frameTree)) return refusal("redaction_refused", "The page embeds a frame from another site, which cannot be checked for secrets; it is not printed.");
+      if (exemptionOf(ref).forgot()) return refusal("redaction_refused", "GOAT filled more secrets than it can look for; restart GOAT to print again.");
       const unchecked = mode !== "full" && exemptionOf(ref).filled().length === 0;
       const holdsSecret = unchecked ? () => false : await printChecker(ref, mode === "full");
       if (typeof holdsSecret !== "function") return holdsSecret;
@@ -370,7 +371,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       if (afterOrigin !== origin || (await fenced(ref, afterOrigin))) return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
       const treeAfter = (await withTimeout(session.send("Page.getFrameTree", {}), TEXT_PROBE_TIMEOUT_MS)) as { frameTree?: PrintFrame } | null;
       const originAfter = frameOrigin(treeAfter?.frameTree);
-      const filledMeanwhile = unchecked && exemptionOf(ref).filled().length > 0;
+      const filledMeanwhile = (unchecked && exemptionOf(ref).filled().length > 0) || exemptionOf(ref).forgot();
       if (originAfter !== documentOrigin || printScreening(ref, originAfter) !== mode || filledMeanwhile) {
         return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
       }

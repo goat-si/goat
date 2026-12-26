@@ -171,6 +171,38 @@ describe("filled values", () => {
     for (let index = 300; index <= 4_096; index += 1) fill("value-number-" + String(index));
     assert.equal(exemption.frame("https://example.com"), false);
   });
+
+  it("past the bound no capture is taken and a running recording stays private", async () => {
+    const { fence, state, exemption } = setting("off");
+    const cdp = makeFakeCdp({ frames: [secretPage("https://example.com")] });
+    const recording = await prepareRecordingRedaction({
+      debuggee: cdp.debuggee, tabId: TAB, webContentsId: 42, log: () => undefined, timers: makeClock(), token: "t0", exemption,
+      onPrivate: () => undefined,
+      subscribeFilledSecrets: (listener) => fence.onSecretsChanged(listener),
+    });
+    const running = await capture(makeFakeCdp({ frames: [secretPage("https://example.com")] }), exemption);
+    fence.beginFill("other", "other", PAY, Array.from({ length: 4_097 }, (_, index) => "value-number-" + String(index)));
+    await flush(400);
+    assert.equal(recording.isPrivate(), true);
+    await recording.cleanup();
+    await assert.rejects(running.verify(), PreviewCaptureRedactionError);
+    for (const mode of ["all", "skip-localhost", "off"] as const) {
+      state.mode = mode;
+      for (const secrets of [undefined, ["another-value"]]) {
+        await assert.rejects(capture(makeFakeCdp({ frames: [secretPage(LOCAL)] }), exemption, secrets), PreviewCaptureRedactionError, mode);
+      }
+    }
+  });
+
+  it("of every thread are looked for in a capture that brings its own thread's values", async () => {
+    for (const mode of ["all", "skip-localhost", "off"] as const) {
+      const { fence, exemption } = setting(mode);
+      fence.beginFill("other", "other", PAY, [VALUE]);
+      const cdp = makeFakeCdp({ frames: [{ frameId: "top", origin: LOCAL, texts: ["own-value-22", VALUE, "plain"] }] });
+      await (await capture(cdp, exemption, ["own-value-22"])).cleanup();
+      assert.deepEqual(applied(cdp), [{ show: [], mask: [0, 1], maskAllText: false }], mode);
+    }
+  });
 });
 
 describe("recordings", () => {

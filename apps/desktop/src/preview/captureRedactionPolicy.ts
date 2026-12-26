@@ -12,12 +12,16 @@ export interface CaptureTaint {
   readonly origins: ReadonlySet<string>;
   /** Every value GOAT filled. */
   readonly values: ReadonlyArray<string>;
+  /** GOAT filled more values than it keeps: values no longer holds all of them. */
+  readonly forgot: boolean;
 }
 
 /** Read live: a fill or a changed setting counts from the next check, also in a capture that already runs. */
 export interface CaptureExemption {
   /** Whether a frame is shown as it is. origin: window.origin of its document ("null" when it has none). */
   readonly frame: (origin: string | undefined) => boolean;
+  /** Whether a filled value may be shown that nothing can recognize: then no capture is taken, in any mode. */
+  readonly forgot: () => boolean;
   /** Every value GOAT filled, in any tab. */
   readonly filled: () => ReadonlyArray<string>;
   /** Whether any of these texts, alone or run together, holds one of them: such a frame is screened on any page. */
@@ -39,6 +43,7 @@ export const captureExemption = (
     // A document without an origin of its own cannot be told apart from one on a filled origin.
     return origins.size === 0 || /^https?:/u.test(origin);
   },
+  forgot: () => taint().forgot,
   filled: () => taint().values,
   holdsFilled: (texts) => {
     const { values } = taint();

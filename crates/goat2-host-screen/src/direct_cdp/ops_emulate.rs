@@ -423,7 +423,9 @@ async fn checked_print(
         return refused("redaction_refused");
     }
     let screening = Screening::of(handle).await;
-    if screening != Screening::Off && has_foreign_frame(&tree["frameTree"]) {
+    if screening == Screening::Refused
+        || (screening != Screening::Off && has_foreign_frame(&tree["frameTree"]))
+    {
         return refused("redaction_refused");
     }
     if screening == Screening::Full

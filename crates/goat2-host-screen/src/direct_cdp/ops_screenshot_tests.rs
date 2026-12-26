@@ -151,6 +151,18 @@ fn the_setting_and_the_parsed_host_decide_what_a_capture_hides() {
     }
 }
 
+#[test]
+fn a_frame_of_another_process_is_not_read() {
+    let page = |frame: Value| json!({"nodeType": 9, "children": [{"nodeType": 1, "nodeName": "HTML", "frameId": "top", "children": [frame]}]});
+    let mut frame = json!({"nodeType": 1, "nodeName": "IFRAME", "frameId": "child"});
+    assert!(has_unread_frame(&page(frame.clone())));
+    frame["contentDocument"] = json!({"nodeType": 9});
+    assert!(!has_unread_frame(&page(frame)));
+    assert!(!has_unread_frame(&page(
+        json!({"nodeType": 1, "nodeName": "P"})
+    )));
+}
+
 /// A red password field, a red box with a token in a closed shadow root and a blue frame of another origin.
 const SCREENED_PAGE: &str = r#"<html><body style="margin:0;background:#00ff00">
 <input type="password" value="hunter2-field" style="position:absolute;left:100px;top:100px;width:200px;height:60px;box-sizing:border-box;border:0;background:#ff0000">
@@ -181,7 +193,29 @@ async fn the_setting_decides_what_real_captures_hide() {
             "/frame" => (
                 "text/html".to_owned(),
                 Vec::new(),
-                "<html><body style=\"margin:0;background:#0000ff\"></body></html>".to_owned(),
+                "<html><body style=\"margin:0;background:#0000ff\">framed-90ce31</body></html>".to_owned(),
+            ),
+            "/generated" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                "<html><head><link rel=stylesheet href=/s.css></head><body><p>Plain</p></body></html>"
+                    .to_owned(),
+            ),
+            "/s.css" => (
+                "text/css".to_owned(),
+                Vec::new(),
+                "p::before { content: 'generated-77ab10' }".to_owned(),
+            ),
+            "/contents" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                "<style>p::after { display: contents; content: 'generated-77ab10' }</style><p>Plain</p>"
+                    .to_owned(),
+            ),
+            "/icons" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                "<style>i::before { content: 'x' }</style>".to_owned() + &"<i>a</i>".repeat(3000),
             ),
             "/live" => (
                 "text/html".to_owned(),
@@ -248,6 +282,32 @@ async fn the_setting_decides_what_real_captures_hide() {
         assert!(shown(local.clone()).await.0, "other pages are not");
         drop(held);
     }
+    // Text that only a stylesheet adds has no box to cover, so there is no picture.
+    let shoot = |tab: &Value| send(&port, json!({"op": "screenshot", "tabRef": tab.clone()}));
+    for path in ["/generated", "/contents"] {
+        let generated = open(&port, &server.url(path)).await;
+        for mode in [Off, SkipLocalhost, All] {
+            set_capture_redaction(&port, mode).await;
+            ok_parts(shoot(&generated).await);
+            let held =
+                crate::secrets::redact::register_live_secret_variants("generated-77ab10").unwrap();
+            assert_eq!(
+                refusal(shoot(&generated).await),
+                "redaction_refused",
+                "{path} {mode:?}"
+            );
+            drop(held);
+        }
+    }
+    // A page full of generated icons is still captured, and a secret in a frame of another origin is found.
+    let icons = open(&port, &server.url("/icons")).await;
+    let held = crate::secrets::redact::register_live_secret_variants("framed-90ce31").unwrap();
+    for mode in [Off, SkipLocalhost, All] {
+        set_capture_redaction(&port, mode).await;
+        ok_parts(shoot(&icons).await);
+        assert_eq!(shown(local.clone()).await, hidden, "{mode:?}");
+    }
+    drop(held);
     set_capture_redaction(&port, All).await;
     assert_eq!(shown(local).await, hidden, "and back");
 

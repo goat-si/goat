@@ -21,8 +21,12 @@ pub(crate) enum Screening {
     Full,
     /// A page of this computer: only the frames in it that cannot be read, which another site may fill.
     ForeignFrames,
+    /// Any page, while GOAT has a secret in use: only the frames in it, where that secret cannot be looked for.
+    UnreadFrames,
     /// Nothing.
     Off,
+    /// The page shows a secret GOAT has in use where nothing can cover it: no capture.
+    Refused,
 }
 
 impl Screening {
@@ -48,51 +52,140 @@ impl Screening {
             },
             screening => screening,
         };
-        if screening != Self::Full && shows_live_secret(handle).await {
-            return Self::Full;
+        match (live_secret(handle).await, screening) {
+            (LiveSecret::Generated, _) => Self::Refused,
+            (_, Self::Full) | (LiveSecret::Text, _) => Self::Full,
+            (LiveSecret::Unread, _) => Self::Refused,
+            (LiveSecret::UnreadFrame, Self::Off) => Self::UnreadFrames,
+            (LiveSecret::UnreadFrame | LiveSecret::None, _) => screening,
         }
-        screening
     }
 }
 
-/// Characters of page text [shows_live_secret] reads; a longer page counts as holding one.
+/// Characters of page text [live_secret] reads; a longer page cannot be left unscreened.
 const LIVE_SECRET_TEXT_LIMIT: usize = 4 * 1024 * 1024;
 
-/// Whether the page holds a secret GOAT has in use (a vault or handoff value, a token): no setting shows those. A page
-/// that cannot be read counts as holding one.
-async fn shows_live_secret(handle: &TabHandle) -> bool {
+/// Where a page shows a secret GOAT has in use (a vault or handoff value, a token). No setting shows those.
+enum LiveSecret {
+    None,
+    /// In its text or fields, which the masks cover.
+    Text,
+    /// In text a stylesheet adds, which has no box to mask.
+    Generated,
+    /// Nowhere that can be read, but the page has a frame that cannot.
+    UnreadFrame,
+    /// The page cannot be read.
+    Unread,
+}
+
+/// Whether the document has a frame that another process renders, so that its content is not in root.
+fn has_unread_frame(root: &Value) -> bool {
+    let mut found = false;
+    super::super::pierce::walk(root, 0, &mut |node| {
+        found |= node["frameId"].is_string()
+            && node["nodeType"].as_u64() == Some(1)
+            && node["nodeName"] != "HTML"
+            && node.get("contentDocument").is_none();
+        !found
+    });
+    found
+}
+
+/// The text stylesheets add to the page, in one read: a page can have thousands of generated icons. An element that
+/// has no box of its own (display: contents) is read by itself.
+async fn generated_text(handle: &TabHandle, root: &Value) -> Option<String> {
+    let mut pseudos = Vec::new();
+    super::super::pierce::walk(root, 0, &mut |node| {
+        if node.get("pseudoType").is_some() {
+            pseudos.push((node["backendNodeId"].as_i64(), node["nodeId"].as_i64()));
+        }
+        true
+    });
+    let mut out = String::new();
+    if pseudos.is_empty() {
+        return Some(out);
+    }
+    let snapshot = handle
+        .cdp(
+            "DOMSnapshot.captureSnapshot",
+            json!({"computedStyles": ["content"]}),
+        )
+        .await
+        .ok()?;
+    let strings = snapshot["strings"].as_array()?;
+    let mut contents = std::collections::HashMap::new();
+    for document in snapshot["documents"].as_array()? {
+        let ids = document["nodes"]["backendNodeId"].as_array()?;
+        let nodes = document["layout"]["nodeIndex"].as_array()?;
+        let styles = document["layout"]["styles"].as_array()?;
+        for (node, style) in nodes.iter().zip(styles) {
+            let at = |value: &Value| value.as_u64().and_then(|at| usize::try_from(at).ok());
+            let id = at(node).and_then(|at| ids.get(at)).and_then(Value::as_i64);
+            let content = at(&style[0])
+                .and_then(|at| strings.get(at))
+                .and_then(Value::as_str);
+            if let (Some(id), Some(content)) = (id, content) {
+                contents.insert(id, content);
+            }
+        }
+    }
+    let mut alone = 0;
+    for (backend, node) in pseudos {
+        if let Some(content) = backend.and_then(|id| contents.get(&id)) {
+            out.push('\n');
+            out.push_str(&super::super::pierce::css_content_text(content));
+            continue;
+        }
+        alone += 1;
+        if alone > super::super::pierce::MAX_PSEUDO
+            || !super::super::pierce::generated_content(handle, &[node?], &mut out).await
+        {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+async fn live_secret(handle: &TabHandle) -> LiveSecret {
     use crate::secrets::redact::{live_secret_count, redact_live_values};
     if live_secret_count() == 0 {
-        return false;
+        return LiveSecret::None;
     }
-    let holds = |text: &str| redact_live_values(text, "") != text;
+    let holds = |text: &str| {
+        let joined = text.replace('\n', "");
+        redact_live_values(text, "") != text || redact_live_values(&joined, "") != joined
+    };
     let Ok(root) = super::super::pierce::document(handle).await else {
-        return true;
+        return LiveSecret::Unread;
     };
-    let Some((text, attributes, pseudos)) =
-        super::super::pierce::strings_and_pseudos(&root, LIVE_SECRET_TEXT_LIMIT)
-    else {
-        return true;
+    let Some(generated) = generated_text(handle, &root).await else {
+        return LiveSecret::Unread;
     };
-    let mut generated = String::new();
-    if !super::super::pierce::generated_content(handle, &pseudos, &mut generated).await {
-        return true;
+    if holds(&generated) {
+        return LiveSecret::Generated;
     }
+    let Some((text, attributes)) = super::super::pierce::strings(&root, LIVE_SECRET_TEXT_LIMIT)
+    else {
+        return LiveSecret::Unread;
+    };
     // Typed values are in no attribute.
     let collection = handle
         .call_world(scripts::COLLECT_REDACTION_FN, &[json!(true)])
         .await
         .ok()
         .and_then(|raw| scripts::parse_redaction_collection(&raw));
-    let Some(collection) = collection else {
-        return true;
-    };
-    holds(&text)
-        || holds(&text.replace('\n', ""))
-        || holds(&attributes)
-        || holds(&generated)
-        || holds(&generated.replace('\n', ""))
-        || collection.fields.iter().any(|field| holds(&field.value))
+    let shown = collection.is_none_or(|collection| {
+        holds(&text)
+            || holds(&attributes)
+            || collection.fields.iter().any(|field| holds(&field.value))
+    });
+    if shown {
+        LiveSecret::Text
+    } else if has_unread_frame(&root) {
+        LiveSecret::UnreadFrame
+    } else {
+        LiveSecret::None
+    }
 }
 
 /// One collection: the parsed boxes and the decision over them.
@@ -130,8 +223,7 @@ async fn collect(
     }
     // Closed shadow roots are invisible to the collector: their hosts' whole boxes are masked.
     collection.opaque.extend(
-        super::super::pierce::closed_root_masks(handle, screening == Screening::ForeignFrames)
-            .await?,
+        super::super::pierce::closed_root_masks(handle, screening != Screening::Full).await?,
     );
     let decision =
         redact::decide_screenshot_frame(&scripts::to_collected_frame(&collection), secrets);
@@ -249,6 +341,9 @@ async fn capture_at_rest(handle: &TabHandle, full_page: bool) -> Result<(Collect
 /// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
 async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collected, Value), Value> {
     let screening = Screening::of(handle).await;
+    if screening == Screening::Refused {
+        return Err(refused("redaction_refused"));
+    }
     // Every cookie and sensitive field value the page holds: text echoing one of them is masked too.
     let secrets = if screening == Screening::Full {
         known_secrets(handle)

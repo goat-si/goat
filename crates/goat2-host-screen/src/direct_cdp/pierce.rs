@@ -1175,6 +1175,14 @@ pub(crate) fn strings_and_pseudos(
     root: &Value,
     limit: usize,
 ) -> Option<(String, String, Vec<i64>)> {
+    collect_strings(root, limit, MAX_PSEUDO)
+}
+
+fn collect_strings(
+    root: &Value,
+    limit: usize,
+    max_pseudos: usize,
+) -> Option<(String, String, Vec<i64>)> {
     let mut out = String::new();
     let mut attrs = String::new();
     let mut pseudos = Vec::new();
@@ -1201,9 +1209,14 @@ pub(crate) fn strings_and_pseudos(
         {
             pseudos.push(id);
         }
-        out.len() + attrs.len() <= limit && pseudos.len() <= MAX_PSEUDO
+        out.len() + attrs.len() <= limit && pseudos.len() <= max_pseudos
     });
     complete.then_some((out, attrs, pseudos))
+}
+
+/// [strings_and_pseudos] without the pseudo-elements, however many there are.
+pub(crate) fn strings(root: &Value, limit: usize) -> Option<(String, String)> {
+    collect_strings(root, limit, usize::MAX).map(|(text, attrs, _)| (text, attrs))
 }
 
 /// The computed `content` of each pseudo-element (under the media emulated now), appended to

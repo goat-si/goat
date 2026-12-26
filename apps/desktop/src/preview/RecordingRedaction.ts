@@ -445,6 +445,8 @@ export const prepareRecordingRedaction = async (input: {
   };
 
   const reapplyFilledSecretsIfChanged = async (): Promise<void> => {
+    // Never taken back: a filled value may show that nothing here knows any more.
+    if (input.exemption?.forgot()) mark("filled-secrets-forgotten");
     const sig = filledSecretsSignature(currentFilledSecretsOption()?.filledSecrets);
     const secretsChanged = sig !== lastFilledSecretsSig;
     lastFilledSecretsSig = sig;
@@ -823,6 +825,7 @@ export const prepareRecordingRedaction = async (input: {
     return cleaned;
   };
 
+  if (input.exemption?.forgot()) throw refuse("mask-failed", new Error("GOAT filled more values than it can look for"));
   debuggee.on("message", onMessage as never);
   unsubscribeFilledSecrets = input.subscribeFilledSecrets?.(onFilledSecretAdded);
   const top: SessionRecord = {
