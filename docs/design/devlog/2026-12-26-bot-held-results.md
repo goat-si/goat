@@ -20,8 +20,9 @@ Stacked on the work-notice change (`2026-12-26-bot-work-notice-grouping.md`). Cl
   for each result, with `work` and without any text of the report.
 - Upper bound for work that never ends: 30 minutes. It is longer than the watchdog's stall alert (20 minutes), so a hanging worker is dealt with first.
 - Failed and stopped results do not wait behind other work: the wake goes out after the usual 120 s, or after 5 minutes when the bot is busy.
-- An answer settles the reports its run carries. An answer about the bot's own work (no message of the person in the run, not a schedule) also
-  settles every report the bot had read. An answer to the person's message alone does not, because it may be about something else.
+- An answer settles the reports its run carries. When the run read a worker's report, its answer also settles every other report the bot had read. Any
+  other answer (to the person, another bot, a routine, a pull request update) does not, because it may be about something else. The cost is that the
+  bot can be asked once more about something it already said there; the wake lets it answer that in one sentence.
 - Stop: the bot is not woken again. The lines go out at once.
 - An engine that fails on a report, or inputs that no run takes, give the line without a wake. The line replaces the fixed failure line of that run.
 - Restart: the log decides what was told. A wake the thread never took is sent again.

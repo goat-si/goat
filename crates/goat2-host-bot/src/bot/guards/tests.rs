@@ -1029,3 +1029,79 @@ fn answer_text_never_carries_a_leaked_prompt_echo() {
         assert_eq!(answer_text(None, answer), answer);
     }
 }
+
+/// An answer settles other held results only when its run read a worker's report: a wake of the
+/// host, another bot or a routine can be about anything.
+#[tokio::test]
+async fn only_an_answer_to_a_workers_report_settles_what_else_is_held() {
+    let (_dir, host) = test_host();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let thread = (host.bots_snapshot().into_iter())
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .unwrap()
+        .session_thread_id;
+    let held_input = InputId::new("held");
+    insert_test_report(&host, &held_input, &RunId::new("earlier"));
+    held_results::with_held(&host, |b| {
+        b.held[0].thread_id = thread.clone();
+        b.held[0].reported_at_ms = chrono::Utc::now().timestamp_millis();
+        (true, ())
+    });
+    let child = goat2_contracts::InputSource::Child {
+        thread_id: ThreadId::new("remote-worker"),
+    };
+    for (name, from, left) in [
+        ("system", goat2_contracts::InputSource::System, 1),
+        ("report", child, 0),
+    ] {
+        let (input, run) = (InputId::new(name), RunId::new(name));
+        host.append(
+            &thread,
+            vec![
+                LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    input_id: input.clone(),
+                    from,
+                    mode: goat2_contracts::InputMode::Followup,
+                    text: "wake".into(),
+                    attachments: vec![],
+                    context_records: vec![],
+                    client_request_id: name.into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    starts_run: true,
+                    model_override: None,
+                    quoted_message: None,
+                }),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: run.clone(),
+                    input_ids: vec![input],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: run.clone(),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                    model_unavailable: None,
+                }),
+            ],
+        )
+        .unwrap();
+        run_finished(
+            &host,
+            &thread,
+            &run,
+            &RunOutcome::Completed,
+            "Here is the answer.",
+        );
+        assert_eq!(held_results::held(&host, &thread).len(), left, "{name}");
+    }
+    host.shutdown().await;
+}

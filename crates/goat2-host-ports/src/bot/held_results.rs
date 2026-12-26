@@ -231,8 +231,9 @@ impl HeldResults {
     }
 
     /// `run` gave the person a real answer on `thread`. It settles the results the run carries.
-    /// An answer about the bot's own work also settles every other result the bot had read by
-    /// then. One that only answers a message of the person does not: it may be about anything.
+    /// An answer about the bot's own work (`own_work`: the run read a worker's report) also
+    /// settles every other result the bot had read by then. Any other answer does not: it may be
+    /// about anything.
     pub fn answered(&mut self, thread: &ThreadId, run: &RunId, own_work: bool) -> bool {
         let all_read = own_work || self.read_by(run);
         let before = self.held.len();

@@ -150,11 +150,47 @@ pub(super) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
     with_held(host, |b| (b.unbound(run, inputs), ()));
 }
 
-/// `run` gave the person a real answer (written to the log). `persons`: it carries a message of
-/// the person, so its answer may be about that message alone.
-pub(super) fn answered(host: &Host, thread: &ThreadId, run: &RunId, persons: bool) {
-    let own_work = !persons && !super::is_firing(host, run);
+/// `run` gave the person a real answer (written to the log). It settles what the run carries, and
+/// everything else the bot had read when the run read a worker's report too. Any other answer
+/// (to the person, another bot, a routine) may be about something else and settles nothing more.
+pub(super) fn answered(host: &Host, thread: &ThreadId, run: &RunId) {
+    let (others, carried) = with_held(host, |b| {
+        (
+            false,
+            (b.on(thread).any(|h| h.reader.is_some()), b.read_by(run)),
+        )
+    });
+    if !others && !carried {
+        return;
+    }
+    let own_work = carried || read_a_report(host, thread, run);
     with_held(host, |b| (b.answered(thread, run, own_work), ()));
+}
+
+/// Whether `run` took a worker's report, also one no result is held for (a launched thread, a
+/// worker on another machine).
+fn read_a_report(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
+    let Ok(lines) = host.store().read_after(thread, 0) else {
+        return false;
+    };
+    let mut taken: Vec<&InputId> = Vec::new();
+    for line in &lines {
+        match &line.event {
+            LogEvent::RunStarted(started) if &started.run_id == run => {
+                taken.extend(&started.input_ids);
+            }
+            LogEvent::InputDelivered(d)
+                if &d.run_id == run && d.outcome == goat2_contracts::DeliveryOutcome::Accepted =>
+            {
+                taken.push(&d.input_id);
+            }
+            _ => {}
+        }
+    }
+    lines.iter().any(|line| {
+        matches!(&line.event, LogEvent::InputAccepted(i)
+            if matches!(i.from, goat2_contracts::InputSource::Child { .. }) && taken.contains(&&i.input_id))
+    })
 }
 
 /// The bot asked the person something in `run`: that is its word on the results the run carries.
@@ -306,13 +342,16 @@ async fn look(host: &Host, thread: &ThreadId, waited: &mut bool) -> Look {
     // its results first.
     let fence = host.fence_lock(thread);
     let fenced = fence.lock_owned().await;
-    let Some(fold) = host.store().fold(thread) else {
-        // The conversation is gone.
+    if host.store().card(thread).is_none() {
+        // The conversation was deleted.
         with_held(host, |b| {
             let gone: Vec<InputId> = b.on(thread).map(|h| h.input_id.clone()).collect();
             (b.settle(&gone), ())
         });
         return Look::Done;
+    }
+    let Some(fold) = host.store().fold(thread) else {
+        return Look::Again;
     };
     let queued = !fold.queued_inputs.is_empty();
     let waiting = queued && fold.active_run_id.is_none();

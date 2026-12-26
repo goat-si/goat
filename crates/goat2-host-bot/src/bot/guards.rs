@@ -1120,9 +1120,8 @@ pub(crate) fn sent(host: &Host, thread: &ThreadId, run: &RunId, kind: NotifyKind
         p.receipt = Some(Source::Session);
     }
     if is_result {
-        let persons = !state.inputs.is_empty();
         drop(guards);
-        held_results::answered(host, thread, run, persons);
+        held_results::answered(host, thread, run);
     }
 }
 
@@ -1212,7 +1211,7 @@ fn run_lines(
         // answer. A result still owed settles them only once it is written (below); a placeholder
         // or an answer that only repeats the ack never does.
         if !text.is_empty() {
-            held_results::answered(host, thread, run, persons);
+            held_results::answered(host, thread, run);
         }
         return sent(&state);
     }
@@ -1292,7 +1291,7 @@ fn run_lines(
                 match retry_line(&host, &thread, &run, after, &event).await {
                     Ok(()) => {
                         if session_answer {
-                            held_results::answered(&host, &thread, &run, persons);
+                            held_results::answered(&host, &thread, &run);
                         }
                         if result_line {
                             reply_sink::late_reply(&host, &thread, &run);
@@ -1313,7 +1312,7 @@ fn run_lines(
             sent(&state)
         };
     } else if session_answer {
-        held_results::answered(host, thread, run, persons);
+        held_results::answered(host, thread, run);
     }
     if result_line {
         Reply::Sent
