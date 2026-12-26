@@ -18,8 +18,10 @@ Use this playbook for native modal sheets, macOS XPC Open/Save panels (`NSOpenPa
 - **Exact macOS Save/Open sheet recipe**:
   1. In a Save sheet, set the filename field first (`await app.setValue(filenameField, "report.txt")` or click + type) and verify via `app.observe()`.
   2. Open Go to Folder with `await app.press("cmd+shift+g")` and `await app.observe()` to confirm the path sheet mounted.
-  3. Type the exact folder path without trailing `\n`, verify the field value via `await app.observe()`, then press `Return` (`await app.press("Return")`) to navigate the sheet to that folder.
-  4. Verify the sheet updated to the target folder, then press `Return` (or click Save/Open) to confirm.
+  3. Type the exact folder path without trailing `\n`, verify the field value via `await app.observe()`, then press `Return` (`await app.press("Return")`) to navigate the sheet to that folder. In a chat app this needs no `{ send: true }`, but only right after that `observe()`.
+  4. Verify the sheet updated to the target folder, then press `Return` (or click Save/Open) to confirm. In a chat app Open hands the file to the conversation, so it needs `{ send: true }` and the person asking for it.
+  5. An answer of `unverifiable` says nothing about the sheet: `observe()` and look whether it closed. Never press Return a second time without looking, because it can reach the panel behind.
+- While a sheet or panel is open it holds the keyboard. `bringToFront()` cannot give it to the window behind (its warning names the window that has it) and `window_not_key` means the same: finish or cancel the sheet first.
 - For cross-platform file dialogs, observe the active sheet first, type the exact path without trailing `\n`, read the field value back via `app.observe()`, and confirm only after verifying the path matches verbatim.
 - Verify the resulting directory title or dialog dismissal with `app.observe()` or `app.waitFor(...)` before continuing.
 - For browser file inputs (`<input type="file">`), never open a native picker — use `await tab.upload(target, ["/abs/path"])` instead.
@@ -28,6 +30,8 @@ Use this playbook for native modal sheets, macOS XPC Open/Save panels (`NSOpenPa
 - Open/Save panels are usable: set the file name, navigate with Go to Folder, and click Save or Open when the person asked for that file operation. The driver refuses only some names, paths and steps, before anything is sent, with the Tier 2 refusal `save_panel_restricted` (`res.verdict === "refused"`, `nothingSent: true`; with `{ throwOnRefusal: true }` it throws with `e.code`, `e.rawCode` and `e.detail`).
 - `res.detail` names the rule that fired when the driver reports it; without one, `detail` is absent and only `refusalCode` says `save_panel_restricted`:
   - `dotfile_or_traversal`: a name or path segment starts with a dot (a hidden file or folder such as `.env` or `~/.ssh`) or the path has a `..` segment. Use a visible name and a plain absolute folder path; ask the person before working with a hidden file or folder.
-  - `unreadable_panel_folder`: the panel's current folder could not be read to check it. Move the panel to a known folder with Go to Folder (`cmd+shift+g`), observe, and try again; ask the person if it stays unreadable.
+  - `unreadable_panel_folder`: the panel's current folder could not be read to check it. Try Go to Folder (`cmd+shift+g`) once and observe; some panels never show their folder, so if the same answer comes back, press Escape and ask the person.
+  - `unreadable_panel_selection`: not every selected item could be read. Select fewer items or a single file.
+  - `private_key_file`: the file holds a private key. Choose another file or ask the person.
   - `executable_extension`: the file name has an executable extension. Use a document extension, or ask the person to save or open that file themselves.
 - Never resend the refused input unchanged and never work around the rule (another path spelling, a symlink, typing into a different field). If the task needs exactly what was refused, dismiss the panel with Escape and ask the person.

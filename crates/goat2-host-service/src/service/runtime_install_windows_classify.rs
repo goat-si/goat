@@ -96,25 +96,7 @@ fn npm_kind(name: &str, cand: &Candidate, npm: &NpmFacts, package: &'static str)
 }
 
 fn is_grok_cli_windows(cand: &Candidate) -> bool {
-    let norm = normalized(&cand.real);
-    let base = norm.rsplit('/').next().unwrap_or("");
-    let lower_ver = cand.version_text.to_ascii_lowercase();
-    let first_line = lower_ver
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .map(str::trim)
-        .unwrap_or("");
-    norm.contains("/.grok/")
-        || norm.contains("/node_modules/@xai-official/grok/")
-        || base.starts_with("grok")
-        || base == "agent-host"
-        || base == "agent-host.exe"
-        || base.starts_with("agent-host-")
-        || first_line.starts_with("grok ")
-        || first_line == "grok"
-        || first_line.contains("[unified]")
-        || first_line.contains("grok-cli")
-        || lower_ver.contains("xai-official/grok")
+    is_grok_cli(cand)
 }
 
 fn bun_kind_windows(name: &str, cand: &Candidate, package: &'static str) -> Option<InstallKind> {
@@ -222,17 +204,35 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
             return npm_kind("OpenCodex", cand, npm, package);
         }
         let norm = normalized(&cand.real);
-        if extension_of(Path::new(&cand.command)) == "exe"
-            && !norm.contains("/node_modules/")
-            && (norm.ends_with("/.local/bin/ocx.exe")
+        if extension_of(Path::new(&cand.command)) == "exe" && !norm.contains("/node_modules/") {
+            let user_standalone = norm.ends_with("/.local/bin/ocx.exe")
                 || norm.contains("/.opencodex/")
                 || norm.ends_with("/opencodex/bin/ocx.exe")
-                || norm.contains("/programs/opencodex/"))
-        {
-            return InstallKind::OpenCodexPackage {
-                installer: "native",
-                npm_prefix: None,
-            };
+                || norm.contains("/programs/opencodex/");
+            let system_standalone = norm.contains("/program files/opencodex/")
+                || norm.contains("/program files (x86)/opencodex/");
+            if user_standalone || system_standalone {
+                match cand.writable {
+                    Some(false) => {
+                        return InstallKind::Refused(format!(
+                            "OpenCodex at {} is a standalone install, but this user cannot write its install folder (it belongs to another user or Administrator). Update it as that owner or reinstall it under a folder this user owns.",
+                            cand.command
+                        ));
+                    }
+                    None if system_standalone => {
+                        return InstallKind::Refused(format!(
+                            "OpenCodex at {} is a standalone install under a system folder, and GOAT could not confirm this user can write it. Update it as its owner or reinstall it under a folder this user owns.",
+                            cand.command
+                        ));
+                    }
+                    _ => {
+                        return InstallKind::OpenCodexPackage {
+                            installer: "native",
+                            npm_prefix: None,
+                        };
+                    }
+                }
+            }
         }
         return InstallKind::Refused(OPENCODEX_WINDOWS.into());
     }

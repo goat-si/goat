@@ -60,13 +60,16 @@ impl CuaAppEngine {
                 person
             }
         };
-        // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps on
-        // person-started non-Plan runs and verified FullAccess dispatched child/launched runs,
-        // and also retains thread-scoped `@App` / `@Window` mention admission for bound scheduled
+        // Owner policy (2026-12-26): `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use
+        // apps on every non-Plan run whose thread and ancestors are all FullAccess, whoever started
+        // it, and also retains thread-scoped `@App` / `@Window` mention admission for bound scheduled
         // / follow-up runs on the same FullAccess thread (#4443), while still respecting explicit
         // `AppAnswer::Deny` for this run (plus excluded apps, revocations, secure-input password
         // protection, and emergency stop).
-        let full_access_run = self.desk.full_access_run(&ctx.thread, &ctx.run_id).await;
+        let full_access_run = self
+            .desk
+            .full_access_app_run(&ctx.thread, &ctx.run_id, app)
+            .await;
         self.live_person_runs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -178,10 +181,12 @@ impl CuaAppEngine {
             return Box::pin(self.approved(inner, ctx, app)).await;
         }
         // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps and
-        // actions with zero human approval prompts for person-started runs, verified FullAccess
-        // dispatched child/launched runs, and thread-mentioned apps on the same FullAccess thread
-        // (#4443) with no explicit same-run denial.
-        if self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
+        // actions with zero human approval prompts, and thread-mentioned apps on the same FullAccess
+        // thread (#4443), with no explicit same-run denial.
+        if self
+            .desk
+            .full_access_app_run(&ctx.thread, &ctx.run_id, app)
+            .await
             || (self.desk.full_access(&ctx.thread).await
                 && self.desk.thread_mentioned_app(&ctx.thread, app).await)
         {

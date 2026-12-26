@@ -792,6 +792,7 @@ html:is([data-platform="win32"], [data-platform="linux"]) :is([data-slot="kbd"],
 [role="button"]:not([aria-disabled="true"]) { cursor: default; }
 [data-spin] { animation: goat2-spin 0.9s linear infinite; transform-origin: 50% 50%; }
 @keyframes goat2-spin { to { transform: rotate(360deg); } }
+html[data-reduced-motion="true"] [data-spin] { animation: none; }
 @media (prefers-reduced-motion: reduce) { [data-spin] { animation: none; } }
 
 /* Wave 6-W3: user-selected reduced motion disables UI/bot/panel animations and transitions everywhere. */

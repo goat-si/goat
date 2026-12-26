@@ -65,6 +65,7 @@ fn person(id: &str) -> InputAccepted {
         request_hash: None,
         starts_run: true,
         model_override: None,
+        quoted_message: None,
     }
 }
 

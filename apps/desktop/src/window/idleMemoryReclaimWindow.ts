@@ -114,6 +114,7 @@ interface Entry {
   readonly contents: ReclaimWebContentsLike;
   readonly reclaimer: IdleMemoryReclaimer;
   readonly pending: Map<number, (answer: unknown) => void>;
+  flushUnansweredLogged: boolean;
 }
 
 export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: IdleMemoryReclaimOptions<E>): IdleMemoryReclaim<E> {
@@ -147,12 +148,19 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
   const probe = async (entry: Entry, op: "sample" | "clear-web-cache"): Promise<RendererMemorySample | null> =>
     parseMemorySample(await ask(entry, op, RECLAIM_PROBE_TIMEOUT_MS));
 
-  const collectGarbage = async (entry: Pick<Entry, "contents" | "pending">): Promise<boolean> => {
+  const collectGarbage = async (entry: Entry): Promise<boolean> => {
     const { contents } = entry;
     const flushed = await ask(entry, "flush-caches", RECLAIM_FLUSH_TIMEOUT_MS);
     // The window may have closed before or while the page was asked.
     if (contents.isDestroyed()) return false;
-    if (flushed === null) options.log("idle reclaim: cache flush unanswered");
+    if (flushed === null) {
+      if (!entry.flushUnansweredLogged) {
+        entry.flushUnansweredLogged = true;
+        options.log("idle reclaim: cache flush unanswered");
+      }
+    } else {
+      entry.flushUnansweredLogged = false;
+    }
     const debuggerApi = contents.debugger;
     // Another part of the app may hold this page's debugger: use it and leave it attached.
     const owned = !debuggerApi.isAttached();
@@ -196,13 +204,14 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       const entry: Entry = {
         contents,
         pending,
+        flushUnansweredLogged: false,
         reclaimer: createIdleMemoryReclaimer({
           clock,
           initiallyHidden: !win.isVisible() || win.isMinimized(),
           ports: {
             sample: () => probe(entry, "sample"),
             clearWebCache: () => probe(entry, "clear-web-cache"),
-            collectGarbage: () => collectGarbage({ contents, pending }),
+            collectGarbage: () => collectGarbage(entry),
           },
           onOutcome: (outcome) => {
             const line = describeOutcome(outcome);
@@ -238,7 +247,7 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       settle?.(payload);
     },
     async reclaimOnMemoryPressure(severity) {
-      if (!options.enabled) return 0;
+      if (!options.enabled || entries.size === 0) return 0;
       let count = 0;
       for (const entry of [...entries.values()]) {
         if (entry.contents.isDestroyed()) continue;
@@ -247,9 +256,17 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
           continue;
         }
         const held = await probe(entry, "sample");
-        if (held === null || held.webCacheReclaimableBytes < IDLE_RECLAIM.webCacheBytes) continue;
-        await probe(entry, "clear-web-cache");
-        count += 1;
+        if (held === null || entry.contents.isDestroyed()) continue;
+        const flushed = await ask(entry, "flush-caches", RECLAIM_FLUSH_TIMEOUT_MS);
+        if (entry.contents.isDestroyed()) continue;
+        if (flushed !== null) entry.flushUnansweredLogged = false;
+        let clearedWebCache = false;
+        if (held.webCacheReclaimableBytes >= IDLE_RECLAIM.webCacheBytes) {
+          const cleared = await probe(entry, "clear-web-cache");
+          if (entry.contents.isDestroyed()) continue;
+          clearedWebCache = cleared !== null;
+        }
+        if (flushed !== null || clearedWebCache) count += 1;
       }
       return count;
     },

@@ -80,6 +80,8 @@ internal class LiveGoatCoreClientRuntime(
 
     val newTaskCatalogFlow = MutableStateFlow(NewTaskCatalog.NotAttached)
     @Volatile internal var pullRequestRouting = PullRequestRoutingPermissions.NotAttached
+    /** In the language of the phone. */
+    @Volatile internal var alreadyAnsweredError: () -> String = { "This question was already answered." }
     val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     private val drainRunning = AtomicBoolean(false)

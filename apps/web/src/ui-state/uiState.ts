@@ -1,6 +1,7 @@
 // Local UI state (docs/structure/20_data.md ui-state.json: visits, read marks, pin order). Kept in
 // localStorage until the host serves ui-state.json; never thread history.
-import { useCallback, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
+import { capReadPositions, MAX_READ_POSITIONS } from "../threads/readState.ts";
 import {
   moveGoat2RailDestination,
   resetGoat2RailPrefs,
@@ -116,19 +117,43 @@ export const DEFAULT_UI: UiState = {
   pinned: [], railBots: [], readMarks: {},
 };
 
+/** Trailing debounce window for UiStore localStorage writes (P1-1: avoids sync serialization on every set()). */
+export const UI_STORE_PERSIST_DEBOUNCE_MS = 300;
+
+const pendingPersistByKey = new Map<string, () => void>();
+let unloadBound = false;
+
+function flushAllPendingUiStores(): void {
+  for (const flush of [...pendingPersistByKey.values()]) flush();
+}
+
+function bindGlobalUnloadFlush(): void {
+  if (unloadBound || typeof window === "undefined") return;
+  unloadBound = true;
+  window.addEventListener("pagehide", flushAllPendingUiStores);
+  window.addEventListener("beforeunload", flushAllPendingUiStores);
+}
+
 type Listener = () => void;
 export class UiStore {
   private state: UiState;
   private listeners = new Set<Listener>();
   private readonly key: string | null;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistDirty = false;
   constructor(initial: Partial<UiState>, key: string | null) {
     this.key = key;
     let saved: Partial<UiState> = {};
     if (key) {
+      pendingPersistByKey.get(key)?.();
       try {
         saved = JSON.parse(localStorage.getItem(key) ?? "{}");
       } catch {
         saved = {};
+      }
+      if (saved.hostReadState === true && saved.readPositions) {
+        const capped = capReadPositions(saved.readPositions, MAX_READ_POSITIONS);
+        if (capped && capped !== saved.readPositions) saved = { ...saved, readPositions: capped };
       }
       if (saved.mode === "fleet") {
         const legacyTab = saved.fleetTab;
@@ -149,6 +174,28 @@ export class UiStore {
   }
   get = () => this.state;
   subscribe = (l: Listener) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
+  flush = () => {
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (this.key && pendingPersistByKey.get(this.key) === this.flush) {
+      pendingPersistByKey.delete(this.key);
+    }
+    if (!this.persistDirty || !this.key) return;
+    this.persistDirty = false;
+    try { localStorage.setItem(this.key, JSON.stringify(this.state)); } catch { /* ignore */ }
+  };
+  private schedulePersist(): void {
+    if (!this.key) return;
+    const prior = pendingPersistByKey.get(this.key);
+    if (prior && prior !== this.flush) prior();
+    this.persistDirty = true;
+    bindGlobalUnloadFlush();
+    pendingPersistByKey.set(this.key, this.flush);
+    if (this.persistTimer !== null) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(this.flush, UI_STORE_PERSIST_DEBOUNCE_MS);
+  }
   set = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => {
     const p = typeof patch === "function" ? patch(this.state) : patch;
     // Nothing to change: no write of the whole state, and nobody draws again.
@@ -173,7 +220,7 @@ export class UiStore {
       ...(leavingRoutineDraft ? { routineDraftBotId: null } : {}),
       ...p,
     };
-    if (this.key) { try { localStorage.setItem(this.key, JSON.stringify(this.state)); } catch { /* ignore */ } }
+    this.schedulePersist();
     for (const l of this.listeners) l();
   };
 }

@@ -42,8 +42,10 @@ pub const MAX_HELD: u32 = 4;
 pub const STALLED_AFTER: u32 = 3;
 /// Reading everything that could name a conversation is a scan of many gigabytes: at most this
 /// often, and only for this many bytes, unless a person asked. One that failed is tried again sooner.
-const REFERENCE_SCAN_EVERY: Duration = Duration::from_secs(6 * 24 * 60 * 60);
+const REFERENCE_SCAN_EVERY: Duration = DAY;
 const REFERENCE_SCAN_RETRY: Duration = DAY;
+/// Minimum interval between `in_use` open-file refreshes inside a single deletion loop.
+const OPEN_REFRESH_EVERY: Duration = Duration::from_secs(10);
 /// Why conversations stay after a scan that could not read everything.
 const UNREADABLE: &str = "references_unreadable";
 /// An area above its high mark for this long is a warning, whatever keeps it there.
@@ -101,18 +103,14 @@ impl Area {
 
     pub fn rules(self) -> Rules {
         let (high, low) = match self {
-            Self::AgentTemp => (4096 * MIB, 2048 * MIB),
+            Self::AgentTemp => (1024 * MIB, 512 * MIB),
             Self::AgentCaches => (8192 * MIB, 4096 * MIB),
             Self::AgentLogs => (100 * MIB, 50 * MIB),
-            // Its size alone is no reason: an unnamed conversation always gets its full week.
-            Self::AgentConversations => (u64::MAX, u64::MAX),
+            Self::AgentConversations => (8192 * MIB, 4096 * MIB),
         };
-        // Nothing says which thread a temp entry belongs to, so it gets longer than the rest, whose
-        // conversation shows when it is in use.
-        let min_idle = if self == Self::AgentTemp { 3 } else { 1 };
         Rules {
             max_idle: 7 * DAY,
-            min_idle: min_idle * DAY,
+            min_idle: DAY,
             high_bytes: high,
             low_bytes: low,
         }
@@ -173,6 +171,17 @@ pub struct AreaReport {
 }
 
 impl AreaReport {
+    /// Entries past their limit that are actionable now (excluding entries merely waiting for the
+    /// next scheduled reference scan cadence or minimum byte threshold).
+    pub(super) fn actionable_remaining(&self) -> u64 {
+        let deferred = self
+            .skipped
+            .get("reference_scan_not_due")
+            .copied()
+            .unwrap_or(0);
+        self.remaining.saturating_sub(deferred)
+    }
+
     fn warn(&mut self, area: &str) {
         let why: Vec<String> = self
             .skipped
@@ -184,7 +193,7 @@ impl AreaReport {
                 "{area}: {} bytes and {} entries past their limit{}, but {} passes in a row removed \
                  nothing ({}).",
                 self.bytes_after,
-                self.remaining,
+                self.actionable_remaining(),
                 if self.over_high_mark {
                     ", above the high mark"
                 } else {
@@ -280,10 +289,18 @@ fn unix(at: SystemTime) -> u64 {
 struct Scan {
     /// When it ran, None when it did not.
     at: Option<u64>,
-    /// Conversations it could say nothing about.
+    /// True only when `refs::mentioned` itself failed to read everything (I/O error).
+    failed: bool,
+    /// Conversations it could say nothing about (unreadable, used_meanwhile, out_of_time, etc.).
     unknown: u64,
+    /// Conversations past their limit deferred until the next reference scan is due.
+    deferred: u64,
+    /// Bytes of conversations proven `still_named` (protected; excluded from `over_high_mark`).
+    still_named_bytes: u64,
     /// What was open last, read again after the look.
     open: in_use::OpenPaths,
+    /// When `open` was last read from `self.in_use`.
+    open_at: Option<Instant>,
 }
 
 struct Found {
@@ -298,21 +315,34 @@ struct Found {
 impl Found {
     fn join(&mut self, other: Self) {
         self.candidate.parts.extend(other.candidate.parts);
+        self.candidate
+            .guard_paths
+            .extend(other.candidate.guard_paths);
         self.trees.extend(other.trees);
         self.bytes += other.bytes;
+        self.last_used = self.last_used.max(other.last_used);
         self.count += other.count;
     }
 
     /// The profile and id of a conversation that may go only when nothing names it.
     fn conversation(&self) -> Option<(PathBuf, String)> {
-        let id = self.candidate.conversation.clone()?;
+        let areas::CandidateKind::Conversation(id) = &self.candidate.kind else {
+            return None;
+        };
         let (_, folder) = self.candidate.parts.first()?;
-        Some((folder.parent()?.to_path_buf(), id))
+        Some((folder.parent()?.to_path_buf(), id.clone()))
     }
 
     fn is_open(&self, open: &BTreeSet<PathBuf>) -> bool {
-        let parts = &self.candidate.parts;
-        parts.iter().any(|(path, _)| in_use::holds(open, path))
+        self.candidate
+            .parts
+            .iter()
+            .any(|(path, _)| in_use::holds(open, path))
+            || self
+                .candidate
+                .guard_paths
+                .iter()
+                .any(|path| in_use::holds(open, path))
     }
 }
 
@@ -346,11 +376,7 @@ impl Moves {
             .and_then(|moves| {
                 for (aside, path) in &moves {
                     if is_there(aside) {
-                        // Its folder can be gone by now.
-                        if let Some(folder) = path.parent() {
-                            std::fs::create_dir_all(folder)?;
-                        }
-                        tree::put_back(aside, path);
+                        tree::put_back_creating_parents(aside, path)?;
                     }
                 }
                 if moves.iter().any(|(aside, _)| is_there(aside)) {
@@ -510,7 +536,17 @@ impl Reclaimer {
             remaining += 1;
             skipped.insert("earlier_check_unfinished".to_owned(), 1);
         }
-        let (found, complete) = self.find(area, ctx, &mut skipped, stop);
+        let (mut found, complete) = self.find(area, ctx, &mut skipped, stop);
+        // Consent UI (`how.asked`) describes `AgentConversations` as conversations without a
+        // thread, so exclude referenced `BrainEphemera` there; also exclude `< max_idle`
+        // `BrainEphemera` so recent threads never inflate `before` / `forced` / `over_high_mark`.
+        found.retain(|entry| match &entry.candidate.kind {
+            areas::CandidateKind::BrainEphemera { .. } => {
+                !how.asked
+                    && now.duration_since(entry.last_used).unwrap_or_default() > rules.max_idle
+            }
+            _ => true,
+        });
         let before: u64 = found.iter().map(|f| f.bytes).sum();
         // A person approved exactly what is past its limit, nothing younger.
         let forced = !how.asked && (how.disk_low || before > rules.high_bytes);
@@ -518,28 +554,40 @@ impl Reclaimer {
         let mut due = Vec::new();
         for entry in found {
             let idle = now.duration_since(entry.last_used).unwrap_or_default();
-            let own = !how.asked
-                && area == Area::AgentConversations
-                && entry.candidate.conversation.is_none();
-            let early = (forced && left > rules.low_bytes) || own;
-            if idle > rules.max_idle || (early && idle > rules.min_idle) {
+            let goes = match &entry.candidate.kind {
+                areas::CandidateKind::BrainEphemera { .. } => idle > rules.max_idle,
+                areas::CandidateKind::OneOff => {
+                    idle > rules.max_idle || (!how.asked && idle > rules.min_idle)
+                }
+                areas::CandidateKind::Standard | areas::CandidateKind::Conversation(_) => {
+                    let early = forced && left > rules.low_bytes;
+                    idle > rules.max_idle || (early && idle > rules.min_idle)
+                }
+            };
+            if goes {
                 left -= entry.bytes;
                 due.push(entry);
             }
         }
-        let mut scan = Scan {
-            open: if due.is_empty() {
-                Some(BTreeSet::new())
-            } else {
-                (self.in_use)()
-            },
-            ..Scan::default()
+        let mut scan = if due.is_empty() {
+            Scan {
+                open: Some(BTreeSet::new()),
+                ..Scan::default()
+            }
+        } else {
+            Scan {
+                open: (self.in_use)(),
+                open_at: Some(Instant::now()),
+                ..Scan::default()
+            }
         };
         if area == Area::AgentConversations {
             // One that is open stays, so what it names stays as well.
             if let Some(open) = &scan.open {
                 due.retain(|entry| {
-                    let goes = entry.candidate.conversation.is_none() || !entry.is_open(open);
+                    let needs_scan =
+                        matches!(entry.candidate.kind, areas::CandidateKind::Conversation(_));
+                    let goes = !needs_scan || !entry.is_open(open);
                     if !goes {
                         *skipped.entry("in_use".to_owned()).or_default() += 1;
                     }
@@ -547,14 +595,86 @@ impl Reclaimer {
                 });
             }
             due = self.unnamed(due, how.asked, &mut skipped, &mut scan, now, stop);
-            remaining += scan.unknown;
+            remaining += scan.unknown + scan.deferred;
+            // Re-evaluate high-mark early eviction after excluding protected `still_named`
+            // conversations so subagents kept by live threads never trigger premature eviction
+            // of <7d unnamed conversations.
+            if scan.still_named_bytes > 0 && forced {
+                let effective_before = before.saturating_sub(scan.still_named_bytes);
+                let effective_forced = how.disk_low || effective_before > rules.high_bytes;
+                let mut effective_left = effective_before;
+                due.retain(|entry| {
+                    let idle = now.duration_since(entry.last_used).unwrap_or_default();
+                    let keep = match &entry.candidate.kind {
+                        areas::CandidateKind::Conversation(_) => {
+                            let early = effective_forced && effective_left > rules.low_bytes;
+                            idle > rules.max_idle || (early && idle > rules.min_idle)
+                        }
+                        _ => true,
+                    };
+                    if keep {
+                        effective_left = effective_left.saturating_sub(entry.bytes);
+                    }
+                    keep
+                });
+            }
         }
         let started = Instant::now();
         for entry in due {
             let late = started.elapsed() >= budget || stop();
+            if !late
+                && scan
+                    .open_at
+                    .is_none_or(|at| at.elapsed() >= OPEN_REFRESH_EVERY)
+            {
+                scan.open = (self.in_use)();
+                scan.open_at = Some(Instant::now());
+            }
+            let ephemera_blocked = if let areas::CandidateKind::BrainEphemera {
+                profile,
+                conversation_id,
+            } = &entry.candidate.kind
+            {
+                let fresh_ctx = self.context.get().map(|context| context());
+                match &fresh_ctx {
+                    Some(None) => Some("used_meanwhile"),
+                    Some(Some(fresh)) => {
+                        if !areas::has_conversation(fresh, conversation_id) {
+                            Some("used_meanwhile")
+                        } else {
+                            let (used, active) =
+                                areas::conversation_use(profile, conversation_id, fresh);
+                            if active {
+                                Some("active_session")
+                            } else if used > entry.last_used
+                                || now.duration_since(used).unwrap_or_default() <= rules.max_idle
+                            {
+                                Some("used_meanwhile")
+                            } else {
+                                None
+                            }
+                        }
+                    }
+                    None => {
+                        let (used, active) = areas::conversation_use(profile, conversation_id, ctx);
+                        if active {
+                            Some("active_session")
+                        } else if used > entry.last_used
+                            || now.duration_since(used).unwrap_or_default() <= rules.max_idle
+                        {
+                            Some("used_meanwhile")
+                        } else {
+                            None
+                        }
+                    }
+                }
+            } else {
+                None
+            };
             let why = match &scan.open {
                 None => Some("cannot_tell_what_is_in_use"),
                 Some(_) if late => Some("out_of_time"),
+                Some(_) if ephemera_blocked.is_some() => ephemera_blocked,
                 Some(open) if entry.is_open(open) => Some("in_use"),
                 Some(_) => remove_all(&entry, area.reads(), &moves).err(),
             };
@@ -570,6 +690,7 @@ impl Reclaimer {
             }
         }
         let after = before - reclaimed;
+        let reclaimable_after = after.saturating_sub(scan.still_named_bytes);
         self.update(area.as_str(), |report| {
             report.last_pass_at = Some(unix(now));
             report.bytes_before = before;
@@ -579,14 +700,23 @@ impl Reclaimer {
             report.remaining = remaining;
             report.skipped = skipped;
             report.consecutive_skips = 0;
-            report.over_high_mark = after > rules.high_bytes;
+            // Inside the 24h reference-scan cooldown after a completed scan, `still_named_bytes`
+            // is unknown (0); preserve a prior `false` instead of flipping `over_high_mark` back
+            // to `true` and triggering hourly busy-bypassing `find()` passes.
+            let in_scan_cooldown =
+                scan.at.is_none() && scan.deferred > 0 && report.last_reference_scan_at.is_some();
+            report.over_high_mark = if in_scan_cooldown {
+                report.over_high_mark && reclaimable_after > rules.high_bytes
+            } else {
+                reclaimable_after > rules.high_bytes
+            };
             report.over_high_mark_since = report
                 .over_high_mark
                 .then(|| report.over_high_mark_since.unwrap_or(unix(now)));
             if removed > 0 {
                 report.last_progress_at = Some(unix(now));
             }
-            let work = remaining > 0 || !complete;
+            let work = report.actionable_remaining() > 0 || !complete;
             report.consecutive_stalls = if removed == 0 && work {
                 report.consecutive_stalls.saturating_add(1)
             } else {
@@ -594,7 +724,7 @@ impl Reclaimer {
             };
             if scan.at.is_some() {
                 report.last_reference_scan_at = scan.at;
-                report.reference_scan_failed = scan.unknown > 0;
+                report.reference_scan_failed = scan.failed;
             }
         });
         if removed > 0 {
@@ -631,7 +761,7 @@ impl Reclaimer {
         }
         let bytes: u64 = due
             .iter()
-            .filter(|entry| entry.candidate.conversation.is_some())
+            .filter(|entry| matches!(entry.candidate.kind, areas::CandidateKind::Conversation(_)))
             .map(|entry| entry.bytes)
             .sum();
         let (last, failed) = lock(&self.report)
@@ -660,40 +790,74 @@ impl Reclaimer {
                         return "out_of_time";
                     }
                     scan.at = Some(unix(now));
+                    scan.failed = true;
                     tracing::warn!(%error, "provider conversations not checked; all are kept");
                     UNREADABLE
                 })
         };
+        let mut touched_ids: HashSet<String> = HashSet::new();
         let named = named.and_then(|names| {
-            // The look can take many minutes. Is one of them in use by now, then what it names is as
-            // well, and all wait for the next look.
+            // The look can take many minutes. Re-read open files and live thread cards:
+            // - If we cannot read either, fail closed on all unnamed conversations.
+            // - If any `due` conversation newly appeared in `threads.conversations` (e.g. a
+            //   thread was restored from `deleted-threads/` mid-scan, which could also bring back
+            //   retired sessions in disjoint families), fail closed on all unnamed conversations.
+            // - If only specific conversations became open or locked meanwhile, exclude ONLY their
+            //   connected family(ies) so disjoint untouched idle conversations still reclaim safely.
             scan.open = (self.in_use)();
-            let threads = self.context.get().map(|context| context());
-            let unused = scan.open.as_ref().is_some_and(|open| {
-                due.iter().all(|entry| {
-                    entry.candidate.conversation.as_ref().is_none_or(|id| {
-                        !entry.is_open(open)
-                            && threads.as_ref().is_none_or(|threads| {
-                                let threads = threads.as_ref();
-                                threads.is_some_and(|t| !t.conversations.contains_key(id))
-                            })
-                    })
-                })
-            });
-            if unused {
-                return Ok(names);
+            scan.open_at = Some(Instant::now());
+            let Some(open) = scan.open.as_ref() else {
+                scan.at = None;
+                return Err("cannot_tell_what_is_in_use");
+            };
+            let threads = match self.context.get() {
+                Some(context) => match context() {
+                    Some(t) => Some(t),
+                    None => {
+                        scan.at = None;
+                        return Err("used_meanwhile");
+                    }
+                },
+                None => None,
+            };
+            for entry in &due {
+                let areas::CandidateKind::Conversation(id) = &entry.candidate.kind else {
+                    continue;
+                };
+                if threads
+                    .as_ref()
+                    .is_some_and(|t| areas::has_conversation(t, id))
+                {
+                    scan.at = None;
+                    return Err("used_meanwhile");
+                }
+                if entry.is_open(open) || entry.candidate.is_locked_now() {
+                    touched_ids.insert(id.clone());
+                }
             }
-            scan.at = None;
-            Err("used_meanwhile")
+            Ok(names)
         });
         let mut families: HashMap<String, usize> = HashMap::new();
-        for (at, family) in named.iter().flat_map(|n| n.families.iter().enumerate()) {
-            families.extend(family.iter().map(|id| (id.clone(), at)));
+        let mut tainted_ids: HashSet<String> = touched_ids.clone();
+        let mut excluded_by_touch: u64 = 0;
+        if let Ok(names) = &named {
+            for (at, family) in names.families.iter().enumerate() {
+                if family.iter().any(|id| touched_ids.contains(id)) {
+                    excluded_by_touch += 1;
+                    tainted_ids.extend(family.iter().cloned());
+                } else {
+                    families.extend(family.iter().map(|id| (id.clone(), at)));
+                }
+            }
+        }
+        // Only discard `scan.at` when concurrent open/lock actually blocked every removable family.
+        if excluded_by_touch > 0 && families.is_empty() {
+            scan.at = None;
         }
         let mut out: Vec<Found> = Vec::new();
         let mut place: HashMap<usize, usize> = HashMap::new();
         for entry in due {
-            let Some(id) = &entry.candidate.conversation else {
+            let areas::CandidateKind::Conversation(id) = &entry.candidate.kind else {
                 out.push(entry);
                 continue;
             };
@@ -708,12 +872,19 @@ impl Reclaimer {
                     }
                     continue;
                 }
-                (Ok(_), None) => "still_named",
+                (Ok(_), None) if tainted_ids.contains(id) => "used_meanwhile",
+                (Ok(_), None) => {
+                    scan.still_named_bytes += entry.bytes;
+                    "still_named"
+                }
                 (Err(why), _) => why,
             };
             *skipped.entry(why.to_owned()).or_default() += 1;
-            let waits = matches!(why, "still_named" | "reference_scan_not_due");
-            scan.unknown += u64::from(!waits);
+            if why == "reference_scan_not_due" {
+                scan.deferred += 1;
+            } else if why != "still_named" {
+                scan.unknown += 1;
+            }
         }
         out
     }
@@ -733,7 +904,13 @@ impl Reclaimer {
         let mut offer = Offer::default();
         let mut hash = Sha256::new();
         hash.update(b"storage-reclaim:v1\0");
-        let mut entries: Vec<&Found> = found.iter().filter(|f| f.last_used < cutoff).collect();
+        let mut entries: Vec<&Found> = found
+            .iter()
+            .filter(|f| {
+                !matches!(f.candidate.kind, areas::CandidateKind::BrainEphemera { .. })
+                    && f.last_used < cutoff
+            })
+            .collect();
         entries.sort_by(|a, b| a.candidate.parts.cmp(&b.candidate.parts));
         if !complete || entries.is_empty() {
             return None;

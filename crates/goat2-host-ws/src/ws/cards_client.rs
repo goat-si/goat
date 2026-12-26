@@ -35,6 +35,7 @@ pub(super) struct FeedOptions {
     pub(super) pages: Option<project_pages::ProjectFeed>,
     pub(super) policy: Option<Arc<push::PushPolicy>>,
     pub(super) options: goat2_contracts::CardsOptions,
+    pub(super) cold_unread_warmed: Option<Arc<AtomicBool>>,
 }
 
 impl CardsClient {

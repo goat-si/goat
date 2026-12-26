@@ -7,4 +7,8 @@ import type { ScreenTargetLabel } from "./ScreenTargetLabel.ts";
  * title, bound app/tab target labels, fixed-vocabulary step verbs, action count, status and
  * duration; never raw JS source, DOM text, typed values, or secrets).
  */
-export type ScreenRunMeta = { cellId?: string, title?: string, status?: string, action?: string, actionCount?: number, durationMs?: number, steps?: Array<string>, targets?: Array<ScreenTargetLabel>, errorCode?: string, calls?: Array<ScreenCallMeta>, };
+export type ScreenRunMeta = { cellId?: string, title?: string, status?: string, action?: string, actionCount?: number, durationMs?: number,
+/**
+ * The part of duration_ms the cell spent waiting for other cells.
+ */
+waitedMs?: number, steps?: Array<string>, targets?: Array<ScreenTargetLabel>, errorCode?: string, calls?: Array<ScreenCallMeta>, };

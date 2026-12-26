@@ -27,8 +27,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.LiveRequestWire
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ChatApprovalBinding
@@ -248,6 +250,7 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
         val answers = mutableListOf<Pair<String, ChatApprovalBinding>>()
         var result: CoreActionResult = CoreActionResult.Accepted
         fun outcomes() = host.params("resolve_request").map { it.getString("outcome") }
+        fun declines() = host.params("resolve_request").map { it.getString("outcome") to it.getString("text") }
         override suspend fun sendChatApproval(threadId: String, text: String, binding: ChatApprovalBinding): CoreActionResult {
             answers += text to binding
             return result
@@ -267,17 +270,47 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
     private val card = PendingApproval("req-1", ProviderRequestKind.COMMAND, detail = "rm -rf build")
 
     /** Types [text] over the open approval and presses Send. */
-    private fun type(text: String, host: ApprovalHost, verify: (ThreadViewModel) -> Unit) {
+    private fun type(text: String, host: ApprovalHost, quote: QuotedMessage? = null, verify: (ThreadViewModel) -> Unit) {
         val app = RuntimeEnvironment.getApplication()
         val viewModel = ThreadViewModel(key, host, scope, resolveComposerText = { (it as si.goat.mobile.features.threads.attach.ComposerAttachText.Res).let { r -> app.getString(r.id, *r.args.toTypedArray()) } })
         val controller = ThreadFeedController(key, host, scope)
         settle()
         assertEquals("req-1", controller.uiState.value.approval?.requestId)
         viewModel.updateDraftText(text)
+        viewModel.setQuote(quote)
         settle()
         assertTrue("The text went on as a message", declineApprovalWithDraft(viewModel, controller, "no files"))
         settle()
         verify(viewModel)
+    }
+
+    @Test
+    fun aQuotedYesNeitherApprovesNorDeclines() {
+        val quote = QuotedMessage("Shall I also fix the tests?", "m-1")
+        val host = ApprovalHost(card, openedLine)
+        type("yes", host, quote) { viewModel ->
+            assertEquals(emptyList<String>(), host.outcomes())
+            assertTrue("It answered the card", host.answers.isEmpty())
+            assertEquals("yes" to quote, viewModel.uiState.value.let { it.draftText to it.quote })
+            assertEquals("Tap the card to answer it.", viewModel.uiState.value.feedbackMessage)
+        }
+    }
+
+    @Test
+    fun declineFeedbackCarriesItsQuoteAndTakesItOutOfTheDraft() {
+        QuotedReplies.testCore = QuotedReplyCoreStandIn()
+        try {
+            for (text in listOf("Do it this way instead", "no")) {
+                val host = ApprovalHost(card, openedLine)
+                type(text, host, QuotedMessage("Use Gradle.", "m-1")) { viewModel ->
+                    assertTrue(host.answers.isEmpty())
+                    assertEquals(listOf("decline" to "> Use Gradle.\n\n" + text), host.declines())
+                    assertEquals("" to null, viewModel.uiState.value.let { it.draftText to it.quote })
+                }
+            }
+        } finally {
+            QuotedReplies.testCore = null
+        }
     }
 
     @Test

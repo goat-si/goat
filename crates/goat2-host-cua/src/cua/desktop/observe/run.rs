@@ -50,6 +50,7 @@ pub async fn run_observe(
         return observe_page(driver, deps, bound, call, args);
     }
     let started_at = driver.now_ms();
+    let read_began = std::time::Instant::now();
     let mode = args.get("mode").and_then(Value::as_str);
     let has_query_arg = args.get("query").is_some_and(|v| !v.is_null());
     let query_mode = !capture && (mode == Some("query") || (mode.is_none() && has_query_arg));
@@ -574,6 +575,8 @@ pub async fn run_observe(
         bound.read_partial = filtered
             || reader.extras.query_role.is_some()
             || (capture && whole.elements.is_empty());
+        bound.tree_read_at =
+            (whole_tree && query.is_none() && !bound.read_partial).then_some(read_began);
         bound.frames_basis = basis;
         let render_at = driver.now_ms();
         parse_ms = render_at - parse_at;

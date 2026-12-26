@@ -65,9 +65,7 @@ let lastLabel = 0;
 const OS_REDUCED = "(prefers-reduced-motion: reduce)";
 const osReduced = () => typeof matchMedia === "function" && matchMedia(OS_REDUCED).matches;
 const still = () => getReducedMotion() || osReduced();
-const pageVisible = () => document.visibilityState === "visible";
-/** Faces with nothing to report move as ambient motion, so they stop while the page rests. */
-const AMBIENT_FACES: ReadonlySet<GoatBotFaceState> = new Set(["idle", "sleeping"]);
+const pageVisible = () => !document.hidden && document.visibilityState === "visible";
 const syncAll = () => {
   for (const seat of seats) seat.sync();
 };
@@ -182,8 +180,7 @@ export class FaceSeat {
 
   /** The page is in use as far as this face is concerned (motionRest.ts). */
   get awake(): boolean {
-    const rest = readMotionRest();
-    return pageVisible() && rest !== "away" && !(rest === "resting" && this.subject !== null && AMBIENT_FACES.has(this.subject.state));
+    return pageVisible() && readMotionRest() === "awake";
   }
 
   /** The canvas draws this face now. */

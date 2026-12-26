@@ -1,0 +1,810 @@
+// Included inside mod remote_launch_person_turn, whose harness it uses. Owner 2026-12-26: in full
+// access the per-app card ("Allow GOAT to use <app>?") is never shown, whoever started the run.
+// Lower modes ask, a child never gets more than its parents, and every other guard stays.
+
+impl Harness {
+    fn new_thread(&self, new: crate::core::commands::NewThread, id: Option<ThreadId>) -> ThreadId {
+        crate::core::commands::create_thread(&self.host, id, new)
+            .unwrap()
+            .id
+    }
+
+    fn plain(&self, title: &str, mode: RuntimeMode) -> crate::core::commands::NewThread {
+        crate::core::commands::NewThread {
+            kind: ThreadKind::User,
+            title: title.into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            engine: self.engine_cfg(mode),
+            project_id: None,
+        }
+    }
+
+    /// The origin binding of a launch from `hub`, with or without that machine's vouch.
+    fn bind_launch(&self, thread: &ThreadId, origin: &str, vouched: bool) {
+        let dispatch = self.host.remote_dispatch();
+        let mut state = dispatch.state.lock().unwrap();
+        state.persisted.origin_bindings.insert(
+            thread.as_str().to_owned(),
+            goat2_host_peer::framing::RemoteOriginBinding {
+                thread_id: thread.clone(),
+                origin_peer_node_id: "hub".into(),
+                origin_peer_name: "hub".into(),
+                origin_thread_id: ThreadId::new(origin),
+                origin_thread_title: None,
+                correlation_id: format!("corr-{thread}"),
+                notify_on_completion: false,
+                report_delivery: Default::default(),
+                work_kind: crate::mcp::remote_dispatch::RemoteWorkKind::Task,
+                runtime_mode_ceiling: RuntimeMode::FullAccess,
+                next_report_seq: 0,
+                report_receipts: Default::default(),
+                created_at: crate::util::now_rfc3339(),
+                completion_seq: None,
+                personal_origin: false,
+                inside_origin: vouched,
+            },
+        );
+    }
+
+    /// A vouched `task.create` from another machine, in its first turn.
+    async fn remote_task(&self, tag: &str, origin: &str, mode: RuntimeMode) -> Caller {
+        let tid = self.create_remote_launched_thread(
+            tag,
+            ThreadKind::Worker,
+            LaunchLineageVia::DelegateTask,
+            origin,
+            mode,
+        );
+        self.bind_launch(&tid, origin, true);
+        self.remote_launch_input(&tid, format!("remote:{tid}:launch")).await;
+        self.caller(&tid, None).await
+    }
+
+    fn worker_of(&self, parent: &ThreadId, title: &str) -> ThreadId {
+        self.new_thread(
+            crate::core::commands::NewThread {
+                kind: ThreadKind::Worker,
+                parent: Some(goat2_contracts::ParentRef::new(
+                    parent.clone(),
+                    goat2_contracts::ItemId::new(format!("item-{title}")),
+                )),
+                ..self.plain(title, RuntimeMode::FullAccess)
+            },
+            None,
+        )
+    }
+
+    /// The main bot's own thread in full access.
+    async fn full_access_bot(&self) -> goat2_contracts::BotProfile {
+        let bot = self.host.bots_snapshot().into_iter().next().expect("main bot");
+        self.set_mode(&bot.session_thread_id, "full-access").await;
+        bot
+    }
+
+    async fn set_mode(&self, thread: &ThreadId, mode: &str) {
+        let key = format!("mode-{mode}-{thread}");
+        self.host
+            .command(Self::cmd(serde_json::json!({
+                "type": "change_thread", "reqId": key, "clientRequestId": key,
+                "threadId": thread, "runtimeMode": mode
+            })))
+            .await
+            .unwrap();
+        assert_eq!(
+            self.host.store().card(thread).unwrap().engine.runtime_mode.as_str(),
+            mode
+        );
+    }
+
+    async fn input(
+        &self,
+        thread: &ThreadId,
+        key: &str,
+        from: InputSource,
+        sender: Option<&ThreadId>,
+    ) -> Caller {
+        let before = self.host.runtime_of(thread).and_then(|rt| rt.active_run);
+        crate::core::commands::ask(&self.host, thread, |tx| {
+            Msg::Input(
+                NewInput {
+                    caller_run: None,
+                    from,
+                    created_by: sender.map(|_| Actor::Agent),
+                    sender_thread_id: sender.cloned(),
+                    creation_source: sender.map(|_| CreationSource::Mcp),
+                    text: "open the app".into(),
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    mode: None,
+                    client_request_id: key.to_owned(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    model_override: None,
+                    quoted_message: None,
+                },
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        self.caller(thread, before.as_ref()).await
+    }
+
+    async fn task_create(&self, from: &Caller, title: &str) -> Caller {
+        let res = McpHost::task_create(
+            self.host.mcp(),
+            from,
+            serde_json::from_value(serde_json::json!({
+                "title": title, "runtimeMode": "full-access", "task": "check desktop app"
+            }))
+            .unwrap(),
+        )
+        .await;
+        match res {
+            SurfaceResult::Ok { value, .. } => {
+                let child = ThreadId::new(value["childThreadId"].as_str().expect("childThreadId"));
+                self.caller(&child, None).await
+            }
+            other => panic!("task.create {title} failed: {other:?}"),
+        }
+    }
+
+    /// `from`'s run sends `to` a message through `thread.send`; the run it starts there.
+    async fn sends(&self, from: &Caller, to: &ThreadId) -> Caller {
+        let before = self.host.runtime_of(to).and_then(|rt| rt.active_run);
+        let sent = McpHost::thread_send(
+            self.host.mcp(),
+            from,
+            serde_json::from_value(serde_json::json!({"threadId": to, "text": "open the app"}))
+                .unwrap(),
+        )
+        .await;
+        assert!(matches!(sent, SurfaceResult::Ok { .. }), "thread.send: {sent:?}");
+        self.caller(to, before.as_ref()).await
+    }
+
+    /// The same delivery written straight to `to`: `thread.send` already refuses an outsider's thread, and
+    /// this proves that the app check does not depend on that refusal.
+    async fn relays(&self, from: &Caller, to: &ThreadId) -> Caller {
+        let key = format!("relay-{}-{to}", from.run_id);
+        self.host.screen_state().record_pending_dispatched_input(
+            to,
+            &key,
+            &from.thread_id,
+            &from.run_id,
+            None,
+        );
+        self.input(to, &key, InputSource::System, Some(&from.thread_id)).await
+    }
+
+    fn app_cards(&self, thread: &ThreadId) -> usize {
+        let lines = self.host.store().read_after(thread, 0).unwrap();
+        lines
+            .iter()
+            .filter(|l| matches!(&l.event, LogEvent::RequestOpened(o) if o.computer_use_app.is_some()))
+            .count()
+    }
+
+    /// All three ways to an app are open and no card was written.
+    async fn assert_no_card(&self, caller: &Caller, what: &str) {
+        let app = "com.apple.finder";
+        assert_eq!(self.launch_app_code(caller, app).await, ADMITTED, "{what}: engine");
+        let request = self.mcp_cua_apps(caller, app).await;
+        assert!(is_granted(&request), "{what}: computer_use.request: {request:?}");
+        let update = self.mcp_cua_update(caller, app).await;
+        assert!(is_updated(&update), "{what}: computer_use.update: {update:?}");
+        assert_eq!(
+            self.desk.active_run_full_access_app(&caller.thread_id, app).await,
+            Some(true),
+            "{what}: live preview"
+        );
+        assert_eq!(self.app_cards(&caller.thread_id), 0, "{what}: cards");
+    }
+
+    async fn assert_asks(&self, caller: &Caller, what: &str) {
+        let app = "com.apple.finder";
+        assert_eq!(
+            self.desk.active_run_full_access_app(&caller.thread_id, app).await,
+            Some(false),
+            "{what}: live preview"
+        );
+        assert_eq!(self.launch_app_code(caller, app).await, ASKS, "{what}: engine");
+        let request = self.mcp_cua_apps(caller, app).await;
+        assert!(
+            matches!(request, SurfaceResult::NeedsHuman { .. }),
+            "{what}: computer_use.request: {request:?}"
+        );
+        assert_eq!(self.app_cards(&caller.thread_id), 1, "{what}: cards");
+    }
+}
+
+/// The reported bug: a bot's full-access task asked for Finder on the owner's phone.
+#[tokio::test]
+async fn full_access_children_a_bot_spawns_never_ask_for_an_app() {
+    let h = Harness::open().await;
+    let bot = h.full_access_bot().await;
+    // Nobody typed anything: a schedule started the bot's run.
+    let bot_run = h
+        .input(&bot.session_thread_id, "fire_bot_1", InputSource::System, None)
+        .await;
+    h.assert_no_card(&bot_run, "scheduled bot run").await;
+    let task = h.task_create(&bot_run, "bot-task").await;
+    h.assert_no_card(&task, "bot task.create").await;
+    let launched = h.launch_local_child(&bot_run, "bot-launch").await;
+    h.assert_no_card(&launched, "bot thread.launch").await;
+}
+
+/// The same from another machine: `task.create` (Worker + DelegateTask) and `thread.launch`.
+#[tokio::test]
+async fn full_access_launches_from_another_machine_never_ask_for_an_app() {
+    let h = Harness::open().await;
+    for (tag, kind, via) in [
+        ("remote-task", ThreadKind::Worker, LaunchLineageVia::DelegateTask),
+        ("remote-launch", ThreadKind::User, LaunchLineageVia::ThreadLaunch),
+    ] {
+        let tid = h.create_remote_launched_thread(
+            tag,
+            kind,
+            via,
+            "thr_hub_bot_main",
+            RuntimeMode::FullAccess,
+        );
+        h.bind_launch(&tid, "thr_hub_bot_main", true);
+        h.remote_launch_input(&tid, format!("remote:{tid}:launch")).await;
+        let turn1 = h.caller(&tid, None).await;
+        h.assert_no_card(&turn1, tag).await;
+        h.finish(&tid, &turn1).await;
+        // Each later message needs its own vouch: a new run of the launcher sent it.
+        let key = format!("remote:hub:thr_hub_bot_main:send:{tag}");
+        h.host
+            .remote_dispatch()
+            .state
+            .lock()
+            .unwrap()
+            .vouched_sends
+            .set(&tid, &key, true);
+        h.remote_agent_send(&tid, &key, None).await;
+        let turn2 = h.caller(&tid, Some(&turn1.run_id)).await;
+        h.assert_no_card(&turn2, tag).await;
+
+        h.finish(&tid, &turn2).await;
+        h.remote_agent_send(
+            &tid,
+            &format!("remote:hub:thr_hub_bot_main:send:{tag}-unvouched"),
+            None,
+        )
+        .await;
+        let turn2 = h.caller(&tid, Some(&turn2.run_id)).await;
+        h.assert_asks(&turn2, "unvouched message of the launcher").await;
+
+        // Another thread of that machine writes to it: nobody vouched for that one.
+        h.finish(&tid, &turn2).await;
+        h.remote_agent_send(&tid, &format!("remote-other:hub:thr_other:send:{tag}"), None)
+            .await;
+        let turn3 = h.caller(&tid, Some(&turn2.run_id)).await;
+        assert_eq!(h.launch_app_code(&turn3, "com.apple.finder").await, ASKS, "{tag}: another thread");
+    }
+
+    // An older machine, or one that saw an outsider behind the launch, does not vouch.
+    let origin = "thr_hub_bot_main";
+    let unvouched = h.create_remote_launched_thread(
+        "unvouched",
+        ThreadKind::User,
+        LaunchLineageVia::ThreadLaunch,
+        origin,
+        RuntimeMode::FullAccess,
+    );
+    h.bind_launch(&unvouched, origin, false);
+    h.remote_launch_input(&unvouched, format!("remote:{unvouched}:launch")).await;
+    let run = h.caller(&unvouched, None).await;
+    let child = h.launch_local_child(&run, "child-of-unvouched").await;
+    h.assert_asks(&child, "child of an unvouched launch").await;
+    h.assert_asks(&run, "unvouched launch").await;
+}
+
+/// A person's revoke holds: an unattended full-access run asks for that app again, and only for it.
+#[tokio::test]
+async fn a_revoked_app_asks_again_on_an_unattended_full_access_run() {
+    let h = Harness::open().await;
+    let root = h.new_thread(h.plain("revoked", RuntimeMode::FullAccess), None);
+    let run = h.input(&root, "fire_revoke", InputSource::System, None).await;
+    h.assert_no_card(&run, "before").await;
+    // The person had allowed Notes for this conversation, then took it back.
+    h.desk.ask(&root, &run.run_id, "com.apple.Notes").await.unwrap();
+    h.host
+        .command(Harness::cmd(serde_json::json!({
+            "type": "resolve_request", "reqId": "allow-notes", "clientRequestId": "allow-notes",
+            "threadId": root,
+            "requestId": request_id(&root, &run.run_id, "com.apple.Notes"),
+            "outcome": "acceptForSession"
+        })))
+        .await
+        .unwrap();
+    assert_eq!(h.launch_app_code(&run, "com.apple.Notes").await, ADMITTED);
+    h.desk.revoke(&root, "com.apple.Notes").unwrap();
+    assert_eq!(h.launch_app_code(&run, "com.apple.Notes").await, ASKS);
+    assert_eq!(
+        h.desk.active_run_full_access_app(&root, "com.apple.notes").await,
+        Some(false)
+    );
+    assert_eq!(h.launch_app_code(&run, "com.apple.finder").await, ADMITTED);
+    h.finish(&root, &run).await;
+
+    let next = h.input(&root, "fire_revoke_2", InputSource::System, None).await;
+    assert!(matches!(
+        h.mcp_cua_apps(&next, "com.apple.Notes").await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    assert!(is_granted(&h.mcp_cua_apps(&next, "com.apple.finder").await));
+    // Asked for together, only the revoked app gets a card.
+    let both = crate::mcp::extra_dispatch::handle_host(
+        &h.host,
+        &next,
+        "computer_use.request",
+        serde_json::json!({"purpose": "both", "apps": ["com.apple.Notes", "com.apple.finder"]}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(both, SurfaceResult::NeedsHuman { .. }));
+    let open = h.host.store().fold(&root).unwrap().open_requests;
+    let apps: Vec<_> = open
+        .iter()
+        .filter_map(|o| o.computer_use_app.as_ref().map(|a| a.app.as_str()))
+        .collect();
+    assert!(!apps.is_empty() && apps.iter().all(|app| *app == "com.apple.Notes"), "{apps:?}");
+
+    // An app only full access admitted has no record of its own: the revoke becomes it.
+    h.desk.revoke(&root, "com.apple.finder").unwrap();
+    assert_eq!(h.launch_app_code(&next, "com.apple.finder").await, ASKS);
+    assert_eq!(h.launch_app_code(&next, "com.apple.Mail").await, ADMITTED);
+}
+
+#[tokio::test]
+async fn full_access_wake_only_runs_never_ask_for_an_app() {
+    let h = Harness::open().await;
+    let root = h.new_thread(h.plain("wake-root", RuntimeMode::FullAccess), None);
+    h.pr_watch_wake(&root, "background-wait:checks:app-1", None).await;
+    let wake = h.caller(&root, None).await;
+    h.assert_no_card(&wake, "background wait").await;
+    let child = h.launch_local_child(&wake, "wake-child").await;
+    h.assert_no_card(&child, "child of a wake").await;
+    h.finish(&root, &wake).await;
+    let report = InputSource::Child { thread_id: ThreadId::new("thr_on_another_machine") };
+    let reported = h.input(&root, "remote-report:corr:seq:1", report, None).await;
+    h.assert_no_card(&reported, "report from another machine").await;
+}
+
+/// Every lower mode asks, on a person's thread, a bot's thread and a launch from another machine.
+#[tokio::test]
+async fn lower_modes_ask_for_every_app() {
+    let h = Harness::open().await;
+    let bot = h.full_access_bot().await;
+    for mode in [
+        RuntimeMode::ApprovalRequired,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::Auto,
+    ] {
+        let name = mode.as_str().to_owned();
+        let root = h.new_thread(h.plain(&name, mode.clone()), None);
+        h.person_says(&root, &format!("p-{name}"), "open finder", "followup").await;
+        h.assert_asks(&h.caller(&root, None).await, &name).await;
+
+        let remote = h
+            .remote_task(&format!("remote-{name}"), "thr_hub_bot_main", mode.clone())
+            .await;
+        h.assert_asks(&remote, &format!("remote {name}")).await;
+
+        h.set_mode(&bot.session_thread_id, &name).await;
+        let run = h
+            .input(&bot.session_thread_id, &format!("fire_{name}"), InputSource::System, None)
+            .await;
+        assert_eq!(h.launch_app_code(&run, "com.apple.finder").await, ASKS, "bot {name}");
+        h.finish(&bot.session_thread_id, &run).await;
+    }
+}
+
+/// A child is refused above its parent at the start, and one that was started in full access asks
+/// again as soon as any thread above it is lowered or enters Plan mode.
+#[tokio::test]
+async fn a_child_never_gets_more_than_its_parents() {
+    let h = Harness::open().await;
+    for mode in [
+        RuntimeMode::ApprovalRequired,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::Auto,
+    ] {
+        let name = mode.as_str().to_owned();
+        let root = h.new_thread(h.plain(&format!("low-{name}"), mode), None);
+        h.person_says(&root, &format!("low-{name}"), "go", "followup").await;
+        let caller = h.caller(&root, None).await;
+        let args = serde_json::json!({
+            "title": "too much", "runtimeMode": "full-access", "message": "go", "task": "go"
+        });
+        let mut launch = args.clone();
+        launch.as_object_mut().unwrap().remove("task");
+        let mut task = args;
+        task.as_object_mut().unwrap().remove("message");
+        for result in [
+            McpHost::thread_launch(h.host.mcp(), &caller, serde_json::from_value(launch).unwrap())
+                .await,
+            McpHost::task_create(h.host.mcp(), &caller, serde_json::from_value(task).unwrap())
+                .await,
+        ] {
+            assert!(
+                matches!(&result, SurfaceResult::Error { error, .. }
+                    if error.reason == "runtime_mode_escalation_denied"),
+                "{name}: {result:?}"
+            );
+        }
+    }
+
+    let root = h.new_thread(h.plain("lowered-root", RuntimeMode::FullAccess), None);
+    h.pr_watch_wake(&root, "background-wait:checks:low", None).await;
+    let root_run = h.caller(&root, None).await;
+    let middle = h.launch_local_child(&root_run, "middle").await;
+    let leaf = h.task_create(&middle, "leaf").await;
+    h.assert_no_card(&leaf, "leaf").await;
+    h.set_mode(&root, "auto").await;
+    h.assert_asks(&leaf, "leaf under a lowered root").await;
+
+    // A launcher this machine holds is judged by its card, also when the launch names a machine.
+    let low = h.new_thread(h.plain("held-launcher", RuntimeMode::Auto), None);
+    let held = h
+        .remote_task("held", low.as_str(), RuntimeMode::FullAccess)
+        .await;
+    h.assert_asks(&held, "launcher held here").await;
+}
+
+/// People outside: a channel's conversation, its workers, their messages and reports, and bots
+/// that are not the owner's.
+#[tokio::test]
+async fn outside_senders_still_ask_in_full_access() {
+    let h = Harness::open().await;
+    let bot = h.full_access_bot().await;
+    let slack = h.new_thread(
+        crate::core::commands::NewThread {
+            kind: ThreadKind::Bot,
+            bot_id: Some(bot.bot_id.clone()),
+            parent: Some(goat2_contracts::ParentRef::new(
+                bot.session_thread_id.clone(),
+                goat2_contracts::ItemId::new("slack-app"),
+            )),
+            ..h.plain("Slack: outside", RuntimeMode::FullAccess)
+        },
+        Some(ThreadId::new("thr_slack_apptest")),
+    );
+    let slack_worker = h.worker_of(&slack, "slack-worker");
+    for (tag, tid) in [("channel", &slack), ("channel worker", &slack_worker)] {
+        let run = h.input(tid, &format!("fire-{tag}"), InputSource::System, None).await;
+        h.assert_asks(&run, tag).await;
+    }
+
+    for (n, (tag, from, sender)) in [
+        ("message of a channel", InputSource::System, Some(&slack)),
+        ("message of a channel's worker", InputSource::System, Some(&slack_worker)),
+        ("report of a channel", InputSource::Child { thread_id: slack.clone() }, None),
+        ("report of a channel's worker", InputSource::Child { thread_id: slack_worker.clone() }, None),
+        (
+            "channel person",
+            InputSource::Telegram {
+                connection_id: "c".into(),
+                chat_id: "1".into(),
+                message_thread_id: None,
+                user_id: "u".into(),
+                message_id: "m".into(),
+            },
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = h.new_thread(h.plain(tag, RuntimeMode::FullAccess), None);
+        let run = h.input(&root, &format!("outside-{n}"), from, sender).await;
+        h.assert_asks(&run, tag).await;
+    }
+
+    for origin in ["thr_slack_c1_1", "thr_discord_g1_2", "thr_telegram_unlinked_3"] {
+        let run = h.remote_task(origin, origin, RuntimeMode::FullAccess).await;
+        h.assert_asks(&run, origin).await;
+    }
+
+    let task = h.worker_of(&bot.session_thread_id, "untrusted-task");
+    crate::bot::registry::update_bot(&h.host, &bot.bot_id, |b| {
+        b.trust_origin = goat2_contracts::bot::BotTrustOrigin::SharedExternal;
+    })
+    .unwrap();
+    let run = h.input(&task, "untrusted-bot", InputSource::System, None).await;
+    h.assert_asks(&run, "task of an untrusted bot").await;
+}
+
+/// What an outsider asked for does not get past the card by going through the owner's threads.
+#[tokio::test]
+async fn an_outsiders_request_relayed_through_an_owners_thread_still_asks() {
+    let h = Harness::open().await;
+    let bot = h.full_access_bot().await;
+    let conversation = |id: Option<&str>, title: &str| {
+        h.new_thread(
+            crate::core::commands::NewThread {
+                kind: ThreadKind::Bot,
+                bot_id: Some(bot.bot_id.clone()),
+                parent: Some(goat2_contracts::ParentRef::new(
+                    bot.session_thread_id.clone(),
+                    goat2_contracts::ItemId::new(format!("item-{title}")),
+                )),
+                ..h.plain(title, RuntimeMode::FullAccess)
+            },
+            id.map(ThreadId::new),
+        )
+    };
+    let slack = conversation(Some("thr_slack_relay"), "slack");
+    // Restored on another hub, a channel conversation has a plain id.
+    let restored = conversation(None, "restored");
+    let unvouched = h.create_remote_launched_thread(
+        "unvouched-sender",
+        ThreadKind::User,
+        LaunchLineageVia::ThreadLaunch,
+        "thr_hub_x",
+        RuntimeMode::FullAccess,
+    );
+    for (tag, sender) in [
+        ("slack", &slack),
+        ("restored channel", &restored),
+        ("unvouched launch", &unvouched),
+    ] {
+        let from = h.input(sender, &format!("start-{tag}"), InputSource::System, None).await;
+        let owner = h.new_thread(h.plain(tag, RuntimeMode::FullAccess), None);
+        let relay = h.relays(&from, &owner).await;
+        let task = h.task_create(&relay, &format!("task-{tag}")).await;
+        h.assert_asks(&task, &format!("{tag}: task of the relaying run")).await;
+        let launched = h.launch_local_child(&relay, &format!("launch-{tag}")).await;
+        h.assert_asks(&launched, &format!("{tag}: launch of the relaying run")).await;
+        let next = h.new_thread(h.plain(&format!("next-{tag}"), RuntimeMode::FullAccess), None);
+        let next = h.relays(&launched, &next).await;
+        h.assert_asks(&next, &format!("{tag}: two threads further")).await;
+    }
+
+    // The same relay without an outsider needs no card.
+    let first = h.new_thread(h.plain("inside", RuntimeMode::FullAccess), None);
+    let first = h.input(&first, "start-inside", InputSource::System, None).await;
+    let second = h.new_thread(h.plain("inside-2", RuntimeMode::FullAccess), None);
+    let second = h.sends(&first, &second).await;
+    h.assert_no_card(&second, "message of an owner's thread").await;
+    let relayed = h.new_thread(h.plain("inside-3", RuntimeMode::FullAccess), None);
+    let relayed = h.relays(&second, &relayed).await;
+    h.assert_no_card(&relayed, "the relay itself is not what asks").await;
+    let task = h.task_create(&second, "inside-task").await;
+    h.assert_no_card(&task, "its task").await;
+}
+
+/// A bot that works in rounds of task and report for a long time, and the same after a restart, when
+/// nothing in memory names the sending runs any more.
+#[tokio::test]
+async fn long_report_chains_and_a_restart_bring_no_card_back() {
+    let h = Harness::open().await;
+    let store = |thread: &ThreadId, events: Vec<LogEvent>| {
+        h.host.append(thread, events).unwrap();
+    };
+    let root = h.new_thread(h.plain("rounds", RuntimeMode::FullAccess), None);
+    let mut run = h.input(&root, "rounds-start", InputSource::System, None).await;
+    let worker = h.worker_of(&root, "rounds-worker");
+    let accepted = |id: &str, from: InputSource, sender: Option<&ThreadId>, key: String| {
+        LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+            input_id: goat2_contracts::InputId::new(id),
+            from,
+            created_by: sender.map(|_| Actor::Agent),
+            sender_thread_id: sender.cloned(),
+            creation_source: sender.map(|_| CreationSource::Mcp),
+            mode: InputMode::Followup,
+            text: String::new(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            client_request_id: key,
+            kind: None,
+            source: None,
+            request_hash: None,
+            starts_run: true,
+            model_override: None,
+            quoted_message: None,
+        })
+    };
+    for round in 0..40 {
+        // The worker's next round: nobody recorded which run asked for it (`continueFrom`, restart).
+        let (input, worked) = (format!("in_w{round}"), format!("run_w{round}"));
+        store(
+            &worker,
+            vec![
+                accepted(&input, InputSource::System, Some(&root), format!("continue-{round}")),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: RunId::new(&worked),
+                    input_ids: vec![goat2_contracts::InputId::new(&input)],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                run_finished(&worked),
+            ],
+        );
+        h.finish(&root, &run).await;
+        let report = InputSource::Child { thread_id: worker.clone() };
+        let key = format!("child:{worker}:{worked}");
+        run = h.input(&root, &key, report, None).await;
+        if round % 10 == 0 {
+            assert_eq!(h.launch_app_code(&run, "com.apple.finder").await, ADMITTED, "{round}");
+        }
+    }
+    h.assert_no_card(&run, "after forty rounds").await;
+}
+
+/// A line written long after the message was sent does not hide who sent it, although the sender has
+/// started two clean runs since.
+#[tokio::test]
+async fn a_retry_or_a_late_approval_does_not_hide_an_outsider() {
+    let h = Harness::open().await;
+    let bot = h.full_access_bot().await;
+    let owner = h.new_thread(h.plain("late-owner", RuntimeMode::FullAccess), None);
+    let slack = h.new_thread(
+        crate::core::commands::NewThread {
+            kind: ThreadKind::Bot,
+            bot_id: Some(bot.bot_id.clone()),
+            parent: Some(goat2_contracts::ParentRef::new(
+                bot.session_thread_id.clone(),
+                goat2_contracts::ItemId::new("slack-late"),
+            )),
+            ..h.plain("Slack: late", RuntimeMode::FullAccess)
+        },
+        Some(ThreadId::new("thr_slack_late")),
+    );
+    let from = h.input(&slack, "late-start", InputSource::System, None).await;
+    let tainted = h.relays(&from, &owner).await;
+    let child = h.launch_local_child(&tainted, "late-child").await;
+    let first = h
+        .host
+        .store()
+        .read_after(&child.thread_id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::InputAccepted(i) => Some(i.input_id),
+            _ => None,
+        })
+        .unwrap();
+    h.finish(&child.thread_id, &child).await;
+    h.finish(&owner, &tainted).await;
+    for n in 0..2 {
+        let clean = h.input(&owner, &format!("late-clean-{n}"), InputSource::System, None).await;
+        h.finish(&owner, &clean).await;
+    }
+    let key = format!("retry:{}:{first}", child.run_id);
+    let retried = h
+        .input(&child.thread_id, &key, InputSource::System, Some(&owner))
+        .await;
+    h.assert_asks(&retried, "a retry").await;
+
+    let other = h.new_thread(h.plain("late-other", RuntimeMode::FullAccess), None);
+    let approved = h
+        .input(&other, "approved-escalation:d1", InputSource::System, Some(&owner))
+        .await;
+    h.assert_asks(&approved, "a message a person approved later").await;
+
+    // What was steered into a run counts for the run that goes on with it.
+    let moved = h.new_thread(h.plain("late-moved", RuntimeMode::FullAccess), None);
+    let run = h.input(&moved, "moved-first", InputSource::System, None).await;
+    let steer = goat2_contracts::InputId::new("in_late_steer");
+    let mut channel = h
+        .host
+        .store()
+        .read_after(&moved, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::InputAccepted(i) => Some(i),
+            _ => None,
+        })
+        .unwrap();
+    channel.input_id = steer.clone();
+    channel.client_request_id = "late-steer".into();
+    channel.sender_thread_id = Some(slack.clone());
+    channel.starts_run = false;
+    h.host
+        .append(
+            &moved,
+            vec![
+                LogEvent::InputAccepted(channel),
+                LogEvent::InputSteering(goat2_contracts::InputSteering {
+                    input_id: steer.clone(),
+                    run_id: run.run_id.clone(),
+                }),
+                LogEvent::InputDelivered(goat2_contracts::InputDelivered {
+                    input_id: steer,
+                    run_id: run.run_id.clone(),
+                    delivered_as: goat2_contracts::DeliveredAs::Steer,
+                    outcome: goat2_contracts::DeliveryOutcome::Accepted,
+                }),
+            ],
+        )
+        .unwrap();
+    h.finish(&moved, &run).await;
+    let key = format!("account-move:{}", run.run_id);
+    let on = h.input(&moved, &key, InputSource::System, None).await;
+    h.assert_asks(&on, "a run that goes on after an account move").await;
+
+    // The retry of a message with nobody outside behind it needs no card.
+    let root = h.new_thread(h.plain("retry-root", RuntimeMode::FullAccess), None);
+    let run = h.input(&root, "retry-first", InputSource::System, None).await;
+    let first = h
+        .host
+        .store()
+        .read_after(&root, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::InputAccepted(i) => Some(i.input_id),
+            _ => None,
+        })
+        .unwrap();
+    h.finish(&root, &run).await;
+    let key = format!("retry:{}:{first}", run.run_id);
+    let again = h.input(&root, &key, InputSource::System, None).await;
+    h.assert_no_card(&again, "a clean retry").await;
+}
+
+/// Only the per-app card goes: on the same unattended full-access run everything else holds.
+#[tokio::test]
+async fn every_other_guard_holds_on_an_unattended_full_access_run() {
+    let h = Harness::open().await;
+    let run = h
+        .remote_task("guards", "thr_hub_bot_main", RuntimeMode::FullAccess)
+        .await;
+    let tid = run.thread_id.clone();
+    h.assert_no_card(&run, "guards").await;
+
+    // Foreground control and the control gates still need a person behind the run.
+    assert!(!h.desk.full_access_run(&tid, &run.run_id).await);
+    assert!(!crate::grants::full_access_person_run(&h.host, &run).await);
+    assert!(matches!(
+        h.mcp_cua_foreground(&run).await,
+        SurfaceResult::NeedsHuman { .. }
+    ));
+    // Password managers and GOAT itself are never controllable.
+    for app in ["com.1password.1password", "si.goat.goat2.dev"] {
+        assert_eq!(h.launch_app_code(&run, app).await, "app_excluded", "{app}");
+    }
+    // A Decline in this run wins, and only for that app.
+    h.desk.ask(&tid, &run.run_id, "com.apple.Notes").await.unwrap();
+    h.host
+        .command(Harness::cmd(serde_json::json!({
+            "type": "resolve_request", "reqId": "deny-notes", "clientRequestId": "deny-notes",
+            "threadId": tid,
+            "requestId": request_id(&tid, &run.run_id, "com.apple.Notes"),
+            "outcome": "decline"
+        })))
+        .await
+        .unwrap();
+    assert_eq!(h.launch_app_code(&run, "com.apple.Notes").await, "app_denied");
+    assert!(matches!(
+        h.mcp_cua_apps(&run, "com.apple.Notes").await,
+        SurfaceResult::Error { ref error, .. } if error.reason == "app_denied"
+    ));
+    assert_eq!(h.launch_app_code(&run, "com.apple.finder").await, ADMITTED);
+    // A run the log does not show is nobody's.
+    assert!(!h.desk.full_access_app_run(&tid, &RunId::new("run_unknown"), "com.apple.finder").await);
+
+    h.host
+        .command(Harness::cmd(serde_json::json!({
+            "type": "change_thread", "reqId": "plan-guards", "clientRequestId": "plan-guards",
+            "threadId": tid, "interactionMode": "plan"
+        })))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.launch_app_code(&run, "com.apple.finder").await,
+        "plan_mode_read_only"
+    );
+    assert_eq!(h.desk.active_run_full_access_app(&tid, "com.apple.finder").await, Some(false));
+}

@@ -682,3 +682,119 @@ fn a_realistic_cold_thread_shrinks_on_disk() {
         "{bytes_before} -> {bytes_after}"
     );
 }
+
+#[test]
+fn default_cold_policy_min_idle_is_24_hours() {
+    let policy = ColdPolicy::default();
+    assert_eq!(policy.min_idle, Duration::from_secs(24 * 60 * 60));
+    assert_eq!(policy.archived_min_idle, Duration::from_secs(24 * 60 * 60));
+}
+
+#[test]
+fn cold_pack_skips_legacy_binary_asset_txt_and_already_compressed_image_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_with(dir.path(), Faults::default());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("binary-skip", "/w"))
+        .unwrap();
+
+    // Thread with only legacy asset-png-*.txt / asset-webp-*.txt files (never referenced by item.completed):
+    // compact_cold_thread skips scanning/packing them while accurately counting them in loose_files_kept.
+    let blobs = blobs_dir(dir.path());
+    std::fs::create_dir_all(&blobs).unwrap();
+    let png = [
+        0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13,
+    ];
+    let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00";
+    std::fs::write(blobs.join("asset-png-deadbeef.txt"), png).unwrap();
+    std::fs::write(blobs.join("asset-webp-12345678.txt"), webp).unwrap();
+
+    let report = store.compact_cold_thread(&t, &now_policy()).unwrap();
+    assert_eq!(report.skipped, None, "{report:?}");
+    assert_eq!(report.blobs_packed, 0);
+    assert_eq!(report.loose_files_removed, 0);
+    assert_eq!(report.loose_files_kept, 2);
+    assert!(!blobs.join(PACK).exists());
+    assert!(blobs.join("asset-png-deadbeef.txt").exists());
+    assert!(blobs.join("asset-webp-12345678.txt").exists());
+
+    // Thread whose ONLY item.completed blob is raw PNG bytes: must NOT error on missing pack,
+    // must NOT pack it, and must keep it loose.
+    let item_with_blob = |run: &str, id: &str, blob: BlobRef| -> LogEvent {
+        let mut ev = item(
+            run,
+            id,
+            json!({"type": "command_execution", "input": "capture", "output": ""}),
+        );
+        if let LogEvent::ItemCompleted(ref mut completed) = ev {
+            completed.blob = Some(blob);
+        }
+        ev
+    };
+    let png_blob = store.put_blob(&t, "img-item", &png).unwrap();
+    store
+        .append(
+            &t,
+            vec![
+                input("i-png", "capture"),
+                started("r-png", &["i-png"]),
+                accepted("r-png"),
+                delivered(
+                    "i-png",
+                    "r-png",
+                    DeliveredAs::Turn,
+                    DeliveryOutcome::Accepted,
+                ),
+                item_with_blob("r-png", "r-png-i", png_blob.clone()),
+                answer("r-png", "r-png-a", "done"),
+                finished("r-png", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let report = store.compact_cold_thread(&t, &now_policy()).unwrap();
+    assert_eq!(report.skipped, None, "{report:?}");
+    assert_eq!(report.blobs_packed, 0);
+    assert_eq!(report.loose_files_removed, 0);
+    assert_eq!(report.loose_files_kept, 3);
+    assert!(!blobs.join(PACK).exists());
+    assert!(dir.path().join("threads/t").join(&png_blob.path).exists());
+
+    // Plain text starting with "def ftype" (contains ASCII "ftyp" at offset 4) MUST still be packed
+    // (no ISO BMFF false positive), while JPEG binary blob stays loose.
+    let jpeg = [
+        0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0, 1,
+    ];
+    let jpg_blob = store.put_blob(&t, "jpg-item", &jpeg).unwrap();
+    let text_with_ftyp = b"def ftype_check(): return True\n".repeat(40);
+    let txt_blob = store.put_blob(&t, "txt-item", &text_with_ftyp).unwrap();
+    store
+        .append(
+            &t,
+            vec![
+                input("i-mix", "mix"),
+                started("r-mix", &["i-mix"]),
+                accepted("r-mix"),
+                delivered(
+                    "i-mix",
+                    "r-mix",
+                    DeliveredAs::Turn,
+                    DeliveryOutcome::Accepted,
+                ),
+                item_with_blob("r-mix", "r-mix-jpg", jpg_blob.clone()),
+                item_with_blob("r-mix", "r-mix-txt", txt_blob.clone()),
+                answer("r-mix", "r-mix-a", "done"),
+                finished("r-mix", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let report = store.compact_cold_thread(&t, &now_policy()).unwrap();
+    assert_eq!(report.skipped, None, "{report:?}");
+    assert_eq!(report.blobs_packed, 1, "{report:?}");
+    assert_eq!(report.loose_files_removed, 1, "{report:?}");
+    assert_eq!(report.loose_files_kept, 4, "{report:?}");
+    assert!(!dir.path().join("threads/t").join(&txt_blob.path).exists());
+    assert!(dir.path().join("threads/t").join(&jpg_blob.path).exists());
+    assert_eq!(store.read_blob(&t, &txt_blob).unwrap(), text_with_ftyp);
+    assert_eq!(store.read_blob(&t, &jpg_blob).unwrap(), jpeg);
+}

@@ -4,7 +4,7 @@
 // `conversation://<uuid>` resolver can resolve targets against the current thread's cards and subagents.
 import { createContext, useContext } from "react";
 import type { ThreadBranchProjection } from "@goat2/client";
-import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
+import type { OrchestrationV2ProjectedTurnItem, QuotedMessageView } from "@goat2/contracts";
 import type { ConversationSubagentCandidate } from "./conversationLinks.ts";
 import type { RewindBranchDialogRequest } from "./branchActions.ts";
 
@@ -25,7 +25,7 @@ export interface TimelineBranchContextValue {
   readonly resolveLocalRunId: (projectedRunId: string) => string | null;
   readonly onSwitchBranch: (targetRunId: string) => void;
   /** Opens the inline editor on user message `messageId`, which rewinds to its run `runId`. */
-  readonly onOpenRewind: (target: { readonly runId: string; readonly messageId: string; readonly messageText: string }) => void;
+  readonly onOpenRewind: (target: { readonly runId: string; readonly messageId: string; readonly messageText: string; readonly legacyQuote?: QuotedMessageView | undefined; readonly inputId?: string | undefined }) => void;
   /** The user message being edited in place, or null. */
   readonly editing: RewindBranchDialogRequest | null;
   readonly editBusy: boolean;

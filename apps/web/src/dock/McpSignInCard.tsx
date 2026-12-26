@@ -4,11 +4,13 @@
 import { useState } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { LockIcon } from "../components/solar/index.tsx";
+import { openAppConnections } from "../app-connections/appConnectionsOpen.ts";
+import { googleAppOf } from "../app-connections/googleApps.ts";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { useWebT } from "../i18n/index.ts";
 import { BrowserDidNotOpen, oauthFailureKey } from "../McpOAuthRow.tsx";
-import { sharedMcpOAuthStore, systemBrowser, useMcpOAuth, type McpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
+import { isGoogleAiFailure, sharedMcpOAuthStore, systemBrowser, useMcpOAuth, type McpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
 import type { McpSignInTarget } from "./dockItems.ts";
 import { QUIET_CARD_BUTTON } from "./requestCardStyles.ts";
 
@@ -38,7 +40,12 @@ export function McpSignInCard({ target, machine, disabled, onDismiss, store }: M
   // The server has no automatic client registration: ask for the client id the person has.
   const askClientId = failure === "registration_unavailable" || clientId.length > 0;
 
+  // A Google app of this computer: App Connections asks first whether its content may go to the AI in use, and the host signs
+  // in nowhere without that. It signs in the app's first account, so another one starts here until the host asks for it.
+  const google = !machine && googleAppOf(server, null) !== null && (account === null || isGoogleAiFailure(failure));
+
   const signIn = () => {
+    if (google) return openAppConnections(server);
     setStarted(true);
     void oauth.signIn(server, askClientId ? clientId : undefined, account ?? undefined);
   };

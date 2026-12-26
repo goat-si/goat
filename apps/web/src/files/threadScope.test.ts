@@ -42,6 +42,7 @@ describe("thread workspace saves", () => {
       const machine = { nodeId: "remote-node", name: "Remote" };
       onFrame?.({ type: "card_changed", subId: subscription.subId, card });
       onFrame?.({ type: "card_changed", subId: subscription.subId, card: { ...card, machine } });
+      onFrame?.({ type: "cards_caught_up", subId: subscription.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
       expect(client.getSnapshot().state.cards[threadKey(card.id, machine)]?.machine).toEqual(machine);
       const result = await projectEnvironment.writeFile.run(appAtomRegistry, {
         environmentId: GOAT2_ENVIRONMENT_ID,

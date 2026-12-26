@@ -1,0 +1,12 @@
+/* Minimal styles for the Bot Home App Connections entry buttons; the dialog stylesheet loads with AppConnectionsDialog. */
+.ac-entry { position: relative; }
+.ac-entry-dot {
+  background: var(--signal-needs);
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--surface-sidebar);
+  height: 7px;
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 7px;
+}

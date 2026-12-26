@@ -1,7 +1,7 @@
 //! The person's proactive settings and the bot's recent history, sent beside a Hub copy
 //! ([crate::bot::proactive::hub_copy] says what they hold).
 
-use super::replication::{copy_call, spool};
+use super::replication::{copy_call_on, spool};
 use super::*;
 use crate::bot::proactive::hub_copy;
 
@@ -13,7 +13,7 @@ const SLOT: &str = "proactive";
 pub(super) async fn send(
     host: &Host,
     v: &View,
-    to: &str,
+    session: &mut wire::Session,
     operation: &str,
     features: super::super::FleetHubFeatures,
 ) -> Outcome<()> {
@@ -30,7 +30,7 @@ pub(super) async fn send(
         operation: operation.into(),
         state,
     };
-    expect_ok(copy_call(host, v, to, request).await?.0)
+    expect_ok(copy_call_on(host, v, session, request).await?)
 }
 
 pub(super) async fn receive(host: &Host, key: &str, request: Request) -> Outcome<Reply> {

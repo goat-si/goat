@@ -93,6 +93,7 @@ pub struct DispatchState {
     pub persisted: PersistedState,
     pub watchers: HashMap<ThreadId, AbortHandle>,
     pub in_flight_launches: HashMap<String, (String, watch::Receiver<Option<SurfaceResult>>)>,
+    pub vouched_sends: goat2_host_peer::framing::VouchedSends,
     /// Peer organize keys being applied now ([OrganizeInFlight]).
     pub in_flight_organize: HashSet<String>,
     /// Tracks whether a local launched thread's finished run was already delivered to a live
@@ -257,7 +258,7 @@ pub use peer_entry::*;
 mod peer_dispatch;
 
 mod fleet_hub;
-pub use fleet_hub::{FleetHubGrant, fleet_hub_rpc};
+pub use fleet_hub::{FleetHubGrant, FleetHubSession, fleet_hub_rpc};
 mod board_rpc;
 
 mod peer_ui;

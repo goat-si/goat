@@ -1226,6 +1226,7 @@ fn posix(runtime: &str, real: &str, npm_prefix: Option<&str>) -> InstallKind {
         vite_plus: None,
         brew: None,
         empty_version_exit_zero: false,
+        writable: None,
         windows: false,
     };
     classify(runtime, &cand)
@@ -2038,6 +2039,7 @@ fn homebrew_rejects_invalid_names_and_keeps_opencodex_refused() {
         brew: Some("/opt/homebrew/bin/brew".to_owned()),
         empty_version_exit_zero: false,
         link_child: None,
+        writable: None,
         windows: false,
     };
     refused_by(classify(OPENCODEX, &ocx), "Homebrew");
@@ -2060,4 +2062,278 @@ fn opencode_exit_zero_empty_stdout_is_flagged_by_probe() {
     let opencode = row(&rows, "opencode");
     assert_eq!(opencode.version_text, "");
     assert!(opencode.empty_version_exit_zero);
+}
+
+/// Anthropic's native macOS Claude Code installer unpacks releases into
+/// `~/.local/share/claude/versions/bundles/<ver>@<hash>/claude.app/Contents/MacOS/claude`.
+/// That bundle is owned by Claude Code's native updater, never a standalone GUI app bundle.
+#[cfg(unix)]
+#[test]
+fn claude_native_macos_app_bundle_under_versions_updates_itself() {
+    let m = Machine::new();
+    let local_bin = m.home.join(".local/bin");
+    let versions = m.home.join(".local/share/claude/versions");
+    let bundled =
+        versions.join("bundles/2.1.357@72a7498efce8.27d9ea44/claude.app/Contents/MacOS/claude");
+    exe(
+        &bundled,
+        &cli("claude-native", "2.1.357 (Claude Code)", &m.log),
+    );
+    let version_link = versions.join("2.1.357");
+    link(&bundled, &version_link);
+    link(&version_link, &local_bin.join("claude"));
+
+    // A shadowed Bun copy later on PATH must remain shadowed, never turning native Claude into a refusal.
+    let bun_bin = m.home.join(".bun/bin");
+    let bun_entry = m
+        .home
+        .join(".bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js");
+    exe(&bun_entry, &cli("claude-bun", "2.1.350", &m.log));
+    link(&bun_entry, &bun_bin.join("claude"));
+
+    m.record(&[&local_bin, &bun_bin], &[]);
+    let rows = installs(&m.probe());
+    let claude = row(&rows, "claude");
+    assert_eq!(claude.kind, InstallKind::native(&["update"]), "{claude:?}");
+    assert_eq!(claude.refusal(), None);
+    assert_eq!(
+        claude.shadowed,
+        vec![bun_bin.join("claude").display().to_string()]
+    );
+    let update = update_command(claude, &m.login_path(), "2.1.360", None).unwrap();
+    assert_eq!(m.run(&update.script).0, 0);
+    assert!(m.log().starts_with("claude-native update "), "{}", m.log());
+
+    // Custom XDG data home under /claude/versions/ also classifies as native.
+    assert_eq!(
+        posix(
+            "claude",
+            "/custom/xdg/claude/versions/bundles/2.1.357@abc/claude.app/Contents/MacOS/claude",
+            None
+        ),
+        InstallKind::native(&["update"])
+    );
+
+    // Real GUI app bundles, nested app bundles, non-claude bundles, and Nix installs stay refused.
+    for (runtime, real, word) in [
+        (
+            "claude",
+            "/Applications/Claude.app/Contents/MacOS/claude",
+            "Claude.app",
+        ),
+        (
+            "claude",
+            "/Users/u/Applications/Claude.app/Contents/MacOS/claude",
+            "Claude.app",
+        ),
+        (
+            "claude",
+            "/Applications/Claude.app/Contents/Resources/claude/versions/2.1.0",
+            "Claude.app",
+        ),
+        (
+            "claude",
+            "/Applications/Other.app/Contents/Resources/.local/share/claude/versions/bundles/2.1.357/claude.app/Contents/MacOS/claude",
+            "Other.app",
+        ),
+        (
+            "claude",
+            "/u/.local/share/claude/versions/bundles/2.1.357/Other.app/Contents/MacOS/claude",
+            "Other.app",
+        ),
+        (
+            "codex",
+            "/u/.local/share/claude/versions/bundles/2.1.357/claude.app/Contents/MacOS/codex",
+            "claude.app",
+        ),
+        (
+            "claude",
+            "/nix/store/abc-claude/share/claude/versions/bundles/2.1.357/claude.app/Contents/MacOS/claude",
+            "Nix",
+        ),
+    ] {
+        refused_by(posix(runtime, real, None), word);
+    }
+}
+
+/// When only Grok's unified `agent-host` owns `agent` and `cursor-agent` (no Cursor Agent installed),
+/// Cursor is omitted as not installed instead of emitting a spurious warning row.
+#[cfg(unix)]
+#[test]
+fn cursor_is_omitted_when_only_grok_owns_agent_and_cursor_agent() {
+    let m = Machine::new();
+    let local_bin = m.home.join(".local/bin");
+    let grok_host = m.home.join(".grok/bin/agent-host");
+    exe(
+        &grok_host,
+        &cli("grok-host", "grok 2.0.21 [unified]", &m.log),
+    );
+    link(&grok_host, &local_bin.join("agent"));
+    link(&grok_host, &local_bin.join("cursor-agent"));
+
+    m.record(&[&local_bin], &[]);
+    let rows = installs(&m.probe());
+    assert!(
+        rows.iter().all(|r| r.row != "cursor"),
+        "Grok-only machine must not emit a cursor row: {rows:#?}"
+    );
+
+    // Even if a stale provider record pointed cursor at Grok's agent, Cursor is still omitted.
+    m.record(&[&local_bin], &[("cursor", &local_bin.join("agent"))]);
+    let rows = installs(&m.probe());
+    assert!(
+        rows.iter().all(|r| r.row != "cursor"),
+        "stale Grok provider record must not emit a cursor row: {rows:#?}"
+    );
+}
+
+/// When Grok owns both `~/.local/bin/agent` and `~/.local/bin/cursor-agent`, a real Cursor Agent
+/// later on PATH (under either `agent` or `cursor-agent`) is still discovered and updated normally.
+#[cfg(unix)]
+#[test]
+fn cursor_skips_grok_agent_and_cursor_agent_to_find_real_cursor_later_on_path() {
+    for alias in ["agent", "cursor-agent"] {
+        let m = Machine::new();
+        let local_bin = m.home.join(".local/bin");
+        let later_bin = m.root.join("cursor-bin");
+        let grok_host = m.home.join(".grok/bin/agent-host");
+        exe(
+            &grok_host,
+            &cli("grok-host", "grok 2.0.21 [unified]", &m.log),
+        );
+        link(&grok_host, &local_bin.join("agent"));
+        link(&grok_host, &local_bin.join("cursor-agent"));
+
+        let real_cursor = m
+            .home
+            .join(".local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent");
+        exe(
+            &real_cursor,
+            &cli("real-cursor", "2026.12.04-3564be9", &m.log),
+        );
+        link(&real_cursor, &later_bin.join(alias));
+
+        m.record(&[&local_bin, &later_bin], &[]);
+        let rows = installs(&m.probe());
+        let cursor = row(&rows, "cursor");
+        assert_eq!(
+            cursor.command,
+            later_bin.join(alias).display().to_string(),
+            "alias={alias}"
+        );
+        assert_eq!(cursor.version_text, "2026.12.04-3564be9");
+        assert_eq!(cursor.kind, InstallKind::native(&["update"]));
+        assert_eq!(cursor.refusal(), None);
+        assert!(
+            cursor.shadowed.is_empty(),
+            "Grok's binaries must not appear as shadowed Cursor copies: {:?}",
+            cursor.shadowed
+        );
+    }
+}
+
+/// Standalone OpenCodex binaries at `~/.local/bin/ocx` or `/usr/local/bin/ocx` classify cleanly as
+/// native OpenCodex installs when writable, and give an accurate ownership/permission refusal when
+/// not writable (instead of "cannot tell how OpenCodex was installed").
+#[cfg(unix)]
+#[test]
+fn standalone_opencodex_classifies_writable_and_refuses_unwritable_honestly() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // 1. Writable ~/.local/bin/ocx updates through ocx's pinned orchestrated update.
+    let m = Machine::new();
+    let local_bin = m.home.join(".local/bin");
+    exe(
+        &local_bin.join("ocx"),
+        &cli("local-ocx", "opencodex 2.100.27", &m.log),
+    );
+    m.record(&[&local_bin], &[]);
+    let rows = installs(&m.probe());
+    let ocx = row(&rows, OPENCODEX);
+    assert_eq!(
+        ocx.kind,
+        InstallKind::OpenCodexPackage {
+            installer: "native",
+            npm_prefix: None,
+        }
+    );
+    let update = update_command(ocx, &m.login_path(), "2.100.35", Some(TOKEN)).unwrap();
+    assert_eq!(m.run(&update.script).0, 0);
+    assert!(
+        m.log().starts_with(
+            "local-ocx update --yes --json --version 2.100.35 --expect-plan tok_0123456789abcdef "
+        ),
+        "{}",
+        m.log()
+    );
+
+    // 2. Writable /usr/local/bin/ocx (simulated under fixture root) classifies as native.
+    let m2 = Machine::new();
+    let sys_bin = m2.root.join("usr/local/bin");
+    let sys_ocx = sys_bin.join("ocx");
+    exe(&sys_ocx, &cli("sys-ocx", "opencodex 2.100.27", &m2.log));
+    m2.record(&[&sys_bin], &[]);
+    let rows = installs(&m2.probe());
+    assert_eq!(
+        row(&rows, OPENCODEX).kind,
+        InstallKind::OpenCodexPackage {
+            installer: "native",
+            npm_prefix: None,
+        }
+    );
+
+    // 3. Unwritable /usr/local/bin/ocx (read-only dir/file) is refused naming permissions, not "cannot tell".
+    std::fs::set_permissions(&sys_ocx, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(&sys_bin, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let ro_rows = installs(&m2.probe());
+    std::fs::set_permissions(&sys_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&sys_ocx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let why = row(&ro_rows, OPENCODEX)
+        .refusal()
+        .expect("unwritable /usr/local/bin/ocx must be refused");
+    assert!(
+        why.contains("cannot write") && why.contains("sudo"),
+        "{why}"
+    );
+    assert!(
+        !why.contains("cannot tell how OpenCodex"),
+        "must not fall through to unknown install reason: {why}"
+    );
+
+    // 4. Symlink inside an unwritable /usr/local/bin pointing to a writable user binary is also refused.
+    let m3 = Machine::new();
+    let ro_sys_bin = m3.root.join("usr/local/bin");
+    let user_ocx = m3.home.join(".local/share/opencodex/bin/ocx");
+    exe(&user_ocx, &cli("user-ocx", "opencodex 2.100.27", &m3.log));
+    link(&user_ocx, &ro_sys_bin.join("ocx"));
+    std::fs::set_permissions(&ro_sys_bin, std::fs::Permissions::from_mode(0o555)).unwrap();
+    m3.record(&[&ro_sys_bin], &[]);
+    let ro_link_rows = installs(&m3.probe());
+    std::fs::set_permissions(&ro_sys_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let why = row(&ro_link_rows, OPENCODEX)
+        .refusal()
+        .expect("symlink in unwritable dir must be refused");
+    assert!(why.contains("cannot write"), "{why}");
+
+    // 5. System path without WRITABLE fact (e.g. older probe) is refused honestly, and unknown/source paths stay refused.
+    let parsed_unverified = parse_probe(
+        "CAND\topencodex\tpath\t/usr/local/bin/ocx\t/usr/local/bin/ocx\topencodex 2.100.27\n",
+    );
+    let why = row(&installs(&parsed_unverified), OPENCODEX)
+        .refusal()
+        .expect("unverified system /usr/local/bin/ocx must be refused");
+    assert!(why.contains("write") && why.contains("sudo"), "{why}");
+
+    refused_by(
+        posix(OPENCODEX, "/srv/custom/ocx", None),
+        "cannot tell how OpenCodex",
+    );
+    refused_by(
+        posix(OPENCODEX, "/home/u/src/opencodex/bin/ocx", None),
+        "cannot tell how OpenCodex",
+    );
+    refused_by(
+        posix(OPENCODEX, "/home/u/src/opencodex/bin/ocx.mjs", None),
+        "source checkout",
+    );
 }

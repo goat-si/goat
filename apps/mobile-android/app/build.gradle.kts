@@ -385,12 +385,21 @@ val threadGroupsRequiredUniFfiExports = listOf(
 )
 // The keys and the pinch of the terminal (terminal_ergonomics ffi).
 val terminalErgonomicsRequiredUniFfiExports = listOf("func_terminal_key_bar", "func_terminal_pinch_font_size")
+// Quoted replies (quoted_reply_ffi).
+val quotedReplyRequiredUniFfiExports = listOf(
+    "func_quoted_reply_excerpt",
+    "func_quoted_reply_split_legacy",
+    "func_quoted_reply_fallback_text",
+    "func_quoted_reply_is_command",
+    "func_quoted_reply_from_json",
+    "func_quoted_reply_to_json",
+)
 // The approval link and web origin checks (approval_qr ffi).
 val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
-    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports
+    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(

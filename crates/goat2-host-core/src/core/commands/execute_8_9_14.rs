@@ -90,6 +90,7 @@ pub(super) async fn execute_8(
             restore_checkpoint_turn,
             expected_plan_hash,
             machine,
+            edited_input_id,
             ..
         } => {
             // Another machine's rewind is forwarded before this (routing.rs). One that still names a
@@ -139,6 +140,8 @@ pub(super) async fn execute_8(
                     context_records,
                     restore_checkpoint_turn,
                     expected_plan_hash,
+                    edited_input_id,
+                    quoted_message: None,
                     authority: goat2_host_mesh::caller_authority::current(),
                 },
                 reply,

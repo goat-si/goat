@@ -700,11 +700,16 @@ pub(super) async fn execute_3(
             workspace_strategy,
             context_records,
             model_override,
+            quoted_message,
             expected_pool_owner,
             ..
         } => {
+            let typed_in = thread_id.clone();
             let (thread_id, context_records) =
                 route_send_input(&host.roster_bots(), thread_id, context_records)?;
+            let quoted_message =
+                goat2_contracts::admit_quote(quoted_message, &text, &typed_in, &thread_id)
+                    .map_err(|message| command_error(Reason::InvalidRequest, message))?;
             // A composer bot mention can redirect to a different physical chat.
             send_owner::check_send_owner(host, &thread_id, expected_pool_owner.as_deref())?;
             if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id)
@@ -826,6 +831,7 @@ pub(super) async fn execute_3(
                 client_request_id,
                 None,
                 model_override,
+                quoted_message,
                 Some(crate::core::actor::UiSend {
                     expected_pool_owner,
                 }),

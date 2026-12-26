@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// W3-Chat S2g (Grok Bot hands-on RM-02/05/11): the bot chat's table copy, message Reply/Copy with a quote chip, and the
+// W3-Chat S2g (Grok Bot hands-on RM-02/05/11): the bot chat's table copy, message Reply/Copy with a quote, and the
 // unread jump pill with its divider, driven through the real BotChat and v1 timeline.
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -152,18 +152,23 @@ describe("BotChat table copy (RM-02)", () => {
 });
 
 describe("BotChat message actions and reply quote (RM-05)", () => {
-  it("Reply shows an outlined Replying to chip and sends the quote with the next message, then clears", async () => {
+  const knowsQuotes = (transport: BotChatTestTransport) => act(() => {
+    const status = transport.sent.find((f) => f.type === "subscribe_host_status");
+    if (status?.type === "subscribe_host_status") transport.emit({ type: "host_status", subId: status.subId, quotedReply: true } as never);
+  });
+  const quoteOf = (host: HTMLElement) => host.querySelector<HTMLElement>("[data-composer-quote]");
+  const reply = (host: HTMLElement, id: string) =>
+    act(() => row(host, id).querySelector<HTMLButtonElement>("button[data-bot-reply]")?.click());
+
+  it("Reply puts plain words above the composer and sends them apart from the message", async () => {
     const { transport, host, answer } = await openBotChat();
-    await answer(1, "msg-1", "Deploy finished on **staging**.");
-    const reply = row(host, "msg-1").querySelector<HTMLButtonElement>("button[data-bot-reply]");
-    expect(reply?.getAttribute("aria-label")).toBe("Reply to this message");
-    act(() => reply?.click());
-    const chip = host.querySelector<HTMLElement>("[data-bot-reply-chip]");
-    expect(chip?.textContent).toContain("Replying to");
-    expect(chip?.textContent).toContain("Deploy finished on staging.");
-    // A full 1px outline, no one-sided accent bar (FE-SIDE-ACCENT-01).
-    expect(chip?.style.border).toContain("1px solid");
-    expect(chip?.style.borderLeft).toBe("");
+    knowsQuotes(transport);
+    await answer(1, "msg-1", "Deploy finished on **staging**. [Log](https://example.com/log)\n\n| | A | B |\n|---|---|---|\n| x | 1 | 2 |");
+    expect(row(host, "msg-1").querySelector("button[data-bot-reply]")?.getAttribute("aria-label")).toBe("Reply to this message");
+    reply(host, "msg-1");
+    expect(quoteOf(host)?.textContent).toContain("Deploy finished on staging. Log");
+    expect(quoteOf(host)?.textContent).not.toMatch(/[|*\]>]/);
+    expect(textbox(host).textContent).not.toContain("Deploy");
 
     // A composing IME Enter (keyCode 229) still does not send.
     await typeAndSend(host, "다음은", { keyCode: 229 });
@@ -172,19 +177,33 @@ describe("BotChat message actions and reply quote (RM-05)", () => {
       textbox(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await Promise.resolve();
     });
-    expect(sentTexts(transport)).toEqual(["> Deploy finished on **staging**.\n\n다음은"]);
-    expect(host.querySelector("[data-bot-reply-chip]")).toBeNull();
+    const sent = transport.sent.find((f) => f.type === "send_input");
+    expect(sent).toMatchObject({ text: "다음은", quotedMessage: { messageId: "msg-1", authorKind: "bot", excerpt: "Deploy finished on staging. Log\nA · B" } });
+    expect(quoteOf(host)).toBeNull();
+    // The sent bubble shows the quote block and the person's own words.
+    expect(host.querySelector("[data-sent-quote]")?.textContent).toContain("Deploy finished on staging. Log");
   });
 
-  it("the chip's close button cancels the reply and the message goes out without a quote", async () => {
+  it("the close button and Escape take the quote off, and Escape does not reach the page", async () => {
     const { transport, host, answer } = await openBotChat();
+    knowsQuotes(transport);
     await answer(1, "msg-1", "Deploy finished.");
-    act(() => row(host, "msg-1").querySelector<HTMLButtonElement>("button[data-bot-reply]")?.click());
-    expect(host.querySelector("[data-bot-reply-chip]")).not.toBeNull();
-    act(() => host.querySelector<HTMLButtonElement>('[data-bot-reply-chip] button[aria-label="Cancel reply"]')?.click());
-    expect(host.querySelector("[data-bot-reply-chip]")).toBeNull();
+    reply(host, "msg-1");
+    act(() => host.querySelector<HTMLButtonElement>('[data-composer-quote] button[aria-label="Remove quote"]')?.click());
+    expect(quoteOf(host)).toBeNull();
+
+    reply(host, "msg-1");
+    const reachedPage = vi.fn();
+    window.addEventListener("keydown", reachedPage);
+    act(() => { textbox(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(quoteOf(host)).toBeNull();
+    expect(reachedPage).not.toHaveBeenCalled();
+    act(() => { textbox(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(reachedPage).toHaveBeenCalledOnce();
+    window.removeEventListener("keydown", reachedPage);
+
     await typeAndSend(host, "Thanks");
-    expect(sentTexts(transport)).toEqual(["Thanks"]);
+    expect(transport.sent.find((f) => f.type === "send_input")).not.toHaveProperty("quotedMessage");
   });
 
   it("Copy and Reply mount as right-side hover icon actions on every bot bubble and hide v1's bottom meta row", async () => {
