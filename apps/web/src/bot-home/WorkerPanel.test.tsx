@@ -154,7 +154,7 @@ describe("WorkerPanel", () => {
         subId: cardsSub.subId,
         card: idleCard,
       });
-      vi.advanceTimersByTime(50);
+      vi.advanceTimersByTime(200);
     });
     expect(meta?.textContent).toBe("Done · gpt-6.1-sol");
     expect(vi.getTimerCount()).toBe(0);
@@ -197,11 +197,11 @@ function setup() {
   return { transport, client, cardsSub, threadSub };
 }
 
-// HostClient wakes listeners on a timer; these tests run on fake timers.
+// HostClient wakes listeners on a timer (CARD_PUBLISH_MS = 150ms); these tests run on fake timers.
 function deliver(send: () => void) {
   act(() => {
     send();
-    vi.advanceTimersByTime(50);
+    vi.advanceTimersByTime(200);
   });
 }
 
@@ -561,6 +561,7 @@ it("starts a general task immediately and leaves coding and unknown kinds on Wor
   const { transport, client, cardsSub } = setup();
   const card = makeWorkerCard("task", { botWorkKind: "general", activeRunId: "retry", latestAnswerExcerpt: "Old answer" });
   transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  vi.advanceTimersByTime(200);
   const host = mountPanel(client, "task");
   expect(host.textContent).toContain("Task started");
   expect(host.textContent).toContain("Getting ready");
@@ -579,6 +580,7 @@ it("sends general task actions to the scoped machine and shows a refusal", async
   const card = makeWorkerCard("t-same", { botWorkKind: "general", machine });
   vi.spyOn(client, "remoteThreadCommands").mockReturnValue(true);
   transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  vi.advanceTimersByTime(200);
   const host = mountPanel(client, threadKey(card.id, machine));
   const command = vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q", ok: false });
   for (const [label, type] of [["Pin", "pin_thread"], ["Mark done", "settle_thread"], ["Stop", "stop_thread"]]) {
@@ -592,6 +594,7 @@ it("does not turn a retained excerpt into a deliverable after an empty retry", (
   const { transport, client, cardsSub } = setup();
   const card = makeWorkerCard("retry", { botWorkKind: "general", status: "idle", latestRunOutcome: "completed", latestAnswerExcerpt: "Previous attempt" });
   transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  vi.advanceTimersByTime(200);
   const host = mountPanel(client, card.id);
   expect(host.textContent).not.toContain("Previous attempt");
   expect(host.querySelector(".gw-result")).toBeNull();

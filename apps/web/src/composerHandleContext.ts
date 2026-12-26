@@ -3,12 +3,13 @@
 // so Files tree "Add to chat", AssistantSelectionToolbar quote-reply, and Reply-to-Response insert
 // directly into the active thread's composer and focus it.
 import { createContext, createElement, use, type ReactNode } from "react";
+import type { QuotedMessage } from "@goat2/contracts-rs";
 import { useMainComposer, type MainComposerSend } from "./threads/mainComposer.ts";
 
 export interface ComposerHandle {
   readonly focusAtEnd: () => void;
-  /** Inserts a formatted quote for an assistant response or citation into the composer; returns false when unavailable. */
-  readonly replyToResponse: (response: unknown) => boolean;
+  /** Puts the quoted message above the composer's text; false when the composer cannot take it now. */
+  readonly replyToResponse: (quote: QuotedMessage) => boolean;
   /** v1 ChatComposerHandle.insertTextAtEnd (the Files tree's "Add to chat"); false when the composer cannot take it. */
   readonly insertTextAtEnd: (text: string, options?: { readonly ensureLeadingBoundary?: boolean }) => boolean;
 }
@@ -19,37 +20,6 @@ export const ComposerHandleContext = createContext<ComposerHandleRef | null>(nul
 
 export function useComposerHandleContext(): ComposerHandleRef | null {
   return use(ComposerHandleContext);
-}
-
-/** Formats selected or referenced assistant prose as a calm Markdown blockquote for the composer. */
-export function formatQuotedMarkdownBlock(rawText: string): string {
-  const normalized = rawText.replace(/\r\n?/g, "\n").trim();
-  if (normalized.length === 0) return "";
-  const quoted = normalized
-    .split("\n")
-    .map((line) => (line.length > 0 ? `> ${line}` : ">"))
-    .join("\n");
-  return `${quoted}\n\n`;
-}
-
-/** Extracts plain quote text from a v1 ResponseContextRecord, AssistantCitation, or string payload. */
-export function extractQuotedReplyText(response: unknown): string | null {
-  if (typeof response === "string") {
-    const trimmed = response.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  if (typeof response !== "object" || response === null) return null;
-  const record = response as {
-    readonly text?: unknown;
-    readonly citation?: { readonly text?: unknown } | null;
-  };
-  if (typeof record.citation?.text === "string" && record.citation.text.trim().length > 0) {
-    return record.citation.text.trim();
-  }
-  if (typeof record.text === "string" && record.text.trim().length > 0) {
-    return record.text.trim();
-  }
-  return null;
 }
 
 const ACTIVE_COMPOSER_SELECTORS = [
@@ -83,28 +53,7 @@ function focusActiveComposerInput(): void {
   }
 }
 
-function readActiveComposerDraft(): string {
-  const input = queryActiveComposerInput();
-  if (!input) return "";
-  if (input instanceof HTMLTextAreaElement) return input.value;
-  return input.textContent ?? "";
-}
-
-/** Formats a quoted Markdown block so it always starts at column 0 of a new line when appended to a non-empty draft. */
-export function formatQuotedReplyInsert(rawText: string, existingDraft = ""): string {
-  const block = formatQuotedMarkdownBlock(rawText);
-  if (!block) return "";
-  if (existingDraft.trim().length === 0) return block;
-  if (existingDraft.endsWith("\n\n")) return block;
-  if (existingDraft.endsWith("\n")) return `\n${block}`;
-  return `\n\n${block}`;
-}
-
-export function createMainComposerHandle(
-  composer: MainComposerSend,
-  options?: { readonly readDraft?: () => string },
-): ComposerHandle {
-  const readDraft = options?.readDraft ?? composer.getDraft ?? readActiveComposerDraft;
+export function createMainComposerHandle(composer: MainComposerSend): ComposerHandle {
   return {
     focusAtEnd: () => {
       if (composer.focusAtEnd) {
@@ -118,14 +67,7 @@ export function createMainComposerHandle(
       composer.insert(text);
       return true;
     },
-    replyToResponse: (response) => {
-      const quotedText = extractQuotedReplyText(response);
-      if (!quotedText) return false;
-      const formatted = formatQuotedReplyInsert(quotedText, readDraft());
-      if (!formatted) return false;
-      composer.insert(formatted);
-      return true;
-    },
+    replyToResponse: (quote) => composer.quote?.(quote) ?? false,
   };
 }
 

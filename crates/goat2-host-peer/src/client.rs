@@ -135,6 +135,8 @@ pub struct PeerRpcClient {
     pub supports_ui_thread_commands: bool,
     /// Peer advertises [goat2_contracts::BOT_MODEL_POLICY_CAPABILITY] (S5c-C1b).
     pub supports_bot_model_policy: bool,
+    /// Peer advertises [goat2_contracts::QUOTED_REPLY_CAPABILITY].
+    pub supports_quoted_reply: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_THREAD_INTERACTION].
     pub supports_ui_thread_interaction: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_DELETE_ARCHIVE].

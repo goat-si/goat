@@ -92,6 +92,7 @@ async fn talk(host: &Host, bot: &BotProfile, text: &str) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

@@ -113,7 +113,10 @@ internal object InheritedHistoryParser {
         val items = page.items.filter { item -> item.seq == null || item.seq in shown }
             // A preparation that failed was settled before anyone could fork the thread.
             .filterNot { it.toolCall?.itemType == "workspace_preparation" || it.approval != null || (it.ask != null && it.ask.selectedAnswer == null) }
-            .map { it.copy(seq = null, isStreaming = false) }
+            .map {
+                // A line number counts within one thread, so a notice of the other thread has no name here.
+                it.copy(seq = null, isStreaming = false, hostMessageId = it.hostMessageId?.takeUnless { id -> id.startsWith("notify:") })
+            }
         // The fork was made in the middle of a run: that run goes on in the other thread, not here.
         val boundaries = page.runBoundaries.map { run ->
             if (run.finishedAtEpochMs != null) run else run.copy(finishedAtEpochMs = items.firstOrNull { it.runId == run.runId }?.createdAtEpochMs ?: run.startedAtEpochMs ?: 0L)

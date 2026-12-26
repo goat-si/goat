@@ -192,6 +192,11 @@ botModelPolicy?: boolean,
  */
 botChatTabs?: boolean,
 /**
+ * This host takes `send_input.quotedMessage` and `rewind_branch.editedInputId`
+ * ([crate::QUOTED_REPLY_CAPABILITY]). Omitted when false.
+ */
+quotedReply?: boolean,
+/**
  * Changes when the remote Hub publishes bot profiles. Re-read its roster
  * without changing the active Pool owner or merging remote bots into local ones.
  */

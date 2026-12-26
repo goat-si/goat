@@ -137,10 +137,12 @@ function mountFold(onOpenThread: (key: string) => void, activeThreadId: string |
   return transport;
 }
 
-// The client publishes cards to React on animation frames (host/client.ts): emit, then let two frames pass.
+// The client publishes cards to React on CARD_PUBLISH_MS (150ms): emit, then let the publish timer and frames pass.
 async function emitted(emit: () => void) {
   await act(async () => {
     emit();
+    // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+    await new Promise<void>((resolve) => setTimeout(resolve, 170));
     for (let i = 0; i < 2; i++) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   });
 }

@@ -112,7 +112,7 @@ impl WsHost for Host {
     fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {
         let f = self
             .bot_channels()
-            .map_or((false, false, false), |m| m.enabled_channel_flags());
+            .map_or((false, false, false), |m| m.connected_channel_flags());
         goat2_host_ports::connectors::catalog::default_channel_summaries(f.0, f.1, f.2)
     }
     async fn thread_media_context(&self, id: &ThreadId) -> Option<crate::api::MediaCallerContext> {
@@ -825,7 +825,7 @@ impl WsHost for Host {
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
-        self.inner.mesh.machine().get()?.as_ref().ok().cloned()
+        self.inner.mesh.machine()?.ok()
     }
 
     fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {

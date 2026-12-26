@@ -76,6 +76,8 @@ type LoadState =
 
 export interface SecretsSettingsMainProps {
   readonly store?: SecretsStorePort;
+  /** The machine whose vault this is, when it is another one. */
+  readonly machineId?: string | undefined;
 }
 
 function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
@@ -124,7 +126,7 @@ function SecretsLoadingSkeleton({ label }: { readonly label: string }) {
   );
 }
 
-export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
+export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainProps = {}) {
   // Another machine's vault: this computer's OS passkeys are not part of it.
   const remoteVault = useContext(ForgetSecretValueOnFailure);
   const locale = useWebLocale();
@@ -339,6 +341,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
 
         {createOpen && canAdd ? (
           <SecretCreatePanel
+            machineId={machineId}
             copy={copy}
             onSubmit={handleCreateSecret}
             onCancel={() => setCreateOpen(false)}

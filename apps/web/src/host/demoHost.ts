@@ -16,6 +16,7 @@ import { linkParityWorld } from "./demoLinkParity.ts";
 import { sideChatOpensWorld } from "./demoSideChatOpens.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
 import { withOrchestration } from "./demoOrchestration.ts";
+import { withQuoteReply } from "./demoQuoteReply.ts";
 import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
@@ -35,6 +36,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "artifact-links" ? artifactLinksWorld()
     : scene === "link-parity" ? linkParityWorld()
     : scene === "bot-no-reply" ? withBotNoReply(demoWorld())
+    : scene === "quote-reply" || scene === "quote-reply-thread" ? withQuoteReply(demoWorld())
     : scene === "bot-slack-activity" ? withSlackConversations(demoWorld())
     : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
     : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")

@@ -140,6 +140,16 @@ extension LiveGoatCoreClient {
         dispatchMode: ComposerDispatchMode,
         clientRequestID: String
     ) async throws -> ComposerDispatchResult {
+        try await dispatchMessage(
+            threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode,
+            clientRequestID: clientRequestID, quote: nil
+        )
+    }
+
+    public func dispatchMessage(
+        threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode, clientRequestID: String, quote: GoatQuotedMessage?
+    ) async throws -> ComposerDispatchResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Message text cannot be empty.")
@@ -172,6 +182,7 @@ extension LiveGoatCoreClient {
             // host. Like any message that waited, it is sent as a follow-up, because the turn it was meant for may be over.
             var waiting: [String: Any] = ["threadId": rawThreadID, "text": trimmed, "mode": "followup"]
             if let machine = target.remoteMachineWire { waiting["machine"] = machine }
+            waiting["quotedMessage"] = quote?.wireObject
             do {
                 try journal.begin(
                     entryID: entryID, clientRequestID: clientRequestID, environmentID: envID, scopeID: rawThreadID,
@@ -244,6 +255,7 @@ extension LiveGoatCoreClient {
         if !uploadedWire.isEmpty {
             payload["attachments"] = uploadedWire
         }
+        payload["quotedMessage"] = quote?.wireObject
         let payloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
 
         let attachmentPaths = attachments.map(\.localURI)
@@ -280,12 +292,7 @@ extension LiveGoatCoreClient {
             LiveDirectSendLedger.shared.begin(clientRequestID)
             defer { LiveDirectSendLedger.shared.end(clientRequestID) }
             do {
-                let rpcJSON = try await performCanonicalRPC(
-                    environmentID: envID,
-                    method: "send_input",
-                    paramsJSON: payloadJSON,
-                    clientRequestID: clientRequestID
-                )
+                let rpcJSON = try await sendInput(payloadJSON, requestID: clientRequestID, environmentID: envID)
                 LiveDirectSendLedger.shared.settle(clientRequestID)
                 try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
                 _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
@@ -296,7 +303,7 @@ extension LiveGoatCoreClient {
             } catch where Self.mayHaveReachedHost(error) {
                 return keepCutOffMessage(
                     entryID: entryID, environmentID: envID, threadID: rawThreadID, scopedThreadID: cacheScoped,
-                    text: trimmed, attachments: attachments
+                    text: trimmed, attachments: attachments, quote: quote
                 )
             } catch {
                 LiveDirectSendLedger.shared.settle(clientRequestID)
@@ -310,7 +317,7 @@ extension LiveGoatCoreClient {
         }
 
         let now = Date()
-        let message = ThreadMessageItem(
+        var message = ThreadMessageItem(
             id: resolvedMessageID,
             role: .user,
             authorLabel: "You",
@@ -322,6 +329,8 @@ extension LiveGoatCoreClient {
             localTime: isConnected ? .now : .sending,
             attachments: optimisticAttachments
         )
+        message.quote = quote
+        if resolvedMessageID != clientRequestID { message.hostMessageID = resolvedMessageID }
         let runState: ComposerRunState = isConnected
             ? ComposerRunState(phase: .running, canSteer: true, canStop: true, queueCount: dispatchMode == .queue ? 1 : 0)
             : .idle

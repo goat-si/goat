@@ -60,6 +60,7 @@ import {
 } from "./app/DesktopPowerGuard.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import { checkDataDir, dataDirProblemLine, helpMenuActions, showStartupFailure, startCrashReports } from "./app/startupDiagnostics.ts";
+import { applyDesktopDiskCacheCap } from "./app/localCrashDumps.ts";
 import {
   getDesktopUrlForScheme,
   registerDesktopProtocol,
@@ -159,10 +160,11 @@ let desktopRuntime: ReturnType<Subsystems["buildLateDesktopSubsystems"]>["deskto
 let docViewerIsolation: ReturnType<Subsystems["createDocViewerIsolation"]> | undefined;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const PLATFORM = process.platform;
 // An app opened over SSH on macOS (`open -a` from an SSH login) still runs in the local GUI session:
 // drop the SSH session variables before anything copies process.env (host env, login-shell probe,
 // helpers), so no child takes this app for an SSH session (goat-si/goat#3710). Logged below.
-const droppedSshSessionNames = dropSshSessionEnvironment(process.env, process.platform);
+const droppedSshSessionNames = dropSshSessionEnvironment(process.env, PLATFORM);
 const REPO_ROOT = resolve(HERE, "../../..");
 // The build channel is stamped into build-info.json when the app is packaged (scripts/build-dev-app.sh
 // --channel); unpackaged runs and bundles without a stamp are Dev (apps/desktop/src/app/desktopChannel.ts).
@@ -195,36 +197,31 @@ const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, 
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME, DOC_VIEWER_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
-app.setPath("userData", join(DATA_DIR, "desktop"));
-const crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); // #5631, after userData
+const userDataDir = join(DATA_DIR, "desktop");
+app.setPath("userData", userDataDir);
+applyDesktopDiskCacheCap(app.commandLine);
+let crashDumps: ReturnType<typeof startCrashReports> = { dir: null, summary: "" };
 // Perf-R1/P14-7: Node's compile cache is on (and seeded from a shipped prepared cache) before the first lazy chunk loads.
-const compileCache = startMainCompileCache({ platform: process.platform, homeDir: desktopHome(process.env, homedir()), bundleId: CHANNEL.bundleId,
-  userDataDir: app.getPath("userData"), version: app.getVersion(), commit: build.commit, env: process.env,
+const compileCache = startMainCompileCache({ platform: PLATFORM, homeDir: desktopHome(process.env, homedir()), bundleId: CHANNEL.bundleId,
+  userDataDir, version: app.getVersion(), commit: build.commit, env: process.env,
   resourcesDir: app.isPackaged ? process.resourcesPath : null, distDir: HERE, skip: dataDirProblem && "the data folder cannot be used" });
 const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
 // Handled here until whenReady awaits it; a failed load is reported there.
 subsystemsLoading.catch(() => undefined);
 let versionLabel = versionLabelOf(build);
 const startedInBackground = backgroundRelaunch(process.argv);
-const hostExeName = process.platform === "win32" ? "goat2-host.exe" : "goat2-host";
+const hostExeName = PLATFORM === "win32" ? "goat2-host.exe" : "goat2-host";
 const hostBinary = app.isPackaged
   ? join(process.resourcesPath, "bin", hostExeName)
   : (process.env.GOAT2_HOST_BIN ?? join(REPO_ROOT, "target", "debug", hostExeName));
 // macOS: the host starts through the background "<App> Host.app" launcher, so programs it starts never
 // take this app's identity (and Dock icon) on macOS 27 (backend/hostLaunch.ts).
 const hostStart = hostLaunch({
-  platform: process.platform,
+  platform: PLATFORM,
   packaged: app.isPackaged,
   hostBinary,
   execPath: process.execPath,
-  isExecutable: (path) => {
-    try {
-      accessSync(path, fsConstants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  },
+  isExecutable: (p) => { try { accessSync(p, fsConstants.X_OK); return true; } catch { return false; } },
 });
 const webRoot = app.isPackaged
   ? join(app.getAppPath(), "web")
@@ -234,8 +231,8 @@ const baseApplicationUrl =
   !app.isPackaged && process.env.GOAT2_WEB_URL ? process.env.GOAT2_WEB_URL : getDesktopUrlForScheme(scheme);
 // `--safe-mode`: start with the default look (no custom theme or layout) before any custom style loads.
 const applicationUrl = isSafeModeLaunch(process.argv) ? withSafeAppearance(baseApplicationUrl) : baseApplicationUrl;
-const windowStateFile = join(app.getPath("userData"), "window-state.json");
-const windowBackgroundFile = join(app.getPath("userData"), "window-background.json"); // the page's theme colour, kept
+const windowStateFile = join(userDataDir, "window-state.json");
+const windowBackgroundFile = join(userDataDir, "window-background.json"); // the page's theme colour, kept
 // <dataDir>/logs has a 100 MB budget (owner 2026-11-29, PRD perf.md). This file sets the app's share:
 // desktop.log keeps 1 rotated copy and host.log (the host's stdout/stderr) 4, at 10 MiB each (v1
 // DESKTOP_LOG_FILE_MAX_BYTES), 70 MiB. The host's own logs are budgeted at 18 MiB (its rotation sizes:
@@ -246,19 +243,17 @@ const windowBackgroundFile = join(app.getPath("userData"), "window-background.js
 const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
 const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 4 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
-log(compileCache.summary + "; " + crashDumps.summary);
-if (droppedSshSessionNames.length > 0) {
-  log(`opened from an SSH session: removed ${droppedSshSessionNames.join(", ")} from this app's environment`);
-}
+log(compileCache.summary);
+if (droppedSshSessionNames.length > 0) log(`opened from an SSH session: removed ${droppedSshSessionNames.join(", ")} from this app's environment`);
 
 // No inspector from other processes (owner 2026-11-30): see inspectorGuard.ts.
 {
   const inspectorOk = inspectorAllowed(process.env, build, app.isPackaged);
   installInspectorGuard(process, inspectorOk, log);
   publishInspectorDecision(process.env, inspectorOk);
-  const scrubbed = scrubNodeOptions(process.env, inspectorOk, app.isPackaged);
-  if (scrubbed === "all") log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
-  else if (scrubbed === "inspector") log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
+  const scrubbed = scrubNodeOptions(process.env, inspectorOk, app.isPackaged), suffix = ": removed for the host and its helpers";
+  if (scrubbed === "all") log("NODE_OPTIONS is not honoured by a packaged build" + suffix);
+  else if (scrubbed === "inspector") log("NODE_OPTIONS asked for a Node inspector" + suffix + " (no inspector)");
 }
 // Packaged builds lock EnableCookieEncryption on (electron-fuses-config.ts): reject downgrade flags before ready.
 enforcePackagedCookieEncryptionPolicy({ argv: process.argv, isPackaged: app.isPackaged, commandLine: app.commandLine, log, exit: (c) => app.exit(c) });
@@ -267,6 +262,7 @@ enforcePackagedCookieEncryptionPolicy({ argv: process.argv, isPackaged: app.isPa
 // manager, and each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run
 // only in registered BrowserSession partitions (default, profile, or ephemeral incognito; will-attach-webview refuses
 // any unrecognized or unregistered partition).
+const appIcon = existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined;
 const GUEST_PRELOAD = join(HERE, "preview", "guestPreload.cjs");
 const backgroundThrottling = createBackgroundThrottlingController({ log });
 /** The relay credential read for one server start (host.json is read once per start, not per state change). */
@@ -369,7 +365,7 @@ const supervisor = new HostSupervisor({
   args: hostStart.args,
   env: hostEnv,
   // Only the host gets the allocator settings; editors and other launchers read hostEnv as it is.
-  prepareSpawnEnv: (env) => applyHostMallocEnv(env, process.platform),
+  prepareSpawnEnv: (env) => applyHostMallocEnv(env, PLATFORM),
   cwd: DATA_DIR,
   dataDir: DATA_DIR,
   // Read at each attach: set by shippedHostVersionReady, which every host start waits for.
@@ -561,7 +557,7 @@ function pickTrayAction(action: TrayAction): void {
 
 function revealReturn(win: BrowserWindow): void {
   hiddenWindows.applyMaximizeBeforeReveal(win);
-  revealReturnedWindow(win, process.platform, (options) => app.focus(options));
+  revealReturnedWindow(win, PLATFORM, (options) => app.focus(options));
   if (!win.isDestroyed()) backgroundThrottling.reconcile(win);
 }
 function reveal(win: BrowserWindow): void {
@@ -573,7 +569,7 @@ function createHiddenWindow(): BrowserWindow {
 }
 
 function zoomMain(direction: MainWindowZoomDirection): void {
-  zoomAppWindow(direction, mainIpc.frontAppWindow(), allAppWindows, process.platform);
+  zoomAppWindow(direction, mainIpc.frontAppWindow(), allAppWindows, PLATFORM);
 }
 const isQuittingForUpdate = (): boolean => subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate();
 const fullscreenExit = createFullscreenExitController();
@@ -608,12 +604,12 @@ function createWindow(): BrowserWindow {
     minHeight: Math.min(MIN_MAIN_WINDOW_HEIGHT, initialBounds.height),
     show: false,
     autoHideMenuBar: true,
-    ...(process.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
+    ...(PLATFORM === "darwin" ? { disableAutoHideCursor: true } : {}),
     // Windows/Linux take the window icon from here (macOS uses the bundle's goat2.icns); assets/goat2.
-    ...(process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? { icon: join(HERE, "..", "icon.png") } : {}),
+    ...(PLATFORM !== "darwin" && appIcon ? { icon: appIcon } : {}),
     ...material.constructorOptions,
     title: windowTitle(supervisor.state, { displayName: DISPLAY_NAME, versionLabel }),
-    ...getWindowTitleBarOptions(shouldUseDarkColors, process.platform),
+    ...getWindowTitleBarOptions(shouldUseDarkColors, PLATFORM),
     webPreferences: mainWindowWebPreferences(join(HERE, "preload.cjs")),
   });
   const materialController = material.attach(win);
@@ -623,7 +619,7 @@ function createWindow(): BrowserWindow {
   rememberWindowBackground(win.webContents, windowBackgroundFile, () => nativeTheme.shouldUseDarkColors, log);
   // The first window starts the first-paint cap; its ready-to-show opens the gate (SB-01).
   afterFirstPaint.arm();
-  attachDevToolsCloseShortcut(win.webContents, process.platform);
+  attachDevToolsCloseShortcut(win.webContents, PLATFORM);
   backgroundThrottling.attachWindow(win, { observeClose: false });
   mainIpc.threadPopoutsMainWindowChanged();
   idleReclaim.attach(win);
@@ -661,7 +657,7 @@ function createWindow(): BrowserWindow {
     isQuittingForUpdate,
     syncButtonsOnLoad: false,
     shouldSyncBackgroundColor: () => !materialController.isTranslucentActive(),
-    onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, process.platform),
+    onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, PLATFORM),
   });
   win.on("focus", () => { if (subsystemsInstalled) desktopUpdaterBackend.checkBundleUnlinked(); });
   const developmentLoad = createDevelopmentLoadController({
@@ -679,7 +675,7 @@ function createWindow(): BrowserWindow {
       revealOnLaunch();
     }
     developmentLoad.noteSuccessfulAppLoad();
-    if (process.platform === "darwin") syncMacosWindowButtons(win);
+    if (PLATFORM === "darwin") syncMacosWindowButtons(win);
     desktopUpdaterBackend.ipc.syncTarget(win.webContents);
     desktopPasskeyController.syncTarget(win.webContents);
   });
@@ -754,15 +750,14 @@ const mainIpc = createMainIpcHandlers({
   createWindow,
   windowLoader: () => windowLoader,
   threadPopoutWindow: { preload: join(HERE, "preload.cjs"), windowBackgroundFile, safeMode: isSafeModeLaunch(process.argv),
-    icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined,
-    isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, process.platform), idleReclaim },
+    icon: PLATFORM !== "darwin" ? appIcon : undefined,
+    isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, PLATFORM), idleReclaim },
   revealReturn, reveal,
   exitFullscreen: (target) => fullscreenExit.exitAllFullscreen(target),
   subsystemsInstalled: () => subsystemsInstalled,
   applicationUrl,
   appUserModelId: desktopAppUserModelId(CHANNEL),
-  notificationIcon:
-    process.platform === "linux" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined,
+  notificationIcon: PLATFORM === "linux" ? appIcon : undefined,
 });
 ipcMain.on(IPC_CHANNELS.UI_STRINGS, (event, payload) => mainIpc.onUiStrings(event, payload));
 ipcMain.on(PREVIEW_PERMISSION_DOCK_READY_CHANNEL, (event, payload) => mainIpc.onPermissionDockReady(event, payload));
@@ -784,7 +779,7 @@ ipcMain.handle(IPC_CHANNELS.SET_POWER_SAVE_BLOCK, (event, payload) => mainIpc.se
 ipcMain.handle(IPC_CHANNELS.SET_SECRET_CAPTURE, (event, active) => mainIpc.setSecretCapture(event, active));
 ipcMain.handle(IPC_CHANNELS.VOICE_STEALTH_CLIPBOARD_WRITE, (event, payload) => mainIpc.voiceStealthClipboardWrite(event, payload));
 const checkMacAccessibilityAccess = (): boolean =>
-  process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
+  PLATFORM === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
 function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
   return {
     log, backgroundThrottling, hostEnv, powerGuard, supervisor, mainWindow,
@@ -841,11 +836,18 @@ let handleOpenUrl = (u: string) => {
   if (classifyIncomingDeepLink(u, applicationUrl) !== null) return (pendingOpenUrls.push(u), true);
   const line = describeIncomingDeepLink(u, null, applicationUrl); if (line !== null) log(line); return false;
 };
-let handleOpenFile = (p: string) => validateOpenFilePath(p, process.platform) !== null && mainIpc.queueOpenFileBeforeReady(p);
+let handleOpenFile = (p: string) => validateOpenFilePath(p, PLATFORM) !== null && mainIpc.queueOpenFileBeforeReady(p);
 app.on("open-url", (e, u) => { if (handleOpenUrl(u)) e.preventDefault(); });
 app.on("open-file", (e, p) => { if (handleOpenFile(p)) e.preventDefault(); });
 const boot = () => {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
+  // Start local Crashpad only after winning single-instance lock so second instances never spawn duplicate handlers.
+  crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null);
+  log(crashDumps.summary);
+  if (crashDumps.dir !== null) {
+    const dir = crashDumps.dir;
+    afterFirstPaint.run("crash-dumps prune", () => void import("./app/localCrashDumpsPrune.ts").then((m) => m.pruneLocalCrashDumps(dir, { log })).catch((e: unknown) => log("crash reports: prune failed: " + String(e))));
+  }
   // A second launch before installSubsystems() ran waits for it: windows need the browser and IPC bridges.
   const secondInstancesBeforeBoot: string[][] = [];
   const onSecondInstance = (argv: string[]) => {
@@ -937,7 +939,7 @@ const boot = () => {
     }
   });
 };
-const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
+const ud = userDataDir, sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
 const hasEntry = (p: string): boolean => { try { lstatSync(p); return true; } catch { return false; } };
 if (dataDirProblem !== null) log("not starting: " + dataDirProblemLine(dataDirProblem)); // the dialog at ready says why
 // GOAT2_WARM_COMPILE_CACHE=1|prepare (packaging hooks): fill the compile cache and exit; no window, tray or host.
@@ -949,7 +951,7 @@ else if (hasEntry(sl) || hasEntry(join(ud, "SingletonLock"))) {
 } else boot();
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (PLATFORM !== "darwin") app.quit();
 });
 // v1 PreviewManager finalizer (Manager.ts:3307): close every browser tab, which detaches its debugger. Quitting
 // waits for it once (at most 2 s), then exits. will-quit only fires after before-quit let the quit through (host
@@ -958,7 +960,7 @@ app.on("window-all-closed", () => {
 const mainQuit = createMainQuit({
   app, dialog, log,
   isInstalled: () => subsystemsInstalled,
-  classifyMacTccQuit: (e) => subsystemsInstalled ? lazy.classifyMacTccQuitEvent(e, { platform: process.platform, permissionGuideOpen: lazy.isPermissionGuideOpen(), appFocused: BrowserWindow.getFocusedWindow() !== null }) : { isTccQuit: false, source: "none" },
+  classifyMacTccQuit: (e) => subsystemsInstalled ? lazy.classifyMacTccQuitEvent(e, { platform: PLATFORM, permissionGuideOpen: lazy.isPermissionGuideOpen(), appFocused: BrowserWindow.getFocusedWindow() !== null }) : { isTccQuit: false, source: "none" },
   abandonSubsystems: () => {
     subsystemsAbandoned = true;
   },

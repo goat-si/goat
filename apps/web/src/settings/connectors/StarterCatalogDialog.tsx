@@ -16,6 +16,7 @@ import {
 } from "../../components/ui/dialog.tsx";
 import { Input } from "../../components/ui/input.tsx";
 import { useWebT } from "../../i18n/index.ts";
+import { openAppConnections } from "../../app-connections/appConnectionsOpen.ts";
 import { ConnectorBrandChip } from "./ConnectorBrandChip.tsx";
 import { installCatalogConnector } from "./connectorsStore.ts";
 
@@ -175,18 +176,24 @@ export function StarterCatalogDialog({
                           <StatusPill label={t("settings.connectors.catalog.phase2Badge")} />
                         ) : installed ? (
                           <StatusPill dot tone="ready" label={t("settings.connectors.catalog.installedBadge")} />
-                        ) : (
+                        ) : entry.unavailableReason ? null : (
                           <Button
                             size="sm"
                             disabled={busyKey !== null || remoteMachineId !== null}
                             data-catalog-install-btn={entry.id}
-                            onClick={() =>
+                            onClick={() => {
+                              // The host adds a Google app only after the person agreed to where its content goes.
+                              if (entry.category === "google_workspace") {
+                                onOpenChange(false);
+                                openAppConnections(entry.id);
+                                return;
+                              }
                               void installCatalogConnector(
                                 remoteMachineId,
                                 entry.id,
                                 remoteMachineId ?? undefined,
-                              )
-                            }
+                              );
+                            }}
                           >
                             {isBusy
                               ? t("settings.connectors.catalog.installing")

@@ -124,8 +124,6 @@
   "settings.memory.editor.conflictChangedTitle": "Cambió en otro dispositivo mientras editabas",
   "settings.memory.editor.conflictDeletedBody": "Esta página se eliminó mientras la editabas. Conserva tus ediciones para volver a crearla o cancela.",
   "settings.memory.editor.conflictDeletedTitle": "Se eliminó en otro dispositivo mientras editabas",
-  "settings.memory.editor.discardChanges": "Descartar cambios",
-  "settings.memory.editor.discardPrompt": "Tienes cambios sin guardar. ¿Descartar las ediciones y abrir {path}?",
   "settings.memory.editor.done": "Listo",
   "settings.memory.editor.editing": "Editando {path}",
   "settings.memory.editor.keepEditing": "Seguir editando",

@@ -920,6 +920,12 @@ button.goat2-live-card.goat2-live-act-row {
   opacity: 0.88;
 }
 
+html[data-motion-rest="true"] .goat2-live-streaming-dot,
+html[data-motion-rest="true"] .goat2-live-utterance-waiting > i,
+html[data-motion-rest="true"] .goat2-live-act-state[data-spin] > svg {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .goat2-live-panel,
   .goat2-live-streaming-dot,

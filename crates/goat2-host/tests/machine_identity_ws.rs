@@ -275,3 +275,16 @@ async fn fleet_row_takes_the_machine_name_chosen_in_welcome() {
     restarted.shutdown().await;
     assert_eq!(name.as_deref(), Some("nightly-maple-qa"));
 }
+
+#[test]
+fn host_open_seeds_machine_identity_immediately_before_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path());
+    let persisted = std::fs::read_to_string(dir.path().join("environment-id"))
+        .expect("Host::open writes environment-id");
+    let machine = WsHost::this_machine(&host).expect(
+        "this_machine() must be populated immediately on Host::open before Host::start/scutil",
+    );
+    assert_eq!(machine.node_id, persisted.trim());
+    assert!(!machine.name.trim().is_empty());
+}

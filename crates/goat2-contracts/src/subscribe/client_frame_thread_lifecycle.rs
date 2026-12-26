@@ -219,6 +219,16 @@ macro_rules! client_frame_thread_lifecycle {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                /// The message whose text `newText` replaces: one run can carry several. Its quote goes with
+                /// the new text. Send it only to a host with [crate::QUOTED_REPLY_CAPABILITY].
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::InputId")]
+                edited_input_id: Option<crate::InputId>,
             },
             /// Switch a branched thread's active conversation head to the most recently active
             /// leaf in `targetRunId`'s subtree (`< 1/2 >` sibling navigation).

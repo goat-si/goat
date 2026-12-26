@@ -48,7 +48,7 @@ impl MemoryService {
             return self.model_manager.status();
         }
         if self.model_manager.is_installed_on_disk() {
-            if !self.model_manager.is_vector_ready() {
+            if !self.model_manager.is_vector_ready() && !self.is_memory_pressure_active() {
                 self.spawn_prewarm_and_sync_vectors();
             }
             return self.model_manager.status();
@@ -82,10 +82,23 @@ impl MemoryService {
         tokio::spawn(async move {
             let _guard = flag_guard;
             let download_res = mm.download_with_cancel(cancel_rx, force_on_metered).await;
-            if download_res.is_ok() && mm.is_enabled() && !rebuild_cancel.load(Ordering::Relaxed) {
+            if download_res.is_ok()
+                && mm.is_enabled()
+                && !mm.is_memory_pressure_active()
+                && !rebuild_cancel.load(Ordering::Relaxed)
+            {
                 let mm_for_prewarm = Arc::clone(&mm);
                 let _ = tokio::task::spawn_blocking(move || mm_for_prewarm.prewarm()).await;
-                if mm.is_vector_ready() && !rebuild_cancel.load(Ordering::Relaxed) {
+                if mm.is_vector_ready() && mm.is_memory_pressure_active() {
+                    let mm_unload = Arc::clone(&mm);
+                    let _ = tokio::task::spawn_blocking(move || mm_unload.unload()).await;
+                    status_dirty.notify_one();
+                    return;
+                }
+                if mm.is_vector_ready()
+                    && !mm.is_memory_pressure_active()
+                    && !rebuild_cancel.load(Ordering::Relaxed)
+                {
                     let mm_for_vec = Arc::clone(&mm);
                     let store_for_vec = Arc::clone(&store);
                     let cancel_for_vec = Arc::clone(&rebuild_cancel);
@@ -111,6 +124,9 @@ impl MemoryService {
     }
 
     pub(super) fn spawn_prewarm_and_sync_vectors(&self) {
+        if self.is_memory_pressure_active() {
+            return;
+        }
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -128,14 +144,26 @@ impl MemoryService {
         let rebuild_cancel = Arc::clone(&self.rebuild_cancel);
         rt.spawn(async move {
             let _guard = flag_guard;
-            if !mm.is_enabled() || rebuild_cancel.load(Ordering::Relaxed) {
+            if !mm.is_enabled()
+                || mm.is_memory_pressure_active()
+                || rebuild_cancel.load(Ordering::Relaxed)
+            {
                 return;
             }
             if !mm.is_vector_ready() {
                 let mm_for_prewarm = Arc::clone(&mm);
                 let _ = tokio::task::spawn_blocking(move || mm_for_prewarm.prewarm()).await;
+                if mm.is_vector_ready() && mm.is_memory_pressure_active() {
+                    let mm_unload = Arc::clone(&mm);
+                    let _ = tokio::task::spawn_blocking(move || mm_unload.unload()).await;
+                    status_dirty.notify_one();
+                    return;
+                }
             }
-            if mm.is_vector_ready() && !rebuild_cancel.load(Ordering::Relaxed) {
+            if mm.is_vector_ready()
+                && !mm.is_memory_pressure_active()
+                && !rebuild_cancel.load(Ordering::Relaxed)
+            {
                 let mm_for_vec = Arc::clone(&mm);
                 let store_for_vec = Arc::clone(&store);
                 let cancel_for_vec = Arc::clone(&rebuild_cancel);

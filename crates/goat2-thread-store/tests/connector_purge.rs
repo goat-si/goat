@@ -444,6 +444,60 @@ fn the_cutoff_bounds_the_purge_and_deleted_sessions_are_never_resumed() {
     assert_eq!(card.engine_ref.unwrap().id, "later");
 }
 
+/// The person's words stay, but the quote above them repeats what the bot said from the purged data.
+#[test]
+fn a_quote_goes_from_a_persons_message_and_from_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_small(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("t", "/w"))
+        .unwrap();
+    let quoted = |id: &str| {
+        let LogEvent::InputAccepted(mut event) =
+            input(id, &format!("KEEP my question {}", "x".repeat(4_000)))
+        else {
+            unreachable!("input() builds input.accepted")
+        };
+        let quote = json!({ "excerpt": CANARY, "selectedText": CANARY, "authorLabel": CANARY, "messageId": "m1" });
+        event.quoted_message = Some(serde_json::from_value(quote).unwrap());
+        LogEvent::InputAccepted(event)
+    };
+    store
+        .append(
+            &t,
+            vec![
+                quoted("i1"),
+                started("r1", &["i1"]),
+                quoted("i2"),
+                finished("r1", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let purge = purge_of(&store, Some(1));
+    store.purge_connector_data(&t, &purge, &[]).unwrap();
+    let log = std::fs::read_to_string(dir.path().join("threads/t/goat.jsonl")).unwrap();
+    assert!(!log.contains(CANARY), "{log}");
+    assert!(!log.contains(r#""messageId":"m1""#), "{log}");
+    // The checkpoint is built again from the purged lines, with the waiting message in its queue.
+    let checkpoint = log
+        .lines()
+        .find(|line| line.contains(r#""type":"checkpoint""#))
+        .expect("the log was compacted");
+    let checkpoint: serde_json::Value = serde_json::from_str(checkpoint).unwrap();
+    let queued = &checkpoint["fold"]["queuedInputs"][0];
+    assert!(
+        queued["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("KEEP my question")
+    );
+    assert_eq!(
+        queued["quotedMessage"],
+        json!({ "excerpt": "Removed when disconnected" })
+    );
+}
+
 /// Claude's question ids are the whole question, and GOAT's message of an answer given after a restart
 /// repeats it.
 #[test]
