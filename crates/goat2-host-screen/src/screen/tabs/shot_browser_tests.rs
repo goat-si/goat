@@ -46,16 +46,25 @@ struct Rig {
 
 impl Rig {
     async fn start() -> Option<Self> {
+        Self::page(PAGE).await
+    }
+
+    async fn page(page: &'static str) -> Option<Self> {
         port_or_skip()?;
         let data = std::env::temp_dir().join("goat2-shot-browser-test");
-        let config = HeadlessBrowserConfig::from_vars(None, None, None, &data)?;
+        let config = HeadlessBrowserConfig::from_vars(
+            None,
+            std::env::var_os("GOAT2_DIRECT_CDP_TEST_BROWSER"),
+            None,
+            &data,
+        )?;
         let relay = TabRelay::new().disabled();
         relay.set_environment("env".to_owned());
         let port = Arc::new(FallbackTabPort::new(
             Arc::new(relay),
             Some(Arc::new(HeadlessBrowser::new(config))),
         ));
-        let server = Server::start(html(PAGE)).await;
+        let server = Server::start(html(page)).await;
         let supervisor =
             Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
                 .with_tab_port(Some(port.clone() as Arc<dyn TabPort>))
@@ -96,6 +105,10 @@ impl Rig {
             view.1,
             view.2
         );
+        self.run(turn, cell, &code).await
+    }
+
+    async fn run(&self, turn: &str, cell: usize, code: &str) -> (Value, Vec<AppImage>) {
         let ticket = self.supervisor.admit("t").unwrap();
         let images = ticket.images();
         let attached = ticket.attached_recorder();
@@ -106,7 +119,7 @@ impl Rig {
             run_id: "run",
             turn_id: turn,
             cell_id: &format!("cell-{cell}"),
-            code: &code,
+            code,
             reset: true,
             limits: json!({}),
             wall_ms: 60_000,
@@ -147,7 +160,7 @@ fn near(event: &Value, id: &str, css: (f64, f64), slack: f64) {
 
 /// The options of one screenshot, the viewports it is taken on, and whether it must be a JPEG.
 const SHOTS: [(&str, &str); 6] = [
-    ("whole", "{}"),
+    ("whole", "{ detail: 'auto' }"),
     ("high detail", "{ detail: 'high' }"),
     ("scale", "{ scale: 0.5 }"),
     (
@@ -345,5 +358,158 @@ async fn two_viewports_share_a_sheet_and_a_repeated_picture_is_left_out() {
         third["imageRef"].is_string() && images.len() == 1,
         "{third}"
     );
+    rig.port.shutdown().await;
+}
+
+const RESPONSIVE: &str = r##"<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { margin:0; background:#fff; height:1900px; font:24px sans-serif }
+header { background:#164682; color:white; padding:2em }
+aside { position:absolute; right:0; top:0; width:16px; height:100vh; background:blue }
+footer { position:absolute; top:1840px; height:60px; width:100%; background:green }
+input { position:absolute; top:1600px; left:10px; background:red; width:160px;height:48px }
+@media(max-width:500px) { header { background:#126655 } }
+</style>
+<header>GOAT browser capture</header><aside></aside><input type=password value="masked"><footer></footer>
+<script>document.querySelector("header").textContent += " / " + innerWidth + " x " + innerHeight + " @ " + devicePixelRatio;</script>"##;
+
+#[tokio::test]
+async fn responsive_capture_matches_emulated_pixels() {
+    let Some(rig) = Rig::page(RESPONSIVE).await else {
+        return;
+    };
+    for (w, h, dpr, mobile) in [(1440, 900, 1, false), (390, 844, 2, true)] {
+        let (meta, images) = rig.run("responsive",w as usize,&format!(r#"
+            const t = await screen.openTab({{ url: '{}' }});
+            await t.emulate({{ viewport: {{ width: {w}, height: {h}, deviceScaleFactor: {dpr}, isMobile: {mobile} }} }});
+            await t.reload();
+            await t.waitFor({{ load: 'load' }});
+            const metrics = await t.evaluate('JSON.stringify([innerWidth, innerHeight, devicePixelRatio])');
+            const shot = await t.screenshot();
+            const high = await t.screenshot({{detail:'high'}});
+            await t.close();
+            return {{ metrics, shot, high }};
+        "#, rig.url)).await;
+        assert_eq!(meta["metrics"], json!([w, h, dpr]).to_string());
+        for key in ["shot", "high"] {
+            let shot = &meta[key];
+            assert_eq!(shot["width"], w * dpr, "{meta}");
+            assert_eq!(shot["height"], h * dpr);
+            let image = images
+                .iter()
+                .find(|img| img.image_ref == shot["imageRef"])
+                .unwrap();
+            let rgb = image::load_from_memory(&image.bytes).unwrap().to_rgb8();
+            assert_eq!(rgb.dimensions(), (w * dpr, h * dpr));
+            assert_eq!(rgb.get_pixel(w * dpr - 4, h * dpr - 4).0, BLUE);
+        }
+    }
+    rig.port.shutdown().await;
+}
+
+#[tokio::test]
+async fn responsive_capture_full_document_masks_below_fold() {
+    let Some(rig) = Rig::page(RESPONSIVE).await else {
+        return;
+    };
+    let (meta, images) = rig
+        .cell(
+            (900, 600, 1, false),
+            "return await t.screenshot({fullPage:true, detail:'high'});",
+        )
+        .await;
+    assert_eq!(meta["fullPage"], true);
+    let rgb = image::load_from_memory(&images[0].bytes).unwrap().to_rgb8();
+    assert_eq!(rgb.dimensions(), (900, 1900));
+    assert_eq!(rgb.get_pixel(50, 1620).0, [128; 3]);
+    assert_eq!(rgb.get_pixel(50, 1890).0, [0, 128, 0]);
+    rig.port.shutdown().await;
+}
+
+#[tokio::test]
+async fn responsive_capture_saves_png_without_holding_an_image() {
+    let Some(rig) = Rig::page(RESPONSIVE).await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("page.png");
+    let (meta, images) = crate::screen::screenshot_save::scope(
+        Some(dir.path()),
+        None,
+        &[dir.path().canonicalize().unwrap()],
+        rig.cell(
+            (900, 600, 1, false),
+            "return await t.screenshot({path:'page.png',fullPage:true,includeImage:false});",
+        ),
+    )
+    .await;
+    assert!(images.is_empty());
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(
+        meta,
+        json!({"path":path,"width":900,"height":1900,"bytes":bytes.len()})
+    );
+    let rgb = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(rgb.dimensions(), (900, 1900));
+    assert_eq!(rgb.get_pixel(50, 1620).0, [128; 3]);
+    rig.port.shutdown().await;
+}
+
+#[tokio::test]
+async fn responsive_capture_rejects_path_escape() {
+    let Some(rig) = Rig::page(RESPONSIVE).await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (codes, images) = crate::screen::screenshot_save::scope(
+        Some(dir.path()),
+        None,
+        &[dir.path().canonicalize().unwrap()],
+        rig.cell(
+            (900, 600, 1, false),
+            r#"
+        const errors = [];
+        for (const path of ["../escape.png","/outside.png"]) {
+          try { await t.screenshot({path,includeImage:false}); errors.push("accepted"); }
+          catch (e) { errors.push(e.code); }
+        }
+        return errors;
+    "#,
+        ),
+    )
+    .await;
+    assert!(images.is_empty());
+    assert_eq!(codes, json!(["permission_denied", "permission_denied"]));
+    rig.port.shutdown().await;
+}
+
+#[tokio::test]
+async fn responsive_capture_respects_disabled_scripts_through_freeze_and_reset() {
+    let Some(rig) = Rig::page(RESPONSIVE).await else {
+        return;
+    };
+    let (titles, _) = rig
+        .cell(
+            (900, 600, 1, false),
+            r#"
+        const read = async () => {
+          await t.reload();
+          await t.waitFor({load:'load'});
+          return await t.evaluate('document.querySelector("header").textContent');
+        };
+        await t.emulate({javaScriptEnabled:false});
+        const before = await read();
+        await t.screenshot();
+        const after = await read();
+        await t.emulate({reset:true});
+        return [before,after,await read()];
+    "#,
+        )
+        .await;
+    assert_eq!(titles[0], "GOAT browser capture");
+    assert_eq!(titles[1], titles[0]);
+    assert_ne!(titles[2], titles[0]);
     rig.port.shutdown().await;
 }

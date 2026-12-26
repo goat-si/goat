@@ -195,24 +195,34 @@ impl McpSurface {
         );
         let engine_mark = self.screen_state().engine_router().choice_mark();
         let supervisor = self.screen_state().supervisor();
-        let outcome = crate::screen::claim_run::scope(
-            caller.run_id.as_str(),
-            supervisor.run(
-                ticket,
-                crate::screen::child::CellRequest {
-                    run_id: caller.run_id.as_str(),
-                    turn_id: &turn_id,
-                    cell_id: &cell_id,
-                    code: &args.code,
-                    reset: args.reset.unwrap_or(false),
-                    limits,
-                    wall_ms: u64::from(wall),
-                    mode: crate::screen::goat_port::CellMode::Screen,
-                    code_ctx: None,
-                    binding_hints: &runtime.screen_binding_hints,
-                    upload_roots: &upload_roots,
-                    brain_deadline,
-                },
+        // Write authority is narrower than upload access. A downloads bucket is never a save root.
+        let allowed = self.may_read_saved_files(&caller.thread_id);
+        let outcome = crate::screen::screenshot_save::scope(
+            allowed
+                .then_some(workspace_cwd.as_deref())
+                .flatten()
+                .map(std::path::Path::new),
+            allowed.then_some(thread_scratch.as_deref()).flatten(),
+            &upload_roots,
+            crate::screen::claim_run::scope(
+                caller.run_id.as_str(),
+                supervisor.run(
+                    ticket,
+                    crate::screen::child::CellRequest {
+                        run_id: caller.run_id.as_str(),
+                        turn_id: &turn_id,
+                        cell_id: &cell_id,
+                        code: &args.code,
+                        reset: args.reset.unwrap_or(false),
+                        limits,
+                        wall_ms: u64::from(wall),
+                        mode: crate::screen::goat_port::CellMode::Screen,
+                        code_ctx: None,
+                        binding_hints: &runtime.screen_binding_hints,
+                        upload_roots: &upload_roots,
+                        brain_deadline,
+                    },
+                ),
             ),
         )
         .await;

@@ -213,6 +213,9 @@ export interface CaptureResult {
 }
 
 export interface CapturePngResult {
+  readonly fullPage?: boolean;
+  readonly nativePixels?: boolean;
+  readonly emulatedViewport?: boolean;
   readonly png: Uint8Array;
   readonly width: number;
   readonly height: number;
@@ -335,7 +338,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   /** In-memory redacted PNG/JPEG capture through CaptureRedaction (used by screen relay `screenshot`). */
   capturePng(
     ref: AgentTabRef,
-    options?: { readonly deadlineAt?: number; readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly format?: "png" | "jpeg"; readonly quality?: number },
+    options?: { readonly deadlineAt?: number; readonly fullPage?: boolean; readonly nativePixels?: boolean; readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly format?: "png" | "jpeg"; readonly quality?: number },
   ): Promise<CapturePngResult | AutomationRefusal>;
   /**
    * The paired person's own live-view JPEG frame (`live_frame` op, host-only): the page as the person sees it,

@@ -6666,6 +6666,45 @@ async fn a_picture_of_an_emulated_layout_is_not_clickable_in_the_next_cell() {
 }
 
 #[tokio::test]
+async fn script_reset_refusals_are_retried_before_the_next_cell() {
+    let relay = relay();
+    let resets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = resets.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { emulation, .. } => {
+            if emulation.is_reset()
+                && observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2
+            {
+                return Some(ScreenTabOutcome::Refused {
+                    reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::Unavailable,
+                    receipt: None,
+                });
+            }
+            Some(ok(Some(json!({}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-script",
+        "override",
+        r#"
+        const t = await screen.openTab({url:'http://localhost:3000'});
+        await t.emulate({javaScriptEnabled:false});
+        try { await t.emulate({reset:true}); } catch (error) { return error.code; }
+        return 'unexpected';
+    "#,
+    )
+    .await;
+    assert_ne!(res.frame["value"], "unexpected");
+    assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let res = cell(&s, "turn-script", "recover", "return 42;").await;
+    assert_eq!(res.frame["value"], 42);
+    assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
 async fn tab_emulate_reset_inside_the_cell_needs_no_second_reset_and_reads_send_none() {
     let relay = relay();
     let emulations = Arc::new(std::sync::Mutex::new(0usize));

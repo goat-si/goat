@@ -374,3 +374,13 @@ test("a reset during a JS dialog is accepted as pending and lands when the dialo
   assert.deepEqual(h.sent, [{ method: "Emulation.setEmulatedMedia", params: { media: "", features: [{ name: "prefers-color-scheme", value: "light" }] } }]);
   assert.deepEqual(mediaFeaturesFor(91, "light"), [{ name: "prefers-color-scheme", value: "light" }]);
 });
+
+test("a script execution override survives unrelated changes and resets", () => {
+  assert.equal(parseEmulateRequest({ javaScriptEnabled: 0 }), null);
+  const request = parseEmulateRequest({ javaScriptEnabled: false });
+  assert.ok(request);
+  const off = mergeEmulation(null, request);
+  assert.deepEqual(emulationPlan(null, off, "system"), [{ method: "Emulation.setScriptExecutionDisabled", params: { value: true } }]);
+  const merged = mergeEmulation(off, { offline: true });
+  assert.deepEqual(emulationPlan(merged, null, "system").find(s => s.method === "Emulation.setScriptExecutionDisabled")?.params, { value: false });
+});

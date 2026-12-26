@@ -174,6 +174,7 @@ impl Drop for Startup {
 }
 
 struct Thread {
+    cleanup: Arc<tokio::sync::Mutex<()>>,
     state: Mutex<State>,
     bindings: Arc<Mutex<super::child::Bindings>>,
     cancel: watch::Sender<u64>,
@@ -183,6 +184,7 @@ impl Default for Thread {
     fn default() -> Self {
         let (cancel, _) = watch::channel(0);
         Self {
+            cleanup: Arc::default(),
             state: Mutex::new(State::default()),
             bindings: Arc::new(Mutex::new(super::child::Bindings::default())),
             cancel,

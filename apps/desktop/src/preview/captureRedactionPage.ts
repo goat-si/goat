@@ -1,18 +1,8 @@
-// GOAT 2 (B033 zero-DOM-mutation capture & recording redaction): the part of redaction that runs
-// inside one frame, in a CDP isolated world created by CaptureRedaction.ts / RecordingRedaction.ts.
-// The page's own scripts never see it (isolated world), and it decides nothing about secrets: main
-// reads what it collects, decides with @goat2/secret-redaction and tells it which fields to show
-// and which text nodes to mask.
-//
-// Zero-DOM-mutation invariant (B033): NEVER call setAttribute, removeAttribute, or style.setProperty
-// on any node inside <body> or [contenteditable], and NEVER mutate document/shadow adoptedStyleSheets
-// for capture-time masking.
-// - Capture mode (live !== true): tracks shown/masked elements purely in JS Sets/WeakSets and
-//   returns viewport/overflow-clipped CSS DOMRects + DPR + child iframe offsets so host-side code
-//   paints opaque #808080 boxes directly onto the captured PNG buffer (fail-closed).
-// - Live recording mode (live === true): tracks flagged elements/text ranges in JS Sets/WeakSets
-//   and renders opaque #808080 boxes inside a single fixed, pointer-events:none, closed-ShadowRoot
-//   overlay attached to document.documentElement, synced on rAF/scroll/resize.
+// Capture and recording redaction runs in a CDP isolated world per frame.
+// Only the host classifies secrets. Capture returns verified CSS rectangles
+// for PNG masking, clipped to ancestors and the viewport or document.
+// Never mutate page content, attributes or adopted stylesheets for masking.
+// Live recording instead paints a closed-shadow overlay on each frame.
 
 import type { CaptureChangeNotes } from "./captureRedactionChanges.ts";
 import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, MaskGeometry, RedactionRect } from "./captureRedactionTypes.ts";
@@ -25,6 +15,7 @@ export function captureRedactionPage(
   key: string,
   live?: boolean,
   changes?: CaptureChangeNotes,
+  documentSize?: { width: number; height: number },
 ): boolean {
   const scope = globalThis as unknown as Record<string, unknown>;
   if (scope[key] !== undefined) return true;
@@ -452,6 +443,7 @@ export function captureRedactionPage(
   const allFields = (): Element[] => all(FIELDS).filter((el) => isField(el) || isContentEditableRoot(el));
 
   const viewportSize = (): { readonly width: number; readonly height: number } => {
+    if (documentSize) return documentSize;
     const winW = typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 0 ? window.innerWidth : 0;
     const winH = typeof window !== "undefined" && typeof window.innerHeight === "number" && window.innerHeight > 0 ? window.innerHeight : 0;
     const docW = document.documentElement?.clientWidth ?? 0;
@@ -529,7 +521,9 @@ export function captureRedactionPage(
         ? window.devicePixelRatio
         : 1;
     const rects: RedactionRect[] = [];
-    let failures = 0, hiddenOwners = 0;
+    // A document clip starts at the origin. Never apply scrolled viewport masks to it.
+    let failures = documentSize && (window.scrollX !== 0 || window.scrollY !== 0) ? 1 : 0;
+    let hiddenOwners = 0;
 
     const pushElement = (element: Element) => {
       const res = elementRect(element, vp.width, vp.height);
@@ -731,9 +725,15 @@ export function captureRedactionPage(
     const snapshot = (hasTextSecurityMask(element) ? "1\u0000" : "0\u0000") + found.join("\u0000") + "\u0002" + groupSnap;
     return { found, ...(groupTexts ? { groupTexts } : {}), snapshot };
   };
-  const onViewportEvent = () => {
+  const onViewportEvent = (event: Event) => {
     if (isLive) syncOverlay();
-    else if (captureFrozen !== null) animDriftedSinceFreeze = true;
+    else if (captureFrozen !== null) {
+      // CDP temporarily expands the surface during a document clip. Verify
+      // the mask geometry on both resize events. A scroll still voids it.
+      if (documentSize && event.type === "resize") {
+        try { lookAtFrozen(true); } catch { animDriftedSinceFreeze = true; }
+      } else animDriftedSinceFreeze = true;
+    }
   };
   const onTopLayerEvent = () => { if (isLive) syncOverlay(); };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
