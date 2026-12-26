@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.WeakHashMap
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -227,7 +228,8 @@ internal abstract class ThreadControlOperationsBase : ThreadControlOperationsCli
 
     override suspend fun getTurnItem(threadId: String, itemId: String, runId: String?): CoreValueResult<JSONObject> {
         val scoped = resolveScoped(threadId)
-        val params = ThreadControlWireCodec.getTurnItemParams(scoped.threadId, itemId, runId)
+        val source = ThreadItemIds.source(scoped.threadId, itemId)
+        val params = ThreadControlWireCodec.getTurnItemParams(scoped.threadId, source?.itemId ?: itemId, source?.runId ?: runId)
             ?: return CoreValueResult.Failure("Invalid get_turn_item parameters.")
         return dispatchTurnItemRpc(scoped, params)
     }

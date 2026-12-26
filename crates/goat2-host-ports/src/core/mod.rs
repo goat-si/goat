@@ -28,6 +28,8 @@ pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
 pub mod driver_names;
+/// Resend holds, subagent limit and scratch folder of an engine start (moved from goat2-host-core, host free).
+pub mod engine_start;
 pub mod first_title;
 pub mod fork;
 /// Redacted, branch-isolated thread history renderer for PR text generation.
@@ -49,8 +51,12 @@ pub mod instructions;
 pub mod instructions_framing;
 /// Stdio MCP servers that start on first use (moved from goat2-host-core, host free).
 pub mod mcp_ops;
+/// Pending and failed memory withdrawals of live sessions (moved from goat2-host-core, host free).
+pub mod memory_withdrawals;
 pub mod persistence;
 pub mod phone_wait_request;
+/// Which cards the pull request sync reads, its results and backoff (moved from goat2-host-core, host free).
+pub mod pr_sync_cards;
 /// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).
 pub mod pr_sync_rechecks;
 #[cfg(any(test, feature = "test-support"))]
@@ -82,6 +88,10 @@ pub mod sched;
 /// Pure side-chat parent context rendering and numbering (extracted from goat2-host-core).
 pub mod side_chat;
 pub mod slack_origin;
+/// Stop causes, interrupt fence and TurnStarted gate of a starting run (moved from goat2-host-core, host free).
+pub mod start_stop;
+/// Live text of an unfinished item (moved from goat2-host-core, host free).
+pub mod streaming_text;
 /// Signed handles, error mapping and output capping of MCP `terminal.*` (moved from goat2-host-core, host free).
 pub mod terminal_handles;
 /// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
