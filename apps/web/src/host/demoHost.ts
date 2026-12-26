@@ -17,7 +17,7 @@ import { sideChatOpensWorld } from "./demoSideChatOpens.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
 import { withOrchestration } from "./demoOrchestration.ts";
 import { withQuoteReply } from "./demoQuoteReply.ts";
-import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
+import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withBotReplyGroup, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
@@ -30,6 +30,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "codex-hooks" ? withCodexHooksNotice(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
+    : scene === "bot-reply-group" ? withBotReplyGroup(demoWorld())
     : scene === "bot-file-links" ? withBotFileLinks(demoWorld())
     : scene === "bot-file-links-remote" ? withBotFileLinks(demoWorld(), REMOTE_SCRIPTS_MACHINE)
     : scene === "side-chat-opens" ? sideChatOpensWorld()

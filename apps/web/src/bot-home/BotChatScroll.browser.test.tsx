@@ -96,6 +96,9 @@ async function expectScrollable(host: HTMLElement) {
   const atEnd = scroller.scrollTop;
   await userEvent.wheel(scroller, { delta: { y: -400 }, times: 3 });
   await vi.waitFor(() => expect(scroller.scrollTop).toBeLessThan(atEnd - 200));
+  // The page still applies wheel steps after the call returns: read the place once it stands still.
+  let seen = Number.NaN;
+  await vi.waitFor(() => { const before = seen; seen = scroller.scrollTop; expect(seen).toBe(before); }, { interval: 250, timeout: 10_000 });
   const scrolledUp = scroller.scrollTop;
   await userEvent.wheel(scroller, { delta: { y: 200 } });
   await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(scrolledUp));

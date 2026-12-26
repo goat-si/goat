@@ -36,6 +36,7 @@
   "botHome.liveWorking": "Trabajando",
   "botHome.liveWrappingUp": "Terminando",
   "botHome.mainBotPurpose": "Tu bot principal",
+  "botHome.messageActions": "Acciones del mensaje",
   "botHome.modelDock.action.botSettings": "Configuración del bot",
   "botHome.modelDock.action.checkAgain": "Volver a comprobar",
   "botHome.modelDock.action.chooseChatModel": "Elegir modelo de chat",

@@ -15,9 +15,21 @@ Base `goat2` @ `70bf8e0db49`. Class C2 (one client, styles only).
 - Only a bot chat changes. Coding threads keep prose on the open canvas.
 - The fill is `--surface-bevel-outer` and the edge is `--goat2-card-border`. Both already follow color themes, the dark brightness setting
   and high contrast, so no token comes back.
-- Bubbles of one group stand 6px apart with tighter corners where they meet. An answer whose actions lie under it (table, code, visual, or a
-  pane up to 520px) keeps the 24px of #7390, because the actions stand in that gap.
+- Bubbles of one group stand 6px apart with tighter corners where they meet, whatever they hold and at every pane width (see below).
 - The unread divider keeps its 24px.
 - The fade over a folded answer uses the bubble's fill. The hover fill of Show more is one step darker, because the old one equals the
   bubble in light.
 - The loading shape draws an outline around the answer's lines, so the text does not move when the chat arrives.
+
+## Follow-up: no exception inside a group
+
+Base `goat2` @ `3f3d868795f`.
+
+- The first version kept 24px under an answer with a table, code or a visual and in a pane up to 520px, because #7390 put its actions in
+  that gap. The owner asked for the bubbles to stand together, so the exception is gone.
+- Copy, Reply and the time lie once, under the last bubble of a group, at every width.
+- A bubble before the last one has a single menu button at its right. It is out of the flow, so it takes no height. Every answer leaves
+  32px free there, so the button never lies over words and text does not wrap again when the next answer arrives. It shows on hover,
+  keyboard focus and while its menu is open. A touch pointer cannot hover, so there it always shows. The menu has Copy, Reply and the
+  time, like the message menu of the phone apps.
+- Group boundaries, the 28px between speakers and the unread divider are unchanged.

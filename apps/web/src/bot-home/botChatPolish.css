@@ -247,8 +247,8 @@
   line-height: 16px;
 }
 
-/* Message actions: snugly attached to the right side of each bot answer, revealed on hover / keyboard focus-within
-   (zero vertical bloat below consecutive answers; always visible on coarse touch pointers). */
+/* Message actions, hidden until hover, keyboard focus or an open menu. A touch pointer cannot hover, so there they always show.
+   The last answer of a group shows its own at rest (below). */
 [data-bot-polish] [data-bot-slot="actions"] {
   align-items: center;
   display: inline-flex;
@@ -259,7 +259,7 @@
 }
 [data-bot-polish] [data-timeline-row-kind="message"]:hover [data-bot-slot="actions"],
 [data-bot-polish] [data-bot-slot="actions"]:focus-within,
-[data-bot-polish] [data-bot-slot="actions"]:has([data-copy-active="true"]) {
+[data-bot-polish] [data-bot-slot="actions"]:has([data-copy-active="true"], [data-popup-open]) {
   opacity: 1;
   pointer-events: auto;
   transition: opacity 45ms ease-out;
@@ -313,21 +313,22 @@
 }
 
 /* The bot's answer stands in a bubble of its own (owner 2026-12-26, DESIGN.md 3.4 YES 3): a quieter fill than the person's, with
-   a 1px edge. Hover actions sit at the right of the bubble. */
+   a 1px edge. Copy, Reply and the time lie once, under the last bubble of a group. The bubbles before it have one menu button in
+   the 32px at their right (6px gap, 26px button), so nothing lies between two bubbles of a group or over their words. */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
   align-items: center;
   column-gap: 6px;
   display: grid;
-  grid-template-columns: fit-content(min(calc(100% - 144px), 84%, 38rem)) auto;
+  grid-template-columns: fit-content(min(calc(100% - 32px), 84%, 38rem)) auto;
   /* v1's answer wrapper (py-0.5) would add 2px above and below every answer on top of the 6px / 28px rhythm. */
   padding-block: 0;
   position: relative;
 }
 :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-  grid-template-columns: fit-content(min(calc(100% - 144px), 86%, 60rem)) auto;
+  grid-template-columns: fit-content(min(calc(100% - 32px), 86%, 60rem)) auto;
 }
 :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-  grid-template-columns: fit-content(min(calc(100% - 144px), 86%)) auto;
+  grid-template-columns: fit-content(min(calc(100% - 32px), 86%)) auto;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > * {
   grid-column: 1 / -1;
@@ -357,117 +358,59 @@
   grid-row: 2;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="actions"] {
-  align-self: end;
+  justify-self: start;
+  margin-top: 4px;
+  padding-inline-start: 4px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:not(:is([data-bot-group="first"], [data-bot-group="middle"])) > :not([data-bot-slot]) > [data-bot-slot="actions"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* The menu button takes no height: it is out of the flow, in the free column beside the bubble, level with its last line. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-bot-slot="actions"] {
   grid-column: 2;
   grid-row: 1;
-  justify-self: start;
-  margin-block: -2px;
+  inset-block-end: 9px;
+  inset-inline-start: 0;
+  margin-top: 0;
+  padding-inline-start: 0;
+  position: absolute;
 }
-/* Full-width answers (tables, code blocks, Mermaid diagrams, live visuals) span the full lane and place Copy / Reply /
-   time in a calm borderless footer row below the answer (valid sibling combinator — never nested :has(), which browsers
-   drop). This guarantees zero text/button occlusion and zero horizontal clipping across collapsed/expanded states and
-   all chat-width modes. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid], [data-live-visual], [data-chart-json], [data-genui-card], iframe) ~ [data-bot-slot="actions"],
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text][data-bot-visual="true"] ~ [data-bot-slot="actions"] {
+  grid-column: 1 / -1;
+  inset-inline: auto 0;
+}
+/* An answer that is only an image or a file keeps the same free strip at its right. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]):not(:has(> [data-thread-find-text])) {
+  padding-inline-end: 32px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]):not(:has(> [data-thread-find-text])) > [data-bot-slot="actions"] {
+  grid-area: auto;
+  inset-inline: auto 0;
+}
+/* Answers with a table, a code block or a diagram take the lane's width. */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid]),
 :root[data-chat-width] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid]) {
   grid-column: 1 / -1;
-  max-width: 100%;
-  width: 100%;
-}
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid], [data-live-visual], [data-chart-json], [data-genui-card], iframe) ~ [data-bot-slot="actions"],
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text][data-bot-visual="true"] ~ [data-bot-slot="actions"] {
-  align-self: start;
-  grid-column: 1 / -1;
-  grid-row: auto;
-  justify-self: start;
-  margin-top: 4px;
-  opacity: 1;
-  padding-bottom: 0;
-  padding-inline-start: 4px;
-  pointer-events: auto;
+  max-width: calc(100% - 32px);
+  width: calc(100% - 32px);
 }
 @container goat2-markdown-pane (max-width: 520px) {
   [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
   :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
   :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="actions"] {
-    align-self: start;
-    grid-column: 1 / -1;
-    grid-row: auto;
-    justify-self: start;
-    margin-top: 4px;
-    opacity: 1;
-    padding-bottom: 0;
-    padding-inline-start: 4px;
-    pointer-events: auto;
+    grid-template-columns: fit-content(calc(100% - 32px)) auto;
   }
 }
 @media (max-width: 520px) {
   [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
   :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
   :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-bot-slot="actions"] {
-    align-self: start;
-    grid-column: 1 / -1;
-    grid-row: auto;
-    justify-self: start;
-    margin-top: 4px;
-    opacity: 1;
-    padding-bottom: 0;
-    padding-inline-start: 4px;
-    pointer-events: auto;
+    grid-template-columns: fit-content(calc(100% - 32px)) auto;
   }
 }
-/* Inside a group of answers the row below the text reserves no space: it lies in the 24px gap to the next answer and shows on hover
-   or keyboard focus. Only the last answer of the group keeps its row. A touch pointer cannot hover, so there it stays visible in
-   the gap. */
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid], [data-live-visual], [data-chart-json], [data-genui-card], iframe) ~ [data-bot-slot="actions"],
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text][data-bot-visual="true"] ~ [data-bot-slot="actions"] {
-  grid-area: auto;
-  inset-block-start: 100%;
-  inset-inline-start: 0;
-  margin-top: -1px;
-  opacity: 0;
-  pointer-events: none;
-  position: absolute;
-}
-@container goat2-markdown-pane (max-width: 520px) {
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"] {
-    grid-area: auto;
-    inset-block-start: 100%;
-    inset-inline-start: 0;
-    margin-top: -1px;
-    opacity: 0;
-    pointer-events: none;
-    position: absolute;
-  }
-}
-@media (max-width: 520px) {
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"] {
-    grid-area: auto;
-    inset-block-start: 100%;
-    inset-inline-start: 0;
-    margin-top: -1px;
-    opacity: 0;
-    pointer-events: none;
-    position: absolute;
-  }
-}
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]):is(:hover, :focus-within) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"][data-bot-slot],
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"][data-bot-slot]:has([data-copy-active="true"]) {
-  opacity: 1;
-  pointer-events: auto;
-}
-@media (pointer: coarse) {
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"][data-bot-slot][data-bot-slot] {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-/* Hide v1's bottom meta row (Copy + time) now that hover actions attach right of the bubble; preserve any
+/* Hide v1's bottom meta row (Copy + time) now that the bot chat's own actions replace it; preserve any
    AssistantStatusBadge (e.g. Interrupted) when present in the meta container. */
 [data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta]:not([data-bot-has-badge="true"]),
 [data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta-row="hidden"],
@@ -534,8 +477,8 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text][data-bot-visual="true"],
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]:has([data-live-visual], [data-chart-json], [data-genui-card], iframe) {
   grid-column: 1 / -1;
-  max-width: 100%;
-  width: 100%;
+  max-width: calc(100% - 32px);
+  width: calc(100% - 32px);
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-live-visual],
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-chart-json],
@@ -551,9 +494,9 @@
   width: 100%;
 }
 
-/* Rhythm: 4px between two bubbles of the person, 6px between two of the bot and 28px between speakers, no hidden bands. An
-   answer whose actions lie under it keeps 24px below it for them, and the unread divider has 24px above it. data-bot-gap on
-   every message row (timeline/botChatRhythm.ts) says who spoke before; v1's own row paddings (pb-2 / pb-4) give way to it. */
+/* Rhythm: 4px between two bubbles of the person, 6px between two of the bot and 28px between speakers, no hidden bands. The unread
+   divider has 24px above it. data-bot-gap on every message row (timeline/botChatRhythm.ts) says who spoke before; v1's own
+   row paddings (pb-2 / pb-4) give way to it. */
 [data-bot-polish] [data-bot-calm-timeline] {
   /* v1's bg-message / text-message-foreground user bubble reads these (theme tokens on [data-v1]; the build inlines
      either name, so both are set here). */
@@ -571,22 +514,9 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-gap="tight"] {
   padding-top: 24px;
 }
-/* Inside a group the gap belongs to the answer above, whose actions stand in it when they do not fit beside it. */
+/* Inside a group the gap is the same whatever the answers hold and however wide the pane is. */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) {
   padding-bottom: 6px;
-}
-[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]):has([data-thread-find-text][data-bot-visual="true"], [data-thread-find-text] :is(table, pre, [data-markdown-mermaid], [data-live-visual], [data-chart-json], [data-genui-card], iframe)) {
-  padding-bottom: 24px;
-}
-@container goat2-markdown-pane (max-width: 520px) {
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) {
-    padding-bottom: 24px;
-  }
-}
-@media (max-width: 520px) {
-  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) {
-    padding-bottom: 24px;
-  }
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-gap="tight"]:is([data-bot-group="middle"], [data-bot-group="last"]) {
   padding-top: 0;
