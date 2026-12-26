@@ -9,6 +9,7 @@ import { composerFloatingLayerProps } from "./composerEventScope";
 import { cn } from "~/lib/utils";
 import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { ApprovalIncompleteNote } from "../../requests/ApprovalIncompleteNote.tsx";
 import { McpApprovalSummaryLine } from "../../requests/McpApprovalSummaryLine.tsx";
 
 interface ComposerPendingApprovalPanelProps {
@@ -27,7 +28,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
   const hooks = String(approval.requestKind) === "codex-hooks";
   const permission = hooks || approval.requestKind === "permission";
   const Detail = hooks || approval.requestKind === "mcp-elicitation" ? "span" : "code";
-  const fallbackLabel =
+  const kindLabel =
     approval.requestKind === "mcp-elicitation"
       ? t("inbox.approval.mcpElicitation")
       : approval.requestKind === "command"
@@ -37,7 +38,9 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
           : permission
             ? t("inbox.approval.permission")
             : t("inbox.approval.fileChange");
-  const detailAriaLabel =
+  // Without all of the request its kind is not known either.
+  const fallbackLabel = approval.incomplete ? t("dock.approval.header") : kindLabel;
+  const detailKindLabel =
     approval.requestKind === "mcp-elicitation"
       ? t("threadView.approvalAppRequest")
       : approval.requestKind === "command"
@@ -47,6 +50,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
           : permission
             ? t("threadView.approvalPermission")
             : t("threadView.approvalFileChange");
+  const detailAriaLabel = approval.incomplete ? fallbackLabel : detailKindLabel;
 
   return (
     <span
@@ -82,16 +86,17 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
       <Detail
         aria-label={detailAriaLabel}
         className={cn(
-          "block w-full min-w-0 overflow-auto text-xs text-foreground [scrollbar-width:thin] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 [&::-webkit-scrollbar]:h-1.5",
+          "scroll-edge-fade block w-full min-w-0 overflow-auto text-xs text-foreground [scrollbar-width:thin] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 [&::-webkit-scrollbar]:h-1.5",
           approval.requestKind === "mcp-elicitation"
             ? "max-h-20 whitespace-pre-wrap font-sans wrap-break-word"
             : "max-h-40 whitespace-pre-wrap font-mono wrap-anywhere",
         )}
-        data-approval-detail="complete"
+        data-approval-detail={approval.incomplete ? "incomplete" : "complete"}
         tabIndex={0}
       >
         {approval.detail || fallbackLabel}
       </Detail>
+      <ApprovalIncompleteNote key={approval.requestId} approval={approval} />
       {approval.reason ? (
         <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-break-word">
           {approval.reason}

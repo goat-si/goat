@@ -313,10 +313,10 @@ Resting rows reserve `border: 1px solid transparent` so transitioning to the sel
 |---|---|---|
 | **YES 1** | Flush-Docked Left-Rounded `14px` Nested Sheets (Rail -> Sidebar -> Well) | `0px` outer margin (`§3.1`), 3-step tonal stepping (`§2.1`), double bottom-left `14px` curve with matched wedge, `1px` top (`--well-rim-top`) & left (`--well-rim`) rim, concentric `8px` `Terminals` tray (`14 - 6`), zero bottom merge-fade, zero shadows/filters |
 | **YES 2** | Single-Layer Tactile Composer Card (`20px`) | Uniform `1px` rim + interior top catchlight + `--composer-float`, `20px` bottom offset (no double border) |
-| **YES 3** | User Message Bubble (`18px`) | `--surface-user-bubble`, no rim |
+| **YES 3** | Message Bubbles (`18px`): the person's everywhere, the bot's in a bot chat | The person's `--surface-user-bubble`, no rim (`--goat2-bot-bubble-user` in a bot chat). The bot's `--surface-bevel-outer` with a `1px` rim |
 | **YES 4** | Unified Pane Resize Handles (4 types) | `8–10px` hit zone. Split dividers and pane rails answer at `0ms`; the sidebar seam keeps its `55ms` intent delay + `90ms` ease (§8.2) |
 | **YES 5** | Primary Sidebar CTAs (`+ New chat`, `<- Back`) & Active Selected Row | `8px` tactile keycap (`KEYCAP-DEPTH-01`) |
-| **NO 1** | Agent Prose Responses | Open flat canvas; zero card boxes, backgrounds, or shadows |
+| **NO 1** | Agent Prose Responses in threads (a bot chat has bubbles, YES 3) | Open flat canvas; zero card boxes, backgrounds, or shadows |
 | **NO 2** | Tool Calls & Work Logs | Open flat canvas; `12px` typographic hierarchy and spacing only |
 | **NO 3** | Resting Sidebar / Pulls / Inbox / Fleet Rows | Flat and borderless; pure CSS `:hover` neutral tint only |
 | **NO 4** | Inner Composer Controls & Chips | Borderless and backgroundless at rest (`FE-PILL-NEST-01`); flat `:hover` tint only |
