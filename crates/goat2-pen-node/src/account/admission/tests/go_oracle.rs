@@ -453,6 +453,17 @@ fn the_books_files_and_helpers_match_go() {
     );
     let go: J =
         serde_json::from_slice(&std::fs::read(go_out.join("results.json")).unwrap()).unwrap();
+    if std::env::var_os("PEN_GO_RECORD").is_some() {
+        let recording = json!({
+            "job": job,
+            "results": go,
+            "pending": std::fs::read_to_string(go_out.join("pen").join(PENDING_FILE)).unwrap(),
+            "forgets": std::fs::read_to_string(go_out.join("pen/forgets.json")).unwrap(),
+        });
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/go_recorded/p2g_admission_books.json");
+        std::fs::write(path, serde_json::to_vec_pretty(&recording).unwrap()).unwrap();
+    }
     // Rust, the same script
     let home =
         Home::open_dir_with(ChannelTag::Release, &rs_out.join("pen"), Some(&rs_out)).unwrap();
