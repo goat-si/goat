@@ -154,6 +154,10 @@ fn parse_thread_card_obj(obj: &Map<String, Value>) -> Option<ParsedShellCard> {
         .or_else(|| obj.get("preview"))
         .or_else(|| obj.get("subtitle"))
         .and_then(Value::as_str)
+        .filter(|text| {
+            obj.get("kind").and_then(Value::as_str) != Some("bot")
+                || !crate::mobile_ui_contracts::is_no_reply_suppressed(text)
+        })
         .unwrap_or("")
         .to_owned();
     let project_id = non_empty_str(obj.get("projectId")).unwrap_or_default();
@@ -844,6 +848,21 @@ pub fn parse_pipeline_frame(raw_json: &str) -> ParsedPipelineFrame {
 mod shell_frame_parser_tests {
     use super::{parse_pipeline_frame, parse_rfc3339_ms};
     use crate::pipeline::types::ParsedPipelineFrame;
+
+    #[test]
+    fn silent_bot_subtitle_does_not_mask_a_request_or_filter_user_text() {
+        let frame = parse_pipeline_frame(
+            r#"{"type":"cards_changed","cards":[
+            {"id":"b","kind":"bot","openAsks":1,"latestAnswerExcerpt":"HEARTBEAT_OK"},
+            {"id":"u","kind":"user","latestAnswerExcerpt":"NO_REPLY"}]}"#,
+        );
+        let ParsedPipelineFrame::CardsChanged { cards } = frame else {
+            panic!("missing cards")
+        };
+        assert_eq!(cards[0].subtitle, "");
+        assert_eq!(cards[0].unread_count, 1);
+        assert_eq!(cards[1].subtitle, "NO_REPLY");
+    }
 
     #[test]
     fn real_host_shell_and_lifecycle_frames_never_drop_to_other() {

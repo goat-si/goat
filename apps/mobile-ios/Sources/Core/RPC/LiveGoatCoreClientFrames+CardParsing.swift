@@ -45,9 +45,10 @@ extension LiveGoatCoreClientFrames {
             : Self.parseRFC3339Ms(obj["latestUserMessageAt"] as? String)
         let lastPromptAtMs = max(createdAtMs ?? 0, promptedMs ?? 0)
         let lastPromptAt = lastPromptAtMs > 0 ? Date(timeIntervalSince1970: Double(lastPromptAtMs) / 1000.0) : nil
-        let unreadCount = max(openAsks, ((obj["unread"] as? Bool) ?? false) ? 1 : 0)
-
         let kindStr = ((obj["kind"] as? String) ?? "").lowercased()
+        let rawExcerpt = Self.cleanStr(obj["latestAnswerExcerpt"])
+        let silent = kindStr == "bot" && rawExcerpt.map(GoatBotPageProjection.isPlaceholder) == true
+        let unreadCount = max(openAsks, !silent && obj["unread"] as? Bool == true ? 1 : 0)
         let parentObj = obj["parent"] as? [String: Any], forkedObj = obj["forkedFrom"] as? [String: Any], launchedObj = obj["launchedBy"] as? [String: Any]
         let parentTID = Self.cleanStr(parentObj?["threadId"]), forkedTID = Self.cleanStr(forkedObj?["threadId"])
         let lineageParent = parentTID ?? forkedTID ?? Self.cleanStr(launchedObj?["threadId"])
@@ -79,7 +80,7 @@ extension LiveGoatCoreClientFrames {
             : parsedLife
 
         let foldMeta = LiveThreadCardFoldMetadata.parse(from: obj, catalog: catalog)
-        let excerpt = Self.cleanStr(obj["latestAnswerExcerpt"]), pinKey = Self.cleanStr(obj["pinOrderKey"])
+        let excerpt = silent ? nil : rawExcerpt, pinKey = Self.cleanStr(obj["pinOrderKey"])
         var summary = ThreadSummary(
             id: scopedID, title: title, projectName: joinedProject?.title ?? "", machineName: envName,
             previewText: excerpt ?? "", runState: status.runState, unreadCount: unreadCount,
@@ -98,7 +99,7 @@ extension LiveGoatCoreClientFrames {
             externalJob: Self.cleanStr(obj["externalJobId"]).map { ExternalJobRef(environmentID: environmentID, jobID: $0) },
             cardSequence: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0
         )
-        summary.lastActivityAt = Self.cleanStr(obj["lastActivityAt"]) == nil ? nil : updatedAt
+        summary.lastActivityAt = silent || Self.cleanStr(obj["lastActivityAt"]) == nil ? nil : updatedAt
         summary.createdAt = createdAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         summary.codexSessionID = CodexThreadLink.sessionID(ofEngine: obj["engineRef"] as? [String: Any])
         summary.worksInWorktree = Self.cleanStr(wsObj?["worktreePath"]) != nil || (Self.cleanStr(wsObj?["mode"]).map { $0 != "local" } ?? false)

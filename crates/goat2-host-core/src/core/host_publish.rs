@@ -641,7 +641,7 @@ impl Host {
                     .unpin_for_request(resolved.request_id.as_str());
             }
         }
-        crate::bot::attention::noted(self, id, &appended.lines);
+        crate::bot::attention::noted(self, &appended.card, &appended.lines);
         crate::bot::alerts::noted(self, id, &appended.lines);
         crate::bot::guards::observed(self, id, &appended.lines);
         if ring {

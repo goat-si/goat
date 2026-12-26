@@ -18,6 +18,7 @@ use goat2_contracts::{
     LogEvent, LogLine, NotifyKind, PhoneAlertDetail, RequestKind, RequestOpened, RunId, RunOutcome,
     ThreadCard, ThreadId, ThreadKind,
 };
+use goat2_host_kit::push::silence::visible_bot_reply;
 
 /// A thread a person started and owns: no parent, not launched by another thread, not a bot's work.
 pub fn is_top_level_user_thread(card: &ThreadCard) -> bool {
@@ -61,9 +62,12 @@ pub fn ring_for_lines(
                         .as_ref()
                         .is_none_or(|run| doorbell.wakes().wake(run) >= Wake::Child) =>
             {
+                let Some(reply) = visible_bot_reply(&n.text) else {
+                    continue;
+                };
                 let mut ev = DoorbellEvent::new(PushKind::BotReply, id.clone(), bot_id.clone());
                 ev.seq = line.seq;
-                ev.content = AlertContent::summary(&n.text);
+                ev.content = AlertContent::summary(&reply);
                 if let Some(run) = &n.run_id {
                     doorbell.wakes().rings_first(run);
                 }
@@ -155,7 +159,9 @@ pub struct RoutineEnd<'a> {
 /// Rings for a routine that failed, or that succeeded under the important updates policy. The caller leaves out what
 /// was stopped, cancelled or withheld. Any other success is quiet: "all runs" is what a routine has when nobody chose.
 pub fn ring_for_routine(doorbell: &Doorbell, card: &ThreadCard, end: RoutineEnd<'_>, seq: u64) {
-    if (end.result.is_ok() && !end.important_updates)
+    if (card.kind == ThreadKind::Bot
+        && matches!(end.result, Ok(Some(text)) if visible_bot_reply(text).is_none()))
+        || (end.result.is_ok() && !end.important_updates)
         || is_quiet(card)
         || card.parent.is_some()
         || end

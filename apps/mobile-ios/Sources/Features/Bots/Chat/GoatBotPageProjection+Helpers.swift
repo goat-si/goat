@@ -29,7 +29,7 @@ extension GoatBotPageProjection {
 
     #if !canImport(GoatClientCore)
     private static let standaloneRoleHeaders: Set<String> = ["user", "assistant", "model", "system"]
-    private static let noReplyFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*NO_REPLY[\s`"'()*\[\]<>*_.!…\-—–。]*$"#)
+    private static let noReplyFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*(?:NO_REPLY|HEARTBEAT_OK|NO_REPORT)[\s`"'()*\[\]<>*_.!…\-—–。]*$"#)
     private static let silentFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*]*\[SILENT\](?:\s|$)"#)
     private static let internalTailLineRegex = try? NSRegularExpression(
         pattern: #"^(?:(?:user|assistant|model|system)$|<USER_REQUEST\b|</USER_REQUEST>|<ADDITIONAL_METADATA\b|</ADDITIONAL_METADATA>|<remote_reports\b|</remote_reports>|\[GOAT watchdog:|\[GOAT work ledger:|\[GOAT work queue\]|\[GOAT runtime note:|\[GOAT: (?:the agent in GOAT thread|this message came through GOAT's tools))"#,
@@ -375,7 +375,7 @@ extension GoatBotPageProjection {
         let body = lines.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard let firstBody = body.first else { return true }
         let upper = firstBody.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。")).uppercased()
-        if body.count == 1 { return "NO_REPLY".hasPrefix(upper) || matchesRegex(noReplyFirstLineRegex, in: firstBody) }
+        if body.count == 1 { return MobileWireFeedBridge.couldBeNoReplySuppressedPrefix(upper) || matchesRegex(noReplyFirstLineRegex, in: firstBody) }
         return body.count == 2 && matchesRegex(noReplyFirstLineRegex, in: firstBody) && body[1].allSatisfy { $0 == opener.marker }
     }
 

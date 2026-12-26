@@ -368,7 +368,11 @@ impl Store {
         )
     }
 
-    fn each_raw_line(&self, slot: &Slot, mut each: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    pub(super) fn each_raw_line(
+        &self,
+        slot: &Slot,
+        mut each: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
         let file = self.open_log_read(&slot.log_path())?;
         let (hot_first, header_end, _) = self.hot_lines_in(&file, &slot.id, None)?;
         for segment in self.segments_for_read(slot, hot_first)? {

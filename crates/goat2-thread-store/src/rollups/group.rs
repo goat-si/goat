@@ -144,6 +144,7 @@ pub(super) struct Entry {
     pub(super) group: Arc<GroupRef>,
     pub(super) share: Share,
     pub(super) updated: i64,
+    pub(super) bot: bool,
     pub(super) applied: u64,
     pub(super) epoch: Epoch,
     pub(super) marks: ReadState,

@@ -1,4 +1,5 @@
 // WeakMap-indexed selectors over HostState.cards / bots (keeps repeated reads O(1) at 30-machine / 1,000+ thread scale).
+import { isSuppressedBotAssistantReply } from "../bot-home/botReplySanitizer.ts";
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { FAILED_START_SUMMARY, isFailedStartHold } from "@goat2/client";
 import type { BotProfile, ThreadCard } from "./wire.ts";
@@ -91,7 +92,9 @@ export function botStateOf(card: ThreadCard | null): BotState {
 }
 
 export function botPreviewLine(card: ThreadCard | null): string {
-  return goatBotPreviewText(card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "");
+  if (card?.needsYou?.summary) return goatBotPreviewText(card.needsYou.summary);
+  const excerpt = card?.latestAnswerExcerpt;
+  return excerpt && !isSuppressedBotAssistantReply(excerpt) ? goatBotPreviewText(excerpt) : "";
 }
 
 /**

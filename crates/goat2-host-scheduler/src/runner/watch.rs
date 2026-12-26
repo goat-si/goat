@@ -364,10 +364,18 @@ async fn finish_watched_run(
         None
     };
     let (reply_text, already_notified) = read_run_reply_and_notified(host, thread_id, run_id).await;
-    let nothing_to_do = succeeded && reply_text.as_deref().is_some_and(quiet::is_silent_reply);
+    let nothing_to_do = succeeded
+        && reply_text.as_deref().is_some_and(|reply| {
+            if bot {
+                goat2_host_kit::push::silence::is_no_reply_placeholder(reply)
+            } else {
+                quiet::is_silent_reply(reply)
+            }
+        });
     let withheld =
         bot && run_id.is_some_and(|id| host.scheduled_tasks().bot_result_withheld(firing_id, id));
     let notify = !cancelled
+        && !nothing_to_do
         && !withheld
         && should_notify_for_run(firing.notification_policy, succeeded, reply_text.as_deref());
     let notification_suppressed = Some(!notify);

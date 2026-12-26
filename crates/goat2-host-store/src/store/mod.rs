@@ -39,7 +39,7 @@ pub use goat2_thread_store::CardStatusCounts;
 pub use goat2_thread_store::Faults as StoreFaults;
 pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
 /// Exact thread counts per group (lane A `Store::rollups`).
-pub use goat2_thread_store::rollups::{ReadState, RollupIndex, RollupRows, is_news};
+pub use goat2_thread_store::rollups::{ReadState, RollupIndex, RollupRows, is_news, is_news_for};
 /// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
 pub use goat2_thread_store::{
     Asked, ConnectorPurge, ConnectorPurgeReport, read_copied_log, sqlite_space,

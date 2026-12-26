@@ -92,7 +92,7 @@ enum MobileWireFeedBridge {
         let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !stripped.isEmpty else { return false }
         let upper = stripped.uppercased()
-        return upper == "NO_REPLY" || upper == "NOTHING_TO_DO" || upper == "[SILENT]"
+        return ThreadAssistantReplyFallback.isWholePlaceholder(text) || upper == "[SILENT]"
             || upper.hasPrefix("[SILENT]") || stripped == "No response." || stripped == "(응답 없음)"
         #endif
     }
@@ -103,8 +103,9 @@ enum MobileWireFeedBridge {
         #else
         if isNoReplySuppressed(text) { return true }
         let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines)).uppercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "*~>`\"'“”‘’ "))
         guard !stripped.isEmpty, stripped.utf8.count <= 64 else { return false }
-        return ["NO_REPLY", "[SILENT]", "NOTHING_TO_DO", "NO RESPONSE.", "(응답 없음)"].contains { $0.hasPrefix(stripped) }
+        return ["NO_REPLY", "HEARTBEAT_OK", "NO_REPORT", "[SILENT]", "NOTHING_TO_DO", "NO RESPONSE.", "(응답 없음)"].contains { $0.hasPrefix(stripped) }
         #endif
     }
 

@@ -49,11 +49,11 @@ pub(crate) fn forget(host: &Host, thread: &ThreadId) {
     );
 }
 
-pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
+pub(crate) fn noted(host: &Host, card: &ThreadCard, lines: &[LogLine]) {
     pure::noted_with(
         &host.options().data_dir,
         &host.inner.bot.state().attention,
-        thread,
+        card,
         lines,
     );
 }
@@ -227,5 +227,27 @@ mod tests {
                 .0
                 .unread
         );
+
+        // A cached visible answer remains unread even after more than four pages of quiet runs.
+        let silent = LogEvent::UserNotified(goat2_contracts::UserNotified {
+            stall: None,
+            run_id: None,
+            kind: goat2_contracts::NotifyKind::Result,
+            text: "`HEARTBEAT_OK`".into(),
+            source: None,
+        });
+        host.append(&id, vec![silent.clone(); 260]).unwrap();
+        host.inner
+            .bot
+            .state()
+            .attention
+            .lock()
+            .unwrap()
+            .clear_news_cache(&id);
+        assert!(host.serve_card(host.store().card(&id).unwrap()).unread);
+        let mark = host.store().card(&id).unwrap().applied_seq;
+        host.store().rollups().unwrap().note_read(&id, mark);
+        host.append(&id, vec![silent]).unwrap();
+        assert!(!host.serve_card(host.store().card(&id).unwrap()).unread);
     }
 }

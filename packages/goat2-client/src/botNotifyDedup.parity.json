@@ -1,6 +1,21 @@
 {
-  "_doc": "Shared no-reply placeholder vectors (bug report 2026-12-18, bot-host-noreply-harden). Read by crates/goat2-host-kit/src/push/silence_echo_tests.rs (is_no_reply_placeholder, could_be_no_reply_placeholder_prefix) and packages/goat2-client/src/botNotifyDedup.test.ts (isBotNoReplyPlaceholder, couldBeBotNoReplyPlaceholderPrefix): both must return the same for every entry. answerAfterEcho: [text, the text from where its answer starts] for stream_visible_start (Rust) and stripLeadingNoReplyEcho (TypeScript).",
+  "_doc": "Shared no-reply placeholder vectors (bug report 2026-12-18, bot-host-noreply-harden). Read by crates/goat2-thread-store/src/fold/silence_echo_tests.rs (is_no_reply_placeholder, could_be_no_reply_placeholder_prefix) and packages/goat2-client/src/botNotifyDedup.test.ts (isBotNoReplyPlaceholder, couldBeBotNoReplyPlaceholderPrefix): both must return the same for every entry. answerAfterEcho: [text, the text from where its answer starts] for stream_visible_start (Rust) and stripLeadingNoReplyEcho (TypeScript).",
   "placeholder": [
+    ["HEARTBEAT_OK", true],
+    ["  `heartbeat_ok`  ", true],
+    ["**HEARTBEAT_OK**", true],
+    ["> HEARTBEAT_OK", true],
+    ["(HEARTBEAT_OK)", true],
+    ["```text\nHEARTBEAT_OK\n```", true],
+    ["**`NO_REPLY`**", true],
+    ["> `NO_REPLY`", true],
+    ["`NO_REPLY`.", true],
+    ["__NO_REPLY__", true],
+    ["~~NO_REPLY~~", true],
+    ["“NO_REPLY”", true],
+    ["`NO_REPLY` is a control", false],
+    ["HEARTBEAT_OK: job still running", false],
+    ["heartbeat OK", false],
     [
       "NO_REPLY",
       true
@@ -315,6 +330,13 @@
     ]
   ],
   "holdPrefix": [
+    ["HEARTB", true],
+    [" `HEARTBEAT_", true],
+    ["**HEARTBEAT_O", true],
+    ["> HEARTBEAT_", true],
+    ["HEARTBEAT_OK is a token", false],
+    ["~~NO_R", true],
+    ["**`NO_RE", true],
     [
       "",
       true

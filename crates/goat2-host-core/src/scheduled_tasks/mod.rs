@@ -149,9 +149,8 @@ pub mod runner {
 
 pub mod quiet {
     use goat2_contracts::{RunId, RunOutcome, ThreadId};
-    use goat2_host_ports::scheduled_tasks::quiet_endings::{
-        is_silent_reply, run_carries_only_scheduled_inputs,
-    };
+    use goat2_host_kit::push::silence::is_no_reply_placeholder;
+    use goat2_host_ports::scheduled_tasks::quiet_endings::run_carries_only_scheduled_inputs;
 
     use crate::core::Host;
 
@@ -164,7 +163,7 @@ pub mod quiet {
         outcome: &RunOutcome,
         last_answer: &str,
     ) -> bool {
-        if *outcome != RunOutcome::Completed || !is_silent_reply(last_answer) {
+        if *outcome != RunOutcome::Completed || !is_no_reply_placeholder(last_answer) {
             return false;
         }
         match host.store().read_after(thread, 0) {

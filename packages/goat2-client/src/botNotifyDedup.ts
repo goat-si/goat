@@ -3,7 +3,7 @@
 // Shared pure helpers for bot thread `user.notified` multi-bubble dedup and user request message ids.
 // Lives in @goat2/client so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
 // share identical logic without going through the web surfaces barrel.
-import type { LogLine } from "@goat2/contracts-rs";
+import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { utf8ByteLength } from "./utf8.ts";
 
 export const USER_REQUEST_MESSAGE_ID_PREFIX = "req:";
@@ -18,7 +18,7 @@ export function normalizeBotBubbleText(text: string): string {
 }
 
 const SILENT_PREFIX = "[SILENT]";
-const SILENT_EXACT_LIST = ["nothing_to_do", "[nothing_to_do]", "no_report", "no_reply"] as const;
+const SILENT_EXACT_LIST = ["nothing_to_do", "[nothing_to_do]", "no_report", "no_reply", "heartbeat_ok"] as const;
 const SILENT_EXACT = new Set<string>(SILENT_EXACT_LIST);
 const SILENT_EXACT_MAX_LENGTH = Math.max(...SILENT_EXACT_LIST.map((marker) => marker.length));
 const NO_REPLY_PHRASE_LIST = [
@@ -122,7 +122,7 @@ function unwrapWholeCodeMarker(trimmed: string): string {
 }
 
 /** Quotes and emphasis that may wrap a silent marker ("[SILENT]", **NO_REPLY**); brackets stay ([SILENT] keeps its own). */
-const MARKER_QUOTE_CHARS = new Set(['"', "'", "*", "\u201c", "\u201d", "\u2018", "\u2019"]);
+const MARKER_QUOTE_CHARS = new Set(['"', "'", "*", "~", "_", ">", "`", "\u201c", "\u201d", "\u2018", "\u2019"]);
 /** Closing punctuation after a silent marker (NO_REPLY.). */
 const MARKER_CLOSING_CHARS = new Set([".", "!", "\u3002", "\u2026"]);
 /** The longest text (in characters) {@link unquoteMarker} looks at: a quoted marker is short. */
@@ -174,7 +174,8 @@ function isWholeNoReplyPlaceholder(text: string): boolean {
   const unquoted = unquoteMarker(trimmed);
   if (unquoted.length !== trimmed.length && isExactSilentMarker(unquoted)) return true;
   if (exceedsNoReplyCoreBudget(trimmed)) return false;
-  return NO_REPLY_PHRASES.has(noReplyCore(stripNoReplyWrapping(trimmed)));
+  const bare = stripNoReplyWrapping(trimmed);
+  return bare.toLowerCase() === "heartbeat_ok" || NO_REPLY_PHRASES.has(noReplyCore(bare));
 }
 
 // A leaked turn echo (bug report 2026-12-18): a model ends its turn with NO_REPLY and goes on writing its prompt
@@ -547,6 +548,7 @@ function couldBeNoReplyPhrasePrefix(text: string): boolean {
     if (!NO_REPLY_ALL_WRAPPING.test(tail)) return false;
     return NO_REPLY_PHRASES.has(noReplyCore(body));
   }
+  if ("heartbeat_ok".startsWith(rest.toLowerCase())) return true;
   const coreTrimmed = noReplyCore(rest);
   if (NO_REPLY_PHRASES.has(coreTrimmed)) return true;
   const normalized = NO_REPLY_TRAILING_SEP.test(rest) ? `${coreTrimmed} ` : coreTrimmed;
@@ -818,7 +820,7 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
           }
           break;
         case "user.notified":
-          if (line.runId !== null && line.kind === "result" && line.source === "session" && line.text.trim().length > 0) {
+          if (line.runId !== null && line.kind === "result" && line.source === "session" && line.text.trim().length > 0 && !isBotNoReplyPlaceholder(line.text)) {
             const entry = run(line.runId);
             const key = line.at + "\u0000" + line.text.trim();
             if (entry.results.has(key)) break;
@@ -938,5 +940,18 @@ export function createBotNotifyDeduper(): BotNotifyDeduper {
       }
       return true;
     },
+  };
+}
+
+/** Old hosts can send the closing control as a fresh answer. Keep only a known answer from this conversation. */
+export function visibleBotCard(card: ThreadCard, previous?: ThreadCard): ThreadCard {
+  if (card.kind !== "bot" || !card.latestAnswerExcerpt || !isBotNoReplyPlaceholder(card.latestAnswerExcerpt)) return card;
+  const prior = previous?.kind === "bot" && previous.epoch === card.epoch && previous.botId === card.botId &&
+    previous.latestAnswerExcerpt && !isBotNoReplyPlaceholder(previous.latestAnswerExcerpt) ? previous : undefined;
+  return {
+    ...card,
+    latestAnswerExcerpt: prior?.latestAnswerExcerpt ?? "",
+    lastActivityAt: prior?.lastActivityAt ?? prior?.createdAt ?? prior?.updatedAt ?? null,
+    unread: card.needsYou || card.openAsks || card.openResends ? card.unread === true : prior?.unread === true && card.unread === true,
   };
 }

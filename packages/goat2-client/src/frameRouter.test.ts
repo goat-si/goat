@@ -138,3 +138,12 @@ describe("takeRefusedWatch", () => {
     expect(takeRefusedWatch(new Map([["w2", moved]]), "w2")?.subId).toBe("w3");
   });
 });
+
+it("keeps the previous visible bot answer and activity on a silent update only in the same epoch", () => {
+  const old = card("b", 1, { epoch: "e", latestAnswerExcerpt: "Visible", lastActivityAt: "2026-12-24T10:00:00Z", unread: false });
+  const update = (epoch: string) => cardFrameStep({type: "card_changed", subId: "s", card: card("b", 2, {
+    epoch, status: "idle", latestAnswerExcerpt: "`NO_REPLY`", lastActivityAt: "2026-12-24T11:00:00Z", unread: true,
+  })}, { b: old }, null)?.card;
+  expect(update("e")).toMatchObject({ latestAnswerExcerpt: "Visible", lastActivityAt: old.lastActivityAt, unread: false, cardSeq: 2, status: "idle" });
+  expect(update("new")?.latestAnswerExcerpt).toBe("");
+});

@@ -83,6 +83,13 @@ class BotsContactSheetTest {
             runBlocking { client.updateAppTheme(theme) }
             val workspace = client.workspace.value
             val roster = client.botRoster.value
+            client.setPreviewBotRoster(roster.copy(entries = roster.entries.map {
+                when (it.id) {
+                    "bot-3" -> it.copy(latestAnswer = "**HEARTBEAT_OK**", purpose = "Checks for updates")
+                    "bot-4" -> it.copy(latestAnswer = "The build passed.")
+                    else -> it
+                }
+            }))
             val ui = ComposeWindowDriver()
             ui.settle()
             ui.click("Bots")
@@ -94,6 +101,8 @@ class BotsContactSheetTest {
                     File("build/outputs/a2-bots/${name}-${theme.name.lowercase()}.png"))
             }
             ui.assertShows("Android Release Bot")
+            ui.assertShows("Checks for updates")
+            ui.assertShows("The build passed.")
             shot("populated")
             ui.click("Open Android Release Bot, needs you")
             val route = ViewModelProvider(activity)[GoatShellViewModel::class.java].navigation.stack.single().route

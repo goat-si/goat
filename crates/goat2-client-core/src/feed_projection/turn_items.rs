@@ -272,11 +272,11 @@ pub enum ProjectedTurnItem {
     },
 }
 
-/// Returns `true` iff `text` is a silent/placeholder bot reply (`NO_REPLY` or `[SILENT]`,
-/// case-insensitive after trimming whitespace, fixing `P0-06` and `P1-08`).
+/// Use the same whole-reply rules as the mobile feed, retaining legacy lowercase [silent].
 pub fn is_placeholder_reply(text: &str) -> bool {
     let trimmed = js_trim(text);
-    trimmed.eq_ignore_ascii_case("NO_REPLY") || trimmed.eq_ignore_ascii_case("[SILENT]")
+    crate::mobile_ui_contracts::is_no_reply_suppressed(trimmed)
+        || trimmed.eq_ignore_ascii_case("[SILENT]")
 }
 
 /// Returns `true` iff `from_kind` is a human input source (`InputSource::is_human()`).

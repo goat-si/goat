@@ -26,6 +26,14 @@ impl McpSurface {
                     "This run is internal board work between bots: nothing it writes reaches the person. Answer the bot that sent the work; GOAT wakes you afterwards to answer a person's message that arrived meanwhile.",
                 );
             }
+            // Do not consume the person's ack/result slot for a control word.
+            if goat2_host_kit::push::silence::visible_bot_reply(&args.text).is_none() {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "Send a visible reply or end the turn silently.",
+                );
+            }
             // A bot run can carry several messages: one ack per message and one to three result
             // messages per message (guards::MAX_RESULT_BUBBLES).
             first = crate::bot::guards::may_send(self, &caller.run_id, args.kind.clone());

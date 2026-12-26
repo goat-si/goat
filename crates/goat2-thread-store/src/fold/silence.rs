@@ -17,6 +17,7 @@
 //!   `<decision>NOTIFY</decision>` or `<decision>DONT_NOTIFY</decision>` outside fenced/inline
 //!   code blocks, only when it is the entire reply or a standalone final non-empty line.
 
+const HEARTBEAT: &str = "HEARTBEAT_OK";
 const SILENT_PREFIX: &str = "[SILENT]";
 const EXACT_SILENT_MARKERS: [&str; 4] =
     ["nothing_to_do", "[NOTHING_TO_DO]", "NO_REPORT", "NO_REPLY"];
@@ -549,7 +550,7 @@ const NO_REPLY_WRAPPING: &[char] = &[
 
 /// Quotes and emphasis that may wrap a silent marker (`"[SILENT]"`, `**NO_REPLY**`), and closing
 /// punctuation after one (`NO_REPLY.`). Brackets stay (`[SILENT]` keeps its own).
-const MARKER_QUOTES: &[char] = &['"', '\'', '*', '“', '”', '‘', '’'];
+const MARKER_QUOTES: &[char] = &['"', '\'', '*', '~', '_', '>', '`', '“', '”', '‘', '’'];
 const MARKER_CLOSING: &[char] = &['.', '!', '。', '…'];
 /// The longest text (in characters) [unquote_marker] looks at: a quoted marker is short.
 const QUOTED_MARKER_MAX_CHARS: usize = 128;
@@ -625,10 +626,24 @@ pub fn is_no_reply_placeholder(text: &str) -> bool {
             .is_some_and(|(first, rest)| is_whole_placeholder(first) && starts_with_turn_echo(rest))
 }
 
+/// The visible portion of a bot answer, before truncation or delivery. A control can be
+/// followed by an echoed prompt and then a genuine answer.
+pub fn visible_bot_reply(text: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if text.trim().is_empty() || is_no_reply_placeholder(text) {
+        return None;
+    }
+    if !text.contains(['<', '\n']) {
+        return Some(std::borrow::Cow::Borrowed(text));
+    }
+    let shown = strip_leaked_turn_echo(&text[stream_visible_start(text)..]);
+    (!shown.trim().is_empty() && !is_no_reply_placeholder(&shown)).then_some(shown)
+}
+
 /// A silent marker alone, without a reason: what a quoted or punctuated marker must be
 /// (`"[SILENT]"`, `NO_REPLY.`), so a list item `* [SILENT] Build failed.` stays an answer.
 fn is_exact_silent_marker(text: &str) -> bool {
     text == SILENT_PREFIX
+        || text.eq_ignore_ascii_case(HEARTBEAT)
         || EXACT_SILENT_MARKERS
             .iter()
             .any(|marker| text.eq_ignore_ascii_case(marker))
@@ -651,10 +666,9 @@ fn is_whole_placeholder(text: &str) -> bool {
     if unquoted.len() != inner.len() && is_exact_silent_marker(unquoted) {
         return true;
     }
-    let core = normalize_no_reply_core(
-        inner.trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c)),
-    );
-    NO_REPLY_PHRASES.contains(&core.as_str())
+    let bare = inner.trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c));
+    bare.eq_ignore_ascii_case(HEARTBEAT)
+        || NO_REPLY_PHRASES.contains(&normalize_no_reply_core(bare).as_str())
 }
 
 /// Parses a standalone `<decision>NOTIFY</decision>` or `<decision>DONT_NOTIFY</decision>` element
@@ -760,6 +774,9 @@ fn could_be_no_reply_phrase_prefix(buf: &str) -> bool {
         let core = normalize_no_reply_core(body);
         return NO_REPLY_PHRASES.contains(&core.as_str());
     }
+    if prefix_of(HEARTBEAT, rest) {
+        return true;
+    }
     let core_trimmed = normalize_no_reply_core(rest);
     if NO_REPLY_PHRASES.contains(&core_trimmed.as_str()) {
         return true;
@@ -858,7 +875,7 @@ fn could_be_quoted_marker_prefix(text: &str) -> bool {
         });
     // Only an exact marker may be quoted: `[SILENT]` with a reason after it is not held.
     inner.is_empty()
-        || (could_be_silent_prefix(inner)
+        || ((could_be_silent_prefix(inner) || prefix_of(HEARTBEAT, inner))
             && inner.strip_prefix(SILENT_PREFIX).is_none_or(str::is_empty))
 }
 

@@ -15,6 +15,8 @@ fn silent_reply_matches_exact_markers_and_silent_prefix_only() {
     // Prose and code blocks quoting markers are NEVER suppressed.
     assert!(!is_silent_reply("```\nNO_REPLY\n```"));
     assert!(!is_silent_reply("`NO_REPORT`"));
+    assert!(!is_silent_reply("  HEARTBEAT_OK  "));
+    assert!(!is_silent_reply("`HEARTBEAT_OK`"));
     assert!(!is_silent_reply(
         "I checked and will not send NO_REPLY here."
     ));

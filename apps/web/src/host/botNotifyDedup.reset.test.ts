@@ -172,3 +172,9 @@ describe("bot result watermark: per-result seq ranges in the carried seed", () =
     expect(seed.runs.find((r) => r.runId === "r-1")?.hiddenRanges?.length).toBe(BOT_RESULT_SEED_RANGES_KEPT);
   });
 });
+
+it("a silent session notice does not hide the next real assistant answer", () => {
+  const lines = head.map((l) => l.type === "user.notified" ? { ...l, text: " `NO_REPLY` " } : l);
+  expect(botDeliveredResultAt(lines)).toBeNull();
+  expect(botAnswers([...lines, ...replay]).map((answer) => answer.text)).toEqual(["전송했습니다."]);
+});

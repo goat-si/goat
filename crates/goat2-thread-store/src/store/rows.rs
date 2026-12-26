@@ -399,3 +399,85 @@ impl Store {
         Ok(())
     }
 }
+
+impl Store {
+    /// Older clean index rows and compacted checkpoints may end in the bot's silent control.
+    /// Only those cards need history on first read. Keep the normal fold, metadata and log
+    /// untouched. A new card sequence also corrects a client resuming from an old cursor.
+    pub(super) fn recover_bot_preview(&self, slot: &mut Slot, report: &mut StartupReport) {
+        let recovered = self
+            .ensure_ready(slot)
+            .and_then(|()| self.bot_preview_history(slot));
+        let mut shared = lock(&self.shared);
+        match recovered {
+            Ok((card, news)) => {
+                slot.card.latest_answer_excerpt = card.latest_answer_excerpt;
+                slot.card.last_activity_at = card.last_activity_at;
+                shared
+                    .cards
+                    .rollups
+                    .replace_news(slot.id.as_str(), news, slot.card.applied_seq);
+                // Let the ordinary checked cache writer save the corrected projection.
+                slot.stale = self.read_only.is_none();
+                report.refolded.push(slot.id.to_string());
+            }
+            Err(err) => {
+                report.leave(&slot.id, format!("could not recover bot preview: {err}"));
+                slot.card.latest_answer_excerpt.clear();
+            }
+        }
+        shared.put(&mut slot.card, &slot.fold, true);
+    }
+
+    fn bot_preview_history(&self, slot: &Slot) -> Result<(ThreadCard, u64)> {
+        let corrupt = |detail: String| StoreError::CorruptLog {
+            thread: slot.id.to_string(),
+            detail,
+        };
+        let mut state = None;
+        let mut news = 0;
+        let mut through = 0;
+        // Stream the sealed and hot lines in order. A checkpoint can itself have the bad
+        // excerpt, so apply it like any other event instead of seeding the replay from it.
+        self.each_raw_line(slot, |raw| {
+            let parsed = line::decode(raw).map_err(corrupt)?;
+            if parsed.seq() != through + 1 {
+                return Err(corrupt("missing history before bot preview".into()));
+            }
+            through = parsed.seq();
+            let line = match parsed {
+                Parsed::Event(line) => line,
+                Parsed::Skip { .. } => return Ok(()),
+                Parsed::Unsupported { seq, v, kind } => {
+                    return Err(StoreError::UnsupportedEvent {
+                        thread: slot.id.to_string(),
+                        seq,
+                        v,
+                        kind,
+                    });
+                }
+            };
+            if crate::rollups::is_news_for(&line, true) {
+                news = line.seq;
+            }
+            match (&line.event, &mut state) {
+                (LogEvent::ThreadCreated(created), None) if line.seq == 1 => {
+                    state = Some(fold::initial(
+                        &slot.id,
+                        created,
+                        &slot.card.epoch,
+                        line.seq,
+                        &line.at,
+                    ));
+                }
+                (_, Some((card, fold))) => fold::apply(card, fold, &line),
+                _ => return Err(corrupt("missing thread.created".into())),
+            }
+            Ok(())
+        })?;
+        match state {
+            Some((card, _)) if through == slot.card.applied_seq => Ok((card, news)),
+            _ => Err(corrupt("bot preview head mismatch".into())),
+        }
+    }
+}

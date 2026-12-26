@@ -133,11 +133,12 @@ impl Store {
         // are batched until `flush`.
         let write_through =
             fold_state.active_run_id.is_none() || old_status != card.status || finished;
-        // A user notification is always announced, even when its text repeats the excerpt the
+        // A visible user notification is always announced, even when its text repeats the excerpt the
         // run's answer set: channel outbounds post a bot thread's replies on its card changes.
-        let notified = lines
-            .iter()
-            .any(|l| matches!(l.event, LogEvent::UserNotified(_)));
+        let notified = lines.iter().any(|l| {
+            matches!(l.event, LogEvent::UserNotified(_))
+                && crate::rollups::is_news_for(l, card.kind == ThreadKind::Bot)
+        });
         let card_changed = notified || {
             let mut a = card.clone();
             a.card_seq = slot.card.card_seq;

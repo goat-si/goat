@@ -43,7 +43,7 @@ use goat2_contracts::{
 
 use crate::bot::HostBots as _;
 use crate::core::Host;
-use goat2_host_kit::push::silence::{is_no_reply_placeholder, strip_leaked_turn_echo};
+use goat2_host_kit::push::silence::{is_no_reply_placeholder, visible_bot_reply};
 use goat2_host_ports::bot::empty_prompt::EmptyPromptFilter;
 
 use super::receipt_lang::ReceiptLang;
@@ -452,9 +452,8 @@ async fn observe(host: &Host, seen: Seen) {
             {
                 // An engine's own directive line is not the session speaking.
                 let text = goat2_contracts::leaf_directives::strip_leaf_directives(&text, false);
-                let text = text.trim();
-                if !text.is_empty() {
-                    state.first_message = Some(text.to_owned());
+                if let Some(reply) = visible_bot_reply(&text) {
+                    state.first_message = Some(reply.trim().to_owned());
                 }
             }
             return;
@@ -1354,13 +1353,12 @@ const RESULT_RETRIES: usize = 12;
 /// ([final_text]) without a closing footer that asks nothing (`NEEDS INPUT: none`,
 /// [EmptyPromptFilter]), and nothing when that is only a placeholder ([is_no_reply_placeholder])
 /// or only such a footer. A turn echo the agent leaked into its answer (`user` then
-/// `<USER_REQUEST>...</USER_REQUEST>`, [strip_leaked_turn_echo]) is taken out first: a marker
+/// `<USER_REQUEST>...</USER_REQUEST>`, [visible_bot_reply]) is taken out first: a marker
 /// with only an echo after it says nothing, and the answer around an echo is kept.
 fn answer_text(ack: Option<&str>, last_answer: &str) -> String {
-    if is_no_reply_placeholder(last_answer) {
+    let Some(text) = visible_bot_reply(last_answer) else {
         return String::new();
-    }
-    let text = strip_leaked_turn_echo(last_answer);
+    };
     let text = goat2_contracts::leaf_directives::strip_leaf_directives(&text, false);
     let text = final_text(ack, &text);
     let text = EmptyPromptFilter::strip_empty_footer(&text).into_owned();

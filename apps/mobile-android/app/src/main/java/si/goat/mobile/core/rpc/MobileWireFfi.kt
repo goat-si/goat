@@ -117,7 +117,7 @@ internal object MobileWireFfi {
     private val WIRE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
     // Matches both canonical lowercase Pen 2 node IDs (`id_space.rs`) and uppercase base32 fixtures.
     private val PEN_NODE_ID_REGEX = Regex("^([a-z2-7]{26}|[A-Z2-7]{26})$")
-    private val EXACT_SILENT_MARKERS = setOf("nothing_to_do", "[nothing_to_do]", "no_report", "no_reply")
+    internal val EXACT_SILENT_MARKERS = setOf("nothing_to_do", "[nothing_to_do]", "no_report", "no_reply", "heartbeat_ok")
     private val NO_REPLY_PHRASES = setOf(
         "no response", "no reply", "no final message", "no further response",
         "no response needed", "no reply needed", "응답 없음", "답변 없음",

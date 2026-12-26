@@ -954,3 +954,18 @@ fn r17b_r1_failed_dirty_upsert_never_resurrects_card_removed_in_newer_epoch() {
         "failed dirty upsert from superseded epoch 0 must NOT re-queue into dirty_shell_cards"
     );
 }
+
+#[test]
+fn silent_bot_subtitle_is_filtered_on_both_mobile_decode_paths() {
+    use goat2_client_core::pipeline::{parse_pipeline_frame, types::ParsedPipelineFrame};
+    let raw = r#"{"type":"card_changed","card":{"id":"b","kind":"bot","latestAnswerExcerpt":"`HEARTBEAT_OK`"}}"#;
+    for frame in [
+        parse_pipeline_frame(raw),
+        super::parser::parse_pipeline_frame_single_pass(raw),
+    ] {
+        let ParsedPipelineFrame::CardsChanged { cards } = frame else {
+            panic!("missing cards")
+        };
+        assert_eq!(cards[0].subtitle, "");
+    }
+}

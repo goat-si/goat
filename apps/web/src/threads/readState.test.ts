@@ -6,6 +6,12 @@ const pos = { t: { seq: 10, excerpt: "Done." } };
 
 const marks = (patch: Partial<{ positions: Record<string, { seq: number; excerpt: string }>; firstSeen: Record<string, string>; hostReadState: boolean }> = {}) => ({ positions: {}, firstSeen: {}, hostReadState: false, ...patch });
 describe("thread read state without host read state", () => {
+  it("ignores stale silent bot answers without hiding a user thread literal", () => {
+    const update = card({ appliedSeq: 12, latestAnswerExcerpt: "`NO_REPLY`" });
+    expect(isThreadUnread({ ...update, kind: "bot" }, null, marks({ positions: pos }))).toBe(false);
+    expect(isThreadUnread({ ...update, kind: "user" }, null, marks({ positions: pos }))).toBe(true);
+  });
+
   it("unread only when a new answer arrived after the last read here", () => {
     expect(isThreadUnread(card(), null, marks({ positions: pos }))).toBe(false);
     expect(isThreadUnread(card({ appliedSeq: 11 }), null, marks({ positions: pos }))).toBe(false); // a rename or pin

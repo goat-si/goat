@@ -309,11 +309,27 @@ class Beta23BotsVoiceTest {
 
     // ---- UX-02: NO_REPLY is not a preview ----
 
+    @Test
+    fun ux02_silentSessionResultDoesNotHideTheAnswer() {
+        val runs = si.goat.mobile.core.rpc.BotAnsweredRuns
+        val thread = "silent-result"
+        try {
+            runs.record(thread, listOf(
+                JSONObject().put("seq", 1).put("type", "run.started").put("runId", "r"),
+                JSONObject().put("seq", 2).put("type", "user.notified").put("runId", "r")
+                    .put("kind", "result").put("source", "session").put("text", "`NO_REPLY`"),
+            ))
+            assertFalse(runs.isLiveRunAnswered(thread))
+        } finally {
+            runs.forget(thread)
+        }
+    }
+
     private fun bot(answer: String?) = BotRosterEntry("b", "Helper", purpose = "Watches CI", hasSession = true, latestAnswer = answer)
 
     @Test
     fun ux02_aSilentTurnFallsBackToThePurpose() {
-        val silent = listOf("NO_REPLY", "no_reply", "`NO_REPLY`", "**NO_REPLY**", "\"NO_REPLY\".", "[SILENT]", "[SILENT] nothing new", "NOTHING_TO_DO",
+        val silent = listOf("HEARTBEAT_OK", "**HEARTBEAT_OK**", "`NO_REPORT`", "NO_REPLY", "no_reply", "`NO_REPLY`", "**NO_REPLY**", "\"NO_REPLY\".", "[SILENT]", "[SILENT] nothing new", "NOTHING_TO_DO",
             "```\nNO_REPLY\n```", "- NO_REPLY", "No response needed.")
         for (answer in silent) {
             assertEquals(answer, "Watches CI", botStatusLine(bot(answer), "Studio", 0L).subtitle)

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 /// no-reply placeholder (`packages/goat2-client/src/botNotifyDedup.ts`).
 pub const BOT_NO_REPLY_HOLD_MAX_BYTES: usize = 64;
 
+const HEARTBEAT: &str = "HEARTBEAT_OK";
 const SILENT_PREFIX: &str = "[SILENT]";
 const EXACT_SILENT_MARKERS: [&str; 4] =
     ["nothing_to_do", "[NOTHING_TO_DO]", "NO_REPORT", "NO_REPLY"];
@@ -27,7 +28,7 @@ const NO_REPLY_PHRASES: [&str; 8] = [
 const NO_REPLY_WRAPPING: &[char] = &[
     '(', ')', '[', ']', '<', '>', '*', '_', '"', '\'', '.', '!', '…', '-', '—', '–', '。',
 ];
-const MARKER_QUOTES: &[char] = &['"', '\'', '*', '“', '”', '‘', '’'];
+const MARKER_QUOTES: &[char] = &['"', '\'', '*', '~', '_', '>', '`', '“', '”', '‘', '’'];
 const MARKER_CLOSING: &[char] = &['.', '!', '。', '…'];
 const QUOTED_MARKER_MAX_CHARS: usize = 128;
 fn is_silent_marker_text(text: &str) -> bool {
@@ -45,6 +46,7 @@ fn is_silent_marker_text(text: &str) -> bool {
 
 fn is_exact_silent_marker(text: &str) -> bool {
     text == SILENT_PREFIX
+        || text.eq_ignore_ascii_case(HEARTBEAT)
         || EXACT_SILENT_MARKERS
             .iter()
             .any(|marker| text.eq_ignore_ascii_case(marker))
@@ -133,10 +135,9 @@ fn is_whole_placeholder(text: &str) -> bool {
     if unquoted.len() != inner.len() && is_exact_silent_marker(unquoted) {
         return true;
     }
-    let core = normalize_no_reply_core(
-        inner.trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c)),
-    );
-    NO_REPLY_PHRASES.contains(&core.as_str())
+    let bare = inner.trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c));
+    bare.eq_ignore_ascii_case(HEARTBEAT)
+        || NO_REPLY_PHRASES.contains(&normalize_no_reply_core(bare).as_str())
 }
 
 fn could_be_silent_prefix(buf: &str) -> bool {
@@ -188,6 +189,12 @@ fn could_be_no_reply_phrase_prefix(buf: &str) -> bool {
         }
         let core = normalize_no_reply_core(body);
         return NO_REPLY_PHRASES.contains(&core.as_str());
+    }
+    if HEARTBEAT
+        .get(..rest.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(rest))
+    {
+        return true;
     }
     let core_trimmed = normalize_no_reply_core(rest);
     if NO_REPLY_PHRASES.contains(&core_trimmed.as_str()) {
@@ -270,7 +277,10 @@ fn could_be_quoted_marker_prefix(text: &str) -> bool {
             c.is_whitespace() || MARKER_QUOTES.contains(&c) || MARKER_CLOSING.contains(&c)
         });
     inner.is_empty()
-        || (could_be_silent_prefix(inner)
+        || ((could_be_silent_prefix(inner)
+            || HEARTBEAT
+                .get(..inner.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(inner)))
             && inner.strip_prefix(SILENT_PREFIX).is_none_or(str::is_empty))
 }
 
@@ -290,7 +300,7 @@ fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
 /// variants, or a marker line followed only by a leaked turn echo).
 ///
 /// Matches `packages/goat2-client/src/botNotifyDedup.ts` (`isBotNoReplyPlaceholder`) and
-/// `crates/goat2-host-kit/src/push/silence.rs` (`is_no_reply_placeholder`).
+/// `crates/goat2-thread-store/src/fold/silence.rs` (`is_no_reply_placeholder`).
 pub fn is_no_reply_suppressed(text: &str) -> bool {
     is_whole_placeholder(text)
         || first_unit_and_rest(text).is_some_and(|(first, rest)| {

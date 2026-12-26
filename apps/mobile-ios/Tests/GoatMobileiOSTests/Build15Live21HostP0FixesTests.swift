@@ -744,6 +744,7 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             MachineSummary(id: "env-mbp", name: "jun's MacBook Pro", transportLabel: "pen", status: .online, activeThreadCount: 1),
         ]
         let suppressedExcerpts = [
+            "HEARTBEAT_OK", "**HEARTBEAT_OK**", "`NO_REPORT`",
             "NO_REPLY",
             "  NO_REPLY  ",
             "`NO_REPLY`",

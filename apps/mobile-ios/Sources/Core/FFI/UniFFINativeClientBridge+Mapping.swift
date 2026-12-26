@@ -382,19 +382,20 @@ extension UniFFINativeClientBridge {
         let owned = (blob?["owned"] as? Bool) ?? false
         let unread = (blob?["unreadCount"] as? Int) ?? ((blob?["unread"] as? Bool) == true ? 1 : 0)
         let lineage = LiveGoatCoreClientProjections.extractShellCardLineage(from: blob, cardKind: (blob?["kind"] as? String) ?? "thread")
+        let silent = lineage.botSession == true && !subtitle.isEmpty && GoatBotPageProjection.isPlaceholder(subtitle)
         var record = NativeShellCardRecord(
             environmentID: card.machineId,
             threadID: card.threadId,
             title: card.title,
             projectName: project,
-            previewText: subtitle,
+            previewText: silent ? "" : subtitle,
             status: card.status,
             running: card.running,
             needsYou: card.needsYou,
             archived: card.archived,
             pinned: isPinned,
             ownedAgent: owned,
-            unreadCount: unread,
+            unreadCount: silent && !card.needsYou ? 0 : unread,
             updatedAtMs: card.updatedAtMs,
             botSession: lineage.botSession,
             botID: lineage.botID,

@@ -374,3 +374,29 @@ fn a_run_a_person_joined_and_a_routine_shares_rings_once() {
     ring_for_routine(&doorbell, &top, end, 3);
     assert_eq!(rang.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn silent_bot_notices_and_routines_never_ring() {
+    let bot = card("bot");
+    for text in ["NO_REPLY", " `HEARTBEAT_OK` ", "**NO_REPLY**"] {
+        let rang = Rang::default();
+        let bell = Doorbell::recording_previews(rang.clone());
+        let notice = line(
+            1,
+            json!({"type":"user.notified", "kind":"result", "runId":null, "text":text}),
+        );
+        ring_for_lines(&bell, &bot.id, &bot, &[notice], false, |_| false);
+        ring_for_routine(
+            &bell,
+            &bot,
+            RoutineEnd {
+                title: "Check",
+                run_id: None,
+                result: Ok(Some(text)),
+                important_updates: true,
+            },
+            2,
+        );
+        assert!(rang.lock().unwrap().is_empty(), "{text}");
+    }
+}

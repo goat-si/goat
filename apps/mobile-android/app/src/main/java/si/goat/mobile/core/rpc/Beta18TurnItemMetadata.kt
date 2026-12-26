@@ -516,7 +516,7 @@ internal object MediaGenItemParser {
  */
 internal object Beta18NoReplySuppression {
     private val PLAINTEXT_FENCE_INFOS = setOf("text", "txt", "plain", "plaintext", "markdown", "md")
-    private val SILENT_EXACT_PREFIXES = listOf("nothing_to_do", "[nothing_to_do]", "no_report", "no_reply")
+    private val SILENT_EXACT_PREFIXES = MobileWireFfi.EXACT_SILENT_MARKERS
     private val NO_REPLY_PHRASE_PREFIXES = listOf(
         "no response", "no reply", "no final message", "no further response",
         "no response needed", "no reply needed", "응답 없음", "답변 없음",

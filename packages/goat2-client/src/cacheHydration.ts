@@ -1,8 +1,32 @@
 // The cold-start state a host client rebuilds from its card cache (Part 3 Wave 7, from the web HostClient constructor).
+import { isKnownTurnItem } from "@goat2/contracts-rs";
+import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
+import { isBotNoReplyPlaceholder, visibleBotCard } from "./botNotifyDedup.ts";
 import { collectAcceptedClientRequestIds } from "./outbox.ts";
 import type { CacheSnapshot } from "./clientSharedTypes.ts";
 import { emptyState, emptyThread, type HostState } from "./hostStore.ts";
 import { threadKey } from "./threadIdentity.ts";
+
+/** Recover only stale bot previews from the same cache entry, before any network frames arrive. */
+function cachedBotCard(card: ThreadCard, lines?: readonly LogLine[]): ThreadCard {
+  const shown = visibleBotCard(card);
+  if (shown === card || !lines) return shown;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line) continue;
+    let text: string;
+    if (line.type === "user.notified" && (line.kind === "result" || line.kind === "ack")) {
+      text = line.text;
+    } else if (line.type === "item.completed" && isKnownTurnItem(line.item) && line.item.type === "assistant_message" &&
+      !line.item.streaming && line.item.phase !== "commentary" && line.item.phase !== "partial_answer") {
+      text = line.item.text;
+    } else continue;
+    if (text.trim() && !isBotNoReplyPlaceholder(text)) {
+      return { ...shown, latestAnswerExcerpt: text, lastActivityAt: line.at };
+    }
+  }
+  return shown;
+}
 
 export interface HydratedCache {
   readonly state: HostState;
@@ -21,7 +45,7 @@ export function hydrateCachedState(cached: CacheSnapshot | null, kept: number): 
   const state = emptyState();
   const acceptedIds = new Set<string>();
   if (!cached) return { state, acceptedIds, closedThreads: [] };
-  state.cards = Object.fromEntries(Object.entries(cached.cards).map(([key, card]) => [card.machine && key === card.id ? threadKey(card.id, card.machine) : key, card]));
+  state.cards = Object.fromEntries(Object.entries(cached.cards).map(([key, card]) => [card.machine && key === card.id ? threadKey(card.id, card.machine) : key, cachedBotCard(card, cached.lines?.[key])]));
   state.bots = cached.bots;
   for (const [threadId, lines] of Object.entries(cached.lines ?? {})) {
     const card = cached.cards[threadId];
