@@ -76,6 +76,15 @@ async function open({ lines = LINES, theme = "light", width = 860 }: { lines?: L
 
 const rows = () => [...document.querySelectorAll<HTMLElement>('[data-timeline-row-kind="bot-work"]')];
 const toggles = (scope: ParentNode = document) => [...scope.querySelectorAll<HTMLButtonElement>("[data-bot-work-tone] > button")];
+/** Resolves once a position has been the same for ten frames in a row. */
+async function still(position: () => number) {
+  let last = position();
+  for (let same = 0; same < 10;) {
+    await new Promise(requestAnimationFrame);
+    same = position() === last ? same + 1 : 0;
+    last = position();
+  }
+}
 async function shot(name: string) {
   await expect.poll(() => document.getAnimations().filter((animation) => animation.playState === "running" && animation.effect?.getTiming().iterations !== Infinity).length).toBe(0);
   await page.screenshot({ element: document.querySelector<HTMLElement>("[data-shot]")!, path: "../../.vitest/bot-work-" + name + ".png" });
@@ -134,12 +143,15 @@ it("keeps an open report open and in place when the next result joins its row", 
   // The person scrolls up, so the chat stops following its end.
   const end = scroller.scrollTop;
   await expect.poll(async () => { await userEvent.wheel(scroller, { delta: { y: -90 } }); return scroller.scrollTop; }).toBeLessThan(end - 100);
-  await new Promise((resolve) => setTimeout(resolve, 400));
   const top = () => Math.round(rows()[1]!.getBoundingClientRect().top);
+  await still(top);
   const before = top();
   send(result(40, "thr-224", "photo-app · #224 설명서 점검", "문서 네 개를 고쳤습니다."));
   await expect.poll(() => rows()[1]!.querySelector("[data-bot-work-title]")!.textContent).toBe("작업 결과 2개");
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await still(top);
   expect(toggles(rows()[1]!).map((toggle) => toggle.getAttribute("aria-expanded"))).toEqual(["true", "true", "false"]);
   expect(Math.abs(top() - before)).toBeLessThanOrEqual(2);
+  // The unread marks find the result inside the row.
+  await expect.poll(() => document.querySelector("[data-bot-unread-pill]")).not.toBeNull();
+  expect(rows()[1]!.querySelector("[data-bot-unread-divider]")).not.toBeNull();
 });

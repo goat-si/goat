@@ -22,9 +22,11 @@ Base `goat2` @ `e11229e8304`. Class C4 (an optional field on a log line), with w
 - A stored line without `work` folds only when it repeats a `child.reported` line of the log, or (web) starts with the title of one of the bot's
   workers. Any doubt leaves it a message.
 - The opened report is the worker's whole report from `child.reported` (up to 8 KB), with a way to the worker's thread.
+  The log keeps that text as the worker wrote it, so web redacts it with the shared rules before it shows.
 - Web: while find is open every line is its own message again, as for messages of other bots. The chat export is unchanged.
 
 ## Not part of this
 
 - The rule lives in each client (`botWorkNotices.ts`, `GoatBotWorkResult.swift`, `LiveGoatBotWorkResults.kt`). Moving it to `goat2-client-core` is open.
+- iOS shows the report of `child.reported` without redaction, as before this change.
 - iOS and Android start a new row after a long pause between results, because their chats show a time stamp there. Web has no such stamp.

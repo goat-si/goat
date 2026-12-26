@@ -5,6 +5,7 @@
 // line a message, because hiding an answer is worse than showing a raw line.
 import type { NotifiedWork } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
+import { redactText } from "@goat2/secret-redaction";
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "./botReplySanitizer.ts";
 
@@ -97,9 +98,17 @@ function afterHead(text: string, title: string): string {
   return rest.length <= STATE_CHARS ? "" : text;
 }
 
+const redacted = new WeakMap<Reported, string>();
+/** The log keeps a report as the worker wrote it. The host redacts the line it writes from it, so the whole report is redacted too. */
+function reportText(report: Reported): string {
+  let text = redacted.get(report);
+  if (text === undefined) redacted.set(report, (text = redactText(report.summary)));
+  return text;
+}
+
 /** What the person can read of the result: the worker's whole report, or the line's own words when it left none. */
 function wholeReport(report: Reported | undefined, words: string): string {
-  const summary = report?.summary.trim() ?? "";
+  const summary = report ? reportText(report).trim() : "";
   return summary === "" || isSuppressedBotAssistantReply(summary) ? words : summary;
 }
 
@@ -124,7 +133,7 @@ function namedNotice(line: Notified, work: NotifiedWork, reports: readonly Repor
 /** The title in "title state: words" when the line repeats this report, else null. */
 function titleBefore(text: string, report: Reported): string | null {
   const state = STATE_WORD[workState(report.status)];
-  const said = report.summary.trimEnd();
+  const said = reportText(report).trimEnd();
   const lastBreak = said.lastIndexOf("\n");
   const footer = askOf(said.slice(lastBreak + 1));
   const candidates = footer !== null && asksNothing(footer) ? [said, said.slice(0, Math.max(lastBreak, 0)).trimEnd()] : [said];

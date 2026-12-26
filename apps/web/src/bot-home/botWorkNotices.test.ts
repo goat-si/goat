@@ -67,6 +67,14 @@ describe("bot chat work results", () => {
     expect(workSummary(result)).toBe("독립 검토 완료. 커밋 b7528d1 기준. PR #568");
   });
 
+  it("shows no secret of a report, which the log keeps as the worker wrote it", () => {
+    const secret = "ghp_" + "abcdefghijklmnopqrstuvwxyz1234567890".slice(0, 36);
+    const lines = [reported(1, "thr-a", "토큰은 " + secret + " 입니다."), named(2, "thr-a", "가", "토큰은 [REDACTED] 입니다.")];
+    const [result] = [...botWorkNotices(lines).values()];
+    expect(result?.report).toContain("토큰은");
+    expect(result?.report).not.toContain(secret);
+  });
+
   it("folds a stored line that names no work when it repeats a report", () => {
     const lines = [reported(1, "thr-a", LONG), told(2, "ima2-gen · #568 검토 finished: " + cut(LONG)), reported(3, "thr-b", "빌드가 깨졌습니다.", "failed"), told(4, "#570 검토 failed: 빌드가 깨졌습니다.")];
     expect(shown(rowsOf(lines))).toEqual(["work(ima2-gen · #568 검토:done, #570 검토:failed)"]);
