@@ -16,7 +16,7 @@ use super::super::{
     FenceConfig, ProgramRefusal, SessionFence, VaultFence, ended_by, mcp_cache_folder,
 };
 use super::sessions::start;
-use super::{Host, file, link, session};
+use super::{Host, file, session};
 
 /// Takes the policy, says that the fence is up and becomes the program.
 const LAUNCHER: &str = "#!/bin/sh\nshift 3\nread -r length\n\
@@ -491,6 +491,7 @@ fn a_real_program_left_running_cannot_choose_what_is_trusted_later() {
     let left = leave_running();
     settles(&|| start().is_ok());
     // The same goes for a name at which nothing is, unless a link of its own leads there.
+    use super::link;
     let could = |path: &Path| {
         let here = super::super::background::OnThisMachine;
         here.lets_change(&[path.to_path_buf()])

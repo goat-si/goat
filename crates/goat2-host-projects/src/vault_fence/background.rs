@@ -57,9 +57,8 @@ mod macos {
         }
 
         fn lets_change(&self, paths: &[PathBuf]) -> bool {
-            // One that ends while it is asked about may have left a child, so then look for that too. Those that still run
-            // keep their answer.
-            let mut answered = BTreeSet::new();
+            // One that ends while it is asked about may have left a child, so then look for that too. All are asked again then,
+            // because it can have changed what the paths lead to.
             for _ in 0..TRIES {
                 let Ok(mut all) = all() else {
                     return true;
@@ -67,13 +66,12 @@ mod macos {
                 // Parents first.
                 all.sort_by_key(|process| process.identity().1);
                 let disk = Disk::default();
+                let mut answered = BTreeSet::new();
                 let mut are_all_there = true;
                 for process in &all {
                     // A child has the fence of its parent, so one answer is enough for both.
                     let is_known = |other: &FencedProcess| answered.contains(&other.identity());
-                    if is_known(process)
-                        || (all.iter()).any(|other| process.is_child_of(other) && is_known(other))
-                    {
+                    if (all.iter()).any(|other| process.is_child_of(other) && is_known(other)) {
                         answered.insert(process.identity());
                         continue;
                     }

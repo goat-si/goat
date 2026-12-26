@@ -45,7 +45,9 @@ pub struct FencedProcess {
     pid: libc::pid_t,
     /// When it started, in microseconds. Another process can get its number later.
     started: u64,
-    parent: libc::pid_t,
+    /// Numbers that the kernel gives to one process only: its own, and that of the process that made it. The usual number of
+    /// a parent changes when a debugger attaches. None when the kernel does not say.
+    lineage: Option<(u64, u64)>,
     check: Check,
 }
 
@@ -95,10 +97,10 @@ pub fn fenced_processes() -> Result<Vec<FencedProcess>, Unanswered> {
             if !denies(check, pid, OTHER_NAME) {
                 // One that has ended since is on no list, and what it left is.
                 match birth_of(pid) {
-                    Some((started, parent)) => found.push(FencedProcess {
+                    Some(started) => found.push(FencedProcess {
                         pid,
                         started,
-                        parent,
+                        lineage: lineage_of(pid),
                         check,
                     }),
                     None => {
@@ -146,8 +148,37 @@ fn processes_of_this_user() -> Result<Vec<libc::pid_t>, Unanswered> {
     Err(Unanswered)
 }
 
-/// When the process started, in microseconds, and the number of its parent. None for one that has ended, also when nobody has looked after it.
-fn birth_of(pid: libc::pid_t) -> Option<(u64, libc::pid_t)> {
+/// `struct proc_uniqidentifierinfo` of the kernel, which is not in the public headers. The kernel answers only when the size is
+/// right.
+#[repr(C)]
+struct UniqueIds {
+    _program: [u8; 16],
+    own: u64,
+    parent: u64,
+    _versions: [u32; 2],
+    _reserved: [u64; 2],
+}
+
+fn lineage_of(pid: libc::pid_t) -> Option<(u64, u64)> {
+    const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
+    // SAFETY: the structure is plain numbers, for which zeros are valid.
+    let mut ids: UniqueIds = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<UniqueIds>() as c_int;
+    // SAFETY: the buffer has exactly this many bytes.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            PROC_PIDUNIQIDENTIFIERINFO,
+            0,
+            std::ptr::from_mut(&mut ids).cast(),
+            size,
+        )
+    };
+    (written == size && ids.own != 0).then_some((ids.own, ids.parent))
+}
+
+/// When the process started, in microseconds. None for one that has ended, also when nobody has looked after it.
+fn birth_of(pid: libc::pid_t) -> Option<u64> {
     // SAFETY: the structure is plain numbers, for which zeros are valid.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as c_int;
@@ -164,8 +195,7 @@ fn birth_of(pid: libc::pid_t) -> Option<(u64, libc::pid_t)> {
     if written != size || info.pbi_status == libc::SZOMB {
         return None;
     }
-    let started = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
-    Some((started, libc::pid_t::try_from(info.pbi_ppid).ok()?))
+    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
 impl FencedProcess {
@@ -178,16 +208,17 @@ impl FencedProcess {
         (self.pid, self.started)
     }
 
-    /// Whether `other` started it, when both are from one answer of [fenced_processes]. It then has the same fence, which nothing
+    /// Whether `other` made it. It then has the same fence, which nothing
     /// can take off or change.
     pub fn is_child_of(&self, other: &Self) -> bool {
-        self.parent == other.pid && self.started >= other.started
+        let ids = self.lineage.zip(other.lineage);
+        ids.is_some_and(|((_, parent), (own, _))| parent == own)
     }
 
     /// Whether it still runs. Everything is denied to one that has ended, so an answer about it counts only when this says yes
     /// afterwards. Its children go on without it.
     pub fn is_there(&self) -> bool {
-        birth_of(self.pid).is_some_and(|(started, _)| started == self.started)
+        birth_of(self.pid) == Some(self.started)
     }
 
     /// Whether its fence lets it make something at `path`, a name at which nothing is. Links on the way are not judged.

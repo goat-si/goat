@@ -556,6 +556,13 @@ fn what_could_not_be_protected_while_it_is_missing_is_made_before_a_start() {
     assert!(super::super::reach::can_appear(
         &host.home.join("new/folder")
     ));
+
+    // What a link of the person leads to is made too, because an agent could make it.
+    let git = host.home.join(".config/git");
+    std::fs::remove_file(&git).unwrap();
+    link(&git, Path::new("../dotfiles/git"));
+    starts(&host).unwrap();
+    assert!(host.home.join("dotfiles/git").is_dir());
 }
 
 /// An agent can keep GOAT from finding its own installation, for example with the permissions of a folder above it.

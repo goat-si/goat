@@ -416,12 +416,16 @@ fn make_read_only_places(env: &HostEnv) -> io::Result<()> {
         }
         made => made,
     };
+    // A person can keep these elsewhere, and an agent could make what such a link leads to.
+    let at_its_end =
+        |place: &Path| super::reach::end_of_links(place).unwrap_or_else(|| place.to_path_buf());
     if let Some(file) = env.user_folders_file() {
-        unless_nobody_can(&file, make_user_folders_file(&file))?;
+        let made = make_user_folders_file(&at_its_end(&file));
+        unless_nobody_can(&file, made)?;
     }
     let folders = [env.git_folder(), env.browser_downloads()];
     for folder in folders.into_iter().flatten() {
-        unless_nobody_can(&folder, make_missing(&folder, 0o755))?;
+        unless_nobody_can(&folder, make_missing(&at_its_end(&folder), 0o755))?;
     }
     Ok(())
 }

@@ -657,3 +657,85 @@ fn what_macos_denies_to_every_program_does_not_count_as_open() {
     kill(pid);
     assert_eq!(may, Some(false));
 }
+
+/// Build a program of this folder that another one may look into, as every debug build is.
+fn debuggable(folder: &Path, source: &str) -> PathBuf {
+    let program = folder.join("debuggable");
+    let entitlements = folder.join("entitlements.plist");
+    write(
+        &entitlements,
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>
+"#,
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/support")
+        .join(source);
+    let mut compile = Command::new("/usr/bin/clang");
+    compile
+        .arg("-Wno-deprecated-declarations")
+        .arg(source)
+        .arg("-o")
+        .arg(&program);
+    let mut sign = Command::new("/usr/bin/codesign");
+    sign.args(["-s", "-", "-f", "--entitlements"])
+        .args([&entitlements, &program]);
+    for command in [&mut compile, &mut sign] {
+        let output = command.output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+    }
+    program
+}
+
+/// The host takes the answer of a process for those that it made. A debugger becomes the parent of a program with another fence.
+#[test]
+fn a_debugger_is_not_the_one_that_made_its_target() {
+    let (first, second) = (Fixture::new(), Fixture::new());
+    let program = debuggable(&first.home, "debugger.c");
+    let program = program.display();
+    let ready = second.data.join("worktrees/w1/ready");
+    let leave =
+        |arguments: &str| format!("{program} {arguments} </dev/null >/dev/null 2>&1 & echo $!");
+    let target = left_running(&first, &leave("wait"));
+    let attach = format!("attach {target} {}", ready.display());
+    let debugger = left_running(&second, &leave(&attach));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready.exists() && Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let is_attached = ready.exists();
+    let parent = Command::new("/bin/ps")
+        .args(["-o", "ppid=", "-p", &target.to_string()])
+        .output();
+    let all = goat2_sandbox::fenced_processes().unwrap();
+    kill(debugger);
+    kill(target);
+    let find = |pid: i32| all.iter().find(|process| process.pid() == pid).unwrap();
+    assert!(is_attached);
+    let parent = String::from_utf8(parent.unwrap().stdout).unwrap();
+    assert_eq!(
+        parent.trim(),
+        debugger.to_string(),
+        "what macOS says of the parent"
+    );
+    assert!(!find(target).is_child_of(find(debugger)));
+}
+
+#[test]
+fn a_child_is_known_by_the_process_that_made_it() {
+    let fixture = Fixture::new();
+    let script = r#"/bin/sh -c 'sleep 60 3>&- & echo "$$ $!" >&3; exec 3>&-; wait' 3>&1 </dev/null >/dev/null 2>&1 &"#;
+    let output = fixture.run(&fixture.policy(&[1]), script);
+    let said = String::from_utf8(output.stdout).unwrap();
+    let pids: Vec<i32> = (said.split_whitespace())
+        .map(|pid| pid.parse().unwrap())
+        .collect();
+    let all = goat2_sandbox::fenced_processes().unwrap();
+    pids.iter().for_each(|pid| kill(*pid));
+    let find = |pid: i32| *all.iter().find(|process| process.pid() == pid).unwrap();
+    let (shell, child) = (find(pids[0]), find(pids[1]));
+    assert!(child.is_child_of(&shell) && !shell.is_child_of(&child));
+}

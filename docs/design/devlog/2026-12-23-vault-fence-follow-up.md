@@ -607,3 +607,7 @@ left running. Both are fixed. In a test with the real launcher GOAT gave 61 wron
 A third review (Opus 5.6, high) at 2ab00b77fd found no P0 and no P1. Fixed since: an agent that runs one short command after the other made GOAT refuse programs that are safe (31 wrong refusals of
 200 in a test with the real launcher, and none now). A startup folder that is a link to nothing, such as `~/.ssh`, did not protect the place it leads to. On Linux a settings folder on a disk that
 is not there no longer stops every fenced start. Limit there: when such a disk comes back during a session, that session may be able to put a link into it.
+
+A check of those fixes (Opus 5.6, high) at 6894e52d24 found one P1, which is fixed. To answer for short commands GOAT takes the answer of a process for those that it made, because they have its
+fence. macOS names a debugger as the parent of the program it is attached to, so a program with a weaker fence could hide behind one with a stronger fence. GOAT now compares numbers that the kernel gives to one process
+only, and those do not change. A test attaches a real debugger behind the fence. On Linux what a person's own link leads to is made now when it is missing, and a disk that is mounted read-only stops no start.
