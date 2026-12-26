@@ -1,0 +1,48 @@
+# Android: the bot chat says how a question ended
+
+Branch `fix/android-bot-decision-note` on top of `fix/android-item-ids-per-turn` (09ce399bb42), native Android only.
+
+## Why
+
+When a question ends, the computer writes a note for the agent (`crates/goat2-host-ports/src/bot/asks.rs`, `delivery_text`). The bot chat
+showed that note as it was: "Decision answered: … Decision id: pending:… Answered by: the person", in English, with ids and with the value
+of the option.
+
+## What the chat shows now
+
+| Case | With the card of the question | Without it, for example when it is on an older page |
+|---|---|---|
+| Answered with an option, own words or a form | The card alone | "Answered · <answer>" |
+| Answered by an agent with a reason | The card, and "Answered · <label> · <reason>" | "Answered · <answer> · <reason>" |
+| Withdrawn | The card alone ("Withdrawn") | "Question closed" |
+| Expired | The card alone when it shows the question as closed | "Question closed" |
+
+- `GoatBotDecisionNotes` reads the note. With the question known it splits the answers by the words of the questions, and shows labels for values.
+- The card and the note are compared. The note is left out only when the card shows the same answer.
+- A copy of the note that a person sends stays as it is. Only messages of the computer are read as notes.
+- An agent that chose an option gives a reason with it. The card showed the reason in place of the option. It shows the option now.
+- The words are those of the web client, in all nine languages.
+
+## Compared with the web and the iPhone app
+
+- The web (`packages/goat2-client/src/botInputNotice.ts`) puts the answer into the line of the question. Android has a card there.
+- The web cuts the answer at 96 characters and shows none that holds words such as "Decision id:". Android keeps what a person wrote whole.
+  An agent's answer with such words shows only "Answered".
+- The web shows the value of an option in this line. Android shows the label when it knows the question.
+- The iPhone app leaves out every note. An agent's reason, and an answer whose question is not loaded, are then shown nowhere. It also decides by
+  the text alone (`GoatBotPageProjection+Helpers.swift`), so by reading it hides such a text from a person too. Not changed here.
+- The reason for a decision with options is not in the note of the computer, so neither the web nor Android shows it.
+
+## Settings
+
+The filter button and its two submenu rows had English names for TalkBack in every language. The translations existed and were not used.
+
+## Checks
+
+- `BotDecisionNoteTest` has 16 cases with the texts of the computer, also "Answer: Canary" with "- note: …" from `fix/host-answer-without-questions`.
+  15 failed before the change. The other one guards a person's own copy. `SettingsScopeSpokenNameTest` failed before its change.
+- Full Android unit suite on 72871a1e981: 5942 tests, 0 failures, 30 skipped. Only this file came after it.
+- `pnpm check:parity` and `pnpm check:ratchets` pass.
+- Emulator with a scratch host, the same log before and after: an option with a value, and a withdrawn question, English light and Korean dark. With the
+  new app also own words, a decision by option, and the name of the filter button in Korean.
+- NOT RUN by hand: the line itself, an expired question, a form, and the answer of an agent. The line was rendered from the chat screen in a test.
