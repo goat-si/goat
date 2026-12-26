@@ -218,8 +218,11 @@ pub fn exec_syscalls(arch: SeccompArch) -> &'static [u32] {
     }
 }
 
-/// Calls the Vault fence denies: looking into other processes, kernel keyrings, everything that could undo
-/// its mounts, and io_uring, which would make denied calls without passing the filter.
+/// Calls the Vault fence denies: looking into other processes and taking their open files, kernel keyrings, everything that
+/// could undo its mounts, and io_uring, which would make denied calls without passing the filter.
+///
+/// `pidfd_getfd` copies an open file or socket out of another process of the same user. `pidfd_open` gives the handle for it.
+/// Programs that use such a handle to wait for a process have another way for kernels without it.
 pub fn vault_fence_syscalls(arch: SeccompArch) -> &'static [u32] {
     match arch {
         SeccompArch::X86_64 => &[
@@ -243,6 +246,8 @@ pub fn vault_fence_syscalls(arch: SeccompArch) -> &'static [u32] {
             431, // fsconfig
             432, // fsmount
             433, // fspick
+            434, // pidfd_open
+            438, // pidfd_getfd
             442, // mount_setattr
             467, // open_tree_attr
         ],
@@ -267,6 +272,8 @@ pub fn vault_fence_syscalls(arch: SeccompArch) -> &'static [u32] {
             431, // fsconfig
             432, // fsmount
             433, // fspick
+            434, // pidfd_open
+            438, // pidfd_getfd
             442, // mount_setattr
             467, // open_tree_attr
         ],

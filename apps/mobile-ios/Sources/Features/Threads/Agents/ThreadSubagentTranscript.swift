@@ -224,8 +224,11 @@ struct ThreadSubagentTranscriptContent: View {
         case .note: muted(step.text ?? "")
         case .tool:
             VStack(alignment: .leading, spacing: 4) {
-                Label(step.title ?? ThreadConversationL10n.agentToolOutput(effectiveLocale), systemImage: step.failed ? "exclamationmark.circle" : "wrench")
-                    .font(.subheadline.weight(.medium))
+                Label(
+                    step.title.map { ThreadWorkLogL10n.stepTitle($0, effectiveLocale) } ?? ThreadConversationL10n.agentToolOutput(effectiveLocale),
+                    systemImage: step.failed ? "exclamationmark.circle" : "wrench"
+                )
+                .font(.subheadline.weight(.medium))
                     .foregroundStyle(step.failed ? palette.danger.color : palette.foreground.color)
                 if let output = step.text {
                     Text(output)

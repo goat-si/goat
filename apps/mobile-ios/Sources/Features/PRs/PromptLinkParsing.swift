@@ -20,7 +20,7 @@ func readPrompt(_ params: SearchParams) -> Result<LinkedPrompt?, PromptLinkError
     return .success(prompt.text.isEmpty ? nil : prompt)
 }
 
-func promptTooLongMessage() -> String {
+func promptTooLongMessage() -> GoatL10nSourceText {
     let digits = String(PromptLinksResolver.maxPromptLength)
     var grouped = ""
     for (index, character) in digits.enumerated() {
@@ -29,7 +29,7 @@ func promptTooLongMessage() -> String {
         }
         grouped.append(character)
     }
-    return "This prompt is longer than " + grouped + " characters, so GOAT did not open it."
+    return "This prompt is longer than \(grouped) characters, so GOAT did not open it."
 }
 
 func optionalParam(_ params: SearchParams, _ key: String) -> String? {

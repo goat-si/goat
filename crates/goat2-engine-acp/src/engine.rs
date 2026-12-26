@@ -40,7 +40,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use goat2_contracts::{
     ChatAttachment, ChatAttachmentType, EngineRef, InputId, ItemId, ModelSelection,
-    ProviderCapabilities, ProviderRequestKind, RequestId, RequestKind, RequestOutcome, ThreadId,
+    ProviderCapabilities, RequestId, RequestKind, RequestOutcome, ThreadId,
     ThreadTokenUsageSnapshot, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
@@ -283,8 +283,11 @@ enum Pending {
         /// The tool this approval showed, with the session its call belongs to (P2-B). Re-checked
         /// against the driver's record before an accept is sent.
         identity: Option<PermissionIdentity>,
+        /// The command this approval showed, re-checked against `CallRecords` on accept (TOCTOU).
+        shown_command: Option<PendingCommand>,
         /// Suppress `allow_always` / session-wide approval caching for GOAT screen tools,
-        /// Code Mode runners, and generic GOAT dispatchers (`goat_call`).
+        /// Code Mode runners, generic GOAT dispatchers (`goat_call`), and unavailable or
+        /// truncated commands (Design P2-3).
         suppress_session: bool,
         /// The turn of an `execute` approval: accepting it opens client terminals (v1
         /// adapter.ts:5261-5269).
@@ -319,6 +322,20 @@ struct PermissionIdentity {
     identity: crate::approval_identity::ToolIdentity,
     /// The driver's record held the call when the approval was raised.
     recorded: bool,
+}
+
+pub(super) struct PendingCommand {
+    /// The session the call belongs to (a subagent's for its own calls).
+    session: String,
+    call_id: String,
+    /// Constant-size digest of the command shown (or recorded) at approval open time.
+    expected_digest: Option<approval_prompt::CommandDigest>,
+    /// The driver's record held the call when the approval was raised.
+    recorded: bool,
+    /// The record had already evicted `rawInput` for size when the approval was raised.
+    was_dropped_for_size: bool,
+    /// `CallRecords` command mutation sequence observed when the approval opened.
+    opened_mutation_seq: u64,
 }
 
 /// A question form: the generic mapping, or the flavor's own (v1 `extractElicitationForm`).
@@ -693,6 +710,7 @@ struct HandshakeFailure {
     retryable: bool,
 }
 
+pub(crate) mod approval_prompt;
 mod shared_prompt;
 mod shared_questions;
 mod shared_requests;

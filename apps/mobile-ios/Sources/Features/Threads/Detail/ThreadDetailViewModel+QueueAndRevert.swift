@@ -140,8 +140,8 @@ extension ThreadDetailViewModel {
         guard inputIDs.allSatisfy({ !$0.hasPrefix("outbox-") }) else { return false }
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
             sessionActionAlert = ComposerAlert(
-                title: "Could not reorder queue",
-                message: "Queue reordering is unavailable on this host."
+                title: GoatL10n.sourceText("Could not reorder queue"),
+                message: GoatL10n.sourceText("Queue reordering is unavailable on this host.")
             )
             return false
         }
@@ -163,7 +163,7 @@ extension ThreadDetailViewModel {
             return true
         } catch {
             sessionActionAlert = ComposerAlert(
-                title: "Could not reorder queue",
+                title: GoatL10n.sourceText("Could not reorder queue"),
                 message: error.localizedDescription
             )
             return false
@@ -175,8 +175,8 @@ extension ThreadDetailViewModel {
         guard !isQueueMutating, !id.isEmpty, !id.hasPrefix("outbox-") else { return false }
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
             sessionActionAlert = ComposerAlert(
-                title: "Could not steer queued message",
-                message: "Promoting queued messages is unavailable on this host."
+                title: GoatL10n.sourceText("Could not steer queued message"),
+                message: GoatL10n.sourceText("Promoting queued messages is unavailable on this host.")
             )
             return false
         }
@@ -198,9 +198,7 @@ extension ThreadDetailViewModel {
             }
             await refreshSilently()
             if !result.accepted {
-                turnControl.steerRefusals[id] = GoatL10n.isKoreanLocale()
-                    ? "지금은 방향을 바꿀 수 없어 대기열에 남아 있습니다."
-                    : "The agent can't take it right now, so it stays in the queue."
+                turnControl.steerRefusals[id] = GoatL10n.sourceText("The agent can't take it right now, so it stays in the queue.")
             }
             return result.accepted
         } catch {
@@ -216,8 +214,8 @@ extension ThreadDetailViewModel {
         guard !trimmed.isEmpty, !isStoppingRun else { return nil }
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
             sessionActionAlert = ComposerAlert(
-                title: "Could not stop the Codex turn",
-                message: "Stopping held turns is unavailable on this host."
+                title: GoatL10n.sourceText("Could not stop the Codex turn"),
+                message: GoatL10n.sourceText("Stopping held turns is unavailable on this host.")
             )
             return nil
         }
@@ -229,12 +227,12 @@ extension ThreadDetailViewModel {
             switch outcome {
             case .stopping:
                 sessionActionAlert = ComposerAlert(
-                    title: "Codex is stopping the turn",
-                    message: "Your message starts once it ends."
+                    title: GoatL10n.sourceText("Codex is stopping the turn"),
+                    message: GoatL10n.sourceText("Your message starts once it ends.")
                 )
             case .none:
                 sessionActionAlert = ComposerAlert(
-                    title: "That Codex turn no longer holds this thread",
+                    title: GoatL10n.sourceText("That Codex turn no longer holds this thread"),
                     message: ""
                 )
             case .stopped:
@@ -244,7 +242,7 @@ extension ThreadDetailViewModel {
             return outcome
         } catch {
             sessionActionAlert = ComposerAlert(
-                title: "Could not stop the Codex turn",
+                title: GoatL10n.sourceText("Could not stop the Codex turn"),
                 message: error.localizedDescription
             )
             return nil
@@ -260,9 +258,9 @@ extension ThreadDetailViewModel {
         guard !isRevertingCheckpoint else { return nil }
         lastCheckpointRevertError = nil
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
-            let message = "Checkpoint revert is unavailable on this host."
+            let message = GoatL10n.sourceText("Checkpoint revert is unavailable on this host.")
             lastCheckpointRevertError = message
-            sessionActionAlert = ComposerAlert(title: "Could not revert checkpoint", message: message)
+            sessionActionAlert = ComposerAlert(title: GoatL10n.sourceText("Could not revert checkpoint"), message: message)
             return nil
         }
         isRevertingCheckpoint = true
@@ -282,7 +280,7 @@ extension ThreadDetailViewModel {
             let message = error.localizedDescription
             lastCheckpointRevertError = message
             if !isCheckpointRevertSheetPresented {
-                sessionActionAlert = ComposerAlert(title: "Could not revert checkpoint", message: message)
+                sessionActionAlert = ComposerAlert(title: GoatL10n.sourceText("Could not revert checkpoint"), message: message)
             }
             return nil
         }
@@ -347,9 +345,8 @@ extension ThreadDetailViewModel {
         } catch {
             let message = GoatCoreError.userFacingMessage(for: error)
             sendErrorMessage = message
-            let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
             sessionActionAlert = ComposerAlert(
-                title: isKo ? "대기 중인 메시지를 취소할 수 없음" : "Could not cancel queued message",
+                title: GoatL10n.sourceText("Could not cancel queued message"),
                 message: message
             )
             return false
@@ -426,9 +423,7 @@ extension ThreadDetailViewModel {
             !stagedAttachments.contains(where: { $0.id == incoming.id })
         }
         if stagedAttachments.count + uniqueIncoming.count > Self.maxAttachmentsPerMessage {
-            sendErrorMessage = isKo
-                ? "이 메시지를 편집하기 전에 입력창의 첨부 파일을 일부 제거하세요."
-                : "Remove attachments from the composer before editing this message."
+            sendErrorMessage = GoatL10n.sourceText("Remove attachments from the composer before editing this message.")
             return false
         }
         let combinedAttachments = stagedAttachments + uniqueIncoming
@@ -509,7 +504,6 @@ public enum ClearSessionBlockerPresentation {
         error: any Error,
         locale: Locale = GoatL10n.activeLocale
     ) -> ClassifiedBlocker {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         if case GoatCoreError.environmentOffline = error {
             return ClassifiedBlocker(kind: .offline, alert: offlineAlert(locale: locale))
         }
@@ -519,10 +513,8 @@ public enum ClearSessionBlockerPresentation {
             return ClassifiedBlocker(
                 kind: .forking,
                 alert: ComposerAlert(
-                    title: isKo ? "세션을 아직 비울 수 없음" : "Cannot clear session yet",
-                    message: isKo
-                        ? "스레드를 분기하는 중입니다. 분기가 완료된 후 세션을 다시 비워 보세요."
-                        : "This thread is being forked. Wait for the fork to finish, then try clearing the session again."
+                    title: GoatL10n.sourceText("Cannot clear session yet", locale: locale),
+                    message: GoatL10n.sourceText("This thread is being forked. Wait for the fork to finish, then try clearing the session again.", locale: locale)
                 )
             )
         }
@@ -530,10 +522,8 @@ public enum ClearSessionBlockerPresentation {
             return ClassifiedBlocker(
                 kind: .resendHold,
                 alert: ComposerAlert(
-                    title: isKo ? "확인되지 않은 메시지를 먼저 처리하세요" : "Resolve unconfirmed message first",
-                    message: isKo
-                        ? "세션을 비우기 전에 확인되지 않은 메시지를 다시 보내거나 버리세요."
-                        : "Resend or drop the unconfirmed message before clearing the session."
+                    title: GoatL10n.sourceText("Resolve unconfirmed message first", locale: locale),
+                    message: GoatL10n.sourceText("Resend or drop the unconfirmed message before clearing the session.", locale: locale)
                 )
             )
         }
@@ -541,10 +531,8 @@ public enum ClearSessionBlockerPresentation {
             return ClassifiedBlocker(
                 kind: .steerInFlight,
                 alert: ComposerAlert(
-                    title: isKo ? "세션을 아직 비울 수 없음" : "Cannot clear session yet",
-                    message: isKo
-                        ? "방향 전환 메시지가 처리 중입니다. 완료된 후 세션을 다시 비워 보세요."
-                        : "A steering message is still in flight. Wait for it to settle, then try clearing the session again."
+                    title: GoatL10n.sourceText("Cannot clear session yet", locale: locale),
+                    message: GoatL10n.sourceText("A steering message is still in flight. Wait for it to settle, then try clearing the session again.", locale: locale)
                 )
             )
         }
@@ -554,39 +542,30 @@ public enum ClearSessionBlockerPresentation {
         return ClassifiedBlocker(
             kind: .generic,
             alert: ComposerAlert(
-                title: isKo ? "세션을 비울 수 없음" : "Could not clear the session",
+                title: GoatL10n.sourceText("Could not clear the session", locale: locale),
                 message: raw
             )
         )
     }
 
     public static func unavailableAlert(locale: Locale = GoatL10n.activeLocale) -> ComposerAlert {
-        let isKo = GoatL10n.isKoreanLocale(locale)
-        return ComposerAlert(
-            title: isKo ? "세션을 비울 수 없음" : "Could not clear the session",
-            message: isKo
-                ? "이 호스트에서는 세션 비우기를 사용할 수 없습니다."
-                : "Clearing the session is unavailable on this host."
+        ComposerAlert(
+            title: GoatL10n.sourceText("Could not clear the session", locale: locale),
+            message: GoatL10n.sourceText("Clearing the session is unavailable on this host.", locale: locale)
         )
     }
 
     public static func offlineAlert(locale: Locale = GoatL10n.activeLocale) -> ComposerAlert {
-        let isKo = GoatL10n.isKoreanLocale(locale)
-        return ComposerAlert(
-            title: isKo ? "세션을 비울 수 없음" : "Could not clear the session",
-            message: isKo
-                ? "세션을 비우려면 이 환경에 연결하세요."
-                : "Connect to this environment to clear the session."
+        ComposerAlert(
+            title: GoatL10n.sourceText("Could not clear the session", locale: locale),
+            message: GoatL10n.sourceText("Connect to this environment to clear the session.", locale: locale)
         )
     }
 
     public static func remoteUnsupportedAlert(locale: Locale = GoatL10n.activeLocale) -> ComposerAlert {
-        let isKo = GoatL10n.isKoreanLocale(locale)
-        return ComposerAlert(
-            title: isKo ? "세션을 비울 수 없음" : "Could not clear the session",
-            message: isKo
-                ? "세션 비우기는 로컬로 페어링된 호스트에서만 지원됩니다."
-                : "Clearing a session is only supported on the local paired host."
+        ComposerAlert(
+            title: GoatL10n.sourceText("Could not clear the session", locale: locale),
+            message: GoatL10n.sourceText("Clearing a session is only supported on the local paired host.", locale: locale)
         )
     }
 }

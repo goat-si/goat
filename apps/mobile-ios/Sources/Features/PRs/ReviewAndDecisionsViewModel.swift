@@ -492,7 +492,9 @@ public final class DecisionHistoryViewModel {
     }
 
     public func section(for environmentID: String) -> DecisionHistorySectionState {
-        sections[environmentID] ?? DecisionHistorySectionState(isPending: true)
+        guard var section = sections[environmentID] else { return DecisionHistorySectionState(isPending: true) }
+        if section.errorMessage == DecisionHistoryRules.storedLoadError { section.errorMessage = DecisionHistoryRules.loadErrorFallback }
+        return section
     }
 
     public func load() async {
@@ -568,7 +570,10 @@ public final class DecisionHistoryViewModel {
         } catch {
             guard generations[environmentID] == generation else { return }
             var failed = sections[environmentID] ?? DecisionHistorySectionState()
-            failed.errorMessage = ReviewAndDecisionsFormatting.settingsErrorMessage(error, fallback: DecisionHistoryRules.loadErrorFallback)
+            failed.errorMessage = ReviewAndDecisionsFormatting.settingsErrorMessage(
+                raw: PullRequestErrorText.shown((error as? any LocalizedError)?.errorDescription ?? "", of: error),
+                fallback: DecisionHistoryRules.storedLoadError
+            )
             failed.isPending = false
             sections[environmentID] = failed
         }

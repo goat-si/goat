@@ -38,14 +38,26 @@ impl Actor {
                 .is_some_and(|card| card.kind != ThreadKind::Bot && self.engine_steers_now(&card))
     }
     pub(super) fn append(&self, events: Vec<LogEvent>) -> Option<crate::store::Appended> {
-        // Host-built lines with no caller to answer. A failed write fences the thread. A line refused
-        // for its size is left out and the thread goes on.
         let ends_run = events.iter().any(|e| matches!(e, LogEvent::RunFinished(_)));
-        let written = self.host.append(&self.id, events);
+        self.finish_append(self.host.append(&self.id, events), ends_run)
+    }
+
+    pub(super) async fn append_async(
+        &self,
+        events: Vec<LogEvent>,
+    ) -> Option<crate::store::Appended> {
+        let ends_run = events.iter().any(|e| matches!(e, LogEvent::RunFinished(_)));
+        self.finish_append(self.host.append_async(&self.id, events).await, ends_run)
+    }
+
+    fn finish_append(
+        &self,
+        written: crate::store::StoreResult<crate::store::Appended>,
+        ends_run: bool,
+    ) -> Option<crate::store::Appended> {
         written
             .map_err(|err| {
                 self.write_failed(&err, OnRefused::Fence);
-                // The run is over here but open in the log: only the fence's recovery settles it.
                 if ends_run {
                     self.trip_fence();
                 }
@@ -53,16 +65,10 @@ impl Actor {
             .ok()
     }
 
-    /// A write a command or the run depends on: refused while the thread is fenced, and any
-    /// failure fences it (every actor write goes through [Self::append], this, or
-    /// [Self::write_durable]). Many of these follow an engine side effect (a steer the engine
-    /// took, an answer it received), so a failed write leaves the log disagreeing with the
-    /// engine: the fence stops the thread until its recovery settles it. Not for a refused size.
     pub(super) fn write(&self, events: Vec<LogEvent>) -> Result<crate::store::Appended, Refusal> {
         self.write_with(events, false, OnRefused::Fence)
     }
 
-    /// [Self::write] flushed to disk before it returns (the send boundary `run.started`).
     pub(super) fn write_durable(
         &self,
         events: Vec<LogEvent>,
@@ -70,40 +76,35 @@ impl Actor {
         self.write_with(events, true, OnRefused::Fence)
     }
 
-    /// A command's own write with nothing done outside the log before it (queue edits): a line
-    /// the store refuses before touching the log ([crate::store::StoreError::is_refused_write])
-    /// fails the command and leaves the thread writable; a failed write still fences.
-    pub(super) fn write_command(
+    pub(super) async fn write_durable_async(
         &self,
         events: Vec<LogEvent>,
     ) -> Result<crate::store::Appended, Refusal> {
-        self.write_with(events, false, OnRefused::Refuse)
+        self.write_with_async(events, true, OnRefused::Fence).await
     }
 
-    /// A write built from the thread's current card and committed only on that card (another
-    /// task may write between the read and the write: the auto-settle sweep, a pin, a rename);
-    /// built again on the newer card otherwise. Fails like [Self::write].
-    pub(super) fn write_on_card(
+    pub(super) async fn write_command_async(
         &self,
-        build: impl Fn(&ThreadCard) -> Vec<LogEvent>,
+        events: Vec<LogEvent>,
     ) -> Result<crate::store::Appended, Refusal> {
-        self.write_on_card_with(build, OnRefused::Fence)
+        self.write_with_async(events, false, OnRefused::Refuse)
+            .await
     }
 
-    pub(super) fn write_on_card_with(
+    pub(super) async fn write_on_card_async<F>(
         &self,
-        build: impl Fn(&ThreadCard) -> Vec<LogEvent>,
-        on_refused: OnRefused,
-    ) -> Result<crate::store::Appended, Refusal> {
+        build: F,
+    ) -> Result<crate::store::Appended, Refusal>
+    where
+        F: FnMut(&ThreadCard) -> Vec<LogEvent> + Send + 'static,
+    {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
-        // The read and the append are one step under the thread's write lock: never retried,
-        // never lost to another writer (the auto-settle sweep, a pin, a rename).
-        match self.host.append_decided(&self.id, |card| build(card)) {
+        match self.host.append_decided_async(&self.id, build).await {
             Ok(Some(appended)) => Ok(appended),
             Ok(None) => Err(Refusal::new(Reason::Internal, "nothing to write")),
-            Err(err) => Err(self.write_failed(&err, on_refused)),
+            Err(err) => Err(self.write_failed(&err, OnRefused::Fence)),
         }
     }
 
@@ -120,6 +121,23 @@ impl Actor {
             self.host.append_durable(&self.id, events)
         } else {
             self.host.append(&self.id, events)
+        };
+        written.map_err(|err| self.write_failed(&err, on_refused))
+    }
+
+    pub(super) async fn write_with_async(
+        &self,
+        events: Vec<LogEvent>,
+        durable: bool,
+        on_refused: OnRefused,
+    ) -> Result<crate::store::Appended, Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        let written = if durable {
+            self.host.append_durable_async(&self.id, events).await
+        } else {
+            self.host.append_async(&self.id, events).await
         };
         written.map_err(|err| self.write_failed(&err, on_refused))
     }

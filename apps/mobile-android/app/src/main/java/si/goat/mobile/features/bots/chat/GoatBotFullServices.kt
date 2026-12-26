@@ -42,6 +42,10 @@ interface GoatBotFullService {
     suspend fun answerQuestionFreeform(messageId: String, text: String): M4CResult<GoatBotFullSnapshot> =
         sendMessage(text)
 
+    /** Answers all questions of one request together. The answers go by question id, each with the values of its options or the person's own words. */
+    suspend fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("answerQuestionForm"))
+
     /** Persists the user's visit/read cursor for the active bot conversation (`S1-02`). */
     suspend fun markVisited(threadId: String, visitedAtMillis: Long) {}
 

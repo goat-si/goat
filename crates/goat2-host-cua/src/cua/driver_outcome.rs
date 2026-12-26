@@ -671,6 +671,131 @@ fn activation_proven(reply: &Map<String, Value>) -> bool {
             .is_some_and(|code| code.starts_with("bring_to_front_") && code.ends_with("_verified"))
 }
 
+fn active_sheet_is_well_formed(sheet: Option<&Value>) -> bool {
+    let Some(sheet) = sheet.and_then(Value::as_object) else {
+        return false;
+    };
+    let pid = sheet.get("pid").and_then(Value::as_u64).unwrap_or(0);
+    let window = sheet.get("window_id").and_then(Value::as_u64).unwrap_or(0);
+    let parent = sheet
+        .get("parent_window_id")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    pid > 0 && window > 0 && parent > 0 && window != parent
+}
+
+/// Validates the sheet metadata after the driver has replied. goat.7 includes an explicit
+/// `effect: "confirmed"`, so this check cannot live only in `normalize_driver_effect`.
+pub(crate) fn sanitize_bring_to_front_envelope(
+    envelope: &mut Value,
+    bound_pid: u64,
+    bound_window_id: u64,
+) -> bool {
+    let Some(structured) = envelope
+        .get_mut("result")
+        .and_then(Value::as_object_mut)
+        .and_then(|result| result.get_mut("structuredContent"))
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    let code = structured
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let verified_code = code.starts_with("bring_to_front_") && code.ends_with("_verified");
+    let with_sheet_code = code == "bring_to_front_exact_window_verified_with_sheet";
+    let explicit_effect = structured
+        .get("effect")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if matches!(explicit_effect.as_deref(), Some("partial" | "refused")) {
+        return false;
+    }
+    let sheet = structured
+        .get("active_sheet")
+        .filter(|sheet| !sheet.is_null());
+    let sheet_valid = match sheet {
+        Some(sheet) if active_sheet_is_well_formed(Some(sheet)) => {
+            let Some(object) = sheet.as_object() else {
+                return false;
+            };
+            let window = object.get("window_id").and_then(Value::as_u64).unwrap_or(0);
+            let parent = object
+                .get("parent_window_id")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            window == bound_window_id || parent == bound_window_id
+        }
+        Some(_) => false,
+        None => !with_sheet_code,
+    };
+    let identity_valid = verified_code || with_sheet_code;
+    let activation_valid = if with_sheet_code {
+        structured.get("status").and_then(Value::as_str) == Some("activated")
+            && structured.get("activated") == Some(&Value::Bool(true))
+            && structured.get("pid").and_then(Value::as_u64) == Some(bound_pid)
+            && structured.get("window_id").and_then(Value::as_u64) == Some(bound_window_id)
+    } else if verified_code {
+        structured
+            .get("status")
+            .is_none_or(|status| status.as_str() == Some("activated"))
+            && structured
+                .get("activated")
+                .is_none_or(|activated| activated == &Value::Bool(true))
+            && structured
+                .get("pid")
+                .is_none_or(|pid| pid.as_u64() == Some(bound_pid))
+            && structured
+                .get("window_id")
+                .is_none_or(|window| window.as_u64() == Some(bound_window_id))
+    } else {
+        explicit_effect.as_deref() == Some("confirmed")
+            && structured.get("activated") == Some(&Value::Bool(true))
+    };
+    let effect_valid = if with_sheet_code {
+        explicit_effect.as_deref() == Some("confirmed")
+    } else {
+        explicit_effect
+            .as_deref()
+            .is_none_or(|effect| effect == "confirmed")
+    };
+    if identity_valid && activation_valid && effect_valid && sheet_valid {
+        return false;
+    }
+    if let Some(effect) = structured.get("effect").cloned() {
+        structured.insert("driver_effect".into(), effect);
+    }
+    structured.insert("effect".into(), Value::String("unverifiable".into()));
+    structured.insert(
+        "host_validation".into(),
+        Value::String(
+            if !identity_valid {
+                "invalid_activation_code"
+            } else if !activation_valid {
+                "invalid_activation_identity"
+            } else if with_sheet_code && explicit_effect.as_deref() != Some("confirmed") {
+                "missing_confirmed_effect"
+            } else {
+                "invalid_active_sheet"
+            }
+            .into(),
+        ),
+    );
+    let safety_envelope = serde_json::json!({
+        "result": {"structuredContent": structured.clone()}
+    });
+    let safety = driver_outcome_safety(Some("bring_to_front"), &safety_envelope, None);
+    structured.insert("safety".into(), safety_value(&safety));
+    true
+}
+
+pub(crate) fn active_sheet_targets_window(value: Option<&Value>, window_id: u64) -> Option<bool> {
+    let sheet = value?.get("active_sheet")?.as_object()?;
+    let window = sheet.get("window_id")?.as_u64()?;
+    Some(window == window_id)
+}
+
 /// Whether the system took a `bring_to_front` request whose result the driver could not verify, as
 /// it answers while a sheet or dialog of the app holds the focus.
 pub(crate) fn activation_accepted_unverified(tool: &str, structured: Option<&Value>) -> bool {

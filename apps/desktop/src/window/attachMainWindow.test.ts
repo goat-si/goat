@@ -219,8 +219,8 @@ describe("attachPreviewWebviews", () => {
     const win = {
       on: () => undefined,
       webContents: {
-        mainFrame: { url: "goat2://app/threads/t1" },
-        getURL: () => "goat2://app/threads/t1",
+        mainFrame: { url: "goat2-nightly://app/threads/t1" },
+        getURL: () => "goat2-nightly://app/threads/t1",
         setWindowOpenHandler(handler: (details: Record<string, unknown>) => { action: string }) {
           windowOpenHandler = handler;
         },
@@ -310,15 +310,20 @@ describe("attachPreviewWebviews", () => {
       assert.equal(redirectPrevented, true, `main window redirect must block ${blockedRedirectUrl}`);
     }
 
-    // 5. Subframe window.open from /live-visual-shell.html remains denied.
+    // 5. All window.open calls (including Electron HandlerDetails with no frame/userGesture fields) are denied cleanly
+    // without calling openExternalIfSafe (P2-8).
     const openVerdict = windowOpenHandler?.({
       url: "https://evil.example/",
       disposition: "foreground-tab",
-      userGesture: true,
-      frame: { url: "goat2://app/live-visual-shell.html" },
     });
     assert.equal(openVerdict?.action, "deny");
     assert.equal(opened.includes("https://evil.example/"), false);
+    const subframeOpenVerdict = windowOpenHandler?.({
+      url: "https://evil.example/subframe",
+      disposition: "new-window",
+    });
+    assert.equal(subframeOpenVerdict?.action, "deny");
+    assert.equal(opened.includes("https://evil.example/subframe"), false);
 
     // 6. Verify main.ts wires isAllowedSubframeUrl into attachMainWindowNavigation and createMainIpcHandlers.
     const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");

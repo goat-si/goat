@@ -58,7 +58,10 @@ public final class ThreadDetailViewModel {
 
     public internal(set) var isSending: Bool = false
     public internal(set) var isStoppingRun: Bool = false
-    public internal(set) var isStagingAttachments: Bool = false
+    /// Photos and files that are not in the draft yet. Send waits for them.
+    public var isStagingAttachments: Bool { activeStagingOperationCount > 0 || !attachmentImports.items.isEmpty }
+    /// Photos and videos the picker handed over that are still being copied.
+    let attachmentImports = ComposerAttachmentImports()
     public internal(set) var isLoadingOlderHistory: Bool = false
     public internal(set) var olderHistoryError: String?
     @ObservationIgnored var olderPages = ThreadOlderPagesState()
@@ -386,7 +389,8 @@ public final class ThreadDetailViewModel {
             && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty || !composerSecretChips.isEmpty)
             && !isSelectedModelUnavailable
             && !isSending
-            && !isStagingAttachments
+            // A queued message that is being edited keeps its own files and does not wait for those of the draft.
+            && activeStagingOperationCount == 0 && pendingAttachmentImports.isEmpty
     }
 
     /// Shows what this device saved, then the newest page. `onFirstContent` runs once, when messages first appear.
@@ -486,7 +490,7 @@ public final class ThreadDetailViewModel {
             if Self.isCancellation(error) { return }
             // The row above the composer names a failed refresh; a client without one says it here.
             if afterSave, isDetailLoaded, opening.client == nil {
-                sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
+                sendErrorMessage = GoatL10n.sourceText("Saved, but failed to refresh thread: \(error.localizedDescription)")
             }
             noteOpenFailure(error)
         }

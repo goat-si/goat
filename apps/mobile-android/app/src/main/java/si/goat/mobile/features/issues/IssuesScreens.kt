@@ -1,5 +1,7 @@
 package si.goat.mobile.features.issues
 
+import androidx.compose.ui.platform.LocalContext
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.activity.compose.BackHandler
 import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.features.prs.activity.PullRequestMarkdownText
@@ -482,7 +484,8 @@ internal fun IssueDetailScreen(
                             }
                             if (detail.url.startsWith("https://") || detail.url.startsWith("http://")) {
                                 val browser = LocalUriHandler.current
-                                OutlinedButton(onClick = { runCatching { browser.openUri(detail.url) } }) {
+                                val context = LocalContext.current
+                                OutlinedButton(onClick = { RichContentWebLinks.openBrowserOrSay(context, browser, detail.url) }) {
                                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Text(stringResource(R.string.b25_open_in_browser), color = colors.foreground, modifier = Modifier.padding(start = 6.dp))
                                 }

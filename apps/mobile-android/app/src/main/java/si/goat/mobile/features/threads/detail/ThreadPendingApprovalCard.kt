@@ -209,11 +209,12 @@ internal fun PendingActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     fullWidth: Boolean = false,
+    maxLines: Int = 1,
 ) {
     if (primary) {
-        GoatPrimaryButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth)
+        GoatPrimaryButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth, maxLines = maxLines)
     } else {
-        GoatPillButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth)
+        GoatPillButton(text = label, onClick = onClick, modifier = modifier, enabled = enabled, fullWidth = fullWidth, maxLines = maxLines)
     }
 }
 

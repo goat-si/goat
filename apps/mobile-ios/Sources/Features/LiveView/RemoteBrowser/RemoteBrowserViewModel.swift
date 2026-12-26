@@ -60,6 +60,8 @@ public final class RemoteBrowserViewModel {
     }
 
     public var textDraft = ""
+    /// Unsent text at the start of the field, so the next one that fails goes behind it.
+    @ObservationIgnored var returnedText = ""
     public internal(set) var diagnostics: [String] = []
     public internal(set) var blockedActionCount = 0
     public internal(set) var droppedStaleFrameCount = 0

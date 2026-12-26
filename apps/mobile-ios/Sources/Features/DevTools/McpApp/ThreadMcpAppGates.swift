@@ -24,7 +24,7 @@ struct ThreadMcpAppGates {
         guard !readOnly else { return }
         let bytes = try JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys])
         guard let detail = String(data: bytes, encoding: .utf8) else { throw ThreadMcpAppHostRefusal(message: "Invalid arguments.") }
-        try await ask("Allow \(server) to run \(title ?? name)?", detail: detail, action: "Allow")
+        try await ask(GoatL10n.sourceText("Allow \(server) to run \(title ?? name)?"), detail: detail, action: GoatL10n.sourceText("Allow"))
     }
 
     func authorizeLink(_ text: String) async throws -> URL? {
@@ -35,17 +35,17 @@ struct ThreadMcpAppGates {
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else {
             throw ThreadMcpAppHostRefusal(message: "The link could not be opened.")
         }
-        try await ask("Open a link from \(server)?", detail: text, action: "Open")
+        try await ask(GoatL10n.sourceText("Open a link from \(server)?"), detail: text, action: GoatL10n.sourceText("Open"))
         return url
     }
 
     func authorizeMessage(_ text: String, binding: String, currentBinding: @MainActor () -> String?) async throws {
-        try await ask("Send this message from \(server)?", detail: text, action: "Send")
+        try await ask(GoatL10n.sourceText("Send this message from \(server)?"), detail: text, action: GoatL10n.sourceText("Send"))
         guard currentBinding() == binding else { throw ThreadMcpAppHostRefusal(message: "The conversation changed. Try again.") }
     }
 
     func authorizeDownload(names: [String]) async throws {
-        try await ask("Save a file from \(server)?", detail: names.joined(separator: ", "), action: "Save")
+        try await ask(GoatL10n.sourceText("Save a file from \(server)?"), detail: names.joined(separator: ", "), action: GoatL10n.sourceText("Save"))
     }
 
     func checkDownloadSize(_ count: Int, name: String) throws {

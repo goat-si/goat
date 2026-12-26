@@ -319,7 +319,7 @@ pub(super) async fn upload_script_content<T: SshTransport + ?Sized>(
 ) -> Result<(), String> {
     let temp = LocalTempFile::create_with_contents(script_content)?;
     transport
-        .upload_file(host, temp.path(), remote_script_path, transfer_timeout)
+        .upload_own_file(host, temp.path(), remote_script_path, transfer_timeout)
         .await
         .map_err(|e| format!("failed to upload installer script: {e}"))
 }

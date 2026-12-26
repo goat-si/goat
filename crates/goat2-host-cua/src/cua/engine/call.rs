@@ -341,12 +341,21 @@ impl CuaAppEngine {
             inner
                 .foreground_window_leases
                 .retain(|(t, _, _)| t != &ctx.thread);
-            if inner.foreground_ended.len() >= 4096 {
-                inner.foreground_ended.clear();
+            // A run that has the foreground from full access alone gives up no approval: it may still
+            // get one, for a saved secret.
+            if self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
+                || !self
+                    .desk
+                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                    .await
+            {
+                if inner.foreground_ended.len() >= 4096 {
+                    inner.foreground_ended.clear();
+                }
+                inner
+                    .foreground_ended
+                    .insert((ctx.thread.clone(), ctx.run_id.clone()));
             }
-            inner
-                .foreground_ended
-                .insert((ctx.thread.clone(), ctx.run_id.clone()));
             if let Some(target) = cursor_target.as_ref() {
                 self.hide_cursor_target(target, CursorHideReason::Ended);
             }
@@ -463,6 +472,9 @@ impl CuaAppEngine {
                 let window_id = ctx.binding.map(|binding| binding.window_id);
                 let person_inputs = self.window_yield.person_inputs();
                 let mut reply = self.observe(inner, &ctx, &args, false).await?;
+                if Self::result_names_sheet(&reply.value) {
+                    self.invalidate_foreground_lease(inner, &ctx);
+                }
                 // A person who used the window meanwhile may have changed it without a notification.
                 if answered_from_notifications(&reply.value)
                     && (self.refuse_window_yield(window_id).is_err()
@@ -487,6 +499,9 @@ impl CuaAppEngine {
                     .refuse_window_yield(ctx.binding.map(|binding| binding.window_id))
                     .is_err();
                 let reply = self.observe(inner, &ctx, &args, true).await?;
+                if Self::result_names_sheet(&reply.value) {
+                    self.invalidate_foreground_lease(inner, &ctx);
+                }
                 // A picture lets input go on after a person used the window, but places nothing anew.
                 if used_by_person
                     && let Some(bound) =

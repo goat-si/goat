@@ -253,7 +253,7 @@ extension LiveGoatCoreClient {
                 return nil
             }
             guard let directEnvID else {
-                throw GoatCoreError.rpcFailure(message: "\(operation) requires direct pairing with that host.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("\(operation) requires direct pairing with that host."))
             }
             return (directEnvID, resolved.wireThreadID)
         }

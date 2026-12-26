@@ -648,8 +648,8 @@ impl CuaAppEngine {
         normalized_args: &Map<String, Value>,
         args_map: &Map<String, Value>,
         forwarding_opts: &crate::cua::desktop::bound::InputForwardingOptions,
-        foreground_granted: bool,
-        active_foreground_lease: bool,
+        mut foreground_granted: bool,
+        mut active_foreground_lease: bool,
         driver_version: &str,
     ) -> Result<(InputDispatch, Option<&'static str>, Option<String>), AppError> {
         let initial_clipboard_intent = inner.clipboard_intent;
@@ -667,6 +667,16 @@ impl CuaAppEngine {
         let InputDispatch::PassThroughRefusal(refused) = first else {
             return Ok((first, None, None));
         };
+        let refusal_code = refused
+            .value
+            .get("refusal")
+            .and_then(|value| value.get("refusalCode"))
+            .and_then(Value::as_str);
+        if matches!(refusal_code, Some("window_not_key" | "panel_key_not_bound")) {
+            self.invalidate_foreground_lease(inner, ctx);
+            active_foreground_lease = false;
+            foreground_granted = false;
+        }
         if inner.batch_step.is_none()
             && !self.is_emergency_stopped()
             && !self.pause().is_paused()
@@ -746,6 +756,16 @@ impl CuaAppEngine {
             )
             .await?;
         if let InputDispatch::PassThroughRefusal(refused_after_stale) = second {
+            let refusal_code = refused_after_stale
+                .value
+                .get("refusal")
+                .and_then(|value| value.get("refusalCode"))
+                .and_then(Value::as_str);
+            if matches!(refusal_code, Some("window_not_key" | "panel_key_not_bound")) {
+                self.invalidate_foreground_lease(inner, ctx);
+                active_foreground_lease = false;
+                foreground_granted = false;
+            }
             if inner.batch_step.is_none()
                 && !self.is_emergency_stopped()
                 && !self.pause().is_paused()

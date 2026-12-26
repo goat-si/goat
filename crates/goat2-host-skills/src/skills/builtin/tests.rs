@@ -801,3 +801,26 @@ fn a_capability_update_keeps_to_the_sessions_skill_limits() {
 }
 
 include!("os_and_parity_tests.rs");
+
+#[test]
+fn both_guides_route_local_capture_to_goat() {
+    let browser = browser_skill_md(|_| true);
+    for guide in [browser.as_str(), SCREEN_CODE_SKILL_MD] {
+        for phrase in [
+            "local HTML",
+            "Playwright or Puppeteer",
+            "delegated briefs",
+            "temporary `HOME`",
+            "task.create",
+            "width: 1440, height: 900",
+            "width: 390, height: 844, deviceScaleFactor: 2, isMobile: true",
+            "includeImage: false",
+        ] {
+            assert!(guide.contains(phrase), "{phrase}");
+        }
+        assert!(!guide.contains("fails twice"));
+    }
+    let core = browser_skill_core(|_| true);
+    assert!(core.contains("all page renders") && core.contains("child briefs"));
+    assert!(!core.contains("failed twice"));
+}

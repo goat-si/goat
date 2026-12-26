@@ -13,11 +13,14 @@
 //! - `keeper` collects what one program needs unchanged, with the packages of Homebrew. `libraries` finds the libraries that a
 //!   program loads, `binary` reads their names, and `loader_cache` reads the cache in which Linux finds them.
 //! - `eligibility` answers for one session, and later says whether its fence holds.
-//! - `running` lists what runs behind the fence, for as long as this process lives.
+//! - `servers` puts the MCP servers from GOAT's settings behind the fence in sessions that are not.
+//! - `running` lists what runs behind the fence, for as long as this process lives. `background` finds what agents
+//!   left running, which no list has.
 //!
-//! While the setting is off, or [VAULT_FENCE_READY] is false, nothing here makes a folder or starts a program, and every
+//! While the setting is off, or [VAULT_FENCE_OFFERED] is false, nothing here makes a folder or starts a program, and every
 //! answer is the one GOAT gives without a fence.
 
+mod background;
 mod binary;
 mod compiled;
 mod eligibility;
@@ -35,6 +38,7 @@ mod reach;
 #[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod records;
 mod running;
+mod servers;
 mod switch;
 mod tools;
 
@@ -49,19 +53,21 @@ pub use goat2_engine_api::vault_fence::{
 };
 pub use goat2_sandbox::{FenceStatus, FenceUnavailable};
 pub use policy::mcp_cache_folder;
+pub use servers::{FencedServers, fence_servers, has_fenced_servers};
 pub use switch::{current, is_offered, serve, start_early};
 #[cfg(any(test, feature = "test-support"))]
 pub use {
     compiled::Compile,
     fence::FenceConfig,
-    records::HostEnv,
+    records::{HostEnv, HostFolders},
     running::Running,
     switch::{ThreadVaultFence, vault_fence_for_this_thread},
 };
 
-/// Whether this build may put agents behind the fence. It becomes true with the last part of the feature. Until then the
-/// setting has no effect.
-pub const VAULT_FENCE_READY: bool = false;
+/// Whether the fence is finished.
+const VAULT_FENCE_READY: bool = true;
+/// Whether this build may put agents behind the fence. Without it the setting has no effect. There is none on Windows.
+pub const VAULT_FENCE_OFFERED: bool = VAULT_FENCE_READY && cfg!(unix);
 
 #[cfg(all(test, unix))]
 mod tests;

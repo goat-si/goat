@@ -2,6 +2,10 @@ import SwiftUI
 
 /// Form sheet (0.75 detent) for requesting or removing PR reviewers (`GoatRoute.pullRequestReviewers`).
 public struct PullRequestReviewersView: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
@@ -87,15 +91,15 @@ public struct PullRequestReviewersView: View {
             contentBody
         }
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle("Request review")
+        .navigationTitle(localized("Request review"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .modifier(ConditionalSearchableModifier(enabled: listCandidatesEnabled, text: $query, prompt: "Search reviewers"))
+        .modifier(ConditionalSearchableModifier(enabled: listCandidatesEnabled, text: $query, prompt: localized("Search reviewers")))
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 1) {
-                    Text("Request review")
+                    Text(localized("Request review"))
                         .font(GoatTokens.Typography.rowTitle)
                         .foregroundStyle(palette.foreground.color)
                     Text(PullRequestNumberFormatting.targetSubtitle(number: target.number, repository: target.repository))
@@ -111,7 +115,7 @@ public struct PullRequestReviewersView: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.icon.color)
                 }
-                .accessibilityLabel("Close reviewers")
+                .accessibilityLabel(localized("Close reviewers"))
             }
         }
         .presentationDetents([.fraction(0.75), .large])
@@ -128,7 +132,7 @@ public struct PullRequestReviewersView: View {
     @ViewBuilder
     private var contentBody: some View {
         if isLoading && detail == nil {
-            GoatLoadingSkeletonView(label: "Loading reviewers…", rowCount: 4)
+            GoatLoadingSkeletonView(label: localized("Loading reviewers…"), rowCount: 4)
         } else if let loadError, detail == nil {
             GoatErrorStateView(
                 title: GoatL10n.sourceText("Couldn't load reviewers"),
@@ -151,7 +155,7 @@ public struct PullRequestReviewersView: View {
                 if isSearching {
                     HStack(spacing: 8) {
                         ProgressView().tint(palette.primary.color)
-                        Text("Searching reviewers…")
+                        Text(localized("Searching reviewers…"))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -161,11 +165,11 @@ public struct PullRequestReviewersView: View {
                     GoatEmptyStateView(
                         symbolName: "person.2",
                         title: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? "No reviewer candidates"
-                            : "No matching reviewers",
+                            ? localized("No reviewer candidates")
+                            : localized("No matching reviewers"),
                         subtitle: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? "No suggested reviewers were returned for this repository."
-                            : "Try searching by another username or team."
+                            ? localized("No suggested reviewers were returned for this repository.")
+                            : localized("Try searching by another username or team.")
                     )
                 } else {
                     VStack(spacing: 0) {
@@ -184,8 +188,8 @@ public struct PullRequestReviewersView: View {
                 if isTruncated {
                     Text(
                         searchCandidatesEnabled
-                            ? "The provider has more reviewers than are listed here. Search to find them."
-                            : "The provider has more reviewers than it returned. Find additional reviewers on the provider."
+                            ? localized("The provider has more reviewers than are listed here. Search to find them.")
+                            : localized("The provider has more reviewers than it returned. Find additional reviewers on the provider.")
                     )
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
@@ -211,7 +215,7 @@ public struct PullRequestReviewersView: View {
                         .font(GoatTokens.Typography.rowTitle)
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
-                    Text(candidate.isTeam ? "\(candidate.login) · Team" : candidate.login)
+                    Text(candidate.isTeam ? localized("\(candidate.login) · Team") : candidate.login)
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
@@ -221,7 +225,7 @@ public struct PullRequestReviewersView: View {
                     ProgressView().tint(palette.primary.color)
                 } else if candidate.isRequested {
                     HStack(spacing: 5) {
-                        Text("Requested")
+                        Text(localized("Requested"))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                         Image(systemName: "checkmark")
@@ -250,11 +254,11 @@ public struct PullRequestReviewersView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 statusMessages
-                Text("Enter a reviewer username or identifier.")
+                Text(localized("Enter a reviewer username or identifier."))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
 
-                TextField("Reviewer login or ID", text: $manualLogin)
+                TextField(localized("Reviewer login or ID"), text: $manualLogin)
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foreground.color)
                     .textFieldStyle(.plain)
@@ -267,7 +271,7 @@ public struct PullRequestReviewersView: View {
                     .goatCardStyle(palette)
 
                 GoatPrimaryButton(
-                    isManualBusy ? "Submitting…" : "Request review",
+                    isManualBusy ? localized("Submitting…") : localized("Request review"),
                     systemImage: "person.badge.plus",
                     isFullWidth: true,
                     isDisabled: !isAllowed || trimmed.isEmpty || isManualBusy
@@ -276,7 +280,7 @@ public struct PullRequestReviewersView: View {
                 }
 
                 GoatSecondaryButton(
-                    "Remove review request",
+                    localized("Remove review request"),
                     systemImage: "person.badge.minus",
                     isDestructive: true,
                     isFullWidth: true,
@@ -393,8 +397,8 @@ public struct PullRequestReviewersView: View {
             )
             coordinator.bumpRefresh(for: target)
             feedbackMessage = requested
-                ? "Requested review from \(login)."
-                : "Removed review request for \(login)."
+                ? localized("Requested review from \(login).")
+                : localized("Removed review request for \(login).")
             feedbackIsError = false
             manualLogin = ""
         } catch {
@@ -433,6 +437,10 @@ private struct ConditionalSearchableModifier: ViewModifier {
 
 /// Non-ScrollView reviewers sheet content for `ImageRenderer` headless snapshots.
 public struct PullRequestReviewersContentView: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     public let number: Int
     public let repository: String
@@ -458,7 +466,7 @@ public struct PullRequestReviewersContentView: View {
         }
         return VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Request review").font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
+                Text(localized("Request review")).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
                 Text(PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
             }
             if let readOnlyReason, !readOnlyReason.isEmpty {
@@ -471,12 +479,12 @@ public struct PullRequestReviewersContentView: View {
                         PullRequestAvatarView(login: candidate.login, avatarUrl: candidate.avatarUrl, size: 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(candidate.name ?? candidate.login).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color).lineLimit(1)
-                            Text(candidate.isTeam ? "\(candidate.login) \u{00B7} Team" : candidate.login).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                            Text(candidate.isTeam ? localized("\(candidate.login) · Team") : candidate.login).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                         }
                         Spacer(minLength: 8)
                         if candidate.isRequested {
                             HStack(spacing: 5) {
-                                Text("Requested").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                                Text(localized("Requested")).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                                 Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.icon.color)
                             }
                         } else {

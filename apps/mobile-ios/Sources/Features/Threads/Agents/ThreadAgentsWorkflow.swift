@@ -2,6 +2,16 @@ import Foundation
 
 enum ThreadAgentPhaseTone: String {
     case queued, working, failed, completed, stopped
+
+    var label: String {
+        switch self {
+        case .queued: GoatL10n.sourceText("Queued")
+        case .working: GoatL10n.sourceText("Working")
+        case .failed: GoatL10n.sourceText("Failed")
+        case .completed: GoatL10n.sourceText("Completed")
+        case .stopped: GoatL10n.sourceText("Stopped")
+        }
+    }
 }
 
 func threadAgentPhaseTone(_ phase: ThreadAgentWorkflowPhase) -> ThreadAgentPhaseTone {
@@ -23,9 +33,9 @@ func threadAgentPhaseLabel(_ phase: ThreadAgentWorkflowPhase) -> String {
 }
 
 func threadAgentPhaseAccessibilityLabel(_ phase: ThreadAgentWorkflowPhase) -> String {
-    let tone = threadAgentPhaseTone(phase).rawValue.capitalized
-    let count = threadAgentPhaseCount(phase).map { ", \($0) completed" } ?? ""
-    return "\(phase.title) phase, \(tone)\(count)"
+    let tone = threadAgentPhaseTone(phase).label
+    guard let count = threadAgentPhaseCount(phase) else { return GoatL10n.sourceText("\(phase.title) phase, \(tone)") }
+    return GoatL10n.sourceText("\(phase.title) phase, \(tone), \(count) completed")
 }
 
 /// RN threadAgentsPresentation.ts:145-176: tap toggles a phase; header picks live, failed, then last.

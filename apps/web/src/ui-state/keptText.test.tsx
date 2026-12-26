@@ -10,7 +10,7 @@ import { machineScopedClient } from "../host/machineScopedClient.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { remoteBotsClient } from "../host/remoteBotsClient.ts";
 import { OfflineTransport } from "../host/transport.ts";
-import { joinKept } from "./joinKept.ts";
+import { joinKept, leftOfKept } from "./joinKept.ts";
 import { createKeptStore, keptPlace, keptStoreOf, unlessChanged, useKeptText, type KeepText } from "./keptText.ts";
 
 let root: Root;
@@ -98,7 +98,7 @@ it("drops a sent text that was joined to an earlier one meanwhile, and nothing e
     owner.update(place, () => "earlier");
     const store = createKeptStore<unknown>();
     store.update(place, () => "sent");
-    store.moveTo(owner, joinKept);
+    store.moveTo(owner, joinKept, leftOfKept);
     expect(owner.get(place)).toBe("earlier\n\nsent");
     if (more) owner.update(place, () => more);
     store.update(place, unlessChanged<unknown>("sent"));
@@ -106,6 +106,30 @@ it("drops a sent text that was joined to an earlier one meanwhile, and nothing e
   };
   expect(send()).toBe("earlier");
   expect(send("earlier\n\nsent, and more")).toBe("earlier\n\nsent, and more");
+});
+
+it("leaves nothing of an earlier text that was all in what was sent", () => {
+  const left = (place: string, earlier: unknown, sent: unknown) => {
+    const owner = createKeptStore<unknown>(), store = createKeptStore<unknown>();
+    owner.update(place, () => earlier);
+    store.update(place, () => sent);
+    store.moveTo(owner, joinKept, leftOfKept);
+    store.update(place, unlessChanged<unknown>(sent));
+    return owner.get(place);
+  };
+  const comment = keptPlace("issue-comment", 7);
+  expect(left(comment, "same", "same")).toBeUndefined();
+  expect(left(comment, "same", "same ")).toBeUndefined();
+  expect(left(comment, "same", "same, and more")).toBeUndefined();
+  expect(left(comment, "same, and more", "same")).toBe("same, and more");
+  // The version an edit began from and the time of a routine are not text.
+  expect(left(keptPlace("artifact", null, "a"), { text: "same", base: 3 }, { text: "same", base: 4 })).toBeUndefined();
+  const issue = (repository: string, body = "same") => ({ title: "Same", body, repository: { title: repository, cwd: "/w", host: "github.com", repository } });
+  expect(left(keptPlace("new-issue", "p"), issue("acme/w"), issue("Acme/W"))).toBeUndefined();
+  // The same text for another repository was not sent there.
+  expect(left(keptPlace("new-issue", "p"), issue("acme/open"), issue("acme/w"))).toEqual(issue("acme/open"));
+  // What has no text of its own can still hold a choice.
+  expect(left(keptPlace("inbox-answer", null, "t", "r"), { optionId: "yes", text: "" }, { optionId: null, text: "sent" })).toEqual({ optionId: "yes", text: "" });
 });
 
 it("treats a page scoped to another machine as the same session", () => {

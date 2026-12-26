@@ -10,7 +10,7 @@ extension LiveGoatCoreClient {
         let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
         _ = try requireDeviceSocket(for: target.transportEnvironmentID)
         guard let obj = try await performDeviceHttpJSON(environmentID: target.transportEnvironmentID, method: "GET", path: "/api/device/state") else {
-            throw DevicePreviewError.transport("Device preview is not available on this paired phone connection.")
+            throw DevicePreviewError.transport(GoatL10n.sourceText("Device preview is not available on this paired phone connection."))
         }
         let snap = Self.parseDeviceServiceSnapshot(obj, requestedThreadID: threadID, rawThreadID: target.rawThreadID)
         frames.livePreview.recordDeviceSnapshot(environmentID: target.transportEnvironmentID, devices: snap.devices)
@@ -46,7 +46,7 @@ extension LiveGoatCoreClient {
                         if isPhysicalIos { frame = try await self.fetchPhysicalIosFrame(environmentID: envID, deviceID: deviceID, nextSeq: seq) }
                         else if let hubFrame = try await self.fetchDeviceHubProxyFrame(environmentID: envID, hostID: hostID, deviceID: deviceID, platform: platform, nextSeq: seq) { frame = hubFrame }
                         else if state.hasOpenHubSession || state.isHubProbePending { try? await Task.sleep(for: .milliseconds(intervalMs)); continue }
-                        else { throw DevicePreviewError.transport("Device streaming is not available on this paired phone connection.") }
+                        else { throw DevicePreviewError.transport(GoatL10n.sourceText("Device streaming is not available on this paired phone connection.")) }
                         if consecutiveErrors > 0, hasFrame { continuation.yield(.stalled(nil)) }
                         consecutiveErrors = 0
                         if !hasFrame {
@@ -279,21 +279,21 @@ extension LiveGoatCoreClient {
     public func devicePreviewRetryHost(environmentID: String?, hostID: String) async throws {
         let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID); _ = try requireDeviceSocket(for: envID)
         guard (try await performDeviceHttpJSON(environmentID: envID, method: "POST", path: "/api/device/list", jsonBody: ["retryHostId": hostID])) != nil else {
-            throw DevicePreviewError.transport("Device host retry is not available on this paired phone connection.")
+            throw DevicePreviewError.transport(GoatL10n.sourceText("Device host retry is not available on this paired phone connection."))
         }
     }
 
     public func devicePreviewInspectTools(environmentID: String?) async throws {
         let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID); _ = try requireDeviceSocket(for: envID)
         guard (try await performDeviceHttpJSON(environmentID: envID, method: "POST", path: "/api/device/list", jsonBody: ["inspectOnly": true])) != nil else {
-            throw DevicePreviewError.transport("Device tool inspection is not available on this paired phone connection.")
+            throw DevicePreviewError.transport(GoatL10n.sourceText("Device tool inspection is not available on this paired phone connection."))
         }
     }
 
     // MARK: - Device HTTP & Parsing Helpers
 
     private func requireDeviceSocket(for environmentID: String) throws -> String {
-        do { return try requireAttachedSocket(for: environmentID) } catch { throw DevicePreviewError.transport("Machine is not connected.") }
+        do { return try requireAttachedSocket(for: environmentID) } catch { throw DevicePreviewError.transport(GoatL10n.sourceText("Machine is not connected.")) }
     }
 
     private func sendDevicePost(environmentID: String, path: String, bodyText: String, timeoutMs: UInt64) async throws {
@@ -372,14 +372,14 @@ extension LiveGoatCoreClient {
             if let e = (obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !e.isEmpty { return e }
             if let m = (obj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty { return m }
         }
-        return "Device request failed (HTTP \(status))."
+        return GoatL10n.sourceText("Device request failed (HTTP \(status)).")
     }
 
     private static func mapDeviceError(_ error: any Error) -> DevicePreviewError {
         if let existing = error as? DevicePreviewError { return existing }
-        let msg = error.localizedDescription, lower = msg.lowercased()
+        let msg = error.localizedDescription, lower = error.englishDescription.lowercased()
         if lower.contains("unauthorized") || lower.contains("401") || lower.contains("403") { return .unauthorized }
-        if lower.contains("local_ui_only") || lower.contains("local ui only") || lower.contains("not allowed over pen") { return .transport("Device streaming is not available on this paired phone connection.") }
+        if lower.contains("local_ui_only") || lower.contains("local ui only") || lower.contains("not allowed over pen") { return .transport(GoatL10n.sourceText("Device streaming is not available on this paired phone connection.")) }
         return .transport(msg)
     }
 }

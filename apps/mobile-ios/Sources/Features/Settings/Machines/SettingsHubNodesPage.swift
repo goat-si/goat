@@ -23,12 +23,12 @@ public struct SettingsHubNodesPage: View {
                 }
 
                 if let target = model.selectedTarget {
-                    Text("Hub: \(target.label)")
+                    Text(GoatL10n.sourceText("Hub: \(target.label)", locale: effectiveLocale))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                 }
 
-                if let emptyMessage = model.emptyOrDisconnectedMessage {
+                if let emptyMessage = model.emptyOrDisconnectedMessage(locale: effectiveLocale) {
                     Text(emptyMessage)
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -73,7 +73,7 @@ public struct SettingsHubNodesPage: View {
 
     private var hubChooserSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Choose a hub")
+            Text(GoatL10n.sourceText("Choose a hub", locale: effectiveLocale))
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
             ForEach(model.targets) { target in
@@ -86,7 +86,7 @@ public struct SettingsHubNodesPage: View {
                             Text(target.label)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(palette.foreground.color)
-                            Text(target.connected ? "Connected" : "Not connected")
+                            Text(target.connected ? GoatL10n.sourceText("Connected", locale: effectiveLocale) : GoatL10n.sourceText("Not connected", locale: effectiveLocale))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -116,10 +116,10 @@ public struct SettingsHubNodesPage: View {
         // Card 1: Hub access notice (SettingsHubNodes--default.png)
         if let access = snapshot.accessNotice {
             VStack(alignment: .leading, spacing: 6) {
-                Text(access.title)
+                Text(access.title(locale: effectiveLocale))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
-                Text(access.body(hubLabel: snapshot.hubLabel))
+                Text(access.body(hubLabel: snapshot.hubLabel, locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -127,7 +127,7 @@ public struct SettingsHubNodesPage: View {
                     Button {
                         model.scanNewQR()
                     } label: {
-                        SettingsPrimaryPillLabel(title: "Scan new QR", compact: true)
+                        SettingsPrimaryPillLabel(title: GoatL10n.sourceText("Scan new QR", locale: effectiveLocale), compact: true)
                     }
                     .buttonStyle(.plain)
                     .padding(.top, 4)
@@ -140,7 +140,7 @@ public struct SettingsHubNodesPage: View {
         }
 
         // Inline guidance text
-        Text("Add devices from the hub's Settings on desktop or web.")
+        Text(GoatL10n.sourceText("Add devices from the hub's Settings on desktop or web.", locale: effectiveLocale))
             .font(.subheadline)
             .foregroundStyle(palette.foregroundMuted.color)
             .fixedSize(horizontal: false, vertical: true)
@@ -151,12 +151,12 @@ public struct SettingsHubNodesPage: View {
                 get: { snapshot.autoJoinCloudMachines },
                 set: { next in Task { await model.setAutoJoinCloudMachines(next) } }
             )) {
-                Text("Join new cloud machines")
+                Text(GoatL10n.sourceText("Join new cloud machines", locale: effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
             }
             .tint(palette.primary.color)
-            Text("A cloud machine this hub creates joins as a Child the first time it is used: GOAT installs OpenCodex and Codex, links it, and verifies one request through Home. Off: new machines stay standalone, and linked ones stay linked.")
+            Text(GoatL10n.sourceText("A cloud machine this hub creates joins as a Child the first time it is used: GOAT installs OpenCodex and Codex, links it, and verifies one request through Home. Off: new machines stay standalone, and linked ones stay linked.", locale: effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -170,10 +170,10 @@ public struct SettingsHubNodesPage: View {
         VStack(alignment: .leading, spacing: 8) {
             switch snapshot.disposable {
             case .unsupported:
-                Text("Attach disposable machines")
+                Text(GoatL10n.sourceText("Attach disposable machines", locale: effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
-                Text("Update GOAT on this hub to attach disposable machines.")
+                Text(GoatL10n.sourceText("Update GOAT on this hub to attach disposable machines.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -182,7 +182,7 @@ public struct SettingsHubNodesPage: View {
                     get: { enabled },
                     set: { next in Task { await model.setAttachDisposableMachines(next) } }
                 )) {
-                    Text("Attach disposable machines")
+                    Text(GoatL10n.sourceText("Attach disposable machines", locale: effectiveLocale))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                 }
@@ -198,7 +198,7 @@ public struct SettingsHubNodesPage: View {
                         Text("\(machine.name) · \(machine.message)")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
-                        Text(machine.stillInPen ? "\(machine.ownerLabel) · Still in Pen" : machine.ownerLabel)
+                        Text(machine.stillInPen ? GoatL10n.sourceText("\(machine.ownerLabel) · Still in Pen", locale: effectiveLocale) : machine.ownerLabel)
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -209,7 +209,7 @@ public struct SettingsHubNodesPage: View {
                 Button {
                     Task { await model.refreshDisposableMachines() }
                 } label: {
-                    SettingsOutlinedPillLabel(title: "Refresh machines", compact: true)
+                    SettingsOutlinedPillLabel(title: GoatL10n.sourceText("Refresh machines", locale: effectiveLocale), compact: true)
                 }
                 .buttonStyle(.plain)
             }
@@ -226,12 +226,12 @@ public struct SettingsHubNodesPage: View {
                     get: { connectProxy },
                     set: { next in Task { await model.setConnectProxy(next) } }
                 )) {
-                    Text("Allow GOAT Connect devices to reach hub devices")
+                    Text(GoatL10n.sourceText("Allow GOAT Connect devices to reach hub devices", locale: effectiveLocale))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                 }
                 .tint(palette.primary.color)
-                Text("Routes device traffic through this hub for paired GOAT Connect clients.")
+                Text(GoatL10n.sourceText("Routes device traffic through this hub for paired GOAT Connect clients.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -243,7 +243,7 @@ public struct SettingsHubNodesPage: View {
 
         // Unsupported hub device list vs Check all
         if !snapshot.supportsDeviceList {
-            Text("This hub runs an older GOAT without a device list. Update GOAT on the hub to manage its devices here.")
+            Text(GoatL10n.sourceText("This hub runs an older GOAT without a device list. Update GOAT on the hub to manage its devices here.", locale: effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -251,7 +251,7 @@ public struct SettingsHubNodesPage: View {
             Button {
                 Task { await model.checkAll() }
             } label: {
-                SettingsOutlinedPillLabel(title: model.checkingAll ? "Checking…" : "Check all", compact: true)
+                SettingsOutlinedPillLabel(title: model.checkingAll ? GoatL10n.sourceText("Checking…", locale: effectiveLocale) : GoatL10n.sourceText("Check all", locale: effectiveLocale), compact: true)
             }
             .buttonStyle(.plain)
             .disabled(model.checkingAll)
@@ -313,7 +313,7 @@ public struct SettingsHubNodesPage: View {
         }
 
         if snapshot.nodes.isEmpty {
-            Text(model.loading ? GoatL10n.string(.commonLoading, locale: effectiveLocale) + "…" : "No devices added yet.")
+            Text(model.loading ? GoatL10n.string(.commonLoading, locale: effectiveLocale) + "…" : GoatL10n.sourceText("No devices added yet.", locale: effectiveLocale))
                 .goatFont(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
         } else {
@@ -360,12 +360,12 @@ public struct SettingsHubNodesPage: View {
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if !node.missingCLIs.isEmpty {
-                Text("Missing tools: \(node.missingCLIs.joined(separator: ", "))")
+                Text(GoatL10n.sourceText("Missing tools: \(node.missingCLIs.joined(separator: ", "))", locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.warning.color)
             }
             if let childOptIn = node.childOptIn {
-                Toggle("Join as OpenCodex Child after each SSH setup", isOn: Binding(
+                Toggle(GoatL10n.sourceText("Join as OpenCodex Child after each SSH setup", locale: effectiveLocale), isOn: Binding(
                     get: { childOptIn },
                     set: { next in Task { await model.setChildOptIn(nodeID: node.id, enabled: next) } }
                 ))
@@ -379,7 +379,7 @@ public struct SettingsHubNodesPage: View {
                 Button {
                     Task { await model.checkNode(node.id) }
                 } label: {
-                    SettingsOutlinedPillLabel(title: "Check", compact: true)
+                    SettingsOutlinedPillLabel(title: GoatL10n.sourceText("Check", locale: effectiveLocale), compact: true)
                 }
                 .buttonStyle(.plain)
                 .disabled(busy)
@@ -426,7 +426,7 @@ public struct SettingsHubNodesPage: View {
                 Button {
                     if expanded { expandedSetupNodeIDs.remove(nodeID) } else { expandedSetupNodeIDs.insert(nodeID) }
                 } label: {
-                    Text(expanded ? "Hide setup steps" : "Show setup steps")
+                    Text(expanded ? GoatL10n.sourceText("Hide setup steps", locale: effectiveLocale) : GoatL10n.sourceText("Show setup steps", locale: effectiveLocale))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                 }
@@ -436,7 +436,7 @@ public struct SettingsHubNodesPage: View {
                         HStack {
                             Text(step.label).font(.caption).foregroundStyle(palette.foreground.color)
                             Spacer()
-                            Text(step.status.rawValue).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                            Text(GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: step.status.rawValue), locale: effectiveLocale)).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                         }
                     }
                 }

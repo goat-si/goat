@@ -86,6 +86,8 @@ type ExecResponder = Box<dyn Fn(&str, &str) -> Result<SshExecOutput, SshTranspor
 struct MockTransport {
     exec_calls: Mutex<Vec<(String, String)>>,
     uploads: Mutex<Vec<RecordedUpload>>,
+    /// Those of files that GOAT made for this.
+    own_uploads: Mutex<Vec<String>>,
     exec_queue: Mutex<VecDeque<ExecResponder>>,
 }
 
@@ -94,6 +96,7 @@ impl MockTransport {
         Self {
             exec_calls: Mutex::new(Vec::new()),
             uploads: Mutex::new(Vec::new()),
+            own_uploads: Mutex::default(),
             exec_queue: Mutex::new(VecDeque::new()),
         }
     }
@@ -187,6 +190,21 @@ impl SshTransport for MockTransport {
             bytes,
         });
         Ok(())
+    }
+
+    async fn upload_own_file(
+        &self,
+        host: &str,
+        local_path: &Path,
+        remote_path: &str,
+        timeout_duration: Duration,
+    ) -> Result<(), SshTransportError> {
+        self.own_uploads
+            .lock()
+            .unwrap()
+            .push(remote_path.to_owned());
+        self.upload_file(host, local_path, remote_path, timeout_duration)
+            .await
     }
 }
 
@@ -400,6 +418,9 @@ async fn fresh_install_from_archive_verifies_sha256_starts_service_and_waits_hea
         "/tmp/goat2-prepare.abc12345/goat2-host.tar.gz"
     );
     assert_eq!(uploads[1].bytes, b"fake-tar-gz-payload");
+    // The script lies where agents see nothing, and the artifact where the person put it.
+    let own = transport.own_uploads.lock().unwrap().clone();
+    assert_eq!(own, [uploads[0].remote_path.clone()]);
 
     let cmds = transport.exec_commands();
     assert_eq!(cmds.len(), 9);

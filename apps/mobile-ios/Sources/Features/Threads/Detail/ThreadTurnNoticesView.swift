@@ -20,42 +20,42 @@ struct ThreadTurnNoticesView: View {
             ])
         }
         if let wait = viewModel.visibleProviderWait {
-            let words = ThreadProviderWaitWords(wait, isKorean: isKorean)
+            let words = ThreadProviderWaitWords(wait, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
             ThreadTurnNoticeCard(
                 title: words.title, detail: words.detail, isError: wait.state == .exhausted,
                 actions: wait.state != .exhausted ? [] : [
-                    .init(title: isKorean ? "다시 시도" : "Retry", isBusy: state.busyAction == .retryProvider) {
+                    .init(title: GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), isBusy: state.busyAction == .retryProvider) {
                         Task { await viewModel.perform(.retryProvider) }
                     },
-                    .init(title: isKorean ? "모델 변경" : "Change model") { viewModel.isModelPickerPresented = true },
+                    .init(title: GoatL10n.sourceText("Change model", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { viewModel.isModelPickerPresented = true },
                 ]
             )
         }
         if let error = state.actionError {
             ThreadTurnNoticeCard(title: error, isError: true, actions: [
-                .init(title: isKorean ? "닫기" : "Dismiss") { state.actionError = nil },
+                .init(title: GoatL10n.sourceText("Dismiss", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { state.actionError = nil },
             ])
         }
         // The deadline passes while the screen is open, so the notice looks at the clock again every minute.
         TimelineView(.everyMinute) { context in
             if let tokens = viewModel.compactBeforeSendTokens(now: context.date) {
-                compactCard(tokens: tokens, state: state, isKorean: isKorean)
+                compactCard(tokens: tokens, state: state, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
             }
         }
     }
 
-    private func compactCard(tokens: UInt64, state: ThreadTurnControlViewState, isKorean: Bool) -> some View {
+    private func compactCard(tokens: UInt64, state: ThreadTurnControlViewState, locale: Locale) -> some View {
         let count = ThreadGoalWords.tokens(tokens)
         let keeps = state.keepsFullHistory
         let title: String = if keeps {
-            isKorean ? "다음 메시지는 기록 \(count) 토큰을 모두 유지합니다." : "Your next message keeps all \(count) tokens of history."
+            GoatL10n.sourceText("Your next message keeps all \(count) tokens of history.", locale: locale)
         } else {
-            isKorean ? "다음 메시지를 보내기 전에 기록 \(count) 토큰을 압축합니다." : "Your next message compacts \(count) tokens of history first."
+            GoatL10n.sourceText("Your next message compacts \(count) tokens of history first.", locale: locale)
         }
         return ThreadTurnNoticeCard(symbol: "arrow.down.right.and.arrow.up.left", title: title, actions: [
             .init(title: keeps
-                ? (isKorean ? "먼저 압축" : "Compact first")
-                : (isKorean ? "전체 기록 유지" : "Keep the full history")) { state.keepsFullHistory.toggle() },
+                ? GoatL10n.sourceText("Compact first", locale: locale)
+                : GoatL10n.sourceText("Keep the full history", locale: locale)) { state.keepsFullHistory.toggle() },
         ])
     }
 }
@@ -131,39 +131,44 @@ struct ThreadProviderWaitWords: Equatable {
     let detail: String
 
     init(_ wait: ThreadProviderWait, isKorean: Bool, formatTime: (Date) -> String = { $0.formatted(date: .omitted, time: .standard) }) {
+        self.init(wait, locale: Locale(identifier: isKorean ? "ko" : "en"), formatTime: formatTime)
+    }
+
+    init(_ wait: ThreadProviderWait, locale: Locale, formatTime: (Date) -> String = { $0.formatted(date: .omitted, time: .standard) }) {
         let message = wait.failureMessage ?? ""
         switch wait.state {
         case .retrying:
             title = switch wait.failureClass {
-            case "transport_error": isKorean ? "모델에 다시 연결하는 중" : "Reconnecting to the model"
-            case "usage_limit": isKorean ? "공급자가 요청 속도를 제한하고 있음" : "The provider is rate limiting"
-            case "permission_error": isKorean ? "공급자가 요청을 거부함" : "The provider refused the request"
-            default: isKorean ? "공급자 오류로 다시 시도하는 중" : "The provider is failing; retrying"
+            case "transport_error": GoatL10n.sourceText("Reconnecting to the model", locale: locale)
+            case "usage_limit": GoatL10n.sourceText("The provider is rate limiting", locale: locale)
+            case "permission_error": GoatL10n.sourceText("The provider refused the request", locale: locale)
+            default: GoatL10n.sourceText("The provider is failing; retrying", locale: locale)
             }
             var parts: [String] = []
             if let attempt = wait.attempt {
                 if let limit = wait.maxAttempts {
-                    parts.append(isKorean ? "\(limit)번 중 \(attempt)번째 시도" : "Attempt \(attempt) of \(limit)")
+                    parts.append(GoatL10n.sourceText("Attempt \(attempt) of \(limit)", locale: locale))
                 } else {
-                    parts.append(isKorean ? "\(attempt)번째 시도" : "Attempt \(attempt)")
+                    parts.append(GoatL10n.sourceText("Attempt \(attempt)", locale: locale))
                 }
             }
-            if let next = wait.nextRetryAt { parts.append(isKorean ? "다음 시도 \(formatTime(next))" : "next try at \(formatTime(next))") }
-            if let end = wait.givesUpAt { parts.append(isKorean ? "\(formatTime(end))에 중단" : "gives up at \(formatTime(end))") }
+            if let next = wait.nextRetryAt { parts.append(GoatL10n.sourceText("next try at \(formatTime(next))", locale: locale)) }
+            if let end = wait.givesUpAt { parts.append(GoatL10n.sourceText("gives up at \(formatTime(end))", locale: locale)) }
             if !message.isEmpty { parts.append(message) }
             detail = parts.joined(separator: " · ")
         case .silent:
-            title = isKorean ? "모델이 응답하지 않음" : "No response from the model"
-            let since = wait.since.map(formatTime)
-            detail = isKorean
-                ? "\(since.map { "\($0) 이후 응답이 없습니다. " } ?? "")중지를 누르면 작업이 끝납니다."
-                : "\(since.map { "Nothing since \($0). " } ?? "")Stop ends the turn."
+            title = GoatL10n.sourceText("No response from the model", locale: locale)
+            if let since = wait.since.map(formatTime) {
+                detail = GoatL10n.sourceText("Nothing since \(since). Stop ends the turn.", locale: locale)
+            } else {
+                detail = GoatL10n.sourceText("Stop ends the turn.", locale: locale)
+            }
         case .exhausted:
             title = switch wait.failureClass {
-            case "transport_error": isKorean ? "모델과의 연결이 끊어짐" : "Lost the connection to the model"
-            case "usage_limit": isKorean ? "공급자의 속도 제한이 계속됨" : "Still rate limited by the provider"
-            case "permission_error": isKorean ? "공급자가 요청을 거부함" : "The provider refused the request"
-            default: isKorean ? "공급자가 복구되지 않음" : "The provider did not recover"
+            case "transport_error": GoatL10n.sourceText("Lost the connection to the model", locale: locale)
+            case "usage_limit": GoatL10n.sourceText("Still rate limited by the provider", locale: locale)
+            case "permission_error": GoatL10n.sourceText("The provider refused the request", locale: locale)
+            default: GoatL10n.sourceText("The provider did not recover", locale: locale)
             }
             detail = message
         }

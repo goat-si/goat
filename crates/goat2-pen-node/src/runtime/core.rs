@@ -347,6 +347,7 @@ impl Core {
         s.online = online;
         if online {
             s.at_ms = now;
+            s.sightings = s.sightings.wrapping_add(1);
         }
         if !via.is_empty() {
             s.relay = via.to_owned();
@@ -355,6 +356,29 @@ impl Core {
         if changed {
             st.publish_snapshot(|s| self.snapshot_line(s));
         }
+    }
+
+    /// Marks the member with `noise_pub` offline only if it is still marked online with the exact
+    /// `seen_before` sighting count (Go's `markDialOffline`), so a newer inbound session or push
+    /// sighting is never overwritten.
+    pub fn mark_seen_offline_if_unchanged(&self, noise_pub: &str, seen_before: u64) -> bool {
+        let Some(sign_pub) = self
+            .view()
+            .member_by_noise(noise_pub)
+            .map(|m| m.sign_pub.clone())
+        else {
+            return false;
+        };
+        let mut st = self.hub.lock();
+        let Some(s) = st.seen.get_mut(&sign_pub) else {
+            return false;
+        };
+        if !s.online || s.sightings != seen_before {
+            return false;
+        }
+        s.online = false;
+        st.publish_snapshot(|s| self.snapshot_line(s));
+        true
     }
 
     /// What a peer's last session left.

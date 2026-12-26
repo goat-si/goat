@@ -24,7 +24,7 @@ public extension SettingsMemoryV2ViewModel {
             let feedback = try await handler(run.runID)
             revertedRunIDs.insert(run.runID)
             confirmRevertRunID = nil
-            var parts = ["Reverted \(feedback.restoredCount) file(s)."]
+            var parts = [GoatL10n.sourceText("Reverted \(feedback.restoredCount) file(s).")]
             if feedback.skippedTombstoned > 0 {
                 parts.append(GoatL10n.sourceText("\(feedback.skippedTombstoned) permanently forgotten item(s) stayed removed."))
             }

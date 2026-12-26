@@ -101,7 +101,12 @@ pub use child_plan::{
     check_child_plan_support, check_child_plan_support_now, child_interaction_mode,
 };
 pub(crate) use folder_status::folders_not_responding;
+use goat2_host_ports::core::disk_reader::disk_rank;
 use goat2_host_ports::core::queue_revision::QueueHoldStore;
+use goat2_host_ports::core::start_stop::refuse;
+pub use goat2_host_ports::core::start_stop::{GateState, StartGate, StartInterruptFence};
+pub(crate) use goat2_host_ports::core::start_stop::{StartInterruptGuard, StartStopCause};
+use goat2_host_ports::core::streaming_text::{STREAM_IDS, StreamingText};
 use goat2_host_service::host_process::group_rss_snapshot as read_os_group_rss_snapshot;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
 use host_options::platform_sandbox_probe;
@@ -191,7 +196,7 @@ use goat2_contracts::limits::{
 };
 use goat2_contracts::{
     BotId, BotProfile, ChildResultStatus, ContentStreamKind, ItemId, LogEvent, NotifyKind,
-    RequestId, RunId, ThreadCursor, ThreadId, ThreadKind, text::utf16_len,
+    RequestId, RunId, ThreadCursor, ThreadId, ThreadKind,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -314,70 +319,6 @@ pub struct PendingStart {
     pub(crate) phase: StartDispatchPhase,
 }
 
-/// Why a start was stopped while `begin_run` waited on it, and what its run records.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum StartStopCause {
-    /// A person's Stop: the run ends stopped by a person, and the queue is held.
-    Person,
-    /// An unmarked stop without hold (an agent's `thread.stop`, a peer's stop): stopped, by no
-    /// one recorded.
-    Stop,
-    /// `task.cancel`: the run records the cancel's reason and origin, as a cancel of a running
-    /// run does (`Msg::CancelTask`).
-    Cancel {
-        reason: Option<String>,
-        stopped_by: Option<goat2_contracts::StoppedBy>,
-    },
-}
-
-impl StartStopCause {
-    /// `run.finished` `stoppedBy` of the stopped run.
-    pub(crate) fn stopped_by(&self) -> Option<goat2_contracts::StoppedBy> {
-        match self {
-            Self::Person => Some(goat2_contracts::StoppedBy::Person),
-            Self::Stop => None,
-            Self::Cancel { stopped_by, .. } => stopped_by.clone(),
-        }
-    }
-
-    /// Whether the queue is held once the engine accepted the stopped turn, as the same stop of a
-    /// running run holds it: a person's Stop does, an unmarked stop does not, a cancel only with
-    /// an origin (`Msg::CancelTask` holds for a typed cancel). A start the engine never accepted
-    /// is always held: its inputs go back to the queue and must not start again at once.
-    pub(crate) fn holds_once_accepted(&self) -> bool {
-        match self {
-            Self::Person => true,
-            Self::Stop => false,
-            Self::Cancel { stopped_by, .. } => stopped_by.is_some(),
-        }
-    }
-
-    /// The reason a run the engine never took finishes with.
-    pub(crate) fn unstarted_reason(&self) -> String {
-        match self {
-            Self::Person | Self::Stop => "stopped".to_owned(),
-            Self::Cancel { reason, .. } => reason.clone().unwrap_or_else(|| "cancelled".to_owned()),
-        }
-    }
-
-    /// The interruption (reason, stoppedBy) an accepted run records. An unmarked stop and a
-    /// cancel without a reason record none, as `Msg::Stop` without hold and `Msg::CancelTask` on
-    /// a running run do.
-    pub(crate) fn interruption(
-        &self,
-    ) -> Option<(Option<String>, Option<goat2_contracts::StoppedBy>)> {
-        match self {
-            Self::Person => Some((None, Some(goat2_contracts::StoppedBy::Person))),
-            Self::Stop => None,
-            Self::Cancel {
-                reason: Some(reason),
-                stopped_by,
-            } => Some((Some(reason.clone()), stopped_by.clone())),
-            Self::Cancel { reason: None, .. } => None,
-        }
-    }
-}
-
 impl std::fmt::Debug for PendingStart {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingStart")
@@ -432,73 +373,6 @@ pub(crate) trait StopAnswer: Send + Sync {
     fn answered(&self) -> bool;
 }
 
-/// Counts out-of-band interrupts still on their way to the engine, per engine session (process
-/// generation) of a thread ([Runtime::start_interrupts]); each [StartInterruptGuard] counts one
-/// until dropped. Such an interrupt names no turn and reaches only its own session.
-#[derive(Clone, Default)]
-pub struct StartInterruptFence(Arc<StartInterruptFenceState>);
-
-#[derive(Default)]
-struct StartInterruptFenceState {
-    outstanding: Mutex<HashMap<u64, usize>>,
-    settled: tokio::sync::Notify,
-}
-
-impl StartInterruptFence {
-    /// Counts one interrupt to session `process_generation` until the returned guard is dropped
-    /// (delivered or abandoned).
-    pub(crate) fn arm(&self, process_generation: u64) -> StartInterruptGuard {
-        *self
-            .0
-            .outstanding
-            .lock()
-            .expect("start interrupts")
-            .entry(process_generation)
-            .or_default() += 1;
-        StartInterruptGuard {
-            fence: self.clone(),
-            process_generation,
-        }
-    }
-
-    pub(crate) fn outstanding(&self, process_generation: u64) -> usize {
-        self.0
-            .outstanding
-            .lock()
-            .expect("start interrupts")
-            .get(&process_generation)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    /// Waits until no interrupt to session process_generation is outstanding.
-    pub async fn settled(&self, process_generation: u64) {
-        loop {
-            let notified = self.0.settled.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.outstanding(process_generation) == 0 {
-                return;
-            }
-            notified.await;
-        }
-    }
-}
-
-impl std::fmt::Debug for StartInterruptFence {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let outstanding = self
-            .0
-            .outstanding
-            .lock()
-            .map(|map| map.clone())
-            .unwrap_or_default();
-        f.debug_struct("StartInterruptFence")
-            .field("outstanding", &outstanding)
-            .finish()
-    }
-}
-
 /// [Host::start_interrupts_state].
 pub(crate) enum StartInterrupts {
     Clear,
@@ -512,66 +386,6 @@ pub(crate) enum StartInterrupts {
         fence: StartInterruptFence,
         recheck_at: tokio::time::Instant,
     },
-}
-
-/// One outstanding out-of-band interrupt ([StartInterruptFence::arm]).
-pub(crate) struct StartInterruptGuard {
-    fence: StartInterruptFence,
-    process_generation: u64,
-}
-
-impl Drop for StartInterruptGuard {
-    fn drop(&mut self) {
-        let state = &self.fence.0;
-        if let Ok(mut outstanding) = state.outstanding.lock()
-            && let Some(count) = outstanding.get_mut(&self.process_generation)
-        {
-            *count -= 1;
-            if *count == 0 {
-                outstanding.remove(&self.process_generation);
-            }
-        }
-        state.settled.notify_waiters();
-    }
-}
-
-/// The binding of a starting run to the agent's GOAT calls, for engines whose
-/// EngineSession::reports_turn_started is true (E-RACE, owner waiver 2026-11-29). Until the
-/// engine's TurnStarted names this run, a call is held (bounded) instead of being counted for
-/// it: during Codex's start guard an older turn GOAT stopped can still call GOAT with the same
-/// engine-process token.
-#[derive(Debug, Clone)]
-pub struct StartGate {
-    pub run_id: RunId,
-    pub process_generation: u64,
-    pub slot: Arc<sched::RunSlot>,
-    pub state: Arc<tokio::sync::watch::Sender<GateState>>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GateState {
-    /// The start is in flight and the engine has not said the turn runs.
-    Waiting,
-    /// TurnStarted named this run: it is the active run.
-    Bound,
-    /// The start ended without the turn running (declined, refused, unknown, finished first).
-    Refused,
-}
-
-impl StartGate {
-    pub fn current(&self) -> GateState {
-        *self.state.borrow()
-    }
-}
-
-/// Waiting becomes Refused; a bound gate stays bound. True when it changed.
-fn refuse(state: &mut GateState) -> bool {
-    if *state == GateState::Waiting {
-        *state = GateState::Refused;
-        true
-    } else {
-        false
-    }
 }
 
 pub use goat2_host_engines::SigninLink;
@@ -615,83 +429,6 @@ struct LiveThread {
     last_use: u64,
 }
 
-/// Text of an unfinished item, with where its item began: the log head and the time of its first
-/// delta (a side chat places it among the parent's messages, side_chat.rs).
-///
-/// A stream is live while it is in its thread's [LiveThread::streaming]. It leaves that list
-/// BEFORE the line that ends it is appended (stream_done before the item's item.completed,
-/// stream_clear before the run's cut items and run.finished, actor.rs), so a subscriber that
-/// finds it live ([Host::live_streams]) and sends its text sends it before that line. Command and
-/// file-change output streams are never persisted (no item.completed is written for them); they
-/// only leave the live list at the run's end.
-#[derive(Clone)]
-struct StreamingText {
-    item_id: ItemId,
-    /// Host-unique ([STREAM_IDS]): what a subscriber asks [Host::live_streams] about.
-    stream: u64,
-    kind: ContentStreamKind,
-    /// The stream from `base` on: all of it, except a `command_output` item keeps its last
-    /// [goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16] units (v1 CommandOutputHub.ts).
-    text: String,
-    /// UTF-16 units of the whole stream so far: the next append's offset.
-    units: u64,
-    /// UTF-16 units dropped before `text`.
-    base: u64,
-    /// When it was last written, for the live command limit (least recently written loses its
-    /// tail).
-    written: u64,
-    after_seq: u64,
-    at: String,
-    genui_gate: Option<goat2_host_kit::genui_sanitize::GenUiStreamGate>,
-    /// Kept for a cut answer but never sent: nobody knows yet whether it is for the person
-    /// ([Runtime::run_has_person]).
-    hidden: bool,
-}
-
-/// Orders streaming writes host-wide ([StreamingText::written]).
-static STREAM_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Stream ids, host-wide and never reused while the host runs ([StreamingText::stream]).
-static STREAM_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-impl StreamingText {
-    /// Append `text` and keep a `command_output` item to its tail; returns the offset it went at.
-    fn push(&mut self, text: &str) -> u64 {
-        let offset = self.units;
-        self.text.push_str(text);
-        self.units += utf16_len(text);
-        self.written = STREAM_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if self.kind == ContentStreamKind::CommandOutput {
-            let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
-            if self.units - self.base > max + crate::util::command_tail_slack() {
-                self.base +=
-                    crate::util::keep_utf16_tail(&mut self.text, self.units - self.base, max);
-            }
-        }
-        offset
-    }
-
-    pub(super) fn gate_emit(&mut self, text: Option<&str>) -> Option<(u64, String)> {
-        let out =
-            goat2_host_kit::genui_sanitize::GenUiStreamGate::step_opt(&mut self.genui_gate, text)?;
-        Some((self.push(&out), out))
-    }
-
-    /// What a snapshot sends: at most the limit's tail, with its base.
-    fn sendable(&self) -> (u64, &str) {
-        if self.kind != ContentStreamKind::CommandOutput {
-            return (self.base, &self.text);
-        }
-        let max = goat2_contracts::limits::COMMAND_OUTPUT_TAIL_UTF16 as u64;
-        let (cut, dropped) = crate::util::utf16_tail(&self.text, self.units - self.base, max);
-        (self.base + dropped, &self.text[cut..])
-    }
-
-    fn holds_command_tail(&self) -> bool {
-        self.kind == ContentStreamKind::CommandOutput && !self.text.is_empty()
-    }
-}
-
 /// At most [goat2_contracts::limits::COMMAND_OUTPUT_LIVE_MAX] streaming `command_output` items
 /// keep a tail host-wide: past it the least recently written one drops its text (its length and
 /// base stay, so later appends keep their offsets and a snapshot starts at its end).
@@ -716,22 +453,6 @@ fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
         oldest.text.clear();
         oldest.base = oldest.units;
     }
-}
-
-fn disk_rank(
-    value: (u64, u64),
-    settings: &crate::pressure::Settings,
-) -> (crate::pressure::Level, u64) {
-    let sample = crate::pressure::Sample {
-        disk_available_bytes: Some(value.0),
-        disk_total_bytes: Some(value.1),
-        ..Default::default()
-    };
-    (
-        crate::pressure::classify(&sample, settings, 1.0).0,
-        u64::MAX
-            - ((value.0 as u128 * u64::MAX as u128 / value.1 as u128).min(u64::MAX as u128) as u64),
-    )
 }
 
 /// Child-thread wait queues, wait-mode ownership, promoted waits, reservations and registration

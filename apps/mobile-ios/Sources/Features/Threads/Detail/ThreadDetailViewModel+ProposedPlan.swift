@@ -25,6 +25,7 @@ extension ThreadDetailViewModel {
     /// execution to the host.
     @discardableResult
     public func approveProposedPlan(_ plan: ThreadProposedPlanCard) async -> Bool {
+        guard await agreesToAIData(in: aiDataFeedScope) else { return false }
         guard !isDecisionBusy(plan.planID) else { return false }
         requestKeyboardDismissal()
         sendErrorMessage = nil
@@ -41,9 +42,9 @@ extension ThreadDetailViewModel {
                 sendErrorMessage = nil
                 let message = (failureDetail?.isEmpty == false)
                     ? failureDetail!
-                    : "The host kept this thread in Plan mode. Switch to Build and try again."
+                    : GoatL10n.sourceText("The host kept this thread in Plan mode. Switch to Build and try again.")
                 sessionActionAlert = ComposerAlert(
-                    title: "Could not switch out of Plan mode",
+                    title: GoatL10n.sourceText("Could not switch out of Plan mode"),
                     message: message
                 )
                 return false
@@ -67,7 +68,7 @@ extension ThreadDetailViewModel {
             return true
         } catch {
             sessionActionAlert = ComposerAlert(
-                title: "Could not approve plan",
+                title: GoatL10n.sourceText("Could not approve plan"),
                 message: error.localizedDescription
             )
             return false
@@ -81,12 +82,13 @@ extension ThreadDetailViewModel {
         let trimmed = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             sessionActionAlert = ComposerAlert(
-                title: "Revision feedback required",
-                message: "Describe what you want changed in the plan."
+                title: GoatL10n.sourceText("Revision feedback required"),
+                message: GoatL10n.sourceText("Describe what you want changed in the plan.")
             )
             return false
         }
-        guard ComposerSecretState.shared.allowsText(trimmed, in: SecretAnswerText.scope(plan.planID, in: "plan")) else { return false }
+        guard ComposerSecretState.shared.allowsText(trimmed, in: SecretAnswerText.scope(plan.planID, in: "plan")),
+              await agreesToAIData(in: SecretAnswerText.scope(plan.planID, in: "plan")) else { return false }
         requestKeyboardDismissal()
         sendErrorMessage = nil
         inFlightDecisionIDs.insert(plan.planID)
@@ -108,7 +110,7 @@ extension ThreadDetailViewModel {
             return true
         } catch {
             sessionActionAlert = ComposerAlert(
-                title: "Could not send plan revision",
+                title: GoatL10n.sourceText("Could not send plan revision"),
                 message: error.localizedDescription
             )
             return false
@@ -124,22 +126,22 @@ extension ThreadDetailViewModel {
     ) async -> String? {
         let trimmedPath = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPath.isEmpty else {
-            sessionActionAlert = ComposerAlert(title: "Enter a workspace path", message: "")
+            sessionActionAlert = ComposerAlert(title: GoatL10n.sourceText("Enter a workspace path"), message: "")
             return nil
         }
         guard case .loaded(let detail) = loadState,
               let cwd = detail.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
               !cwd.isEmpty else {
             sessionActionAlert = ComposerAlert(
-                title: "Could not save plan",
-                message: "This thread has no workspace directory."
+                title: GoatL10n.sourceText("Could not save plan"),
+                message: GoatL10n.sourceText("This thread has no workspace directory.")
             )
             return nil
         }
         guard let workspaceOps = client as? any GoatGitAndWorkspaceOpsClientProtocol else {
             sessionActionAlert = ComposerAlert(
-                title: "Could not save plan",
-                message: "Saving files is unavailable on this host."
+                title: GoatL10n.sourceText("Could not save plan"),
+                message: GoatL10n.sourceText("Saving files is unavailable on this host.")
             )
             return nil
         }
@@ -162,13 +164,13 @@ extension ThreadDetailViewModel {
                 textFormat: nil
             )
             sessionActionAlert = ComposerAlert(
-                title: "Plan saved to workspace",
+                title: GoatL10n.sourceText("Plan saved to workspace"),
                 message: written.relativePath
             )
             return written.relativePath
         } catch {
             sessionActionAlert = ComposerAlert(
-                title: "Could not save plan",
+                title: GoatL10n.sourceText("Could not save plan"),
                 message: error.localizedDescription
             )
             return nil

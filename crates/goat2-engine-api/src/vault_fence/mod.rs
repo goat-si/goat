@@ -28,6 +28,7 @@ mod error;
 mod host_folder;
 mod launch;
 mod links;
+mod named;
 mod own_device;
 pub mod program;
 mod registry;
@@ -45,13 +46,15 @@ pub use command::{
 };
 pub use error::{FenceFailure, FenceStartError};
 pub use host_folder::{
-    HostFolder, hide_from_agents, hide_left_folders, open_host_folders, own_host_folders,
+    HostFolder, hide_from_agents, hide_left_folders, host_folder_names, host_folders_for_policy,
+    knows_all_host_folders, open_host_folders, own_host_folders,
 };
 pub use launch::{
     ProgramFence, StartedProgram, copy, open_program, open_program_blocking, refuse_unasked,
     start_program,
 };
 pub use links::leads_to;
+pub use named::{NamedFiles, TOO_MANY_SCRIPTS, files_in_settings, loaded_by_shells};
 pub use own_device::{Sender, is_from_own_device, run_as_own_device};
 pub use registry::{
     FenceDecision, FenceScope, FolderList, HostFence, InstallHold, PrivateFolder, account_refusal,

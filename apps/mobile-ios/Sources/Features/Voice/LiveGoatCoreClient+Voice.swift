@@ -87,7 +87,7 @@ public enum GoatVoiceTranscribeWire {
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(body)
         guard (200..<300).contains(status) else {
             let detail = (parsed?["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw VoiceInputError.transcriptionFailed((detail?.isEmpty == false ? detail! : "Voice transcription failed (\(status))."))
+            throw VoiceInputError.transcriptionFailed((detail?.isEmpty == false ? detail! : GoatL10n.sourceText("Voice transcription failed (\(status)).")))
         }
         guard let text = parsed?["text"] as? String else {
             throw VoiceInputError.transcriptionFailed("Voice transcription response did not include text.")
@@ -112,9 +112,9 @@ public struct RemoteEnvironmentVoiceTranscriber: VoiceAudioTranscribing {
     public func transcribe(audioURL: URL) async throws -> String {
         let data: Data
         do { data = try Data(contentsOf: audioURL) }
-        catch { throw VoiceInputError.transcriptionFailed("Could not read the voice recording.") }
-        guard !data.isEmpty else { throw VoiceInputError.transcriptionFailed("Voice recording was empty.") }
-        guard data.count <= GoatVoiceTranscribeWire.maxRawAudioBytes else { throw VoiceInputError.transcriptionFailed("Voice recording exceeds the 16 MiB limit.") }
+        catch { throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("Could not read the voice recording.")) }
+        guard !data.isEmpty else { throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("Voice recording was empty.")) }
+        guard data.count <= GoatVoiceTranscribeWire.maxRawAudioBytes else { throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("Voice recording exceeds the 16 MiB limit.")) }
         return try await client.transcribeVoiceWAV(
             environmentID: environmentID, wavData: data,
             sampleRateHz: GoatVoiceTranscribeWire.canonicalSampleRateHz,
@@ -152,13 +152,13 @@ extension LiveGoatCoreClient: GoatCoreVoiceTranscribing {
     }
 
     public func transcribeVoiceWAV(environmentID: String, wavData: Data, sampleRateHz: Int, durationMs: Double, locale: String) async throws -> String {
-        guard !wavData.isEmpty else { throw VoiceInputError.transcriptionFailed("Voice recording was empty.") }
-        guard wavData.count <= GoatVoiceTranscribeWire.maxRawAudioBytes else { throw VoiceInputError.transcriptionFailed("Voice recording exceeds the 16 MiB limit.") }
+        guard !wavData.isEmpty else { throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("Voice recording was empty.")) }
+        guard wavData.count <= GoatVoiceTranscribeWire.maxRawAudioBytes else { throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("Voice recording exceeds the 16 MiB limit.")) }
         let envID: String
         do { envID = try resolveEnvironmentID(explicit: environmentID); _ = try requireAttachedSocket(for: envID) }
-        catch { throw VoiceInputError.transcriptionFailed("Connect to the selected voice environment.") }
+        catch { throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("Connect to the selected voice environment.")) }
         guard frames.botSettings.snapshot(for: envID).canOperate(connected: true) else {
-            throw VoiceInputError.transcriptionFailed("This device does not have permission to transcribe voice on this computer.")
+            throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("This device does not have permission to transcribe voice on this computer."))
         }
         let bodyText = GoatVoiceTranscribeWire.encodeTranscribeBody(wavData: wavData, sampleRateHz: sampleRateHz, durationMs: durationMs, locale: locale)
         let req: PenHttpRequest
@@ -168,11 +168,11 @@ extension LiveGoatCoreClient: GoatCoreVoiceTranscribing {
                 headers: ["Content-Type": "application/json", "Accept": "application/json"],
                 bodyText: bodyText, timeoutMs: GoatVoiceTranscribeWire.transcribeTimeoutMs
             )
-        } catch { throw VoiceInputError.transcriptionFailed("Connect to the selected voice environment.") }
+        } catch { throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("Connect to the selected voice environment.")) }
         let response: PenHttpUploadResponse
         do { response = try await bridge.penHttpRequest(request: req) }
         catch is CancellationError { throw CancellationError() }
-        catch { throw VoiceInputError.transcriptionFailed("Voice transcription lost its connection to the environment.") }
+        catch { throw VoiceInputError.transcriptionFailed(GoatL10n.sourceText("Voice transcription lost its connection to the environment.")) }
         return try GoatVoiceTranscribeWire.parseTranscribeResponse(body: response.body, status: Int(response.status))
     }
 }
@@ -183,13 +183,13 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
     private func requireLiveVoiceScopes(for envID: String, requireRead: Bool = false, requireSettingsWrite: Bool = false) throws {
         let botSnap = frames.botSettings.snapshot(for: envID)
         guard botSnap.canOperate(connected: true) else {
-            throw LiveVoiceV2Error.permissionDenied("This device does not have permission to use Live Voice on this computer.")
+            throw LiveVoiceV2Error.permissionDenied(GoatL10n.sourceText("This device does not have permission to use Live Voice on this computer."))
         }
         if requireRead, let scopes = botSnap.scopes, !scopes.contains("orchestration:read") {
             throw LiveVoiceV2Error.permissionDenied("This device does not have orchestration:read permission for Live Voice v2.")
         }
         if requireSettingsWrite, !botSnap.canWriteSettings(connected: true) {
-            throw LiveVoiceV2Error.permissionDenied("This device does not have settings:write permission to change Live Voice providers.")
+            throw LiveVoiceV2Error.permissionDenied(GoatL10n.sourceText("This device does not have settings:write permission to change Live Voice providers."))
         }
     }
 
@@ -307,7 +307,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         if bridge is UniFFINativeClientBridge {
             let envID = try resolveAttachedLiveVoiceEnv(environmentID)
             try requireLiveVoiceScopes(for: envID, requireSettingsWrite: true)
-            throw LiveVoiceV2Error.transportUnavailable("Removing a stored BYOK key over Pen HTTP requires PenHttpMedia DELETE support; remove the key on the paired computer.")
+            throw LiveVoiceV2Error.transportUnavailable(GoatL10n.sourceText("Removing a stored BYOK key over Pen HTTP requires PenHttpMedia DELETE support; remove the key on the paired computer."))
         }
         let r = try await performLiveVoicePenHttp(environmentID: environmentID, method: "DELETE", path: LiveVoiceV2Wire.providerKeyPath(provider: provider), requireSettingsWriteScope: true)
         return try LiveVoiceV2Wire.decodeByokConfigSnapshot(body: r.body, status: Int(r.status))
@@ -363,7 +363,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
 extension CutoverGatedGoatCoreClient: GoatCoreVoiceTranscribing, GoatCoreLiveVoiceProviding {
     private func liveVoice(_ op: String) async throws -> any GoatCoreLiveVoiceProviding {
         try await ensureCutoverAllowed(operation: op)
-        guard let p = underlying as? any GoatCoreLiveVoiceProviding else { throw LiveVoiceV2Error.transportUnavailable("Live Voice client unavailable.") }
+        guard let p = underlying as? any GoatCoreLiveVoiceProviding else { throw LiveVoiceV2Error.transportUnavailable(GoatL10n.sourceText("Live Voice client unavailable.")) }
         return p
     }
     public func availableVoiceTranscriptionTargets() -> [VoiceRemoteEnvironmentTarget] {
@@ -396,7 +396,7 @@ extension CutoverGatedGoatCoreClient: GoatCoreVoiceTranscribing, GoatCoreLiveVoi
 
 extension DeferredLiveGoatCoreClient: GoatCoreVoiceTranscribing, GoatCoreLiveVoiceProviding {
     private func liveVoice() throws -> any GoatCoreLiveVoiceProviding {
-        guard let p = resolveForPenPairing() as? any GoatCoreLiveVoiceProviding else { throw LiveVoiceV2Error.transportUnavailable("Live Voice client unavailable.") }
+        guard let p = resolveForPenPairing() as? any GoatCoreLiveVoiceProviding else { throw LiveVoiceV2Error.transportUnavailable(GoatL10n.sourceText("Live Voice client unavailable.")) }
         return p
     }
     func availableVoiceTranscriptionTargets() -> [VoiceRemoteEnvironmentTarget] { (resolvedClientIfReady() as? any GoatCoreVoiceTranscribing)?.availableVoiceTranscriptionTargets() ?? [] }

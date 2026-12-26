@@ -334,9 +334,10 @@ public final class NewTaskPendingDraftList {
 
     /// The project's name from the new-task snapshot or the queued creation metadata; nil while unknown.
     public func projectTitle(for draft: NewTaskPendingDraft) -> String? {
-        projectLookup(draft.environmentId, draft.projectId)?.title
+        let title = projectLookup(draft.environmentId, draft.projectId)?.title
             ?? projectTitleLookup(draft.environmentId, draft.projectId)
             ?? draft.projectTitle
+        return title.map(newTaskShownProjectTitle)
     }
 
     public func hasProject(for draft: NewTaskPendingDraft) -> Bool {
@@ -426,14 +427,14 @@ public final class NewTaskPendingDraftList {
     @discardableResult
     public func deletePendingTask(_ draft: NewTaskPendingDraft) async -> String? {
         guard draft.canDelete, let entryID = draft.outboxEntryID, let client else {
-            return "The pending task could not be removed."
+            return GoatL10n.sourceText("The pending task could not be removed.")
         }
         do {
             try await client.cancelOutboxMessage(entryID: entryID)
         } catch {
             await refreshSubmissionStates()
             let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "The pending task could not be removed." : trimmed
+            return trimmed.isEmpty ? GoatL10n.sourceText("The pending task could not be removed.") : trimmed
         }
         pendingCreations.removeAll { $0.outboxEntryID == entryID }
         if !draft.draftId.isEmpty, store.record(draft.draftId) != nil {
@@ -455,9 +456,9 @@ public final class NewTaskPendingDraftList {
     /// or retries failed fleet draft uploads via the draft view model's `retry(attachmentId:)`.
     @discardableResult
     public func retryUpload(_ draft: NewTaskPendingDraft) async -> String? {
-        guard draft.canRetryUpload else { return "Upload could not be retried." }
+        guard draft.canRetryUpload else { return GoatL10n.sourceText("Upload could not be retried.") }
         if let entryID = draft.outboxEntryID {
-            guard let client else { return "Upload could not be retried." }
+            guard let client else { return GoatL10n.sourceText("Upload could not be retried.") }
             do {
                 _ = try await client.retryOutboxMessage(entryID: entryID)
                 if !draft.draftId.isEmpty {
@@ -468,11 +469,11 @@ public final class NewTaskPendingDraftList {
             } catch {
                 await refreshSubmissionStates()
                 let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? "Upload could not be retried." : trimmed
+                return trimmed.isEmpty ? GoatL10n.sourceText("Upload could not be retried.") : trimmed
             }
         }
         guard !draft.draftId.isEmpty, retryDraftUploadHandler(draft.draftId) else {
-            return "Upload could not be retried."
+            return GoatL10n.sourceText("Upload could not be retried.")
         }
         syncLiveDraftStatesAndReload()
         return nil

@@ -88,7 +88,7 @@ impl Actor {
         }
         combined.extend(events(self));
         self.host.running_items_clear(&self.id);
-        self.append(combined);
+        self.append_async(combined).await;
         drop(fenced);
         self.stop_wait_children(run_id);
         self.host.forget_wait_mode(run_id);
@@ -487,7 +487,8 @@ impl Actor {
         let goes_on = self.goes_on(keep_usage_limit, reason_for_report.as_deref());
         let appended = self
             .host
-            .append_with(&self.id, events, pause_selection, true)
+            .append_with_async(&self.id, events, pause_selection.cloned(), true)
+            .await
             .map_err(|err| {
                 self.write_failed(&err, OnRefused::Fence);
                 // Also for a refused line: only the fence's recovery ends this run in the log.
@@ -887,14 +888,19 @@ impl Actor {
             .host
             .has_live_child_waiter(&outcome.child_thread_id, &self.id)
         {
-            let recorded = (self.append(vec![LogEvent::ChildReported(reported.clone())])).is_some();
+            let recorded = self
+                .append_async(vec![LogEvent::ChildReported(reported.clone())])
+                .await
+                .is_some();
             if recorded && self.host.deliver_to_parent_waiters(&outcome, &self.id) {
                 return;
             }
             // The waiter went away in between: the result wakes as it would have without a wait.
             if !wakes {
                 if !recorded {
-                    let _ = self.append(vec![LogEvent::ChildReported(reported)]);
+                    let _ = self
+                        .append_async(vec![LogEvent::ChildReported(reported)])
+                        .await;
                 }
                 return;
             }
@@ -916,12 +922,16 @@ impl Actor {
             let matches_stopped_run =
                 expected_run.is_none() || expected_run == outcome.child_run_id;
             if matches_stopped_run && outcome.status == ChildResultStatus::Interrupted {
-                let _ = self.append(vec![LogEvent::ChildReported(reported)]);
+                let _ = self
+                    .append_async(vec![LogEvent::ChildReported(reported)])
+                    .await;
                 return;
             }
         }
         if !wakes {
-            let _ = self.append(vec![LogEvent::ChildReported(reported)]);
+            let _ = self
+                .append_async(vec![LogEvent::ChildReported(reported)])
+                .await;
             return;
         }
         let _ = self

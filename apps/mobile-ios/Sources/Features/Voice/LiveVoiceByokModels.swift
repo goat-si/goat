@@ -68,7 +68,7 @@ public enum LiveVoiceHearingProvider: String, Codable, Sendable, Equatable, Hash
 
     public var displayName: String {
         switch self {
-        case .local: return "Local"
+        case .local: return GoatL10n.sourceText("Local")
         case .elevenlabs: return "ElevenLabs"
         case .openai: return "OpenAI"
         case .gemini: return "Gemini"
@@ -99,8 +99,8 @@ public enum LiveVoiceSpeakingProvider: String, Codable, Sendable, Equatable, Has
 
     public var displayName: String {
         switch self {
-        case .auto: return "Auto"
-        case .device: return "Device"
+        case .auto: return GoatL10n.sourceText("Auto")
+        case .device: return GoatL10n.sourceText("Device")
         case .elevenlabs: return "ElevenLabs"
         case .openai: return "OpenAI"
         case .gemini: return "Gemini"
@@ -126,9 +126,9 @@ public enum LiveVoiceKeySource: String, Codable, Sendable, Equatable, Hashable {
 
     public var statusDescription: String {
         switch self {
-        case .vault: return "Stored in vault"
-        case .env: return "From environment"
-        case .none: return "Not configured"
+        case .vault: return GoatL10n.sourceText("Stored in vault")
+        case .env: return GoatL10n.sourceText("From environment")
+        case .none: return GoatL10n.sourceText("Not configured")
         }
     }
 }

@@ -8,6 +8,10 @@ import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.core.rpc.LiveRequestWire
 import si.goat.mobile.features.threads.ProviderApprovalDecision
+import si.goat.mobile.features.threads.answeredWith
+import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.UserInputOption
+import si.goat.mobile.features.threads.PendingUserInput
 
 @RunWith(RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [34])
@@ -27,13 +31,22 @@ class LiveRequestWireTest {
         }
     }
 
-    @Test fun answersKeepQuestionIdsAndMultipleValues() {
-        val params = LiveRequestWire.answers("t", "r", mapOf("q1" to listOf("a", "b"), "q2" to listOf("c")))
+    /** An engine reads a text from a single choice, and cancels the question when it gets a list instead. */
+    @Test fun onlyAQuestionThatTakesSeveralSendsAList() {
+        val many = UserInputQuestion("many", "", "", listOf(UserInputOption("A", "a"), UserInputOption("B", "b")), multiSelect = true)
+        val sure = UserInputQuestion("sure", "", "", listOf(UserInputOption("Yes", "true"), UserInputOption("No", "false")))
+        val request = PendingUserInput("r", listOf(many, many.copy(id = "one"), many.copy(id = "words"), many.copy(id = "single", multiSelect = false), sure))
+        val params = LiveRequestWire.answer("t", "r", request.answeredWith(mapOf(
+            "many" to listOf("a", "b"), "one" to listOf("a"), "words" to listOf("c"), "single" to listOf("b"), "sure" to listOf("false"),
+        )))
         assertEquals("answered", params.getString("outcome"))
         val answers = params.getJSONObject("answers")
-        assertEquals("a", answers.getJSONArray("q1").getString(0))
-        assertEquals("b", answers.getJSONArray("q1").getString(1))
-        assertEquals("c", answers.getJSONArray("q2").getString(0))
+        assertEquals("[\"a\",\"b\"]", answers.getJSONArray("many").toString())
+        assertEquals("[\"a\"]", answers.getJSONArray("one").toString())
+        assertEquals("c", answers.get("words"))
+        assertEquals("b", answers.get("single"))
+        assertEquals("false", answers.get("sure"))
+        assertFalse(params.has("text"))
     }
 
     @Test fun dismissUsesCancelAndFilesAreRejected() {

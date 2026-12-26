@@ -230,9 +230,9 @@ async fn a_voter_is_not_paced_before_its_silence_outlasts_any_failover() {
         let early = at.iter().filter(|t| **t <= leaderless).count();
         assert_eq!(early, 37, "every call dials for the first 18 s: {at:?}");
         let late: Vec<_> = at.iter().filter(|t| **t > leaderless).collect();
-        let cap = Duration::from_millis(RELAY.election_min_ms + 500);
+        let cap = Duration::from_millis(15_500);
         assert!(late.windows(2).all(|w| *w[1] - *w[0] <= cap), "{late:?}");
-        assert!(late.len() <= 15, "{late:?}");
+        assert!(late.len() <= 10, "{late:?}");
     }
 }
 
@@ -925,4 +925,36 @@ async fn a_panicking_dial_fails_its_callers_and_frees_its_slot() {
             assert!(next.await.unwrap().is_ok());
         }
     }
+}
+
+/// Audit #4 P0-1: after `leaderless_ms`, a silent voter must back off exponentially up to
+/// `VOTER_WAIT` (15 s) instead of redialling forever at `election_min_ms` (e.g. ~0.75-1 s on
+/// direct timings), and `retry_now` must reset the wait immediately.
+#[tokio::test(start_paused = true)]
+async fn a_silent_voter_backs_off_exponentially_past_leaderless_ms_and_resets_on_retry_now() {
+    let direct = ControlTimings::direct();
+    let rig = rig_with(direct);
+    rig.transport.set_peers(&voter());
+    let at = rig.silence(1, Duration::from_secs(120)).await;
+    let leaderless = Duration::from_millis(direct.leaderless_ms());
+    let late: Vec<_> = at.iter().copied().filter(|t| *t > leaderless).collect();
+    // On unfixed code, direct voter redials at ~1/s (~115 dials in 116s). With exponential
+    // backoff capped at 15s (1s -> 2s -> 4s -> 8s -> 15s), <= 20 dials in 116s.
+    assert!(
+        late.len() <= 20,
+        "expected exponential backoff for silent direct voter (<= 20 dials in 116s), got {}",
+        late.len()
+    );
+    let max_gap = late
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .max()
+        .unwrap_or_default();
+    assert!(
+        max_gap >= Duration::from_secs(10),
+        "expected backoff gap to grow near 15s cap, max gap was {max_gap:?}"
+    );
+    // Returning peer wakes immediately on retry_now.
+    rig.transport.retry_now(PEER);
+    assert!(rig.dials_next(1).await, "retry_now must reset voter wait");
 }

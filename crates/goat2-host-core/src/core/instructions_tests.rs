@@ -585,6 +585,24 @@ fn optional_v1_rule_gating_toggles_cleanly() {
     assert!(lanes_origin_decision.contains("escalate via `decision.request`."));
     assert!(!lanes_origin_decision.contains("request.ask"));
 
+    // Inbox: non-blocking ask guidance gates on `request.ask` and `handoff.withdraw`.
+    let inbox_ask_only = orchestration(|p| p == "request.ask");
+    assert!(inbox_ask_only.contains("- Inbox: `request.ask` `nonBlocking:true`"));
+    assert!(!inbox_ask_only.contains("handoff.withdraw"));
+    assert_rule_lines_name_only_listed_paths(&inbox_ask_only, |p| p == "request.ask");
+
+    let inbox_ask_withdraw = orchestration(|p| matches!(p, "request.ask" | "handoff.withdraw"));
+    assert!(inbox_ask_withdraw.contains("- Inbox: `request.ask` `nonBlocking:true`"));
+    assert!(inbox_ask_withdraw.contains("`handoff.withdraw` if obsolete"));
+    assert_rule_lines_name_only_listed_paths(&inbox_ask_withdraw, |p| {
+        matches!(p, "request.ask" | "handoff.withdraw")
+    });
+
+    let inbox_withdraw_only = orchestration(|p| p == "handoff.withdraw");
+    assert!(!inbox_withdraw_only.contains("- Inbox:"));
+    assert!(!inbox_withdraw_only.contains("handoff.withdraw"));
+    assert_rule_lines_name_only_listed_paths(&inbox_withdraw_only, |p| p == "handoff.withdraw");
+
     // About GOAT: docs variant only when docs.* are listed.
     let about_settings = orchestration(|p| {
         matches!(

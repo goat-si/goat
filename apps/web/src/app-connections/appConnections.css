@@ -222,6 +222,7 @@
 .ac-block-body { color: var(--fg-secondary); font-size: 14px; line-height: 21px; margin: 0; word-break: keep-all; }
 .ac-block-note { color: var(--fg-secondary); font-size: 13px; line-height: 19px; margin: 10px 0 0; word-break: keep-all; }
 .ac-block-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.ac-page > .ac-relogin-actions { margin-inline: auto; max-width: 480px; width: 100%; }
 /* A text-only button that leads its row lines up with the text above it. */
 .ac-text-action.ac-text-action:first-child { margin-inline-start: -12px; }
 

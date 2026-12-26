@@ -8,9 +8,9 @@ public enum SettingsBotAlertChoice: String, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .needsYou: "Needs you"
-        case .needsYouAndResults: "Needs you and results"
-        case .off: "Off"
+        case .needsYou: GoatL10n.sourceText("Needs you")
+        case .needsYouAndResults: GoatL10n.sourceText("Needs you and results")
+        case .off: GoatL10n.sourceText("Off")
         }
     }
 }

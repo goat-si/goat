@@ -117,7 +117,7 @@ public struct ThreadGroupRecord: Identifiable, Sendable, Equatable {
     public func displayTitle(locale: Locale = .current) -> String {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmed.isEmpty { return trimmed }
-        return GoatL10n.isKoreanLocale(locale) ? "이름 없는 그룹" : "Untitled group"
+        return GoatL10n.sourceText("Untitled group", locale: locale)
     }
 
     public func containsMember(rawThreadID: String, machineID: String? = nil) -> Bool {

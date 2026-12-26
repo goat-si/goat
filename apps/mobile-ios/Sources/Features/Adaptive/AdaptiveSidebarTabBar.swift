@@ -269,6 +269,7 @@ struct AdaptiveFloatingChromeModifier<S: InsettableShape>: ViewModifier {
 /// `NAVIGATION_TAB_ICONS` (`navigation-tabs.ts:19-24`) and `GoatSidebarTabBarView` tab symbols.
 struct AdaptiveSidebarTabBar: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
 
     let boundsWidth: CGFloat
     let boundsHeight: CGFloat
@@ -369,8 +370,10 @@ struct AdaptiveSidebarTabBar: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("New chat")
+        .accessibilityLabel(GoatL10n.string(forKey: "bots_new_chat", defaultValue: "New chat", locale: effectiveLocale))
     }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     private func isSelected(_ item: AdaptiveSidebarTabItem) -> Bool {
         if settingsOpen { return item == .settings }
@@ -387,9 +390,9 @@ struct AdaptiveSidebarTabBar: View {
 
     private func accessibilityLabel(for item: AdaptiveSidebarTabItem) -> String {
         if item == .inbox, AdaptiveSidebarTabBarMetrics.showsInboxBadge(needsYouCount: needsYouCount) {
-            return "Inbox, " + String(needsYouCount)
+            return item.title(locale: effectiveLocale) + ", " + String(needsYouCount)
         }
-        return item.title
+        return item.title(locale: effectiveLocale)
     }
 }
 
@@ -402,14 +405,8 @@ private enum AdaptiveSidebarTabItem: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
-        switch self {
-        case .bots: "Bots"
-        case .threads: "Threads"
-        case .inbox: "Inbox"
-        case .library: "Library"
-        case .settings: "Settings"
-        }
+    func title(locale: Locale) -> String {
+        workspaceTab?.localizedTitle(locale: locale) ?? GoatL10n.string(.settingsTitle, locale: locale)
     }
 
     /// `GoatSidebarTabBarView` tab symbols, inbox selected image `tray.fill`.

@@ -1709,7 +1709,7 @@
     "path": "request.ask",
     "name": "goat_ask",
     "summary": "Request a durable decision",
-    "description": "Create a question, approval, or decision request. A question can carry 1 to 4 questions with 2 to 4 options each, shown on one card. Retry with the same clientRequestId to reuse the result. Silence never approves.",
+    "description": "Create a question, approval, or decision request. A question can carry 1 to 4 questions with 2 to 4 options each, shown on one card. Pass nonBlocking: true (question or decision only) to post asynchronously to Inbox and keep working; withdraw stale asks with handoff.withdraw. Retry with the same clientRequestId to reuse the result. Silence never approves.",
     "effect": "write",
     "capability": "threads.launch",
     "requires": "thread",
@@ -1889,7 +1889,7 @@
     ],
     "idempotency": "key",
     "reconcile": "thread.read",
-    "guide": "A decision requires at least two options; recommended names one of their ids. For choices, ask kind question with questions[{id, header, question, options[{label, description}]}]; put the option you recommend first and end its label with \" (Recommended)\". End your turn after asking: the person's answer arrives as a new message. The host returns a needs_human handoff.",
+    "guide": "A decision requires at least two options; recommended names one of their ids. For choices, ask kind question with questions[{id, header, question, options[{label, description}]}]; put the option you recommend first and end its label with \" (Recommended)\". When you have independent work to continue, pass nonBlocking: true (for decision or question, never approval) to post to the user's Inbox and keep working; the reply arrives via steer if still active or a followup wake when idle. Optionally set expiresAt, and withdraw via handoff.withdraw if the ask becomes obsolete or unanswered before you finish. For blocking asks (nonBlocking omitted/false), end your turn after asking: the host returns a needs_human handoff and the person's answer arrives as a new message.",
     "annotations": {
       "idempotentHint": false,
       "openWorldHint": false
@@ -1900,6 +1900,7 @@
       "options": "Choices as {id, label, consequence}; a decision needs at least two.",
       "questions": "1 to 4 questions shown in turn on one card, each {id, header (12 characters or fewer), question, options: 2 to 4 {label, description}}.",
       "recommended": "decision: the option id you recommend.",
+      "nonBlocking": "When true (question or decision only; refused for approval), post to Inbox and keep working instead of pausing.",
       "expiresAt": "RFC 3339 time when the request closes unanswered. Expiry never approves: you are told it expired, which means no."
     }
   },
@@ -2808,8 +2809,8 @@
   {
     "path": "handoff.withdraw",
     "name": "goat_handoff_withdraw",
-    "summary": "Withdraw an open approval this thread asked for",
-    "description": "Withdraw an approval this thread asked for that a person has not answered yet. A thread holds one open approval at a time: while one is open, asking for another is refused with the open one's handoffId. Withdraw it to ask for something else, or end the turn and wait for the answer.",
+    "summary": "Withdraw an open request this thread asked for",
+    "description": "Withdraw any open unanswered request this thread opened (approval, secret, decision, or question) from the Inbox using its handoffId/requestId. Useful to clean up stale or obsolete non-blocking asks, or to replace an open approval.",
     "effect": "write",
     "requires": "thread",
     "inputSchema": {
@@ -2834,9 +2835,9 @@
       }
     ],
     "idempotencyReason": "Withdrawing ends the card once; a repeat finds it already ended and changes nothing.",
-    "guide": "Only the asking thread can withdraw its approval, and only while it is pending or opened. The card ends as cancelled by the agent, so the thread gets no wake for it and the person can no longer approve it. Computer use and browser tab requests keep their own flows and cannot be withdrawn here. An approval a person already answered stays as it is: an approved one remains usable for its change until that change succeeds once or the approval expires.",
+    "guide": "Only the asking thread can withdraw its open request (approval, secret, decision, or question), and only while it is unanswered. Pass the handoffId or requestId returned when opening it. The card ends as withdrawn by the agent, so it disappears from Inbox, the thread gets no wake for it, and the person can no longer answer it. Computer use, browser tab, and engine-owned requests keep their own flows and cannot be withdrawn here. A request a person already answered returns conflict and stays as it is.",
     "annotations": {
-      "title": "Withdraw an approval",
+      "title": "Withdraw an open request",
       "idempotentHint": true,
       "openWorldHint": false
     },

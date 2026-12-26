@@ -12,9 +12,397 @@ use goat2_client_markdown::{BlockPatch, MarkdownStream, PatchBatch};
 use super::convert::{convert_block, convert_rich_document};
 use super::types::{
     FfiMarkdownBlock, FfiMarkdownBlockPatch, FfiMarkdownDeltaResult, FfiMarkdownError,
-    FfiMarkdownParseStats, FfiMarkdownSnapshot, FfiRichMarkdownDocument, FfiRichMarkdownOptions,
-    MAX_MARKDOWN_DOCUMENT_BYTES,
+    FfiMarkdownFrontmatter, FfiMarkdownParseStats, FfiMarkdownSnapshot, FfiMarkdownSpan,
+    FfiRichMarkdownBlock, FfiRichMarkdownDocument, FfiRichMarkdownNodeKind, FfiRichMarkdownOptions,
+    FfiRichMarkdownText, MAX_MARKDOWN_DOCUMENT_BYTES,
 };
+
+struct RichSnapshotCache {
+    options: FfiRichMarkdownOptions,
+    frontmatter_settled: bool,
+    frontmatter: Option<FfiMarkdownFrontmatter>,
+    settled_byte_end: usize,
+    settled_utf16_end: u64,
+    settled_blocks: Vec<FfiRichMarkdownBlock>,
+    settled_next_id: u64,
+    cached_revision: Option<u64>,
+    cached_doc: Option<FfiRichMarkdownDocument>,
+    #[cfg(test)]
+    tail_bytes_parsed: usize,
+}
+
+impl RichSnapshotCache {
+    fn new(options: FfiRichMarkdownOptions) -> Self {
+        Self {
+            options,
+            frontmatter_settled: false,
+            frontmatter: None,
+            settled_byte_end: 0,
+            settled_utf16_end: 0,
+            settled_blocks: Vec::new(),
+            settled_next_id: 1,
+            cached_revision: None,
+            cached_doc: None,
+            #[cfg(test)]
+            tail_bytes_parsed: 0,
+        }
+    }
+}
+
+fn options_eq(a: &FfiRichMarkdownOptions, b: &FfiRichMarkdownOptions) -> bool {
+    a.mask_frontmatter == b.mask_frontmatter
+        && a.enable_details == b.enable_details
+        && a.enable_math == b.enable_math
+        && a.enable_github_alerts == b.enable_github_alerts
+}
+
+fn utf16_units(s: &str) -> u64 {
+    s.encode_utf16().count() as u64
+}
+
+fn shift_span(span: &mut FfiMarkdownSpan, byte_off: u64, utf16_off: u64) {
+    span.byte_start = span.byte_start.saturating_add(byte_off);
+    span.byte_end = span.byte_end.saturating_add(byte_off);
+    span.utf16_start = span.utf16_start.saturating_add(utf16_off);
+    span.utf16_end = span.utf16_end.saturating_add(utf16_off);
+}
+
+fn shift_rich_text(text: &mut FfiRichMarkdownText, byte_off: u64, utf16_off: u64) {
+    for run in &mut text.runs {
+        shift_span(&mut run.source, byte_off, utf16_off);
+    }
+    for link in &mut text.links {
+        shift_span(&mut link.source, byte_off, utf16_off);
+    }
+    for m in &mut text.math_ranges {
+        shift_span(&mut m.source, byte_off, utf16_off);
+    }
+}
+
+fn shift_rich_block(block: &mut FfiRichMarkdownBlock, id_off: u64, byte_off: u64, utf16_off: u64) {
+    block.id = block.id.saturating_add(id_off);
+    shift_span(&mut block.span, byte_off, utf16_off);
+    for node in &mut block.nodes {
+        shift_span(&mut node.span, byte_off, utf16_off);
+        match &mut node.kind {
+            FfiRichMarkdownNodeKind::Paragraph { text }
+            | FfiRichMarkdownNodeKind::Heading { text, .. } => {
+                shift_rich_text(text, byte_off, utf16_off);
+            }
+            FfiRichMarkdownNodeKind::ListItem { task: Some(task) } => {
+                shift_span(&mut task.marker_span, byte_off, utf16_off);
+            }
+            FfiRichMarkdownNodeKind::Table { header, rows, .. } => {
+                for cell in header {
+                    shift_span(&mut cell.span, byte_off, utf16_off);
+                    shift_rich_text(&mut cell.text, byte_off, utf16_off);
+                }
+                for row in rows {
+                    for cell in &mut row.cells {
+                        shift_span(&mut cell.span, byte_off, utf16_off);
+                        shift_rich_text(&mut cell.text, byte_off, utf16_off);
+                    }
+                }
+            }
+            FfiRichMarkdownNodeKind::Details {
+                summary_text: Some(text),
+                ..
+            } => {
+                shift_rich_text(text, byte_off, utf16_off);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn match_opening_fence(line: &[u8]) -> Option<(u8, usize)> {
+    let lead = line.iter().take_while(|&&b| b == b' ').count();
+    if lead > 3 {
+        return None;
+    }
+    let rest = &line[lead..];
+    let first = *rest.first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let count = rest.iter().take_while(|&&b| b == first).count();
+    if count < 3 {
+        return None;
+    }
+    if first == b'`' && rest[count..].contains(&b'`') {
+        return None;
+    }
+    Some((first, count))
+}
+
+fn is_closing_fence(line: &[u8], fence_char: u8, min_len: usize) -> bool {
+    let lead = line.iter().take_while(|&&b| b == b' ').count();
+    if lead > 3 {
+        return false;
+    }
+    let rest = &line[lead..];
+    let count = rest.iter().take_while(|&&b| b == fence_char).count();
+    if count < min_len {
+        return false;
+    }
+    rest[count..].iter().all(|&b| b == b' ' || b == b'\t')
+}
+
+fn trim_end_spaces_tabs(mut bytes: &[u8]) -> &[u8] {
+    while let Some(&last) = bytes.last() {
+        if last == b' ' || last == b'\t' {
+            bytes = &bytes[..bytes.len() - 1];
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn unescaped_delim_at(bytes: &[u8], pos: usize) -> bool {
+    let mut slashes = 0usize;
+    let mut i = pos;
+    while i > 0 && bytes[i - 1] == b'\\' {
+        slashes += 1;
+        i -= 1;
+    }
+    slashes.is_multiple_of(2)
+}
+
+fn contains_unescaped(bytes: &[u8], delim: &[u8; 2]) -> bool {
+    if bytes.len() < 2 {
+        return false;
+    }
+    for i in 0..=bytes.len() - 2 {
+        if &bytes[i..i + 2] == delim && unescaped_delim_at(bytes, i) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks if leading YAML frontmatter is permanently settled (either disabled, impossible from
+/// line 1, or closed with a trailing `\n` so later appends cannot invalidate the closing line).
+fn settle_frontmatter(
+    source: &str,
+    mask_frontmatter: bool,
+) -> Option<(Option<FfiMarkdownFrontmatter>, usize)> {
+    if !mask_frontmatter {
+        return Some((None, 0));
+    }
+    let bytes = source.as_bytes();
+    let start = if source.starts_with('\u{FEFF}') {
+        '\u{FEFF}'.len_utf8()
+    } else {
+        0
+    };
+    if start >= bytes.len() {
+        return None;
+    }
+    // Need a complete first line (ending in `\n`, or `\r` followed by another byte) to decide.
+    let mut i = start;
+    while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'\r' && i + 1 >= bytes.len() {
+        return None;
+    }
+    let first_line = &bytes[start..i];
+    let looks_like_opener =
+        first_line.starts_with(b"---") && first_line[3..].iter().all(|&b| b == b' ' || b == b'\t');
+    if !looks_like_opener {
+        return Some((None, 0));
+    }
+    // Wait until a closing delimiter is followed by `\n` (not at EOF where `"x"` would break it).
+    let fm = goat2_client_markdown::find_frontmatter(source)?;
+    let block_end = fm.span.byte_end as usize;
+    let body_start =
+        if bytes.get(block_end) == Some(&b'\r') && bytes.get(block_end + 1) == Some(&b'\n') {
+            block_end + 2
+        } else if bytes.get(block_end) == Some(&b'\n') {
+            block_end + 1
+        } else {
+            return None;
+        };
+    Some((Some((&fm).into()), body_start))
+}
+
+/// Computes line-start byte offsets inside `tail` where splitting `tail` is guaranteed not to
+fn line_is_unclosed_math_opener(lb: &[u8]) -> bool {
+    let lead = lb.iter().take_while(|&&b| b == b' ').count();
+    if lead > 3 {
+        return false;
+    }
+    let rest = trim_end_spaces_tabs(&lb[lead..]);
+    if let Some(after) = rest.strip_prefix(b"$$") {
+        !contains_unescaped(after, b"$$")
+    } else if let Some(after) = rest.strip_prefix(b"\\[") {
+        !contains_unescaped(after, b"\\]")
+    } else {
+        false
+    }
+}
+
+fn trim_start_spaces_tabs(mut bytes: &[u8]) -> &[u8] {
+    while let Some(&first) = bytes.first() {
+        if first == b' ' || first == b'\t' {
+            bytes = &bytes[1..];
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Returns byte offsets in `tail` that begin a new line (`tail[pos - 1] == b'\n'`) and do NOT
+/// cross an open fenced code block, an unclosed line-start HTML comment, or an unmatched
+/// display-math opener (`$$` / `\[`).
+///
+/// Closed top-level `<details>` and `MathBlock` ranges from `tail_blocks` are already matched and
+/// isolated by `details::split_details` / `math::split_display_math`, so they are jumped over
+/// cleanly (preventing false-positive `<details>`/`<!--` text in prose or inline code from
+/// blinding math tracking, and preventing empty `$$\n\n$$` pairs from prematurely clearing
+/// unclosed-opener state).
+fn safe_split_line_starts(
+    tail: &str,
+    tail_blocks: &[FfiRichMarkdownBlock],
+    enable_details: bool,
+    enable_math: bool,
+) -> std::collections::HashSet<usize> {
+    let mut safe = std::collections::HashSet::new();
+    let bytes = tail.as_bytes();
+    let opaque_ranges: Vec<(usize, usize)> = tail_blocks
+        .iter()
+        .filter_map(|b| {
+            let root = b.nodes.first()?;
+            let is_closed_opaque = matches!(
+                root.kind,
+                FfiRichMarkdownNodeKind::Details { closed: true, .. }
+                    | FfiRichMarkdownNodeKind::MathBlock { closed: true, .. }
+            );
+            is_closed_opaque.then_some((b.span.byte_start as usize, b.span.byte_end as usize))
+        })
+        .collect();
+    let mut opaque_idx = 0usize;
+    let mut pos = 0usize;
+    let mut active_fence: Option<(u8, usize)> = None;
+    let mut in_html_comment = false;
+    let mut unclosed_math_opener = false;
+
+    while pos < bytes.len() {
+        if pos > 0
+            && bytes[pos - 1] == b'\n'
+            && active_fence.is_none()
+            && !in_html_comment
+            && !unclosed_math_opener
+        {
+            safe.insert(pos);
+        }
+        let mut line_end = pos;
+        while line_end < bytes.len() && bytes[line_end] != b'\n' && bytes[line_end] != b'\r' {
+            line_end += 1;
+        }
+        let next_pos = if line_end >= bytes.len() {
+            bytes.len()
+        } else if bytes[line_end] == b'\r' && bytes.get(line_end + 1) == Some(&b'\n') {
+            line_end + 2
+        } else {
+            line_end + 1
+        };
+
+        while opaque_idx < opaque_ranges.len() && opaque_ranges[opaque_idx].1 <= pos {
+            opaque_idx += 1;
+        }
+        if let Some(&(start, end)) = opaque_ranges.get(opaque_idx)
+            && active_fence.is_none()
+            && !in_html_comment
+            && start < next_pos
+            && end > pos
+        {
+            let mut jump = end.min(bytes.len());
+            while jump < bytes.len() && bytes[jump] != b'\n' && bytes[jump] != b'\r' {
+                jump += 1;
+            }
+            pos = if jump >= bytes.len() {
+                bytes.len()
+            } else if bytes[jump] == b'\r' && bytes.get(jump + 1) == Some(&b'\n') {
+                jump + 2
+            } else {
+                jump + 1
+            };
+            continue;
+        }
+
+        let lb = &bytes[pos..line_end];
+
+        if let Some((fc, flen)) = active_fence {
+            if is_closing_fence(lb, fc, flen) {
+                active_fence = None;
+            }
+        } else if let Some(fence) = match_opening_fence(lb) {
+            active_fence = Some(fence);
+            // Per `math::split_display_math`, a fenced code block prevents any earlier unclosed
+            // `$$` / `\[` opener from matching past it.
+            unclosed_math_opener = false;
+        } else {
+            if enable_details {
+                if in_html_comment {
+                    if contains_subslice(lb, b"-->") {
+                        in_html_comment = false;
+                    }
+                } else {
+                    let trimmed = trim_start_spaces_tabs(lb);
+                    if let Some(after) = trimmed.strip_prefix(b"<!--")
+                        && !contains_subslice(after, b"-->")
+                    {
+                        in_html_comment = true;
+                    }
+                }
+            }
+            // Track unmatched display-math openers independently of HTML comments because
+            // `math::split_display_math` runs on every `DetailSegment::Markdown`. Any matched
+            // `MathBlock` was already skipped above, so any `$$` / `\[` opener line seen here
+            // is currently unmatched and could retroactively absorb future lines until closed
+            // or blocked by a fenced code block.
+            if enable_math && line_is_unclosed_math_opener(lb) {
+                unclosed_math_opener = true;
+            }
+        }
+        pos = next_pos;
+    }
+    safe
+}
+
+fn block_has_unclosed_container(block: &FfiRichMarkdownBlock) -> bool {
+    block.nodes.iter().any(|n| {
+        matches!(
+            n.kind,
+            FfiRichMarkdownNodeKind::Details { closed: false, .. }
+                | FfiRichMarkdownNodeKind::MathBlock { closed: false, .. }
+                | FfiRichMarkdownNodeKind::CodeBlock {
+                    fenced: true,
+                    fence_closed: false,
+                    ..
+                }
+        )
+    })
+}
+
+fn line_start_of(s: &str, byte_offset: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = byte_offset.min(bytes.len());
+    while i > 0 && bytes[i - 1] != b'\n' {
+        i -= 1;
+    }
+    i
+}
 
 struct SessionState {
     stream: MarkdownStream,
@@ -25,6 +413,9 @@ struct SessionState {
     committed_cache: Vec<FfiMarkdownBlock>,
     /// Cached FFI representations of the current open tail blocks.
     tail_cache: Vec<FfiMarkdownBlock>,
+    /// Incremental settled-prefix cache for `rich_snapshot` (eliminates O(N^2) reparsing during
+    /// streaming while preserving exact AST equality with `parse_rich_with_options`).
+    rich_cache: Option<RichSnapshotCache>,
 }
 
 impl SessionState {
@@ -35,6 +426,7 @@ impl SessionState {
             max_bytes,
             committed_cache: Vec::new(),
             tail_cache: Vec::new(),
+            rich_cache: None,
         }
     }
 
@@ -82,6 +474,7 @@ impl SessionState {
             match patch {
                 BlockPatch::ResetBlocks { blocks } => {
                     did_reset = true;
+                    self.rich_cache = None;
                     self.committed_cache.clear();
                     self.tail_cache.clear();
                     let converted: Vec<FfiMarkdownBlock> = blocks
@@ -166,6 +559,119 @@ impl SessionState {
             stats: self.stream.stats().into(),
         }
     }
+
+    fn build_rich_snapshot(&mut self, options: FfiRichMarkdownOptions) -> FfiRichMarkdownDocument {
+        let source = self.stream.source();
+        let revision = self.revision;
+        let reset_cache = match &self.rich_cache {
+            Some(c) => !options_eq(&c.options, &options) || source.len() < c.settled_byte_end,
+            None => true,
+        };
+        if reset_cache {
+            self.rich_cache = Some(RichSnapshotCache::new(options));
+        }
+        let cache = self
+            .rich_cache
+            .get_or_insert_with(|| RichSnapshotCache::new(options));
+        if cache.cached_revision == Some(revision)
+            && let Some(doc) = &cache.cached_doc
+        {
+            return doc.clone();
+        }
+
+        if !cache.frontmatter_settled {
+            if let Some((fm, body_start)) = settle_frontmatter(source, options.mask_frontmatter) {
+                cache.frontmatter_settled = true;
+                cache.frontmatter = fm;
+                cache.settled_byte_end = body_start;
+                cache.settled_utf16_end = utf16_units(&source[..body_start]);
+            } else {
+                #[cfg(test)]
+                {
+                    cache.tail_bytes_parsed = cache.tail_bytes_parsed.saturating_add(source.len());
+                }
+                let raw_doc =
+                    goat2_client_markdown::parse_rich_with_options(source, options.into());
+                let doc = convert_rich_document(&raw_doc);
+                cache.cached_revision = Some(revision);
+                cache.cached_doc = Some(doc.clone());
+                return doc;
+            }
+        }
+
+        let tail = &source[cache.settled_byte_end..];
+        #[cfg(test)]
+        {
+            cache.tail_bytes_parsed = cache.tail_bytes_parsed.saturating_add(tail.len());
+        }
+        let mut tail_opts: goat2_client_markdown::RichParseOptions = options.into();
+        tail_opts.mask_frontmatter = false;
+        let tail_doc = goat2_client_markdown::parse_rich_with_options(tail, tail_opts);
+        let mut tail_ffi_blocks = convert_rich_document(&tail_doc).blocks;
+
+        // Promote a prefix of tail blocks whose boundary is guaranteed immutable under future appends.
+        let mut settle_count = 0usize;
+        let mut settle_rel_end = 0usize;
+        if tail_ffi_blocks.len() >= 2 && !tail.ends_with('\r') {
+            let safe_starts = safe_split_line_starts(
+                tail,
+                &tail_ffi_blocks,
+                options.enable_details,
+                options.enable_math,
+            );
+            for k in (1..tail_ffi_blocks.len()).rev() {
+                let next_start = tail_ffi_blocks[k].span.byte_start as usize;
+                // Require the subsequent block's first line to be complete (`\n` seen).
+                if !tail.get(next_start..).is_some_and(|s| s.contains('\n')) {
+                    continue;
+                }
+                let split = line_start_of(tail, next_start);
+                let prev_end = tail_ffi_blocks[k - 1].span.byte_end as usize;
+                if split == 0 || prev_end > split || !safe_starts.contains(&split) {
+                    continue;
+                }
+                if tail_ffi_blocks[..k]
+                    .iter()
+                    .any(block_has_unclosed_container)
+                {
+                    continue;
+                }
+                settle_count = k;
+                settle_rel_end = split;
+                break;
+            }
+        }
+
+        let id_off = cache.settled_next_id.saturating_sub(1);
+        let byte_off = cache.settled_byte_end as u64;
+        let utf16_off = cache.settled_utf16_end;
+        for block in &mut tail_ffi_blocks {
+            shift_rich_block(block, id_off, byte_off, utf16_off);
+        }
+
+        if settle_count > 0 {
+            let remaining = tail_ffi_blocks.split_off(settle_count);
+            cache.settled_blocks.extend(tail_ffi_blocks);
+            cache.settled_next_id = cache.settled_next_id.saturating_add(settle_count as u64);
+            cache.settled_byte_end = cache.settled_byte_end.saturating_add(settle_rel_end);
+            cache.settled_utf16_end = cache
+                .settled_utf16_end
+                .saturating_add(utf16_units(&tail[..settle_rel_end]));
+            tail_ffi_blocks = remaining;
+        }
+
+        let mut blocks = Vec::with_capacity(cache.settled_blocks.len() + tail_ffi_blocks.len());
+        blocks.extend(cache.settled_blocks.iter().cloned());
+        blocks.extend(tail_ffi_blocks);
+
+        let doc = FfiRichMarkdownDocument {
+            frontmatter: cache.frontmatter.clone(),
+            blocks,
+        };
+        cache.cached_revision = Some(revision);
+        cache.cached_doc = Some(doc.clone());
+        doc
+    }
 }
 
 /// Incremental streaming Markdown session with monotonic `base: u64` revision tracking.
@@ -229,6 +735,7 @@ impl StreamingMarkdownSession {
     ) -> Result<(), FfiMarkdownError> {
         self.with_guard(|s| {
             s.check_size(full_text.len() as u64)?;
+            s.rich_cache = None;
             let next_rev = s.next_revision()?;
             let batch = s.stream.reset(full_text);
             s.revision = next_rev;
@@ -246,6 +753,13 @@ impl StreamingMarkdownSession {
     /// Crate-internal check for whether this session has already been finished.
     pub(crate) fn is_finished(&self) -> Result<bool, FfiMarkdownError> {
         self.with_guard(|s| Ok(s.stream.is_finished()))
+    }
+
+    /// Test probe: total tail bytes parsed by `rich_snapshot` across all calls on this session.
+    #[cfg(test)]
+    pub(crate) fn rich_snapshot_tail_bytes_parsed(&self) -> usize {
+        self.with_guard(|s| Ok(s.rich_cache.as_ref().map_or(0, |c| c.tail_bytes_parsed)))
+            .unwrap_or(0)
     }
 }
 
@@ -371,6 +885,7 @@ impl StreamingMarkdownSession {
     pub fn reset(&self, full_text: String) -> Result<FfiMarkdownSnapshot, FfiMarkdownError> {
         self.with_guard(|s| {
             s.check_size(full_text.len() as u64)?;
+            s.rich_cache = None;
             let next_rev = s.next_revision()?;
             let batch = s.stream.reset(&full_text);
             s.revision = next_rev;
@@ -397,11 +912,7 @@ impl StreamingMarkdownSession {
         &self,
         options: FfiRichMarkdownOptions,
     ) -> Result<FfiRichMarkdownDocument, FfiMarkdownError> {
-        self.with_guard(|s| {
-            let doc =
-                goat2_client_markdown::parse_rich_with_options(s.stream.source(), options.into());
-            Ok(convert_rich_document(&doc))
-        })
+        self.with_guard(|s| Ok(s.build_rich_snapshot(options)))
     }
 }
 

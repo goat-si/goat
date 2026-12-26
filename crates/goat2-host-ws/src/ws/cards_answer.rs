@@ -17,6 +17,7 @@ pub(super) async fn cards_answer(
     sub_id: &str,
     client: &mut CardsClient,
     mut remote: Option<&mut RemoteSide>,
+    cold_unread_warmed: Option<&AtomicBool>,
 ) -> CardsSeen {
     let resuming = client.cursor.is_some();
     let mut read = host.store().cards_after(client.cursor.as_ref());
@@ -184,9 +185,8 @@ pub(super) async fn cards_answer(
     }
     let mut indexed = (client.pages.is_some() && !overlaid.is_empty()).then(|| {
         store
-            .cards()
+            .cards_by_ids(&overlaid)
             .into_iter()
-            .filter(|card| overlaid.binary_search(&card.id).is_ok())
             .map(|card| (card.id.clone(), card))
             .collect::<HashMap<_, _>>()
     });
@@ -299,8 +299,13 @@ pub(super) async fn cards_answer(
         }
     }
     // A resumed client can already hold cards that are absent from this delta. After a host
-    // restart their historical unread cache is cold too, so arrange a refresh for those cards.
-    if resuming && !bootstrap {
+    // restart their historical unread cache is cold too, so arrange a refresh for those cards
+    // once per router/host lifetime; subsequent resumed reconnects skip the O(N) full-store scan.
+    let already_warmed = cold_unread_warmed.is_some_and(|flag| flag.load(Ordering::Acquire));
+    let full_initial_scan = !resuming || read.reset.is_some();
+    let mut ran_cold_scan = false;
+    if resuming && !bootstrap && !already_warmed {
+        ran_cold_scan = true;
         for card in host.store().cards_after(None).cards {
             let (card, unknown) = host.serve_snapshot_card(card);
             if unknown {
@@ -309,6 +314,12 @@ pub(super) async fn cards_answer(
         }
     }
     host.refresh_snapshot_cards(deferred);
+    if let Some(flag) = cold_unread_warmed
+        && after_operational.reset.is_none()
+        && (full_initial_scan || ran_cold_scan)
+    {
+        flag.store(true, Ordering::Release);
+    }
     seen
 }
 

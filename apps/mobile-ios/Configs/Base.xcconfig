@@ -8,6 +8,10 @@ TARGETED_DEVICE_FAMILY = 1,2
 ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES
 GENERATE_INFOPLIST_FILE = NO
 
+// A second URL scheme for pairing links, beside GOAT_URL_SCHEME. Every target registers one, and the bundle id is a scheme no
+// other app has. Preview.xcconfig sets the scheme of the QR codes that computers show.
+GOAT_PAIR_LINK_SCHEME = $(PRODUCT_BUNDLE_IDENTIFIER)
+
 // GhosttyKit's simulator slice (GhosttyKit.xcframework/ios-arm64-simulator) is arm64 only, so simulator builds
 // skip x86_64 (Intel Mac simulators) and 'generic/platform=iOS Simulator' links. Device builds are unaffected.
 EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64

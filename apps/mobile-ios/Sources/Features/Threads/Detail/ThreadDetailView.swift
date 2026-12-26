@@ -70,6 +70,7 @@ public struct ThreadDetailView: View {
             feedBody
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
                 .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader(host: SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef)))
+                .environment(\.sentAttachmentConnection, viewModel.opening.liveSocketID)
                 .environment(\.threadFeedAttachmentURL, viewModel.threadFeedAttachmentURLResolver())
                 .environment(\.threadFeedAttachmentURLLoader, viewModel.makeThreadFeedAttachmentURLLoader())
                 .environment(\.threadFeedAttachmentURLInvalidator, viewModel.makeThreadFeedAttachmentURLInvalidator())
@@ -205,13 +206,13 @@ public struct ThreadDetailView: View {
         .modifier(ThreadMcpAppAlertHost())
         #endif
         .alert(
-            "Could not stop background work",
+            GoatL10n.sourceText("Could not stop background work", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
             isPresented: Binding(
                 get: { floating.backgroundStopFailure != nil },
                 set: { if !$0 { floating.backgroundStopFailure = nil } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {}
         } message: {
             Text(floating.backgroundStopFailure ?? "")
         }
@@ -221,7 +222,7 @@ public struct ThreadDetailView: View {
             isPresented: Binding(get: { chrome.alert != nil }, set: { if !$0 { chrome.alert = nil } }),
             presenting: chrome.alert
         ) { _ in
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {}
         } message: { alert in
             Text(alert.message)
         }
@@ -260,6 +261,8 @@ public struct ThreadDetailView: View {
             }
         }
         .modifier(ThreadDetailLiveStateModifier(viewModel: viewModel))
+        .modifier(AIDataConsentPrompt(scope: viewModel.aiDataFeedScope))
+        .problemReports()
         .stopsReadingAloud(leaving: viewModel.threadID)
         .sheet(isPresented: $worktreeSetup.isSheetPresented) {
             if let snapshot = worktreeSetup.heldSnapshot {
@@ -492,8 +495,8 @@ public struct ThreadDetailView: View {
                 resolvedDestinations.openThread?(ref.threadId, ref.environmentId)
             case .ambiguous:
                 chrome.alert = ThreadChromeAlert(
-                    title: "Thread unavailable",
-                    message: "More than one machine has a thread with this id."
+                    title: GoatL10n.sourceText("Thread unavailable"),
+                    message: GoatL10n.sourceText("More than one machine has a thread with this id.")
                 )
             }
         } else {
