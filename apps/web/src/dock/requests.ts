@@ -26,7 +26,7 @@ import type {
 import { webT } from "../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
-import { promptWasCut, summaryMayBeCut } from "./approvalText.ts";
+import { askText, promptWasCut } from "./approvalText.ts";
 
 export type Goat2OpenRequest = RequestOpened & {
   readonly at?: string;
@@ -524,8 +524,9 @@ export function dockRequests(
               computerUseApprovals.set(r.requestId, cuaMeta);
             }
           }
-          const shown = { requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: r.summary, ...(r.context ? { reason: r.context } : {}) };
-          if (!computerUseApprovals.has(r.requestId) && summaryMayBeCut(r.summary, r.context)) {
+          const asked = computerUseApprovals.has(r.requestId) ? { text: r.summary, note: r.context, cut: false } : askText(r.summary, r.context);
+          const shown = { requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: asked.text, ...(asked.note ? { reason: asked.note } : {}) };
+          if (asked.cut) {
             approvals.push(incompleteApproval({ ...shown, incomplete: "cut" }));
             continue;
           }

@@ -9,6 +9,7 @@ import { blankCard, FakeHost, item as makeItem, line as makeLine } from "../host
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
+import { ASK_DETAIL, cutWithEllipsis, LONG_ASKS, newHostAsk, oldHostAsk } from "../test/hostAskShapes.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { loadDeferredSurfaces } from "../surfaces.ts";
 import { InboxScreen } from "./InboxScreen.tsx";
@@ -103,6 +104,43 @@ describe("a long command in the Inbox", () => {
     expect(host.querySelector("[data-inbox-open-thread]")).not.toBeNull();
     await act(async () => { action(host, "decline")!.click(); });
     expect(answers).toEqual([expect.objectContaining({ requestId: "req-app", outcome: "decline" })]);
+  });
+
+  // An engine's approval whose item could not be read, from a host that marks its cuts.
+  it("cannot be approved when the cut title is shorter than the limit", async () => {
+    const title = cutWithEllipsis(COMMAND, 200);
+    expect(title.length).toBeLessThan(200);
+    const host = await open(listed({ title, context: "" }, { approval: undefined }));
+    expect(detail(host)).toBe(title);
+    expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain(INCOMPLETE);
+    expect(action(host, "accept")).toBeNull();
+  });
+
+  it("cannot be approved when an older host cut the title right after a space", async () => {
+    const title = "x".repeat(199) + " ";
+    const host = await open(listed({ title, context: "" }, { approval: undefined }));
+    expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain(INCOMPLETE);
+    expect(action(host, "accept")).toBeNull();
+  });
+
+  it.each(Object.entries(LONG_ASKS))("of an agent follows the host that cut it: %s", async (_name, long) => {
+    for (const more of [undefined, ASK_DETAIL]) {
+      const made = newHostAsk(long, more);
+      const whole = await open(listed({ title: made.summary, context: made.context }, { approval: undefined }));
+      expect(detail(whole)).toBe(made.context);
+      expect(whole.querySelector("[data-inbox-approval-card]")?.textContent).not.toContain("…");
+      expect(action(whole, "accept")?.disabled).toBe(false);
+      const old = oldHostAsk(long, more);
+      const cut = await open(listed({ title: old.summary, context: old.context ?? "" }, { approval: undefined }));
+      expect(detail(cut)).toBe(old.summary.trim());
+      expect(action(cut, "accept")).toBeNull();
+      expect(action(cut, "decline")?.disabled).toBe(false);
+    }
+  });
+
+  it("of an agent keeps a short text with its own ellipsis approvable", async () => {
+    const host = await open(listed({ title: "Continue…", context: "" }, { approval: undefined }));
+    expect(action(host, "accept")?.disabled).toBe(false);
   });
 
   it("stays whole when its thread is read without the request's item", async () => {

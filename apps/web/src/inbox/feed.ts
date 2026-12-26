@@ -33,7 +33,7 @@ import {
   signinUserInput,
   type Goat2DockRequests,
 } from "../dock/requests.ts";
-import { promptWasCut, summaryMayBeCut } from "../dock/approvalText.ts";
+import { askText, promptWasCut } from "../dock/approvalText.ts";
 import { webT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
@@ -315,10 +315,11 @@ function hostItemToPendingRequest(
   const context = trimNonEmpty(item.context);
   if (item.kind === "approval" || item.pending?.approval !== undefined) {
     const prompt = trimNonEmpty(item.pending?.approval?.prompt);
-    // The prompt is what is approved, as in the dock: the title is a summary that the host cuts without a mark.
-    const detail = prompt ?? (named !== undefined && named !== "Request" ? named : (context ?? title));
-    const reason = context && context !== detail ? context : named && !detail.startsWith(named) ? named : undefined;
-    const incomplete = item.truncated !== true && (promptWasCut(prompt) || (prompt === undefined && summaryMayBeCut(item.title, item.context)));
+    // The prompt is what is approved, as in the dock: the title is a summary that the host cuts.
+    const asked = prompt === undefined && named !== undefined && named !== "Request" ? askText(item.title, item.context) : null;
+    const detail = prompt ?? trimNonEmpty(asked?.text) ?? context ?? title;
+    const reason = context && context !== detail ? context : prompt && named && !detail.startsWith(named) ? named : undefined;
+    const incomplete = item.truncated !== true && (promptWasCut(prompt) || asked?.cut === true);
     const options = item.pending?.approval?.options;
     // Never enable live approval actions when the Hub-forwarded summary lacks an authoritative
     // pending/dock requestId or is marked truncated (open-thread-only until live detail resolves).
