@@ -1,7 +1,7 @@
 // GOAT 2 adaptation (PERF-P0-04, INV-08, docs/parity/sidebar-spinner-steps.md). One shared timer turns every visible
 // working row's spinner in 80 ms discrete 30-degree steps (12 steps = 960 ms full rotation, 12.5 Hz) through its
 // inline `rotate`: painted in the sidebar's own layer with zero compositor animation, and nothing scheduled while no
-// spinner is on screen, the window is hidden, or reduced motion is active, or once an unfocused window is at rest.
+// spinner is on screen, the window is hidden, reduced motion is active, or the page is at idle rest.
 import { prefersReducedMotion, subscribePrefersReducedMotion } from "../../lib/reducedMotion.ts";
 import { readMotionRest, subscribeMotionRest } from "../../motion/motionRest.ts";
 
@@ -28,7 +28,13 @@ export function sidebarSpinnerAngle(nowMs: number): number {
 }
 
 function turning(spinner: ObservedSpinner): boolean {
-  return spinner.intersecting && document.visibilityState === "visible" && !prefersReducedMotion() && readMotionRest() !== "away";
+  return (
+    spinner.intersecting &&
+    !document.hidden &&
+    document.visibilityState === "visible" &&
+    !prefersReducedMotion() &&
+    readMotionRest() === "awake"
+  );
 }
 
 function setAngle(spinner: ObservedSpinner, angle: string | null): void {
