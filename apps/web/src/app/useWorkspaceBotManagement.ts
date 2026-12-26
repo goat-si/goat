@@ -66,7 +66,7 @@ export function useWorkspaceBotManagement({
   };
   useEffect(() => {
     for (const [key, intent] of pendingRestoreBots.current) {
-      const row = rowFor(intent.botId, intent.machine);
+      const row = rows.find((candidate) => candidate.botId === intent.botId && rowMachineKey(candidate) === machineKey(intent.machine));
       if (!intent.sawArchive) {
         if (!row || row.card?.archivedAt || row.poolProfile?.archivedAt) intent.sawArchive = true;
         if (!intent.sawArchive) continue;
