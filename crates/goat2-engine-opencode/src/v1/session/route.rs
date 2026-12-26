@@ -612,9 +612,8 @@ impl Inner {
                     .get("metadata")
                     .and_then(|metadata| metadata.get("background"))
                     == Some(&Value::Bool(true));
-            let child_end = task.child_end.take().filter(|_| detached);
-            early_end = task.child.clone().zip(child_end);
             if detached {
+                early_end = task.child.clone().zip(task.child_end.take());
                 s.detached_children.insert(
                     id.clone(),
                     Detached {

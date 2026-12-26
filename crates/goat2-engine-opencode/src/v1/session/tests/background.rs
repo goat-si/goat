@@ -588,6 +588,8 @@ async fn a_child_that_ends_before_its_task_is_known_to_be_in_the_background_sett
     h.foreground("task-1", "running", Some("child-1")).await;
     h.send("session.idle", json!({"sessionID": "child-1"}))
         .await;
+    // The part may be written again in between.
+    h.foreground("task-1", "running", Some("child-1")).await;
     h.task("task-1", "child-1", "").await;
     let items = h.task_item(&turn, "task-1");
     assert_eq!(items.len(), 1);

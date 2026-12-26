@@ -21,10 +21,8 @@ use crate::v2::timing::{Signal, bounded};
 
 /// The most child reports that may wait at once (`session.ts:447`).
 const MAX_WAITING_REPORTS: usize = 128;
-/// A search for a lost shell notice: messages per page, and the pages after which it gives up (it
-/// ends at the call that started the shell, long before).
+/// Messages per page of a search for a lost shell notice.
 const NOTICE_PAGE: u32 = 100;
-const NOTICE_PAGES: usize = 500;
 
 impl ChildStatus {
     pub(super) fn name(self) -> &'static str {
@@ -633,8 +631,8 @@ impl Inner {
     }
 }
 
-/// Take the pages `read` gives, newest first, until `search` has passed every call. False when a page
-/// could not be read or there are too many.
+/// Take the pages `read` gives, newest first, until `search` has passed every call or the history
+/// ends. False when a page could not be read.
 pub(super) async fn walk_notices<F>(
     search: &mut NoticeSearch,
     mut read: impl FnMut(Option<String>) -> F,
@@ -643,17 +641,17 @@ where
     F: Future<Output = Option<Value>>,
 {
     let mut cursor: Option<String> = None;
-    for _ in 0..NOTICE_PAGES {
-        let Some(page) = read(cursor).await else {
+    loop {
+        let Some(page) = read(cursor.clone()).await else {
             return false;
         };
         let messages = page["data"].as_array().map_or(&[][..], Vec::as_slice);
-        cursor = next_page(&page);
-        if search.take(messages) || cursor.is_none() || messages.is_empty() {
+        let next = next_page(&page);
+        if search.take(messages) || next.is_none() || next == cursor || messages.is_empty() {
             return true;
         }
+        cursor = next;
     }
-    false
 }
 
 /// The cursor of the page after `page`.

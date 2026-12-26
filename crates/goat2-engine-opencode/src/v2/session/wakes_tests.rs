@@ -1335,40 +1335,55 @@ async fn a_notice_missed_during_a_reconnect_is_found_in_the_history() {
     session.shutdown().await;
 }
 
-/// Page `n` of a history whose notice is on page 7 and whose call is on page 9, of 12.
-fn notice_page(n: usize) -> Value {
-    let mut messages: Vec<Value> = (0..100)
-        .map(|i| json!({"id": format!("m{n}_{i}"), "type": "assistant"}))
-        .collect();
-    if n == 7 {
-        messages[50] = json!({"id": "n", "type": "synthetic", "metadata": shell_notice("sh_1")});
-    } else if n == 9 {
-        messages[50] = json!({"id": "call", "type": "assistant"});
-    }
-    let next = if n < 12 {
+/// Page `n` of a history of 1000 pages, with the call on page `call` and its notice two pages newer.
+fn notice_page(n: usize, call: usize) -> Value {
+    let message = if n + 2 == call {
+        json!({"id": "n", "type": "synthetic", "metadata": shell_notice("sh_1")})
+    } else if n == call {
+        json!({"id": "call", "type": "assistant"})
+    } else {
+        json!({"id": format!("m{n}"), "type": "assistant"})
+    };
+    let next = if n < 1000 {
         json!({"next": (n + 1).to_string()})
     } else {
         json!({})
     };
-    json!({"data": messages, "cursor": next})
+    json!({"data": [message], "cursor": next})
 }
 
-/// However much was said since, the search reaches the notice, and it ends at the call.
+/// However much was said since, the search reaches the notice, and it ends at the call. A page that
+/// cannot be read, or a history that gives the same page again, ends it too.
 #[tokio::test]
 async fn a_notice_behind_many_messages_is_found_and_the_search_ends_at_the_call() {
-    for (unreadable, complete, found) in [(None, true, true), (Some(5), false, false)] {
+    for (call, unreadable, complete) in [(9, None, true), (900, None, true), (9, Some(5), false)] {
         let mut search = NoticeSearch::default();
         search.calls.insert("call".into());
         let mut pages = Vec::new();
         let done = walk_notices(&mut search, |cursor| {
             let n = cursor.map_or(1, |cursor| cursor.parse().unwrap());
             pages.push(n);
-            std::future::ready((unreadable != Some(n)).then(|| notice_page(n)))
+            std::future::ready((unreadable != Some(n)).then(|| notice_page(n, call)))
         })
         .await;
-        assert_eq!((done, search.ended.contains("sh_1")), (complete, found));
-        assert_eq!(pages, (1..=unreadable.unwrap_or(9)).collect::<Vec<_>>());
+        assert_eq!(
+            (done, search.ended.contains("sh_1")),
+            (complete, complete),
+            "{call}"
+        );
+        assert_eq!(pages, (1..=unreadable.unwrap_or(call)).collect::<Vec<_>>());
     }
+    let mut search = NoticeSearch::default();
+    search.calls.insert("call".into());
+    let mut reads = 0;
+    let done = walk_notices(&mut search, |_| {
+        reads += 1;
+        std::future::ready(Some(
+            json!({"data": [{"id": "m", "type": "assistant"}], "cursor": {"next": "same"}}),
+        ))
+    })
+    .await;
+    assert_eq!((done, reads), (true, 2));
 }
 
 /// A notice that never comes must not hold the server for good, but only a whole search says so.
