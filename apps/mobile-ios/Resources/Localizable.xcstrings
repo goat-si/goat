@@ -56158,6 +56158,66 @@
         }
       }
     },
+    "source:HTTPS is required for QR approval requests." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für QR-Freigabeanfragen ist HTTPS erforderlich."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HTTPS is required for QR approval requests."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se requiere HTTPS para las solicitudes de aprobación por QR."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HTTPS est requis pour les demandes d’approbation par QR."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QR承認リクエストにはHTTPSが必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QR 승인 요청에는 HTTPS가 필요합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HTTPS é obrigatório para solicitações de aprovação por QR."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для запросов подтверждения по QR требуется HTTPS."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QR 审批请求需要使用 HTTPS。"
+          }
+        }
+      }
+    },
     "source:Hide successful" : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
