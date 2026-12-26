@@ -3,20 +3,27 @@
 use super::*;
 
 impl Actor {
-    /// Late computer use answers whose input starts `run` ([crate::cua::desk::carry_late_answers]):
-    /// the events for its `run.started` append, and the app Always allows for
-    /// [Actor::carry_always_allows] right after it.
-    pub(super) fn carry_cua_answers(
-        &mut self,
+    /// Non-mutating counterpart to [Self::carry_cua_answers] used when `run.started` is offloaded
+    /// to `spawn_blocking` and may still requeue under pressure/purge gates. Pair with
+    /// [Self::commit_cua_answers] once `run.started` is committed.
+    pub(super) fn peek_cua_answers(
+        &self,
         run: &RunId,
         inputs: &[InputId],
     ) -> crate::cua::desk::LateCarry {
-        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.carried_cua_answers)
-            .into_iter()
-            .partition(|(input, _, _)| inputs.contains(input));
-        self.carried_cua_answers = later;
-        let answers: Vec<_> = now.into_iter().map(|(_, card, o)| (card, o)).collect();
+        let answers: Vec<_> = self
+            .carried_cua_answers
+            .iter()
+            .filter(|(input, _, _)| inputs.contains(input))
+            .map(|(_, card, o)| (card.clone(), o.clone()))
+            .collect();
         crate::cua::desk::carry_late_answers(&self.id, run, &answers)
+    }
+
+    /// Drain carried computer-use answers whose inputs were committed into `run.started`.
+    pub(super) fn commit_cua_answers(&mut self, inputs: &[InputId]) {
+        self.carried_cua_answers
+            .retain(|(input, _, _)| !inputs.contains(input));
     }
 
     /// Late app Always allows carry into `run` as Allow once in their own append, decided on the
@@ -252,7 +259,7 @@ impl Actor {
                     resolved.outcome = RequestOutcome::Cancel;
                 }
             }
-            self.write_durable(events)?;
+            self.write_durable_async(events).await?;
             self.publish_wait(None);
             self.maybe_start();
             return Ok(());
@@ -523,7 +530,8 @@ impl Actor {
             let answered_engine_question = engine_key.is_some()
                 && request.kind == RequestKind::Question
                 && r.outcome == RequestOutcome::Answered;
-            self.write_on_card(|card| {
+            let resolved_owned = resolved.clone();
+            self.write_on_card_async(move |card| {
                 let mut events = Vec::new();
                 if answered_engine_question && card.snoozed_until.is_some() {
                     events.push(LogEvent::ThreadChanged(Box::new(
@@ -534,9 +542,10 @@ impl Actor {
                         },
                     )));
                 }
-                events.push(LogEvent::RequestResolved(resolved.clone()));
+                events.push(LogEvent::RequestResolved(resolved_owned.clone()));
                 events
-            })?;
+            })
+            .await?;
         }
         if request.kind == RequestKind::Signin {
             self.preserved_signins.retain(|id| id != &r.request_id);
@@ -878,7 +887,7 @@ impl Actor {
                     cancelled: Some(true),
                     ..change(input_id.clone())
                 })];
-                self.write_command(events)?;
+                self.write_command_async(events).await?;
                 // A cancelled continuation is gone: its key is never started.
                 self.continuations.retain(|(id, _)| *id != input_id);
                 // Discarding the last held queued input clears the Stop hold so future wakes
@@ -952,7 +961,7 @@ impl Actor {
                 return Ok(());
             }
         };
-        self.write_command(events)?;
+        self.write_command_async(events).await?;
         Ok(())
     }
 

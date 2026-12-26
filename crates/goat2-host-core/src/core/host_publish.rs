@@ -22,10 +22,31 @@ fn send_live_text(
     }
 }
 
+struct AsyncPublishOrders {
+    threads: HashMap<ThreadId, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    prune_at: usize,
+}
+
+impl Default for AsyncPublishOrders {
+    fn default() -> Self {
+        Self {
+            threads: HashMap::new(),
+            prune_at: 256,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PublicationOrder {
     pub(super) threads: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// Per-thread async FIFO queue gate acquired before entering `spawn_blocking` and moved into
+    /// the blocking task (`OwnedMutexGuard`). Weak entries prevent unbounded growth on delete.
+    async_threads: Mutex<AsyncPublishOrders>,
     display_moves: Mutex<()>,
+    /// Wake signal for the single persistent debounced `held_queues` revision flusher.
+    queue_rev_notify: Arc<tokio::sync::Notify>,
+    /// Whether the single persistent debounced `held_queues` revision flusher has been started.
+    queue_rev_worker_started: std::sync::atomic::AtomicBool,
 }
 
 impl Host {
@@ -87,6 +108,17 @@ impl Host {
     /// Append and broadcast. Every log write goes through here.
     pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         self.append_with(id, events, None, true)
+    }
+
+    /// Async counterpart to [Self::append] that offloads hot redaction, tool-output sealing,
+    /// store disk/SQLite I/O, and publication onto `tokio::task::spawn_blocking` while strictly
+    /// preserving per-thread FIFO ordering and cancellation safety.
+    pub async fn append_async(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.append_with_async(id, events, None, true).await
     }
 
     pub fn set_doorbell(
@@ -308,7 +340,61 @@ impl Host {
         self.append_with(id, events, None, true)
     }
 
+    /// Async counterpart to [Self::append_durable] offloaded onto `tokio::task::spawn_blocking`.
+    pub(crate) async fn append_durable_async(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.append_with_async(id, events, None, true).await
+    }
+
+    /// Async counterpart to [Self::append_with] offloaded onto `tokio::task::spawn_blocking`.
+    ///
+    /// Acquires the thread's async FIFO gate (`async_publish_order`) before spawning and moves
+    /// the `OwnedMutexGuard` into the blocking task so:
+    /// 1. Concurrent async appends for the same thread wait asynchronously (zero blocking-pool
+    ///    threads parked behind a per-thread burst).
+    /// 2. Dropping a caller future mid-flight still holds the async gate until the in-flight
+    ///    blocking commit and publication complete, so a subsequent append cannot overtake it.
+    pub(super) async fn append_with_async(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+        pause_selection: Option<goat2_contracts::ModelSelection>,
+        ring: bool,
+    ) -> StoreResult<Appended> {
+        let async_order = self.async_publish_order(id);
+        let async_guard = async_order.lock_owned().await;
+        let host = self.clone();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            let _async_guard = async_guard;
+            host.append_with_blocking(&id, events, pause_selection.as_ref(), ring)
+        })
+        .await
+        .map_err(|err| {
+            crate::store::StoreError::Io(std::io::Error::other(format!(
+                "append blocking task failed: {err}"
+            )))
+        })?
+    }
+
     pub(super) fn append_with(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+        pause_selection: Option<&goat2_contracts::ModelSelection>,
+        ring: bool,
+    ) -> StoreResult<Appended> {
+        goat2_thread_store::off_async_workers(|| {
+            self.append_with_blocking(id, events, pause_selection, ring)
+        })
+    }
+
+    /// Blocking core of [Self::append_with] / [Self::append_with_async]. Callers must already be
+    /// off Tokio async worker threads (inside `spawn_blocking` or `off_async_workers`).
+    pub(super) fn append_with_blocking(
         &self,
         id: &ThreadId,
         mut events: Vec<LogEvent>,
@@ -316,10 +402,12 @@ impl Host {
         ring: bool,
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
-        // Before sealing, so a long output moved to blobs/ is clean too.
+        // Redact and seal before taking `publish_order(id)` and `approval_values().publishing()`,
+        // while already off the Tokio async workers so large outputs never stall workers or other
+        // threads' approval registrations.
         crate::secrets::redact_tool_outputs(&mut events);
         let sealed = self.seal_tool_outputs(&mut events);
-        self.ordered(id, || {
+        self.ordered_blocking(id, || {
             self.redact_for_store(&mut events, sealed);
             let touches_queue = events.iter().any(|e| {
                 matches!(
@@ -356,10 +444,7 @@ impl Host {
                 self.inner.store.append(id, events)?
             };
             if touches_queue {
-                if let Ok(mut qs) = self.inner.held_queues.lock() {
-                    let _ =
-                        qs.bump_revision(&self.inner.opts.data_dir, id, appended.card.applied_seq);
-                }
+                self.bump_queue_revision_debounced(id, appended.card.applied_seq);
                 self.refresh_overlay_card(id);
             }
             self.publish_inner(id, &appended, ring);
@@ -367,15 +452,142 @@ impl Host {
         })
     }
 
+    /// Increment `held_queues` revision in memory immediately (so CAS/snapshots never see stale
+    /// revisions) and wake the single persistent 50 ms debounced `spawn_blocking` flusher.
+    /// Falls back to immediate synchronous persistence during host shutdown or outside a Tokio
+    /// runtime.
+    fn bump_queue_revision_debounced(&self, id: &ThreadId, applied_seq: u64) {
+        use std::sync::atomic::Ordering;
+
+        let has_runtime = tokio::runtime::Handle::try_current().is_ok();
+        {
+            let Ok(mut qs) = self.inner.held_queues.lock() else {
+                return;
+            };
+            if self
+                .inner
+                .engine_lifecycle
+                .shutting_down
+                .load(Ordering::SeqCst)
+                || !has_runtime
+            {
+                let _ = qs.bump_revision(&self.inner.opts.data_dir, id, applied_seq);
+                return;
+            }
+            qs.bump_revision_in_memory(&self.inner.opts.data_dir, id);
+        }
+        // Store the permit before starting the worker (if not started yet) so the worker's first
+        // `notified().await` wakes immediately with zero lost-wakeup window.
+        self.inner.publish_order.queue_rev_notify.notify_one();
+        self.ensure_queue_rev_worker();
+    }
+
+    /// Lazily spawn at most one persistent debounced `queue-revisions.json` flush task for the
+    /// lifetime of this host (tracked in `self.inner.tasks` so `Host::shutdown` aborts and reaps
+    /// it cleanly, while holding `Weak<Inner>` so it never delays drop).
+    fn ensure_queue_rev_worker(&self) {
+        use std::sync::atomic::Ordering;
+        const DEBOUNCE: Duration = Duration::from_millis(50);
+
+        if self
+            .inner
+            .engine_lifecycle
+            .shutting_down
+            .load(Ordering::SeqCst)
+            || tokio::runtime::Handle::try_current().is_err()
+        {
+            return;
+        }
+        if self
+            .inner
+            .publish_order
+            .queue_rev_worker_started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        let notify = Arc::clone(&self.inner.publish_order.queue_rev_notify);
+        let handle = tokio::spawn(async move {
+            loop {
+                notify.notified().await;
+                tokio::time::sleep(DEBOUNCE).await;
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                if inner.engine_lifecycle.shutting_down.load(Ordering::SeqCst) {
+                    return;
+                }
+                let _ = tokio::task::spawn_blocking(move || {
+                    loop {
+                        let snapshot = {
+                            let Ok(qs) = inner.held_queues.lock() else {
+                                return;
+                            };
+                            match qs.snapshot_dirty_revisions() {
+                                Some(snap) => snap,
+                                None => return,
+                            }
+                        };
+                        let (snap_gen, dir, revisions) = snapshot;
+                        let (tmp, target) =
+                            match goat2_host_ports::core::queue_revision::write_revisions_temp_file(
+                                &dir, &revisions,
+                            ) {
+                                Ok(paths) => paths,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        target: "goat2_host_core::core",
+                                        %err,
+                                        "could not write queue-revisions temp file"
+                                    );
+                                    return;
+                                }
+                            };
+                        let commit = {
+                            let Ok(mut qs) = inner.held_queues.lock() else {
+                                let _ = std::fs::remove_file(&tmp);
+                                return;
+                            };
+                            qs.commit_revisions_temp(snap_gen, &tmp, &target)
+                        };
+                        if let Err(err) = commit {
+                            tracing::warn!(
+                                target: "goat2_host_core::core",
+                                %err,
+                                "could not commit queue-revisions.json"
+                            );
+                            return;
+                        }
+                    }
+                })
+                .await;
+            }
+        });
+        self.track(&handle);
+        if self
+            .inner
+            .engine_lifecycle
+            .shutting_down
+            .load(Ordering::SeqCst)
+        {
+            handle.abort();
+        }
+    }
+
     /// Runs `write` off the async workers under the thread's publish order (held across the sync
     /// and the publish: batches stay in order) and a ticket (`ApprovalValues::publishing`).
     pub(super) fn ordered<R>(&self, id: &ThreadId, write: impl FnOnce() -> R) -> R {
-        goat2_thread_store::off_async_workers(|| {
-            let order = self.publish_order(id);
-            let _ordered = order.lock().expect("publish order");
-            let _publishing = self.inner.secrets.approval_values().publishing();
-            write()
-        })
+        goat2_thread_store::off_async_workers(|| self.ordered_blocking(id, write))
+    }
+
+    /// Core of [Self::ordered] when the caller is already running off Tokio async workers.
+    pub(super) fn ordered_blocking<R>(&self, id: &ThreadId, write: impl FnOnce() -> R) -> R {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publishing = self.inner.secrets.approval_values().publishing();
+        write()
     }
 
     /// Redaction under the approval values' publication guard, released before the store's
@@ -399,14 +611,17 @@ impl Host {
             created.side_chat_of.as_ref(),
         );
         let is_made_behind = self.is_one_behind_fence(&makers);
-        self.ordered(id, || {
+        let out: StoreResult<Appended> = self.ordered(id, || {
             let appended = self.inner.store.create(id, created)?;
             if is_made_behind {
                 self.note_made_behind(id);
             }
             self.publish(id, &appended);
             Ok(appended)
-        })
+        });
+        let out = out?;
+        self.ensure_queue_rev_worker();
+        Ok(out)
     }
 
     pub(super) fn publish_order(&self, id: &ThreadId) -> Arc<Mutex<()>> {
@@ -420,6 +635,29 @@ impl Host {
             .clone()
     }
 
+    /// Per-thread async FIFO mutex acquired before entering `spawn_blocking`.
+    /// Lock DAG: `fence_lock(id)` -> `pr_watch_lock` -> `async_publish_order(id)` ->
+    /// `{title_running, google_purges.starts}` -> `publish_order(id)` -> `approval_values` ->
+    /// `store` -> `held_queues` -> `{live, runtime, tasks}`.
+    pub(super) fn async_publish_order(&self, id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut state = self
+            .inner
+            .publish_order
+            .async_threads
+            .lock()
+            .expect("async publish order");
+        if let Some(existing) = state.threads.get(id).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        if state.threads.len() >= state.prune_at {
+            state.threads.retain(|_, v| v.strong_count() > 0);
+            state.prune_at = (state.threads.len() * 2).max(256);
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        state.threads.insert(id.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
     /// Append and broadcast only if the thread is still at `expected` (the card a decision was
     /// made on, `crate::store::card_cursor`); `Ok(None)` when another write came first.
     pub(crate) fn append_if(
@@ -428,15 +666,17 @@ impl Host {
         expected: &ThreadCursor,
         mut events: Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        crate::secrets::redact_tool_outputs(&mut events);
-        let sealed = self.seal_tool_outputs(&mut events);
-        self.ordered(id, || {
-            self.redact_for_store(&mut events, sealed);
-            let appended = self.inner.store.append_if(id, expected, events)?;
-            if let Some(appended) = &appended {
-                self.publish(id, appended);
-            }
-            Ok(appended)
+        goat2_thread_store::off_async_workers(|| {
+            crate::secrets::redact_tool_outputs(&mut events);
+            let sealed = self.seal_tool_outputs(&mut events);
+            self.ordered_blocking(id, || {
+                self.redact_for_store(&mut events, sealed);
+                let appended = self.inner.store.append_if(id, expected, events)?;
+                if let Some(appended) = &appended {
+                    self.publish(id, appended);
+                }
+                Ok(appended)
+            })
         })
     }
 
@@ -450,53 +690,60 @@ impl Host {
         until: &str,
         event: LogEvent,
     ) -> StoreResult<Option<Appended>> {
-        let mut events = vec![event];
-        crate::secrets::redact_tool_outputs(&mut events);
-        let sealed = self.seal_tool_outputs(&mut events);
-        let (committed_wake, superseded_by_read, appended_out) = self.ordered(id, || {
-            self.redact_for_store(&mut events, sealed);
-            let Some(current) = self.inner.store.card(id) else {
-                return (false, false, Ok(None));
-            };
-            if current.applied_seq != expected.seq
-                || current.epoch != expected.epoch
-                || current.snoozed_until.as_deref() != Some(until)
-            {
-                return (false, false, Ok(None));
-            }
-            let expected_seq = expected.seq.saturating_add(1);
-            let (record_wake, previous_wake) =
-                crate::bot::attention::begin_timer_wake(self, id, expected_seq, until);
-            match self.inner.store.append_if(id, expected, events) {
-                Ok(Some(appended)) => {
-                    let mut committed = false;
-                    let mut superseded = false;
-                    if record_wake && let Some(actual_seq) = appended.lines.last().map(|l| l.seq) {
-                        if crate::bot::attention::commit_timer_wake(self, id, actual_seq, until) {
-                            committed = true;
-                        } else {
-                            superseded = true;
+        let (committed_wake, superseded_by_read, appended_out) =
+            goat2_thread_store::off_async_workers(|| {
+                let mut events = vec![event];
+                crate::secrets::redact_tool_outputs(&mut events);
+                let sealed = self.seal_tool_outputs(&mut events);
+                self.ordered_blocking(id, || {
+                    self.redact_for_store(&mut events, sealed);
+                    let Some(current) = self.inner.store.card(id) else {
+                        return (false, false, Ok(None));
+                    };
+                    if current.applied_seq != expected.seq
+                        || current.epoch != expected.epoch
+                        || current.snoozed_until.as_deref() != Some(until)
+                    {
+                        return (false, false, Ok(None));
+                    }
+                    let expected_seq = expected.seq.saturating_add(1);
+                    let (record_wake, previous_wake) =
+                        crate::bot::attention::begin_timer_wake(self, id, expected_seq, until);
+                    match self.inner.store.append_if(id, expected, events) {
+                        Ok(Some(appended)) => {
+                            let mut committed = false;
+                            let mut superseded = false;
+                            if record_wake
+                                && let Some(actual_seq) = appended.lines.last().map(|l| l.seq)
+                            {
+                                if crate::bot::attention::commit_timer_wake(
+                                    self, id, actual_seq, until,
+                                ) {
+                                    committed = true;
+                                } else {
+                                    superseded = true;
+                                }
+                            } else {
+                                crate::bot::attention::clear_acked_expired_snooze(self, id);
+                            }
+                            self.publish(id, &appended);
+                            (committed, superseded, Ok(Some(appended)))
                         }
-                    } else {
-                        crate::bot::attention::clear_acked_expired_snooze(self, id);
+                        Ok(None) => {
+                            if record_wake {
+                                crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                            }
+                            (false, false, Ok(None))
+                        }
+                        Err(err) => {
+                            if record_wake {
+                                crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                            }
+                            (false, false, Err(err))
+                        }
                     }
-                    self.publish(id, &appended);
-                    (committed, superseded, Ok(Some(appended)))
-                }
-                Ok(None) => {
-                    if record_wake {
-                        crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
-                    }
-                    (false, false, Ok(None))
-                }
-                Err(err) => {
-                    if record_wake {
-                        crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
-                    }
-                    (false, false, Err(err))
-                }
-            }
-        });
+                })
+            });
         if superseded_by_read {
             self.note_read_refreshed(std::slice::from_ref(id));
             self.publish_refreshed(id);
@@ -511,9 +758,19 @@ impl Host {
     pub fn append_decided(
         &self,
         id: &ThreadId,
+        build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        goat2_thread_store::off_async_workers(|| self.append_decided_blocking(id, build))
+    }
+
+    /// Blocking core of [Self::append_decided] / [Self::append_decided_async]. Callers must
+    /// already be off Tokio async workers.
+    pub(super) fn append_decided_blocking(
+        &self,
+        id: &ThreadId,
         mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        self.ordered(id, || {
+        self.ordered_blocking(id, || {
             // Taken before the store's locks, dropped once the batch is redacted, before its sync.
             let mut publication = Some(self.inner.secrets.approval_values().publication());
             let mut safe_build = |card: &goat2_contracts::ThreadCard| {
@@ -529,6 +786,39 @@ impl Host {
             }
             Ok(appended)
         })
+    }
+
+    /// Async counterpart to [Self::append_decided] offloaded onto `tokio::task::spawn_blocking`
+    /// under the thread's async FIFO gate, propagating any active `CALL_BRAIN_DEADLINE`.
+    pub async fn append_decided_async<F>(
+        &self,
+        id: &ThreadId,
+        build: F,
+    ) -> StoreResult<Option<Appended>>
+    where
+        F: FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent> + Send + 'static,
+    {
+        let async_order = self.async_publish_order(id);
+        let async_guard = async_order.lock_owned().await;
+        let host = self.clone();
+        let id = id.clone();
+        let deadline = goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+            .try_with(|d| *d)
+            .ok();
+        tokio::task::spawn_blocking(move || {
+            let _async_guard = async_guard;
+            let run = move || host.append_decided_blocking(&id, build);
+            match deadline {
+                Some(d) => goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE.sync_scope(d, run),
+                None => run(),
+            }
+        })
+        .await
+        .map_err(|err| {
+            crate::store::StoreError::Io(std::io::Error::other(format!(
+                "append_decided blocking task failed: {err}"
+            )))
+        })?
     }
 
     /// Atomically read all authoritative persisted PR links + active watches + the thread's
