@@ -528,6 +528,7 @@ fn queue_revision_burst_coalesces_disk_writes_and_persists_cleanly() {
                     sender_thread_id: None,
                     creation_source: None,
                     text: format!("msg {i}"),
+                    quoted_message: None,
                     attachments: Vec::new(),
                     context_records: Vec::new(),
                     mode: goat2_contracts::InputMode::Followup,
