@@ -36,13 +36,22 @@ when a run ends, an engine closes the question or after a restart (`HOST_CLOSES`
 | `decline` | Declined |
 | one this client does not know | Question closed |
 
-- The words exist in all nine languages (`handoff.status.*`, `botChat.questionClosed`). Every other kind of request reads as before.
+- The words exist in all nine languages (`handoff.status.*`, `botChat.questionClosed`). Every other kind of request reads as before
+  in the timeline of a thread.
 - In the bot chat the message that tells the bot about it replaced the line by "Question closed", or by "Answered · decline"
   for a declined question. The line of a question without an answer now stays as it is.
-- When the question is not in the loaded part of the log, the bot chat still says "Question closed".
+- An agent's own approval keeps its line in the bot chat too, "Approval request: ... · Approved". It was replaced by
+  "Answered · accept".
+- When the question is not in the loaded part of the log, the bot chat says "Question closed" for a declined, expired or
+  withdrawn one. A declined one read "Answered · decline", and for the other two the bot chat left the line out. How it ended comes
+  from the loaded outcome. Without that, the exact word "decline" in the message to the bot counts as declined.
 
 ## Limits
 
+- "Dismissed" can still stand where nobody dismissed it, because the host sends "cancel" without a text there: when a newer
+  question replaces an old one (restart_recovery_helpers.rs) and when a thread is marked done (resolve.rs). A text from the host
+  would tell them apart. The Android app on goat2 shows such a text as the person's answer, so that waits for its fix.
+- When neither the question nor how it ended is loaded, an answer that is exactly "decline" reads "Question closed".
 - The log does not say who answered. Every other text beside an answer is shown as a note.
 - JavaScript reads `7.0` as 7, and whole numbers above 2^53 lose digits.
 - NOT RUN: a real host with a real agent, a real phone, the packaged app.
