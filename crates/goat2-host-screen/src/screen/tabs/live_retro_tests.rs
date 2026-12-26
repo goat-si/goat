@@ -14,6 +14,7 @@ fn clipped_or_covered_click_refusals_are_nothing_sent_with_a_scroll_or_dismiss_s
             ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::Unknown(reason.to_owned()),
                 receipt: None,
+                diagnostic: None,
             },
             true,
         ) else {
@@ -44,6 +45,7 @@ fn a_refusal_after_the_scroll_moved_the_page_reports_the_scroll_and_no_click() {
             ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::Unknown(reason.to_owned()),
                 receipt: None,
+                diagnostic: None,
             },
             true,
         ) else {

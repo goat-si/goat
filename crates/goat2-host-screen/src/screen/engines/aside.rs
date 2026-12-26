@@ -906,6 +906,7 @@ pub(super) fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     TabSend::Answered(ScreenTabOutcome::Refused {
         reason,
         receipt: None,
+        diagnostic: None,
     })
 }
 

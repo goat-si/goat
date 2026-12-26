@@ -641,6 +641,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 screen_relay_owner_metadata: bool,
+                /// The relay accepts a diagnostic on a refused tab request. Omitted when false; a desktop
+                /// sends one only when this is true, since an older host refuses the whole reply.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                screen_relay_refusal_diagnostic: bool,
                 /// True while a desktop adapter is attached to this host's screen relay, so screen cells
                 /// can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
                 /// it only when both hold, and a client ignores it without `screenRelay`. Omitted when

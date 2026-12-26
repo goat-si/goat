@@ -980,14 +980,15 @@ return [a.imageRef, b.imageRef];
     let omitted = value["imagesOmitted"]["imageRefs"].as_array().unwrap();
     assert_eq!(omitted.len(), 2, "{value}");
 
-    let failing = r#"await goat.call("device.screenshot", {}); throw new Error("no");"#;
+    let failing = r#"for (let i = 0; i < 3; i++) await goat.call("device.screenshot", {}); throw new Error("no");"#;
     let res = run_code(&svc, grant, json!({ "code": failing })).await;
     let SurfaceResult::Ok { value, images, .. } = res else {
         panic!("expected Ok, got {res:?}");
     };
-    assert!(images.is_empty(), "{value}");
-    let omitted = value["imagesOmitted"]["imageRefs"].as_array().unwrap();
-    assert_eq!(omitted.len(), 1, "{value}");
+    assert_eq!(images.len(), 3, "{value}");
+    assert_eq!(value["status"], "failed", "{value}");
+    assert_eq!(value["imagesKept"]["count"], 3, "{value}");
+    assert!(value.get("imagesOmitted").is_none(), "{value}");
 }
 
 /// The journal answers earlier calls of a resumed cell, and keeps no pictures.

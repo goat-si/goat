@@ -10238,6 +10238,97 @@
         }
       ]
     },
+    "ScreenTabDiagnosticCategory": {
+      "description": "What had to stay hidden. None: nothing was found, or the page could not be read.",
+      "enum": [
+        "sensitive_field",
+        "secret_text",
+        "hidden_frame",
+        "none",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ScreenTabDiagnosticElement": {
+      "description": "The kind of element that had to stay hidden.",
+      "enum": [
+        "field",
+        "text",
+        "iframe",
+        "none",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ScreenTabDiagnosticFrame": {
+      "description": "The kind of frame the check was about.",
+      "enum": [
+        "top",
+        "same_process",
+        "cross_process",
+        "none",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ScreenTabDiagnosticPhase": {
+      "description": "The step of the capture that refused.",
+      "enum": [
+        "prepare",
+        "verify",
+        "mask",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ScreenTabDiagnosticRule": {
+      "description": "The check that refused a screenshot.",
+      "oneOf": [
+        {
+          "enum": [
+            "frame_navigated",
+            "no_control_session",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "mask_moved",
+          "description": "Something hidden moved further than its mask can follow.",
+          "type": "string"
+        },
+        {
+          "const": "page_changed",
+          "description": "The page changed while it was captured, in a way that may have shown something secret.",
+          "type": "string"
+        },
+        {
+          "const": "change_beside_hidden",
+          "description": "The page changed while another part of it hides something.",
+          "type": "string"
+        },
+        {
+          "const": "frame_transform",
+          "description": "Something hidden is in a frame that is turned, skewed or in 3D: it cannot be placed on the picture.",
+          "type": "string"
+        },
+        {
+          "const": "page_unreadable",
+          "description": "The page could not be read or checked in time.",
+          "type": "string"
+        },
+        {
+          "const": "secret_fill_fence",
+          "description": "A secret was filled on this page.",
+          "type": "string"
+        },
+        {
+          "const": "image_masking",
+          "description": "The picture could not be masked.",
+          "type": "string"
+        }
+      ]
+    },
     "ScreenTabEventKind": {
       "anyOf": [
         {
@@ -10302,6 +10393,9 @@
           "additionalProperties": false,
           "description": "Refused before anything was sent.",
           "properties": {
+            "diagnostic": {
+              "$ref": "#/$defs/ScreenTabRefusalDiagnostic"
+            },
             "kind": {
               "const": "refused",
               "type": "string"
@@ -10424,6 +10518,35 @@
         "threadId",
         "tabId",
         "generation"
+      ],
+      "type": "object"
+    },
+    "ScreenTabRefusalDiagnostic": {
+      "additionalProperties": false,
+      "description": "Why a screenshot was refused, in fixed words only: never text, a name, an address or a value of the\npage. The desktop sends it only to a host whose host_status says screenRelayRefusalDiagnostic, since\nan older host refuses a reply with a field it does not know.",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/ScreenTabDiagnosticCategory"
+        },
+        "elementRole": {
+          "$ref": "#/$defs/ScreenTabDiagnosticElement"
+        },
+        "frameKind": {
+          "$ref": "#/$defs/ScreenTabDiagnosticFrame"
+        },
+        "phase": {
+          "$ref": "#/$defs/ScreenTabDiagnosticPhase"
+        },
+        "rule": {
+          "$ref": "#/$defs/ScreenTabDiagnosticRule"
+        }
+      },
+      "required": [
+        "rule",
+        "category",
+        "phase",
+        "elementRole",
+        "frameKind"
       ],
       "type": "object"
     },

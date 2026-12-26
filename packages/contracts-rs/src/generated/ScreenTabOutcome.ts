@@ -3,10 +3,11 @@ import type { ScreenRelayValue } from "./ScreenRelayValue.ts";
 import type { ScreenTabOutcomeOther } from "./ScreenTabOutcomeOther.ts";
 import type { ScreenTabReceipt } from "./ScreenTabReceipt.ts";
 import type { ScreenTabRef } from "./ScreenTabRef.ts";
+import type { ScreenTabRefusalDiagnostic } from "./ScreenTabRefusalDiagnostic.ts";
 import type { ScreenTabRefusalReason } from "./ScreenTabRefusalReason.ts";
 import type { ScreenTabUnknownReason } from "./ScreenTabUnknownReason.ts";
 
 /**
  * How a request ended, tagged by kind.
  */
-export type ScreenTabOutcome = { "kind": "ok", tabRef?: ScreenTabRef, value?: ScreenRelayValue, truncated: boolean, receipt?: ScreenTabReceipt, } | { "kind": "refused", reason: ScreenTabRefusalReason, receipt?: ScreenTabReceipt, } | { "kind": "unknown", reason: ScreenTabUnknownReason, } | ScreenTabOutcomeOther;
+export type ScreenTabOutcome = { "kind": "ok", tabRef?: ScreenTabRef, value?: ScreenRelayValue, truncated: boolean, receipt?: ScreenTabReceipt, } | { "kind": "refused", reason: ScreenTabRefusalReason, receipt?: ScreenTabReceipt, diagnostic?: ScreenTabRefusalDiagnostic, } | { "kind": "unknown", reason: ScreenTabUnknownReason, } | ScreenTabOutcomeOther;

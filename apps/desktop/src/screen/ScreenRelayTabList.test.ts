@@ -157,3 +157,27 @@ test("the automation ports name each open agent tab with its current owner, with
   await flush();
   assert.deepEqual(h.ports.openAgentTabs(), [], "a closed tab is not listed");
 });
+
+test("a refusal's diagnostic goes only to a host that says it takes one", async (t) => {
+  const diagnostic = { rule: "mask_moved", category: "sensitive_field", phase: "verify", elementRole: "field", frameKind: "top" } as const;
+  for (const takes of [true, false]) {
+    const fake = fakeAutomation([]);
+    const portFor = fake.automation.portFor;
+    const h = relayWith(t, {
+      ...fake.automation,
+      portFor: (threadKey: string) =>
+        Object.assign(portFor(threadKey), { epoch: EPOCH, capturePng: async () => ({ kind: "refused", reason: "redaction_refused", nothingSent: true, message: "", diagnostic }) }) as unknown as AutomationPort,
+    });
+    const socket = h.attaching(false);
+    if (takes) socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true, screenRelayRefusalDiagnostic: true });
+    h.accept(socket);
+    socket.receive({
+      type: "screen_tab_request", id: EPOCH + ".host0123456789abcdef-1:1", threadKey: "env:a", budgetMs: 5_000, deadlineAtMs: Date.now() + 5_000,
+      browserPolicy: { generation: 1, agentAccess: true, blockedBrowserHosts: [] },
+      request: { op: "screenshot", tabRef: { threadId: "env:a", tabId: "tab-1", generation: 1 } },
+    });
+    await flush();
+    const reply = socket.sent.find((frame) => frame["type"] === "screen_tab_reply");
+    assert.deepEqual(reply?.["outcome"], { kind: "refused", reason: "redaction_refused", ...(takes ? { diagnostic } : {}) }, "takes: " + takes);
+  }
+});

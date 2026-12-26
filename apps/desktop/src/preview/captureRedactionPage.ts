@@ -376,9 +376,8 @@ export function captureRedactionPage(
     (record.type === "attributes" && ["style", "class"].includes(record.attributeName ?? "") && !shownElements.has(record.target as Element));
   const onMutations = (records: ReadonlyArray<MutationRecord>): void => {
     const frozen = captureFrozen !== null, decided = phase === "decided";
-    // Until main has decided, a change is masked, and what it was about is not known: nothing is judged after it.
-    if (!isLive && !decided && notes && records.some(notes.mattersEarly)) notes.setHides();
-    if (isLive || (!frozen && !(notes && decided))) { maskChanges(records); return; }
+    // Until main has decided, a change is masked or held back until it can be judged (notes.early).
+    if (isLive || (!frozen && !(notes && decided))) { maskChanges(!isLive && notes && !decided ? notes.early(records, phase === "installed") : records); return; }
     if (decided) revalidateShownFields();
     // What is not judged is masked. While the page is frozen it may be in the pixels already: they are not used.
     const judged = notes && decided && !notes.hides() ? notes.note(records) : records.every(isRestyle);
@@ -412,7 +411,7 @@ export function captureRedactionPage(
     observer.observe(root, observed);
     root.addEventListener("input", onInput, true);
     root.addEventListener("change", onInput, true);
-    if (phase === "installed") notes?.seeFields(root);
+    if (phase === "installed") { notes?.seeFields(root); if (noted !== true && root !== document && notes?.holdsEarly()) notes.setHides(); }
     if (!isLive && phase !== "installed" && noted !== true) {
       // Found after the page was read. What it showed earlier is unknown: pixels of a frozen page are not used.
       if (!(notes && phase === "decided" && !notes.hides() && notes.noteRoot(root))) { notes?.setHides(); eachText(root, (text) => maskText(text)); }
@@ -556,7 +555,7 @@ export function captureRedactionPage(
       }
     }
 
-    const childFrameRects: Record<string, RedactionRect> = {};
+    const childFrameRects: Record<string, RedactionRect> = {}, childFrameScale: Record<string, { readonly x: number; readonly y: number } | null> = {};
     for (const [frameId, owner] of ownerByFrameId) {
       if (!owner.isConnected || !shownOwners.has(owner)) continue;
       try {
@@ -571,7 +570,9 @@ export function captureRedactionPage(
             px(cs.borderRightWidth) + px(cs.paddingRight), px(cs.borderBottomWidth) + px(cs.paddingBottom),
           ];
         } catch { /* Use raw bounding box if computed style is unavailable. */ }
-        const [left = 0, top = 0, right = 0, bottom = 0] = inset;
+        const scale = notes ? notes.frameScale(owner, r) : { x: 1, y: 1 };
+        childFrameScale[frameId] = scale;
+        const [left = 0, top = 0, right = 0, bottom = 0] = inset.map((edge, i) => edge * (scale?.[i % 2 ? "y" : "x"] ?? 1));
         childFrameRects[frameId] = {
           x: r.left + left, y: r.top + top,
           width: Math.max(0, r.right - r.left - left - right), height: Math.max(0, r.bottom - r.top - top - bottom),
@@ -579,7 +580,7 @@ export function captureRedactionPage(
       } catch { /* Leave missing so host fails closed if child has sensitive rects. */ }
     }
 
-    return { rects, childFrameRects, failures, hiddenOwners, viewportWidth: vp.width, viewportHeight: vp.height, dpr };
+    return { rects, childFrameRects, childFrameScale, failures, hiddenOwners, viewportWidth: vp.width, viewportHeight: vp.height, dpr };
   };
 
   const edgesOf = (r: RedactionRect): Edges => [r.x, r.y, r.x + r.width, r.y + r.height];
@@ -619,7 +620,8 @@ export function captureRedactionPage(
     const allowed = (start: RedactionRect | undefined, last: RedactionRect | undefined, now: RedactionRect): boolean =>
       edgeDrift(start, now) <= MAX_DRIFT_PX && edgeDrift(last, now) <= (beforePaint ? Infinity : 0.5);
     if (!geom.rects.every((rect, i) => allowed(from.rects[i], watch.last.rects[i], rect))) return false;
-    if (!Object.entries(geom.childFrameRects).every(([id, rect]) => allowed(from.childFrameRects[id], watch.last.childFrameRects[id], rect))) return false;
+    // An iframe that was turned or mirrored for a moment can have the same box as before.
+    if (!Object.entries(geom.childFrameRects).every(([id, rect]) => !geom.childFrameScale[id] === !from.childFrameScale[id] && allowed(from.childFrameRects[id], watch.last.childFrameRects[id], rect))) return false;
     addToSweep(geom);
     if (beforePaint) {
       watch.last = geom;
@@ -760,7 +762,7 @@ export function captureRedactionPage(
     holdFrame = requestAnimationFrame(tick);
   };
 
-  addRoot(document);
+  addRoot(document); notes?.begin();
   if (isLive) { ensureOverlay(); syncOverlay(); hold(); }
   scope[key] = {
     addRoot,
@@ -902,7 +904,7 @@ export function captureRedactionPage(
         for (const root of roots) eachText(root, (text) => maskText(text));
       }
       notes?.checkSeenFields((el) => shownElements.has(el) && valueOf(el) !== "");
-      notes?.hides();
+      if (notes) maskChanges(notes.settleEarly());
       if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else thaw();
       return true;
     },
@@ -965,13 +967,15 @@ export function captureRedactionPage(
         ...(isLive ? {} : {
           sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(), hides: notes?.hides() ?? true,
           ...(notes?.changed.texts.length || notes?.changed.fields.length ? { changed: notes.changed } : {}),
-          ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}),
+          ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}), ...(notes?.earlyOut() ? { early: notes.earlyOut()?.size ?? 0 } : {}),
+          childFrameScale: geom.childFrameScale,
         }),
       };
     },
     painted,
-    /** The elements verify() counted, once. */
-    takeOut: (): Element[] => { const taken = [...(notes?.takenOut ?? [])]; notes?.takenOut.clear(); return taken; },
+    /** The elements verify() counted, once: those taken out since the decision, or before it (early). */
+    takeOut: (early?: boolean): Element[] => { const from = early ? notes?.earlyOut() : notes?.takenOut, taken = [...(from ?? [])]; from?.clear(); return taken; },
+    maskEarly: (): boolean => { maskChanges(notes?.dropEarly() ?? []); thaw(); return true; },
     cleanup: (): boolean => {
       if (holdFrame !== 0) cancelAnimationFrame(holdFrame);
       holdFrame = 0; thaw();

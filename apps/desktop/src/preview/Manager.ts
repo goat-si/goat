@@ -32,7 +32,7 @@ import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } fr
 import { rootScrollOf, snapshotInCssPixels, snapshotScaleOf } from "./automation/snapshotGeometry.ts";
 import {
   attempt,
-  CapturePageTimeoutError,
+  isCapturePageTimeout,
   PreviewAutomationDevToolsOpenError,
   PreviewCaptureRedactionError,
   PreviewMainWindowClosedError,
@@ -541,13 +541,13 @@ export const createPreviewManager = (
                   ? error.cause._tag
                   : "none";
             port.log(
-              `Preview automation screenshot redaction refused. tabId=${tabId} reason=${error.reason}${error.subreason ? ` subreason=${error.subreason}` : ""} cause=${causeName}`,
+              `Preview automation screenshot redaction refused. tabId=${tabId} reason=${error.reason}${error.subreason ? ` subreason=${error.subreason}` : ""} ${Object.entries(error.diagnostic).map(([key, value]) => `${key}=${value}`).join(" ")} cause=${causeName}`,
             );
             if (error.reason === "no-control-session" && devToolsOpened) return "devtools_open";
             if (error.subreason === "top-frame-navigated" || error.subreason === "subframe-navigated") {
               return "transient_frame_navigation";
             }
-            return "redaction_refused";
+            return { refused: "redaction_refused", diagnostic: error.diagnostic };
           }
           if (error instanceof PreviewAutomationDevToolsOpenError || (!found.wc.isDestroyed() && found.wc.isDevToolsOpened())) {
             return "devtools_open";
@@ -560,9 +560,7 @@ export const createPreviewManager = (
           ) {
             return null;
           }
-          const isTimeout =
-            error instanceof CapturePageTimeoutError ||
-            (error instanceof PreviewOperationError && error.cause instanceof CapturePageTimeoutError);
+          const isTimeout = isCapturePageTimeout(error);
           const errorTag =
             typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string"
               ? error._tag
@@ -586,7 +584,7 @@ export const createPreviewManager = (
           if (error instanceof PreviewTabNotFoundError || error instanceof PreviewWebContentsNotFoundError || error instanceof PreviewWebviewNotInitializedError) {
             return null;
           }
-          const timeout = error instanceof CapturePageTimeoutError || (error instanceof PreviewOperationError && error.cause instanceof CapturePageTimeoutError);
+          const timeout = isCapturePageTimeout(error);
           port.log(`Preview live frame capture failed. tabId=${tabId} error=${error instanceof Error ? error.name : "Error"} timeout=${timeout}`);
           if (timeout) return "capture_timeout";
           if (error instanceof PreviewMainWindowClosedError || error instanceof PreviewOperationError) return "capture_surface_unavailable";

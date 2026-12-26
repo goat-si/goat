@@ -277,6 +277,7 @@ impl WriteGate {
                     .send(Answer::Outcome(ScreenTabOutcome::Refused {
                         reason: ScreenTabRefusalReason::NotAuthorized,
                         receipt: None,
+                        diagnostic: None,
                     }));
             }
             return None;
@@ -290,6 +291,7 @@ impl WriteGate {
                     .send(Answer::Outcome(ScreenTabOutcome::Refused {
                         reason,
                         receipt: None,
+                        diagnostic: None,
                     }));
             }
             return None;
@@ -781,6 +783,7 @@ impl TabPort for TabRelay {
             TabSend::Answered(ScreenTabOutcome::Refused {
                 reason,
                 receipt: None,
+                diagnostic: None,
             })
         };
         // A tab of another thread never leaves the host.

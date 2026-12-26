@@ -151,7 +151,9 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
     const checked = ctx.live(ref);
     if ("kind" in checked) return checked;
     if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), readDoc, historyWired)) {
-      return refusal("redaction_refused", "Screenshots are unavailable after filling a secret until the filled page navigates to a new document or closes.");
+      return refusal("redaction_refused", "Screenshots are unavailable after filling a secret until the filled page navigates to a new document or closes.", {
+        rule: "secret_fill_fence", category: "sensitive_field", phase: "prepare", elementRole: "field", frameKind: "none",
+      });
     }
     if (options?.region !== undefined) {
       const { x, y, width, height } = options.region;
@@ -187,6 +189,8 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
         : undefined;
     const captured = await ctx.tabs.captureRedactedPng(ref.tabId, captureOpts);
     if (captured === "redaction_refused") return refusal("redaction_refused", "The page could not be verified for secrets; no screenshot was taken.");
+    if (captured !== null && typeof captured === "object" && "refused" in captured)
+      return refusal(captured.refused, "The page could not be verified for secrets; no screenshot was taken.", captured.diagnostic);
     if (captured === "transient_frame_navigation") return refusal("transient_frame_navigation", "A frame navigated during screenshot capture; wait briefly and try again.");
     if (captured === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
     if (captured === "capture_timeout") return refusal("capture_timeout", "The browser screenshot timed out waiting for a rendered frame; try again.");

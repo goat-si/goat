@@ -405,6 +405,8 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
 struct RecordingTransport {
     calls: Mutex<Vec<(CdpTarget, String, Value)>>,
     notify: Notify,
+    /// How many screenshots get no answer in time before one does.
+    stalled_captures: std::sync::atomic::AtomicUsize,
 }
 
 impl RecordingTransport {
@@ -412,6 +414,7 @@ impl RecordingTransport {
         Self {
             calls: Mutex::new(Vec::new()),
             notify: Notify::new(),
+            stalled_captures: Default::default(),
         }
     }
 
@@ -493,6 +496,13 @@ impl CdpTransport for RecordingTransport {
             }));
         }
         if method == "Page.captureScreenshot" {
+            use std::sync::atomic::Ordering::SeqCst;
+            let stalled = self
+                .stalled_captures
+                .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+            if stalled.is_ok() {
+                return Err(CdpError::Timeout);
+            }
             // Minimal valid 1x1 PNG base64.
             return Ok(json!({
                 "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -895,4 +905,54 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
     let upload_res = run_upload(&handle, &upload_req, &[]).await;
     assert_eq!(upload_res["kind"], "refused");
     assert_eq!(upload_res["reason"], "unsupported_oopif_upload");
+}
+
+/// A screenshot the browser does not answer in time is asked for once more, with the page read again.
+#[tokio::test]
+async fn a_screenshot_that_times_out_is_tried_twice_at_most() {
+    for (stalls, kind, tries) in [
+        (0, "ok", 1),
+        (1, "ok", 2),
+        (2, "refused", 2),
+        (9, "refused", 2),
+    ] {
+        let recorder = Arc::new(RecordingTransport::new());
+        recorder
+            .stalled_captures
+            .store(stalls, std::sync::atomic::Ordering::SeqCst);
+        let (browser, _tx) =
+            make_external_test_browser(recorder.clone(), Arc::new(RefusingCloseLifecycle), true)
+                .await;
+        let policy = ScreenBrowserPolicy {
+            generation: 1,
+            agent_access: true,
+            blocked_browser_hosts: Vec::new(),
+        };
+        let config = DirectCdpConfig::for_host(None, None);
+        let port = DirectCdpTabPort::from_browser(browser, config, policy).await;
+        let request = json!({"op": "screenshot", "tabRef": {"threadId": "thr-r1", "tabId": "tab-ext-r1", "generation": 1}});
+        let shot = port
+            .dispatch_for_test(
+                "thr-r1",
+                "screenshot",
+                "req-shot",
+                request.as_object().unwrap(),
+                Instant::now() + Duration::from_secs(30),
+            )
+            .await;
+        assert_eq!(shot["kind"], kind, "{stalls} stalls: {shot}");
+        if kind == "refused" {
+            assert_eq!(shot["reason"], "capture_timeout");
+        }
+        let calls = recorder.snapshot();
+        let count = |method: &str| calls.iter().filter(|(_, m, _)| m == method).count();
+        assert_eq!(count("Page.captureScreenshot"), tries, "{stalls} stalls");
+        // The page runs again whatever happened.
+        let scripts: Vec<&Value> = calls
+            .iter()
+            .filter(|(_, m, _)| m == "Emulation.setScriptExecutionDisabled")
+            .map(|(_, _, params)| &params["value"])
+            .collect();
+        assert_eq!(scripts, [&json!(true), &json!(false)], "{stalls} stalls");
+    }
 }

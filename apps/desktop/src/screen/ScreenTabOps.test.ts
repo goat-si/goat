@@ -278,7 +278,7 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
     deadline,
     now,
   );
-  assert.deepEqual(refusedShot, { kind: "refused", reason: "redaction_refused" });
+  assert.deepEqual(refusedShot, { kind: "refused", reason: "redaction_refused", diagnostic: { rule: "mask_moved", category: "none", phase: "verify", elementRole: "none", frameKind: "top" } });
 
   const closeRes = await serveRequest(
     automationPort,

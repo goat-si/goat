@@ -156,6 +156,7 @@ async fn after_a_refused_frame(listed: ScreenTabOutcome) -> Vec<String> {
             _ => ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::TabClosed,
                 receipt: None,
+                diagnostic: None,
             },
         })
     });
@@ -223,6 +224,7 @@ async fn an_answer_that_is_no_full_list_closes_nothing() {
     let refused = ScreenTabOutcome::Refused {
         reason: ScreenTabRefusalReason::Unavailable,
         receipt: None,
+        diagnostic: None,
     };
     let shapeless = ScreenTabOutcome::Ok {
         tab_ref: None,

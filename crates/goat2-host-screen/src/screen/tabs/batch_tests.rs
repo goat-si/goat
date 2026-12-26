@@ -388,6 +388,7 @@ async fn batch_stop_on_refusal_effect_accounting_and_zero_retry() {
                     ))
                     .unwrap(),
                     receipt: None,
+                    diagnostic: None,
                 })
             } else if is_scrolled_occluded {
                 Some(ScreenTabOutcome::Refused {
@@ -396,6 +397,7 @@ async fn batch_stop_on_refusal_effect_accounting_and_zero_retry() {
                     ))
                     .unwrap(),
                     receipt: None,
+                    diagnostic: None,
                 })
             } else if is_unknown {
                 Some(ScreenTabOutcome::Unknown {
@@ -1122,6 +1124,7 @@ async fn a_settle_step_stopped_by_a_dialog_says_to_answer_it() {
         ScreenTabRequest::DomSettle { .. } => Some(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::Unavailable,
             receipt: None,
+            diagnostic: None,
         }),
         other => default_desktop(other),
     });

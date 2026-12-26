@@ -46,6 +46,24 @@ export interface CaptureChanges {
   readonly setHides: () => void;
   /** Remembers the fields under a root that hold a value when the helper first sees them. */
   readonly seeFields: (root: Document | ShadowRoot) => void;
+  /** Reads the open shadow roots under the document from now on and looks into the page's other frames. */
+  readonly begin: () => void;
+  /**
+   * Takes changes from before main's decision and answers the ones to mask now. The others are held back: they count as
+   * harmless only if nothing was hidden up to the decision, here (settleEarly) or in another frame (dropEarly).
+   * reading: main has not asked for the page yet, so a frame or a closed shadow root may not have been read.
+   */
+  readonly early: (records: ReadonlyArray<MutationRecord>, reading: boolean) => ReadonlyArray<MutationRecord>;
+  /** Whether changes are held back. A closed shadow root found after them may have hidden what they show. */
+  readonly holdsEarly: () => boolean;
+  /** Main has decided about this frame: answers the held changes when they must be masked after all, else notes their text. */
+  readonly settleEarly: () => ReadonlyArray<MutationRecord>;
+  /** Main found something hidden elsewhere: hides, and answers the held changes to mask. */
+  readonly dropEarly: () => ReadonlyArray<MutationRecord>;
+  /** The elements taken out before the decision, while its changes are held as harmless; else undefined. */
+  readonly earlyOut: () => Set<Element> | undefined;
+  /** CSS pixels of this page per CSS pixel inside an iframe. Null when the iframe may be turned, skewed or in 3D. */
+  readonly frameScale: (owner: Element, box: { readonly width: number; readonly height: number }) => { readonly x: number; readonly y: number } | null;
   /** Main has decided: a field that held a value and is not shown with one now was hidden or emptied since. */
   readonly checkSeenFields: (holdsValue: (el: Element) => boolean) => void;
   /**
@@ -53,8 +71,6 @@ export interface CaptureChanges {
    * checkbox can join their text or make it hidden, and a label can start to describe a field.
    */
   readonly readAgain: () => void;
-  /** Whether a change before main's decision may have shown or taken away something hidden. */
-  readonly mattersEarly: (record: MutationRecord) => boolean;
   /** Every text run and shown field that changed since the helper was installed. A thaw keeps them. */
   readonly changed: { readonly texts: CollectedText[]; readonly fields: CollectedField[] };
   /** Elements taken out since the last call that may have shown a shadow root: main looks into them. */
@@ -78,6 +94,14 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   /** How each field was described when main decided. */
   const described = new Map<Element, string>();
   let used = 0, group = 0, judged = true, hidden = false;
+  const MAX_EARLY = 20_000, MAX_TAKEN_OUT = 2_048, MAX_LOOKED_AT = 20_000;
+  /** Changes from before the decision: held until main decides, then kept while they count as harmless. */
+  let held: MutationRecord[] = [], kept: MutationRecord[] | null = null, keptTexts = 0, deciding = true;
+  const keptOut = new Set<Element>();
+  /** Fields of other frames that held a value: their own helper may come too late to see it go. */
+  const elsewhere = new Set<Element>();
+  /** Text was drawn as dots, or a frame could not be looked into, when the helper was installed or since. */
+  let disguised = false, unread = false;
   type Run = Array<Omit<CollectedText, "index" | "groupId">>;
 
   const parentAcross = (node: Node): Element | null =>
@@ -105,7 +129,11 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   /** A label describes the fields it belongs to. Its control may also be an output, a meter or a button: those are no fields. */
   const noteLabel = (label: Element): void => {
     for (const field of [(label as HTMLLabelElement).control, ...label.querySelectorAll(page.FIELDS)])
-      if (field && (isField(field) || isContentEditableEl(field))) noteField(field);
+      if (field && (isField(field) || isContentEditableEl(field))) {
+        // Before the decision the label may have said that the field is a secret one.
+        if (deciding && !holdsNoText(field) && !drawsNothing(field)) judged = false;
+        noteField(field);
+      }
   };
   /** Notes the inline runs under a node, or only those of one block: with their hidden parts and as they are seen. */
   const noteRuns = (scope: Node, only: Node | null): void => {
@@ -217,37 +245,161 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const holdsNoText = (el: Element): boolean =>
     el instanceof HTMLInputElement && ["range", "radio", "checkbox", "color"].includes(el.type);
   const drawsNothing = (el: Element): boolean => el instanceof HTMLInputElement && el.type === "hidden";
+  const drawnAsDots = (root: Document | ShadowRoot): boolean => {
+    const doc = root.ownerDocument ?? (root as Document), view = doc.defaultView;
+    if (!view) return true;
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let looked = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if ((node.nodeValue ?? "").trim() === "") continue;
+      const parent = node.parentElement ?? (node.parentNode as ShadowRoot | null)?.host;
+      if ((looked += 1) > MAX_LOOKED_AT) return true;
+      const security = parent ? view.getComputedStyle(parent).getPropertyValue("-webkit-text-security") : "none";
+      if (security !== "" && security !== "none") return true;
+    }
+    return false;
+  };
+  const seeFields = (root: Document | ShadowRoot): void => {
+    for (const el of root.querySelectorAll(page.FIELDS)) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el);
+  };
+  /** Elements of another frame are not instances of this frame's classes. */
+  const holdsValueElsewhere = (el: Element): boolean =>
+    !["hidden", "range", "radio", "checkbox", "color"].includes((el as HTMLInputElement).type) &&
+    String((el as HTMLInputElement).value ?? el.textContent ?? "") !== "";
+  const lookElsewhere = (first: boolean): void => {
+    const lookIn = (view: Window): void => {
+      // Throws for a page of another site.
+      const doc = view.document;
+      if (view !== window) {
+        const trees: Array<Document | ShadowRoot> = [doc];
+        for (const tree of trees) {
+          for (const el of tree.querySelectorAll(page.FIELDS)) if (holdsValueElsewhere(el)) elsewhere.add(el);
+          if (!first) continue;
+          if (drawnAsDots(tree)) unread = true;
+          for (const el of tree.querySelectorAll("*")) if (el.shadowRoot) trees.push(el.shadowRoot);
+        }
+      }
+      for (let i = 0; i < view.frames.length; i += 1) { const child = view.frames[i]; if (child) lookIn(child); }
+    };
+    try { if (window.top) lookIn(window.top); else unread = true; } catch { unread = true; }
+  };
+  const forget = (): void => {
+    changed.texts.length = 0; changed.fields.length = 0;
+    seen.clear(); used = 0;
+  };
+  const note = (records: ReadonlyArray<MutationRecord>): boolean => {
+    const blocks = new Set<Node>();
+    judged = true;
+    try {
+      if (formHidesMethods()) return false;
+      for (const record of records)
+        if (!page.isNodeInsideSkipped(record.target) && !noteChange(record, blocks)) judged = false;
+    } catch { return false; }
+    return judged;
+  };
+  const readAgain = (): void => {
+    try {
+      judged = true;
+      const blocks = new Set<Node>();
+      for (const block of [...noted]) if (block.isConnected) { noteRuns(block, null); noteBlockOf(block, blocks); }
+      for (const [el, before] of described) if (shownElements.has(el) && describe(el) !== before) noteField(el);
+      if (!judged) hidden = true;
+    } catch { hidden = true; }
+  };
+  const hides = (): boolean => (hidden ||=
+    page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 || page.allFields().some((el) => !shownElements.has(el) && !drawsNothing(el) && !holdsNoText(el)));
+  const mattersEarly = (record: MutationRecord): boolean =>
+    !page.isNodeInsideSkipped(record.target) &&
+    (record.type !== "attributes" || (["style", "class"].includes(record.attributeName ?? "") ? false : isField(record.target) && !holdsNoText(record.target as Element)) || record.attributeName === "contenteditable");
+  /** Hides for good: nothing is judged any more, so nothing noted is needed. Answers the held changes. */
+  const giveUp = (): MutationRecord[] => {
+    const records = held;
+    held = []; hidden = true;
+    forget(); noted.clear(); takenOut.clear();
+    return records;
+  };
   return {
-    changed, takenOut, valueIsNoted,
-    hides: () => (hidden ||=
-      page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 || page.allFields().some((el) => !shownElements.has(el) && !drawsNothing(el) && !holdsNoText(el))),
+    changed, takenOut, valueIsNoted, hides, note, readAgain,
     setHides: () => { hidden = true; },
-    seeFields: (root) => { for (const el of root.querySelectorAll(page.FIELDS)) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el); },
+    seeFields: (root) => {
+      seeFields(root);
+      try { if (!disguised && drawnAsDots(root)) disguised = true; } catch { disguised = true; }
+    },
+    begin: () => {
+      try {
+        const trees: Array<Document | ShadowRoot> = [document];
+        for (const tree of trees) for (const el of tree.querySelectorAll("*")) if (el.shadowRoot) { page.watchRoot(el.shadowRoot); trees.push(el.shadowRoot); }
+      } catch { unread = true; }
+      lookElsewhere(true);
+    },
+    early: (records, reading) => {
+      if (hidden) return [...giveUp(), ...records];
+      const matter = records.filter(mattersEarly);
+      if (matter.length === 0) return [];
+      for (const record of matter) held.push(record);
+      // A field may hold a value only until the page's next step.
+      try { for (const el of page.allFields()) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el); } catch { return giveUp(); }
+      if (reading) lookElsewhere(false);
+      if (held.length > MAX_EARLY || disguised || (reading && unread)) return giveUp();
+      const before = changed.texts.length;
+      if (!note(matter) || changed.texts.slice(before).some((text) => text.maskedByCss === true)) return giveUp();
+      return [];
+    },
+    holdsEarly: () => held.length > 0,
+    settleEarly: () => {
+      deciding = false;
+      const gone = (el: Element): boolean => !el.isConnected || !el.ownerDocument.defaultView || !holdsValueElsewhere(el);
+      if (held.length === 0) { hides(); return []; }
+      if (hides() || takenOut.size > MAX_TAKEN_OUT || [...elsewhere].some(gone)) return giveUp();
+      // What was shown and is gone again is in no picture: only the text of now counts.
+      forget();
+      for (const block of [...noted]) if (!block.isConnected) noted.delete(block);
+      readAgain();
+      if (hidden) return giveUp();
+      for (const el of takenOut) keptOut.add(el);
+      takenOut.clear();
+      kept = held; held = []; keptTexts = changed.texts.length;
+      return [];
+    },
+    dropEarly: () => {
+      const records = kept ?? [];
+      kept = null; hidden = true;
+      changed.texts.splice(0, keptTexts);
+      keptOut.clear();
+      return records;
+    },
+    earlyOut: () => (kept === null ? undefined : keptOut),
+    frameScale: (owner, box) => {
+      try {
+        // An iframe in the slot of a closed component is drawn by elements that cannot be reached from it.
+        const drawnIn = (el: Element): Element | null => {
+          const parent = el.parentElement;
+          if (parent && !el.assignedSlot && [...knownRoots].some((root) => root.host === parent && root.mode === "closed")) throw new Error("closed");
+          return el.assignedSlot ?? parentAcross(el);
+        };
+        for (let cur: Element | null = owner; cur; cur = drawnIn(cur)) {
+          const style = getComputedStyle(cur);
+          const set = (value: string | undefined): value is string => value !== undefined && value !== "" && value !== "none";
+          if (set(style.rotate) || set(style.offsetPath)) return null;
+          if (set(style.translate) && style.translate.split(" ").length > 2) return null;
+          if (set(style.scale) && (style.scale.split(" ").length > 2 || style.scale.split(" ").some((part) => !(parseFloat(part) > 0)))) return null;
+          if (!set(style.transform)) continue;
+          const m = new DOMMatrix(style.transform);
+          if (!m.is2D || Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6 || !(m.a > 0) || !(m.d > 0)) return null;
+        }
+        const style = getComputedStyle(owner), px = (value: string) => parseFloat(value) || 0;
+        const whole = style.boxSizing === "border-box";
+        const width = px(style.width) + (whole ? 0 : px(style.borderLeftWidth) + px(style.paddingLeft) + px(style.paddingRight) + px(style.borderRightWidth));
+        const height = px(style.height) + (whole ? 0 : px(style.borderTopWidth) + px(style.paddingTop) + px(style.paddingBottom) + px(style.borderBottomWidth));
+        const { offsetWidth, offsetHeight } = owner as HTMLElement;
+        if (!(width > 0) || !(height > 0) || Math.abs(width - offsetWidth) > 1 || Math.abs(height - offsetHeight) > 1) return null;
+        const x = box.width / width, y = box.height / height;
+        return x > 0 && y > 0 && Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+      } catch { return null; }
+    },
     checkSeenFields: (holdsValue) => {
       for (const el of filled) if (!el.isConnected || !holdsValue(el)) hidden = true;
       for (const el of page.allFields()) described.set(el, describe(el));
-    },
-    readAgain: () => {
-      try {
-        judged = true;
-        const blocks = new Set<Node>();
-        for (const block of [...noted]) if (block.isConnected) { noteRuns(block, null); noteBlockOf(block, blocks); }
-        for (const [el, before] of described) if (shownElements.has(el) && describe(el) !== before) noteField(el);
-        if (!judged) hidden = true;
-      } catch { hidden = true; }
-    },
-    mattersEarly: (record) =>
-      !page.isNodeInsideSkipped(record.target) &&
-      (record.type !== "attributes" || (["style", "class"].includes(record.attributeName ?? "") ? false : isField(record.target) && !holdsNoText(record.target as Element)) || record.attributeName === "contenteditable"),
-    note: (records) => {
-      const blocks = new Set<Node>();
-      judged = true;
-      try {
-        if (formHidesMethods()) return false;
-        for (const record of records)
-          if (!page.isNodeInsideSkipped(record.target) && !noteChange(record, blocks)) judged = false;
-      } catch { return false; }
-      return judged;
     },
     noteRoot: (root) => {
       judged = true;

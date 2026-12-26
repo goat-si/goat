@@ -1707,6 +1707,7 @@ async fn a_release_the_desktop_did_not_confirm_is_sent_again_after_the_next_run(
         ScreenTabRequest::ReleaseClaimedTabs { .. } => Some(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::Unavailable,
             receipt: None,
+            diagnostic: None,
         }),
         other => answers_ok(other),
     });

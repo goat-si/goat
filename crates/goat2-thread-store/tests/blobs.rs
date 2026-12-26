@@ -6,6 +6,33 @@ use goat2_thread_store::contract::*;
 use serde_json::json;
 
 #[test]
+fn a_picture_is_stored_under_its_own_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("b", "/w"))
+        .unwrap();
+    for (bytes, extension) in [
+        (&b"\x89PNG\r\n\x1a\nrest"[..], "png"),
+        (&b"\xff\xd8\xff\xe0rest"[..], "jpg"),
+        (&b"GIF89arest"[..], "gif"),
+        (&b"RIFF\0\0\0\0WEBPrest"[..], "webp"),
+        (&b"plain text"[..], "txt"),
+        (&b""[..], "txt"),
+    ] {
+        // The hint may say otherwise: the bytes decide.
+        let blob = store.put_blob(&t, "asset-jpg", bytes).unwrap();
+        assert!(
+            blob.path.ends_with(&format!(".{extension}")),
+            "{}",
+            blob.path
+        );
+        assert_eq!(store.read_blob_bounded(&t, &blob, 64).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn bounded_blob_reads_validate_actual_and_recorded_lengths() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());

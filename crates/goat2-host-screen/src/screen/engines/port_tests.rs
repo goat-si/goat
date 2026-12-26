@@ -711,6 +711,7 @@ async fn only_an_engine_that_could_not_serve_falls_through() {
             TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::Unavailable,
                 receipt: Some(dispatched()),
+                diagnostic: None,
             }),
             false,
         ),

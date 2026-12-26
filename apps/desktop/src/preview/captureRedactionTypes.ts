@@ -58,6 +58,8 @@ export interface FrameVerification {
   readonly rects?: ReadonlyArray<RedactionRect>;
   /** Viewport-clipped content-box offsets of shown child iframe owners keyed by frameId. */
   readonly childFrameRects?: Readonly<Record<string, RedactionRect>>;
+  /** Screenshots: this frame's CSS pixels per CSS pixel inside each of those iframes. Null: not a plain scale. */
+  readonly childFrameScale?: Readonly<Record<string, { readonly x: number; readonly y: number } | null>>;
   /** Iframe, object and embed elements that stay masked, rendered or not. */
   readonly hiddenOwners?: number;
   /** Screenshots: per rect, the box around every position it had since the masks were first verified. */
@@ -74,6 +76,11 @@ export interface FrameVerification {
   readonly changed?: { readonly texts: ReadonlyArray<CollectedText>; readonly fields: ReadonlyArray<CollectedField> };
   /** Screenshots: how many elements that may have shown a shadow root were taken out of the page (helper takeOut). */
   readonly takenOut?: number;
+  /**
+   * Screenshots: changed holds the text of changes from before main's decision that hid nothing in this frame. How many
+   * elements they took out (helper takeOut(true)). Main masks those changes (helper maskEarly) if another frame hides.
+   */
+  readonly early?: number;
   /** Frame devicePixelRatio at verification time. */
   readonly dpr?: number;
   /** Frame CSS viewport width at verification time. */
@@ -117,6 +124,7 @@ export type AdoptResult = "kept" | "added" | "bare" | "failed";
 export interface MaskGeometry {
   readonly rects: RedactionRect[];
   readonly childFrameRects: Record<string, RedactionRect>;
+  readonly childFrameScale: Record<string, { readonly x: number; readonly y: number } | null>;
   readonly failures: number;
   readonly hiddenOwners: number;
   readonly viewportWidth: number;

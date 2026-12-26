@@ -114,3 +114,141 @@ async fn regions_and_jpegs_only_ever_hold_masked_pixels() {
     );
     port.shutdown().await;
 }
+
+/// The page of a same-site iframe: green, with a red password field.
+const FRAMED: &str = r#"<body style="margin:0;background:#00ff00"><input type=password value=hunter2-field style="position:absolute;left:200px;top:80px;width:200px;height:60px;box-sizing:border-box;border:0;background:#ff0000;color:#ff0000"></body>"#;
+/// The same page with two canvases that are drawn at every frame and nothing to hide.
+const CANVASES: &str = r#"<body style="margin:0;background:#00ff00"><canvas id=a width=200 height=100></canvas><canvas id=b width=200 height=100></canvas><script>let n=0;(function f(){n+=1;for(const c of [a,b]){const x=c.getContext('2d');x.fillStyle='#0000ff';x.fillRect(n%200,0,20,100)}requestAnimationFrame(f)})()</script></body>"#;
+
+/// Counts the pixels of a screenshot of a page with body, whose iframe loads inside: green, red and mask grey.
+async fn colours(body: String, inside: &'static str) -> Option<(usize, usize, usize)> {
+    let port = port_or_skip()?;
+    let page: &'static str =
+        Box::leak(format!("<html><body style='margin:0'>{body}</body></html>").into_boxed_str());
+    let server = Server::start(std::sync::Arc::new(move |path: &str| {
+        html(if path == "/inside" { inside } else { page })(path)
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let shot = send(&port, json!({"op": "screenshot", "tabRef": tab})).await;
+    let value = ok_parts(shot).1.unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value["base64"].as_str().unwrap())
+        .unwrap();
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    port.shutdown().await;
+    let count = |is: &dyn Fn([u8; 3]) -> bool| image.pixels().filter(|p| is(p.0)).count();
+    Some((
+        count(&|p| p == [0, 255, 0]),
+        count(&|p| i32::from(p[0]) > i32::from(p[1]) + 40),
+        count(&|p| p == [128; 3]),
+    ))
+}
+
+fn framed(style: &str) -> String {
+    format!(
+        "<iframe src='/inside' style='border:0;padding:5px;width:600px;height:200px;transform-origin:0 0;{style}'></iframe>"
+    )
+}
+
+#[tokio::test]
+async fn a_scaled_iframe_shows_all_but_its_password_field() {
+    for (name, body, scale) in [
+        ("half size", framed("transform:scale(.5)"), 0.25),
+        ("wider than high", framed("transform:scale(1.4,.6)"), 0.84),
+        (
+            "the scale property",
+            framed("scale:.75;translate:40px 30px"),
+            0.5625,
+        ),
+        ("zoom", framed("zoom:.8"), 0.64),
+        ("not scaled", framed(""), 1.0),
+        (
+            "a scaled parent",
+            format!(
+                "<div style='transform:scale(.7);transform-origin:0 0;padding:30px'>{}</div>",
+                framed("transform:scale(1.2)")
+            ),
+            0.7056,
+        ),
+    ] {
+        let Some((green, red, grey)) = colours(body.clone(), FRAMED).await else {
+            return;
+        };
+        assert_eq!(red, 0, "{name}: a part of the field shows");
+        let (field, page) = (200.0 * 60.0 * scale, 600.0 * 200.0 * scale);
+        assert!(grey as f64 >= field * 0.98, "{name}: {grey} of {field}");
+        assert!(
+            grey as f64 <= field * 1.15 + 200.0,
+            "{name}: {grey} of {field}"
+        );
+        assert!(
+            green as f64 >= (page - field) * 0.95,
+            "{name}: {green} of {page}"
+        );
+        let (_, _, grey) = colours(body, CANVASES).await.unwrap();
+        assert_eq!(
+            grey, 0,
+            "{name}: nothing is hidden on a page without secrets"
+        );
+    }
+}
+
+/// Where the boxes of such a frame are drawn is not known, so all of it stays hidden.
+#[tokio::test]
+async fn an_iframe_that_is_turned_mirrored_or_in_3d_stays_hidden_whole() {
+    for style in [
+        "transform:rotate(12deg)",
+        "rotate:12deg",
+        "transform:scaleX(-1);margin-left:620px",
+        "transform:skewX(20deg)",
+        "transform:perspective(500px) rotateY(30deg)",
+    ] {
+        let Some((green, red, grey)) = colours(framed(style), FRAMED).await else {
+            return;
+        };
+        assert_eq!((green, red), (0, 0), "{style}");
+        assert!(grey > 20_000, "{style}: {grey}");
+    }
+}
+
+#[test]
+fn a_refusal_names_what_kind_of_thing_was_hidden_and_none_of_it() {
+    let secret = "hunter2-zebra";
+    let collection = |fields: Value| {
+        let raw = json!({"ok": true, "dpr": 1.0, "viewportWidth": 100.0, "viewportHeight": 100.0, "scrollX": 0.0, "scrollY": 0.0, "docWidth": 100.0, "docHeight": 100.0,
+            "fields": fields, "texts": [], "opaque": [], "overflow": false});
+        let collection = scripts::parse_redaction_collection(&raw).unwrap();
+        let decision = redact::decide_screenshot_frame(
+            &scripts::to_collected_frame(&collection),
+            &DynamicSecrets::default(),
+        );
+        Collected {
+            collection,
+            decision,
+        }
+    };
+    let field = json!([{"index": 0, "type": "password", "autocomplete": null, "name": secret, "id": null, "ariaLabel": secret, "placeholder": null, "title": null,
+        "labelTexts": [secret], "value": secret, "maskedByCss": false, "rects": [{"x": 1.0, "y": 1.0, "width": 5.0, "height": 5.0}]}]);
+    let refusal = unredactable("page_unreadable", "verify", Some(&collection(field)));
+    assert!(!refusal.to_string().contains(secret));
+    assert_eq!(
+        refusal["diagnostic"],
+        json!({"rule": "page_unreadable", "category": "sensitive_field", "phase": "verify", "elementRole": "field", "frameKind": "top"})
+    );
+    // It passes the contract as it is: a word outside the lists would make the whole answer unreadable.
+    let outcome = crate::direct_cdp::outcome::to_outcome(refusal, false);
+    let ScreenTabOutcome::Refused {
+        diagnostic: Some(told),
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_ne!(
+        told.rule,
+        goat2_contracts::screen_relay::ScreenTabDiagnosticRule::Other
+    );
+    let clean = unredactable("image_masking", "mask", Some(&collection(json!([]))));
+    assert_eq!(clean["diagnostic"]["category"], "none");
+}

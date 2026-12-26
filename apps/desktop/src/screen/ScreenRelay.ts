@@ -463,6 +463,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   let attachReqId: string | null = null;
   let attached = false;
   let hostSupportsCapUpdate = false;
+  /** An older host refuses a whole reply that holds a field it does not know. */
+  let hostTakesDiagnostics = false;
   /** This connection's list of open agent tabs was sent (listTabs). */
   let tabsListed = false;
   let stopped = false;
@@ -543,6 +545,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     socket = null;
     attached = false;
     hostSupportsCapUpdate = false;
+    hostTakesDiagnostics = false;
     tabsListed = false;
     attachReqId = null;
     lastSentTabsAvailable = null;
@@ -608,7 +611,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     const budget = frame["budgetMs"];
     const request = frame["request"];
     if (typeof id !== "string" || typeof threadKey !== "string") return;
-    const reply = (outcome: Outcome) => send(own, { type: "screen_tab_reply", id, outcome });
+    const reply = (outcome: Outcome) => {
+      if (outcome.kind !== "refused" || hostTakesDiagnostics) return send(own, { type: "screen_tab_reply", id, outcome });
+      const { diagnostic: _, ...known } = outcome;
+      send(own, { type: "screen_tab_reply", id, outcome: known });
+    };
     if (!attached || typeof request !== "object" || request === null) {
       reply(refused(attached ? "params_not_allowed" : "not_authorized"));
       return;
@@ -739,6 +746,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         if (frame["screenRelayCapUpdate"] === true) {
           hostSupportsCapUpdate = true;
         }
+        hostTakesDiagnostics = frame["screenRelayRefusalDiagnostic"] === true;
         if (attached || attachReqId !== null) {
           const desired = deps.canHostTabs ? deps.canHostTabs() : tabsAvailable;
           if (hostSupportsCapUpdate && attached && attachReqId === null && (pendingTabAvailabilitySync || desired !== lastSentTabsAvailable)) {

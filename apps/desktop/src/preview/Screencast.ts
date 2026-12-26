@@ -28,7 +28,7 @@ import {
   attempt,
   attemptPromise,
   CapturePageTimeoutError,
-  isPreviewOperationError,
+  isCapturePageTimeout, isPreviewOperationError,
   PreviewArtifactImageLoadError,
   PreviewArtifactPathOutsideDirectoryError,
   PreviewCaptureRedactionError,
@@ -54,7 +54,7 @@ import { cropToRegion, type CapturedImage, type CaptureSource } from "./screenca
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 2_000;
-/** Bounded settle wait before one automatic retry when a third-party subframe navigates mid-capture (BR-N1). */
+/** Settle wait before the one retry: a third-party subframe navigated mid-capture (BR-N1), or no frame came in time. */
 const SUBFRAME_SETTLE_RETRY_DELAY_MS = 250;
 /** Cap automation screenshots at 1280px CSS width (GOAT 1 parity: ServerBrowserPage.ts) to keep DPR 2x under budget. */
 const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
@@ -557,7 +557,7 @@ export const createScreencast = (deps: {
           : { toPNG: () => raw, getSize: () => ({ width: dims.width, height: dims.height }) };
       };
       const attemptRedactedCapture = async (
-        keepHiddenFrameIds?: ReadonlyArray<string>,
+        keepHiddenFrameIds?: ReadonlyArray<string>, singleCapture = false,
       ): Promise<{ readonly image: CapturedImage; readonly cssWidth?: number; readonly cssHeight?: number; readonly pageScaleFactor?: number; readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number }; readonly sensitive: boolean }> => {
         let attemptImage: CapturedImage;
         let attemptCssWidth: number | undefined;
@@ -597,9 +597,9 @@ export const createScreencast = (deps: {
             attemptCssWidth = clip.width;
             attemptCssHeight = clip.height;
             attemptPageScaleFactor = clip.scale;
-          } else if (isHiddenPopup) {
-            // Hidden managed popups (show: false, paintWhenInitiallyHidden: true) skip wc.capturePage warmup/retries
-            // and capture directly through redacted CDP Page.captureScreenshot while masks stay verified before & after.
+          } else if (isHiddenPopup || singleCapture) {
+            // Hidden managed popups (show: false, paintWhenInitiallyHidden: true) and the retry after a timeout skip the
+            // wc.capturePage warmup/retries: one redacted CDP Page.captureScreenshot, masks verified before & after.
             const confirmed = await confirmPreviewPaint(control.debugger, port);
             if (!confirmed)
               port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
@@ -608,9 +608,7 @@ export const createScreencast = (deps: {
               attemptImage = await captureViaCdp();
             } catch (cdpError) {
               if (cdpError instanceof PreviewWebContentsNotFoundError) throw cdpError;
-              port.log(
-                `Preview hidden popup CDP screenshot failed. tabId=${tabId} cause=${cdpError instanceof Error ? cdpError.name : "Error"}`,
-              );
+              port.log(`Preview ${isHiddenPopup ? "hidden popup" : "retried"} CDP screenshot failed. tabId=${tabId} cause=${cdpError instanceof Error ? cdpError.name : "Error"}`);
               throw new PreviewOperationError({
                 operation: "captureScreenshot.cdpCapture",
                 tabId,
@@ -727,13 +725,12 @@ export const createScreencast = (deps: {
         visualViewport = result.visualViewport;
         sensitive = result.sensitive;
       } catch (firstError) {
-        const canRetrySubframe =
-          firstError instanceof PreviewCaptureRedactionError &&
-          firstError.subreason === "subframe-navigated" &&
-          !(options?.filledSecrets && options.filledSecrets.length > 0);
-        if (!canRetrySubframe) throw firstError;
+        const timedOut = options?.idlePoster !== true && isCapturePageTimeout(firstError);
+        const navigated = firstError instanceof PreviewCaptureRedactionError && firstError.subreason === "subframe-navigated" && !options?.filledSecrets?.length
+          ? (firstError.navigatedFrameIds ?? []) : undefined;
+        if (!timedOut && !navigated) throw firstError;
         port.log(
-          `Preview screenshot retrying once after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms subframe settle. tabId=${tabId} frames=${(firstError.navigatedFrameIds ?? []).join(",")}`,
+          `Preview screenshot retrying once after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms ${timedOut ? "timeout" : "subframe settle"}. tabId=${tabId} frames=${(navigated ?? []).join(",")}`,
         );
         await delay(SUBFRAME_SETTLE_RETRY_DELAY_MS);
         const stillLive = resolveCurrentGuest(tabId);
@@ -743,7 +740,8 @@ export const createScreencast = (deps: {
         if (!deps.control.get(wc.id)) {
           throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
         }
-        const retryResult = await attemptRedactedCapture(firstError.navigatedFrameIds);
+        // New masks and checks, as for a first capture. After a timeout one more frame is waited for, not a whole series.
+        const retryResult = await attemptRedactedCapture(navigated, timedOut);
         image = retryResult.image;
         cssWidth = retryResult.cssWidth;
         cssHeight = retryResult.cssHeight;

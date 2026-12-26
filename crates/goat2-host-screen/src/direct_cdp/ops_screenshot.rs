@@ -64,6 +64,34 @@ fn mask_rects(collected: &Collected) -> Vec<MaskRect> {
     rects
 }
 
+/// A redaction_refused outcome that says why in the fixed words of ScreenTabRefusalDiagnostic. Nothing
+/// the page holds goes in: seen only tells what kind of thing its decision hides.
+fn unredactable(rule: &str, phase: &str, seen: Option<&Collected>) -> Value {
+    because("redaction_refused", rule, phase, seen)
+}
+
+fn because(reason: &str, rule: &str, phase: &str, seen: Option<&Collected>) -> Value {
+    let (category, element) = match seen {
+        Some(c) if c.decision.show.len() < c.collection.fields.len() => {
+            ("sensitive_field", "field")
+        }
+        Some(c) if c.decision.mask_all_text || !c.decision.mask.is_empty() => {
+            ("secret_text", "text")
+        }
+        Some(c) if !c.collection.opaque.is_empty() => ("hidden_frame", "iframe"),
+        _ => ("none", "none"),
+    };
+    let mut refusal = refused(reason);
+    refusal["diagnostic"] = json!({
+        "rule": rule,
+        "category": category,
+        "phase": phase,
+        "elementRole": element,
+        "frameKind": if seen.is_some() { "top" } else { "none" },
+    });
+    refusal
+}
+
 /// Starts counting DOM mutations in the isolated world (subtree, attributes, text).
 pub(crate) const WATCH_START_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__ || (globalThis.__goat2_capture_watch__ = {}); if (r.obs) r.obs.disconnect(); r.count = 0; r.obs = new MutationObserver(function (list) { r.count += list.length; }); r.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true}); return true; })";
 /// Stops counting and answers the number of mutations seen (-1 when the watch is gone).
@@ -123,16 +151,29 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
 const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_500);
 const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 const MOVED: &str = "transient_frame_navigation";
+const TIMED_OUT: &str = "capture_timeout";
+/// Longest one try waits for the browser's picture. A tab that paints nothing would use up the whole request.
+const CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+const FULL_PAGE_CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// [capture_frozen] until the page rests. A public page that changes by itself stops when its scripts are
 /// off, except for what the browser still finishes: a smooth scroll, an image that arrives. Every try
-/// checks its own pixels against its own boxes, so waiting never weakens a mask.
+/// checks its own pixels against its own boxes, so waiting never weakens a mask. A picture that does not
+/// come in time is asked for once more, in the same way.
 async fn capture_at_rest(handle: &TabHandle, full_page: bool) -> Result<(Collected, Value), Value> {
-    let until = handle
-        .deadline
-        .min(tokio::time::Instant::now() + SETTLE_BUDGET);
+    let settle_until = || {
+        handle
+            .deadline
+            .min(tokio::time::Instant::now() + SETTLE_BUDGET)
+    };
+    let mut until = settle_until();
+    let mut timed_out = false;
     loop {
         match capture_frozen(handle, full_page).await {
+            Err(refusal) if refusal["reason"] == TIMED_OUT && !timed_out => {
+                timed_out = true;
+                until = settle_until();
+            }
             Err(refusal)
                 if refusal["reason"] == MOVED
                     && tokio::time::Instant::now() + SETTLE_PAUSE < until =>
@@ -149,10 +190,10 @@ async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collecte
     // Every cookie and sensitive field value the page holds: text echoing one of them is masked too.
     let secrets = known_secrets(handle)
         .await
-        .ok_or_else(|| refused("redaction_refused"))?;
+        .ok_or_else(|| unredactable("page_unreadable", "prepare", None))?;
     let before = collect(handle, &secrets, full_page)
         .await
-        .ok_or_else(|| refused("redaction_refused"))?;
+        .ok_or_else(|| unredactable("page_unreadable", "prepare", None))?;
     let mut params = json!({"format":"png","captureBeyondViewport":full_page,"fromSurface":true});
     if full_page {
         let c = &before.collection;
@@ -166,23 +207,33 @@ async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collecte
         params["clip"] = json!({"x":0,"y":0,"width":c.doc_width,"height":c.doc_height,"scale":1});
     }
     if handle.call_world(WATCH_START_FN, &[]).await != Ok(Value::Bool(true)) {
-        return Err(refused("redaction_refused"));
+        return Err(unredactable("page_unreadable", "prepare", Some(&before)));
     }
-    let shot = match handle.cdp("Page.captureScreenshot", params).await {
+    let budget = if full_page {
+        FULL_PAGE_CAPTURE_BUDGET
+    } else {
+        CAPTURE_BUDGET
+    };
+    let until = tokio::time::Instant::now() + budget;
+    let shot = match handle
+        .cdp_until("Page.captureScreenshot", params, until)
+        .await
+    {
         Ok(shot) => shot,
+        Err(OpError::Expired) if until < handle.deadline => return Err(refused(TIMED_OUT)),
         Err(OpError::Expired) => return Err(refused("expired")),
         Err(_) => return Err(refused("unavailable")),
     };
     let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
     let after = collect(handle, &secrets, full_page)
         .await
-        .ok_or_else(|| refused("redaction_refused"))?;
+        .ok_or_else(|| unredactable("page_unreadable", "verify", Some(&before)))?;
     // The page changed, moved or changed what must be hidden while it was captured: refuse.
     if mutations != Ok(json!(0))
         || !scripts::same_layout(&before.collection, &after.collection)
         || before.decision != after.decision
     {
-        return Err(refused(MOVED));
+        return Err(because(MOVED, "page_changed", "verify", Some(&before)));
     }
     Ok((before, shot))
 }
@@ -270,7 +321,7 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
         Err(refusal) => return refusal,
     };
     let Ok(image) = image::load_from_memory_with_format(&masked, image::ImageFormat::Png) else {
-        return refused("redaction_refused");
+        return unredactable("image_masking", "mask", None);
     };
     let dom_dpr = geometry.dpr;
     let pixel_w = image.width();
@@ -375,7 +426,7 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
     let encoded = if cut.is_some() || jpeg_quality.is_some() {
         match encode(jpeg_quality) {
             Ok(encoded) => encoded,
-            Err(_) => return refused("redaction_refused"),
+            Err(_) => return unredactable("image_masking", "mask", None),
         }
     } else {
         masked.clone()
@@ -479,7 +530,7 @@ async fn masked_viewport_png_with_dpr(
 ) -> Result<(Vec<u8>, scripts::RedactionCollection), Value> {
     let frozen = match freeze(handle, true).await {
         Ok(()) => capture_at_rest(handle, full_page).await,
-        Err(()) => Err(refused("redaction_refused")),
+        Err(()) => Err(unredactable("page_unreadable", "prepare", None)),
     };
     let _ = freeze(handle, false).await;
     let (before, shot) = frozen?;
@@ -499,7 +550,7 @@ async fn masked_viewport_png_with_dpr(
             .ok()
             != Some(expected)
         {
-            return Err(refused("redaction_refused"));
+            return Err(unredactable("image_masking", "mask", Some(&before)));
         }
         c.dpr
     } else {
@@ -510,9 +561,10 @@ async fn masked_viewport_png_with_dpr(
     } else {
         png_mask::mask_png(&png, &mask_rects(&before), scale)
     };
-    masked
-        .map(|bytes| (bytes, before.collection))
-        .map_err(|_| refused("redaction_refused"))
+    match masked {
+        Ok(bytes) => Ok((bytes, before.collection)),
+        Err(_) => Err(unredactable("image_masking", "mask", Some(&before))),
+    }
 }
 
 #[cfg(test)]

@@ -134,6 +134,7 @@ export const decideFrame = (
       placeholder: field.placeholder ?? null,
       title: field.title ?? null,
       label: field.label ?? null,
+      value: field.value,
     }) &&
     redactText(field.value) === field.value &&
     !matchesFilledSecret(field.value, options?.filledSecrets);

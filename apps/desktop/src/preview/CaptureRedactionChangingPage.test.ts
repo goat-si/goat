@@ -12,6 +12,8 @@ import { decodePngRgba } from "./pngRedaction.ts";
 const KEY = "sk-proj-A1b2C3d4E5f6G7h8I9j0K1l2M3n4";
 const SPIN = "<style>@keyframes spin{to{transform:rotate(1turn)}}#spin{width:40px;height:40px;animation:spin 2s linear infinite}</style><div id=spin></div>";
 
+const SCALED_CANVASES = `<p id=t>0</p><iframe style="width:600px;height:300px;transform:scale(.5);transform-origin:0 0" srcdoc="<canvas id=a width=200 height=100></canvas><canvas id=b width=200 height=100></canvas><p id=fps>0</p><script>let n = 0; (function draw() { n += 1; for (const c of [a, b]) { const x = c.getContext('2d'); x.fillStyle = 'hsl(' + n % 360 + ' 80% 50%)'; x.fillRect(n % 200, 0, 20, 100); c.style.opacity = n % 2 ? '1' : '.9'; } fps.textContent = 'frame ' + n; requestAnimationFrame(draw); })()</script>"></iframe><script>(() => { const at = t; let drawn = 0; (function tick() { at.textContent = ++drawn + " frames"; if (at.isConnected) requestAnimationFrame(tick); })(); })()</script>`;
+
 interface Case {
   readonly name: string;
   readonly html: string;
@@ -37,7 +39,20 @@ interface Case {
   readonly beforeChildInstall?: string;
   /** Iframes stay masked, as on the retry after one of them navigated. */
   readonly keepFramesHidden?: boolean;
+  /** Why it is refused, when that is not the check of the masks: the boxes cannot be placed on the picture. */
+  readonly refusedAs?: "mask-failed";
+  readonly inspect?: (redaction: CaptureRedaction, png: Buffer) => void;
 }
+
+/** A blue field on a page without blue: any blue left in the picture is a part of the field that shows. */
+const BLUE_FIELD = "<body style=\"margin:0\"><input type=password value=hunter2hunter2 style=\"position:absolute;left:310px;top:90px;width:200px;height:60px;border:0;background:blue;color:blue\">";
+const SCALED: ReadonlyArray<{ readonly name: string; readonly html: () => string }> = [
+  { name: "half size", html: () => frameOf("transform:scale(.5)", BLUE_FIELD) },
+  { name: "wider than high", html: () => frameOf("transform:scale(1.4,.6)", BLUE_FIELD) },
+  { name: "the scale property", html: () => frameOf("scale:.75;translate:40px 30px", BLUE_FIELD) },
+  { name: "a scaled parent", html: () => "<div style='transform:scale(.7);transform-origin:0 0;padding:30px'>" + frameOf("transform:scale(1.2)", BLUE_FIELD) + "</div>" },
+  { name: "zoom", html: () => frameOf("zoom:.8", BLUE_FIELD) },
+];
 
 const PUBLIC: ReadonlyArray<Case> = [
   { name: "text that ticks", html: "<p id=t>1 agent</p>", change: ["t.textContent = '2 agents'", "t.firstChild.data = '3 agents'"] },
@@ -75,10 +90,30 @@ const PUBLIC: ReadonlyArray<Case> = [
   { name: "a button that counts down", html: "<input id=e type=submit name=go value='Join (3)'>", change: ["e.value = 'Join (2)'", "e.value = 'Join (1)'"] },
   { name: "a web component that is added", html: "<main id=m></main>", change: ["const c = document.createElement('div'); c.attachShadow({ mode: 'open' }).innerHTML = '<p>New</p>'; m.append(c)"] },
   { name: "a slider that moves while the capture is set up", html: "<input id=r type=range name=limit min=1 max=10 value=1><p id=t>1</p>", beforeDecision: "r.value = 4", change: ["r.value = 5; t.textContent = '5'"] },
+  { name: "text that ticks at every frame from before the capture on", html: "<p id=t>0</p><script>(() => { const at = t; let drawn = 0; (function tick() { at.textContent = 'frame ' + ++drawn; if (at.isConnected) requestAnimationFrame(tick); })(); })()</script>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0", "void 0"] },
+  {
+    name: "a scaled iframe of the same site with two canvases and a counter drawn at every frame",
+    html: SCALED_CANVASES,
+    beforeRead: "void 0",
+    beforeDecision: "void 0",
+    change: ["void 0", "void 0"],
+  },
+  { name: "text that changes before the page is read and before the decision", html: "<p id=t>1</p>", beforeRead: "t.textContent = '2'", beforeDecision: "t.textContent = '3'", change: ["t.textContent = '4'"] },
   { name: "a moving page with a harmless iframe", html: SPIN + "<iframe srcdoc='<p>map</p>'></iframe><div id=b>box</div>", change: ["b.style.marginLeft = '200px'", "b.style.marginLeft = '400px'"] },
 ];
 
+/** A page that changes text at every frame, from before the capture on. */
+const TICKING = "<output id=clock>0</output><script>(() => { const at = clock; let drawn = 0; (function tick() { at.textContent = 'frame ' + ++drawn; if (at.isConnected) requestAnimationFrame(tick); })(); })()</script>";
+const frameOf = (style: string, inside: string): string => "<iframe id=f style='border:7px solid red;padding:5px;width:600px;height:200px;transform-origin:0 0;" + style + "' srcdoc='" + inside + "'></iframe>";
+
 const SECRET: ReadonlyArray<Case> = [
+  { name: "a password field beside text that ticks at every frame", html: TICKING + "<input type=password value=hunter2hunter2>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0"] },
+  { name: "a password field in an iframe beside text that ticks at every frame", html: TICKING + "<iframe srcdoc='<input type=password value=hunter2hunter2>'></iframe>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0"] },
+  { name: "a key that shows up in a scaled iframe that ticks", html: SCALED_CANVASES, beforeRead: "void 0", change: ["const p = document.createElement('p'); p.textContent = '" + KEY + "'; document.querySelector('iframe').contentDocument.body.append(p)"] },
+  { name: "a password copied from an iframe that is emptied while another text ticks", html: TICKING + "<p id=t>1</p><iframe id=f srcdoc='<div><input type=password value=zebra-lamp-orbit></div><p>map</p>'></iframe>", beforeChildInstall: "t.textContent = f.contentDocument.querySelector('input').value; f.contentDocument.querySelector('div').remove()", change: ["void 0"] },
+  { name: "a password field in an iframe that is turned", html: frameOf("transform:rotate(12deg)", "<input type=password value=hunter2hunter2>"), change: ["void 0"], refusedAs: "mask-failed" },
+  { name: "an iframe with a password field is mirrored for a moment", html: frameOf("margin-left:0", "<input type=password value=hunter2hunter2>"), change: ["f.style.transformOrigin = '50% 50%'; f.style.transform = 'scaleX(-1)'", "f.style.transform = ''"] },
+  { name: "a password field in an iframe that is mirrored", html: frameOf("transform:scaleX(-1);margin-left:620px", "<input type=password value=hunter2hunter2>"), change: ["void 0"], refusedAs: "mask-failed" },
   { name: "a key appears in text and goes away again", html: "<p id=t>hello</p>", change: ["t.textContent = '" + KEY + "'", "t.textContent = 'hello'"] },
   { name: "a key is added in a row and removed", html: "<ul id=l></ul>", change: ["l.innerHTML = '<li>" + KEY + "</li>'", "l.replaceChildren()"] },
   { name: "two halves of a key are joined by removing what was between them", html: "<p><b>sk-proj-A1b2C3d4</b><i id=m> and </i><b>E5f6G7h8I9j0K1l2</b></p>", change: ["window.gone = m; m.remove()"] },
@@ -260,6 +295,8 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       for (const script of item.change) await change(script);
       await redaction.verify();
       if (item.secretAt !== undefined) await assertPaintedOver(redaction, item.secretAt);
+      if (item.refusedAs !== undefined) redaction.redactPng(Buffer.from(((await page.sendCommand("Page.captureScreenshot", { format: "png" })) as { data: string }).data, "base64"));
+      item.inspect?.(redaction, Buffer.from(((await page.sendCommand("Page.captureScreenshot", { format: "png" })) as { data: string }).data, "base64"));
       return undefined;
     } catch (error) {
       return error;
@@ -273,6 +310,24 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       const refused = await capture(item);
       assert.equal(refused, undefined, String((refused as Error | undefined)?.cause ?? refused));
     });
+  for (const item of SCALED)
+    it("covers all of a password field, and little more, in a scaled iframe: " + item.name, async () => {
+      const countOf = (png: Uint8Array, is: (r: number, g: number, b: number) => boolean): number => {
+        const { rgba } = decodePngRgba(png);
+        let count = 0;
+        for (let at = 0; at < rgba.length; at += 4) if (is(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0)) count += 1;
+        return count;
+      };
+      const blue = (r: number, g: number, b: number): boolean => b > r + 40 && b > g + 40;
+      const refused = await capture({ name: item.name, html: item.html(), change: ["void 0"], inspect: (redaction, png) => {
+        const field = countOf(png, blue), masked = redaction.redactPng(png);
+        assert.ok(field > 1_000, "the field is in the picture");
+        assert.equal(countOf(masked, blue), 0, "a part of the field shows");
+        const grey = countOf(masked, (r, g, b) => r === 0x80 && g === 0x80 && b === 0x80);
+        assert.ok(grey < field * 1.2 + 200, "only the field is covered: " + grey + " of " + field);
+      } });
+      assert.equal(refused, undefined, String((refused as Error | undefined)?.cause ?? refused));
+    });
   it("judges a long run of punctuation in linear time", () => {
     const started = performance.now();
     changesAreHarmless({ fields: [], texts: [{ index: 0, text: "\u2500".repeat(50_000) + "a" }] }, []);
@@ -284,6 +339,6 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       const refused = await capture(item);
       if (item.secretAt !== undefined && refused === undefined) return;
       assert.ok(refused instanceof PreviewCaptureRedactionError, String(refused));
-      assert.equal(refused.reason, "verification-mismatch");
+      assert.equal(refused.reason, item.refusedAs ?? "verification-mismatch");
     });
 });

@@ -9816,6 +9816,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
                 _ => TabSend::Answered(ScreenTabOutcome::Refused {
                     reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::CaptureTimeout,
                     receipt: None,
+                    diagnostic: None,
                 }),
             }
         }

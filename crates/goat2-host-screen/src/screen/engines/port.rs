@@ -730,7 +730,9 @@ impl RoutingTabPort {
 fn nothing_reached_a_page(sent: &TabSend) -> bool {
     match sent {
         TabSend::Unavailable | TabSend::NotSent => true,
-        TabSend::Answered(ScreenTabOutcome::Refused { reason, receipt }) => {
+        TabSend::Answered(ScreenTabOutcome::Refused {
+            reason, receipt, ..
+        }) => {
             matches!(
                 reason,
                 ScreenTabRefusalReason::Unavailable
@@ -773,6 +775,7 @@ fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     TabSend::Answered(ScreenTabOutcome::Refused {
         reason,
         receipt: None,
+        diagnostic: None,
     })
 }
 

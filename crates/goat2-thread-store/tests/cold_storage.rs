@@ -732,7 +732,15 @@ fn cold_pack_skips_legacy_binary_asset_txt_and_already_compressed_image_blobs() 
         }
         ev
     };
-    let png_blob = store.put_blob(&t, "img-item", &png).unwrap();
+    // Older hosts named every blob .txt, pictures too.
+    let stored_as_txt = |name: &str, bytes: &[u8]| {
+        std::fs::write(blobs.join(name), bytes).unwrap();
+        BlobRef {
+            path: format!("blobs/{name}"),
+            size_bytes: bytes.len() as u64,
+        }
+    };
+    let png_blob = stored_as_txt("img-item-0123abcd.txt", &png);
     store
         .append(
             &t,
@@ -765,7 +773,7 @@ fn cold_pack_skips_legacy_binary_asset_txt_and_already_compressed_image_blobs() 
     let jpeg = [
         0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0, 1,
     ];
-    let jpg_blob = store.put_blob(&t, "jpg-item", &jpeg).unwrap();
+    let jpg_blob = stored_as_txt("jpg-item-0123abcd.txt", &jpeg);
     let text_with_ftyp = b"def ftype_check(): return True\n".repeat(40);
     let txt_blob = store.put_blob(&t, "txt-item", &text_with_ftyp).unwrap();
     store
