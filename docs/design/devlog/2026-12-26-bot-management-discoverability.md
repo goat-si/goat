@@ -59,6 +59,10 @@ an active chat to the main bot after successful deletion.
 - Remote Undo intent is queued by machine and bot. It waits for a post-archive
   roster transition and a current restored row before moving selection back,
   including the case where the bot disappears before Undo is clicked.
+- Menu actions re-resolve the current machine-scoped roster row at selection
+  time, so a chat tab added while More is open cannot bypass the busy guard.
+  Cardless selected rows use the verified roster machine for active-bot
+  navigation.
 - Keep mobile production files unchanged. The mobile audit found bot listing and
   settings parity with different IA, while permanent member deletion remains a
   desktop-oriented capability.
@@ -70,11 +74,11 @@ an active chat to the main bot after successful deletion.
 
 | Branch | Owner | Scope | Tip or landed SHA |
 |---|---|---|---|
-| `goat/c45c250b` | GOAT lane | Web bot management discoverability | `926f9ac91f` fix commit on `a58ff678b5`, PR #7443 |
+| `goat/c45c250b` | GOAT lane | Web bot management discoverability | merge tip pending, based on `a130c3a6b4`, PR #7443 |
 
 ## Verification Proofs
 
-- `pnpm -C apps/web exec vitest run --project unit --project unit-compiled src/bot-home/BotSidebar.test.tsx src/bot-home/BotManagementMenu.test.tsx src/bot-home/botHomeModel.test.ts src/bot-home/BotChat.test.tsx src/settings/bot/BotSettings.test.tsx` -> 5 files, 82 tests passed.
+- `pnpm -C apps/web exec vitest run --project unit --project unit-compiled src/bot-home/BotSidebar.test.tsx src/bot-home/BotManagementMenu.test.tsx src/bot-home/botHomeModel.test.ts src/bot-home/BotChat.test.tsx src/settings/bot/BotSettings.test.tsx` -> 5 files, 83 tests passed before the final #7435 merge.
 - `pnpm --filter @goat2/web typecheck` -> exit 0.
 - `pnpm check:i18n` -> 9 locales, 0 missing keys, 0 problems.
 - `pnpm check:ratchets` -> exit 0. Changed-file ratchets pass, including file size and manual memo hooks.
@@ -82,11 +86,11 @@ an active chat to the main bot after successful deletion.
 - `pnpm -C apps/web test:browser src/bot-home/BotSidebarPinnedWidth.browser.test.tsx src/bot-home/BotSidebarSignals.browser.test.tsx` with `GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` -> 2 files, 23 tests passed.
 - `pnpm --filter @goat2/web build` -> production Vite build completed successfully after moving the lazy bot catalog import to the action boundary.
 - Real built-app Chromium smoke via `vite preview` and the cached Chromium shell -> EN-light ShelfTile, HomeRow, main-bot and multi-bot states, KO-dark busy archive confirmation, Undo toast, delete confirmation, and 168px-sidebar evidence were captured. The main menu omits Archive/Delete, shared rows have no bot lifecycle menu, and the 168px sidebar menu remained inside the viewport.
-- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings on the pre-#7435 head. Rerun on the merged head before delivery.
 - `scripts/pr-assets.ts upload ...` -> NOT RUN. The script is absent on this base. The repository's existing `scripts/pr-evidence-upload.sh` remains the available upload path if its contract applies.
-- Independent C-Gate first round found four P1 blockers. A fresh review of the rebased tree found two additional P1 races. Both are fixed and a final review is required on the committed head.
+- Independent C-Gate first round found four P1 blockers. Fresh reviews found three additional P1 races. They are fixed on the merged head and require one final C-Gate pass.
 - The previous C-Gate PASS covered the pre-#7433 implementation. A fresh final C-Gate review is required for this rebased behavior fix.
-- PR #7443 remains Draft against `goat2` with no `ci:*` labels. New EN-light and KO-dark real-build evidence is ready for upload after the final SHA is pushed.
+- PR #7443 remains Draft against `goat2` with no `ci:*` labels. Real-build evidence will be refreshed after the #7435 merge and final SHA push.
 
 ## Open Gaps
 
