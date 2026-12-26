@@ -12,7 +12,9 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.bots.chat.GoatBotComposerTarget
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
@@ -146,7 +148,12 @@ internal object LiveGoatBotOutbox {
             val at = entries.indexOfFirst { it is GoatBotEntry.User && it.id == item.id }
             val routedTo = item.routedBotId?.let { GoatBotComposerTarget(it, item.routedBotName ?: it) }
             if (at >= 0) {
-                entries[at] = (entries[at] as GoatBotEntry.User).copy(delivery = delivery, routedTo = routedTo)
+                val row = entries[at] as GoatBotEntry.User
+                entries[at] = row.copy(
+                    delivery = delivery,
+                    routedTo = routedTo,
+                    attachments = withLocalCopies(row.attachments, item.attachments),
+                )
             } else {
                 entries += GoatBotEntry.User(
                     id = item.id,
@@ -159,6 +166,21 @@ internal object LiveGoatBotOutbox {
                     hostMessageId = item.hostMessageId,
                 )
             }
+        }
+    }
+
+    /**
+     * A waiting message's row can come from the computer's queue while this phone still holds the files. Each file then keeps
+     * the phone's address, so its preview reads the phone's copy: by id, else by position when both list the same files.
+     */
+    internal fun withLocalCopies(rowFiles: List<GoatBotUserAttachment>, waitingFiles: List<ComposerAttachment>): List<GoatBotUserAttachment> {
+        if (waitingFiles.none { !it.uriString.isNullOrBlank() }) return rowFiles
+        if (rowFiles.isEmpty()) return waitingFiles.map(LiveGoatBotParityCalls::userAttachment)
+        val sameFiles = rowFiles.size == waitingFiles.size
+        return rowFiles.mapIndexed { index, file ->
+            if (file.localUri != null) return@mapIndexed file
+            val local = waitingFiles.firstOrNull { it.id == file.id } ?: waitingFiles.getOrNull(index)?.takeIf { sameFiles }
+            local?.uriString?.takeIf(String::isNotBlank)?.let { file.copy(localUri = it) } ?: file
         }
     }
 }

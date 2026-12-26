@@ -66,18 +66,35 @@ class BotLibraryImageViewerTest {
         activity.setContent { GoatNativeTheme(darkTheme = false) { BotLibrary(client, "env-1", connected = true) } }
         settle()
 
-        val row = nodes(activity.window.decorView).firstOrNull { node ->
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Open photo.png" }
+        val row = awaitUntil("the library lists the picture") {
+            nodes(activity.window.decorView).firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == "Open photo.png" }
+            }
         }
-        assertNotNull("the library lists the picture", row)
-        tap(activity.window.decorView, row!!.boundsInWindow.center.x, row.boundsInWindow.center.y)
+        tap(activity.window.decorView, row.boundsInWindow.center.x, row.boundsInWindow.center.y)
         settle()
 
-        val dialog: Dialog? = ShadowDialog.getLatestDialog()
-        assertNotNull("a full-screen window opens", dialog)
-        val labels = nodes(dialog!!.window!!.decorView).flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-        assertTrue("the zoomable viewer shows: $labels", labels.contains("Image viewer"))
+        // The picture decodes off the main thread before the viewer opens.
+        var labels: List<String> = emptyList()
+        val dialog: Dialog = awaitUntil("the zoomable viewer opens") {
+            ShadowDialog.getLatestDialog()?.takeIf { dialog ->
+                labels = nodes(dialog.window!!.decorView).flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+                labels.contains("Image viewer")
+            }
+        }
+        assertNotNull(dialog)
         assertTrue("the viewer offers sharing: $labels", labels.any { it.contains("Share", ignoreCase = true) })
+    }
+
+    /** Bounded wait for work that finishes off the main thread. */
+    private fun <T : Any> awaitUntil(what: String, probe: () -> T?): T {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (true) {
+            probe()?.let { return it }
+            if (System.nanoTime() > deadline) throw AssertionError("$what: never happened")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+            Thread.sleep(20)
+        }
     }
 
     private fun settle() = repeat(8) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200)) }

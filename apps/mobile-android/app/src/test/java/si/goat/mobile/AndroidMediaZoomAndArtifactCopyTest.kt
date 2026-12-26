@@ -52,6 +52,7 @@ import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import si.goat.mobile.features.bots.LiveGoatBotParityCalls
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.goatBotAttachmentRefs
 import si.goat.mobile.features.media.studio.MEDIA_ZOOM_ENGAGED_SCALE
 import si.goat.mobile.features.media.studio.mediaViewerOwnsTransform
@@ -118,6 +119,28 @@ class AndroidMediaZoomAndArtifactCopyTest {
         }
     }
 
+    @Test
+    fun aWaitingRowTheComputerQueuedAlreadyStillReadsThePhonesCopy() {
+        fun row(vararg files: GoatBotUserAttachment) =
+            GoatBotEntry.User(id = "outbox-dup", text = "look", createdAtMillis = 1L, delivery = GoatBotDelivery.QUEUED, attachments = files.toList())
+        val waiting = OutboxMessageItem(id = "outbox-dup", threadId = "thr-bot", text = "look", attachments = listOf(photo), status = OutboxStatus.QUEUED)
+        for ((name, start) in listOf(
+            "same id" to row(GoatBotUserAttachment("local-1", "photo.jpg", "image/jpeg")),
+            "host id, same files" to row(GoatBotUserAttachment("host-att-9", "photo.jpg", "image/jpeg")),
+            "no files listed" to row(),
+        )) {
+            val entries = mutableListOf<GoatBotEntry>(start)
+            LiveGoatBotOutbox.project(entries, listOf(waiting), nowMs = 10L)
+            val files = (entries.single() as GoatBotEntry.User).attachments
+            assertEquals(name, photo.uriString, files.single().localUri)
+        }
+        // Files the phone does not hold stay as the computer listed them.
+        val sent = row(GoatBotUserAttachment("host-att-9", "photo.jpg", "image/jpeg"))
+        val entries = mutableListOf<GoatBotEntry>(sent)
+        LiveGoatBotOutbox.project(entries, listOf(waiting.copy(attachments = listOf(photo.copy(uriString = null)))), nowMs = 10L)
+        assertNull((entries.single() as GoatBotEntry.User).attachments.single().localUri)
+    }
+
     // ---- P0-12 ----
 
     @Test
@@ -181,6 +204,17 @@ class AndroidMediaZoomAndArtifactCopyTest {
         return dialog
     }
 
+    /** The picture decodes off the main thread, so wait for it (bounded) instead of a fixed idle. */
+    private fun awaitNode(root: View, what: String, predicate: (SemanticsNode) -> Boolean): SemanticsNode {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (true) {
+            nodes(root).firstOrNull(predicate)?.let { return it }
+            if (System.nanoTime() > deadline) throw AssertionError("$what never appeared")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+            Thread.sleep(20)
+        }
+    }
+
     private fun settle() = repeat(8) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200)) }
 
     private fun tapCenter() {
@@ -191,7 +225,7 @@ class AndroidMediaZoomAndArtifactCopyTest {
 
     private fun tapCenterOfImage() {
         val root = controller!!.get().window.decorView
-        val image = nodes(root).first { it.config.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Image }
+        val image = awaitNode(root, "the page picture") { it.config.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Image }
         tap(root, image.boundsInWindow.center.x, image.boundsInWindow.center.y)
     }
 
