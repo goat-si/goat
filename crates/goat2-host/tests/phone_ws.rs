@@ -319,6 +319,8 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
         "model_favorites",
         "usage_ledger",
         "bot_chat_tabs",
+        // Replies that quote a message (#7404).
+        "quoted_reply/1",
         // An owner phone's model change of a Pool-mapped Hub bot, relayed by this host.
         "hub_bot_model",
         "effective_cwd/1",
