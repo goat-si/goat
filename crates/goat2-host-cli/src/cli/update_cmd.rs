@@ -585,7 +585,9 @@ mod tests {
         fs::write(dir.path().join("SHA256SUMS"), &sums).unwrap();
         let signature = key.sign(sums.as_bytes());
         fs::write(dir.path().join("SHA256SUMS.sig"), signature.as_ref()).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        goat2_engine_api::process::scrub_host_runtime_env(&mut again);
+        let output = again
             .no_console_window()
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
             .env(MARK, dir.path())
@@ -601,7 +603,7 @@ mod tests {
         None
     }
 
-    /// R4-UPDATE-MLDSA review: `goat2 update apply` honours GOAT2_RELEASE_MLDSA65_POLICY. On a
+    /// R4-UPDATE-MLDSA review: `goat2 update apply` gives the policy it read to the update. On a
     /// release that only Ed25519 signs, require refuses for the missing ML-DSA-65 signature and
     /// stages nothing; the default prefer stages that same release.
     #[tokio::test]

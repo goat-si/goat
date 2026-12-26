@@ -20,7 +20,7 @@ threads: 11739 passed, 15 failed, 37 ignored.
 | mcp-dispatch `startup_context_is_limited_to_the_selected_bot_chat` | The test read the context while the run still wrote. The host gives none for a log that moves |
 | mcp-dispatch `memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip` | The test read the receipt before the host kept it |
 | worktree-runtime `a_dry_run_uses_a_recent_size`, `a_low_disk_and_the_size_limit_shorten_the_wait_to_two_hours` | The actor wrote `session_alive` again after the test had cleared it |
-| device `an_agent_gets_no_picture_of_an_android_phone_that_does_not_name_its_app` | The fake phone became `emulator-5554`, and adb reached a real emulator |
+| device `an_agent_gets_no_picture_of_an_android_phone_that_does_not_name_its_app` | The fake phone took the serial of a running emulator, and adb reached that one |
 | engines `what_a_person_installs_counts_where_it_was_written`, projects `a_program_that_a_session_swaps_while_the_start_waits_does_not_start` | The tests found the Codex and Claude of the machine |
 | service `an_installed_service_is_started_through_its_manager`, `a_running_app_and_a_command_inside_the_host_block_a_real_run` | Only with `umask 0002`. They pass with 022, no change |
 | mcp-dispatch `a_restart_never_starts_a_thread_the_person_took_back`, `a_transfer_cut_by_a_restart_is_sent_again` | Unknown, see Open Gaps |
@@ -31,14 +31,16 @@ The two `headless_browser_host_tests` reported as failures pass with this setup.
 
 - `goat2 cloud` printed a failed step's request id after redaction. A random id can hold digits that read as a card number, and
   then a part of it was hidden. The person could not repeat the command with `--request-id`, which is what keeps a step from
-  running twice. The id is now added after redaction, as for a step that succeeded.
+  running twice. An id that the CLI made is now
+  printed whole. One that the person gave is redacted, also after a success, and the advice then points at it without printing it.
 - No signature or key check changed. The update test signs a release with a new Ed25519 key in a process of its own: require
   refuses it for the missing ML-DSA-65 signature, prefer stages it.
 - The refusal of a feed whose sums have another name is kept and now has an assertion.
 
 ## Verification Proofs
 
-The final counts are in the pull request.
+Before, on the baseline: `cargo test --locked --no-fail-fast` with `-p` for `goat2-host-cli` and each crate after `goat2-host-cua`
+-> the counts above. The same command on the final commit is in the pull request.
 
 ## Open Gaps
 

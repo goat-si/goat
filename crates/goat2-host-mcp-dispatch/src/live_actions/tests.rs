@@ -891,32 +891,33 @@ async fn startup_context_is_limited_to_the_selected_bot_chat() {
         )
         .await
         .unwrap();
+        let card = || b.host.store().card(&thread).unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             while fake.active_turn(&thread).is_none() {
                 tokio::task::yield_now().await;
             }
             // Bot prompts can exceed the card excerpt. Emit a known answer.
             assert!(fake.finish_turn(&thread, &format!("reply to {message}")));
+            while !card().latest_answer_excerpt.contains(message) {
+                tokio::task::yield_now().await;
+            }
         })
         .await
         .unwrap();
-        // The run writes more after its answer, and a log that moves gives no context.
+        // The run writes more after its answer, and a log that moves gives an empty context.
         let (mut subscription, items) = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let mut subscription = b.subscribe(&scope).await.unwrap();
                 let items = subscription.initial_context().await.unwrap();
-                if items.len() == 3 {
+                if !items.is_empty() {
                     return (subscription, items);
                 }
             }
         })
         .await
         .unwrap();
-        assert!(
-            items[0]
-                .text
-                .contains(&b.host.store().card(&thread).unwrap().title)
-        );
+        assert_eq!(items.len(), 3);
+        assert!(items[0].text.contains(&card().title));
         assert_eq!(items[1].role, LiveV2Role::User);
         assert_eq!(items[1].text, message);
         assert_eq!(items[2].role, LiveV2Role::Assistant);

@@ -99,9 +99,16 @@ async fn run(
     json: bool,
 ) -> CliOutput {
     let writes = request.is_write();
-    let id = request_id.unwrap_or_else(|| client.next_id("cloud"));
+    let (id, shown) = match request_id {
+        Some(id) => (id.clone(), ShownId::given(&id)),
+        None => {
+            let id = client.next_id("cloud");
+            (id.clone(), ShownId::whole(id))
+        }
+    };
+    let shown = writes.then_some(&shown);
     match exchange(client, request, &id, timeout).await {
-        Ok(answer) => succeeded(&answer, writes.then_some(id.as_str()), json),
+        Ok(answer) => succeeded(&answer, shown, json),
         Err(mut failure) => {
             let unsure =
                 !failure.answered || [UNKNOWN, "internal"].contains(&failure.code.as_str());
@@ -112,7 +119,7 @@ async fn run(
                     failure.message.trim_end_matches('.')
                 );
             }
-            failed(&failure, writes.then_some(id.as_str()), json)
+            failed(&failure, shown, json)
         }
     }
 }
@@ -167,20 +174,42 @@ async fn exchange(
     }
 }
 
+/// A request id as the answer prints it.
+struct ShownId {
+    text: String,
+    is_whole: bool,
+}
+
+impl ShownId {
+    /// One of ours. It holds no secret, and its random digits can read as a card number.
+    fn whole(text: String) -> Self {
+        let is_whole = true;
+        Self { text, is_whole }
+    }
+
+    /// One the person gave, which can hold anything.
+    fn given(id: &str) -> Self {
+        let mut value = json!(id);
+        redact(&mut value);
+        let text = value.as_str().unwrap_or_default().to_owned();
+        let is_whole = text == id;
+        Self { text, is_whole }
+    }
+}
+
 fn redact(value: &mut Value) {
     crate::control::redact_value(value, &[]);
     crate::auth::client_tokens::redact_client_tokens_value(value);
 }
 
-fn failed(failure: &Failure, request_id: Option<&str>, json: bool) -> CliOutput {
+fn failed(failure: &Failure, request_id: Option<&ShownId>, json: bool) -> CliOutput {
     let mut answer = json!({ "status": "error", "code": failure.code, "message": failure.message });
     if let Some(id) = &failure.session {
         answer["sessionId"] = json!(id);
     }
     redact(&mut answer);
-    // Whole, as [succeeded] prints it: a random id can look like a card number, and a repeat needs all of it.
     if let Some(id) = request_id {
-        answer["requestId"] = json!(id);
+        answer["requestId"] = json!(id.text);
     }
     if json {
         return CliOutput {
@@ -198,11 +227,16 @@ fn failed(failure: &Failure, request_id: Option<&str>, json: bool) -> CliOutput 
     if let Some(id) = text("sessionId") {
         lines.push(format!("Session: {id}"));
     }
-    if let Some(id) = text("requestId") {
+    if let Some(ShownId { text: id, is_whole }) = request_id {
         lines.push(format!("Request id: {id}"));
         if failure.code == UNKNOWN {
+            let repeat = if *is_whole {
+                format!("--request-id {id}")
+            } else {
+                "the --request-id you gave".to_owned()
+            };
             lines.push(format!(
-                "The same command with --request-id {id} asks for its outcome and never runs it twice."
+                "The same command with {repeat} asks for its outcome and never runs it twice."
             ));
         }
     }
@@ -213,13 +247,13 @@ fn failed(failure: &Failure, request_id: Option<&str>, json: bool) -> CliOutput 
     }
 }
 
-fn succeeded(answer: &CloudAgentResult, request_id: Option<&str>, json: bool) -> CliOutput {
+fn succeeded(answer: &CloudAgentResult, request_id: Option<&ShownId>, json: bool) -> CliOutput {
     let mut value = serde_json::to_value(answer).unwrap_or(Value::Null);
     redact(&mut value);
     let stdout = if json {
         value["status"] = json!("ok");
         if let Some(id) = request_id {
-            value["requestId"] = json!(id);
+            value["requestId"] = json!(id.text);
         }
         value.to_string()
     } else {
