@@ -420,7 +420,85 @@ fn push_revoker(url: &str, id: goat2_pen_proto::identity::PenIdentity) -> Option
     )
 }
 
+/// The soft open-file limit (`RLIMIT_NOFILE`) the daemon raises itself to: macOS caps it at
+/// `OPEN_MAX` (10240) or `kern.maxfilesperproc` if lower, other Unix at 65536; never above the
+/// hard limit. Mirrors `goat2-host`'s `server/open_files.rs` (D10 forbids depending on `goat2-host*`).
+#[cfg(target_os = "macos")]
+fn open_file_cap() -> u64 {
+    const OPEN_MAX: u64 = 10_240;
+    let mut per_proc: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: reads one c_int sysctl into a local of exactly that size.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            (&raw mut per_proc).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    match u64::try_from(per_proc) {
+        Ok(per_proc) if rc == 0 && per_proc > 0 => OPEN_MAX.min(per_proc),
+        _ => OPEN_MAX,
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_file_cap() -> u64 {
+    65_536
+}
+
+#[cfg(unix)]
+fn open_file_limits() -> std::io::Result<(u64, u64)> {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit into a local.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((lim.rlim_cur, lim.rlim_max))
+}
+
+/// Raises this daemon's soft `RLIMIT_NOFILE` toward the hard limit, up to [`open_file_cap`],
+/// returning `(before, after)`. Never lowers the limit; best-effort (logs and continues on error).
+/// Necessary under macOS launchd where the default soft limit is 256 unless raised, which causes
+/// `EMFILE` (`os error 24`) on control socket accepts and phone/peer deliveries.
+#[cfg(unix)]
+fn raise_open_file_limit() -> (u64, u64) {
+    let (soft, hard) = match open_file_limits() {
+        Ok(limits) => limits,
+        Err(e) => {
+            eprintln!("pen: could not read open file limit: {e}");
+            return (0, 0);
+        }
+    };
+    let want = hard.min(open_file_cap());
+    if soft >= want {
+        return (soft, soft);
+    }
+    let lim = libc::rlimit {
+        rlim_cur: want,
+        rlim_max: hard,
+    };
+    // SAFETY: setrlimit reads one rlimit from a local; only the soft limit changes.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) } != 0 {
+        let e = std::io::Error::last_os_error();
+        eprintln!("pen: could not raise open file limit from {soft} to {want}: {e}");
+        return (soft, soft);
+    }
+    (soft, open_file_limits().map_or(want, |(after, _)| after))
+}
+
+#[cfg(not(unix))]
+fn raise_open_file_limit() -> (u64, u64) {
+    (u64::MAX, u64::MAX)
+}
+
 fn run_foreground(opts: Options, node: NodeOptions) -> i32 {
+    let _ = raise_open_file_limit();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -565,4 +643,31 @@ fn start_config(
     })
     .map_err(|e| e.to_string())?;
     bad.map_or(Ok(out), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn raise_open_file_limit_raises_toward_cap_without_lowering() {
+        let (soft_before, hard_before) = open_file_limits().unwrap();
+        let cap = open_file_cap();
+        assert!(cap >= 10_240 || cfg!(target_os = "macos"));
+        let (before, after) = raise_open_file_limit();
+        assert_eq!(before, soft_before);
+        assert!(after >= before, "must never lower soft limit");
+        assert!(after <= hard_before);
+        if hard_before >= cap {
+            assert!(
+                after >= cap,
+                "soft limit {after} should reach cap {cap} when hard={hard_before}"
+            );
+        }
+        // Idempotent second call never lowers the limit.
+        let (b2, a2) = raise_open_file_limit();
+        assert_eq!(b2, after);
+        assert_eq!(a2, after);
+    }
 }
