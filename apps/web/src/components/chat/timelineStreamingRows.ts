@@ -13,6 +13,7 @@ import {
   type WorkLogEntry,
 } from "../../session-logic";
 import type { ChatMessage, ProposedPlan } from "../../types";
+import { deriveSupersededFailedToolEntryIds } from "../../timeline/messages-timeline/retryCoalescing";
 import type {
   MessagesTimelineRow,
   MessagesTimelineRowsInput,
@@ -334,6 +335,7 @@ function classifyStreamingThoughtUpdate(
 
 function activeTailWorkBlock(
   entries: ReadonlyArray<TimelineEntry>,
+  supersededFailedToolEntryIds: ReadonlySet<string>,
 ): {
   readonly anchor: Extract<TimelineEntry, { kind: "work" }>;
   readonly members: ReadonlyArray<Extract<TimelineEntry, { kind: "work" }>>;
@@ -347,7 +349,7 @@ function activeTailWorkBlock(
     if (
       !entry ||
       entry.kind !== "work" ||
-      entry.entry.tone === "error" ||
+      (entry.entry.tone === "error" && !supersededFailedToolEntryIds.has(entry.id)) ||
       entry.entry.sourceActivityKind === "runtime.error" ||
       entry.entry.itemType === "system_notice" ||
       entry.entry.itemType === "notification" ||
@@ -519,7 +521,10 @@ export function replaceStreamingMessageRows(
   let timelineIndexById: Map<string, number> | null = null;
   if (startedThoughts.size > 0) {
     if (!input.isWorking) return null;
-    tailBlock = activeTailWorkBlock(timelineEntries);
+    tailBlock = activeTailWorkBlock(
+      timelineEntries,
+      deriveSupersededFailedToolEntryIds(timelineEntries),
+    );
     if (!tailBlock) return null;
     for (const [id, thought] of startedThoughts) {
       if (!tailBlock.memberIds.has(id) || thought.toolLifecycleStatus !== "inProgress") {
