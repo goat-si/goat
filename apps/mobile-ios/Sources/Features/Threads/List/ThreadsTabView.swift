@@ -404,11 +404,14 @@ public struct ThreadsTabView: View {
         return false
     }
 
-    /// Where RN puts the Unsent rows (`threadListV2ListItems.ts:360-364`): after Priority and the Threads label, before
-    /// the active rows and shelves. With Priority rows but no Threads label yet, RN adds that label above them.
+    /// Where RN puts the Unsent rows (`threadListV2ListItems.ts:360-364`): after Pinned, Priority and the Threads label,
+    /// before the active rows and shelves. With Pinned or Priority rows but no Threads label yet, RN adds that label above them.
     static func pendingInsertion(in items: [ThreadListItem], hasPending: Bool) -> (index: Int, addsThreadsLabel: Bool) {
         if let divider = items.firstIndex(of: .threadsDivider) { return (divider + 1, false) }
-        guard case .priorityHeader? = items.first else { return (0, false) }
+        switch items.first {
+        case .pinnedHeader?, .priorityHeader?: break
+        default: return (0, false)
+        }
         let end = items.firstIndex { if case .shelfHeader = $0 { return true } else { return false } } ?? items.endIndex
         return (end, hasPending)
     }
@@ -421,6 +424,8 @@ public struct ThreadsTabView: View {
         resolvedMachines: [MachineSummary]
     ) -> some View {
         switch item {
+        case .pinnedHeader:
+            ThreadListSectionLabel(label: GoatL10n.string(.threadsPinned, locale: effectiveLocale))
         case .priorityHeader(let count):
             ThreadListPriorityHeader(
                 count: count,

@@ -190,6 +190,9 @@ public enum ThreadListPartition {
         for thread in roots {
             switch section(thread, lift: effectiveLift(for: thread.id)) {
             case .snoozed: snoozed.append(thread)
+            // Web `ThreadSidebarProjectsView.tsx`: every pinned root that is not snoozed shows once in Pinned at the top,
+            // a Priority or settled one included, and keeps its status on the row.
+            case _ where thread.isPinned: pinned.append(thread)
             case .priority(let rank): priority.append((rank, thread))
             case .settled: settled.append(thread)
             case .pinned: pinned.append(thread)
@@ -298,26 +301,30 @@ public enum ThreadListPartition {
         }
 
         var items: [ThreadListItem] = []
+        if !pinned.isEmpty {
+            items.append(.pinnedHeader(count: pinned.count))
+            // The listed order is the host's `pinOrderKey` order (`LiveGoatCoreClient.sortBrowsePageThreads`).
+            for (index, thread) in pinned.enumerated() {
+                appendRow(
+                    thread, variant: .card, snoozed: false, pinned: true,
+                    moveIndex: index, moveCount: pinned.count, into: &items
+                )
+            }
+        }
         if !windowPriority.isEmpty {
             items.append(.priorityHeader(count: windowPriority.count))
             for thread in windowPriority {
-                appendRow(thread, variant: .card, snoozed: false, pinned: thread.isPinned, into: &items)
+                appendRow(thread, variant: .card, snoozed: false, pinned: false, into: &items)
             }
         }
         var activeItems: [ThreadListItem] = []
-        for (index, thread) in pinned.enumerated() {
-            appendRow(
-                thread, variant: .card, snoozed: false, pinned: true,
-                moveIndex: index, moveCount: pinned.count, into: &activeItems
-            )
-        }
         for (index, thread) in windowActive.enumerated() {
             appendRow(
                 thread, variant: .card, snoozed: false, pinned: false,
                 moveIndex: index, moveCount: windowActive.count, into: &activeItems
             )
         }
-        if !windowPriority.isEmpty && !activeItems.isEmpty {
+        if (!pinned.isEmpty || !windowPriority.isEmpty) && !activeItems.isEmpty {
             items.append(.threadsDivider)
         }
         items += activeItems

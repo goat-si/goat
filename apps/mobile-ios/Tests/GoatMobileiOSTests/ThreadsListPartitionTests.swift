@@ -36,8 +36,9 @@ final class ThreadsListPartitionTests: XCTestCase {
                 workingShelfExpanded: true, snoozedShelfExpanded: true, settledShelfExpanded: true)
         }
         XCTAssertEqual(ids(result), [
+            "pinned-header", "row:pinned",
             "priority-header", "row:approval", "row:running", "row:unread",
-            "threads-divider", "row:pinned", "row:active",
+            "threads-divider", "row:active",
             "shelf:Working", "row:working",
             "shelf:Snoozed", "row:snoozedSoon", "row:snoozedLate",
             "shelf:Settled", "row:settled",

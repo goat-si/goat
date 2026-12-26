@@ -113,6 +113,13 @@ final class ThreadsListPinnedTopTests: XCTestCase {
         XCTAssertEqual(ids(layout([])), [])
     }
 
+    func testPinnedHeaderCountsItsRows() {
+        let result = layout([F.thread("p1", pinned: true), F.thread("p2", runState: .running, pinned: true)])
+        XCTAssertEqual(result.items.first?.id, "pinned-header")
+        guard case .pinnedHeader(let count)? = result.items.first else { return XCTFail("Pinned header first") }
+        XCTAssertEqual(count, 2)
+    }
+
     func testSearchStaysFlatWithoutSectionHeaders() {
         let threads = [F.thread("pinned match", pinned: true), F.thread("approval match", runState: .needsApproval)]
         let result = layout(threads) { $0.searchQuery = "match" }
