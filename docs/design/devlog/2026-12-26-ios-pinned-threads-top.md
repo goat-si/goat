@@ -28,7 +28,7 @@ Snoozed pinned threads stay in Snoozed. Pinned keeps the host's `pinOrderKey` or
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `fix/ios-pinned-threads-top` | iOS pinned-top lane | partition, display items, tab header, lifecycle keys, tests | `9774b9c1e3` code tip (2026-12-26), pushed, no PR (coordinator orders the iOS PR train) |
+| `fix/ios-pinned-threads-top` | iOS pinned-top lane | partition, display items, tab header, lifecycle keys, tests | `72506fbe6b` code tip (2026-12-27), Ready PR on `goat2` for the v0.1.0 stack cut, not merged (merge freeze) |
 
 ## Verification Proofs
 - Red on base (`8bb2f7c8a7` + `ThreadsListPinnedTopTests.swift` from `1d861238a4`), Xcode 27.0:
@@ -57,6 +57,15 @@ Snoozed pinned threads stay in Snoozed. Pinned keeps the host's `pinOrderKey` or
   tests and docs).
 - NOT RUN: full local `swift test` (stalled in xctest on a loaded build Mac, interrupted). NOT RUN: Simulator UI capture
   (no PR yet; the native screenshot evidence is due when the PR opens).
+- 2026-12-27 PR pass on `72506fbe6b` (Xcode 27.3, macbookpro2): `git merge-tree --write-tree origin/goat2 HEAD` clean
+  on `origin/goat2` `4bd4fa0f99`. `node scripts/check-native-mobile-ratchets.ts --ios` PASS 0 / 0.
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings. A full `swift build --build-tests -Xswiftc
+  -warnings-as-errors` on `5d434d8bb0` exited 0 but printed one `#ActorIsolatedCall` warning in
+  `ThreadsListPinnedTopTests.testPendingInsertionGoesUnderThePinnedSection`; `72506fbe6b` runs that test on the main
+  actor, and the rebuild printed 0 warnings. `swift test --skip-build --filter 'ThreadsListPinnedTopTests|ThreadsWokeQueued'`
+  Executed 19 tests, 0 failures; the wider filter over every suite this branch touches Executed 97 tests, 0 failures.
+  `xcodebuild build -scheme GoatMobileiOS -destination 'generic/platform=iOS Simulator' SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+  CODE_SIGNING_ALLOWED=NO` exit 0, 0 warnings. The PR carries headless Light and Dark renders of the Threads tab.
 
 ## Open Gaps
 - P2 (decided, revisit if users ask): Priority "Mark all read" and "Clear read" take only rows under Priority, so pinned
@@ -65,4 +74,4 @@ Snoozed pinned threads stay in Snoozed. Pinned keeps the host's `pinOrderKey` or
   in Pinned and sorts by key.
 - P2: canMoveUp/canMoveDown count the visible pinned rows across machines, while `moveThread` steps through one machine's
   pins including snoozed ones (pre-existing for pinned rows).
-- Android parity: Android still shows pinned under Priority.
+- Android parity: Android shipped the same Pinned section in #7501 (`fb18eb91ca`).
