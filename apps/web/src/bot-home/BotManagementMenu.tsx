@@ -208,6 +208,7 @@ export function useBotManagementController({
     let archived = target.archived;
     try {
       if (!archived) {
+        onArchiveStarted?.(target.bot.botId, target.machine);
         const archivedResult = await client.command({ type: "archive_bot", botId: target.bot.botId, ...commandScope(target.machine) });
         if (!archivedResult.ok) {
           setDeleteError(archivedResult.error?.message ?? t("settings.bot.lifecycle.archiveBeforeDeleteFailed"));
@@ -242,7 +243,7 @@ export function useBotManagementController({
   };
 
   const execute = async (action: BotManagementAction, bot: BotRowData, pinned: boolean, onTogglePin: () => void, allowLifecycle: boolean) => {
-    const target = currentBot(bot) ?? bot;
+    const target = currentBot(bot);
     if (action === "pin") {
       onTogglePin();
       return;

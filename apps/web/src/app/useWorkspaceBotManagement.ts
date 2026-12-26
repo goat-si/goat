@@ -47,8 +47,7 @@ export function useWorkspaceBotManagement({
   const archiveTargets = useRef(new Map<string, { readonly botId: string; readonly machine: MachineRef | null }>());
   const archiveObserved = useRef(new Set<string>());
   const archiveBeforeRoster = useRef(new Map<string, string>());
-  const pendingRestoreBots = useRef(new Map<string, { readonly botId: string; readonly machine: MachineRef | null; readonly baseline: string; sawArchive: boolean }>());
-  const activeArchiveKey = useRef<string | null>(null);
+  const pendingRestoreBots = useRef(new Map<string, { readonly botId: string; readonly machine: MachineRef | null; sawArchive: boolean; restoreReady: boolean }>());
   const [restoreIntentVersion, setRestoreIntentVersion] = useState(0);
   const mainId = () => main?.botId ?? rows.find((row) => row.role === "main")?.botId ?? "main";
   const rowFor = (botId: string, machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
@@ -82,6 +81,11 @@ export function useWorkspaceBotManagement({
         if (!intent.sawArchive) continue;
       }
       if (!row || row.card?.archivedAt || row.poolProfile?.archivedAt) continue;
+      if (!intent.restoreReady) {
+        const before = archiveBeforeRoster.current.get(key);
+        if (!before || rowSignature(intent.botId, intent.machine) === before) continue;
+        intent.restoreReady = true;
+      }
       pendingRestoreBots.current.delete(key);
       returnToAfterArchive.current.delete(key);
       archiveBeforeRoster.current.delete(key);
@@ -104,11 +108,9 @@ export function useWorkspaceBotManagement({
   const selectedManagementKey = selectedBotId && selectedRow
     ? managementKey(selectedBotId, { nodeId: rowMachineKey(selectedRow), name: rowMachineKey(selectedRow) })
     : selectedBotId ? managementKey(selectedBotId, null) : null;
-  const selectedBotIdRef = useRef<string | null>(selectedBotId);
   const selectedManagementKeyRef = useRef<string | null>(selectedManagementKey);
   useEffect(() => {
     rowsRef.current = rows;
-    selectedBotIdRef.current = selectedBotId;
     selectedManagementKeyRef.current = selectedManagementKey;
   }, [rows, selectedBotId, selectedManagementKey]);
   const onDeleted = (deletedId: string, machine: MachineRef | null) => {
@@ -128,11 +130,10 @@ export function useWorkspaceBotManagement({
     archiveTargets.current.set(key, { botId: archivedId, machine });
     archiveObserved.current.delete(key);
     archiveBeforeRoster.current.set(key, rowSignature(archivedId, machine));
-    if (selectedBotIdRef.current === archivedId && selectedManagementKeyRef.current === key) activeArchiveKey.current = key;
   };
   const onArchived = (archivedId: string, machine: MachineRef | null) => {
     const key = managementKey(archivedId, machine);
-    if (activeArchiveKey.current !== key && selectedManagementKeyRef.current !== key) return;
+    if (selectedManagementKeyRef.current !== key) return;
     returnToAfterArchive.current.add(key);
     const row = rowFor(archivedId, machine);
     if (isArchivedRow(row)) archiveObserved.current.add(key);
@@ -142,16 +143,10 @@ export function useWorkspaceBotManagement({
   const onRestored = (restoredId: string, machine: MachineRef | null) => {
     const key = managementKey(restoredId, machine);
     if (!returnToAfterArchive.current.has(key)) return;
-    if (!machine) {
-      returnToAfterArchive.current.delete(key);
-      archiveBeforeRoster.current.delete(key);
-      archiveTargets.current.delete(key);
-      archiveObserved.current.delete(key);
-      setUi({ mode: "bots", botId: restoredId, panelThreadId: null });
-      return;
-    }
     const row = rowFor(restoredId, machine);
-    pendingRestoreBots.current.set(key, { botId: restoredId, machine, baseline: rowSignature(restoredId, machine), sawArchive: archiveObserved.current.has(key) || isArchivedRow(row) });
+    const before = archiveBeforeRoster.current.get(key);
+    const current = rowSignature(restoredId, machine);
+    pendingRestoreBots.current.set(key, { botId: restoredId, machine, sawArchive: true, restoreReady: Boolean(row && !isArchivedRow(row) && before && current !== before) });
     setRestoreIntentVersion((version) => version + 1);
   };
   const controller = useBotManagementController({
