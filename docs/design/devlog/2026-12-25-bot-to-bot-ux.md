@@ -548,6 +548,40 @@ Whole `goat2-host` suite on 2026-12-26 at `87d5f7fc3a` plus lint fixes: 2286 tes
 NOT RUN: ratchets after these slices, the whole `goat2-host` suite after the merge of `goat2`, and everything on web, iOS and
 Android.
 
+### Host review, round 1
+
+An independent review of contracts and host at `62cf757847` found 2 P0 and 12 P1, 13 of them with a test. All are changed in
+`2832366c3f`.
+
+| Finding | Change |
+|---|---|
+| Routines a bot makes start a new count at every firing | A routine keeps the place of the run that set it up, also on another machine. A person's request starts it afresh |
+| A reply is hidden after a forgotten exchange of another machine | The id of an exchange says whether a person could see it |
+| Engine continuations have no place | They go on from the run before |
+| A usage limit settles the request | A limited thread keeps it open |
+| A request stays open when a note or a further request closes late | A closed request looks at the one it was made for. Notes hold nothing back |
+| A wait in the background brings the result twice and cannot ask a bot | The result comes once, by its own wake. Any other background wait keeps the place of its run |
+| A result read on another machine is lost after a restart | It is taken for good only when the reading run ends |
+| A lost receipt further on holds the answer back | A request with an unknown receipt holds nothing back |
+| A restart inside Stop blocks the queue | The host finishes a stop that was cut short |
+| Stop ends a worker the person's own message started | Such a worker goes on, and its report counts as the person's work |
+| A deleted conversation leaves the request open | The request ends without an answer. The same holds for an archived one that had not started |
+| The card commands are refused between machines | They are on the list of allowed frames |
+| `thread.read` shows agents the card | The lines are left out |
+| An approved message skips the exchange | The limits are checked before the person is asked and again when they approve. It then has a card, a result and a Stop |
+
+The contract gained `result` on a request (one line without secrets, and where the whole answer is) and `inputIds` on the card line.
+A target that holds private connector output gives no line.
+
+Verified on `2832366c3f`. `bot_exchange` 65 of 65, `remote_dispatch_pen2` bot exchange tests 14 of 14, `board_bot_collab` 11 of 11,
+`core_behaviour`, `bot_runtime`, `mcp_schedule` and `board_cycle08` without a failure, Clippy with `-D warnings` clean on the changed crates.
+22 of the new tests were also run against the source of `6ba0563b90` and fail there.
+
+Failures seen. Two `headless_browser_host_tests` fail on this machine, on `6ba0563b90` too. Two Pool tests of `goat2-host-bot` failed
+once in a full run and pass alone.
+
+NOT RUN: `check:parity` and `check:ratchets` to a green end, because the exchange commands have no screen yet.
+
 ## Open Gaps
 
 - The shared quote type is in pull request 7404, which is held until the merge freeze ends.

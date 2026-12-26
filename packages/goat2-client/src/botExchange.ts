@@ -15,6 +15,8 @@ export interface BotExchangeLine {
   readonly seq: number;
   readonly firstSeq?: number | undefined;
   readonly exchange: BotExchangeSummary;
+  /** Messages of the chat the card stands for. */
+  readonly inputIds?: readonly string[] | undefined;
 }
 
 export interface BotExchangeCardsInput {
@@ -54,6 +56,15 @@ export interface BotExchangeWhy {
   readonly count: number;
 }
 
+/** The answer in one line, and where the whole of it is. */
+export interface BotExchangeAnswer {
+  readonly text: string;
+  readonly messageId: string | null;
+  readonly threadId: string;
+  /** Null: the machine of the chat. */
+  readonly machineId: string | null;
+}
+
 export interface BotExchangeButton {
   readonly action: "stop" | "continue" | "resend";
   /** The request that resend sends once more. */
@@ -75,6 +86,10 @@ export interface BotExchangeCard {
   readonly purpose: BotExchangePurpose;
   /** What the newest request is about. */
   readonly line: string;
+  /** How it was answered. */
+  readonly answer: BotExchangeAnswer | null;
+  /** Messages of the chat the card stands for. */
+  readonly inputIds: readonly string[];
   readonly state: BotExchangeCardState;
   readonly tone: BotExchangeTone;
   readonly why: BotExchangeWhy | null;
@@ -96,6 +111,7 @@ export interface BotExchangeRow {
   readonly line: string;
   /** The message itself, when line is only its subject. */
   readonly preview: string | null;
+  readonly answer: BotExchangeAnswer | null;
   readonly state: BotExchangeRowState;
   readonly tone: BotExchangeTone;
   readonly why: BotExchangeWhy | null;
@@ -144,29 +160,35 @@ const order = (a: string | number, b: string | number): number => (a < b ? -1 : 
 
 /** The cards of a chat, in the order they stand in it. */
 export function projectBotExchangeCards(input: BotExchangeCardsInput): BotExchangeCard[] {
-  const shown = new Map<string, { seq: number | null; newest: BotExchangeSummary }>();
+  const shown = new Map<string, { seq: number | null; newest: BotExchangeSummary; inputs: readonly string[]; inputsAt: number }>();
   for (const line of input.lines) {
     const at = line.firstSeq ?? line.seq;
     const known = shown.get(line.exchange.exchangeId);
     if (!known) {
-      shown.set(line.exchange.exchangeId, { seq: at, newest: line.exchange });
+      shown.set(line.exchange.exchangeId, { seq: at, newest: line.exchange, inputs: line.inputIds ?? [], inputsAt: line.exchange.revision });
       continue;
     }
     known.seq = Math.min(known.seq ?? at, at);
     if (line.exchange.revision > known.newest.revision) known.newest = line.exchange;
+    if (line.exchange.revision > known.inputsAt) [known.inputs, known.inputsAt] = [line.inputIds ?? [], line.exchange.revision];
   }
   for (const exchange of input.listed ?? []) {
     const known = shown.get(exchange.exchangeId);
-    if (!known) shown.set(exchange.exchangeId, { seq: null, newest: exchange });
+    if (!known) shown.set(exchange.exchangeId, { seq: null, newest: exchange, inputs: [], inputsAt: 0 });
     else if (exchange.revision > known.newest.revision) known.newest = exchange;
   }
   const kept = input.listed && new Set(input.listed.map((e) => e.exchangeId));
   return [...shown.values()]
-    .flatMap(({ seq, newest }) => card(input, newest, seq, kept !== null && !kept.has(newest.exchangeId)) ?? [])
+    .flatMap((s) => card(input, s.newest, s, kept !== null && !kept.has(s.newest.exchangeId)) ?? [])
     .sort((a, b) => order(a.seq ?? -1, b.seq ?? -1) || order(a.exchangeId, b.exchangeId));
 }
 
-function card(input: BotExchangeCardsInput, exchange: BotExchangeSummary, seq: number | null, gone: boolean): BotExchangeCard | null {
+function card(
+  input: BotExchangeCardsInput,
+  exchange: BotExchangeSummary,
+  at: { readonly seq: number | null; readonly inputs: readonly string[] },
+  gone: boolean,
+): BotExchangeCard | null {
   const leg = exchange.latestLeg;
   if (!leg) return null;
   const told = knownKey(CARD_TONES, exchange.state) ?? "attention";
@@ -177,12 +199,14 @@ function card(input: BotExchangeCardsInput, exchange: BotExchangeSummary, seq: n
     key: input.machineId + "::" + exchange.exchangeId,
     exchangeId: exchange.exchangeId,
     revision: exchange.revision,
-    seq,
+    seq: at.seq,
     from: side(leg.from, input.machines),
     to,
     extraCount: Math.max(exchange.participantCount - 2, 0),
     purpose: purposeOf(leg),
     line: leg.subject,
+    answer: answerOf(leg),
+    inputIds: at.inputs,
     state,
     tone: CARD_TONES[state],
     why: why(exchange.reason, to, exchange.maxHops),
@@ -224,6 +248,7 @@ export function projectBotExchangeRows(input: BotExchangeRowsInput): BotExchange
         purpose: purposeOf(leg),
         line: leg.subject,
         preview: leg.preview ?? null,
+        answer: answerOf(leg),
         state,
         tone: rowTone(leg, state),
         why: why(leg.reason, to, input.maxHops),
@@ -231,6 +256,13 @@ export function projectBotExchangeRows(input: BotExchangeRowsInput): BotExchange
         createdAtMs: leg.createdAtMs,
       };
     });
+}
+
+function answerOf(leg: BotExchangeLeg): BotExchangeAnswer | null {
+  if (!leg.result) return null;
+  // The bot sent it back as a message, so it is in the conversation that asked.
+  const at = leg.result.threadId === leg.from.threadId ? leg.from : leg.to;
+  return { text: leg.result.preview, messageId: leg.result.messageId ?? null, threadId: at.threadId, machineId: at.machine ?? null };
 }
 
 function rowTone(leg: BotExchangeLeg, state: BotExchangeRowState): BotExchangeTone {

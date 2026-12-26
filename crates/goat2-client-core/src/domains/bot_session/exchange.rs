@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use goat2_contracts::{
     BotExchangeActionKnown, BotExchangeLeg, BotExchangeLegStateKnown, BotExchangeParty,
     BotExchangeReason, BotExchangeReasonKnown, BotExchangeState, BotExchangeStateKnown,
-    BotExchangeSummary, BotMessagePurpose, BotMessagePurposeKnown,
+    BotExchangeSummary, BotMessagePurpose, BotMessagePurposeKnown, InputId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,9 @@ pub struct BotExchangeLine {
     #[serde(default)]
     pub first_seq: Option<u64>,
     pub exchange: BotExchangeSummary,
+    /// Messages of the chat the card stands for.
+    #[serde(default)]
+    pub input_ids: Vec<InputId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +91,17 @@ pub struct BotExchangeWhy {
     pub count: u32,
 }
 
+/// The answer in one line, and where the whole of it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotExchangeAnswer {
+    pub text: String,
+    pub message_id: Option<String>,
+    pub thread_id: String,
+    /// None: the machine of the chat.
+    pub machine_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotExchangeButton {
@@ -114,6 +128,10 @@ pub struct BotExchangeCard {
     pub purpose: String,
     /// What the newest request is about.
     pub line: String,
+    /// How it was answered.
+    pub answer: Option<BotExchangeAnswer>,
+    /// Messages of the chat the card stands for.
+    pub input_ids: Vec<String>,
     pub state: String,
     pub tone: BotExchangeTone,
     pub why: Option<BotExchangeWhy>,
@@ -137,6 +155,7 @@ pub struct BotExchangeRow {
     pub line: String,
     /// The message itself, when \x60line\x60 is only its subject.
     pub preview: Option<String>,
+    pub answer: Option<BotExchangeAnswer>,
     pub state: String,
     pub tone: BotExchangeTone,
     pub why: Option<BotExchangeWhy>,
@@ -149,6 +168,8 @@ pub fn project_bot_exchange_cards(input: &BotExchangeCardsInput) -> Vec<BotExcha
     struct Shown<'a> {
         seq: Option<u64>,
         newest: &'a BotExchangeSummary,
+        inputs: &'a [InputId],
+        inputs_at: u64,
     }
     let mut shown: BTreeMap<&str, Shown<'_>> = BTreeMap::new();
     for line in &input.lines {
@@ -156,16 +177,23 @@ pub fn project_bot_exchange_cards(input: &BotExchangeCardsInput) -> Vec<BotExcha
         let known = shown.entry(&line.exchange.exchange_id).or_insert(Shown {
             seq: Some(at),
             newest: &line.exchange,
+            inputs: &line.input_ids,
+            inputs_at: line.exchange.revision,
         });
         known.seq = Some(known.seq.map_or(at, |seq| seq.min(at)));
         if line.exchange.revision > known.newest.revision {
             known.newest = &line.exchange;
+        }
+        if line.exchange.revision > known.inputs_at {
+            (known.inputs, known.inputs_at) = (&line.input_ids, line.exchange.revision);
         }
     }
     for exchange in input.listed.iter().flatten() {
         let known = shown.entry(&exchange.exchange_id).or_insert(Shown {
             seq: None,
             newest: exchange,
+            inputs: &[],
+            inputs_at: 0,
         });
         if exchange.revision > known.newest.revision {
             known.newest = exchange;
@@ -175,7 +203,10 @@ pub fn project_bot_exchange_cards(input: &BotExchangeCardsInput) -> Vec<BotExcha
         (input.listed.as_ref()).is_some_and(|listed| listed.iter().all(|e| e.exchange_id != id))
     };
     let mut cards: Vec<BotExchangeCard> = (shown.values())
-        .filter_map(|s| card(input, s.newest, s.seq, gone(&s.newest.exchange_id)))
+        .filter_map(|s| {
+            let gone = gone(&s.newest.exchange_id);
+            card(input, s.newest, (s.seq, s.inputs), gone)
+        })
         .collect();
     cards.sort_by(|a, b| (a.seq, &a.exchange_id).cmp(&(b.seq, &b.exchange_id)));
     cards
@@ -184,7 +215,7 @@ pub fn project_bot_exchange_cards(input: &BotExchangeCardsInput) -> Vec<BotExcha
 fn card(
     input: &BotExchangeCardsInput,
     exchange: &BotExchangeSummary,
-    seq: Option<u64>,
+    (seq, inputs): (Option<u64>, &[InputId]),
     gone: bool,
 ) -> Option<BotExchangeCard> {
     let leg = exchange.latest_leg.as_ref()?;
@@ -219,6 +250,8 @@ fn card(
         extra_count: exchange.participant_count.saturating_sub(2),
         purpose: purpose(&leg.purpose).to_owned(),
         line: leg.subject.clone(),
+        answer: answer(leg),
+        input_ids: inputs.iter().map(ToString::to_string).collect(),
         state: state.to_owned(),
         tone,
         why: why(exchange.reason.as_ref(), &to, exchange.max_hops),
@@ -260,6 +293,7 @@ pub fn project_bot_exchange_rows(input: &BotExchangeRowsInput) -> Vec<BotExchang
                 purpose: purpose(&leg.purpose).to_owned(),
                 line: leg.subject.clone(),
                 preview: leg.preview.clone(),
+                answer: answer(leg),
                 state: state.to_owned(),
                 tone,
                 why: why(leg.reason.as_ref(), &to, input.max_hops),
@@ -274,6 +308,21 @@ pub fn project_bot_exchange_rows(input: &BotExchangeRowsInput) -> Vec<BotExchang
 /// Whether a screen reader says the new state aloud: once for each change, and not when work goes on.
 pub fn announces_bot_exchange(shown: Option<&str>, state: &str) -> bool {
     shown.is_some_and(|shown| shown != state) && !matches!(state, "active" | "stopping")
+}
+
+fn answer(leg: &BotExchangeLeg) -> Option<BotExchangeAnswer> {
+    let result = leg.result.as_ref()?;
+    // The bot sent it back as a message, so it is in the conversation that asked.
+    let at = match &result.thread_id {
+        Some(thread) if thread == &leg.from.thread_id => &leg.from,
+        _ => &leg.to,
+    };
+    Some(BotExchangeAnswer {
+        text: result.preview.clone(),
+        message_id: result.message_id.clone(),
+        thread_id: at.thread_id.to_string(),
+        machine_id: at.machine.clone(),
+    })
 }
 
 fn same_side(a: &BotExchangeParty, b: &BotExchangeParty) -> bool {
