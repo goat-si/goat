@@ -12,7 +12,9 @@ mod auto_host;
 pub use auto_host::auto_resolve_dispatched_peer;
 mod board_call;
 pub use board_call::serve_board_call;
+pub mod panel_frames;
 mod repo_infer;
+pub mod thread_frames;
 pub use repo_infer::{
     InferredRemoteRepo, apply_inferred_worktree_strategy, checkout_identity,
     infer_caller_remote_repo, local_task_result, options_to_vec,
