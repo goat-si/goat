@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "App connections",
   "botSidebar.appConnectionsNeedsLogin": "App connections. An app needs you to sign in again.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "An app needs you to sign in again.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.botsHeader": "Chats",
   "botSidebar.botsLoading": "Loading bots",
   "botSidebar.botsOffline": "Can't reach your host. Bots show here when it reconnects.",

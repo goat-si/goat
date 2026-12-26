@@ -90,7 +90,7 @@ async function show(appId: string | null = null) {
   close = () => { act(() => { closeAppConnections(); root.unmount(); }); client.close(); fake.close(); document.body.replaceChildren(); };
   await act(async () => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-23T00:00:00Z") }}>
-      <V1I18n><AppConnectionsButton /><AppConnectionsDialog {...settings} /></V1I18n>
+      <V1I18n><AppConnectionsButton place="dock" /><AppConnectionsButton place="inspector" /><AppConnectionsDialog {...settings} /></V1I18n>
     </HostProvider>,
   ));
   await settle();
@@ -105,20 +105,19 @@ const status = (server: string, state: string) => ({ server, state, scopes: [] }
 const CONSENT = "/api/connectors/google-ai-transfer/consent";
 
 describe("App Connections", () => {
-  it("keeps one dock launcher with a live sign-in warning and opens and closes the dialog", async () => {
-    start({ connectors: [record("notion", "expired", "needs_auth")] }, [status("notion", "needs_sign_in")]);
+  it("opens from every entry and each marks an app that needs a new sign-in", async () => {
+    start({ connectors: [record("notion", "expired", "needs_auth")] }, [{ server: "notion", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
     await show();
-    const selector = '[data-app-connections-open="dock"]';
-    const button = q(selector)!;
-    await until(() => q("[data-app-needs-login]") !== null, "the sign-in mark");
-    expect(document.querySelectorAll("[data-app-connections-open]")).toHaveLength(1);
-    expect(button.querySelectorAll("[data-app-needs-login]")).toHaveLength(1);
-    expect(button.getAttribute("aria-label")).toBe("App connections. An app needs you to sign in again.");
-    await press(selector);
-    expect(q("[data-app-list]")).not.toBeNull();
-    expect(button.getAttribute("aria-expanded")).toBe("true");
-    await press("[data-app-connections-close]");
-    expect(button.getAttribute("aria-expanded")).toBe("false");
+    await until(() => document.querySelectorAll("[data-app-needs-login]").length === 2, "all marks");
+    const dockButton = q('[data-app-connections-open="dock"]')!;
+    expect(dockButton.className).toContain("bh-icon-btn");
+    expect(dockButton.className).toContain("ac-entry");
+    for (const place of ["dock", "inspector"]) {
+      await press('[data-app-connections-open="' + place + '"]');
+      expect(q("[data-app-list]")).not.toBeNull();
+      await press("[data-app-connections-close]");
+      expect(q('[data-app-connections-open="' + place + '"]')!.getAttribute("aria-expanded")).toBe("false");
+    }
   });
 
   it("connects in one click: adds the app, then opens its own sign-in", async () => {

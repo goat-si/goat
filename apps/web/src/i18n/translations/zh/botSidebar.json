@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "应用连接",
   "botSidebar.appConnectionsNeedsLogin": "应用连接。有应用需要重新登录。",
+  "botSidebar.appConnectionsNeedsLoginDetail": "有应用需要重新登录。",
+  "botSidebar.appConnectionsShort": "应用",
   "botSidebar.botsHeader": "聊天",
   "botSidebar.botsLoading": "正在加载机器人",
   "botSidebar.botsOffline": "无法连接到你的主机。重新连接后，机器人会显示在这里。",

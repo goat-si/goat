@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "Conexões de apps",
   "botSidebar.appConnectionsNeedsLogin": "Conexões de apps. Um app precisa que você entre de novo.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "Um app precisa que você entre de novo.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.botsHeader": "Conversas",
   "botSidebar.botsLoading": "Carregando bots",
   "botSidebar.botsOffline": "Não foi possível acessar seu host. Os bots aparecem aqui quando ele reconectar.",
