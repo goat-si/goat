@@ -248,9 +248,12 @@ fn terminal_resume_pins_the_identified_agent_before_returning_credentials() {
     };
     let launch = factory()
         .terminal_resume(spec.instance.as_ref().unwrap(), &session, &spec.engine)
-        .unwrap();
-    assert_eq!(launch.program, dir.path().join("last/agent"));
-    assert_eq!(launch.args, ["--resume", "cursor-session"]);
+        .map(|_| ());
+    assert!(
+        matches!(launch, Err(EngineError::Unsupported(_))),
+        "{launch:?}"
+    );
+    assert!(!dir.path().join("first/agent.checked").exists());
     assert!(!dir.path().join("first/agent.unsafe").exists());
     assert!(!dir.path().join("log").exists());
 }

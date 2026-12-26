@@ -23,6 +23,10 @@
 //! - [capabilities], the flags before the agent's own `initialize` answer refines them.
 //! - [factory], [goat2_engine_api::EngineFactory] for Cursor.
 //! - [args], the program and environment of a `cursor-agent` process.
+//! - [model_write], the selected model and its options as Cursor's picker takes them.
+//! - [diff_normalize], Cursor's file diffs without the header lines it leaves in them.
+//! - [error_watch], failures the CLI reports only as reply text.
+//! - [disposable], the files a session leaves on disk and when GOAT may remove them.
 //! - [probe], parsers for `--version` and `status` text.
 //! - [selection], credential-free version checks for Cursor command names.
 //! - [unified], whether the Cursor program is the unified Grok Build binary behind `grok`.
@@ -33,10 +37,14 @@
 pub mod args;
 pub mod auth;
 pub mod capabilities;
+pub mod diff_normalize;
+pub mod disposable;
+pub mod error_watch;
 pub mod ext;
 pub mod factory;
 pub mod flavor;
 pub mod mcp_identity;
+pub mod model_write;
 pub mod probe;
 mod selection;
 pub mod stored_sign_in;
