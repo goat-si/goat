@@ -65,6 +65,7 @@ export function useWorkspaceBotManagement({
   const mainId = () => main?.botId ?? rows.find((row) => row.role === "main")?.botId ?? "main";
   const rowFor = (botId: string, machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
   const isArchivedRow = (row: BotRowData | undefined): boolean => !row || Boolean(row.card?.archivedAt || row.poolProfile?.archivedAt);
+  const isLifecycleOmission = (row: BotRowData | undefined): boolean => isArchivedRow(row) || Boolean(row && row.card === null && row.poolProfile === undefined);
   const rowSignatureFor = (source: readonly BotRowData[], botId: string, machine: MachineRef | null): string => {
     const row = source.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
     if (!row) return "missing";
@@ -92,7 +93,7 @@ export function useWorkspaceBotManagement({
   useEffect(() => {
     for (const [key, target] of archiveTargets.current) {
       const operation = lifecycleOperations.current.get(key);
-      if (operation?.commandConfirmed && returnToAfterArchive.current.has(key) && isArchivedRow(rows.find((candidate) => candidate.botId === target.botId && rowMachineKey(candidate) === machineKey(target.machine)))) {
+      if (operation?.commandConfirmed && returnToAfterArchive.current.has(key) && isLifecycleOmission(rows.find((candidate) => candidate.botId === target.botId && rowMachineKey(candidate) === machineKey(target.machine)))) {
         archiveObserved.current.add(key);
         operation.archiveRows = rows;
       }
@@ -199,7 +200,7 @@ export function useWorkspaceBotManagement({
     }
     returnToAfterArchive.current.add(key);
     const currentRow = rowFor(archivedId, machine);
-    if (isArchivedRow(currentRow)) {
+    if (isLifecycleOmission(currentRow)) {
       archiveObserved.current.add(key);
       operation.archiveRows = rowsRef.current;
     }

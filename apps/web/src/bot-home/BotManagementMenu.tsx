@@ -104,6 +104,7 @@ export function useBotManagementController({
   onDeleted,
   onArchiveStarted,
   onArchived,
+  onArchiveFailed,
   onRestored,
   resolveCurrentBot,
 }: {
