@@ -4,6 +4,7 @@
 // Lives in @goat2/client so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
 // share identical logic without going through the web surfaces barrel.
 import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
+import { stripLeafDirectives } from "./leafDirectives.ts";
 import { utf8ByteLength } from "./utf8.ts";
 
 export const USER_REQUEST_MESSAGE_ID_PREFIX = "req:";
@@ -32,12 +33,12 @@ const NO_REPLY_PHRASE_LIST = [
   "답변 없음",
 ] as const;
 const NO_REPLY_PHRASES = new Set<string>(NO_REPLY_PHRASE_LIST);
-// Brackets, emphasis, quotes and closing punctuation; never backticks (a marker quoted as code is ordinary text).
+// Brackets, emphasis, inline code, quotes and closing punctuation may be nested around a control.
 // One character of that class; non-global, so `test` keeps no lastIndex. Every member is one BMP unit.
-const NO_REPLY_WRAPPING_CHAR = /[\s()[\]<>*_"'.!…\-—–。]/u;
-const NO_REPLY_LEADING_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]+/u;
-const NO_REPLY_ALL_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]*$/u;
-const NO_REPLY_NON_SEP_WRAPPING = /[()[\]<>*."'!…—–。]/u;
+const NO_REPLY_WRAPPING_CHAR = /[\s()[\]<>*`~_"'.!…\-—–。]/u;
+const NO_REPLY_LEADING_WRAPPING = /^[\s()[\]<>*`~_"'.!…\-—–。]+/u;
+const NO_REPLY_ALL_WRAPPING = /^[\s()[\]<>*`~_"'.!…\-—–。]*$/u;
+const NO_REPLY_NON_SEP_WRAPPING = /[()[\]<>*`~."'!…—–。]/u;
 const NO_REPLY_TRAILING_SEP = /[\s_-]$/u;
 /**
  * Non-space code points in the longest phrase. Stripping wrapping, turning `_`/`-` into spaces, lowercasing and
@@ -175,7 +176,10 @@ function isWholeNoReplyPlaceholder(text: string): boolean {
   if (unquoted.length !== trimmed.length && isExactSilentMarker(unquoted)) return true;
   if (exceedsNoReplyCoreBudget(trimmed)) return false;
   const bare = stripNoReplyWrapping(trimmed);
-  return bare.toLowerCase() === "heartbeat_ok" || NO_REPLY_PHRASES.has(noReplyCore(bare));
+  // Markdown can be nested under a list or parentheses. Keep plain "(NO_REPORT)" literal.
+  return bare.toLowerCase() === "heartbeat_ok" ||
+    ((trimmed.includes("`") || trimmed.includes("~") || trimmed.includes("*")) && isExactSilentMarker(bare)) ||
+    NO_REPLY_PHRASES.has(noReplyCore(bare));
 }
 
 // A leaked turn echo (bug report 2026-12-18): a model ends its turn with NO_REPLY and goes on writing its prompt
@@ -461,7 +465,8 @@ function firstUnitAndRest(text: string): readonly [string, string] | null {
  * response from the server yet." is an answer). Host twin: goat2-host-kit `push::silence::is_no_reply_placeholder`;
  * both run the shared vectors in botNotifyDedup.parity.json.
  */
-export function isBotNoReplyPlaceholder(text: string): boolean {
+export function isBotNoReplyPlaceholder(raw: string): boolean {
+  const text = stripLeafDirectives(raw);
   if (isWholeNoReplyPlaceholder(text)) return true;
   const split = firstUnitAndRest(text);
   return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1], false) === "internal";
@@ -548,7 +553,7 @@ function couldBeNoReplyPhrasePrefix(text: string): boolean {
     if (!NO_REPLY_ALL_WRAPPING.test(tail)) return false;
     return NO_REPLY_PHRASES.has(noReplyCore(body));
   }
-  if ("heartbeat_ok".startsWith(rest.toLowerCase())) return true;
+  if (couldBeSilentPrefix(rest)) return true;
   const coreTrimmed = noReplyCore(rest);
   if (NO_REPLY_PHRASES.has(coreTrimmed)) return true;
   const normalized = NO_REPLY_TRAILING_SEP.test(rest) ? `${coreTrimmed} ` : coreTrimmed;
@@ -604,7 +609,8 @@ function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
  * diverges or completes so the placeholder never flashes in chat.
  * Host twin: goat2-host-kit `push::silence::could_be_no_reply_placeholder_prefix`.
  */
-export function couldBeBotNoReplyPlaceholderPrefix(text: string): boolean {
+export function couldBeBotNoReplyPlaceholderPrefix(raw: string): boolean {
+  const text = stripLeafDirectives(raw, true);
   if (isBotNoReplyPlaceholder(text) || couldBeMarkerThenEchoPrefix(text)) return true;
   if (utf8ByteLength(text, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
   return (

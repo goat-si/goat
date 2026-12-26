@@ -715,6 +715,10 @@ pub fn is_suppressed_assistant_message(text: &str, streaming: bool) -> bool {
         return true;
     }
     let text = &*shown;
+    // This entry point also serves ordinary coding threads. Only a bot consumes heartbeats.
+    if crate::mobile_ui_contracts::is_bot_heartbeat(text) {
+        return false;
+    }
     let start = no_reply_echo_answer_start(text);
     let answer = text.get(start..).unwrap_or(text);
     is_suppressed_reply_body(answer, streaming, start > 0)

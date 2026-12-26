@@ -154,12 +154,14 @@ fn parse_thread_card_obj(obj: &Map<String, Value>) -> Option<ParsedShellCard> {
         .or_else(|| obj.get("preview"))
         .or_else(|| obj.get("subtitle"))
         .and_then(Value::as_str)
-        .filter(|text| {
-            obj.get("kind").and_then(Value::as_str) != Some("bot")
-                || !crate::mobile_ui_contracts::is_no_reply_suppressed(text)
-        })
-        .unwrap_or("")
-        .to_owned();
+        .unwrap_or_default();
+    let silent = obj.get("kind").and_then(Value::as_str) == Some("bot")
+        && crate::mobile_ui_contracts::is_no_reply_suppressed(subtitle);
+    let subtitle = if silent {
+        String::new()
+    } else {
+        subtitle.to_owned()
+    };
     let project_id = non_empty_str(obj.get("projectId")).unwrap_or_default();
     let is_archived = non_empty_str(obj.get("archivedAt")).is_some()
         || obj
@@ -191,6 +193,11 @@ fn parse_thread_card_obj(obj: &Map<String, Value>) -> Option<ParsedShellCard> {
                 .max(u32::from(unread_flag))
         });
 
+    let unread_count = if silent {
+        open_asks.saturating_add(open_resends)
+    } else {
+        unread_count
+    };
     let raw_status = non_empty_str(obj.get("status"));
     let has_active_run = non_empty_str(obj.get("activeRunId")).is_some();
     let needs_you = !is_archived

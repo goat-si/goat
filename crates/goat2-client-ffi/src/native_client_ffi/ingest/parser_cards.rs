@@ -304,12 +304,11 @@ pub(super) fn parse_thread_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
         .or(obj.preview)
         .or(obj.subtitle)
         .and_then(|v| raw_cow_str(Some(v)))
-        .filter(|text| {
-            raw_cow_str(obj.kind).as_deref() != Some("bot")
-                || !goat2_client_core::mobile_ui_contracts::is_no_reply_suppressed(text)
-        })
         .map(Cow::into_owned)
         .unwrap_or_default();
+    let silent = raw_cow_str(obj.kind).as_deref() == Some("bot")
+        && goat2_client_core::mobile_ui_contracts::is_no_reply_suppressed(&subtitle);
+    let subtitle = if silent { String::new() } else { subtitle };
     let project_id = raw_non_empty_str(obj.project_id).unwrap_or_default();
     let is_archived =
         raw_non_empty_str(obj.archived_at).is_some() || raw_bool(obj.archived).unwrap_or(false);
@@ -324,6 +323,11 @@ pub(super) fn parse_thread_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
             .max(u32::from(unread_flag))
     });
 
+    let unread_count = if silent {
+        open_asks.saturating_add(open_resends)
+    } else {
+        unread_count
+    };
     let raw_status = raw_non_empty_str(obj.status);
     let has_active_run = raw_non_empty_str(obj.active_run_id).is_some();
     let needs_you = !is_archived

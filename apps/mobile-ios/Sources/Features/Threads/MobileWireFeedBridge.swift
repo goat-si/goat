@@ -85,14 +85,19 @@ struct WireHistoryBackfillApplyResult: Sendable, Equatable {
 /// Thin Swift facade over Rust `R-17C` (`wire_project_thread_page_json`), `LANE-RS-9`
 /// (`wire_classify_log_line`, `wire_project_thread_caught_up_json`), and `LANE-RS-8` feed rules.
 enum MobileWireFeedBridge {
-    static func isNoReplySuppressed(_ text: String) -> Bool {
+    static func isNoReplySuppressed(_ text: String, bot: Bool = false) -> Bool {
+        // A coding thread may be asked to print a literal heartbeat.
+        if text.localizedCaseInsensitiveContains("HEARTBEAT_OK") {
+            let bare = text.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。~“”‘’ \t\r\n"))
+            if bare.uppercased() == "HEARTBEAT_OK" { return bot }
+        }
         #if canImport(GoatClientCore)
         return GoatClientCore.isNoReplySuppressed(text: text)
         #else
         let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !stripped.isEmpty else { return false }
         let upper = stripped.uppercased()
-        return ThreadAssistantReplyFallback.isWholePlaceholder(text) || upper == "[SILENT]"
+        return ThreadAssistantReplyFallback.isWholePlaceholder(text, bot: bot) || upper == "[SILENT]"
             || upper.hasPrefix("[SILENT]") || stripped == "No response." || stripped == "(응답 없음)"
         #endif
     }
@@ -101,7 +106,7 @@ enum MobileWireFeedBridge {
         #if canImport(GoatClientCore)
         return GoatClientCore.couldBeNoReplySuppressedPrefix(text: text)
         #else
-        if isNoReplySuppressed(text) { return true }
+        if isNoReplySuppressed(text, bot: true) { return true }
         let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines)).uppercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "*~>`\"'“”‘’ "))
         guard !stripped.isEmpty, stripped.utf8.count <= 64 else { return false }

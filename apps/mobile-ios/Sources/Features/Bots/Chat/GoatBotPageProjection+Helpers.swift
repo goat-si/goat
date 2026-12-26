@@ -194,13 +194,14 @@ extension GoatBotPageProjection {
     static func isPlaceholder(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
+        if MobileWireFeedBridge.isNoReplySuppressed(trimmed, bot: true) { return true }
         #if canImport(GoatClientCore)
         if GoatClientCore.isSuppressedAssistantMessage(text: trimmed, streaming: false) || placeholderReplies.contains(trimmed.lowercased()) { return true }
         let sanitized = sanitizeBotReplyText(trimmed)
         if sanitized.isEmpty { return true }
         return sanitized != trimmed && (GoatClientCore.isSuppressedAssistantMessage(text: sanitized, streaming: false) || placeholderReplies.contains(sanitized.lowercased()))
         #else
-        if MobileWireFeedBridge.isNoReplySuppressed(trimmed) || placeholderReplies.contains(trimmed.lowercased()) { return true }
+        if placeholderReplies.contains(trimmed.lowercased()) { return true }
         if let fencedEnd = fencedNoReplyEndIndex(in: trimmed), isInternalTailAfterNoReply(String(trimmed[fencedEnd...])) { return true }
         let normalized = trimmed.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let splitIdx = normalized.firstIndex(of: "\n")
@@ -211,7 +212,7 @@ extension GoatBotPageProjection {
         let sanitized = sanitizeBotReplyText(trimmed)
         if sanitized.isEmpty { return true }
         if sanitized != trimmed {
-            if MobileWireFeedBridge.isNoReplySuppressed(sanitized) || placeholderReplies.contains(sanitized.lowercased()) { return true }
+            if MobileWireFeedBridge.isNoReplySuppressed(sanitized, bot: true) || placeholderReplies.contains(sanitized.lowercased()) { return true }
             if let fencedEnd = fencedNoReplyEndIndex(in: sanitized), isInternalTailAfterNoReply(String(sanitized[fencedEnd...])) { return true }
         }
         return false

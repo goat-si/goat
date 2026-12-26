@@ -347,6 +347,16 @@ fn a_routine_rings_when_it_fails_or_has_an_important_update() {
         rings(&thread, Ok(None), true),
         vec![(PushKind::TurnCompleted, None)]
     );
+    assert_eq!(
+        rings(
+            &bot,
+            Ok(Some(
+                "NO_REPLY\n<USER_REQUEST>internal</USER_REQUEST>\nThe report is ready."
+            )),
+            true
+        ),
+        said(PushKind::BotReply, "The report is ready.")
+    );
     assert!(rings(&thread, Ok(Some("All good.")), false).is_empty());
     let mut archived = card("user");
     archived.archived_at = Some("2026-12-12T10:00:00Z".into());

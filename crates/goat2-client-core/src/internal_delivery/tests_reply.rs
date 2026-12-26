@@ -332,3 +332,16 @@ fn leaked_directives_never_show() {
         false
     ));
 }
+
+#[test]
+fn heartbeat_has_control_meaning_only_in_bot_chat() {
+    for text in [
+        "HEARTBEAT_OK",
+        " **HEARTBEAT_OK** ",
+        "(`HEARTBEAT_OK`)",
+        "HEARTBEAT_OK\n::browser-complete{title=\"Done\"}",
+    ] {
+        assert!(!is_suppressed_assistant_message(text, false), "{text}");
+        assert!(clean_view(text, false).hidden, "{text}");
+    }
+}

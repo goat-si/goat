@@ -1,6 +1,13 @@
 {
   "_doc": "Shared no-reply placeholder vectors (bug report 2026-12-18, bot-host-noreply-harden). Read by crates/goat2-thread-store/src/fold/silence_echo_tests.rs (is_no_reply_placeholder, could_be_no_reply_placeholder_prefix) and packages/goat2-client/src/botNotifyDedup.test.ts (isBotNoReplyPlaceholder, couldBeBotNoReplyPlaceholderPrefix): both must return the same for every entry. answerAfterEcho: [text, the text from where its answer starts] for stream_visible_start (Rust) and stripLeadingNoReplyEcho (TypeScript).",
   "placeholder": [
+    ["NO_REPLY\n::browser-complete{title=\"Done\"}", true],
+    ["- `NO_REPORT`", true],
+    ["(`NOTHING_TO_DO`)", true],
+    ["- `NO_REPORT` is the default", false],
+    ["- `NO_REPLY`", true],
+    ["(`HEARTBEAT_OK`)", true],
+    ["- `NO_REPLY` is the default", false],
     ["HEARTBEAT_OK", true],
     ["  `heartbeat_ok`  ", true],
     ["**HEARTBEAT_OK**", true],
@@ -330,6 +337,10 @@
     ]
   ],
   "holdPrefix": [
+    ["- `NO_REPO", true],
+    ["(`NOTHING_TO_", true],
+    ["- `NO_RE", true],
+    ["(`HEARTBEAT_O", true],
     ["HEARTB", true],
     [" `HEARTBEAT_", true],
     ["**HEARTBEAT_O", true],

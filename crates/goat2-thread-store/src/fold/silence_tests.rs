@@ -213,3 +213,23 @@ fn bot_no_reply_stream_hold_handles_chunks_divergence_short_replies_and_long_sil
     assert!(long_silent.buffer.is_empty());
     assert_eq!(long_silent.finish(), None);
 }
+
+#[test]
+fn bot_controls_with_directives_and_mixed_wrappers_stay_silent() {
+    for text in [
+        "NO_REPLY\n::browser-complete{title=\"Done\"}",
+        "- `NO_REPLY`",
+        "(`HEARTBEAT_OK`)",
+    ] {
+        assert!(visible_bot_reply(text).is_none(), "{text}");
+        let mut hold = BotNoReplyStreamHold::new();
+        for c in text.chars() {
+            assert_eq!(
+                hold.push(&c.to_string()),
+                StreamHoldAction::Holding,
+                "{text}"
+            );
+        }
+        assert_eq!(hold.finish(), None);
+    }
+}

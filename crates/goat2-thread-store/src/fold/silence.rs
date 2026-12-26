@@ -545,7 +545,7 @@ const NO_REPLY_PHRASES: [&str; 8] = [
 /// Characters that may wrap a placeholder phrase: brackets, emphasis, quotes and closing
 /// punctuation (code is [unwrap_whole_code_marker]'s).
 const NO_REPLY_WRAPPING: &[char] = &[
-    '(', ')', '[', ']', '<', '>', '*', '_', '"', '\'', '.', '!', '…', '-', '—', '–', '。',
+    '(', ')', '[', ']', '<', '>', '*', '_', '`', '~', '"', '\'', '.', '!', '…', '-', '—', '–', '。',
 ];
 
 /// Quotes and emphasis that may wrap a silent marker (`"[SILENT]"`, `**NO_REPLY**`), and closing
@@ -621,6 +621,8 @@ fn unquote_marker(text: &str) -> &str {
 /// Client twin: `@goat2/client` `isBotNoReplyPlaceholder`; both run the shared vectors in
 /// `packages/goat2-client/src/botNotifyDedup.parity.json`.
 pub fn is_no_reply_placeholder(text: &str) -> bool {
+    let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, false);
+    let text = cleaned.as_ref();
     is_whole_placeholder(text)
         || first_unit_and_rest(text)
             .is_some_and(|(first, rest)| is_whole_placeholder(first) && starts_with_turn_echo(rest))
@@ -667,7 +669,9 @@ fn is_whole_placeholder(text: &str) -> bool {
         return true;
     }
     let bare = inner.trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c));
+    // Markdown can be nested under a list or parentheses. Keep plain "(NO_REPORT)" literal.
     bare.eq_ignore_ascii_case(HEARTBEAT)
+        || (inner.contains(['`', '~', '*']) && is_exact_silent_marker(bare))
         || NO_REPLY_PHRASES.contains(&normalize_no_reply_core(bare).as_str())
 }
 
@@ -774,7 +778,7 @@ fn could_be_no_reply_phrase_prefix(buf: &str) -> bool {
         let core = normalize_no_reply_core(body);
         return NO_REPLY_PHRASES.contains(&core.as_str());
     }
-    if prefix_of(HEARTBEAT, rest) {
+    if prefix_of(HEARTBEAT, rest) || could_be_silent_prefix(rest) {
         return true;
     }
     let core_trimmed = normalize_no_reply_core(rest);
@@ -800,6 +804,8 @@ fn could_be_no_reply_phrase_prefix(buf: &str) -> bool {
 /// incomplete prefixes are bounded by [BOT_NO_REPLY_HOLD_MAX_BYTES].
 /// Client twin: `@goat2/client` `couldBeBotNoReplyPlaceholderPrefix`.
 pub fn could_be_no_reply_placeholder_prefix(buf: &str) -> bool {
+    let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(buf, true);
+    let buf = cleaned.as_ref();
     if is_no_reply_placeholder(buf) || could_be_marker_then_echo_prefix(buf) {
         return true;
     }

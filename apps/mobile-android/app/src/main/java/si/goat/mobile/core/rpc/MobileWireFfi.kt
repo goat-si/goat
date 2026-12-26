@@ -225,7 +225,9 @@ internal object MobileWireFfi {
         return t.isEmpty() || t == "assistant_text"
     }
 
-    fun isNoReplySuppressed(text: String): Boolean {
+    fun isNoReplySuppressed(text: String, bot: Boolean = false): Boolean {
+        // Unlike generic no-answer placeholders, heartbeats belong only to bot conversations.
+        if (text.trim { it.isWhitespace() || it in NO_REPLY_WRAPPING }.equals("HEARTBEAT_OK", ignoreCase = true)) return bot
         testAdapter?.isNoReplySuppressed(text)?.let { return it }
         DirectMobileWireUniFfi.isNoReplySuppressed(text)?.let { return it }
         val t = text.trim()

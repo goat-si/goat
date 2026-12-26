@@ -26,7 +26,7 @@ const NO_REPLY_PHRASES: [&str; 8] = [
     "답변 없음",
 ];
 const NO_REPLY_WRAPPING: &[char] = &[
-    '(', ')', '[', ']', '<', '>', '*', '_', '"', '\'', '.', '!', '…', '-', '—', '–', '。',
+    '(', ')', '[', ']', '<', '>', '*', '_', '`', '~', '"', '\'', '.', '!', '…', '-', '—', '–', '。',
 ];
 const MARKER_QUOTES: &[char] = &['"', '\'', '*', '~', '_', '>', '`', '“', '”', '‘', '’'];
 const MARKER_CLOSING: &[char] = &['.', '!', '。', '…'];
@@ -119,6 +119,15 @@ fn normalize_no_reply_core(text: &str) -> String {
         .join(" ")
 }
 
+pub(crate) fn is_bot_heartbeat(text: &str) -> bool {
+    let inner = unwrap_whole_code_marker(text.trim());
+    inner
+        .trim_matches(|c: char| {
+            c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c) || MARKER_QUOTES.contains(&c)
+        })
+        .eq_ignore_ascii_case(HEARTBEAT)
+}
+
 fn is_whole_placeholder(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -136,7 +145,9 @@ fn is_whole_placeholder(text: &str) -> bool {
         return true;
     }
     let bare = inner.trim_matches(|c: char| c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c));
+    // Markdown can be nested under a list or parentheses. Keep plain "(NO_REPORT)" literal.
     bare.eq_ignore_ascii_case(HEARTBEAT)
+        || (inner.contains(['`', '~', '*']) && is_exact_silent_marker(bare))
         || NO_REPLY_PHRASES.contains(&normalize_no_reply_core(bare).as_str())
 }
 
@@ -190,9 +201,10 @@ fn could_be_no_reply_phrase_prefix(buf: &str) -> bool {
         let core = normalize_no_reply_core(body);
         return NO_REPLY_PHRASES.contains(&core.as_str());
     }
-    if HEARTBEAT
-        .get(..rest.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(rest))
+    if could_be_silent_prefix(rest)
+        || HEARTBEAT
+            .get(..rest.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(rest))
     {
         return true;
     }
@@ -302,6 +314,8 @@ fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
 /// Matches `packages/goat2-client/src/botNotifyDedup.ts` (`isBotNoReplyPlaceholder`) and
 /// `crates/goat2-thread-store/src/fold/silence.rs` (`is_no_reply_placeholder`).
 pub fn is_no_reply_suppressed(text: &str) -> bool {
+    let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, false);
+    let text = cleaned.as_ref();
     is_whole_placeholder(text)
         || first_unit_and_rest(text).is_some_and(|(first, rest)| {
             is_whole_placeholder(first) && classify_turn_echo(rest, false) == TurnEcho::Internal
@@ -312,6 +326,8 @@ pub fn is_no_reply_suppressed(text: &str) -> bool {
 ///
 /// Matches `packages/goat2-client/src/botNotifyDedup.ts` (`couldBeBotNoReplyPlaceholderPrefix`).
 pub fn could_be_no_reply_suppressed_prefix(text: &str) -> bool {
+    let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, true);
+    let text = cleaned.as_ref();
     if is_no_reply_suppressed(text) || could_be_marker_then_echo_prefix(text) {
         return true;
     }
@@ -367,7 +383,7 @@ pub fn join_assistant_turn_segments(segments: &[String]) -> String {
     let mut out = String::new();
     for segment in segments {
         let trimmed = segment.trim();
-        if trimmed.is_empty() || is_no_reply_suppressed(trimmed) {
+        if trimmed.is_empty() || (is_no_reply_suppressed(trimmed) && !is_bot_heartbeat(trimmed)) {
             continue;
         }
         if !out.is_empty() {

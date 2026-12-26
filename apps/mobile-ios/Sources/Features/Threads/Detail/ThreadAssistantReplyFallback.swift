@@ -78,15 +78,15 @@ enum ThreadAssistantReplyFallback {
         return length >= 3 ? (mark, length) : nil
     }
 
-    static func isWholePlaceholder(_ text: String) -> Bool {
-        isWholePlaceholder(Scalars(Array(text.unicodeScalars)))
+    static func isWholePlaceholder(_ text: String, bot: Bool) -> Bool {
+        isWholePlaceholder(Scalars(Array(text.unicodeScalars)), bot: bot)
     }
 
     /// `feed_rules.rs` `is_whole_placeholder`, which decides for a single first unit.
-    private static func isWholePlaceholder(_ text: Scalars) -> Bool {
+    private static func isWholePlaceholder(_ text: Scalars, bot: Bool = false) -> Bool {
         let inner = unwrapWholeCodeMarker(text.trimmed).trimmed
         guard !inner.isEmpty else { return false }
-        let exact = ["nothing_to_do", "[NOTHING_TO_DO]", "NO_REPORT", "NO_REPLY", "HEARTBEAT_OK"]
+        let exact = ["nothing_to_do", "[NOTHING_TO_DO]", "NO_REPORT", "NO_REPLY"] + (bot ? ["HEARTBEAT_OK"] : [])
         if exact.contains(where: inner.equalsIgnoringCase) { return true }
         if let rest = inner.dropping("[SILENT]"), rest.first.map({ $0.properties.isWhitespace }) ?? true { return true }
         if inner.count <= 128 {
@@ -98,9 +98,11 @@ enum ThreadAssistantReplyFallback {
             }
         }
         let wrapping: (Unicode.Scalar) -> Bool = {
-            $0.properties.isWhitespace || "()[]<>*_\"'.!…-—–。".unicodeScalars.contains($0)
+            $0.properties.isWhitespace || "()[]<>*`~_\"'.!…-—–。".unicodeScalars.contains($0)
         }
-        let core = inner.drop(while: wrapping).trimmingEnd(wrapping).string
+        let bare = inner.drop(while: wrapping).trimmingEnd(wrapping)
+        if inner.contains(where: { "`~*".unicodeScalars.contains($0) }), exact.contains(where: bare.equalsIgnoringCase) { return true }
+        let core = bare.string
             .replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
             .lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return [

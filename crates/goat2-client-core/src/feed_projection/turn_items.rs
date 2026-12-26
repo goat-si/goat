@@ -275,7 +275,8 @@ pub enum ProjectedTurnItem {
 /// Use the same whole-reply rules as the mobile feed, retaining legacy lowercase [silent].
 pub fn is_placeholder_reply(text: &str) -> bool {
     let trimmed = js_trim(text);
-    crate::mobile_ui_contracts::is_no_reply_suppressed(trimmed)
+    (crate::mobile_ui_contracts::is_no_reply_suppressed(trimmed)
+        && !crate::mobile_ui_contracts::is_bot_heartbeat(trimmed))
         || trimmed.eq_ignore_ascii_case("[SILENT]")
 }
 

@@ -329,7 +329,8 @@ class Beta23BotsVoiceTest {
 
     @Test
     fun ux02_aSilentTurnFallsBackToThePurpose() {
-        val silent = listOf("HEARTBEAT_OK", "**HEARTBEAT_OK**", "`NO_REPORT`", "NO_REPLY", "no_reply", "`NO_REPLY`", "**NO_REPLY**", "\"NO_REPLY\".", "[SILENT]", "[SILENT] nothing new", "NOTHING_TO_DO",
+        assertFalse(si.goat.mobile.core.rpc.Beta18NoReplySuppression.isSuppressedSettledAssistant("HEARTBEAT_OK"))
+        val silent = listOf("HEARTBEAT_OK", "**HEARTBEAT_OK**", "(`HEARTBEAT_OK`)", "- `NO_REPLY`", "- `NO_REPORT`", "`NO_REPORT`", "NO_REPLY", "no_reply", "`NO_REPLY`", "**NO_REPLY**", "\"NO_REPLY\".", "[SILENT]", "[SILENT] nothing new", "NOTHING_TO_DO",
             "```\nNO_REPLY\n```", "- NO_REPLY", "No response needed.")
         for (answer in silent) {
             assertEquals(answer, "Watches CI", botStatusLine(bot(answer), "Studio", 0L).subtitle)
