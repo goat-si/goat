@@ -5,10 +5,11 @@ import Foundation
 /// packages/goat2-client/src/shared/memoryBrowsing.ts:8-38,
 /// and apps/mobile/src/features/settings/SettingsMemoryRouteScreen.logic.ts:48-72.
 public enum SettingsMemoryLegacyPresentation {
-    public static let forgetImportNotice =
-        "The provider's original conversation stays, but forgotten content is never imported again."
+    public static var forgetImportNotice: String {
+        GoatL10n.sourceText("The provider's original conversation stays, but forgotten content is never imported again.")
+    }
     public static let maxReportAutoAttempts = 10
-    public static let storeFullLabel = "Memory storage is full"
+    public static var storeFullLabel: String { GoatL10n.sourceText("Memory storage is full") }
 
     /// memoryPresentation.ts:121-126
     public static func localSpace(from status: GoatCoreLegacyMemorySyncStatus?) -> String? {
@@ -53,13 +54,13 @@ public enum SettingsMemoryLegacyPresentation {
     /// memoryBrowsing.ts:8-20
     public static func pageMessage(for page: GoatCoreLegacyMemoryPage, searching: Bool) -> String? {
         if searching, let coverage = page.indexCoverage, coverage.status != "available" {
-            return "Results are incomplete; memories may still be available"
+            return GoatL10n.sourceText("Results are incomplete; memories may still be available")
         }
         if !page.items.isEmpty { return nil }
         if page.nextCursor != nil {
-            return "No matching memories on this page. Continue to the next page."
+            return GoatL10n.sourceText("No matching memories on this page. Continue to the next page.")
         }
-        return searching ? "No memories found" : "No memories yet."
+        return searching ? GoatL10n.sourceText("No memories found") : GoatL10n.sourceText("No memories yet.")
     }
 
     public struct ItemPresentation: Equatable, Sendable {
@@ -78,28 +79,28 @@ public enum SettingsMemoryLegacyPresentation {
         let detailsAvailable: Bool
         let canForget: Bool
         if availability.exposure == "forgotten" {
-            baseLabel = "Forgotten memory"
+            baseLabel = GoatL10n.sourceText("Forgotten memory")
             detailsAvailable = false
             canForget = false
         } else if availability.exposure == "visible" {
-            baseLabel = "Available"
+            baseLabel = GoatL10n.sourceText("Available")
             detailsAvailable = true
             canForget = true
         } else {
             let reasons = availability.reasons
-            if reasons.contains("secret_detected") { baseLabel = "Held for sensitive content" }
-            else if reasons.contains("forget_pending") { baseLabel = "Forgetting memory" }
-            else if reasons.contains("scanner_pending") { baseLabel = "Checking content" }
-            else if reasons.contains("dependency_invalidated") { baseLabel = "Original content unavailable" }
-            else if reasons.contains("missing_parent") { baseLabel = "Waiting for earlier memory" }
-            else { baseLabel = "On hold" }
+            if reasons.contains("secret_detected") { baseLabel = GoatL10n.sourceText("Held for sensitive content") }
+            else if reasons.contains("forget_pending") { baseLabel = GoatL10n.sourceText("Forgetting memory") }
+            else if reasons.contains("scanner_pending") { baseLabel = GoatL10n.sourceText("Checking content") }
+            else if reasons.contains("dependency_invalidated") { baseLabel = GoatL10n.sourceText("Original content unavailable") }
+            else if reasons.contains("missing_parent") { baseLabel = GoatL10n.sourceText("Waiting for earlier memory") }
+            else { baseLabel = GoatL10n.sourceText("On hold") }
             detailsAvailable = false
             canForget = !reasons.contains("forget_pending")
         }
         return ItemPresentation(
-            label: item.status == "quarantined" ? "Conflicting memory on hold" : baseLabel,
-            syncLabel: item.pendingSync ? "Waiting to sync" : nil,
-            cleanupLabel: availability.cleanupPending ? "Cleaning up remaining content" : nil,
+            label: item.status == "quarantined" ? GoatL10n.sourceText("Conflicting memory on hold") : baseLabel,
+            syncLabel: item.pendingSync ? GoatL10n.sourceText("Waiting to sync") : nil,
+            cleanupLabel: availability.cleanupPending ? GoatL10n.sourceText("Cleaning up remaining content") : nil,
             detailsAvailable: detailsAvailable,
             canForget: canForget,
             canEdit: item.status == "active" && detailsAvailable
@@ -128,7 +129,7 @@ public enum SettingsMemoryLegacyPresentation {
     public static func presentResolution(_ entry: GoatCoreLegacyMemoryHistoryResolution) -> ResolutionPresentation {
         let resolution = entry.resolution
         return ResolutionPresentation(
-            label: resolution.revertsResolutionId == nil ? "Automatic resolution applied" : "Revert applied",
+            label: resolution.revertsResolutionId == nil ? GoatL10n.sourceText("Automatic resolution applied") : GoatL10n.sourceText("Revert applied"),
             providerLabel: resolverLabels[resolution.effectiveProvider] ?? resolution.effectiveProvider,
             effectiveModel: resolution.effectiveModel,
             resolvingEnvironmentID: resolution.resolvingEnvironmentId,
@@ -140,12 +141,12 @@ public enum SettingsMemoryLegacyPresentation {
     /// memoryPresentation.ts:73-80
     public static func revertResultLabel(_ result: GoatCoreLegacyMemoryRevertResult) -> String {
         switch result.status {
-        case "refused": return "Revert attempt refused"
-        case "pending": return "Waiting for revert approval"
-        case "accepted": return "Revert approved"
-        case "revision_changed": return "Memory changed; cannot revert"
-        case "forgotten": return "Forgotten memory cannot be reverted"
-        case "revert_expired": return "Revert window expired"
+        case "refused": return GoatL10n.sourceText("Revert attempt refused")
+        case "pending": return GoatL10n.sourceText("Waiting for revert approval")
+        case "accepted": return GoatL10n.sourceText("Revert approved")
+        case "revision_changed": return GoatL10n.sourceText("Memory changed; cannot revert")
+        case "forgotten": return GoatL10n.sourceText("Forgotten memory cannot be reverted")
+        case "revert_expired": return GoatL10n.sourceText("Revert window expired")
         default: return result.status
         }
     }
@@ -181,26 +182,26 @@ public enum SettingsMemoryLegacyPresentation {
         let confirmationNeeded = deadline.map { !(now < $0) } ?? true // not >=: the iOS 27 runtime lacks Date.>=
         let reason: String?
         if item.memoryId != resolution.memoryId || item.memorySpaceId != resolution.memorySpaceId {
-            reason = "Memory does not match"
+            reason = GoatL10n.sourceText("Memory does not match")
         } else if item.status == "forgotten" {
-            reason = "Forgotten memory cannot be reverted"
+            reason = GoatL10n.sourceText("Forgotten memory cannot be reverted")
         } else if let result, result.status != "refused" {
             reason = revertResultLabel(result)
         } else if resolution.revertsResolutionId != nil {
-            reason = "A revert cannot be reverted"
+            reason = GoatL10n.sourceText("A revert cannot be reverted")
         } else if item.status != "active" || item.revision?.revisionId != resolution.resultRevisionId {
-            reason = "Check the current memory before reverting"
+            reason = GoatL10n.sourceText("Check the current memory before reverting")
         } else if history.nextCursor != nil {
-            reason = "Load complete history before reverting"
+            reason = GoatL10n.sourceText("Load complete history before reverting")
         } else if let restoredRevisionID {
-            reason = restorable.contains(restoredRevisionID) ? nil : "Selected original unavailable"
+            reason = restorable.contains(restoredRevisionID) ? nil : GoatL10n.sourceText("Selected original unavailable")
         } else if restorable.isEmpty {
-            reason = "Retained originals unavailable"
+            reason = GoatL10n.sourceText("Retained originals unavailable")
         } else {
             reason = nil
         }
         let refusedNotice: String? = if let result, result.status == "refused", let code = result.failureCode {
-            "Last revert attempt was refused: \(code.replacingOccurrences(of: "_", with: " "))"
+            GoatL10n.sourceText("Last revert attempt was refused: \(SettingsMemoryScreenParts.codeLabel(code))")
         } else {
             nil
         }
@@ -208,8 +209,8 @@ public enum SettingsMemoryLegacyPresentation {
             canRevert: reason == nil,
             notice: refusedNotice,
             reason: reason,
-            windowLabel: "Revert once within 30 days of resolution",
-            timeNotice: (result == nil && confirmationNeeded) ? "The hub needs to confirm the revert window" : nil,
+            windowLabel: GoatL10n.sourceText("Revert once within 30 days of resolution"),
+            timeNotice: (result == nil && confirmationNeeded) ? GoatL10n.sourceText("The hub needs to confirm the revert window") : nil,
             restorableRevisionIDs: restorable
         )
     }
@@ -217,10 +218,10 @@ public enum SettingsMemoryLegacyPresentation {
     /// memoryPresentation.ts:234-273,333-347
     public static func reportLabel(_ report: GoatCoreLegacyMemoryReportDelivery) -> String {
         let exhausted = report.automaticAttempts == maxReportAutoAttempts
-        if report.state == "delivered" { return "Report delivered" }
-        if report.state == "failed" && exhausted { return "All 10 automatic retries used" }
-        if report.state == "failed" { return "Report delivery failed" }
-        return "Waiting to deliver report"
+        if report.state == "delivered" { return GoatL10n.sourceText("Report delivered") }
+        if report.state == "failed" && exhausted { return GoatL10n.sourceText("All 10 automatic retries used") }
+        if report.state == "failed" { return GoatL10n.sourceText("Report delivery failed") }
+        return GoatL10n.sourceText("Waiting to deliver report")
     }
 
     public static func isReportRetryCandidate(_ report: GoatCoreLegacyMemoryReportDelivery, owner: String) -> Bool {
@@ -230,16 +231,16 @@ public enum SettingsMemoryLegacyPresentation {
     }
 
     public static func reportResetLabel(_ result: GoatCoreLegacyMemoryReportResetResult) -> String {
-        "\(result.resetCount) reports ready to retry; \(result.unchangedCount) unchanged"
+        GoatL10n.sourceText("\(result.resetCount) reports ready to retry; \(result.unchangedCount) unchanged")
     }
 
     /// SettingsMemoryRouteScreen.tsx:1948-1974 & memoryPresentation.ts:350-493
     public static func statusRows(for status: GoatCoreLegacyMemorySyncStatus) -> [String] {
         let coverageLabel: String = switch status.processing.indexCoverage.status {
-        case "unavailable": "Memory search unavailable"
-        case "partial": "Some memories are still being indexed"
-        case "available": "Memory search ready"
-        default: "Memory coverage unknown"
+        case "unavailable": GoatL10n.sourceText("Memory search unavailable")
+        case "partial": GoatL10n.sourceText("Some memories are still being indexed")
+        case "available": GoatL10n.sourceText("Memory search ready")
+        default: GoatL10n.sourceText("Memory coverage unknown")
         }
         let storage = status.storage
         let warningRank = ["normal", "warning", "critical", "full"]
@@ -253,27 +254,27 @@ public enum SettingsMemoryLegacyPresentation {
         }
         let storageLabel: String = switch highestLevel {
         case "full": storeFullLabel
-        case "critical": "Memory storage nearly full"
-        case "warning": "Memory storage getting full"
-        default: storage.measuredAtUtc == nil ? "Memory storage usage unknown" : "Memory storage available"
+        case "critical": GoatL10n.sourceText("Memory storage nearly full")
+        case "warning": GoatL10n.sourceText("Memory storage getting full")
+        default: storage.measuredAtUtc == nil ? GoatL10n.sourceText("Memory storage usage unknown") : GoatL10n.sourceText("Memory storage available")
         }
         let searchLabel: String = if storage.ftsAdmission.state == "braked" {
-            "Search indexing paused"
+            GoatL10n.sourceText("Search indexing paused")
         } else if storage.ftsAdmission.measurementStatus == "unavailable" {
-            "Search storage usage unknown"
+            GoatL10n.sourceText("Search storage usage unknown")
         } else {
-            "Search indexing available"
+            GoatL10n.sourceText("Search indexing available")
         }
         let reasonMap: [String: String] = [
-            "retained_revert_input": "Originals retained for revert",
-            "active_lease": "Waiting for active work",
-            "pending_work": "Work pending",
-            "checkpoint_pinned": "Checkpoint retained",
-            "storage_unavailable": "Memory storage unavailable",
-            "index_unavailable": "Memory search unavailable",
-            "fts_braked": "Search indexing paused",
-            "cleanup_failed": "Memory cleanup needs attention",
-            "report_backlog": "Reports waiting to be delivered",
+            "retained_revert_input": GoatL10n.sourceText("Originals retained for revert"),
+            "active_lease": GoatL10n.sourceText("Waiting for active work"),
+            "pending_work": GoatL10n.sourceText("Work pending"),
+            "checkpoint_pinned": GoatL10n.sourceText("Checkpoint retained"),
+            "storage_unavailable": GoatL10n.sourceText("Memory storage unavailable"),
+            "index_unavailable": GoatL10n.sourceText("Memory search unavailable"),
+            "fts_braked": GoatL10n.sourceText("Search indexing paused"),
+            "cleanup_failed": GoatL10n.sourceText("Memory cleanup needs attention"),
+            "report_backlog": GoatL10n.sourceText("Reports waiting to be delivered"),
             "capacity_exceeded": storeFullLabel,
         ]
         var seenReasons = Set<String>()
@@ -281,32 +282,32 @@ public enum SettingsMemoryLegacyPresentation {
             .filter { seenReasons.insert($0).inserted }
             .compactMap { reasonMap[$0] }
         let holdReasons: [String: String] = [
-            "schema_rejected": "the model provider rejected GOAT's request format (check for a GOAT update)",
-            "auth": "the model provider needs you to sign in again",
-            "unavailable": "the memory model isn't available on this computer",
-            "rate_limited": "the model provider's usage limit was reached",
+            "schema_rejected": GoatL10n.sourceText("the model provider rejected GOAT's request format (check for a GOAT update)"),
+            "auth": GoatL10n.sourceText("the model provider needs you to sign in again"),
+            "unavailable": GoatL10n.sourceText("the memory model isn't available on this computer"),
+            "rate_limited": GoatL10n.sourceText("the model provider's usage limit was reached"),
         ]
         let pausedLabel: String? = status.generationHold.map { hold in
             let text = holdReasons[hold.reason] ?? hold.reason
-            return "Memory paused: \(text). Next try at \(formatTime(hold.nextAttemptAt))"
+            return GoatL10n.sourceText("Memory paused: \(text). Next try at \(formatTime(hold.nextAttemptAt))")
         }
         let p = status.processing
         let waitingLabel: String? = if p.missingParentItems > 0 {
-            "Waiting for earlier memories"
+            GoatL10n.sourceText("Waiting for earlier memories")
         } else if p.deferred > 0 && (p.scannerPendingItems == 0 || p.unindexedItems > 0 || p.pendingCleanupItems > 0 || p.reportBacklog > 0 || p.reportFailed > 0) {
-            "Memory processing pending"
+            GoatL10n.sourceText("Memory processing pending")
         } else {
             nil
         }
         let receiveLabel: String = if let lag = p.receiveLag {
-            lag > 0 ? "Receiving memories" : "Memories received"
+            lag > 0 ? GoatL10n.sourceText("Receiving memories") : GoatL10n.sourceText("Memories received")
         } else {
-            "Sync progress unknown"
+            GoatL10n.sourceText("Sync progress unknown")
         }
         let reportLabel: String? = if p.reportFailed > 0 {
-            "Some reports could not be delivered"
+            GoatL10n.sourceText("Some reports could not be delivered")
         } else if p.reportBacklog > 0 {
-            "Reports waiting to be delivered"
+            GoatL10n.sourceText("Reports waiting to be delivered")
         } else {
             nil
         }
@@ -316,19 +317,19 @@ public enum SettingsMemoryLegacyPresentation {
             searchLabel,
         ] + reasonLabels + [
             pausedLabel,
-            p.scannerPendingItems > 0 ? "Checking content" : nil,
-            p.scannerHeldItems > 0 ? "Sensitive content on hold; forgetting is available" : nil,
+            p.scannerPendingItems > 0 ? GoatL10n.sourceText("Checking content") : nil,
+            p.scannerHeldItems > 0 ? GoatL10n.sourceText("Sensitive content on hold; forgetting is available") : nil,
             waitingLabel,
-            p.pendingCleanupItems > 0 ? "Cleaning up remaining content" : nil,
+            p.pendingCleanupItems > 0 ? GoatL10n.sourceText("Cleaning up remaining content") : nil,
             receiveLabel,
             reportLabel,
-            p.hubAdmissionFailures > 0 ? "Some memory changes could not be accepted" : nil,
+            p.hubAdmissionFailures > 0 ? GoatL10n.sourceText("Some memory changes could not be accepted") : nil,
         ].compactMap { $0 })
     }
 
     /// SettingsMemoryRouteScreen.tsx:135-146
     public static func formatTime(_ value: String?) -> String {
-        guard let value, let date = parseISO8601(value) else { return "Unavailable" }
+        guard let value, let date = parseISO8601(value) else { return GoatL10n.sourceText("Unavailable") }
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d, h:mm a"
         return formatter.string(from: date)

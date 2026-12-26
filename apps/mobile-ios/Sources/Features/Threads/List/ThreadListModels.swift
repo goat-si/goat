@@ -204,4 +204,27 @@ public enum ThreadListShelf: String, Sendable, CaseIterable {
             return MobileFeatureL10n.string(.threadsShelfSettled, locale: locale)
         }
     }
+
+    /// What VoiceOver reads for the shelf's header.
+    func countLabel(_ count: Int, locale: Locale) -> String {
+        switch self {
+        case .working:
+            count == 1 ? GoatL10n.sourceText("\(count) working thread", locale: locale) : GoatL10n.sourceText("\(count) working threads", locale: locale)
+        case .snoozed:
+            count == 1 ? GoatL10n.sourceText("\(count) snoozed thread", locale: locale) : GoatL10n.sourceText("\(count) snoozed threads", locale: locale)
+        case .settled:
+            count == 1 ? GoatL10n.sourceText("\(count) settled thread", locale: locale) : GoatL10n.sourceText("\(count) settled threads", locale: locale)
+        }
+    }
+
+    func toggleHint(expanded: Bool, locale: Locale) -> String {
+        switch self {
+        case .working:
+            expanded ? GoatL10n.sourceText("Collapses the working threads.", locale: locale) : GoatL10n.sourceText("Expands the working threads.", locale: locale)
+        case .snoozed:
+            expanded ? GoatL10n.sourceText("Collapses the snoozed threads.", locale: locale) : GoatL10n.sourceText("Expands the snoozed threads.", locale: locale)
+        case .settled:
+            expanded ? GoatL10n.sourceText("Collapses the settled threads.", locale: locale) : GoatL10n.sourceText("Expands the settled threads.", locale: locale)
+        }
+    }
 }

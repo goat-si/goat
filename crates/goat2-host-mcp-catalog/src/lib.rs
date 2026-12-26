@@ -106,7 +106,10 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
   verify(c: Condition): Promise<{ met: boolean }> }
 // Tab Condition: { text } (visible, not title) | { url } (substring or * glob) | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? } (with enabled?, value?, checked?, selected?, state?: "attached"|"detached"|"visible"|"hidden").
 // After goto/back/forward/reload the tab acts on the new page. Never click a file input: upload(). Custom dropdown: click, observe(), click option. Verify typed CJK/autocomplete before Enter. Canvas/map: click [x, y] from screenshot (stale_reference after other input). Unmatched selector 2s after load throws target_missing unsent (use waitFor({ target })).
-interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<object>; keep(reason?: string): Promise<object>;
+interface Tab extends TargetBase {
+  screenshot(o: { path: string; fullPage?: boolean; includeImage: false }): Promise<{ path: string; width: number; height: number; bytes: number }>;
+  screenshot(o?: ShotOptions & { fullPage?: boolean; path?: string; includeImage?: true }): Promise<Shot>;
+  status(): Promise<object>; claim(): Promise<object>; keep(reason?: string): Promise<object>;
   hover(t: Target, o?: { timeoutMs?: number }): Promise<Done>;
   goto(url: string): Promise<Done>; back(): Promise<Done>; forward(): Promise<Done>; reload(): Promise<Done>; close(): Promise<Done>;
   select(t: Target, v: string | string[] | { value?: string; label?: string; values?: string[] }): Promise<Done>;
@@ -118,7 +121,7 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   dialog(action: "accept" | "dismiss", promptText?: string): Promise<object>;
   evaluate(expression: string): Promise<unknown>;
   logs(o?: { since?: string }): Promise<object>; // inclusive ISO 8601
-  emulate(o: { viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean }; colorScheme?: "light" | "dark" | "no-preference"; reducedMotion?: "reduce" | "no-preference"; offline?: boolean; latencyMs?: number; reset?: true }): Promise<object>;
+  emulate(o: { viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean }; colorScheme?: "light" | "dark" | "no-preference"; reducedMotion?: "reduce" | "no-preference"; javaScriptEnabled?: boolean; offline?: boolean; latencyMs?: number; reset?: true }): Promise<object>;
   network(o?: { url?: string; method?: string; status?: number; resourceType?: string; failedOnly?: boolean; limit?: number }): Promise<object>;
   wsFrames(o?: { url?: string; direction?: "sent" | "received"; limit?: number }): Promise<object>;
   analyze(): Promise<object>;
@@ -228,12 +231,13 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // Dialogs never block: observe() returns { dialog: { seq, type, message }, recentAlerts? }; answer via tab.dialog("accept" | "dismiss", promptText?), never by re-clicking.
 // Tab.evaluate(expr): read-only; JS errors are evaluation_failed (not unknown_outcome); document.cookie / cookieStore refused unrun (redaction_refused, nothingSent: true).
 // Tab.drag(from, to, { steps? }): elements or points ([x, y] screenshot or { x, y } CSS), or { from, to, path?, steps? }.
+// tab.screenshot({ fullPage?, path?, includeImage? }) saves a new masked workspace/scratch PNG with path. includeImage:false returns only {path,width,height,bytes}. Full pages require scroll origin and have no clickable pixels. Emulated previews default to 2048.
 // Tab.screenshot({ scale?, crop?: { x, y, width, height } (CSS), detail?: "high", format?, quality?, dedupe? }) or observe({ screenshot }): long edge 1280; [x, y] = delivered pixels (never convert). screen.contactSheet({ label: shot }).
 // Verify typed CJK/autocomplete with observe({ screenshot: true }) before Enter. Canvas/map: click [x, y] from screenshot (later input retires them: stale_reference).
 // Unmatched selector 2s after load throws target_missing unsent (use waitFor({ target })). click: count 1-3, timeoutMs (5s), checked toggles only when differing.
 // Tab.read({ format?, offset?, maxChars?, scope? }): page/PDF text. Tab.fetch runs in page (CORS/CSP; detail cors/csp/dns/network).
 // Tab.fillSecret(target | { selector }, secretRef): observed elements/names first, else CSS. Tab.logs({ since }): inclusive ISO 8601. Tab.close(): agent-opened tabs.
-// Tab.emulate({ viewport?: { width, height (100..4096), deviceScaleFactor? (0.5..4), isMobile?, hasTouch? }, colorScheme?, reducedMotion?, offline?, latencyMs? (0..10000) } | { reset: true }): per-cell; emulate, act & screenshot in one cell.
+// Tab.emulate({ viewport?: { width, height (100..4096), deviceScaleFactor? (0.5..4), isMobile?, hasTouch? }, colorScheme?, reducedMotion?, javaScriptEnabled?, offline?, latencyMs? (0..10000) } | { reset: true }): per-cell; emulate, act & screenshot in one cell.
 // Tab.network({ url?, method?, status?, resourceType?, failedOnly?, limit? (1..200) }) / Tab.wsFrames({ url?, direction?, limit? }): newest last, redacted/masked. Tab.analyze(): { page, timing, endpoints, failures, consoleErrors, dom, storageKeys, emulation }. Both refused (redaction_refused) after secret fill.
 // waitForFunction(expr) read-only; annotatedScreenshot() marks [n]; pdf() -> { path } (refused on secret/cross-site frame); exportHar() redacted; route(pattern, spec) / unroute() per-cell, never sign-in/payment hosts. More: browser skill references/sites.md."#;
 

@@ -33,8 +33,8 @@ extension InboxHandoffHuman {
 }
 
 enum ThreadHandoffCopy {
-    private static func pick(_ locale: Locale, _ english: String, _ korean: String) -> String {
-        ThreadResendCardCopy.isKorean(locale) ? korean : english
+    private static func pick(_ locale: Locale, _ english: GoatL10nSourceText, _ korean: String) -> String {
+        GoatL10n.sourceText(english, ko: korean, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func openLink(_ locale: Locale) -> String { pick(locale, "Open sign-in page", "로그인 페이지 열기") }

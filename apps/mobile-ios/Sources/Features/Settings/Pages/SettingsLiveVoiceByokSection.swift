@@ -3,6 +3,9 @@ import SwiftUI
 /// Live Voice (BYOK) section embedded in Settings > Microphone (RN `LiveVoiceSettingsSection.tsx`, PR #6862).
 public struct SettingsLiveVoiceByokSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Bindable private var model: SettingsLiveVoiceByokModel
 
     public init(model: SettingsLiveVoiceByokModel) {
@@ -13,7 +16,7 @@ public struct SettingsLiveVoiceByokSection: View {
         Section {
             if model.environments.count > 1 {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Connected computer")
+                    Text(GoatL10n.sourceText("Connected computer", locale: effectiveLocale))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -35,7 +38,7 @@ public struct SettingsLiveVoiceByokSection: View {
             }
 
             if !model.hasEnvironment {
-                Text("Connect directly to a computer to manage Live Voice API keys.")
+                Text(GoatL10n.sourceText("Connect directly to a computer to manage Live Voice API keys.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.card.color)
@@ -44,7 +47,7 @@ public struct SettingsLiveVoiceByokSection: View {
                 if model.isLoading && model.providers.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("Checking Live Voice providers…")
+                        Text(GoatL10n.sourceText("Checking Live Voice providers…", locale: effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -73,7 +76,7 @@ public struct SettingsLiveVoiceByokSection: View {
                     .textCase(nil)
                 Spacer()
                 if model.hasEnvironment {
-                    Button(model.isLoading ? "Checking…" : "Refresh") {
+                    Button(model.isLoading ? GoatL10n.sourceText("Checking…", locale: effectiveLocale) : GoatL10n.sourceText("Refresh", locale: effectiveLocale)) {
                         Task { await model.refresh() }
                     }
                     .font(.footnote.weight(.medium))
@@ -100,7 +103,7 @@ public struct SettingsLiveVoiceByokSection: View {
     private var routingRow: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Hearing (speech-to-text)")
+                Text(GoatL10n.sourceText("Hearing (speech-to-text)", locale: effectiveLocale))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -119,7 +122,7 @@ public struct SettingsLiveVoiceByokSection: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Speaking (text-to-speech)")
+                Text(GoatL10n.sourceText("Speaking (text-to-speech)", locale: effectiveLocale))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -164,7 +167,7 @@ public struct SettingsLiveVoiceByokSection: View {
                 }
                 Spacer(minLength: 8)
                 if !isEditingKey {
-                    Button(entry.hasStoredKey ? "Replace key" : "Add key") {
+                    Button(entry.hasStoredKey ? GoatL10n.sourceText("Replace key", locale: effectiveLocale) : GoatL10n.sourceText("Add key", locale: effectiveLocale)) {
                         model.beginEditingKey(for: entry.provider)
                     }
                     .font(.footnote.weight(.medium))
@@ -179,7 +182,7 @@ public struct SettingsLiveVoiceByokSection: View {
                     .disabled(model.isBusy)
 
                     if entry.hasStoredKey {
-                        Button("Remove", role: .destructive) {
+                        Button(GoatL10n.sourceText("Remove", locale: effectiveLocale), role: .destructive) {
                             Task { await model.removeKey(for: entry.provider) }
                         }
                         .font(.footnote.weight(.medium))
@@ -193,13 +196,13 @@ public struct SettingsLiveVoiceByokSection: View {
 
             if isEditingKey {
                 VStack(alignment: .leading, spacing: 8) {
-                    SecureField("Enter API key", text: $model.draftKey)
+                    SecureField(GoatL10n.sourceText("Enter API key", locale: effectiveLocale), text: $model.draftKey)
                         #if os(iOS)
                         .textContentType(.password)
                         .textInputAutocapitalization(.never)
                         #endif
                         .autocorrectionDisabled()
-                        .accessibilityLabel("\(entry.label) API key")
+                        .accessibilityLabel(GoatL10n.sourceText("\(entry.label) API key", locale: effectiveLocale))
                         .padding(.horizontal, 12)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                         .background(palette.screen.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -208,7 +211,7 @@ public struct SettingsLiveVoiceByokSection: View {
                                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                         )
                     HStack(spacing: 8) {
-                        Button("Save key") {
+                        Button(GoatL10n.sourceText("Save key", locale: effectiveLocale)) {
                             Task { await model.saveEditingKey() }
                         }
                         .font(.footnote.weight(.semibold))
@@ -219,7 +222,7 @@ public struct SettingsLiveVoiceByokSection: View {
                         .buttonStyle(.settingsRowAction)
                         .disabled(model.isBusy)
 
-                        Button("Cancel") {
+                        Button(GoatL10n.sourceText("Cancel", locale: effectiveLocale)) {
                             model.cancelEditingKey()
                         }
                         .font(.footnote.weight(.medium))
@@ -240,12 +243,12 @@ public struct SettingsLiveVoiceByokSection: View {
             if !voices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Voice")
+                        Text(GoatL10n.sourceText("Voice", locale: effectiveLocale))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                         Spacer()
                         if entry.provider == .elevenlabs && entry.ready {
-                            Button("Load voices") {
+                            Button(GoatL10n.sourceText("Load voices", locale: effectiveLocale)) {
                                 Task { await model.refreshVoices(for: entry.provider) }
                             }
                             .font(.caption.weight(.medium))
@@ -273,12 +276,12 @@ public struct SettingsLiveVoiceByokSection: View {
             // Optional model override row (supports `settings.models` per provider).
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Model override")
+                    Text(GoatL10n.sourceText("Model override", locale: effectiveLocale))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                     Spacer()
                     if !isEditingModel {
-                        Button(model.activeModelID(for: entry.provider) ?? "Default") {
+                        Button(model.activeModelID(for: entry.provider) ?? GoatL10n.sourceText("Default", locale: effectiveLocale)) {
                             model.beginEditingModel(for: entry.provider)
                         }
                         .font(.caption.weight(.medium))
@@ -289,7 +292,7 @@ public struct SettingsLiveVoiceByokSection: View {
                 }
                 if isEditingModel {
                     HStack(spacing: 8) {
-                        TextField("Provider model ID (leave blank for default)", text: $model.draftModelID)
+                        TextField(GoatL10n.sourceText("Provider model ID (leave blank for default)", locale: effectiveLocale), text: $model.draftModelID)
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
@@ -302,7 +305,7 @@ public struct SettingsLiveVoiceByokSection: View {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                             )
-                        Button("Save") {
+                        Button(GoatL10n.sourceText("Save", locale: effectiveLocale)) {
                             Task { await model.saveEditingModel() }
                         }
                         .font(.caption.weight(.semibold))
@@ -312,7 +315,7 @@ public struct SettingsLiveVoiceByokSection: View {
                         .background(palette.primary.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .buttonStyle(.settingsRowAction)
                         .disabled(model.isBusy)
-                        Button("Cancel") {
+                        Button(GoatL10n.sourceText("Cancel", locale: effectiveLocale)) {
                             model.cancelEditingModel()
                         }
                         .font(.caption.weight(.medium))

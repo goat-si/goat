@@ -84,6 +84,7 @@ private struct GoatBotPersonRequestError: View {
 /// Who asks for a secret and why. The value goes in from the thread, as with the same request in the Inbox.
 private struct GoatBotSecretRequestCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let card: ThreadSecretRequestCard
     let isDisabled: Bool
     let openThread: () -> Void
@@ -104,7 +105,7 @@ private struct GoatBotSecretRequestCard: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             SecretInboxThreadNote(openThread: openThread)
-            SecretPillButton(title: SecretVaultL10n.pick("거절", "Decline"), isDisabled: isDisabled, fillsWidth: true, action: onDecline)
+            SecretPillButton(title: GoatL10n.sourceText("Decline", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), isDisabled: isDisabled, fillsWidth: true, action: onDecline)
         }
         .padding(GoatBotFullMetrics.approvalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)

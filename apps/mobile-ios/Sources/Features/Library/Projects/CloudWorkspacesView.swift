@@ -34,6 +34,7 @@ public struct CloudAccountCardView: View {
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
         )
         .accessibilityIdentifier("mobile-account-signin-card")
+        .sheet(isPresented: $viewModel.showsAccountDeletion) { LegalDocumentSheet(document: .accountDeletion) }
         .task {
             await viewModel.refresh()
         }
@@ -186,10 +187,9 @@ public struct CloudAccountCardView: View {
             .padding(.top, 12)
             .accessibilityIdentifier("mobile-account-signout")
             GoatSecondaryButton(CloudAccountCopy.deleteAccount, isDestructive: true, isFullWidth: true) {
-                Task { await viewModel.openAccountDeletion() }
+                viewModel.showsAccountDeletion = true
             }
             .padding(.top, 8)
-            .accessibilityAddTraits(.isLink)
             .accessibilityIdentifier("mobile-account-delete")
         }
     }

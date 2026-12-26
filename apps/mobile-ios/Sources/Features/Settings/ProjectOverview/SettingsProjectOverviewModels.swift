@@ -40,9 +40,9 @@ public struct SettingsProjectActionScript: Identifiable, Sendable, Equatable, Ha
     /// RN `projectScriptMenuLabel` (packages/shared/src/projectScripts.ts:103-110).
     public var menuLabel: String {
         var roles: [String] = []
-        if runOnWorktreeCreate { roles.append("setup") }
-        if runOnSettle { roles.append("on settle") }
-        if runAsCheck { roles.append("check") }
+        if runOnWorktreeCreate { roles.append(GoatL10n.sourceText("setup")) }
+        if runOnSettle { roles.append(GoatL10n.sourceText("on settle")) }
+        if runAsCheck { roles.append(GoatL10n.sourceText("check")) }
         return roles.isEmpty ? name : "\(name) (\(roles.joined(separator: ", ")))"
     }
 }

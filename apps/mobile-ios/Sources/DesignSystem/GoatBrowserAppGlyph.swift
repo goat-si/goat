@@ -32,9 +32,9 @@ public enum GoatBrowserAppKind: String, CaseIterable, Sendable, Equatable, Hasha
 
     public var displayName: String {
         switch self {
-        case .browser: return "Browser"
-        case .computer: return "Computer"
-        case .phone: return "Phone"
+        case .browser: return GoatL10n.sourceText("Browser")
+        case .computer: return GoatL10n.sourceText("Computer")
+        case .phone: return GoatL10n.sourceText("Phone")
         case .aside: return "Aside"
         case .ego: return "Ego"
         case .chrome: return "Chrome"

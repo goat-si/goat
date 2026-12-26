@@ -18,7 +18,7 @@ struct GroupSheetView<Row: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             ThreadOrganizeSheetHeader(
-                title: model.thread.title, subtitle: LaunchedText.summary(model.counts, language), subtitleLineLimit: 2,
+                title: GoatThreadTitle.display(model.thread.title), subtitle: LaunchedText.summary(model.counts, language), subtitleLineLimit: 2,
                 closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose, action: markAllRead
             )
             filters

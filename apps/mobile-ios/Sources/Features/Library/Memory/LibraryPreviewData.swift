@@ -9,12 +9,29 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
     private var memoryByMachine: [String: (status: HostMemoryStatusSnapshot, files: [HostMemoryFileEntry], contents: [String: String])]
     private var details: [String: ArtifactDetail]
     private var texts: [String: String]
+    /// The text of a version that is not the artifact's latest any more, by version id.
+    private var earlierTexts: [String: String] = [:]
     private var botNotesByMachine: [String: BotNotesSnapshot]
     private var botFilesByMachine: [String: [LibraryBotFileEntry]]
     private var archivedThreadsByMachine: [String: [ThreadSummary]]
 
     /// The shared demo data used by `PreviewGoatCoreClient`.
     public static let demo = PreviewLibraryClient()
+
+    /// Demo Mode's library: these projects, memory pages by path and artifacts with their text, and nothing else.
+    init(projects: [String: [LibraryProject]], memory: [String: [String: String]], artifacts: [(ArtifactDetail, String)]) {
+        projectsByMachine = projects
+        capabilitiesByMachine = memory.mapValues { _ in [goat2PhoneCapabilityHostMemory] }
+        memoryByMachine = memory.mapValues { pages in
+            let files = pages.keys.sorted().map { HostMemoryFileEntry(path: $0, bytes: pages[$0]?.utf8.count ?? 0) }
+            return (HostMemoryStatusSnapshot(syncEnabled: true, fileCount: files.count, conflictCount: 0), files, pages)
+        }
+        details = Dictionary(artifacts.map { ($0.0.artifact.artifactId, $0.0) }, uniquingKeysWith: { first, _ in first })
+        texts = Dictionary(artifacts.map { ($0.0.artifact.artifactId, $0.1) }, uniquingKeysWith: { first, _ in first })
+        botNotesByMachine = [:]
+        botFilesByMachine = [:]
+        archivedThreadsByMachine = [:]
+    }
 
     public init() {
         let base = Date(timeIntervalSince1970: 1_766_100_000)
@@ -203,7 +220,7 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
             guard let entry = found.versions.first(where: { $0.version == version }) else {
                 throw ArtifactsClientError.notFound(message: nil)
             }
-            return ArtifactText(artifact: found.artifact, version: entry, text: texts[artifactID] ?? "")
+            return ArtifactText(artifact: found.artifact, version: entry, text: earlierTexts[entry.versionId] ?? texts[artifactID] ?? "")
         }
     }
 
@@ -252,6 +269,27 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
                 artifactId: artifactID, version: next, versionId: "\(artifactID)_v\(next)", contentSha256: "sha256:\(next)",
                 rawBytes: 1_024, pinned: false, change: "Restored v\(version)", createdAt: found.artifact.updatedAt
             )
+            let restored = found.versions.first { $0.version == version }.flatMap { earlierTexts[$0.versionId] }
+            for older in found.versions where earlierTexts[older.versionId] == nil { earlierTexts[older.versionId] = texts[artifactID] }
+            if let restored { texts[artifactID] = restored }
+            let updated = store(record(found.artifact, latest: next, versions: found.versions.count + 1), versions: [entry] + found.versions)
+            return ArtifactWrite(artifact: updated.artifact, version: entry)
+        }
+    }
+}
+
+extension PreviewLibraryClient {
+    public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
+        try lock.withLock {
+            let found = try detail(artifactID)
+            guard found.artifact.latestVersion == expectedVersion else { throw ArtifactsClientError.versionConflict(message: nil) }
+            for version in found.versions where earlierTexts[version.versionId] == nil { earlierTexts[version.versionId] = texts[artifactID] }
+            texts[artifactID] = text
+            let next = expectedVersion + 1
+            let entry = ArtifactVersionRecord(
+                artifactId: artifactID, version: next, versionId: "\(artifactID)_v\(next)", contentSha256: "sha256:\(next)",
+                rawBytes: text.utf8.count, pinned: false, change: "Edited", createdAt: found.artifact.updatedAt
+            )
             let updated = store(record(found.artifact, latest: next, versions: found.versions.count + 1), versions: [entry] + found.versions)
             return ArtifactWrite(artifact: updated.artifact, version: entry)
         }
@@ -259,67 +297,73 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
 }
 
 extension PreviewGoatCoreClient: GoatLibraryClientProtocol, GoatArtifactsClientProtocol {
+    private var library: PreviewLibraryClient { demoMode?.library ?? .demo }
+
     public func loadLibraryProjects(machineID: String) async -> [LibraryProject] {
-        await PreviewLibraryClient.demo.loadLibraryProjects(machineID: machineID)
+        await library.loadLibraryProjects(machineID: machineID)
     }
 
     public func loadPhoneCapabilities(machineID: String) async throws -> [String]? {
-        try await PreviewLibraryClient.demo.loadPhoneCapabilities(machineID: machineID)
+        try await library.loadPhoneCapabilities(machineID: machineID)
     }
 
     public func loadHostMemorySnapshot(machineID: String) async throws -> HostMemorySnapshot {
-        try await PreviewLibraryClient.demo.loadHostMemorySnapshot(machineID: machineID)
+        try await library.loadHostMemorySnapshot(machineID: machineID)
     }
 
     public func readHostMemoryFile(machineID: String, path: String) async throws -> HostMemoryFileDocument {
-        try await PreviewLibraryClient.demo.readHostMemoryFile(machineID: machineID, path: path)
+        try await library.readHostMemoryFile(machineID: machineID, path: path)
     }
 
     public func loadBotNotes(machineID: String, botID: String) async throws -> BotNotesSnapshot {
-        try await PreviewLibraryClient.demo.loadBotNotes(machineID: machineID, botID: botID)
+        try await library.loadBotNotes(machineID: machineID, botID: botID)
     }
 
     public func loadBotFiles(machineID: String) async throws -> [LibraryBotFileEntry] {
-        try await PreviewLibraryClient.demo.loadBotFiles(machineID: machineID)
+        try await library.loadBotFiles(machineID: machineID)
     }
 
     public func loadArchivedThreads(machineID: String) async -> [ThreadSummary] {
-        await PreviewLibraryClient.demo.loadArchivedThreads(machineID: machineID)
+        await library.loadArchivedThreads(machineID: machineID)
     }
 
     public func deleteArchivedThread(machineID: String, threadID: String) async throws {
-        try await PreviewLibraryClient.demo.deleteArchivedThread(machineID: machineID, threadID: threadID)
+        try await library.deleteArchivedThread(machineID: machineID, threadID: threadID)
     }
 
     public func listArtifacts(machineID: String) async throws -> [ArtifactRecord] {
-        try await PreviewLibraryClient.demo.listArtifacts(machineID: machineID)
+        try await library.listArtifacts(machineID: machineID)
     }
 
     public func getArtifact(machineID: String, artifactID: String) async throws -> ArtifactDetail {
-        try await PreviewLibraryClient.demo.getArtifact(machineID: machineID, artifactID: artifactID)
+        try await library.getArtifact(machineID: machineID, artifactID: artifactID)
     }
 
     public func readArtifactText(machineID: String, artifactID: String, version: Int) async throws -> ArtifactText {
-        try await PreviewLibraryClient.demo.readArtifactText(machineID: machineID, artifactID: artifactID, version: version)
+        try await library.readArtifactText(machineID: machineID, artifactID: artifactID, version: version)
     }
 
     public func setArtifactPinned(machineID: String, artifactID: String, version: Int, pinned: Bool) async throws -> ArtifactDetail {
-        try await PreviewLibraryClient.demo.setArtifactPinned(machineID: machineID, artifactID: artifactID, version: version, pinned: pinned)
+        try await library.setArtifactPinned(machineID: machineID, artifactID: artifactID, version: version, pinned: pinned)
     }
 
     public func renameArtifact(machineID: String, artifactID: String, title: String) async throws -> ArtifactDetail {
-        try await PreviewLibraryClient.demo.renameArtifact(machineID: machineID, artifactID: artifactID, title: title)
+        try await library.renameArtifact(machineID: machineID, artifactID: artifactID, title: title)
     }
 
     public func setArtifactStarred(machineID: String, artifactID: String, starred: Bool) async throws -> ArtifactDetail {
-        try await PreviewLibraryClient.demo.setArtifactStarred(machineID: machineID, artifactID: artifactID, starred: starred)
+        try await library.setArtifactStarred(machineID: machineID, artifactID: artifactID, starred: starred)
     }
 
     public func deleteArtifact(machineID: String, artifactID: String, expectedVersion: Int) async throws {
-        try await PreviewLibraryClient.demo.deleteArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion)
+        try await library.deleteArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion)
     }
 
     public func restoreArtifact(machineID: String, artifactID: String, version: Int, expectedVersion: Int) async throws -> ArtifactWrite {
-        try await PreviewLibraryClient.demo.restoreArtifact(machineID: machineID, artifactID: artifactID, version: version, expectedVersion: expectedVersion)
+        try await library.restoreArtifact(machineID: machineID, artifactID: artifactID, version: version, expectedVersion: expectedVersion)
+    }
+
+    public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
+        try await library.updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text)
     }
 }

@@ -214,7 +214,7 @@ public struct ArtifactViewerView: View {
         if let current = model.currentVersion, let toggle = model.currentPinToggle {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(GoatL10n.sourceText("Version \(current.version) · \(current.change) · \(current.createdAt.formatted(date: .numeric, time: .standard))"))
+                    Text(GoatL10n.sourceText("Version \(current.version) · \(ArtifactL10n.change(current.change)) · \(current.createdAt.formatted(date: .numeric, time: .standard))"))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, alignment: .leading)

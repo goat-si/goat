@@ -293,11 +293,16 @@ function parseRegion(raw: unknown): { readonly x: number; readonly y: number; re
 
 export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabOutcome> {
   const { port, tabRef, request, deadline, maxReplyBytes } = input;
+  const fullPage = request["fullPage"];
+  const nativePixels = request["nativePixels"];
   const rawRegion = request["region"];
   const region = rawRegion === undefined ? undefined : parseRegion(rawRegion);
   const format = request["format"];
   const quality = request["quality"];
   if (
+    (fullPage !== undefined && typeof fullPage !== "boolean") ||
+    (nativePixels !== undefined && typeof nativePixels !== "boolean") ||
+    (fullPage && region) ||
     (rawRegion !== undefined && !region) ||
     (format !== undefined && format !== "png" && format !== "jpeg") ||
     (quality !== undefined && (typeof quality !== "number" || !Number.isFinite(quality) || quality < 1 || quality > 100))
@@ -306,6 +311,8 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   }
   const captured = await port.capturePng(tabRef, {
     deadlineAt: deadline,
+    ...(fullPage ? { fullPage: true } : {}),
+    ...(nativePixels ? { nativePixels: true } : {}),
     ...(region ? { region } : {}),
     ...(format !== undefined ? { format } : {}),
     ...(typeof quality === "number" ? { quality } : {}),
@@ -314,7 +321,7 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   // A region without its place keeps the last whole capture's scale: the host then places it by its rectangle.
   const { source, visualViewport } = captured;
   const whole = source ?? (region === undefined ? captured : undefined);
-  if (whole) recordScreenshotScale(port, tabRef, whole.width, whole.height, whole.cssWidth, whole.cssHeight, visualViewport);
+  if (whole && !fullPage) recordScreenshotScale(port, tabRef, whole.width, whole.height, whole.cssWidth, whole.cssHeight, visualViewport);
   const pixelWidth = captured.width;
   const pixelHeight = captured.height;
   const cssWidth = captured.cssWidth ?? pixelWidth;
@@ -330,6 +337,9 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   const dpr = captured.dpr ?? scale;
   const pageScaleFactor = captured.pageScaleFactor ?? 1;
   const value = {
+    ...(captured.fullPage ? { fullPage: true } : {}),
+    ...(captured.nativePixels ? { nativePixels: true } : {}),
+    ...(captured.emulatedViewport ? { emulatedViewport: true } : {}),
     mimeType: captured.mimeType,
     base64: Buffer.from(captured.png).toString("base64"),
     width: pixelWidth,

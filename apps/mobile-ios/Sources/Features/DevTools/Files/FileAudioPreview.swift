@@ -402,6 +402,7 @@ public final class FileAudioPreviewController {
 /// RN `features/files/AudioFilePreview.tsx:25-99`: audio preview with play/pause and +/-15s controls,
 /// no scrubber, loading copy `"Loading file..."`, background/fullscreen pause, and RN audio error copy.
 public struct FileAudioPreview: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
 
@@ -434,12 +435,12 @@ public struct FileAudioPreview: View {
                 VStack(spacing: 12) {
                     ProgressView()
                         .tint(palette.primary.color)
-                    Text(FileAudioPreviewController.loadingMessage)
+                    Text(GoatL10n.sourceText("Loading file...", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(FileAudioPreviewController.loadingMessage)
+                .accessibilityLabel(GoatL10n.sourceText("Loading file...", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             } else {
                 VStack(spacing: 20) {
                     Text(
@@ -452,30 +453,30 @@ public struct FileAudioPreview: View {
                     HStack(spacing: 16) {
                         seekButton(
                             label: "−15s",
-                            accessibilityLabel: "Back 15 seconds",
+                            accessibilityLabel: GoatL10n.sourceText("Back 15 seconds", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                             delta: -15
                         )
                         GoatSecondaryButton(
-                            controller.primaryButtonLabel,
+                            controller.isPlaying || controller.playbackRequested ? GoatL10n.sourceText("Pause", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : (controller.isLoaded ? GoatL10n.sourceText("Play", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Loading…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))),
                             isDisabled: !controller.isLoaded && !controller.playbackRequested
                         ) {
                             controller.togglePlayPause()
                         }
                         seekButton(
                             label: "+15s",
-                            accessibilityLabel: "Forward 15 seconds",
+                            accessibilityLabel: GoatL10n.sourceText("Forward 15 seconds", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                             delta: 15
                         )
                     }
 
                     if controller.showsError {
                         VStack(spacing: 12) {
-                            Text(FileAudioPreviewController.playbackErrorMessage)
+                            Text(GoatL10n.sourceText("This audio could not be played. Try again or save it to open in another app.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                                 .font(GoatTokens.Typography.body)
                                 .foregroundStyle(palette.foreground.color)
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: 320)
-                            GoatSecondaryButton("Try again") {
+                            GoatSecondaryButton(GoatL10n.sourceText("Try again", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) {
                                 onRetry()
                             }
                         }

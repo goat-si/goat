@@ -41,7 +41,7 @@ struct HostLanConnections: Sendable, Equatable {
 
     func notes(machine: String, locale: Locale? = nil) -> [String] {
         guard let mode else { return [] }
-        func pair(_ en: String, _ ko: String) -> String { SettingsL10n.pair(en: en, ko: ko, locale: locale) }
+        func pair(_ en: GoatL10nSourceText, _ ko: String) -> String { GoatL10n.sourceText(en, ko: ko, locale: locale) }
         var notes: [String] = []
         if relayOnly { notes.append(pair("Windows is relay only.", "Windows는 릴레이만 사용합니다.")) }
         if !relayOnly, mode != .off, reason == "relayless" {

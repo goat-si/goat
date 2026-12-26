@@ -6,6 +6,8 @@ import SwiftUI
 /// as it moves and forwards hardware keys; a physical iPhone takes one tap per touch.
 public struct DevicePreviewStreamViewport: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     public let image: CGImage?
     public let status: DeviceStreamStatus
     public let acceptsInput: Bool
@@ -70,7 +72,7 @@ public struct DevicePreviewStreamViewport: View {
                         .interpolation(.medium)
                         .aspectRatio(contentMode: .fit)
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                        .accessibilityLabel("\(deviceName) screen")
+                        .accessibilityLabel(GoatL10n.sourceText("\(deviceName) screen", locale: language))
                 }
                 statusOverlay
             }
@@ -176,7 +178,7 @@ public struct DevicePreviewStreamViewport: View {
                             .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        GoatSecondaryButton("Retry", action: onRetryStalled)
+                        GoatSecondaryButton(GoatL10n.sourceText("Retry", locale: language), action: onRetryStalled)
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)

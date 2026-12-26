@@ -51,22 +51,24 @@ public enum PhotoAttachmentValidationError: Error, Sendable, Equatable, Localize
     case unsupportedImageData(fileName: String)
     case unsupportedMimeType(fileName: String, mimeType: String)
 
-    public var errorDescription: String? {
+    public var errorDescription: String? { localizedDescription(locale: nil) }
+
+    func localizedDescription(locale: Locale?) -> String {
         switch self {
         case .emptyPayload(let fileName):
-            return "\(fileName) is empty and cannot be attached."
+            return GoatL10n.sourceText("\(fileName) is empty and cannot be attached.", locale: locale)
         case .attachmentCapReached(let maxCount):
-            return "You can attach up to \(maxCount) photos per message."
+            return GoatL10n.sourceText("You can attach up to \(maxCount) photos per message.", locale: locale)
         case .fileTooLarge(let fileName, _, let maxBytes):
-            return "\(fileName) exceeds the \(PhotoAttachmentByteFormatter.format(maxBytes)) per-photo limit."
+            return GoatL10n.sourceText("\(fileName) exceeds the \(PhotoAttachmentByteFormatter.format(maxBytes)) per-photo limit.", locale: locale)
         case .totalSizeLimitExceeded(_, let maxTotalBytes):
-            return "Total attachments exceed the \(PhotoAttachmentByteFormatter.format(maxTotalBytes)) limit."
+            return GoatL10n.sourceText("Total attachments exceed the \(PhotoAttachmentByteFormatter.format(maxTotalBytes)) limit.", locale: locale)
         case .duplicateAttachment:
-            return "That photo is already attached."
+            return GoatL10n.sourceText("That photo is already attached.", locale: locale)
         case .unsupportedImageData(let fileName):
-            return "\(fileName) could not be decoded as a supported image."
+            return GoatL10n.sourceText("\(fileName) could not be decoded as a supported image.", locale: locale)
         case .unsupportedMimeType(let fileName, _):
-            return "\(fileName) is not a supported image format."
+            return GoatL10n.sourceText("\(fileName) is not a supported image format.", locale: locale)
         }
     }
 }

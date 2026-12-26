@@ -3647,3 +3647,129 @@ fn a_shared_folder_gets_a_rollback_journal() {
         },
     );
 }
+
+#[test]
+fn periodic_compaction_respects_idle_interval_busy_and_persists_last_compacted_at() {
+    use std::time::Duration;
+
+    let mut w = World::new();
+    // Prevent automerge so multiple writes create multiple FTS5 segments.
+    super::lock(&w.index().write)
+        .execute(
+            "INSERT INTO message_search(message_search,rank) VALUES('automerge',0)",
+            [],
+        )
+        .unwrap();
+    for i in 0..8 {
+        let id = w.thread(&format!("per-{i}"), "periodic", None);
+        w.say(
+            &id,
+            &format!("periodic compact needle {i} alpha beta 뒤쪽 검색"),
+            None,
+        );
+    }
+    assert!(w.index().wait_indexed(Duration::from_secs(10)));
+    let index = w.index().clone();
+    // Mark backfill & pairs complete as a live host does after catch-up.
+    index.complete.store(true, Ordering::SeqCst);
+    index.pairs_complete.store(true, Ordering::SeqCst);
+    w.close();
+    assert!(
+        search_segments(&index).0 > 1,
+        "expected multiple FTS5 segments before periodic compaction"
+    );
+
+    // 1. Recent write inside idle_quiet skips compaction cleanly.
+    index.note_index_write();
+    assert!(
+        index
+            .maybe_compact_periodically(
+                Duration::from_secs(24 * 60 * 60),
+                Duration::from_secs(60),
+                Duration::from_secs(5),
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    // 2. Busy writer lock skips cleanly without blocking.
+    {
+        let _held = super::lock(&index.write);
+        let started = std::time::Instant::now();
+        assert!(
+            index
+                .maybe_compact_periodically(
+                    Duration::from_secs(24 * 60 * 60),
+                    Duration::ZERO,
+                    Duration::from_secs(5),
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    // 3. Tiny budget that cannot finish does NOT prematurely persist last_compacted_at.
+    let tiny = index
+        .maybe_compact_periodically_with_backoff(
+            Duration::from_secs(24 * 60 * 60),
+            Duration::ZERO,
+            Duration::from_nanos(1),
+            Duration::ZERO,
+        )
+        .unwrap()
+        .expect("tiny-budget periodic attempt should run");
+    assert!(tiny.budget_exhausted);
+    assert!(
+        index.last_compacted_at().is_none(),
+        "unfinished pass must not set last_compacted_at"
+    );
+
+    // 4. Full periodic pass optimizes segments, truncates WAL, and persists last_compacted_at.
+    let report = index
+        .maybe_compact_periodically_with_backoff(
+            Duration::from_secs(24 * 60 * 60),
+            Duration::ZERO,
+            Duration::from_secs(10),
+            Duration::ZERO,
+        )
+        .unwrap()
+        .expect("idle periodic compaction should run");
+    assert!(report.finished, "{report:?}");
+    assert!(report.wal_truncated, "{report:?}");
+    assert_eq!(search_segments(&index), (1, 1));
+    let stamped = index
+        .last_compacted_at()
+        .expect("completed compaction must record last_compacted_at");
+
+    // 5. Rate-limited within interval (same instance).
+    assert!(
+        index
+            .maybe_compact_periodically(
+                Duration::from_secs(24 * 60 * 60),
+                Duration::ZERO,
+                Duration::from_secs(5),
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    // 6. Persisted across reopen: a restarted host respects the daily interval.
+    drop(index);
+    w.open();
+    let reopened = w.index().clone();
+    reopened.complete.store(true, Ordering::SeqCst);
+    reopened.pairs_complete.store(true, Ordering::SeqCst);
+    assert_eq!(reopened.last_compacted_at(), Some(stamped));
+    assert!(
+        reopened
+            .maybe_compact_periodically(
+                Duration::from_secs(24 * 60 * 60),
+                Duration::ZERO,
+                Duration::from_secs(5),
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(w.find("periodic compact needle").len(), 8);
+}

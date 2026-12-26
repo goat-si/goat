@@ -1,7 +1,6 @@
 package si.goat.mobile.features.settings.notifications
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -34,8 +33,8 @@ object SettingsNotificationsPlatform {
             try {
                 context.startActivity(intent)
                 return true
-            } catch (_: ActivityNotFoundException) {
-                // Fall through to app details settings.
+            } catch (_: RuntimeException) {
+                // No such page, or one this phone does not let apps open: fall through to app details settings.
             }
         }
         return false

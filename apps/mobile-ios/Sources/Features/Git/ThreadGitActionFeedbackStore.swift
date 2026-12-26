@@ -377,7 +377,7 @@ public struct ThreadGitActionFailureBanner: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.danger.color)
                 if let description = failure.description, !description.isEmpty {
-                    Text(description)
+                    Text(GitL10n.displayedMessage(description, locale: effectiveLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textSelection(.enabled)

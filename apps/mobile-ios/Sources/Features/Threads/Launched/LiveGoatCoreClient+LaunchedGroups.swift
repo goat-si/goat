@@ -78,7 +78,7 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
         let store = frames.groupsAndJobs
         let timeout = Task {
             guard (try? await Task.sleep(nanoseconds: Self.sheetPageTimeoutNanoseconds)) != nil else { return }
-            store.failPage(subID: subID, GoatCoreError.rpcFailure(message: "The computer did not answer in time."))
+            store.failPage(subID: subID, GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The computer did not answer in time.")))
         }
         defer {
             timeout.cancel()
@@ -173,7 +173,7 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
             environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: UUID().uuidString
         )
         guard let detail = LiveGoatCoreClientProjections.parseJSONObject(answer)?[name] as? [String: Any] else {
-            throw GoatCoreError.rpcFailure(message: "The computer's answer could not be read.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The computer's answer could not be read."))
         }
         return LiveGoatCoreClientProjections.encodeJSON(detail)
     }

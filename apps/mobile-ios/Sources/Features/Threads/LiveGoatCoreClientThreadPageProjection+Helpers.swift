@@ -79,6 +79,20 @@ extension LiveGoatCoreClientProjections {
         }
     }
 
+    /// The titles and the summary above stay English in the card, which is compared and matched by its words.
+    static func shownApprovalText(_ text: String, locale: Locale? = nil) -> String {
+        switch text {
+        case "Run a command": GoatL10n.sourceText("Run a command", locale: locale)
+        case "Edit files": GoatL10n.sourceText("Edit files", locale: locale)
+        case "Read files": GoatL10n.sourceText("Read files", locale: locale)
+        case "Network access": GoatL10n.sourceText("Network access", locale: locale)
+        case "Use a tool": GoatL10n.sourceText("Use a tool", locale: locale)
+        case "Permission required": GoatL10n.sourceText("Permission required", locale: locale)
+        case "Approval required": GoatL10n.sourceText("Approval required", locale: locale)
+        default: text
+        }
+    }
+
     static func extractInheritedHistoryLines(from pageObj: [String: Any]?, root: [String: Any]?) -> [[String: Any]] {
         let inherited = (pageObj?["inheritedHistory"] as? [String: Any]) ?? (root?["inheritedHistory"] as? [String: Any])
         return extractInheritedHistoryLines(fromSegments: (inherited?["segments"] as? [[String: Any]]) ?? [])
@@ -394,7 +408,7 @@ extension LiveGoatCoreClientProjections {
             let sum = (entry["summary"] as? String)?.helperTrimmedNonEmpty ?? (entry["title"] as? String)?.helperTrimmedNonEmpty, ctx = (entry["context"] as? String)?.helperTrimmedNonEmpty
             return ThreadAskRequestCard(
                 decisionID: reqID,
-                questions: [ThreadUserInputQuestion(id: "goat2:decision", header: (sum != nil && ctx != nil && sum != ctx) ? (sum ?? "") : "", question: ctx ?? sum ?? extractLineBody(entry).helperTrimmedNonEmpty ?? "Decision required", options: opts, multiSelect: false, allowCustomAnswer: (entry["allowCustomAnswer"] as? Bool) ?? true, required: true)],
+                questions: [ThreadUserInputQuestion(id: "goat2:decision", header: (sum != nil && ctx != nil && sum != ctx) ? (sum ?? "") : "", question: ctx ?? sum ?? extractLineBody(entry).helperTrimmedNonEmpty ?? GoatL10n.sourceText("Decision required"), options: opts, multiSelect: false, allowCustomAnswer: (entry["allowCustomAnswer"] as? Bool) ?? true, required: true)],
                 dismissible: (entry["dismissible"] as? Bool) ?? true, canRespond: canRespond, answeredText: entry["answeredText"] as? String
             )
         }
@@ -408,7 +422,7 @@ extension LiveGoatCoreClientProjections {
         return ThreadAskRequestCard(
             decisionID: reqID,
             questions: [ThreadUserInputQuestion(
-                id: reqID, header: "", question: q.isEmpty ? "Host requested input" : q,
+                id: reqID, header: "", question: q.isEmpty ? GoatL10n.sourceText("Host requested input") : q,
                 options: opts.map { ThreadUserInputOption(label: $0) }, allowCustomAnswer: (entry["allowCustomAnswer"] as? Bool) ?? true
             )],
             canRespond: canRespond, answeredText: entry["answeredText"] as? String

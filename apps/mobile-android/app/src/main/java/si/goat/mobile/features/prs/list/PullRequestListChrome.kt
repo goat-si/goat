@@ -7,7 +7,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.prs.data.PullRequestAction
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -180,8 +180,4 @@ internal fun sharePullRequestUrl(context: Context, url: String, title: String) {
     runCatching { context.startActivity(chooser) }
 }
 
-internal fun openExternalPullRequestUrl(context: Context, url: String) {
-    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
-    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }
-}
+internal fun openExternalPullRequestUrl(context: Context, url: String) = RichContentWebLinks.openBrowserOrSay(context, url)

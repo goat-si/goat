@@ -10,9 +10,9 @@ public enum MediaStudioClientError: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .itemNotFound(let id):
-            return "Media item '\(id)' was not found."
+            return GoatL10n.sourceText("Media item '\(id)' was not found.")
         case .providerNotFound(let provider):
-            return "Media provider '\(provider)' was not found."
+            return GoatL10n.sourceText("Media provider '\(provider)' was not found.")
         case .invalidInput(let reason):
             return reason
         case .offline(let reason):

@@ -112,21 +112,14 @@ struct ThreadListShelfHeader: View {
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let title = shelf.localizedTitle(locale: effectiveLocale)
-        let axLabel = GoatL10n.isKoreanLocale(effectiveLocale)
-            ? "\(title) 스레드 \(count)개"
-            : "\(count) \(title.lowercased()) \(count == 1 ? "thread" : "threads")"
-        let axHint = GoatL10n.isKoreanLocale(effectiveLocale)
-            ? (expanded ? "\(title) 스레드를 접습니다." : "\(title) 스레드를 펼칩니다.")
-            : (expanded ? "Collapses the \(shelf.rawValue.lowercased()) threads."
-                        : "Expands the \(shelf.rawValue.lowercased()) threads.")
         Button(action: onToggle) {
             ThreadListSectionLabel(label: expanded ? title : "\(title) (\(count))",
                                    snoozedTone: shelf == .snoozed, expanded: expanded)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(axLabel)
-        .accessibilityHint(axHint)
+        .accessibilityLabel(shelf.countLabel(count, locale: effectiveLocale))
+        .accessibilityHint(shelf.toggleHint(expanded: expanded, locale: effectiveLocale))
         .accessibilityAddTraits(.isButton)
     }
 }

@@ -145,7 +145,7 @@ final class GoatBotChatApprovalController {
     }
 
     private func isAnswer(_ viewModel: GoatBotFullViewModel) -> Bool {
-        viewModel.botWorkClient != nil && viewModel.attachments.isEmpty && viewModel.composerQuote == nil && viewModel.addressedBotTarget == nil
+        viewModel.botWorkClient != nil && viewModel.attachmentSlotsInUse == 0 && viewModel.composerQuote == nil && viewModel.addressedBotTarget == nil
             && Self.soleCard(viewModel) != nil && GoatBotTypedApproval.isAnswer(viewModel.composerText)
     }
 

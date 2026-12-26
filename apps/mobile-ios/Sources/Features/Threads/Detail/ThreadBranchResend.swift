@@ -43,7 +43,7 @@ final class ThreadBranchResend {
             return ["unknown_outcome", "timeout", "remote_unreachable"].contains(refusal.reason)
         }
         if case GoatCoreError.environmentOffline? = error as? GoatCoreError { return true }
-        return error.localizedDescription.lowercased().contains("timed out")
+        return error.englishDescription.lowercased().contains("timed out")
     }
 }
 

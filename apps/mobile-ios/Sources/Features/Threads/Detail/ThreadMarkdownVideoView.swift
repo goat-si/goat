@@ -36,7 +36,7 @@ public enum ThreadMarkdownVideoLayout {
             .map(String.init) ?? sourcePath
         let leaf = (stripped as NSString).lastPathComponent
         let decoded = leaf.removingPercentEncoding ?? leaf
-        return decoded.isEmpty ? "Video" : decoded
+        return decoded.isEmpty ? GoatL10n.sourceText("Video") : decoded
     }
 }
 
@@ -253,6 +253,7 @@ final class ThreadVideoPosterCache {
 /// local/remote relay asset resolution via `ThreadMediaLoader`, and retryable error fallback.
 struct ThreadMarkdownVideoView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let item: ThreadMediaItem
     let image: ThreadMarkdownImage
     @ObservedObject var loader: ThreadMediaLoader
@@ -265,6 +266,8 @@ struct ThreadMarkdownVideoView: View {
     @State private var isPreparingPlayback = false
     @State private var playbackFailed = false
     @State private var statusObservation: NSKeyValueObservation?
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     private var title: String {
         ThreadMarkdownVideoLayout.displayTitle(title: item.title, sourcePath: image.source)
@@ -301,7 +304,7 @@ struct ThreadMarkdownVideoView: View {
                         if isPreparingPlayback {
                             ProgressView()
                                 .tint(.white)
-                                .accessibilityLabel("Loading video")
+                                .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: effectiveLocale))
                                 .allowsHitTesting(false)
                         }
                     }
@@ -313,7 +316,7 @@ struct ThreadMarkdownVideoView: View {
             } else {
                 ProgressView()
                     .tint(.white)
-                    .accessibilityLabel("Loading video")
+                    .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: effectiveLocale))
             }
         }
         .frame(maxWidth: ThreadMarkdownVideoLayout.resolveInlineMaxWidth(aspectRatio: aspectRatio))
@@ -361,7 +364,7 @@ struct ThreadMarkdownVideoView: View {
                 if isPreparingPlayback {
                     ProgressView()
                         .tint(.white)
-                        .accessibilityLabel("Loading video")
+                        .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: effectiveLocale))
                 } else {
                     ZStack {
                         Circle()
@@ -379,8 +382,8 @@ struct ThreadMarkdownVideoView: View {
         }
         .buttonStyle(.plain)
         .disabled(isPreparingPlayback)
-        .accessibilityLabel("Play \(title)")
-        .accessibilityHint("Touch and hold for media actions")
+        .accessibilityLabel(GoatL10n.sourceText("Play \(title)", locale: effectiveLocale))
+        .accessibilityHint(GoatL10n.sourceText("Touch and hold for media actions", locale: effectiveLocale))
         .overlay(alignment: .topTrailing) {
             fullscreenButton
         }
@@ -412,7 +415,7 @@ struct ThreadMarkdownVideoView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Open \(title) fullscreen")
+        .accessibilityLabel(GoatL10n.sourceText("Open \(title) fullscreen", locale: effectiveLocale))
     }
 
     private var unavailableBody: some View {
@@ -420,7 +423,7 @@ struct ThreadMarkdownVideoView: View {
             Image(systemName: "play.slash")
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(.white.opacity(0.75))
-            Text("Video unavailable")
+            Text(GoatL10n.sourceText("Video unavailable", locale: effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
@@ -428,7 +431,11 @@ struct ThreadMarkdownVideoView: View {
                 Button {
                     retryLoad()
                 } label: {
-                    Text(loader.isRetrying(item) ? "Retrying…" : "Retry")
+                    Text(
+                        loader.isRetrying(item)
+                            ? GoatL10n.sourceText("Retrying…", locale: effectiveLocale)
+                            : GoatL10n.sourceText("Retry", locale: effectiveLocale)
+                    )
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14)
@@ -437,7 +444,7 @@ struct ThreadMarkdownVideoView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(loader.isRetrying(item))
-                .accessibilityLabel("Retry video")
+                .accessibilityLabel(GoatL10n.sourceText("Retry video", locale: effectiveLocale))
             }
         }
         .padding(16)
@@ -505,6 +512,7 @@ struct ThreadMarkdownVideoView: View {
 /// unsupported video container, or offline workspace without media loader).
 struct ThreadMarkdownVideoUnavailableCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let title: String
 
     var body: some View {
@@ -513,7 +521,7 @@ struct ThreadMarkdownVideoUnavailableCard: View {
             Image(systemName: "play.slash")
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(palette.iconMuted.color)
-            Text("Video unavailable")
+            Text(GoatL10n.sourceText("Video unavailable", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
             if !title.isEmpty {
@@ -532,7 +540,7 @@ struct ThreadMarkdownVideoUnavailableCard: View {
             shape.strokeBorder(palette.hairlineColor, lineWidth: GoatTokens.Layout.hairlineWidth)
         )
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Video unavailable, \(title)")
+        .accessibilityLabel(GoatL10n.sourceText("Video unavailable, \(title)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
     }
 }
 
@@ -540,8 +548,11 @@ struct ThreadMarkdownVideoUnavailableCard: View {
 /// + play badge + `44pt` remove target), falling back to recessed file pills for non-media documents.
 struct ComposerMediaAwareAttachmentStripView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let attachments: [ComposerAttachmentItem]
+    var imports: [ComposerAttachmentImports.Item] = []
     let onRemove: (String) -> Void
+    var onCancelImport: (UUID) -> Void = { _ in }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -562,6 +573,9 @@ struct ComposerMediaAwareAttachmentStripView: View {
                     } else {
                         filePill(item)
                     }
+                }
+                ForEach(imports) { item in
+                    ComposerImportingTile(isVideo: item.isVideo) { onCancelImport(item.id) }
                 }
             }
             .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
@@ -591,7 +605,7 @@ struct ComposerMediaAwareAttachmentStripView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Remove \(item.fileName)")
+            .accessibilityLabel(GoatL10n.sourceText("Remove \(item.fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
         .padding(.leading, 10)
         .padding(.trailing, 2)
@@ -652,6 +666,7 @@ private struct ComposerStripImageTile: View {
 /// `72x72` rounded-16pt video thumbnail tile matching RN `VideoAttachmentTile` / `ComposerAttachmentStrip`.
 struct ComposerVideoThumbnailTile: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let item: ComposerAttachmentItem
     let onRemove: () -> Void
     @State private var posterImage: CGImage?
@@ -686,7 +701,7 @@ struct ComposerVideoThumbnailTile: View {
             .clipShape(tileShape)
             .overlay(tileShape.strokeBorder(palette.border.color.opacity(0.6), lineWidth: GoatTokens.Layout.hairlineWidth))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Video \(item.fileName)")
+            .accessibilityLabel(GoatL10n.sourceText("Video \(item.fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
 
             ComposerThumbnailRemoveButton(fileName: item.fileName, onRemove: onRemove)
         }
@@ -704,6 +719,7 @@ struct ComposerVideoThumbnailTile: View {
 }
 
 private struct ComposerThumbnailRemoveButton: View {
+    @Environment(\.locale) private var locale
     let fileName: String
     let onRemove: () -> Void
 
@@ -725,6 +741,6 @@ private struct ComposerThumbnailRemoveButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Remove \(fileName)")
+        .accessibilityLabel(GoatL10n.sourceText("Remove \(fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
     }
 }

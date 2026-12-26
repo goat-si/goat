@@ -427,11 +427,23 @@ public protocol ForgeIssuesClientProtocol: Sendable {
     ) async throws
 }
 
-// MARK: - EN / KO Localization
+// MARK: - Localization
 
 public enum ForgeIssuesL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    static func error(_ message: String, locale: Locale) -> String {
+        switch message {
+        case "Issues on a remote peer require an active thread on that machine.":
+            return GoatL10n.sourceText("Issues on a remote peer require an active thread on that machine.", locale: locale)
+        case "Issue title must not be empty.":
+            return GoatL10n.sourceText("Issue title must not be empty.", locale: locale)
+        case "Comment body must not be empty.":
+            return GoatL10n.sourceText("Comment body must not be empty.", locale: locale)
+        default: return GoatCoreErrorText.shown(message, locale: locale)
+        }
+    }
+
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func title(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -448,7 +460,7 @@ public enum ForgeIssuesL10n {
 
     public static func stateLabel(_ state: ForgeIssueState, locale: Locale = GoatL10n.activeLocale) -> String {
         switch state {
-        case .open: return pick("Open", ko: "열림", locale: locale)
+        case .open: return GoatL10n.sourceTextInContext("state", "Open", locale: locale)
         case .closed: return pick("Closed", ko: "닫힘", locale: locale)
         }
     }

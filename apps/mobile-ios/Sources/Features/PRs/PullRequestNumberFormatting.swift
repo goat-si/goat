@@ -100,9 +100,9 @@ public struct PullRequestMergeButtonPresentation: Sendable, Equatable {
             return .init(title: ForgeText.resolveToMerge.string(), systemImage: "exclamationmark.triangle")
         }
         if let autoMergeMethod {
-            return .init(title: ForgeText.autoMergePending.format(GoatL10n.activeLocale, autoMergeMethod.rawValue), systemImage: "clock")
+            return .init(title: ForgeText.autoMergePending.format(GoatL10n.activeLocale, autoMergeMethod.title()), systemImage: "clock")
         }
-        let label = stackCount > 1 ? ForgeText.mergeStackWith.format(GoatL10n.activeLocale, method.rawValue, "\(stackCount)") : ForgeText.mergeWith.format(GoatL10n.activeLocale, method.rawValue)
+        let label = stackCount > 1 ? ForgeText.mergeStackWith.format(GoatL10n.activeLocale, method.title(), "\(stackCount)") : ForgeText.mergeWith.format(GoatL10n.activeLocale, method.title())
         return .init(title: label, systemImage: "arrow.triangle.merge")
     }
 }

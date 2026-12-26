@@ -505,8 +505,8 @@ final class Build18InlineLinkFileIconsTests: XCTestCase {
             options: []
         ) { value, range, _ in
             guard let attachment = value as? NSTextAttachment else { return }
-            let link = attributed.attribute(.link, at: range.location, effectiveRange: nil) as? URL
-            found.append(ExtractedAttachment(image: attachment.image, link: link, bounds: attachment.bounds))
+            XCTAssertNil(attributed.attribute(.link, at: range.location, effectiveRange: nil), "UIKit cannot lift a link with an icon in it")
+            found.append(ExtractedAttachment(image: attachment.image, link: (attachment as? LinkIconTextAttachment)?.linkURL, bounds: attachment.bounds))
         }
         return found
     }

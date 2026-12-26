@@ -93,7 +93,7 @@ extension LiveGoatCoreClient {
     public func answerDecision(decisionID: String, answer: String) async throws {
         let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Enter an answer before submitting."))
         }
         let target = try await readyInboxRPCTarget(decisionID: decisionID)
         let meta = target.meta
@@ -130,7 +130,7 @@ extension LiveGoatCoreClient {
 
     public func answerDecision(decisionID: String, answers: [String: ThreadUserInputAnswer]) async throws {
         guard !answers.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Enter an answer before submitting."))
         }
         let target = try await readyInboxRPCTarget(decisionID: decisionID)
         var payload: [String: Any] = [
@@ -160,7 +160,7 @@ extension LiveGoatCoreClient {
         } else if answers.count == 1, let (questionID, value) = answers.first, questionID == "goat2:decision:text" {
             let text = singleAnswerValue(value)
             guard !text.isEmpty else {
-                throw GoatCoreError.rpcFailure(message: "Decision answer cannot be empty.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Decision answer cannot be empty."))
             }
             payload["outcome"] = "answered"
             payload["text"] = text

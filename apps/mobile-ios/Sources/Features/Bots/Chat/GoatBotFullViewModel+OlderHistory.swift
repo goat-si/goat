@@ -44,7 +44,7 @@ extension GoatBotFullViewModel {
             guard captured == generation, !Task.isCancelled else { return false }
             if older.isWindow {
                 hasLoadedOlderPages = true
-                take(window: older, rows: windowRows(after: older, isOlder: true))
+                take(window: older, rows: windowRows(after: older, isOlder: true), isOlder: true)
                 // A live page moved the chat ahead meanwhile. The way up goes on from there.
                 if let start = older.oldestSeq, start > beforeSeq { return true }
             } else {

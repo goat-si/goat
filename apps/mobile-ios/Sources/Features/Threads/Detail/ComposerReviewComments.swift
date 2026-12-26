@@ -87,7 +87,7 @@ enum ComposerReviewComments {
     }
 
     private static func title(_ comment: ReviewInlineComment) -> String {
-        [(comment.filePath as NSString).lastPathComponent, comment.rangeLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+        [(comment.filePath as NSString).lastPathComponent, ReviewRangeText.shown(comment.rangeLabel)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private static func longestTicks(_ text: String) -> Int {

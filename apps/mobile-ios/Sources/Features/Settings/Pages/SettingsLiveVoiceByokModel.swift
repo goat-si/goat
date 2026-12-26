@@ -30,7 +30,7 @@ public final class SettingsLiveVoiceByokModel {
     private var loadGeneration: UInt64 = 0
 
     public let sectionTitle = "Live Voice (BYOK)"
-    public let vaultFooter = "API keys are encrypted in your host's secrets vault and never stored on this phone. Configure ElevenLabs, OpenAI, Gemini, or Grok to use Live Voice without ChatGPT sign-in or a local speech model."
+    public var vaultFooter: String { GoatL10n.sourceText("API keys are encrypted in your host's secrets vault and never stored on this phone. Configure ElevenLabs, OpenAI, Gemini, or Grok to use Live Voice without ChatGPT sign-in or a local speech model.") }
 
     public init(
         environments: [SettingsVoiceEnvironmentOption],
@@ -117,14 +117,14 @@ public final class SettingsLiveVoiceByokModel {
             let fetched = try await service.fetchProviders(environmentID: envID)
             guard generation == loadGeneration, envGen == envGeneration, selectedEnvironmentID == envID else { return }
             guard !fetched.consumerOauthProxyingAllowed else {
-                errorMessage = "Invalid Live Voice provider response."
+                errorMessage = GoatL10n.sourceText("Invalid Live Voice provider response.")
                 if generation == loadGeneration && envGen == envGeneration { isLoading = false }
                 return
             }
             config = fetched
         } catch {
             guard generation == loadGeneration, envGen == envGeneration, selectedEnvironmentID == envID else { return }
-            errorMessage = Self.readableError(error, fallback: "Could not load Live Voice providers.")
+            errorMessage = Self.readableError(error, fallback: GoatL10n.sourceText("Could not load Live Voice providers."))
         }
         if generation == loadGeneration && envGen == envGeneration {
             isLoading = false
@@ -153,7 +153,7 @@ public final class SettingsLiveVoiceByokModel {
         guard !isBusy, let provider = editingProvider else { return }
         let trimmed = draftKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            providerErrors[provider] = "Enter an API key before saving."
+            providerErrors[provider] = GoatL10n.sourceText("Enter an API key before saving.")
             return
         }
         guard let envID = selectedEnvironmentID else { return }
@@ -171,14 +171,14 @@ public final class SettingsLiveVoiceByokModel {
             )
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             guard !updated.consumerOauthProxyingAllowed else {
-                providerErrors[provider] = "Invalid Live Voice provider response."
+                providerErrors[provider] = GoatL10n.sourceText("Invalid Live Voice provider response.")
                 return
             }
             config = updated
             editingProvider = nil
         } catch {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
-            providerErrors[provider] = Self.readableError(error, fallback: "Could not save API key.")
+            providerErrors[provider] = Self.readableError(error, fallback: GoatL10n.sourceText("Could not save API key."))
         }
     }
 
@@ -193,14 +193,14 @@ public final class SettingsLiveVoiceByokModel {
             let updated = try await service.removeProviderKey(environmentID: envID, provider: provider)
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             guard !updated.consumerOauthProxyingAllowed else {
-                providerErrors[provider] = "Invalid Live Voice provider response."
+                providerErrors[provider] = GoatL10n.sourceText("Invalid Live Voice provider response.")
                 return
             }
             config = updated
             extraVoices.removeValue(forKey: provider)
         } catch {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
-            providerErrors[provider] = Self.readableError(error, fallback: "Could not remove API key.")
+            providerErrors[provider] = Self.readableError(error, fallback: GoatL10n.sourceText("Could not remove API key."))
         }
     }
 
@@ -252,7 +252,7 @@ public final class SettingsLiveVoiceByokModel {
         guard config != nil, !isBusy else { return }
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard LiveVoiceByokWireCodec.isValidModelIdentifier(trimmed) else {
-            providerErrors[provider] = "Model ID may contain only letters, digits, '.', '-', and '_'."
+            providerErrors[provider] = GoatL10n.sourceText("Model ID may contain only letters, digits, '.', '-', and '_'.")
             return
         }
         providerErrors.removeValue(forKey: provider)
@@ -279,7 +279,7 @@ public final class SettingsLiveVoiceByokModel {
             }
         } catch {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
-            errorMessage = Self.readableError(error, fallback: "Could not load voices.")
+            errorMessage = Self.readableError(error, fallback: GoatL10n.sourceText("Could not load voices."))
         }
     }
 
@@ -300,14 +300,14 @@ public final class SettingsLiveVoiceByokModel {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             guard !confirmed.consumerOauthProxyingAllowed else {
                 config = previous
-                errorMessage = "Invalid Live Voice provider response."
+                errorMessage = GoatL10n.sourceText("Invalid Live Voice provider response.")
                 return
             }
             config = confirmed
         } catch {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             config = previous
-            errorMessage = Self.readableError(error, fallback: "Could not save Live Voice settings.")
+            errorMessage = Self.readableError(error, fallback: GoatL10n.sourceText("Could not save Live Voice settings."))
         }
     }
 
