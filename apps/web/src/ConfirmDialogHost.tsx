@@ -29,7 +29,7 @@ export type ConfirmationCopy = {
 export function resolveConfirmDialogCopy(message: string): ConfirmationCopy {
   const normalizedMessage = message.trim();
   const lines = normalizedMessage.split("\n");
-  const questionLineIndex = lines.findIndex((line) => line.trim().endsWith("?"));
+  const questionLineIndex = lines.findIndex((line) => /[?？]$/.test(line.trim()));
   const questionLine = questionLineIndex >= 0 ? lines[questionLineIndex] : undefined;
   if (questionLine !== undefined) {
     const title = questionLine.trim();
@@ -40,8 +40,9 @@ export function resolveConfirmDialogCopy(message: string): ConfirmationCopy {
     return { title, description: description || null };
   }
 
-  const questionMarkIndex = normalizedMessage.indexOf("?");
-  if (questionMarkIndex >= 0) {
+  const questionMarkMatch = /[?？]/.exec(normalizedMessage);
+  if (questionMarkMatch !== null) {
+    const questionMarkIndex = questionMarkMatch.index;
     return {
       title: normalizedMessage.slice(0, questionMarkIndex + 1).trim(),
       description: normalizedMessage.slice(questionMarkIndex + 1).trim() || null,
@@ -80,7 +81,7 @@ export function ConfirmDialogHost() {
         if (!open) completeConfirmDialogClose();
       }}
     >
-      <AlertDialogPopup>
+      <AlertDialogPopup backdropClassName="z-overlay" viewportClassName="z-overlay">
         <AlertDialogHeader>
           <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           {copy.description ? (

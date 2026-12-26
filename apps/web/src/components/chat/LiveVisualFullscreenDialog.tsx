@@ -28,6 +28,12 @@ import {
   canLoadLiveVisualShellRoute,
 } from "~/lib/liveVisual/liveVisualShell";
 import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShellDocument";
+import {
+  confirmLiveVisualFollowUp,
+  currentHostOrigin,
+  sanitizeConfirmTitleLabel,
+} from "~/lib/liveVisual/liveVisualLinkGuard";
+import { requestConfirmDialog } from "~/confirmDialog";
 import type { LiveVisualFixRequest, LiveVisualFollowUpRequest } from "./LiveVisualFrame";
 
 const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;
@@ -103,7 +109,9 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
   const seqRef = useRef(0);
   const chartRuntimeSentRef = useRef(false);
   const chartRuntimeLoadingPortRef = useRef<MessagePort | null>(null);
-  const latestPropsRef = useLatestRef({ html: props.html, isFinal: props.isFinal });
+  const confirmingFollowUpRef = useRef(false);
+  const mountedRef = useRef(true);
+  const latestPropsRef = useLatestRef({ id: props.id, html: props.html, isFinal: props.isFinal });
 
   const flushPatch = useEffectEvent(() => {
     const port = portRef.current;
@@ -155,6 +163,28 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
     port.postMessage(goatVizPatchMessage(clipped.html, latest.isFinal, seqRef.current));
   });
 
+  const requestFollowUp = useEffectEvent((request: LiveVisualFollowUpRequest) => {
+    const trimmedPrompt = request.prompt.trim();
+    if (!props.onFollowUp || trimmedPrompt.length === 0 || confirmingFollowUpRef.current) return;
+    const requestVisualId = latestPropsRef.current.id;
+    confirmingFollowUpRef.current = true;
+    const safeTitle = sanitizeConfirmTitleLabel(props.htmlRender.title) || t("chat.liveVisual");
+    void confirmLiveVisualFollowUp(
+      trimmedPrompt,
+      t("mcpApp.confirmSendMessage", { server: safeTitle }),
+      requestConfirmDialog,
+    )
+      .then((confirmed) => {
+        if (!confirmed || !mountedRef.current || latestPropsRef.current.id !== requestVisualId) {
+          return;
+        }
+        props.onFollowUp?.({ prompt: trimmedPrompt, title: request.title });
+      })
+      .finally(() => {
+        confirmingFollowUpRef.current = false;
+      });
+  });
+
   const onPortMessage = useEffectEvent((event: MessageEvent) => {
     const readyMsg = readGoatVizReady(event.data);
     if (readyMsg !== undefined) {
@@ -185,17 +215,20 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
     const userActive =
       frame !== null &&
       document.activeElement === frame &&
-      navigator.userActivation?.isActive !== false;
+      typeof navigator !== "undefined" &&
+      navigator.userActivation?.isActive === true;
     if (!userActive) return;
 
-    const linkMsg = readGoatVizOpenLink(event.data);
+    const linkMsg = readGoatVizOpenLink(event.data, {
+      currentOrigin: currentHostOrigin() ?? null,
+    });
     if (linkMsg !== undefined) {
       props.onOpenLink(linkMsg.href, { metaKey: linkMsg.metaKey, ctrlKey: linkMsg.ctrlKey });
       return;
     }
     const followUpMsg = readGoatVizFollowUp(event.data);
     if (followUpMsg !== undefined) {
-      props.onFollowUp?.({ prompt: followUpMsg.prompt, title: followUpMsg.title });
+      requestFollowUp({ prompt: followUpMsg.prompt, title: followUpMsg.title });
     }
   });
 
@@ -212,6 +245,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
 
   // oxlint-disable-next-line goat/react-effect-budget -- Resets fullscreen iframe bridge counter and closes previous MessagePort on id/density change or unmount.
   useEffect(() => {
+    mountedRef.current = true;
     loadCountRef.current = 0;
     seqRef.current = 0;
     chartRuntimeSentRef.current = false;
@@ -221,6 +255,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
     setContentHeight(undefined);
     setFrameRevealed(false);
     return () => {
+      mountedRef.current = false;
       cancelRevealRef.current?.();
       cancelRevealRef.current = null;
       portRef.current?.close();

@@ -37,6 +37,13 @@ vi.mock("@legendapp/list/react", () => ({
 }));
 
 import { BotChat } from "../app/BotChat.tsx";
+import {
+  completeConfirmDialogClose,
+  readConfirmDialogState,
+  resetConfirmDialogForTests,
+  respondToConfirmDialog,
+  subscribeConfirmDialogHost,
+} from "../confirmDialog.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
 
@@ -77,6 +84,20 @@ function installFakeMessageChannel() {
 beforeEach(() => {
   window.localStorage.clear();
   setWebLocaleForTest("en");
+  resetConfirmDialogForTests();
+  Object.defineProperty(window.navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: true, hasBeenActive: true },
+  });
+  teardown.push(
+    subscribeConfirmDialogHost(() => {
+      const state = readConfirmDialogState();
+      if (state.status === "confirming") {
+        respondToConfirmDialog(true);
+        completeConfirmDialogClose();
+      }
+    }),
+  );
   teardown.push(installTimelineDomShims());
   const origGA = Element.prototype.getAnimations;
   Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
@@ -86,6 +107,8 @@ beforeEach(() => {
 afterEach(() => {
   for (const fn of teardown.reverse()) fn();
   teardown = [];
+  resetConfirmDialogForTests();
+  Object.defineProperty(window.navigator, "userActivation", { configurable: true, value: undefined });
   setWebLocaleForTest(null);
   document.body.innerHTML = "";
 });

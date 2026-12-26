@@ -4,13 +4,18 @@
 // Terminal windows. None of the main workspace's app-wide effects run here (notifications, tray feed, deep
 // links, persisted workspace layout).
 import { usePendingProjectCard } from "../threads/usePendingProjectCard.ts";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { WithProviders } from "../app/AppRoot.tsx";
+import { HostedFullScreenOverlay, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "../app/hostedGate.tsx";
+import { DeferredCloudAuthGate } from "../auth/deferredCloudAuthGate.tsx";
 import { MinimizeIcon } from "../components/solar";
 import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import type { DesktopThreadPopoutRef } from "../env.d.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
+import { startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
+import { extractAndStripPairingFragment, isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
 import { OwnerPendingNotice } from "../host/OwnerPending.tsx";
 import { resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey } from "../host/threadIdentity.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -38,10 +43,12 @@ export interface ThreadPopoutRouteProps {
 }
 
 export function ThreadPopoutRoute({ locationOverride }: ThreadPopoutRouteProps = {}) {
+  const { desktop } = useHostContext();
+  const isHostedLive = isHostedBrowserOrigin() && !desktop && !window.goat2Host;
   const pathname = locationOverride?.pathname ?? location.pathname;
   const search = locationOverride?.search ?? location.search;
   const target = parsePopoutLocation(pathname, search);
-  return (
+  const content = (
     <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
       <V1I18n>
         <div data-host-shell="">
@@ -65,6 +72,59 @@ export function ThreadPopoutRoute({ locationOverride }: ThreadPopoutRouteProps =
       </V1I18n>
     </V1TooltipProvider>
   );
+  return isHostedLive ? <HostedPopoutAuthGate>{content}</HostedPopoutAuthGate> : content;
+}
+
+function HostedPopoutAuthGate({ children }: { readonly children: ReactNode }) {
+  extractAndStripPairingFragment();
+  const hostedAuthSnap = useHostedAuthStore(useShallow((snapshot) => ({ status: snapshot.status, error: snapshot.error })));
+  const hostedSnap = useHostedWorkspaceStore(useShallow((snapshot) => ({ active: snapshot.active, gate: snapshot.gate })));
+  const authGateSnap = hostedAuthGateSnapshot(true, hostedAuthSnap);
+  if (authGateSnap !== null) {
+    return (
+      <V1I18n>
+        <DeferredCloudAuthGate
+          forceVisible
+          hideLocalSkip
+          snapshotOverride={authGateSnap}
+          onHostedSignIn={(provider) => startHostedProviderSignIn(provider)}
+        />
+      </V1I18n>
+    );
+  }
+  const overlayKind = hostedFullScreenOverlayKind({
+    hostedTierGated: hostedAuthSnap.status === "tier_gated",
+    active: hostedSnap.active,
+    gate: hostedSnap.gate,
+    showHostedMobileHandoff: false,
+    showHostedMobileLite: false,
+  });
+  if (overlayKind !== null) {
+    return (
+      <V1I18n>
+        <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}>
+          <HostedFullScreenOverlay kind={overlayKind} isHostedLive={true} setAuthGateDismissed={() => {}} />
+        </div>
+      </V1I18n>
+    );
+  }
+  if (hostedAuthSnap.status !== "authenticated") {
+    const fallbackSnap = hostedAuthGateSnapshot(true, { status: "unauthenticated", error: hostedAuthSnap.error });
+    if (fallbackSnap !== null) {
+      return (
+        <V1I18n>
+          <DeferredCloudAuthGate
+            forceVisible
+            hideLocalSkip
+            snapshotOverride={fallbackSnap}
+            onHostedSignIn={(provider) => startHostedProviderSignIn(provider)}
+          />
+        </V1I18n>
+      );
+    }
+    return null;
+  }
+  return children;
 }
 
 function SurfacePopoutLoadingFrame({ surface }: { readonly surface: PopoutSurfaceKind }) {

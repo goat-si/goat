@@ -123,6 +123,7 @@ async function dispatchFromFrame(iframe: HTMLIFrameElement, data: unknown): Prom
     window.dispatchEvent(
       new MessageEvent("message", {
         data,
+        origin: "null",
         source: iframe.contentWindow,
       }),
     );
@@ -132,6 +133,10 @@ async function dispatchFromFrame(iframe: HTMLIFrameElement, data: unknown): Prom
 }
 
 beforeEach(() => {
+  Object.defineProperty(window.navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: true, hasBeenActive: true },
+  });
   mocks.openLink.mockClear();
   mocks.openEnvironmentUrlExternally.mockClear();
   mocks.openChangeRequestLink.mockReset().mockReturnValue(false);
@@ -156,6 +161,7 @@ afterEach(() => {
   cleanup?.();
   cleanup = null;
   mocks.localApiOverride = undefined;
+  Object.defineProperty(window.navigator, "userActivation", { configurable: true, value: undefined });
   document.body.innerHTML = "";
 });
 

@@ -14,6 +14,7 @@ import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from ".
 import { HostErrorText } from "../i18n/HostErrorText";
 import { deadlineAfter } from "../lib/clock.ts";
 import { Button, Chevron, ErrorLine, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { openExternalUrl } from "../surfaces.ts";
 import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { CARD_STYLE, PRIMARY_BUTTON, SECONDARY_BUTTON, StatusPill, type PillTone } from "./projects/styles.tsx";
@@ -46,8 +47,10 @@ export const CHANNEL_PAGE_SCOPED_STYLES = `
 `;
 
 export function openSafeChannelUrl(url: string): void {
-  void openExternalUrl(url).catch(() => {
-    if (typeof window !== "undefined") window.open(url, "_blank", "noopener,noreferrer");
+  const safeUrl = safeHttpUrl(url);
+  if (!safeUrl) return;
+  void openExternalUrl(safeUrl).catch(() => {
+    if (typeof window !== "undefined") window.open(safeUrl, "_blank", "noopener,noreferrer");
   });
 }
 

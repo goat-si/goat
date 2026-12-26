@@ -160,12 +160,12 @@ export function StarterCatalogDialog({
                             variant="outline"
                             data-catalog-open-builtin={entry.id}
                             onClick={() => {
-                              const platform = entry.channelPlatform ?? entry.id;
+                              const platform = (entry.channelPlatform ?? entry.id).trim();
                               onOpenChange(false);
                               if (onOpenChannel) {
                                 onOpenChannel(platform);
-                              } else if (typeof window !== "undefined") {
-                                window.location.assign(`/settings/bots-channels?channel=${platform}`);
+                              } else if (typeof window !== "undefined" && platform.length > 0 && !/[\u0000-\u001f\u007f]/.test(platform)) {
+                                window.location.assign(`/settings/bots-channels?channel=${encodeURIComponent(platform)}`);
                               }
                             }}
                           >

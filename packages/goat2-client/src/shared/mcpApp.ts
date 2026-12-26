@@ -1,5 +1,6 @@
 // Moved from packages/v1 shared (Cut 2B): MCP App references, their sandbox policy and frame helpers, shared by the
 // web and the phone. The tool-output key stays in @goat2/shared with the contract table that names it.
+import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "../sandboxHardening.ts";
 
 /** A non-null, non-array object, read key by key (effect's Predicate.isObject). */
 function isObject(value: unknown): value is { [key: PropertyKey]: unknown } {
@@ -157,13 +158,33 @@ export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string 
   ].join("; ");
 }
 
+const escapeCspAttribute = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+/** The route's sandbox header keeps origins opaque; the document CSP can only tighten it. */
+export function injectMcpAppCsp(html: string, csp: McpAppCsp | undefined): string {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeCspAttribute(
+    mcpAppContentSecurityPolicy(csp),
+  )}">`;
+  // Insert after the doctype to preserve standards mode; the parser moves it into the head.
+  const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(html);
+  return doctype
+    ? `${doctype[0]}${meta}${html.slice(doctype[0].length)}`
+    : `<!doctype html>${meta}${html}`;
+}
+
 export function mcpAppAllowAttribute(permissions: McpAppPermissions | undefined): string {
-  const features: Array<string> = [];
-  if (permissions?.camera) features.push("camera");
-  if (permissions?.microphone) features.push("microphone");
-  if (permissions?.geolocation) features.push("geolocation");
-  if (permissions?.clipboardWrite) features.push("clipboard-write");
-  return features.join("; ");
+  const granted = new Set<string>();
+  if (permissions?.camera) granted.add("camera");
+  if (permissions?.microphone) granted.add("microphone");
+  if (permissions?.geolocation) granted.add("geolocation");
+  if (permissions?.clipboardWrite) granted.add("clipboard-write");
+  return ARTIFACT_IFRAME_PERMISSIONS_POLICY.split("; ")
+    .map((entry) => {
+      const feature = entry.split(" ", 1)[0] ?? "";
+      return granted.has(feature) ? feature : entry;
+    })
+    .join("; ");
 }
 
 export function clampMcpAppHeight(height: number): number {

@@ -32,10 +32,13 @@ import {
 } from "~/lib/liveVisual/liveVisualShell";
 import {
   confirmLiveVisualExternalLink,
+  confirmLiveVisualFollowUp,
   currentHostOrigin,
   reportLiveVisualOpenLinkFailure,
   resolveSafeLiveVisualLink,
+  sanitizeConfirmTitleLabel,
 } from "~/lib/liveVisual/liveVisualLinkGuard";
+import { requestConfirmDialog } from "~/confirmDialog";
 import {
   createLiveVisualShellState,
   dispatchLiveVisualPatch,
@@ -139,6 +142,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   const pendingPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heightDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const confirmingLinkRef = useRef(false);
+  const confirmingFollowUpRef = useRef(false);
   const mountedRef = useRef(true);
   const latestPropsRef = useLatestRef({ id: props.id, html: props.html, isFinal: props.isFinal });
 
@@ -291,6 +295,28 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     },
   );
 
+  const requestFollowUp = useEffectEvent((request: LiveVisualFollowUpRequest) => {
+    const trimmedPrompt = request.prompt.trim();
+    if (!onFollowUp || trimmedPrompt.length === 0 || confirmingFollowUpRef.current) return;
+    const requestVisualId = latestPropsRef.current.id;
+    confirmingFollowUpRef.current = true;
+    const safeTitle = sanitizeConfirmTitleLabel(displayTitle) || t("chat.liveVisual");
+    void confirmLiveVisualFollowUp(
+      trimmedPrompt,
+      t("mcpApp.confirmSendMessage", { server: safeTitle }),
+      requestConfirmDialog,
+    )
+      .then((confirmed) => {
+        if (!confirmed || !mountedRef.current || latestPropsRef.current.id !== requestVisualId) {
+          return;
+        }
+        onFollowUp({ prompt: trimmedPrompt, title: request.title });
+      })
+      .finally(() => {
+        confirmingFollowUpRef.current = false;
+      });
+  });
+
   const handlePortMessage = useEffectEvent((event: MessageEvent) => {
     const readyMsg = readGoatVizReady(event.data);
     if (readyMsg !== undefined) {
@@ -318,7 +344,8 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     const userActive =
       frame !== null &&
       document.activeElement === frame &&
-      navigator.userActivation?.isActive !== false;
+      typeof navigator !== "undefined" &&
+      navigator.userActivation?.isActive === true;
     if (!userActive) return;
 
     const linkMsg = readGoatVizOpenLink(event.data, {
@@ -330,7 +357,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     }
     const followUpMsg = readGoatVizFollowUp(event.data);
     if (followUpMsg !== undefined) {
-      onFollowUp?.({ prompt: followUpMsg.prompt, title: followUpMsg.title });
+      requestFollowUp({ prompt: followUpMsg.prompt, title: followUpMsg.title });
     }
   });
 

@@ -79,6 +79,10 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   // The language comes first everywhere, so no frame shows English that then changes (i18n/startLanguage.ts).
   const language = preloadStartLanguage();
   if (location.pathname.startsWith("/popout/thread/")) {
+    const hostedPopout = isHostedBrowserOrigin() && !host.desktop;
+    if (hostedPopout) {
+      void preloadHostedViews().catch(() => undefined);
+    }
     afterLoads([language], () => createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host} offline={<BootDisconnected />}><Suspense fallback={<BootScreen />}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>));
     requestAnimationFrame(() => scheduleMarkdownPrewarm());
     return;

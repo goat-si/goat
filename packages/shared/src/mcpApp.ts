@@ -3,8 +3,6 @@ import { GOAT_MCP_APP_OUTPUT_KEY } from "@goat2/contracts/legacyT3Names";
 import {
   MCP_APP_COLOR_SCHEME_PARAM,
   MCP_APP_RESOURCE_SCHEME,
-  mcpAppContentSecurityPolicy,
-  type McpAppCsp,
 } from "@goat2/client/mcp-app";
 import * as Predicate from "effect/Predicate";
 
@@ -31,18 +29,6 @@ export function mcpAppToolCallableByApp(meta: unknown): boolean {
   const visibility =
     Predicate.isObject(meta) && Predicate.isObject(meta.ui) ? meta.ui.visibility : undefined;
   return !Array.isArray(visibility) || visibility.includes("app");
-}
-
-/** The route's sandbox header keeps origins opaque; the document CSP can only tighten it. */
-export function injectMcpAppCsp(html: string, csp: McpAppCsp | undefined): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(
-    mcpAppContentSecurityPolicy(csp),
-  )}">`;
-  // Insert after the doctype to preserve standards mode; the parser moves it into the head.
-  const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(html);
-  return doctype
-    ? `${doctype[0]}${meta}${html.slice(doctype[0].length)}`
-    : `<!doctype html>${meta}${html}`;
 }
 
 /** Opaque origins require authenticating bridge messages by parent window. */
@@ -93,6 +79,3 @@ export function injectMcpAppCookieBootstrap(html: string): string {
     )![0];
   return `${prefix}${bootstrap}${html.slice(prefix.length)}`;
 }
-
-const escapeAttribute = (value: string) =>
-  value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");

@@ -5,6 +5,7 @@ import type { EnvironmentId } from "@goat2/contracts";
 import { resolveProtocolRelativeMediaUrl } from "../components/media/mediaContent.ts";
 import { isElectronRenderer } from "../electronEnv.ts";
 import { readLocalApi } from "../localApi.ts";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 
 function resolveExternalHttpUrl(url: string): string {
   if (!url.startsWith("//")) return url;
@@ -34,13 +35,14 @@ export function isEnvironmentUrlUnreachableError(_error: unknown): _error is { r
 
 export async function openEnvironmentUrlExternally(_environmentId: EnvironmentId, url: string): Promise<void> {
   if (typeof window === "undefined") return;
-  const resolved = resolveExternalHttpUrl(url);
+  const safeUrl = safeHttpUrl(resolveExternalHttpUrl(url));
+  if (!safeUrl) throw new Error("Unable to open link.");
   const localApi = readLocalApi();
   if (localApi) {
-    await localApi.shell.openExternal(resolved);
+    await localApi.shell.openExternal(safeUrl);
     return;
   }
-  window.open(resolved, "_blank", "noopener,noreferrer");
+  window.open(safeUrl, "_blank", "noopener,noreferrer");
 }
 
 export function urlNeedsEnvironmentRoute(_environmentId: EnvironmentId | null, _url: string): boolean {

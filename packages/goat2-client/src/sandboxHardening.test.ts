@@ -142,6 +142,71 @@ describe("sandboxHardening (@goat2/client)", () => {
     expect(SANDBOX_EGRESS_LOCKDOWN_SNIPPET).not.toMatch(/<\/script|<!--/i);
   });
 
+  it("locks down WebSocketStream, WebTransport, and synchronous iframe/frame/object/embed getters", () => {
+    class FakeIFrame {}
+    Object.defineProperty(FakeIFrame.prototype, "contentWindow", { configurable: true, get: () => ({ RTCPeerConnection: function () {} }) });
+    Object.defineProperty(FakeIFrame.prototype, "contentDocument", { configurable: true, get: () => ({ body: {} }) });
+    (FakeIFrame.prototype as unknown as Record<string, unknown>).getSVGDocument = () => ({ rootElement: {} });
+
+    class FakeFrame {}
+    Object.defineProperty(FakeFrame.prototype, "contentWindow", { configurable: true, get: () => ({}) });
+    Object.defineProperty(FakeFrame.prototype, "contentDocument", { configurable: true, get: () => ({}) });
+
+    class FakeObject {}
+    Object.defineProperty(FakeObject.prototype, "contentWindow", { configurable: true, get: () => ({}) });
+    Object.defineProperty(FakeObject.prototype, "contentDocument", { configurable: true, get: () => ({}) });
+    (FakeObject.prototype as unknown as Record<string, unknown>).getSVGDocument = () => ({});
+
+    class FakeEmbed {}
+    (FakeEmbed.prototype as unknown as Record<string, unknown>).getSVGDocument = () => ({});
+
+    const windowObj: Record<string, unknown> = {
+      WebSocketStream: function FakeWSS() {},
+      WebTransport: function FakeWT() {},
+      HTMLIFrameElement: FakeIFrame,
+      HTMLFrameElement: FakeFrame,
+      HTMLObjectElement: FakeObject,
+      HTMLEmbedElement: FakeEmbed,
+    };
+    windowObj.window = windowObj;
+
+    const runSnippet = new Function("window", "navigator", SANDBOX_EGRESS_LOCKDOWN_SNIPPET);
+    runSnippet(windowObj, {});
+
+    expect(windowObj.WebSocketStream).toBeUndefined();
+    expect(windowObj.WebTransport).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(windowObj, "WebSocketStream")?.configurable).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(windowObj, "WebTransport")?.configurable).toBe(false);
+
+    const iframe = new FakeIFrame() as unknown as {
+      contentWindow: unknown;
+      contentDocument: unknown;
+      getSVGDocument: () => unknown;
+    };
+    expect(iframe.contentWindow).toBeNull();
+    expect(iframe.contentDocument).toBeNull();
+    expect(iframe.getSVGDocument()).toBeNull();
+    expect(Object.getOwnPropertyDescriptor(FakeIFrame.prototype, "contentWindow")?.configurable).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(FakeIFrame.prototype, "contentDocument")?.configurable).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(FakeIFrame.prototype, "getSVGDocument")?.configurable).toBe(false);
+
+    const frame = new FakeFrame() as unknown as { contentWindow: unknown; contentDocument: unknown };
+    expect(frame.contentWindow).toBeNull();
+    expect(frame.contentDocument).toBeNull();
+
+    const obj = new FakeObject() as unknown as {
+      contentWindow: unknown;
+      contentDocument: unknown;
+      getSVGDocument: () => unknown;
+    };
+    expect(obj.contentWindow).toBeNull();
+    expect(obj.contentDocument).toBeNull();
+    expect(obj.getSVGDocument()).toBeNull();
+
+    const embed = new FakeEmbed() as unknown as { getSVGDocument: () => unknown };
+    expect(embed.getSVGDocument()).toBeNull();
+  });
+
   it("defers reveal across two animation frames and cancels cleanly when unmounted early", () => {
     const queue = new Map<number, AnimationFrameCallback>();
     let nextId = 1;

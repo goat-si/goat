@@ -39,6 +39,23 @@ import {
   useConnectorsSnapshot,
 } from "./connectorsStore.ts";
 
+/** Validates that a channel settings redirect path is strictly same-origin and single-slash `/`-prefixed. */
+export function safeSameOriginSettingsPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  if (raw.length === 0 || /[\u0000-\u001f\u007f\s\\]/.test(raw)) return null;
+  if (!raw.startsWith("/") || raw.startsWith("//")) return null;
+  try {
+    const parsed = new URL(raw, "https://settings.invalid");
+    if (parsed.origin !== "https://settings.invalid") return null;
+    if (!parsed.pathname.startsWith("/") || parsed.pathname.startsWith("//")) return null;
+    const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    if (new URL(normalized, "https://settings.invalid").origin !== "https://settings.invalid") return null;
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
 type HubFilter = "all" | "mcp" | "channels";
 
 interface ConnectorsHubSectionProps {
@@ -667,7 +684,8 @@ export function ConnectorsHubSection({
                 if (onOpenChannel) {
                   onOpenChannel(ch.platform);
                 } else if (typeof window !== "undefined") {
-                  window.location.assign(ch.settingsPath);
+                  const safePath = safeSameOriginSettingsPath(ch.settingsPath);
+                  if (safePath !== null) window.location.assign(safePath);
                 }
               };
               return (

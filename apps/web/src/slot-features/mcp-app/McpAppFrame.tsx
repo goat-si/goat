@@ -4,8 +4,8 @@ import { useLatestRef } from "../../lib/useLatest";
 // unavailable/error fallback with retry, and fullscreen toggle with Escape key exit.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
-import { isKnownTurnItem, type JsonValue, type McpAppRequestBody } from "@goat2/contracts-rs";
+import type { AssetResource, ConfirmDialogOptions, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
+import type { JsonValue, McpAppRequestBody } from "@goat2/contracts-rs";
 import {
   clampMcpAppHeight,
   MCP_APP_DEFAULT_HEIGHT,
@@ -14,6 +14,7 @@ import {
   mcpAppFileName,
   type McpAppReference,
 } from "@goat2/client/mcp-app";
+import { formatExternalLinkConfirmMessage } from "../../lib/liveVisual/liveVisualLinkGuard.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { CommandResult, LogLine } from "../../host/wire.ts";
 import { useWebT, webT } from "../../i18n/index.ts";
@@ -29,12 +30,21 @@ import { cn } from "../../lib/utils";
 import { isMacDesktop } from "../../lib/windowControlsOverlay.ts";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
 import { isConfirmDialogActive, requestConfirmDialog } from "../../confirmDialog.ts";
+import {
+  extractMessageText,
+  extractToolCallFromLines,
+  hardenMcpAppInlineHtml,
+  hashInlineHtmlKey,
+  isAllowedMcpAppMessageOrigin,
+  isJsonRpcId,
+  isRecord,
+  resolveSafeMcpExternalLinkUrl,
+  sanitizeMcpAppHostError,
+  sanitizeMcpAppUrl,
+  type McpAppToolResultPayload,
+} from "./mcpAppFrameHelpers.ts";
 
-export interface McpAppToolResultPayload {
-  readonly content: ReadonlyArray<unknown>;
-  readonly structuredContent?: Record<string, unknown> | undefined;
-  readonly isError?: boolean | undefined;
-}
+export { isAllowedMcpAppMessageOrigin, sanitizeMcpAppUrl, type McpAppToolResultPayload };
 
 export interface McpAppFrameProps {
   readonly environmentId?: EnvironmentId;
@@ -56,198 +66,11 @@ export interface McpAppFrameProps {
   readonly height?: number;
 }
 
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const UNSAFE_SCHEME_RE = /^\s*(?:javascript|vbscript|file):/i;
-const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-
-/**
- * Validates that a URL is safe to mount in a sandboxed MCP App iframe.
- * Rejects javascript:, vbscript:, file:, control characters, protocol-relative paths,
- * and non-web schemes such as ui://.
- */
-export function sanitizeMcpAppUrl(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
-  if (UNSAFE_SCHEME_RE.test(trimmed)) return null;
-  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.startsWith("\\/")) {
-    return null;
-  }
-  if (/^data:text\/html\b/i.test(trimmed)) {
-    return trimmed;
-  }
-  if (/^blob:/i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      return parsed.protocol === "blob:" ? trimmed : null;
-    } catch {
-      return null;
-    }
-  }
-  if (trimmed.startsWith("/")) {
-    return trimmed;
-  }
-  if (!HAS_SCHEME_RE.test(trimmed)) {
-    return null;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      return parsed.toString();
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 const SANDBOX_ATTR = "allow-scripts allow-forms";
 const NO_UNSUBSCRIBE = () => {};
 const SUBSCRIBE_NOTHING = () => NO_UNSUBSCRIBE;
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
 const GET_EMPTY_LINES = () => EMPTY_LINES;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isJsonRpcId(value: unknown): value is string | number {
-  return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
-}
-
-/** Maps host refusals to sanitized messages so internal host details are never exposed to untrusted iframes. */
-function sanitizeMcpAppHostError(result: CommandResult): string {
-  switch (result.error?.reason) {
-    case "not-an-app":
-      return "This item does not belong to an MCP app.";
-    case "provider-unsupported":
-      return "This provider does not support MCP app requests.";
-    case "session-stopped":
-      return "The session is no longer running.";
-    case "tool-not-callable":
-      return "This app cannot call that tool.";
-    case "unsupported-content":
-      return "The requested content format is not supported.";
-    default:
-      return "Host request failed.";
-  }
-}
-
-function normalizeToolResultPayload(raw: unknown): McpAppToolResultPayload | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (isRecord(raw) && Array.isArray(raw.content)) {
-    return {
-      content: raw.content,
-      ...(isRecord(raw.structuredContent) ? { structuredContent: raw.structuredContent } : {}),
-      ...(raw.isError === true ? { isError: true } : {}),
-    };
-  }
-  if (typeof raw === "string") {
-    return { content: [{ type: "text", text: raw }] };
-  }
-  if (isRecord(raw)) {
-    return { content: [], structuredContent: raw };
-  }
-  return undefined;
-}
-
-function extractToolCallFromLines(
-  lines: ReadonlyArray<LogLine>,
-  itemId: string | undefined,
-): { readonly arguments: unknown; readonly result: McpAppToolResultPayload | undefined } | null {
-  if (!itemId || lines.length === 0) return null;
-  for (let idx = lines.length - 1; idx >= 0; idx -= 1) {
-    const line = lines[idx];
-    if (!line || line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
-    const item = line.item;
-    if (item.id !== itemId || item.type !== "dynamic_tool") continue;
-    return {
-      arguments: item.input,
-      result: normalizeToolResultPayload(item.output),
-    };
-  }
-  return null;
-}
-
-function isSafeExternalLinkUrl(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractMessageText(params: Record<string, unknown>): string | null {
-  if (params.role !== undefined && params.role !== "user") {
-    return null;
-  }
-  if (typeof params.text === "string") {
-    const trimmed = params.text.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  if (params.content === undefined) return null;
-  const blocks = Array.isArray(params.content) ? params.content : [params.content];
-  if (blocks.length === 0) return null;
-  const parts: string[] = [];
-  for (const block of blocks) {
-    if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
-      return null;
-    }
-    parts.push(block.text);
-  }
-  const joined = parts.join("\n").trim();
-  return joined.length > 0 ? joined : null;
-}
-
-/**
- * Validates that a postMessage event origin matches the mounted MCP App iframe's expected origin.
- * Allows `"null"` only for sandboxed srcDoc / data: / blob: / opaque-origin iframes without
- * `allow-same-origin`, and requires an exact origin match for http(s) / same-origin URLs.
- */
-export function isAllowedMcpAppMessageOrigin(input: {
-  readonly eventOrigin: string;
-  readonly resolvedSrc: string | null;
-  readonly resolvedHtml: string | null;
-  readonly sandbox: string;
-  readonly hostOrigin?: string;
-}): boolean {
-  const { eventOrigin, resolvedSrc, resolvedHtml, sandbox } = input;
-  const hasSameOrigin = /\ballow-same-origin\b/i.test(sandbox);
-  const isOpaqueDoc =
-    resolvedHtml !== null ||
-    (resolvedSrc !== null && (/^data:/i.test(resolvedSrc) || /^blob:/i.test(resolvedSrc)));
-  if (isOpaqueDoc) {
-    return !hasSameOrigin && eventOrigin === "null";
-  }
-  if (resolvedSrc !== null) {
-    const hostOrigin =
-      input.hostOrigin ?? (typeof window !== "undefined" ? window.location.origin : "");
-    let expectedOrigin: string | null = null;
-    try {
-      const parsed = resolvedSrc.startsWith("/")
-        ? hostOrigin
-          ? new URL(resolvedSrc, hostOrigin)
-          : null
-        : new URL(resolvedSrc);
-      if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
-        expectedOrigin = parsed.origin;
-      }
-    } catch {
-      expectedOrigin = null;
-    }
-    if (hasSameOrigin) {
-      return expectedOrigin !== null && eventOrigin === expectedOrigin;
-    }
-    // Sandboxed without allow-same-origin: browsers deliver opaque origin "null"; also accept
-    // the exact resolved iframe URL origin, rejecting any forged cross-origin sender.
-    return eventOrigin === "null" || (expectedOrigin !== null && eventOrigin === expectedOrigin);
-  }
-  return false;
-}
 
 export function McpAppFrame(props: McpAppFrameProps) {
   const { app, environmentId, onFullscreenChange } = props;
@@ -262,6 +85,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const [retrying, setRetrying] = useState(false);
   const [sizedHeight, setSizedHeight] = useState<{ readonly key: string; readonly height: number } | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const confirmingLinkRef = useRef(false);
   const loadsRef = useRef<{ instanceKey: string | null; count: number }>({ instanceKey: null, count: 0 });
 
   if (stepAsideFor !== props.awaitingUser) {
@@ -338,7 +162,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const appTitle =
     props.title?.trim() ||
     (app ? `${app.server} · ${app.tool}` : t("mcpApp.defaultTitle"));
-  const allowAttr = mcpAppAllowAttribute(app?.permissions) || undefined;
+  const allowAttr = mcpAppAllowAttribute(app?.permissions);
 
   let resolvedSrc: string | null = null;
   let resolvedHtml: string | null = null;
@@ -352,7 +176,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
     }
   } else if (props.html !== undefined) {
     if (typeof props.html === "string" && props.html.trim().length > 0) {
-      resolvedHtml = props.html;
+      resolvedHtml = hardenMcpAppInlineHtml(props.html, app?.csp);
     } else {
       errorMessage = t("mcpApp.error.documentUnavailable");
     }
@@ -371,7 +195,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
     errorMessage = t("mcpApp.error.unavailable");
   }
 
-  const frameKey = resolvedSrc ?? (resolvedHtml ? `doc:${resolvedHtml.length}` : null);
+  const frameKey = resolvedSrc ?? (resolvedHtml ? hashInlineHtmlKey(resolvedHtml) : null);
   const instanceKey = frameKey !== null ? `${frameKey}#gen:${documentGeneration}` : null;
   const navigatedAway = instanceKey !== null && navigatedAwayForKey === instanceKey;
   const closed = instanceKey !== null && closedForKey === instanceKey;
@@ -525,11 +349,14 @@ export function McpAppFrame(props: McpAppFrameProps) {
         if (id !== null) postReply({ id, error: { code, message } });
       };
 
-      const askUserConsent = async (prompt: string): Promise<"approved" | "declined" | "unavailable"> => {
+      const askUserConsent = async (
+        prompt: string,
+        options?: ConfirmDialogOptions,
+      ): Promise<"approved" | "declined" | "unavailable"> => {
         if (bridgeRef.current.fullscreen) {
           bridgeRef.current.setFullscreenState(false);
         }
-        const pending = requestConfirmDialog(prompt);
+        const pending = requestConfirmDialog(prompt, options);
         if (pending === undefined) return "unavailable";
         const approved = await pending;
         return approved === true ? "approved" : "declined";
@@ -673,7 +500,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
           return;
         }
         case "ui/open-link": {
-          const safeUrl = isSafeExternalLinkUrl(params.url);
+          const safeUrl = resolveSafeMcpExternalLinkUrl(params.url);
           if (!safeUrl) {
             fail(-32602, "ui/open-link requires an http or https URL.");
             return;
@@ -686,8 +513,39 @@ export function McpAppFrame(props: McpAppFrameProps) {
             fail(-32000, "Links open only from a click in the app.");
             return;
           }
-          window.open(safeUrl, "_blank", "noopener,noreferrer");
-          respond({});
+          if (confirmingLinkRef.current) {
+            fail(-32000, "Another link confirmation is already open.");
+            return;
+          }
+          const requestInstanceKey = current.instanceKey;
+          confirmingLinkRef.current = true;
+          void askUserConsent(
+            formatExternalLinkConfirmMessage(webT("browser.permissions.openExternal"), safeUrl),
+            { initialFocus: "cancel" },
+          )
+            .then(
+              (decision) => {
+                if (decision === "unavailable") {
+                  fail(-32000, "Approval is not available here.");
+                  return;
+                }
+                if (decision !== "approved") {
+                  fail(-32000, "Declined by the user.");
+                  return;
+                }
+                if (disposed || bridgeRef.current.instanceKey !== requestInstanceKey) {
+                  return;
+                }
+                window.open(safeUrl, "_blank", "noopener,noreferrer");
+                respond({});
+              },
+              () => {
+                fail(-32000, "Failed to confirm link.");
+              },
+            )
+            .finally(() => {
+              confirmingLinkRef.current = false;
+            });
           return;
         }
         case "tools/call": {

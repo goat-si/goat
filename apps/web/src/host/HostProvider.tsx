@@ -145,14 +145,18 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
  * loadHostFromLocation loads on demand: the hosted origin's session, or the fake host (`?fake=<scene>`, or the browser
  * prototype's demo). */
 export function createHostFromLocation(loc: Location = window.location): HostContextValue | null {
-  const params = new URLSearchParams(loc.search);
   const injected = window.goat2Host;
+  if (!injected && isHostedBrowserOrigin(loc)) {
+    // Hosted browser origins never honor `?host=` or `?token=`/`#token=` overrides; scrub stray tokens and defer to loadHostedHost.
+    captureLocationAuthToken(loc);
+    return null;
+  }
+  const params = new URLSearchParams(loc.search);
   const urlToken = captureLocationAuthToken(loc);
   const hostParam = params.get("host");
   if (injected || hostParam) {
     return createLocalSession(injected, hostParam, urlToken, loc);
   }
-  if (isHostedBrowserOrigin(loc)) return null;
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
     // No host configured (e.g. a desktop build whose preload failed): show the real disconnected
