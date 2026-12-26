@@ -145,10 +145,34 @@ class ThreadActivityPillTest {
         shown({ ThreadLiveActivitySections(controls, canOperate = true, onLeave = { events += "leave" }) }) { screen ->
             assertTrue(screen.has(resources.getString(R.string.b40_sheet_allowed_apps, "Safari")))
             screen.clickTag("thread_work_emergency_stop")
+            // Closing a tab ends the page on its computer, so the sheet asks first, like the live view.
+            val ask = resources.getString(R.string.hb_browser_close_tab_title)
             screen.click(resources.getString(R.string.b40_sheet_close_tab, 2))
+            assertTrue("${screen.texts()}", screen.has(ask))
+            assertEquals("asking closes nothing", listOf("stop"), events)
+            screen.click(resources.getString(R.string.action_cancel))
+            assertFalse(screen.has(ask))
+            assertEquals("cancel closes nothing", listOf("stop"), events)
+            screen.click(resources.getString(R.string.b40_sheet_close_tab, 2))
+            screen.click(resources.getString(R.string.b21_a14_close_tab))
+            assertFalse(screen.has(ask))
             screen.click(resources.getString(R.string.b40_sheet_tab, 1))
             screen.click(resources.getQuantityString(R.plurals.b40_pill_devices, 1, 1))
             assertEquals(listOf("stop", "close tab-2", "leave", "open tab-1", "leave", "devices"), events)
+        }
+    }
+
+    @Test
+    fun aPersonWhoMayNotOperateTheThreadCannotCloseATabFromTheSheet() {
+        val closed = mutableListOf<String>()
+        val controls = ThreadLiveActivityControls(
+            activity = ThreadLiveActivity(ThreadComputerUse.Idle, listOf(tab), deviceCount = 0),
+            onEmergencyStop = {}, onForceStop = {}, onOpenTab = {}, onCloseTab = { closed += it }, onOpenDevices = null,
+        )
+        shown({ ThreadLiveActivitySections(controls, canOperate = false, onLeave = {}) }) { screen ->
+            screen.click(resources.getString(R.string.b40_sheet_close_tab, 1))
+            assertFalse(screen.has(resources.getString(R.string.hb_browser_close_tab_title)))
+            assertTrue(closed.isEmpty())
         }
     }
 

@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -245,6 +246,24 @@ internal fun ThreadLiveActivitySections(controls: ThreadLiveActivityControls, ca
     val activity = controls.activity
     val resources = LocalContext.current.resources
     val colors = GoatTheme.colors
+    // Closing ends the page on its computer, where an agent may still be using it, so the sheet asks first, as the live view does
+    // (RemoteBrowserScreen). Only a person who may operate the thread can close, and that and the tab are checked again on confirm;
+    // the host still closes only for live control access and says no otherwise.
+    var confirmingCloseTabId by remember { mutableStateOf<String?>(null) }
+    confirmingCloseTabId?.let { tabId ->
+        GoatConfirmDialog(
+            title = stringResource(R.string.hb_browser_close_tab_title),
+            message = stringResource(R.string.hb_browser_close_tab_message),
+            confirmLabel = stringResource(R.string.b21_a14_close_tab),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                confirmingCloseTabId = null
+                val close = controls.onCloseTab
+                if (close != null && canOperate && activity.browserTabs.any { it.tabId == tabId }) close(tabId)
+            },
+            onDismiss = { confirmingCloseTabId = null },
+        )
+    }
     if (activity.forceStop != ThreadForceStop.NONE) {
         WorkSection(stringResource(R.string.b40_pill_not_responding)) {
             GoatPillButton(
@@ -279,9 +298,12 @@ internal fun ThreadLiveActivitySections(controls: ThreadLiveActivityControls, ca
                     title = stringResource(R.string.b40_sheet_tab, index + 1), detail = formatBrowserFloatSubtitle(inGoatBrowser, tab.machine), isBrowser = true,
                     onOpen = open?.let { { onLeave(); it(tab.tabId) } },
                 ) {
-                    controls.onCloseTab?.let { close ->
+                    if (controls.onCloseTab != null) {
                         val label = stringResource(R.string.b40_sheet_close_tab, index + 1)
-                        GoatPillButton(stringResource(R.string.action_close), onClick = { close(tab.tabId) }, modifier = Modifier.semantics { contentDescription = label })
+                        GoatPillButton(
+                            stringResource(R.string.action_close), onClick = { if (canOperate) confirmingCloseTabId = tab.tabId }, enabled = canOperate,
+                            modifier = Modifier.semantics { contentDescription = label },
+                        )
                     }
                 }
             }
