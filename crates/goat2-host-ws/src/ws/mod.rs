@@ -248,6 +248,11 @@ struct App {
     locate_slots: Arc<tokio::sync::Semaphore>,
     /// Each inbox snapshot's wire form, shared by every connection's subscriptions.
     inbox_wires: Arc<InboxWires>,
+    /// Shared per-tick `Arc<FleetSnapshot>` cache across all `fleet` / `fleet_summary` subscribers.
+    fleet_cache: Arc<FleetCache>,
+    /// Set once the host's cold historical unread cache has been queued for background refresh,
+    /// avoiding O(N) full-store scans on every subsequent resumed `subscribe_cards`.
+    cold_unread_warmed: Arc<AtomicBool>,
     /// Single-use short-TTL ticket store for browser WebSocket upgrades (`?ticket=`).
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     /// Shared temporary web session registry for real-time Desktop UI alerts.
@@ -553,6 +558,8 @@ fn router_inner(
             host,
             options,
             inbox_wires: Arc::default(),
+            fleet_cache: Arc::default(),
+            cold_unread_warmed: Arc::default(),
             locate_cache: Arc::default(),
             locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             ws_tickets,
@@ -635,13 +642,21 @@ async fn get_help_docs(State(app): State<App>, headers: HeaderMap) -> Response {
     }))
     .into_response()
 }
-fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWires>) -> App {
+fn phone_app(
+    host: Arc<dyn WsHost>,
+    options: WsOptions,
+    inbox_wires: Arc<InboxWires>,
+    fleet_cache: Arc<FleetCache>,
+    cold_unread_warmed: Arc<AtomicBool>,
+) -> App {
     App {
         _external_jobs: None,
         board: host.board().map(board::BoardHub::new),
         host,
         options,
         inbox_wires,
+        fleet_cache,
+        cold_unread_warmed,
         locate_cache: Arc::default(),
         locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         ws_tickets: None,

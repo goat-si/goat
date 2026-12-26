@@ -15,6 +15,8 @@ import { blankCard, FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { BotRowData } from "../host/store.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
+import { AppConnectionsButton } from "../app-connections/AppConnectionsButton.tsx";
+import { BotHomeOwner } from "./BotHomeOwner.tsx";
 import { BotSidebar } from "./BotSidebar.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -63,7 +65,7 @@ async function sidebar(rows: BotRowData[], pointer = true) {
   const away = document.createElement("button");
   away.textContent = "away";
   away.style.cssText = "position:fixed;left:600px;top:300px";
-  document.body.append(host, away);
+  document.body.append(away, host);
   const root = createRoot(host);
   cleanup = () => {
     act(() => root.unmount());
@@ -75,7 +77,7 @@ async function sidebar(rows: BotRowData[], pointer = true) {
   await act(async () => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-17T00:00:00Z") }}>
       <BotSidebar rows={rows} ui={{ ...DEFAULT_UI, mode: "bots", botId: "none" }} setUi={() => {}} connection="open"
-        onNewBot={() => {}} onOpenPalette={() => {}} onOpenRoom={() => {}} owner={null} proactiveUnread />
+        onNewBot={() => {}} onOpenPalette={() => {}} onOpenRoom={() => {}} owner={<BotHomeOwner onOpenComputers={() => {}} />} appConnections={<AppConnectionsButton />} proactiveUnread />
     </HostProvider>,
   ));
   host.querySelector<HTMLElement>("[data-sidebar]")!.style.width = "220px";
@@ -144,6 +146,17 @@ const inkOf = (colour: string) => {
   return ink;
 };
 
+it("keeps all three dock buttons 44px tall on touch at the minimum sidebar width", async () => {
+  await touch(true);
+  const { host } = await sidebar([other], false);
+  host.querySelector<HTMLElement>("[data-sidebar]")!.style.width = "168px";
+  const dock = host.querySelector<HTMLElement>("[data-bot-home-dock]")!;
+  const buttons = dock.querySelectorAll("button");
+  expect(buttons).toHaveLength(3);
+  for (const button of buttons) expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  expect(dock.scrollWidth).toBeLessThanOrEqual(dock.clientWidth);
+});
+
 describe("signals of a bot row at 220 px", () => {
   for (const [title, name] of [["a short name", "Ops"], ["a very long name", LONG]] as const) {
     it("keeps one visible needs-you mark in every state with " + title, async () => {
@@ -174,7 +187,7 @@ describe("signals of a bot row at 220 px", () => {
       expectOne("after a click");
 
       act(() => main.blur());
-      host.querySelector<HTMLElement>("[data-new-bot-button]")!.focus();
+      away.focus();
       for (let i = 0; i < 12 && document.activeElement !== main; i += 1) await userEvent.keyboard("{Tab}");
       await settle();
       expect(document.activeElement).toBe(main);

@@ -1189,3 +1189,106 @@ async fn the_gate_caps_code_cells_at_4_and_five_waiting_screen_cells_all_end() {
 
 #[path = "lane_tests.rs"]
 mod lane_tests;
+/// Audit #6 P1-2: `Supervisor::shutdown()` must kill and reap all idle and active
+/// `goat2-screen-cell` children, return all `live_slots` permits, and reject new admissions.
+#[tokio::test]
+async fn shutdown_kills_idle_and_active_cells_and_rejects_new_admissions() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BlockingApp {
+        entered: AtomicUsize,
+        entered_notify: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl AppEngine for BlockingApp {
+        async fn readiness(&self, _thread: &goat2_contracts::ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+
+        async fn call(
+            &self,
+            _ctx: AppCallCtx,
+            _method: AppMethod,
+            _args: Value,
+        ) -> Result<AppReply, AppError> {
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            self.entered_notify.notify_waiters();
+            std::future::pending().await
+        }
+    }
+
+    let blocking_app = Arc::new(BlockingApp {
+        entered: AtomicUsize::new(0),
+        entered_notify: Notify::new(),
+    });
+    let s = Arc::new(
+        Supervisor::with_app_engine(path(), Some(blocking_app.clone()))
+            .with_single_screen_exclusion(false),
+    );
+    // Leave one live screen-cell process cached as idle.
+    let idle_res = cell(&s, "idle-thread", "c1", "return 42", false).await;
+    assert_eq!(idle_res.frame["value"], 42);
+    assert_eq!(
+        s.live_slots.available_permits(),
+        CAPACITY - 1,
+        "idle screen child holds a live slot before shutdown"
+    );
+
+    // Start a second screen-cell process that blocks inside an awaited host call (avoiding the
+    // 60 ms SYNC_CPU_SLICE on synchronous JS spin loops).
+    let active_ticket = s.admit("active-thread").unwrap();
+    let sup = Arc::clone(&s);
+    let active = tokio::spawn(async move {
+        sup.run(
+            active_ticket,
+            request("active-thread", "await screen.list_apps()", false),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = blocking_app.entered_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if blocking_app.entered.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("active cell must enter BlockingApp::call before shutdown");
+    assert_eq!(
+        s.live_slots.available_permits(),
+        CAPACITY - 2,
+        "both idle and active screen children hold live slots"
+    );
+
+    s.shutdown().await;
+
+    let active_out = tokio::time::timeout(Duration::from_secs(5), active)
+        .await
+        .expect("active cell must terminate promptly on shutdown")
+        .unwrap();
+    assert!(
+        matches!(active_out, Err(SupervisorError::Stopped)),
+        "active cell must return Stopped on shutdown"
+    );
+    assert_eq!(
+        s.live_slots.available_permits(),
+        CAPACITY,
+        "all screen-cell live slots must be returned after shutdown"
+    );
+    assert!(
+        s.threads.lock().unwrap().is_empty(),
+        "threads map must be cleared after shutdown"
+    );
+    assert!(
+        matches!(s.admit("post-shutdown"), Err(SupervisorError::Stopped)),
+        "new admissions must be rejected after shutdown"
+    );
+}

@@ -16,75 +16,25 @@ pub(super) async fn spool<T: Send + 'static>(
     host: &Host,
     f: impl FnOnce(&mut Store) -> Outcome<T> + Send + 'static,
 ) -> Outcome<T> {
+    let g = gates(host)?;
     let root = host.options().data_dir.clone();
-    tokio::task::spawn_blocking(move || f(&mut Store::open(&root)?))
-        .await
-        .map_err(|_| "Hub spool interrupted")?
-}
-
-pub(super) fn encode(data: &impl Serialize) -> Outcome<Vec<u8>> {
-    serde_json::to_vec(data).map_err(|_| "invalid Hub metadata".into())
-}
-
-pub(super) fn capacity(host: &Host, len: usize) -> Outcome<()> {
-    require(
-        (1..=archive::MAX_BYTES).contains(&len),
-        "invalid Hub archive size",
-    )?;
-    let (free, _) = goat2_fleet::probe::read_disk(&host.options().data_dir)
-        .ok_or("unknown Hub disk capacity")?;
-    require(
-        free >= len as u64 * 5 + 16 * 1024 * 1024,
-        "insufficient Hub storage",
-    )
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
-    cluster: String,
-    owner: String,
-    rank: rank::Rank,
-    revision: u64,
-    dirty: HubDirty,
-    bytes: usize,
-    body_hash: String,
-}
-
-impl Manifest {
-    fn check(&self, v: &View) -> Outcome<()> {
-        require(
-            self.cluster == v.node.lineage().id
-                && self.owner == v.hub.owner
-                && self.revision == v.hub.revision
-                && v.hub.dirty.as_ref() == Some(&self.dirty)
-                && self.dirty.generation == v.hub.generation
-                && self.dirty.roster_revision == v.hub.roster_revision
-                && self.body_hash.len() == 64
-                && (1..=archive::MAX_BYTES).contains(&self.bytes),
-            SUPERSEDED,
-        )
-    }
-
-    fn digest(&self) -> Outcome<String> {
-        Ok(hash(&encode(&("goat2-hub-copy-v1", self))?))
-    }
-
-    fn receipt(&self, replica: &str) -> Outcome<HubReceipt> {
-        require(
-            self.dirty.replicas.contains(replica),
-            "unexpected Hub replica",
-        )?;
-        Ok(HubReceipt {
-            generation: self.dirty.generation,
-            revision: self.revision,
-            roster_revision: self.dirty.roster_revision,
-            operation: self.dirty.operation.clone(),
-            fence: self.dirty.fence,
-            digest: self.digest()?,
-            replica: replica.into(),
-        })
-    }
+    tokio::task::spawn_blocking(move || {
+        let mut guard = match g.store.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                *guard = None;
+                guard
+            }
+        };
+        let store = match guard.as_mut() {
+            Some(store) => store,
+            None => guard.insert(Store::open(&root)?),
+        };
+        f(store)
+    })
+    .await
+    .map_err(|_| "Hub spool interrupted")?
 }
 
 pub(super) async fn probe(
@@ -392,6 +342,13 @@ pub(super) async fn incoming(
                     && index < archive::MAX_BYTES.div_ceil(CHUNK),
                 "wrong Hub stream",
             )?;
+            #[cfg(test)]
+            if data.is_some() {
+                host.bot_services()
+                    .auto_hub
+                    .received_legacy_blocks
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             spool(host, move |db| {
                 if let Some(bytes) = data {
                     let index = db.append(COPY, &key, index, &bytes, &digest)?;
@@ -401,6 +358,35 @@ pub(super) async fn incoming(
                 } else {
                     Ok(Reply::Need {})
                 }
+            })
+            .await
+        }
+        Request::BlockEncoded {
+            operation,
+            index,
+            digest,
+            encoding,
+            data_b64,
+        } => {
+            require(
+                key == operation
+                    && digest.len() == 64
+                    && index < archive::MAX_BYTES.div_ceil(CHUNK),
+                "wrong Hub stream",
+            )?;
+            require(
+                data_b64.len() <= MAX_BLOCK_B64_BYTES,
+                "oversized Hub block payload",
+            )?;
+            #[cfg(test)]
+            host.bot_services()
+                .auto_hub
+                .received_encoded_blocks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            spool(host, move |db| {
+                let bytes = decode_block(encoding, &data_b64)?;
+                let index = db.append(COPY, &key, index, &bytes, &digest)?;
+                Ok(Reply::Next { index })
             })
             .await
         }
@@ -485,14 +471,14 @@ fn stall_limit(_host: &Host) -> Duration {
     STALL
 }
 
-/// One RPC of a copy. A receiver that stops answering ends its own copy only.
-pub(super) async fn copy_call(
+/// One RPC of a copy over an already-opened transfer session.
+pub(super) async fn copy_call_on(
     host: &Host,
     v: &View,
-    to: &str,
+    session: &mut wire::Session,
     request: Request,
-) -> Outcome<(Reply, super::super::FleetHubFeatures)> {
-    tokio::time::timeout(stall_limit(host), call_with_features(host, v, to, request))
+) -> Outcome<Reply> {
+    tokio::time::timeout(stall_limit(host), session.call(host, v, request))
         .await
         .map_err(|_| "Hub receiver stopped answering")?
 }
@@ -507,10 +493,14 @@ async fn send_copy(
 ) -> Outcome<()> {
     current(host, v, manifest, Some(to)).await?;
     let operation = v.stream()?;
-    let (Reply::Next { index: start }, features) = copy_call(
+    let mut session = tokio::time::timeout(stall_limit(host), wire::Session::open(host, v, to))
+        .await
+        .map_err(|_| "Hub receiver stopped answering")??;
+    let features = session.features();
+    let Reply::Next { index: start } = copy_call_on(
         host,
         v,
-        to,
+        &mut session,
         Request::Offer {
             manifest: manifest.clone(),
         },
@@ -527,27 +517,34 @@ async fn send_copy(
         start <= body.len().div_ceil(CHUNK),
         "invalid Hub resume offset",
     )?;
-    proactive::send(host, v, to, &operation, features).await?;
+    proactive::send(host, v, &mut session, &operation, features).await?;
     for (index, bytes) in body.chunks(CHUNK).enumerate().skip(start) {
         current(host, v, manifest, Some(to)).await?;
         let digest = hash(bytes);
-        let block = |data| Request::Block {
+        let probe = Request::Block {
             operation: operation.clone(),
             index,
             digest: digest.clone(),
-            data,
+            data: None,
         };
-        let (mut reply, _) = copy_call(host, v, to, block(None)).await?;
+        let mut reply = copy_call_on(host, v, &mut session, probe).await?;
         if matches!(reply, Reply::Need {}) {
             current(host, v, manifest, Some(to)).await?;
-            (reply, _) = copy_call(host, v, to, block(Some(bytes.to_vec()))).await?;
+            let payload = encode_block(
+                operation.clone(),
+                index,
+                digest,
+                bytes,
+                features.transfer_zstd,
+            );
+            reply = copy_call_on(host, v, &mut session, payload).await?;
         }
         require(
-            matches!(reply,Reply::Next{index:next} if next==index+1),
+            matches!(reply, Reply::Next { index: next } if next == index + 1),
             "unexpected Hub block acknowledgment",
         )?;
     }
-
+    session.close().await;
     Ok(())
 }
 

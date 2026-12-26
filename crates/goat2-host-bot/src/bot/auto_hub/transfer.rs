@@ -23,7 +23,10 @@ mod proactive;
 mod replication;
 mod retry;
 mod standby;
+#[cfg(not(test))]
 mod store;
+#[cfg(test)]
+pub(super) mod store;
 #[cfg(test)]
 pub(super) mod tests;
 mod wire;
@@ -236,6 +239,8 @@ struct Gates {
     writes: Arc<RwLock<()>>,
     admission: tokio::sync::Mutex<()>,
     incoming: tokio::sync::Mutex<()>,
+    /// Lazily opened, reused transfer spool connection for this data folder (dropped with Host).
+    store: Mutex<Option<Store>>,
     #[cfg(test)]
     offered: tokio::sync::Notify,
     copying: tokio::sync::Mutex<()>,
@@ -260,6 +265,7 @@ impl Default for Gates {
             writes: Arc::default(),
             admission: tokio::sync::Mutex::default(),
             incoming: tokio::sync::Mutex::default(),
+            store: Mutex::default(),
             #[cfg(test)]
             offered: tokio::sync::Notify::default(),
             copying: tokio::sync::Mutex::default(),
@@ -288,14 +294,23 @@ struct Attempt {
 }
 fn gates(host: &Host) -> Outcome<Arc<Gates>> {
     static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
-    let mut map = HOMES.lock().map_err(|_| "Hub admission interrupted")?;
-    map.retain(|_, g| g.strong_count() > 0);
-    let entry = map.entry(host.options().data_dir.clone()).or_default();
-    if let Some(g) = entry.upgrade() {
-        return Ok(g);
+    let g = {
+        let mut map = HOMES.lock().map_err(|_| "Hub admission interrupted")?;
+        map.retain(|_, g| g.strong_count() > 0);
+        let entry = map.entry(host.options().data_dir.clone()).or_default();
+        if let Some(g) = entry.upgrade() {
+            g
+        } else {
+            let g = Arc::new(Gates::default());
+            *entry = Arc::downgrade(&g);
+            g
+        }
+    };
+    // Pin on Coordinator so both owners and receivers keep the cached Store and retry delays
+    // alive for the lifetime of this Host, and release them cleanly when Host drops.
+    if crate::bot::runtime::installed(host) {
+        let _ = host.bot_services().auto_hub.gates.get_or_init(|| g.clone());
     }
-    let g = Arc::new(Gates::default());
-    *entry = Arc::downgrade(&g);
     Ok(g)
 }
 
@@ -778,6 +793,12 @@ pub(in crate::bot) fn hold_seal(host: &Host) -> impl Send + use<> {
     let g = gates(host).unwrap();
     let seal = g.writes.clone().try_write_owned().unwrap();
     (g, seal)
+}
+
+#[cfg(test)]
+pub(super) fn seed_slot(root: &std::path::Path, slot: &str, op: &str, bytes: &[u8]) {
+    let mut db = Store::open(root).unwrap();
+    db.save(slot, op, b"meta", bytes).unwrap();
 }
 
 /// The members this host's view counts as online (tests).

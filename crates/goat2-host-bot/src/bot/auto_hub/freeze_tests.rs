@@ -369,3 +369,203 @@ async fn idle_copy_yields_to_the_owners_first_write() {
         stop(host).await;
     }
 }
+
+#[tokio::test]
+async fn formation_unsealed_reads_wal_spool_without_shm_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = solo(dir.path(), "first", false).await;
+    barrier::freeze(&host).await.unwrap();
+    // Create a WAL-mode spool with a regular replica slot (no adoption/verified row), then remove -shm.
+    transfer::store::reset_open_count(dir.path());
+    transfer::seed_slot(dir.path(), "replica", "op", b"payload");
+    let _ = std::fs::remove_file(dir.path().join("hub-transfer.sqlite-shm"));
+    assert!(
+        formation::unsealed(&host).await.unwrap(),
+        "WAL spool without -shm and without adoption rows must be unsealed"
+    );
+    // Now add an `'adoption'` row and remove -shm: must report sealed (false).
+    transfer::seed_slot(dir.path(), "adoption", "op2", b"payload");
+    let _ = std::fs::remove_file(dir.path().join("hub-transfer.sqlite-shm"));
+    assert!(
+        !formation::unsealed(&host).await.unwrap(),
+        "WAL spool with adoption row must report sealed"
+    );
+    stop(host).await;
+}
+
+#[tokio::test]
+async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capable_and_legacy_peers()
+{
+    use goat2_contracts::{BotId, LogEvent, NotifyKind, UserNotified};
+    use std::sync::atomic::Ordering;
+
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let hosts = BTreeMap::from([
+        ("first".into(), solo(a.path(), "first", false).await),
+        ("second".into(), solo(b.path(), "second", false).await),
+    ]);
+    let (locks, _) = tests::join_learners(&hosts).await;
+    let _peers = tests::connect_learner(&hosts);
+    let owner = &hosts["first"];
+    let learner = &hosts["second"];
+    pool_brain::keep_auto(owner, node(owner).unwrap()).await;
+
+    // Append > 200 KiB of conversation history so the archive spans >= 4 x 64 KiB chunks.
+    let session_tid = owner.bot(&BotId::new("goat")).unwrap().session_thread_id;
+    let big_text = "hub-transfer-chunk-payload-".repeat(1200); // ~32 KiB per event
+    let write = transfer::begin(owner).await.unwrap();
+    for i in 0..8 {
+        owner
+            .store()
+            .append(
+                &session_tid,
+                vec![LogEvent::UserNotified(UserNotified {
+                    run_id: None,
+                    kind: NotifyKind::Result,
+                    text: format!("chunk-{i}-{big_text}"),
+                    source: None,
+                    stall: None,
+                })],
+            )
+            .unwrap();
+    }
+    drop(write);
+
+    // 1. Capable peer: 1 dial, <=1 Store::open on receiver, BlockEncoded used (>0), legacy 0.
+    owner
+        .bot_services()
+        .auto_hub
+        .transfer_dials
+        .store(0, Ordering::SeqCst);
+    learner
+        .bot_services()
+        .auto_hub
+        .received_encoded_blocks
+        .store(0, Ordering::SeqCst);
+    learner
+        .bot_services()
+        .auto_hub
+        .received_legacy_blocks
+        .store(0, Ordering::SeqCst);
+    transfer::store::reset_open_count(b.path());
+
+    let receipt = tests::clean(owner).await;
+    let body_capable = transfer::replica_bytes(learner, &receipt).await;
+    assert!(
+        body_capable.len() > 3 * 64 * 1024,
+        "archive must span multiple 64 KiB chunks, got {} B",
+        body_capable.len()
+    );
+    assert_eq!(
+        owner
+            .bot_services()
+            .auto_hub
+            .transfer_dials
+            .load(Ordering::SeqCst),
+        1,
+        "multi-chunk send_copy must open exactly 1 transfer session"
+    );
+    assert!(
+        transfer::store::open_count(b.path()) <= 1,
+        "receiver must reuse one open Store across all chunks (opens={})",
+        transfer::store::open_count(b.path())
+    );
+    assert!(
+        learner
+            .bot_services()
+            .auto_hub
+            .received_encoded_blocks
+            .load(Ordering::SeqCst)
+            >= 4
+    );
+    assert_eq!(
+        learner
+            .bot_services()
+            .auto_hub
+            .received_legacy_blocks
+            .load(Ordering::SeqCst),
+        0
+    );
+
+    // 2. Legacy peer (no transfer_zstd): still reuses 1 dial and 0 new Store::opens, sends legacy Block.
+    learner
+        .bot_services()
+        .auto_hub
+        .legacy_archive
+        .store(true, Ordering::SeqCst);
+    let write2 = transfer::begin(owner).await.unwrap();
+    owner
+        .store()
+        .append(
+            &session_tid,
+            vec![LogEvent::UserNotified(UserNotified {
+                run_id: None,
+                kind: NotifyKind::Result,
+                text: format!("legacy-extra-{big_text}"),
+                source: None,
+                stall: None,
+            })],
+        )
+        .unwrap();
+    drop(write2);
+    owner
+        .bot_services()
+        .auto_hub
+        .transfer_dials
+        .store(0, Ordering::SeqCst);
+    learner
+        .bot_services()
+        .auto_hub
+        .received_encoded_blocks
+        .store(0, Ordering::SeqCst);
+    learner
+        .bot_services()
+        .auto_hub
+        .received_legacy_blocks
+        .store(0, Ordering::SeqCst);
+    transfer::store::reset_open_count(b.path());
+
+    let receipt2 = tests::clean(owner).await;
+    let body_legacy = transfer::replica_bytes(learner, &receipt2).await;
+    assert!(
+        std::str::from_utf8(&body_legacy)
+            .unwrap()
+            .contains("legacy-extra-")
+    );
+    assert_eq!(
+        owner
+            .bot_services()
+            .auto_hub
+            .transfer_dials
+            .load(Ordering::SeqCst),
+        1,
+        "legacy multi-chunk send_copy must also reuse 1 transfer session"
+    );
+    assert_eq!(
+        transfer::store::open_count(b.path()),
+        0,
+        "receiver Store must stay open and reused across revisions"
+    );
+    assert_eq!(
+        learner
+            .bot_services()
+            .auto_hub
+            .received_encoded_blocks
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert!(
+        learner
+            .bot_services()
+            .auto_hub
+            .received_legacy_blocks
+            .load(Ordering::SeqCst)
+            >= 1
+    );
+
+    drop(locks);
+    for host in hosts.into_values() {
+        stop(host).await;
+    }
+}
