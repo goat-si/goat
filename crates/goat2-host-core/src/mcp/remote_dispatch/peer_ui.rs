@@ -4,6 +4,10 @@
 
 use super::*;
 
+pub(super) use goat2_host_ports::mcp::remote_dispatch::thread_frames::{
+    encode_ui_reply, selects_plan, ui_reply_surface,
+};
+
 /// Confines peer `UiListRefs` `cwd` to canonical paths inside a live registered project's
 /// `workspace_root` or an existing non-archived thread's explicit workspace (`root` /
 /// `worktree_path`), and verifies that any discovered git repository root also stays inside that
@@ -355,20 +359,6 @@ pub(super) async fn ui_remove_worktree(
     encode_ui_reply(req_id, reply)
 }
 
-/// A forwarded thread command's answer on `/mesh/rpc`: the owner's own command reply.
-pub(super) fn encode_ui_reply(req_id: String, reply: crate::api::CommandReply) -> PeerRpcResponse {
-    match serde_json::to_value(reply) {
-        Ok(value) => PeerRpcResponse::ok(req_id, value),
-        Err(_) => PeerRpcResponse::err(
-            req_id,
-            ErrorCode::UnknownOutcome,
-            "unknown_outcome",
-            "The result could not be encoded; retry with the same request key",
-            true,
-        ),
-    }
-}
-
 /// A person's side chat of one of this host's threads, from another machine
 /// (`ui_thread_control.side_chat_fork/1`): started through [run_ui_start] under a key scoped to
 /// the sending peer, so a retry after a lost reply or a restart replays the same side chat.
@@ -441,36 +431,6 @@ pub(super) async fn ui_side_chat_start(
             "unexpected side chat result",
         )),
     }
-}
-
-pub(super) fn ui_reply_surface(reply: crate::api::CommandReply) -> SurfaceResult {
-    match reply {
-        Ok(value) => SurfaceResult::ok(serde_json::to_value(value).unwrap_or_default()),
-        Err(error) => SurfaceResult::err(error.code, error.reason, error.message, error.retryable),
-    }
-}
-
-/// Route a person's command to the device bound to its machine id. The peer's reply is the
-/// original local command reply, including its idempotency and refusal details.
-/// Whether a forwarded change or start turns Plan on by any route the host reads as Plan: an
-/// explicit interactionMode, a Plan option, or a legacy Plan runtime mode or option value
-/// (`is_plan_mode_selection`). Peers without Plan enforcement must not receive any of them.
-pub(super) fn selects_plan(
-    interaction_mode: Option<&goat2_contracts::ProviderInteractionMode>,
-    runtime_mode: Option<&RuntimeMode>,
-    model_selection: Option<&ModelSelection>,
-) -> bool {
-    interaction_mode
-        .is_some_and(|mode| !matches!(mode, goat2_contracts::ProviderInteractionMode::Default))
-        || runtime_mode.is_some_and(|mode| {
-            matches!(mode, RuntimeMode::Unknown(raw) if goat2_host_ports::core::mcp_ops::is_plan_mode_key(raw))
-        })
-        || model_selection.is_some_and(|selection| {
-            goat2_host_ports::core::is_plan_mode_selection(
-                runtime_mode.unwrap_or(&RuntimeMode::FullAccess),
-                selection,
-            )
-        })
 }
 
 /// The Home asks one Child (by its Pen device id) for a fenced sync bound to `link_id` (P1-03.1). Anything after the
