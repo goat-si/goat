@@ -217,7 +217,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
                   const selected = item.kind === "bot" && isSelected(item.row.botId);
                   const thread = item.kind === "bot" ? botThreadKey(item.row) : null;
                   const canPin = item.kind === "bot" && item.row.role !== "main" && rows.length > 1;
-                  const itemManagement = item.kind === "bot"
+                  const itemManagement = item.kind === "bot" && rows.length > 1
                     ? managementController.triggerFor(item.row, pinned.includes(item.row.botId), () => void (pinned.includes(item.row.botId) ? unpin(item.row.botId) : pin(item.row.botId)), undefined, { allowPin: item.row.role !== "main" && rows.length > 1 })
                     : undefined;
                   return (

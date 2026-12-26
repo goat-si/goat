@@ -364,7 +364,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       panelLabel={webT("nav.toggleRightPanel")} panelShortcut={isDefaultKeybindingCommand("rightPanel.toggle") ? modShortcutLabel("\\") : null}
       panelOpen={responsiveRightPanel.effectiveOpen} onTogglePanel={toggleBotRightPanel} management={headerManagement} />,
   );
-
   const forgeEnabled = useForgeCapability(client);
   const artifactsFeed = useArtifactsFeed(client);
   // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
@@ -381,7 +380,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const knownIcons = new Set(defaultOrder);
   const orderCustomized = railOrder.filter((id) => knownIcons.has(id)).some((id, index) => id !== defaultOrder[index]);
   const railCustomized = railOrder.includes(ACCOUNT_RAIL_ICON) || orderCustomized || explicitlyHiddenScheduled || isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
-
   const railMoreDestinations: RailMoreDestinationEntry[] = resolvedRailDestinations.map((entry) => {
     const meta = railDestinationMeta[entry.id];
     return {
@@ -394,7 +392,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       onOpen: meta.onOpen,
     };
   });
-
   // Cmd+Option+1..9 (Ctrl+Alt+1..9 off macOS) opens the rail's destinations top to bottom in visual railOrder
   // (More and the account menu have no slot). Cmd+1..9 stays with the inner sidebar.
   const railJumpLabels = useRailJumpShortcutLabels();
