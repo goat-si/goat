@@ -417,3 +417,78 @@ fn hidden_tab_freeze_and_unfocused_scope_suppress_live_deltas_and_coalesce_on_th
         }
     ));
 }
+
+#[test]
+fn reset_session_equal_base_compares_effective_turn_status_and_validates_before_stale_base() {
+    let mut core = WorkspaceCore::new();
+    let key = ThreadSessionKey::new("env-1", "thr-eq");
+    let approval = PendingApprovalCard {
+        request_id: "req-1".into(),
+        item_id: None,
+        request_kind: "exec".into(),
+        title: "Run cmd".into(),
+        detail: "ls".into(),
+        reason: None,
+        app_name: None,
+        options: vec!["allow".into()],
+        response_capability: ApprovalResponseCapability::Live,
+        supports_feedback: false,
+        created_at_ms: 100,
+    };
+
+    // Snapshot with raw status Running + pending approval has effective status NeedsInput.
+    let snap_running = ThreadSessionSnapshot {
+        key: key.clone(),
+        base_revision: 5,
+        turn_id: Some("t1".into()),
+        turn_status: TurnLifecycleStatus::Running,
+        error_message: None,
+        items: vec![sample_item(
+            "i1",
+            ConversationItemKind::UserMessage,
+            "hi",
+            false,
+        )],
+        pending_approvals: vec![approval.clone()],
+        pending_asks: vec![],
+    };
+    let rev_initial = core
+        .reset_session(snap_running.clone(), false)
+        .expect("initial");
+    let _ = core.drain_changes(0);
+
+    // Re-delivering the same effective state (NeedsInput with the same approval) is a noop!
+    let mut snap_needs_input = snap_running.clone();
+    snap_needs_input.turn_status = TurnLifecycleStatus::NeedsInput;
+    assert_eq!(
+        core.reset_session(snap_needs_input, false).unwrap(),
+        rev_initial
+    );
+    assert_eq!(core.pending_changes(), 0);
+
+    // Invalid empty item_id MUST still return InvalidQuery even when base_revision is stale!
+    let mut invalid_stale = snap_running.clone();
+    invalid_stale.base_revision = 1;
+    invalid_stale.items.push(sample_item(
+        "   ",
+        ConversationItemKind::UserMessage,
+        "bad",
+        false,
+    ));
+    assert!(matches!(
+        core.reset_session(invalid_stale, false),
+        Err(WorkspaceError::InvalidQuery { field, .. }) if field == "item_id"
+    ));
+
+    // Divergent equal-base snapshot still fails with StaleBase.
+    let mut divergent = snap_running;
+    divergent.items[0].text = "changed".into();
+    assert!(matches!(
+        core.reset_session(divergent, false),
+        Err(WorkspaceError::StaleBase {
+            expected_base: 6,
+            got_base: 5,
+            ..
+        })
+    ));
+}

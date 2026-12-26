@@ -789,6 +789,17 @@ pub enum RequestState {
     ClosedAt(u32),
 }
 
+impl RequestState {
+    /// The attempt to open now. `None`: one is open or decided already.
+    pub fn next_attempt(&self) -> Option<u32> {
+        match self {
+            Self::Open | Self::Decided(_) => None,
+            Self::None | Self::Closed => Some(0),
+            Self::ClosedAt(n) => Some(n + 1),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "log_reads_person_run_tests.rs"]
 mod tests;

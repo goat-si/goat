@@ -48,7 +48,7 @@ class Beta33BotTranscriptScrollTest {
         GoatBotTranscript(
             transcript = transcript, streamingFlow = MutableStateFlow(null), botName = "GOAT Bot", focusedEntryId = null,
             onLoadOlderHistory = { loads += 1; onLoad() },
-            loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> }, onRespond = { _, _ -> },
+            loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> }, onAnswerForm = { _, _ -> }, onRespond = { _, _ -> },
             onResolve = { _, _ -> }, onRetryMessage = {}, onEditMessage = {}, onDiscardMessage = {}, onRecordVisit = {},
             stepsOpenState = GoatBotStepsOpenState(), conversationKey = "c",
         )

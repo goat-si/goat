@@ -75,6 +75,7 @@ impl Home {
             session_dirs: &[],
             session_read_only_dirs: &[],
             extra_hidden_sockets: &[],
+            hidden_prefixes: &[],
             workspaces: &[],
             zdotdir: None,
             settings_paths: &[],
@@ -187,7 +188,7 @@ fn only_an_enforced_fence_allows_automatic_use() {
 #[test]
 fn a_policy_with_anything_unexpected_is_refused() {
     let good = serde_json::json!({
-        "version": 4,
+        "version": 5,
         "data_dirs": [{"path": "/data", "found": {"real": "/disk/data", "dev": 1, "ino": 2}}],
         "read_only_paths": ["/install"],
         "host_program": "/install/goat2-host",
@@ -292,7 +293,7 @@ fn a_data_folder_is_covered_and_only_listed_folders_come_back() {
         home.steps(&policy),
         [
             cover(&data),
-            show(data.join("agent-downloads"), false),
+            show(data.join("agent-downloads"), true),
             show(data.join("builtin-skills"), true),
             show(data.join("claude-processes"), true),
             show(data.join("projects"), false),

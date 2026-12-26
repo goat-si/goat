@@ -208,13 +208,13 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
             subs.remove(&sub_id);
             let rx = app.host.watch_host_status();
             let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
-            let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+            let policy=push_policy.clone(); let cache=app.fleet_cache.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet(host,rx,tx,id,policy,cache).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeFleetSummary { sub_id } => {
             subs.remove(&sub_id);
             let rx = app.host.watch_host_status();
             let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
-            let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_summary(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+            let policy=push_policy.clone(); let cache=app.fleet_cache.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_summary(host,rx,tx,id,policy,cache).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeFleetUsage { sub_id } => {
             subs.remove(&sub_id);

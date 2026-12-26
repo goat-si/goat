@@ -631,7 +631,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onOpenMachines: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} }),
               onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),
               onOpenChannels: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } }),
-              onOpenMediaStudio: () => leaveBotFor({ mode: "media" }),
+              onOpenMediaStudio: () => leaveBotFor({ mode: "media" }), appConnections: <AppConnectionsButton place="inspector" />,
               activeTab: activeInspectorTab, activeBucket: inspectorTabState.botId === inspectorBot ? (inspectorTabState.bucket ?? null) : null, onBucketChange: (bucket) => setInspectorTabState({ botId: inspectorBot, tab: activeInspectorTab, bucket }),
               onTabChange: (nextTab) => setInspectorTabState((s) => ({ botId: inspectorBot, tab: nextTab, bucket: s.botId === inspectorBot ? (s.bucket ?? null) : null })) }} /></DeferredMount>)
     : null;

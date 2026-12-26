@@ -19,6 +19,8 @@ use std::{
 pub const LAZY_STDIO_SUBCOMMAND: &str = "lazy-stdio";
 /// Folder under the host data dir that holds schema cache records.
 pub const LAZY_CACHE_DIR: &str = "cache/mcp-lazy";
+/// Folders of single starts below the data dir. A server behind the Vault fence gets one with a new name in each session.
+pub const PRIVATE_STARTS_DIR: &str = "cache/private-starts";
 /// Folder under the host data dir that holds the digest key of the records. The Vault fence hides it
 /// (goat2-sandbox `FENCE_SECRET_NAMES`).
 const KEY_DIR: &str = "keys";
@@ -33,6 +35,8 @@ pub struct LazyStdioLaunch {
     /// Absolute path of `goat2-acp-mcp-bridge`.
     pub bridge: PathBuf,
     pub cache_dir: PathBuf,
+    /// [PRIVATE_STARTS_DIR] of this host.
+    pub private_starts: PathBuf,
     /// Secret key for cache record names, from [load_or_create_cache_key].
     pub cache_key: [u8; KEY_LEN],
     pub idle: Duration,
@@ -118,7 +122,12 @@ fn cache_digest<'a>(
     field(command.as_bytes());
     field(&(args.len() as u64).to_le_bytes());
     for arg in args {
-        field(arg.as_bytes());
+        // The name of this folder is new each time and says nothing about the server.
+        if Path::new(arg).starts_with(&launch.private_starts) {
+            field(b"private start");
+        } else {
+            field(arg.as_bytes());
+        }
     }
     for (key, value) in env {
         field(key.as_bytes());
@@ -241,6 +250,7 @@ mod tests {
         LazyStdioLaunch {
             bridge: PathBuf::from("/opt/goat/bin/goat2-acp-mcp-bridge"),
             cache_dir: dir.to_path_buf(),
+            private_starts: PathBuf::from("/data").join(PRIVATE_STARTS_DIR),
             cache_key: [7; KEY_LEN],
             idle: Duration::from_secs(120),
             driver_kind: "codex".to_owned(),
@@ -329,6 +339,24 @@ mod tests {
             let (_, args, _) = args_of(&servers[0]);
             assert_eq!(args.iter().any(|a| a == "--short-lists"), short, "{driver}");
         }
+    }
+
+    /// Without this no session behind the Vault fence would find what the last one learned.
+    #[test]
+    fn the_folder_of_a_single_start_does_not_change_the_cache_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = |policy: &str| {
+            let mut server = stdio("lazy", "secret-one-1234");
+            if let ExternalMcpTransport::Stdio { args, .. } = &mut server.transport {
+                args.insert(0, policy.to_owned());
+            }
+            let mut servers = vec![server];
+            wrap_lazy_stdio(&mut servers, &["lazy".to_owned()], &launch(dir.path()));
+            args_of(&servers[0]).1[4].clone()
+        };
+        let first = name("/data/cache/private-starts/1/policy.json");
+        assert_eq!(first, name("/data/cache/private-starts/2/policy.json"));
+        assert_ne!(first, name("/data/cache/other/1/policy.json"));
     }
 
     #[test]

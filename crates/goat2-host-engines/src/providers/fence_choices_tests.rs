@@ -651,3 +651,36 @@ fn no_secret_leaves_with_the_choices_or_the_reasons() {
         },
     );
 }
+
+/// Claude runs without the fence and its home is closed to agents. The scripts that its settings name are elsewhere.
+#[test]
+fn a_script_of_claudes_settings_is_kept_also_while_it_is_missing() {
+    in_own_home(
+        "a_script_of_claudes_settings_is_kept_also_while_it_is_missing",
+        |person| {
+            let settings = json!({"hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": "~/bin/there.sh"},
+                {"type": "command", "command": "~/bin/missing.sh"},
+            ]}]}});
+            write(
+                &person.home.join(".claude/settings.json"),
+                &settings.to_string(),
+            );
+            let there = write(&person.home.join("bin/there.sh"), "");
+            person.accounts(
+                json!([account(
+                    "claudeAgent",
+                    "claudeAgent",
+                    json!({"homePath": "~/.claude"}),
+                    &[]
+                )]),
+                json!({}),
+            );
+            let chosen = person.chosen();
+            for script in [there, person.home.join("bin/missing.sh")] {
+                assert_eq!(sources(&chosen.settings, &script).len(), 1, "{script:?}");
+                assert!(sources(&chosen.homes, &script).is_empty(), "{script:?}");
+            }
+        },
+    );
+}

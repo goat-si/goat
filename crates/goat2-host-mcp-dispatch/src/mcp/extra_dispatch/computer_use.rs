@@ -280,7 +280,7 @@ pub(super) async fn handle_computer_use_foreground_request(
     }
     let serves_cua = WsHost::serves_computer_use_apps(host);
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
-    let full_access = caller_full_access_cua_run(host, caller).await;
+    let full_access = caller_full_access_foreground_run(host, caller).await;
 
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
@@ -347,7 +347,7 @@ pub(super) async fn handle_computer_use_foreground_request(
         state @ (CuaRequestState::None
         | CuaRequestState::Open(_)
         | CuaRequestState::ClosedAt(_)) => {
-            if full_access && caller_full_access_cua_run(host, caller).await {
+            if full_access && caller_full_access_foreground_run(host, caller).await {
                 return granted_ok();
             }
             match state {

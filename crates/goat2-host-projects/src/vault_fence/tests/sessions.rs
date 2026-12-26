@@ -393,7 +393,6 @@ fn a_session_gets_its_own_folders_and_no_other_session_sees_them() {
         host.data.join("threads/t1/artifacts"),
         mcp_cache_folder(&host.data, "t1").unwrap(),
         account.clone(),
-        host.data.join("agent-downloads"),
     ];
     assert_eq!(policy.workspaces, work);
     assert_eq!(policy.denied_loopback_ports, [4100]);
@@ -402,10 +401,18 @@ fn a_session_gets_its_own_folders_and_no_other_session_sees_them() {
     std::fs::create_dir_all(&own[1]).unwrap();
     let plan = policy.plan().unwrap();
     let other = policy_of(&fence, &session("t2")).plan().unwrap();
-    for (folder, shared) in own.iter().zip([false, false, false, true]) {
+    for folder in &own {
         assert!(folder.is_dir(), "{folder:?}");
         assert!(!plan.protects(folder), "{folder:?}");
-        assert_eq!(!other.protects(folder), shared, "{folder:?}");
+        assert!(other.protects(folder), "{folder:?}");
+    }
+    let downloads = host.data.join("agent-downloads");
+    assert!(downloads.is_dir());
+    for plan in [&plan, &other] {
+        assert!(
+            plan.protects(&downloads),
+            "agents only read their downloads"
+        );
     }
     assert!(plan.protects(&host.data.join("threads/t1/goat.jsonl")));
     assert!(plan.protects(&host.data.join("cache/other")));
