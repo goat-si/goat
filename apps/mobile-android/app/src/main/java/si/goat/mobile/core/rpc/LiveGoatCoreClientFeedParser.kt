@@ -276,7 +276,9 @@ internal object LiveGoatCoreClientFeedParser {
                     val values = answersObj.optJSONArray(key)
                     val v = if (values == null) answersObj.optNonNullString(key).trim()
                     else (0 until values.length()).joinToString(", ") { values.optString(it) }
-                    if (v.isNotEmpty()) add(v)
+                    // Without a question of the computer only the name says what an answer is for.
+                    val isNamed = ask?.isSummaryOnly == true && key != ask.askId && key != ask.questionId
+                    if (v.isNotEmpty()) add(if (isNamed) "$key: $v" else v)
                 }
             }
             if (parts.isNotEmpty()) return parts.joinToString(", ")

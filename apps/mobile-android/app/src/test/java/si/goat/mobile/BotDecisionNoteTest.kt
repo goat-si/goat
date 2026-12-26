@@ -23,6 +23,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -66,9 +67,16 @@ class BotDecisionNoteTest {
     private val expired = "Decision expired: Which track?\nDecision id: pending:thr-bot:ask_1\nNobody answered before it expired. An expired item means no."
     private val track = question("track", "Which track?", option("Nightly", "nightly-0"), option("Production", "prod"))
 
-    private fun chat(verify: Beta25TestScreen.() -> Unit) {
+    private lateinit var viewModel: GoatBotFullViewModel
+
+    /** [older] is the page before the first one. */
+    private fun chat(older: JSONArray? = null, verify: Beta25TestScreen.() -> Unit) {
         page.put(line("item.completed").put("runId", "run-9").put("item", JSONObject().put("id", "last").put("type", "assistant_message").put("text", "The end of the chat")))
-        bridge.rpcResponder = { rpc -> true to if (rpc.method == "read_page") JSONObject().put("lines", page).put("hasMore", false).toString() else "{}" }
+        val newest = page.getJSONObject(0).getInt("seq")
+        bridge.rpcResponder = { rpc ->
+            val isOlder = older != null && JSONObject(rpc.paramsJson).optLong("before", Long.MAX_VALUE) <= newest
+            true to if (rpc.method == "read_page") JSONObject().put("lines", if (isOlder) older else page).put("hasMore", older != null && !isOlder).toString() else "{}"
+        }
         val live = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
         val client = CutoverGatedGoatCoreClient(
             penChannel = PenChannel.DEV, cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData),
@@ -79,7 +87,7 @@ class BotDecisionNoteTest {
         emit(JSONObject().put("type", "bot_changed").put("subId", "cards-1").put("bot", JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "thr-bot")))
         emit(JSONObject().put("type", "cards_caught_up").put("subId", "cards-1"))
         emit(JSONObject().put("type", "host_status").put("contractsVersion", 2))
-        val viewModel = GoatBotViewModelHolder().forBot(client, "goat", "env-1")
+        viewModel = GoatBotViewModelHolder().forBot(client, "goat", "env-1")
         val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
         val screen = Beta25TestScreen {
             GoatNativeTheme {
@@ -118,7 +126,89 @@ class BotDecisionNoteTest {
     @Test
     fun severalAnswersAreOneLine() {
         told(answered("\n- Layout: Single line\n- Scope: Mobile too"))
-        chat { assertNoEnvelope(); assertLine("Answered · Single line · Mobile too") }
+        chat { assertNoEnvelope(); assertLine("Answered · Layout: Single line · Scope: Mobile too") }
+    }
+
+    /** One question and one colon can only be cut in one place. */
+    @Test
+    fun theAnswerToOneQuestionStandsAlone() {
+        told(answered("\n- Which track?: Nightly"))
+        chat { assertNoEnvelope(); assertLine("Answered · Nightly") }
+    }
+
+    /** Without the questions nobody knows whether a line is a question or a part of the answer before it. */
+    @Test
+    fun aListInsideAnAnswerStaysWhole() {
+        told(answered("\n- Layout: Single line\n- Notes: first\n- price: 10\nend"))
+        chat { assertNoEnvelope(); assertLine("Answered · Layout: Single line · Notes: first · price: 10 · end") }
+    }
+
+    @Test
+    fun aQuestionWithAColonIsNotCutInHalf() {
+        told(answered("\n- Where: all or one?: Everywhere"))
+        chat { assertNoEnvelope(); assertLine("Answered · Where: all or one?: Everywhere") }
+    }
+
+    /** A newer computer can say more, or say it in another way. The answer is what counts. */
+    @Test
+    fun aLineTheAppDoesNotKnowDoesNotHideTheAnswer() {
+        told(answered("Newest first") + "\nAnswered at: 10:00")
+        chat { assertNoEnvelope(); assertLine("Answered · Newest first · Answered at: 10:00") }
+    }
+
+    @Test
+    fun anotherNameForTheAnswerDoesNotHideIt() {
+        told(answered("Newest first").replace("\nAnswer:", "\nReply:"))
+        chat { assertNoEnvelope(); assertLine("Answered · Reply: Newest first") }
+    }
+
+    @Test
+    fun anotherKindOfIdDoesNotHideTheAnswer() {
+        told(answered("Newest first").replace("Decision id: pending:", "Decision id: ask:"))
+        chat { assertNoEnvelope(); assertLine("Answered · Newest first") }
+    }
+
+    /** The line says which thread, and nothing else does. */
+    @Test
+    fun anIdInANewLineIsNotShown() {
+        told(answered("Newest first", by = "agent:thr-parent") + "\nThread: thr-bot\nBy: agent:thr-parent")
+        chat { assertNoEnvelope(); assertFalse("${texts()}", texts().any { "thr-parent" in it }); assertLine("Answered · Newest first") }
+    }
+
+    @Test
+    fun wordsOfAnAgentThatLookLikeTheNoteStay() {
+        told(answered("Answered by: the docs team, see page 3", by = "agent:thr-parent"))
+        chat { assertLine("Answered · Answered by: the docs team, see page 3"); assertFalse(has("agent:thr-parent")) }
+    }
+
+    @Test
+    fun aNoteInsideTheAnswerOfAnAgentKeepsItsWords() {
+        told(answered("Asked above.\nDecision answered: Ship?\nDecision id: pending:thr-bot:ask_9\nAnswer: Tomorrow\nAnswered by: the person", by = "agent:thr-parent"))
+        chat { assertNoEnvelope(); assertLine("Answered · Asked above. · Answer: Tomorrow") }
+    }
+
+    /** The computer sent no questions, so only the names say what each answer is for. */
+    @Test
+    fun namedAnswersKeepTheirNames() {
+        asks(summary = "Channel and version?")
+        resolved("answered") { put("text", "channel: beta, version: 2\n- note: both are free").put("answers", JSONObject().put("channel", "beta").put("version", "2")) }
+        told(answered("channel: beta, version: 2\n- note: both are free", by = "agent:thr-parent"))
+        chat { assertNoEnvelope(); assertLine("channel: beta, version: 2"); assertLine("Answered · channel: beta, version: 2 · both are free") }
+    }
+
+    /** The card can be on a page that is read later. Then it says all of it, and the line goes. */
+    @Test
+    fun anOlderPageBringsTheCard() {
+        asks(track)
+        resolved("answered") { put("answers", JSONObject().put("track", "nightly-0")) }
+        val older = JSONArray((0 until page.length()).map(page::getJSONObject))
+        while (page.length() > 0) page.remove(0)
+        told(answered("\n- Which track?: nightly-0"))
+        chat(older) {
+            if (!has("Nightly")) viewModel.loadOlderHistory()
+            assertTrue("${texts()}", settleUntil { has("Nightly") })
+            assertNoEnvelope(); assertNoLine(); assertLine("Nightly")
+        }
     }
 
     @Test
