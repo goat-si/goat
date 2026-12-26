@@ -11,6 +11,7 @@
 //!
 //! The host registers this native driver for OpenCode.
 
+mod account_files;
 pub(crate) mod common;
 mod factory;
 pub(crate) mod runtime;
