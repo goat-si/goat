@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FIXTURE: &str = include_str!("p2g_local_oracle.json");
+const V1_FIXTURE: &str = include_str!("go_recorded/p2g_local_v1.json");
 
 /// The fixture's diagnostics (v2 engine) whose v1-engine wording differs, each with that wording: a known gap between the
 /// Rust port and the release build's Go, on malformed `account_state.json` only.
@@ -283,6 +284,12 @@ fn go_writes_and_reads_the_fixture_bytes() {
         v1_expected = v1_expected.replace(v2_text, v1_text);
     }
     let v1 = run_oracle(&pen, &overlay, &work, "nojsonv2");
+    if std::env::var_os("PEN_GO_RECORD").is_some() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/go_recorded/p2g_local_v1.json");
+        std::fs::write(path, &v1).unwrap();
+    }
+    assert_eq!(v1, V1_FIXTURE, "Go's v1 answer differs from its recording");
     assert_eq!(
         v1, v1_expected,
         "Go's answer (json v1 engine) differs from tests/p2g_local_oracle.json beyond V1_WORDING"
