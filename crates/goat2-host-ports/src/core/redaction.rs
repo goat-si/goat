@@ -289,6 +289,24 @@ pub fn json_values_redacted(
     }
 }
 
+/// An agent's words for an approval card without their secrets. They are removed before the card shortens the words.
+pub fn redact_card_words(values: &ApprovalValues, words: &str) -> String {
+    let without_live = values.redact(words);
+    crate::auth::redact_client_tokens(&crate::secrets::redact::redact_text(&without_live))
+}
+
+/// The text of an approval card: `detail` says what the call does, and `choices` what Approve covers. When both do not
+/// fit, only `detail` is shortened, after its secrets are removed.
+pub fn approval_card_text(values: &ApprovalValues, detail: &str, choices: &str) -> String {
+    const MAX: usize = goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS;
+    let mut detail = values.redact(detail);
+    let choices = format!(" {choices}");
+    if detail.chars().count() + choices.chars().count() >= MAX {
+        detail = redact_card_words(values, &detail);
+    }
+    goat2_contracts::text::words_before_tail(&detail, &choices, MAX)
+}
+
 /// Redact approval requests, completed items, and tool output values against live MCP approval
 /// secrets, then sanitize GenUI payloads (moved from `host_publish.rs`).
 pub fn redact_approval_events(values: &ApprovalValues, events: &mut [goat2_contracts::LogEvent]) {

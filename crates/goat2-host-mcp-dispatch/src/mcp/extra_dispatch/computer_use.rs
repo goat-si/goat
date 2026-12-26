@@ -322,7 +322,7 @@ pub(super) async fn handle_computer_use_foreground_request(
             &caller.thread_id,
             &caller.run_id,
             id.clone(),
-            &host.redact_card_words(&purpose),
+            &goat2_host_ports::core::redaction::redact_card_words(host.approval_values(), &purpose),
             minutes,
             expires_at.clone(),
         );

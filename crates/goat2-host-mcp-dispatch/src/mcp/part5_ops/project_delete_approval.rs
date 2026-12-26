@@ -173,7 +173,8 @@ pub(super) async fn ensure_project_delete_human_approval(
     } else {
         String::new()
     };
-    let reason = host.approval_card_text(
+    let reason = goat2_host_ports::core::redaction::approval_card_text(
+        host.approval_values(),
         &format!(
             "The agent wants to soft-delete project '{}' ({}, workspace '{}') via project.delete (clientRequestId '{}').",
             project.title.as_str(),

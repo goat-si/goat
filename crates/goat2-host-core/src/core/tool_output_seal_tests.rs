@@ -851,10 +851,18 @@ fn a_cards_scope_stays_when_a_removed_value_makes_it_longer() {
     let _live = host.register_approval_value("k9!").unwrap();
     let scope = "Approve: this exact single call only.";
     assert_eq!(
-        host.approval_card_text("Opens k9! now.", scope),
+        goat2_host_ports::core::redaction::approval_card_text(
+            host.approval_values(),
+            "Opens k9! now.",
+            scope
+        ),
         format!("Opens [REDACTED] now. {scope}")
     );
-    let text = host.approval_card_text(&"k9! ".repeat(980), scope);
+    let text = goat2_host_ports::core::redaction::approval_card_text(
+        host.approval_values(),
+        &"k9! ".repeat(980),
+        scope,
+    );
     assert!(text.ends_with(&format!("… {scope}")) && !text.contains("k9!"));
     assert_eq!(text.chars().count(), 3999);
 }

@@ -403,7 +403,10 @@ pub(super) fn build_cua_approval_request_opened(
         crate::cua::app_names::app_name_with_id(&app.app)
     );
     if let Some(p) = purpose {
-        words.push_str(&format!("\nPurpose: {}", host.redact_card_words(p)));
+        words.push_str(&format!(
+            "\nPurpose: {}",
+            goat2_host_ports::core::redaction::redact_card_words(host.approval_values(), p)
+        ));
     }
     let mut scope = String::new();
     if let Some(m) = minutes {

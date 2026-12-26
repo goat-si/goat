@@ -48,4 +48,9 @@ Approve covers is always on it.
 
 - The new tests in `oversized_payloads`, `tool_output_seal_tests`, `extra_dispatch` and `code_mode` failed before the
   change: arguments ended at byte 512, a secret stayed in them, and the sentence about Approve was gone.
+- The test that an answer runs only the call it was given for held before too, for the fingerprint. It is a guard.
+- On macOS these fail here and on plain `goat2` at `1dd6c5b8b8`: `coordinate_tap_dwells_between_touch_begin_and_end...`,
+  `responsive_capture_saves_png...`, `resolve_thread_upload_roots_allows...`, `startup_context_is_limited...`, and in whole runs
+  `memory_v2_frozen_l1_per_turn_recall...`.
+- `check:ratchets` is red on plain `goat2` at `1dd6c5b8b8` (`host-core-src-lines` 88070 of 88000). This branch adds no line there.
 - NOT RUN: the apps, a real phone, Slack, Linux and Windows, the workspace.

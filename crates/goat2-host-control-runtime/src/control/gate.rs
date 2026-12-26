@@ -702,7 +702,11 @@ fn standing_or_open(
     } else {
         "No person started this run, so an approval counts for this run only. Decline: not in this run."
     };
-    let reason = host.approval_card_text(&policy.detail, choices);
+    let reason = goat2_host_ports::core::redaction::approval_card_text(
+        host.approval_values(),
+        &policy.detail,
+        choices,
+    );
     let mut options = vec![ApprovalOption {
         decision: ApprovalDecision::Accept,
         label: "Approve".to_owned(),

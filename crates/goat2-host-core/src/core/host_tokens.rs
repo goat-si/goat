@@ -129,24 +129,6 @@ impl Host {
         }
     }
 
-    /// An agent's words for an approval card without their secrets. They are removed before the card shortens the words.
-    pub fn redact_card_words(&self, words: &str) -> String {
-        let without_live = self.approval_values().redact(words);
-        crate::auth::redact_client_tokens(&crate::secrets::redact::redact_text(&without_live))
-    }
-
-    /// The text of an approval card: `detail` says what the call does, and `choices` what Approve covers. When both do
-    /// not fit, only `detail` is shortened, after its secrets are removed.
-    pub fn approval_card_text(&self, detail: &str, choices: &str) -> String {
-        const MAX: usize = goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS;
-        let mut detail = self.approval_values().redact(detail);
-        let choices = format!(" {choices}");
-        if detail.chars().count() + choices.chars().count() >= MAX {
-            detail = self.redact_card_words(&detail);
-        }
-        goat2_contracts::text::words_before_tail(&detail, &choices, MAX)
-    }
-
     /// Register a live value for exact-match removal from approval text. The issuer retains the
     /// returned guard until that value is no longer live; empty values are refused.
     pub fn register_approval_value(
