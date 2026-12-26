@@ -50,6 +50,7 @@ mod decisions_tasks;
 mod environment;
 pub(crate) mod event_routines;
 mod handoffs;
+mod image_metadata;
 mod inbox_watch;
 mod long_output;
 mod mailbox;

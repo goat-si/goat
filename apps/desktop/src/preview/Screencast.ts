@@ -15,7 +15,7 @@
 // right before capturePage; captures of one tab run one at a time. v1's SynchronizedRef over the session map is
 // one AsyncLock here.
 import * as path from "node:path";
-import { screenshotClip, type CaptureClip } from "./screenshotClip.ts";
+import { screenshotClip, surfaceMissesViewport, type CaptureClip } from "./screenshotClip.ts";
 import type { EmulatedViewport } from "../screen/ScreenTabEmulate.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { captureWithExponentialBackoff } from "./captureBackoff.ts";
@@ -646,6 +646,9 @@ export const createScreencast = (deps: {
                   cause: new Error("capturePage returned empty PNG bytes"),
                 });
               }
+              const surface = attemptImage;
+              const misses = await surfaceMissesViewport(control.debugger, port, surface.getSize?.(1), () => readPngDimensions(surface.toPNG()));
+              if (misses ?? redaction.hasRects()) attemptImage = await captureViaCdp();
             } catch (capturePageError) {
               if (!isPreviewOperationError(capturePageError)) throw capturePageError;
               // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
@@ -814,19 +817,15 @@ export const createScreencast = (deps: {
         ...(options?.fullPage ? { fullPage: true } : {}),
         ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
-      const rawBacking = image.getSize?.(1) ?? image.getSize?.();
       const native = options?.nativePixels || options?.viewport || options?.fullPage;
-      const rawDpr = options?.viewport?.deviceScaleFactor ?? (rawBacking && rawBacking.width > 0 && metricsCssWidth !== undefined && metricsCssWidth > 0 ? Math.round((rawBacking.width / metricsCssWidth) * 1000) / 1000 : undefined);
       let workingImage = image;
-      let cssWidth = metricsCssWidth ?? 0;
-      let cssHeight = metricsCssHeight ?? 0;
+      let [cssWidth, cssHeight] = [metricsCssWidth ?? 0, metricsCssHeight ?? 0];
       const cropped = options?.region ? cropToRegion(workingImage, options.region, { width: cssWidth, height: cssHeight }, visualViewport) : undefined;
       if (cropped) ({ image: workingImage, cssWidth, cssHeight } = cropped);
       // Byte-budget downscaling below restarts from this (possibly cropped) frame each step.
       const croppedImage = workingImage;
       const dipSize = workingImage.getSize?.();
-      let fallbackPng: Uint8Array | undefined;
-      if (!dipSize) fallbackPng = workingImage.toPNG();
+      let fallbackPng = dipSize ? undefined : workingImage.toPNG();
       let size = workingImage.getSize?.(1) ?? (fallbackPng && readPngDimensions(fallbackPng)) ?? { width: 0, height: 0 };
       if (cssWidth <= 0) cssWidth = dipSize && dipSize.width > 0 ? dipSize.width : size.width;
       if (cssHeight <= 0) cssHeight = dipSize && dipSize.height > 0 ? dipSize.height : size.height;
@@ -889,13 +888,14 @@ export const createScreencast = (deps: {
         }
       }
       const source = cropped?.source(size);
+      const { width: wholeWidth, cssWidth: wholeCssWidth } = source ?? { width: size.width, cssWidth };
       return {
         png,
         width: size.width,
         height: size.height,
         ...(cssWidth > 0 ? { cssWidth } : {}),
         ...(cssHeight > 0 ? { cssHeight } : {}),
-        ...(rawDpr !== undefined ? { dpr: rawDpr } : {}),
+        ...(wholeWidth > 0 && wholeCssWidth > 0 ? { dpr: Math.round((wholeWidth / wholeCssWidth) * 1000) / 1000 } : {}),
         ...(pageScaleFactor !== undefined ? { pageScaleFactor } : {}),
         ...(visualViewport !== undefined ? { visualViewport } : {}),
         ...(source !== undefined ? { source } : {}),

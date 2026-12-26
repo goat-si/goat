@@ -1229,6 +1229,10 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
             "imageRef": "img-shot-1",
             "observationId": "obs-1",
             "regionId": "reg-1",
+            "cssWidth": 4,
+            "cssHeight": 6,
+            "dpr": 2,
+            "pointsPerPixel": {"x": 2.0, "y": 2.0},
             "_observed": ["observed:window_opened:9001"]
         }),
         AppImage {
@@ -1270,6 +1274,9 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
             "width": 2,
             "height": 3,
             "byteLen": png.len(),
+            "cssWidth": 4,
+            "cssHeight": 6,
+            "dpr": 0.5,
         }]),
         "{value}"
     );

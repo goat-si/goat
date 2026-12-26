@@ -613,6 +613,20 @@ async fn pipe_frames_handle_fragmentation_and_disconnect() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn previews_get_a_webgl_backend() {
+    for (os, angle) in [
+        ("macos", "--use-angle=metal"),
+        ("linux", "--use-angle=swiftshader"),
+    ] {
+        assert_eq!(
+            webgl_args(os),
+            ["--use-gl=angle", angle, "--enable-unsafe-swiftshader"]
+        );
+    }
+}
+
 /// Set GOAT2_TEST_CHROME to run this against a real Chrome/Chromium executable.
 #[cfg(unix)]
 #[tokio::test]
@@ -638,7 +652,7 @@ async fn real_browser_capture_when_configured() {
         .await
         .unwrap();
     let html = format!(
-        r#"<!doctype html><style>html,body{{margin:0;height:1234px;background:#181818;color:#ececec;font:16px sans-serif}}main{{padding:32px}}img{{width:1px;height:1px}}</style><main><h1>HTML preview</h1><p>Browser capture and network isolation test.</p></main><img src="http://127.0.0.1:{port}/secret"><script>console.log('rendered',matchMedia('(prefers-color-scheme: dark)').matches,typeof RTCPeerConnection)</script>"#
+        r#"<!doctype html><style>html,body{{margin:0;height:1234px;background:#181818;color:#ececec;font:16px sans-serif}}main{{padding:32px}}img{{width:1px;height:1px}}</style><main><h1>HTML preview</h1><p>Browser capture and network isolation test.</p></main><img src="http://127.0.0.1:{port}/secret"><script>console.log('rendered',matchMedia('(prefers-color-scheme: dark)').matches,typeof RTCPeerConnection);for(const kind of ['webgl','webgl2']){{const gl=document.createElement('canvas').getContext(kind);const p=new Uint8Array(4);if(gl){{gl.clearColor(1,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p)}}console.log(kind,p.join())}}</script>"#
     );
     let capture = capture_html_screenshot(
         &chrome,
@@ -667,6 +681,17 @@ async fn real_browser_capture_when_configured() {
             .iter()
             .any(|m| m.text == "rendered true undefined")
     );
+    for drawn in ["webgl 255,0,255,255", "webgl2 255,0,255,255"] {
+        assert!(
+            capture.console_messages.iter().any(|m| m.text == drawn),
+            "{drawn}: {:?}",
+            capture
+                .console_messages
+                .iter()
+                .map(|m| &m.text)
+                .collect::<Vec<_>>()
+        );
+    }
     assert!(
         timeout(Duration::from_millis(300), listener.accept())
             .await
