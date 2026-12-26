@@ -220,6 +220,48 @@ async fn a_write_without_an_answer_is_unknown_and_names_its_request_id() {
     }
 }
 
+/// The random digits of an id of ours can read as a card number. With a part of it hidden nobody could ask
+/// for the outcome, and the step would run twice.
+#[test]
+fn an_id_of_ours_is_printed_whole_and_a_given_one_without_a_credential() {
+    let failure = Failure::new(UNKNOWN, "No answer", false);
+    let answer: CloudAgentResult =
+        serde_json::from_value(session()["value"]["cloudAgent"].clone()).unwrap();
+    let printed = |output: CliOutput| -> Value { serde_json::from_str(&output.stdout).unwrap() };
+
+    let ours = "cli-cloud-1-5c4111111111411180b0002da80e363f";
+    let id = ShownId::whole(ours.to_owned());
+    assert_eq!(
+        printed(failed(&failure, Some(&id), true))["requestId"],
+        ours
+    );
+    assert_eq!(
+        printed(succeeded(&answer, Some(&id), true))["requestId"],
+        ours
+    );
+    let text = failed(&failure, Some(&id), false).stderr;
+    assert!(text.contains(&format!("--request-id {ours} ")), "{text}");
+
+    // The same id given back, and one that holds a credential: the person has it, so it is only pointed at.
+    let planted = format!("ghp_{}", "a1B2".repeat(9));
+    for given in [ours, planted.as_str()] {
+        let id = ShownId::given(given);
+        let text = failed(&failure, Some(&id), false).stderr;
+        assert!(
+            text.contains("with the --request-id you gave asks"),
+            "{text}"
+        );
+        let outputs = [
+            text,
+            failed(&failure, Some(&id), true).stdout,
+            succeeded(&answer, Some(&id), true).stdout,
+        ];
+        assert!(outputs.iter().all(|text| !text.contains(given)));
+    }
+    let plain = failed(&failure, Some(&ShownId::given("r-1")), false).stderr;
+    assert!(plain.contains("--request-id r-1 "), "{plain}");
+}
+
 #[tokio::test]
 async fn a_read_without_an_answer_is_a_plain_error() {
     let (output, _) = against(Host::Closes, "cloud status s-1", true).await;
