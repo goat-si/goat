@@ -463,6 +463,78 @@ fn imaging_mask_lock_and_real_pixel_alpha_verification() {
     assert!(imaging::verify_alpha(&transparent).unwrap());
 }
 
+fn png_chunk(chunk_type: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    let mut out = Vec::with_capacity(12 + data.len());
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&(!crc).to_be_bytes());
+    out
+}
+
+fn make_crafted_png_ihdr_bomb(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::from(&b"\x89PNG\r\n\x1a\n"[..]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 0, 0, 0, 0]); // 8-bit grayscale
+    out.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+    out.extend_from_slice(&png_chunk(b"IEND", &[]));
+    out
+}
+
+#[test]
+fn imaging_rejects_oversized_dimension_and_pixel_bomb_images() {
+    // 16385x1 is a tiny valid PNG on disk (~100 B) that exceeds MAX_DECODE_DIMENSION (16384).
+    let over_width = make_rgba_png(16_385, 1, [10, 20, 30, 255]);
+    assert!(
+        imaging::verify_alpha(&over_width).is_err(),
+        "verify_alpha must reject images exceeding max decode width"
+    );
+    assert!(
+        imaging::compress_reference_image(&over_width, "image/png", 1024 * 1024, 1024).is_err(),
+        "compress_reference_image must reject images exceeding max decode width"
+    );
+    let ok_small = make_rgba_png(4, 4, [10, 20, 30, 255]);
+    assert!(
+        imaging::preserve_outside_mask_sync(&ok_small, &over_width, &ok_small).is_err(),
+        "preserve_outside_mask_sync must reject oversized edited image"
+    );
+    assert!(
+        imaging::preserve_outside_mask_sync(&ok_small, &ok_small, &over_width).is_err(),
+        "preserve_outside_mask_sync must reject oversized mask image"
+    );
+
+    // Crafted 65535x65535 PNG header bomb must be rejected by decoder limits without allocating.
+    assert_eq!(imaging::image_dimensions(&over_width), Some((16_385, 1)));
+    let bomb = make_crafted_png_ihdr_bomb(65_535, 65_535);
+    let err = imaging::verify_alpha(&bomb).unwrap_err();
+    let msg = err.to_string().to_ascii_lowercase();
+    assert!(
+        msg.contains("limit") || msg.contains("dimension") || msg.contains("exceed"),
+        "expected limit error for pixel bomb, got: {msg}"
+    );
+
+    // 16384x4096 8-bit grayscale = 64 MiB raw (< 128 MiB max_alloc), but 67 MP (> 32 MiP cap,
+    // which would expand to 256 MiB in RGBA8); must also be rejected before decoding.
+    let gray_bomb = make_crafted_png_ihdr_bomb(16_384, 4_096);
+    assert!(
+        imaging::decode_image_bounded(&gray_bomb).is_err(),
+        "pixel count above MAX_DECODE_PIXELS must be rejected even for 1-bpp grayscale"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn input_reader_blocks_symlinks_and_hashes_original_bytes() {
