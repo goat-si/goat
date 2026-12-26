@@ -218,7 +218,7 @@ internal fun SettingsScopeMenuButton(
         ) {
             Icon(
                 imageVector = Icons.Outlined.FilterList,
-                contentDescription = SettingsScopeFilter.A11Y,
+                contentDescription = localizedSettingsText(SettingsScopeFilter.A11Y),
                 tint = colors.foreground,
             )
         }
@@ -355,6 +355,7 @@ private fun ScopeProjectsPanel(
 
 @Composable
 private fun ScopeSubmenuEntryRow(label: String, onClick: () -> Unit) {
+    val submenu = localizedSettingsText("Submenu")
     val colors = GoatTheme.colors
     DropdownMenuItem(
         text = {
@@ -369,7 +370,7 @@ private fun ScopeSubmenuEntryRow(label: String, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics { stateDescription = "Submenu" },
+            .semantics { stateDescription = submenu },
         trailingIcon = {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
