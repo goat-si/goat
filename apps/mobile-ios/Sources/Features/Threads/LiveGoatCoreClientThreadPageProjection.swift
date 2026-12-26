@@ -340,7 +340,10 @@ extension LiveGoatCoreClientProjections {
             if let idx = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) { messages[idx] = messages[idx].replacing(body: override, isStreaming: true) }
             else if !covered, !trimmed.isEmpty { messages.append(ThreadMessageItem(id: "streaming-tail", role: .assistant, authorLabel: "GOAT", body: override, timestampLabel: "", isStreaming: true, localTime: .now)) }
         }
-        return (messages.markingSteers(from: rawEntries).markingRequests(from: rawEntries), maxSeq, hasOpenRun, sawRunLifecycle)
+        return (
+            messages.markingSteers(from: rawEntries).markingRequests(from: rawEntries).markingQuotes(from: rawEntries),
+            maxSeq, hasOpenRun, sawRunLifecycle
+        )
     }
 
     private static let ignoredLogLineTypes: Set<String> = [

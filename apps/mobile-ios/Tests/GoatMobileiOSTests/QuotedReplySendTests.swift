@@ -120,10 +120,11 @@ final class QuotedReplySendTests: XCTestCase {
     }
 
     /// An old message can quote more than a selection may hold.
-    func testAQuoteThatIsTooLongKeepsItsExcerpt() {
+    func testAQuoteThatIsTooLongKeepsItsExcerpt() throws {
         let long = GoatQuotedMessage(excerpt: "Fixed the login.", selectedText: String(repeating: "word ", count: 2_000))
         let saved = long.json.flatMap { GoatQuotedMessage(json: $0) }
         XCTAssertEqual(saved?.excerpt, "Fixed the login.")
+        try requireSharedCore()
         XCTAssertNil(saved?.selectedText)
     }
 
@@ -286,6 +287,7 @@ final class QuotedReplySendTests: XCTestCase {
     }
 
     func testAnOldMessageKeepsItsQuotedTextAboveTheChangedWords() async throws {
+        try requireSharedCore()
         let edited = try await edit(["text": "> **Fixed** the login.\n> See the log.\n\nWhy?"], knowsQuotes: true)
         XCTAssertEqual(edited.shown, "Why?")
         XCTAssertEqual(edited.sent["newText"] as? String, "> **Fixed** the login.\n> See the log.\n\nWhy now?")

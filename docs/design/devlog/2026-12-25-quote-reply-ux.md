@@ -176,6 +176,17 @@ rendered without a device. Also not run: the full iOS suite after the merges, Ta
 Release builds, and CI jobs behind labels.
 
 ## Found while building
+- **iOS tests on a Mac (2026-12-26).** Eight quoted-reply tests failed in `swift test` at 8bb2f7c8a7. Two of them had found a
+  product bug. `projectThreadPageLocal` did not call `markingQuotes`, so a thread page lost its quotes and showed the block for
+  the model. The iOS app uses that projector when the Rust projection fails. It now marks quotes as the Rust path does.
+  The other six check the excerpt, the split of old messages and the length limit, which only the Rust core has. On a Mac without
+  the core they run their other assertions and then skip (`requireSharedCore`). An iOS build never skips them.
+  Results on macOS: `swift test --filter QuotedReply` ran 44 tests with 6 skipped and 0 failures. The code review
+  (gpt-6.1-terra) found nothing.
+  The full `swift test` with the same skips went from 10 failed tests at 8bb2f7c8a7 to 2. Both also fail there
+  (`LiveBlindSpotBuild6QAFixesTests` testBug2, `SavedThreadsTests` testThreadsThatTheFirstAnswerLeftOut).
+  NOT RUN on the Mac used: seven tests that send a mouse click to a window. Two of them hang in that click there, one also in runs from before this change.
+  NOT RUN: the local projector on iOS with the core linked, because nothing forces the Rust projection to fail there.
 - The bot chat's own reply chip is gone. Threads and bot chat use the same block and the same draft.
 - Tailwind scans only the files in `apps/web/v1-lift-manifest.json`, so the block's muted colour did not apply until
   `QuoteBlock.tsx` was listed there. `check-web-flat` guards this.
@@ -183,6 +194,8 @@ Release builds, and CI jobs behind labels.
   the web shows and follows such a quote.
 
 ## Open Gaps
+- A person's own words after a typed blank line and `<quoted_message ` are cut when the engine's copy of that message is shown
+  (`GoatQuoteLog.Facts.words`). The iOS page, feed and bot chat share this rule. Found in review on 2026-12-26, not fixed.
 - `BotChat.tsx` has 999 lines and the limit is 1,000, so B4 moves code out of it first (F17).
 - An oversized `user.notified` text is cut without a blob, so its full original cannot be recovered (F18).
 - Older clients show no quote for a structured message, and a downgraded host delivers a queued one without it (F22).
