@@ -6,8 +6,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
@@ -36,9 +38,13 @@ internal class GoatBotDrafts(
     /** The box and the stored words when they last agreed. Other stored words come from another screen of the same chat. */
     private var agreed = Words("", null)
 
+    private var agreedQuote: QuotedMessage? = null
+
     private val GoatBotFullUiState.words: Words get() = Words(composerText, composerTarget.takeIf { composerText.isNotEmpty() })
 
     fun textOf(key: String): String = store.get(key).draftText
+
+    private fun quoteOf(key: String): QuotedMessage? = store.get(key).quote
 
     /** [next] with the words of the chat it shows, when that is another chat than in [prev]. */
     fun follow(prev: GoatBotFullUiState, next: GoatBotFullUiState): GoatBotFullUiState {
@@ -47,26 +53,29 @@ internal class GoatBotDrafts(
         if (from == to) {
             // The change of a queued message ended, so the draft from before it is back.
             val endsEdit = prev.editingQueuedId != null && next.editingQueuedId == null && next.composerText.isEmpty()
-            return if (endsEdit) next.copy(composerText = textOf(to), composerTarget = targetOf(to)) else next
+            return if (endsEdit) next.copy(composerText = textOf(to), composerTarget = targetOf(to), composerQuote = quoteOf(to)) else next
         }
         // Words typed before the chat was known, or before its tab was, go on in it.
-        val hasWork = next.composerText.isNotEmpty() || next.attachments.isNotEmpty() || next.editingQueuedId != null
+        val hasWork = next.composerText.isNotEmpty() || next.attachments.isNotEmpty() || next.composerQuote != null || next.editingQueuedId != null
         if (hasWork && prev.snapshot.isSameChatAs(next.snapshot)) {
             val stored = textOf(to)
-            if (next.editingQueuedId != null || stored.isBlank() || stored == next.composerText) return next
+            if (next.editingQueuedId != null || stored.isBlank() || stored == next.composerText) return next.copy(composerQuote = next.composerQuote ?: quoteOf(to))
             // The chat has unsent words from earlier, so both stay.
             return next.copy(
-                composerText = joined(stored, next.composerText),
+                composerText = joined(stored, beside(quoteOf(to), next.composerQuote, next.composerText)),
                 composerTarget = next.composerTarget ?: targetOf(to),
+                composerQuote = quoteOf(to) ?: next.composerQuote,
                 attachments = (attachments[to].orEmpty() + next.attachments).distinctBy { it.id },
             )
         }
         return next.copy(
             composerText = textOf(to),
             composerTarget = targetOf(to),
+            composerQuote = quoteOf(to),
             attachments = attachments[to].orEmpty(),
             editingQueuedId = null,
             editingQueuedThreadId = null,
+            editingQueuedQuote = null,
         )
     }
 
@@ -79,6 +88,11 @@ internal class GoatBotDrafts(
             moved[left] = key
         }
         moved.remove(key)
+        if (key != openKey) agreedQuote = quoteOf(key)
+        if (state.composerQuote != agreedQuote) {
+            agreedQuote = state.composerQuote
+            writeQuote(key, agreedQuote)
+        }
         if (state.editingQueuedId == null) {
             if (key != openKey) agreed = stored(key)
             // A box nobody changed is not written, or it would undo what another screen of this chat just saved.
@@ -99,14 +113,40 @@ internal class GoatBotDrafts(
     }
 
     /** Puts [text] of a message that was taken back into the box of its chat, or beside its draft when another chat is open by now. */
-    fun giveBack(key: String?, text: String, target: GoatBotComposerTarget?) {
+    fun giveBack(key: String?, text: String, target: GoatBotComposerTarget?, quote: QuotedMessage? = null) {
         var isShown = false
         update { state ->
             isShown = key == null || (isOf(key, state) && state.editingQueuedId == null)
             if (!isShown) state
-            else state.copy(composerText = joined(state.composerText, text), composerTarget = target ?: state.composerTarget, actionErrorMessage = null)
+            else state.copy(
+                composerText = joined(state.composerText, beside(state.composerQuote, quote, text)), composerTarget = target ?: state.composerTarget,
+                composerQuote = state.composerQuote ?: quote, actionErrorMessage = null,
+            )
         }
-        if (!isShown && key != null) newestKey(key).let { write(it, Words(joined(textOf(it), text), target ?: targetOf(it))) }
+        if (!isShown && key != null) newestKey(key).let {
+            val kept = quoteOf(it)
+            write(it, Words(joined(textOf(it), beside(kept, quote, text)), target ?: targetOf(it)))
+            writeQuote(it, kept ?: quote)
+        }
+    }
+
+    /** A box holds one quote. When it has another one by now, the quote of [text] is written above it. */
+    private fun beside(kept: QuotedMessage?, quote: QuotedMessage?, text: String): String =
+        if (kept == null || kept == quote) text else QuotedReplies.written(quote, text)
+
+    /** The message of [key] went out with [sent]. A quote chosen since then belongs to the next message. */
+    fun dropQuote(key: String?, sent: QuotedMessage?) {
+        if (sent == null) return
+        var isShown = false
+        update { state ->
+            isShown = key == null || isOf(key, state)
+            if (isShown && state.composerQuote == sent) state.copy(composerQuote = null) else state
+        }
+        if (!isShown && key != null) newestKey(key).let { if (quoteOf(it) == sent) writeQuote(it, null) }
+    }
+
+    private fun writeQuote(key: String, quote: QuotedMessage?) {
+        if (quoteOf(key) != quote) store.mutate(key) { it.copy(quote = quote) }
     }
 
     /**
@@ -139,6 +179,7 @@ internal class GoatBotDrafts(
 
     private fun forget(key: String) {
         write(key, Words("", null))
+        writeQuote(key, null)
         attachments.remove(key)
     }
 
@@ -164,13 +205,16 @@ internal class GoatBotDrafts(
         openKey = key
         following?.cancel()
         following = scope.launch {
-            store.observe(key).map { it.draftText to it.recipient }.distinctUntilChanged().collect {
+            store.observe(key).map { Triple(it.draftText, it.recipient, it.quote) }.distinctUntilChanged().collect {
                 val now = stored(key)
+                val quote = quoteOf(key)
                 val box = agreed
-                if (now == box) return@collect
+                val boxQuote = agreedQuote
+                if (now == box && quote == boxQuote) return@collect
                 update { state ->
-                    if (state.snapshot?.draftKey != key || state.editingQueuedId != null || state.words != box) state
-                    else state.copy(composerText = now.text, composerTarget = now.target)
+                    if (state.snapshot?.draftKey != key || state.editingQueuedId != null) return@update state
+                    val read = if (now == box || state.words != box) state else state.copy(composerText = now.text, composerTarget = now.target)
+                    if (quote == boxQuote || state.composerQuote != boxQuote) read else read.copy(composerQuote = quote)
                 }
             }
         }

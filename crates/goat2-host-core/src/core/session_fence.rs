@@ -13,8 +13,8 @@ use tokio::sync::oneshot;
 use super::Host;
 use super::actor::Msg;
 use crate::projects::vault_fence::{
-    self, FenceUnavailable, FenceWatch, SessionFence, SessionFenceState, SessionInput, VaultFence,
-    ended_by, is_enforced, needs_restart,
+    self, FenceStatus, FenceUnavailable, FenceWatch, SessionFence, SessionFenceState, SessionInput,
+    VaultFence, ended_by, is_enforced, needs_restart, session_status,
 };
 
 /// Keeps everything from starting behind the fence while an update switches links.
@@ -33,6 +33,8 @@ pub fn switch_is_done() {
 
 /// Most threads looked at above one, in case they form a ring.
 const MOST_ABOVE: usize = 32;
+/// As many as the contract allows.
+const MOST_GAPS: usize = 32;
 const STARTED_BY_FENCED: &str = "The Vault fence is on, and an agent behind it started this thread. So the thread has to run behind it too, which works \
      with Codex in full access. Choose those, or turn the Vault fence off";
 
@@ -374,5 +376,55 @@ impl Host {
         let generation = runtime.process_generation;
         let asked = tokio::task::spawn_blocking(move || is_enforced(&started.state, generation));
         is_on && asked.await.unwrap_or(false)
+    }
+
+    /// What the windows of this host show about the fence. None where it cannot be turned on.
+    pub async fn vault_fence_status(&self) -> Option<goat2_contracts::VaultFenceHostStatus> {
+        if !vault_fence::is_offered() {
+            return None;
+        }
+        let mut status = goat2_contracts::VaultFenceHostStatus::default();
+        if !self.inner.settings.get().vault_fence_enabled {
+            return Some(status);
+        }
+        let sessions: Vec<(ThreadId, Option<StartedFence>, u64)> = (self.sessions_table().lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .filter_map(|thread| {
+                let now = self.runtime_of(thread).filter(|now| now.session_alive)?;
+                let fence = now.vault_fence.map(|fence| *fence);
+                Some((thread.clone(), fence, now.process_generation))
+            })
+            .collect();
+        let store = self.inner.store.clone();
+        let asked = tokio::task::spawn_blocking(move || {
+            for (thread_id, started, generation) in sessions {
+                // It started while the setting was off, and goes on without the fence until it starts again.
+                let before = FenceStatus::Unavailable {
+                    reason: FenceUnavailable::ModeChanged,
+                };
+                let now = started.map_or(before, |fence| session_status(&fence.state, generation));
+                match now {
+                    FenceStatus::Enforced => status.enforced += 1,
+                    FenceStatus::Unavailable { reason }
+                        if status.not_enforced.len() < MOST_GAPS =>
+                    {
+                        let message = reason.remediation().to_owned();
+                        let title = store.card(&thread_id).map(|card| card.title);
+                        status.not_enforced.push(goat2_contracts::VaultFenceGap {
+                            thread_id,
+                            title: title.unwrap_or_default(),
+                            message,
+                        });
+                    }
+                    FenceStatus::Unavailable { .. } | FenceStatus::Bypassed => {}
+                }
+            }
+            status
+                .not_enforced
+                .sort_by(|a, b| a.thread_id.as_str().cmp(b.thread_id.as_str()));
+            status
+        });
+        asked.await.ok()
     }
 }

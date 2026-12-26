@@ -619,6 +619,7 @@ async fn post_inner(
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     let input = match goat2_host_core::core::commands::handle(&s.host, frame).await {
         Ok(CommandValue {

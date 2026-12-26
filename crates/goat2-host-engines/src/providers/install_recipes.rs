@@ -34,6 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
+use goat2_engine_api::vault_fence::HostFolder;
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Semaphore, mpsc, watch};
 
@@ -518,22 +519,12 @@ impl RecipeInstalls {
         let operation_id = uuid::Uuid::new_v4().to_string();
         // A private folder for this install (the downloaded vendor script), removed by this host
         // when the install ends however it ends; the script gets it as its first argument.
-        let work = std::env::temp_dir().join(format!("goat2-install-{operation_id}"));
-        {
-            #[cfg_attr(not(unix), allow(unused_mut))]
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.create(&work).map_err(|e| {
-                format!(
-                    "Could not start the {} installer: {e}.",
-                    recipe.display_name
-                )
-            })?;
-        }
+        let work = HostFolder::new("goat2-install-").map_err(|e| {
+            format!(
+                "Could not start the {} installer: {e}.",
+                recipe.display_name
+            )
+        })?;
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.running
             .lock()
@@ -602,7 +593,7 @@ struct Run {
     program: PathBuf,
     args: Vec<String>,
     repair_prefix: Option<PathBuf>,
-    work: PathBuf,
+    work: HostFolder,
     timeout: Duration,
     cancel: watch::Receiver<bool>,
     updates: mpsc::UnboundedSender<ProviderInstallState>,
@@ -644,7 +635,7 @@ impl Run {
             .next()
             .is_none();
         let ended = self.run(installs, state, first_message).await;
-        let _ = std::fs::remove_dir_all(&self.work);
+        let _ = std::fs::remove_dir_all(self.work.path());
         match ended {
             Ended::Cancelled => state(
                 ProviderInstallPhase::Cancelled,
@@ -787,7 +778,7 @@ impl Run {
         {
             let mut ps_args = self.args.clone();
             if ps_args.len() >= 2 && ps_args[ps_args.len() - 2] == "-File" {
-                let wrapper = self.work.join("wrapper.ps1");
+                let wrapper = self.work.path().join("wrapper.ps1");
                 if let Err(e) = std::fs::write(&wrapper, &ps_args[ps_args.len() - 1]) {
                     return Ended::NotStarted(e.to_string());
                 }
@@ -797,7 +788,7 @@ impl Run {
             command
                 .args(&ps_args)
                 .arg("-WorkDir")
-                .arg(&self.work)
+                .arg(self.work.path())
                 .arg("-RepairPrefix")
                 .arg(&repair)
                 .arg("-AfterStop")
@@ -811,7 +802,7 @@ impl Run {
         command
             .args(&self.args)
             .arg("goat2-install")
-            .arg(&self.work)
+            .arg(self.work.path())
             .arg(repair)
             .arg(after_stop);
         command

@@ -124,8 +124,6 @@
   "settings.memory.editor.conflictChangedTitle": "Auf einem anderen Gerät geändert, während du bearbeitet hast",
   "settings.memory.editor.conflictDeletedBody": "Diese Seite wurde entfernt, während du sie bearbeitet hast. Behalte deine Änderungen, um sie neu zu erstellen, oder brich ab.",
   "settings.memory.editor.conflictDeletedTitle": "Auf einem anderen Gerät gelöscht, während du bearbeitet hast",
-  "settings.memory.editor.discardChanges": "Änderungen verwerfen",
-  "settings.memory.editor.discardPrompt": "Du hast ungespeicherte Änderungen. Änderungen verwerfen und {path} öffnen?",
   "settings.memory.editor.done": "Fertig",
   "settings.memory.editor.editing": "Bearbeiten von {path}",
   "settings.memory.editor.keepEditing": "Weiter bearbeiten",

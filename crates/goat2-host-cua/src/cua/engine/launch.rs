@@ -266,12 +266,19 @@ impl CuaAppEngine {
             let Inner {
                 bound: bound_map,
                 cell_trackers,
+                foreign,
                 ..
             } = inner;
             let bound = bound_map
                 .get_mut(&key)
                 .ok_or_else(super::errors_redaction::not_bound)?;
             bound.apply_input_guard_policy(Some(strict_guards));
+            foreign.check(
+                &ctx.thread,
+                bound,
+                "invoke_menu",
+                args.as_object().unwrap_or(&empty),
+            )?;
             let tracker = cell_trackers.entry(tracker_key).or_default();
             tracker.clipboard.observe(self.pasteboard.change_count());
             let path =

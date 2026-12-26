@@ -479,7 +479,7 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
     // 3. Running + draft content + stopping -> Stop ONLY
     const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
     const cardsSubId = cardsSub?.type === "subscribe_cards" ? cardsSub.subId : "";
-    act(() => {
+    await act(async () => {
       transport.emit({
         type: "card_changed",
         subId: cardsSubId,
@@ -491,12 +491,14 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
           runStop: { runId: "run-2", requestedAt: "2026-11-30T10:01:10Z", background: false },
         } as Partial<ThreadCard>),
       });
+      // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+      await new Promise((resolve) => setTimeout(resolve, 170));
     });
     expect(stoppingButton()).not.toBeNull();
     expect(sendButton()).toBeNull();
 
     // 4. Running + draft content + unresponsive stop -> clickable Retry Stop ONLY (never Send)
-    act(() => {
+    await act(async () => {
       transport.emit({
         type: "card_changed",
         subId: cardsSubId,
@@ -513,6 +515,8 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
           },
         } as Partial<ThreadCard>),
       });
+      // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+      await new Promise((resolve) => setTimeout(resolve, 170));
     });
     const retryStop = stopButton();
     expect(retryStop).not.toBeNull();

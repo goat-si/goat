@@ -136,7 +136,8 @@ struct ThreadQueueStripView: View {
         )
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedMessage(locale) : ThreadUserMessageText.plain(input.text))
+                if let quote = input.quotedText.quote { GoatQueuedQuoteView(quote: quote) }
+                Text(input.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedMessage(locale) : ThreadUserMessageText.plain(input.quotedText.body))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
@@ -190,7 +191,8 @@ struct ThreadQueueStripView: View {
         }()
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedAttachment(locale) : ThreadUserMessageText.plain(entry.text))
+                if let quote = entry.quotedText.quote { GoatQueuedQuoteView(quote: quote) }
+                Text(entry.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedAttachment(locale) : ThreadUserMessageText.plain(entry.quotedText.body))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)

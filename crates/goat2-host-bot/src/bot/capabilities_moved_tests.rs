@@ -131,6 +131,7 @@ async fn delegated_local_worker_history_predicate_is_strictly_fail_closed() {
                 request_hash: None,
                 starts_run: true,
                 model_override: None,
+                quoted_message: None,
             })],
         )
         .unwrap();
@@ -145,6 +146,7 @@ async fn delegated_local_worker_history_predicate_is_strictly_fail_closed() {
             sender_thread_id: sender,
             creation_source: Some(CreationSource::Mcp),
             model_override: None,
+            quoted_message: None,
         }
     };
 

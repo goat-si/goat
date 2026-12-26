@@ -453,6 +453,7 @@ async fn always_allow_persists_for_person_runs_across_mode_changes() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -497,6 +498,7 @@ async fn always_allow_persists_for_person_runs_across_mode_changes() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -638,6 +640,7 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

@@ -364,7 +364,7 @@ describe("PullsScreen (Chromium browser)", () => {
       // Second Escape leaves Pulls via history.back() back to Bots mode.
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       await expect.poll(() => store.get().mode).toBe("bots");
-      await expect.poll(() => mount.querySelector('[data-bot-row="main"]')).not.toBeNull();
+      await expect.poll(() => mount.querySelector('[data-tile="main"], [data-bot-row="main"]')).not.toBeNull();
       mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
       await page.getByRole("button", { name: "Filter pull requests" }).click();
       await page.getByRole("combobox", { name: "Author" }).click();

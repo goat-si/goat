@@ -93,6 +93,7 @@ async fn send_input(host: &Host, thread: &ThreadId, label: &str) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

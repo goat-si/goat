@@ -592,6 +592,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn origin_report_catalog_advertises_4000_utf16_summary_limit() {
+        let tool = entry("origin.report").expect("origin.report is listed");
+        let desc = tool["description"].as_str().expect("description");
+        assert!(
+            desc.contains("4000") && desc.contains("UTF-16"),
+            "origin.report description must advertise the 4000 UTF-16 char limit: {desc}"
+        );
+        let summary = &tool["inputSchema"]["properties"]["summary"];
+        assert_eq!(summary["type"], "string");
+        assert_eq!(summary["minLength"], 1);
+        assert_eq!(summary["maxLength"], 4000);
+        let summary_desc = summary["description"]
+            .as_str()
+            .expect("summary description");
+        assert!(
+            summary_desc.contains("4000") && summary_desc.contains("UTF-16"),
+            "origin.report summary schema description must advertise 4000 UTF-16 limit: {summary_desc}"
+        );
+        let guide = tool["guide"].as_str().expect("guide");
+        assert!(
+            guide.contains("4000") && guide.contains("UTF-16"),
+            "origin.report guide must advertise 4000 UTF-16 limit: {guide}"
+        );
+    }
+
     /// R1-L2: project.read/create/update output schemas stay typed contracts after the Antigravity
     /// 8 KiB compaction: every `Project` field, its required set, and a type on every field.
     #[test]

@@ -11,6 +11,7 @@
 use super::profile_lock::{ProfileLock, probe_devtools_active_port};
 use super::stability::WsInstanceGuard;
 use super::transport::{CdpConnection, CdpError, CdpEvents};
+use goat2_engine_api::vault_fence::HostFolder;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -238,7 +239,8 @@ pub(crate) struct BrowserProcess {
     pid: Option<u32>,
     reaped: bool,
     profile_lock: Option<ProfileLock>,
-    profile_dir: PathBuf,
+    /// None once its removal began.
+    profile_dir: Option<HostFolder>,
 }
 
 /// How long a profile folder removal is retried after the kill (async shutdown and drop thread).
@@ -254,9 +256,9 @@ fn remove_profile_dir_once(dir: &Path) -> bool {
 }
 
 /// Retries removing `dir` until it is gone or the budget ends (blocking; a thread of its own).
-fn remove_profile_dir_blocking(dir: &Path) {
+fn remove_profile_dir_blocking(folder: &HostFolder) {
     let removal_by = std::time::Instant::now() + PROFILE_REMOVAL_BUDGET;
-    while !remove_profile_dir_once(dir) {
+    while !remove_profile_dir_once(folder.path()) {
         if std::time::Instant::now() >= removal_by {
             // The folder holds browsing data: say it stayed (never where, the path names the user).
             tracing::warn!("direct CDP: a browser profile folder could not be removed");
@@ -274,22 +276,11 @@ impl std::fmt::Debug for BrowserProcess {
     }
 }
 
-fn new_profile_dir() -> std::io::Result<PathBuf> {
-    use rand::RngCore;
-    let dir = std::env::temp_dir().join(format!("goat2-cdp-{:016x}", rand::rng().next_u64()));
-    // Only Unix narrows the mode; elsewhere the builder is used as made.
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir)?;
-    Ok(dir)
-}
-
 impl BrowserProcess {
+    fn profile_path(&self) -> &Path {
+        (self.profile_dir.as_ref()).map_or(Path::new(""), HostFolder::path)
+    }
+
     /// Starts the browser and opens its DevTools connection before `deadline`.
     #[cfg(all(test, any(target_os = "linux", windows)))]
     pub(crate) async fn launch(
@@ -305,17 +296,14 @@ impl BrowserProcess {
         deadline: Instant,
         ws_guard: WsInstanceGuard,
     ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
-        let profile_dir = new_profile_dir().map_err(|_| LaunchError::Spawn)?;
-        let profile_lock = match ProfileLock::acquire(&profile_dir, Duration::from_secs(60)) {
+        let profile_dir = HostFolder::new("goat2-cdp-").map_err(|_| LaunchError::Spawn)?;
+        let profile_lock = match ProfileLock::acquire(profile_dir.path(), Duration::from_secs(60)) {
             Ok(lock) => lock,
-            Err(_) => {
-                let _ = std::fs::remove_dir_all(&profile_dir);
-                return Err(LaunchError::Spawn);
-            }
+            Err(_) => return Err(LaunchError::Spawn),
         };
         let mut command = browser_command(spec);
         command
-            .args(launch_args(spec, &profile_dir))
+            .args(launch_args(spec, profile_dir.path()))
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -336,10 +324,7 @@ impl BrowserProcess {
         });
         let (child, tree) = match spawned {
             Ok(spawned) => spawned,
-            Err(_) => {
-                let _ = std::fs::remove_dir_all(&profile_dir);
-                return Err(LaunchError::Spawn);
-            }
+            Err(_) => return Err(LaunchError::Spawn),
         };
         let mut process = Self {
             pid: child.id(),
@@ -347,7 +332,7 @@ impl BrowserProcess {
             tree,
             reaped: false,
             profile_lock: Some(profile_lock),
-            profile_dir,
+            profile_dir: Some(profile_dir),
         };
         #[cfg(unix)]
         if !spec.by_pipe {
@@ -394,7 +379,7 @@ impl BrowserProcess {
             Ok(Some(url)) => (url, deadline),
             Ok(None) => {
                 if let Some(active_url) =
-                    probe_devtools_active_port(&process.profile_dir, Duration::from_millis(500))
+                    probe_devtools_active_port(process.profile_path(), Duration::from_millis(500))
                         .await
                 {
                     (
@@ -407,7 +392,7 @@ impl BrowserProcess {
             }
             Err(_) => {
                 if let Some(active_url) =
-                    probe_devtools_active_port(&process.profile_dir, Duration::from_millis(500))
+                    probe_devtools_active_port(process.profile_path(), Duration::from_millis(500))
                         .await
                 {
                     (
@@ -476,8 +461,9 @@ impl BrowserProcess {
         // Release lockfile before profile directory removal.
         drop(self.profile_lock.take());
         // Taken, so the drop that follows has nothing left to remove.
-        let dir = std::mem::take(&mut self.profile_dir);
-        let _ = tokio::task::spawn_blocking(move || remove_profile_dir_blocking(&dir)).await;
+        if let Some(folder) = self.profile_dir.take() {
+            let _ = tokio::task::spawn_blocking(move || remove_profile_dir_blocking(&folder)).await;
+        }
     }
 }
 
@@ -485,18 +471,14 @@ impl Drop for BrowserProcess {
     fn drop(&mut self) {
         self.kill_now();
         drop(self.profile_lock.take());
-        if self.profile_dir.as_os_str().is_empty() {
+        let Some(folder) = self.profile_dir.take() else {
             return;
-        }
-        // Off the async runtime: Windows keeps the files locked until the killed tree has exited.
-        let dir = std::mem::take(&mut self.profile_dir);
-        let fallback = dir.clone();
-        let spawned = std::thread::Builder::new()
+        };
+        // Off the async runtime: Windows keeps the files locked until the killed tree has exited. Without a thread the folder
+        // itself tries once.
+        let _ = std::thread::Builder::new()
             .name("goat2-cdp-profile-removal".to_owned())
-            .spawn(move || remove_profile_dir_blocking(&dir));
-        if spawned.is_err() && !remove_profile_dir_once(&fallback) {
-            tracing::warn!("direct CDP: a browser profile folder could not be removed");
-        }
+            .spawn(move || remove_profile_dir_blocking(&folder));
     }
 }
 

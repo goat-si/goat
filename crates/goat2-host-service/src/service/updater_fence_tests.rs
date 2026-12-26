@@ -410,3 +410,74 @@ fn fences_are_never_reused_and_old_ones_are_swept() {
     assert!(b.exists(), "a recent revoked fence stays");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn stale_fences_older_than_two_hours_are_swept() {
+    let dir = scratch("stale-2h");
+    let stale_revoked = fence_path_at(&dir, 200, 1_000, 1);
+    let stale_commit = fence_path_at(&dir, 200, 2_000, 2);
+    let mid_revoked = fence_path_at(&dir, 200, 3_000, 3);
+    let fresh_commit = fence_path_at(&dir, 200, 4_000, 4);
+
+    assert_eq!(revoke(&stale_revoked), FenceState::Revoked);
+    commit(&stale_commit).unwrap();
+    assert_eq!(revoke(&mid_revoked), FenceState::Revoked);
+    commit(&fresh_commit).unwrap();
+
+    let now = std::time::SystemTime::now();
+    // > FENCE_KEEP (2h): revoked fence is swept.
+    std::fs::File::options()
+        .write(true)
+        .open(&stale_revoked)
+        .unwrap()
+        .set_modified(now - FENCE_KEEP - Duration::from_secs(60))
+        .unwrap();
+    // > COMMIT_FENCE_KEEP (60m) and < FENCE_KEEP (2h): commit fence is swept, revoked fence stays.
+    let seventy_five_min_ago = now - COMMIT_FENCE_KEEP - Duration::from_secs(15 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&stale_commit)
+        .unwrap()
+        .set_modified(seventy_five_min_ago)
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&mid_revoked)
+        .unwrap()
+        .set_modified(seventy_five_min_ago)
+        .unwrap();
+    // < COMMIT_FENCE_KEEP (30m): commit fence stays.
+    std::fs::File::options()
+        .write(true)
+        .open(&fresh_commit)
+        .unwrap()
+        .set_modified(now - Duration::from_secs(30 * 60))
+        .unwrap();
+
+    #[cfg(unix)]
+    let (outside, symlink_fence) = {
+        let outside = dir.join("outside.txt");
+        std::fs::write(&outside, "commit").unwrap();
+        let sym = dir.join("server-update-999-1-1.fence");
+        std::os::unix::fs::symlink(&outside, &sym).unwrap();
+        (outside, sym)
+    };
+
+    sweep_fences(&dir, now);
+    assert!(!stale_revoked.exists(), "a >2h revoked fence must be swept");
+    assert!(!stale_commit.exists(), "a >60m commit fence must be swept");
+    assert!(
+        mid_revoked.exists(),
+        "a 75m revoked fence (<2h) must be preserved"
+    );
+    assert!(
+        fresh_commit.exists(),
+        "a 30m commit fence (<60m) must be preserved"
+    );
+    #[cfg(unix)]
+    {
+        assert!(symlink_fence.symlink_metadata().is_ok());
+        assert!(outside.exists());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -65,7 +65,8 @@ export interface MemoryOverviewTabProps {
   readonly editError: string | null;
   readonly editConflict: MemoryEditConflict | null;
   readonly requireShrinkConfirm: boolean;
-  readonly pendingDiscardPath: string | null;
+  /** What the editor holds now: the base content, or the unsaved edit of it. */
+  readonly editText: string;
   readonly nowMs: number;
   readonly nowIso: string;
   readonly onOverviewScopeChange: (next: MemoryOverviewScopeFilter) => void;
@@ -85,9 +86,7 @@ export interface MemoryOverviewTabProps {
   readonly onForgetFile: () => void;
   readonly onResetBotMemory?: ((botId: string) => void) | undefined;
   readonly onForgetHistoryLine: (sentence: string) => void;
-  readonly onEditorDirtyChange: (dirty: boolean) => void;
-  readonly onConfirmDiscard: () => void;
-  readonly onCancelDiscard: () => void;
+  readonly onEditText: (text: string) => void;
   readonly onCancelEdit: () => void;
   readonly onSaveEdit: (content: string, options?: { readonly allowShrink?: boolean }) => void;
   readonly onLoadTheirs: () => void;
@@ -125,7 +124,7 @@ export function MemoryOverviewTab({
   editError,
   editConflict,
   requireShrinkConfirm,
-  pendingDiscardPath,
+  editText,
   nowMs,
   nowIso,
   onOverviewScopeChange,
@@ -145,9 +144,7 @@ export function MemoryOverviewTab({
   onForgetFile,
   onResetBotMemory,
   onForgetHistoryLine,
-  onEditorDirtyChange,
-  onConfirmDiscard,
-  onCancelDiscard,
+  onEditText,
   onCancelEdit,
   onSaveEdit,
   onLoadTheirs,
@@ -321,10 +318,8 @@ export function MemoryOverviewTab({
               conflict={editConflict}
               requireShrinkConfirm={requireShrinkConfirm}
               dreamStage={dreamStage}
-              pendingDiscardPath={pendingDiscardPath}
-              onDirtyChange={onEditorDirtyChange}
-              onConfirmDiscard={onConfirmDiscard}
-              onCancelDiscard={onCancelDiscard}
+              initialText={editText}
+              onTextChange={onEditText}
               onCancel={onCancelEdit}
               onSave={onSaveEdit}
               onLoadTheirs={onLoadTheirs}

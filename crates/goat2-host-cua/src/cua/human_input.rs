@@ -125,6 +125,19 @@ fn seconds_since(types: &[u32]) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// Seconds since the last hardware key, mouse button or scroll event, which can change what is on
+/// screen. Moving the pointer cannot and does not count. None where the system does not say.
+pub fn seconds_since_a_press() -> Option<f64> {
+    #[cfg(target_os = "macos")]
+    {
+        // Left, right and other button down and up, key down and up, scroll wheel.
+        const PRESSES: &[u32] = &[1, 2, 3, 4, 25, 26, 10, 11, 22];
+        Some(seconds_since(PRESSES))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn wall_millis() -> i64 {
     std::time::SystemTime::now()

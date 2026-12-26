@@ -34,6 +34,11 @@ it("requires a reason before dismissing a submitted review", async () => {
   await page.getByRole("button", { name: "Dismiss review", exact: true }).click();
   await expect.element(page.getByRole("button", { name: "Confirm dismissal" })).toBeDisabled();
   await page.getByRole("textbox", { name: "Dismissal reason" }).fill("Review is outdated");
+  // Another tab and back: the reason waits.
+  await page.getByRole("tab", { name: "Summary" }).click();
+  await page.getByRole("tab", { name: "Timeline" }).click();
+  await page.getByRole("button", { name: "Dismiss review", exact: true }).click();
+  await expect.element(page.getByRole("textbox", { name: "Dismissal reason" })).toHaveValue("Review is outdated");
   await page.getByRole("button", { name: "Confirm dismissal" }).click();
   await expect.poll(() => dismiss.mock.calls.length).toBe(1);
   expect(dismiss.mock.calls[0]?.[0]).toMatchObject({ input: { action: "dismiss-review", reviewId: "review-1", message: "Review is outdated" } });

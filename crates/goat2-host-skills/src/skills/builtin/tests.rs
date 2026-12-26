@@ -272,7 +272,7 @@ fn screen_skills_and_references_cover_live_apis_and_all_error_codes() {
         );
     }
 
-    // Every ScreenRunErrorCode from crates/goat2-contracts/src/screen.rs (all 35 codes)
+    // Every ScreenRunErrorCode from crates/goat2-contracts/src/screen.rs
     let all_error_codes = [
         "invalid_argument",
         "unsupported",
@@ -296,6 +296,7 @@ fn screen_skills_and_references_cover_live_apis_and_all_error_codes() {
         "source_limit",
         "wall_limit",
         "call_limit",
+        "screen_busy",
         "pending_limit",
         "output_limit",
         "text_limit",

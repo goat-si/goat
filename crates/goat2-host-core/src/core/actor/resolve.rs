@@ -289,6 +289,19 @@ impl Actor {
             }
             r.text = Some(words.to_owned());
         }
+        // An agent's question that is only its summary has no question ids. Released phones answer
+        // it under the request's id, without text. The words become the text here, once, so the
+        // asking thread, the log and every client that reads it get them.
+        if r.outcome == RequestOutcome::Answered
+            && r.text.as_deref().is_none_or(|t| t.trim().is_empty())
+            && crate::bot::asks::asks_without_questions(&request)
+            && let Some(words) = r
+                .answers
+                .as_ref()
+                .and_then(crate::bot::asks::words_without_questions)
+        {
+            r.text = Some(words);
+        }
         let chosen =
             if request.kind == RequestKind::Decision && r.outcome == RequestOutcome::Decided {
                 let options = request.options.clone().unwrap_or_default();
@@ -468,6 +481,7 @@ impl Actor {
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             })
         } else if late_card_answer
             || (crate::bot::asks::is_agent_ask(&request)

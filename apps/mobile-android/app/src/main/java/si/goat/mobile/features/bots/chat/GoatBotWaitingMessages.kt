@@ -6,6 +6,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.QuotedReplies
+import si.goat.mobile.core.rpc.quoteContext
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ComposerContextDisplay
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
@@ -35,7 +37,7 @@ internal class GoatBotWaitingMessages(
         val trimmed = target.text.trim()
         if (trimmed.isEmpty()) return
         update { it.copy(isSending = true, actionErrorMessage = null) }
-        scope.launch {
+        scope.launch(quoteContext(target.quote)) {
             try {
                 writeMutex.withLock {
                     when (val result = service.sendMessage(trimmed)) {
@@ -56,17 +58,19 @@ internal class GoatBotWaitingMessages(
     fun edit(entryId: String) {
         val target = message(entryId)?.takeIf { it.canReturnToComposer } ?: return
         val now = state()
-        if (now.composerText.isNotBlank() || now.attachments.isNotEmpty()) {
+        if (now.composerText.isNotBlank() || now.attachments.isNotEmpty() || now.composerQuote != null) {
             update { it.copy(draftOccupiedAlertVisible = true) }
             return
         }
         if (target.isHeldByComputer && queueCalls != null) {
+            // Its quote shows beside the text and stays with the message on the computer.
             update {
                 it.copy(
                     composerText = ComposerContextDisplay.forDraft(target.text),
                     composerTarget = null,
                     editingQueuedId = target.id,
                     editingQueuedThreadId = now.snapshot?.activeThreadId,
+                    editingQueuedQuote = target.quote,
                     actionErrorMessage = null,
                 )
             }
@@ -76,11 +80,11 @@ internal class GoatBotWaitingMessages(
         withdraw(target) {
             discardedEntryIds.add(entryId)
             // The words go back to their chat and with the bot they were written to, never to this chat's bot instead.
-            drafts.giveBack(draftKey, ComposerContextDisplay.forDraft(target.text), target.routedTo)
+            drafts.giveBack(draftKey, ComposerContextDisplay.forDraft(target.text), target.routedTo, target.quote)
         }
     }
 
-    fun cancelEdit() = update { if (it.editingQueuedId == null) it else it.copy(editingQueuedId = null, composerText = "") }
+    fun cancelEdit() = update { if (it.editingQueuedId == null) it else it.copy(editingQueuedId = null, editingQueuedQuote = null, composerText = "") }
 
     /** Sends the composer's text as the new text of the held message. False when no message is being edited. */
     fun saveEdit(): Boolean {
@@ -91,7 +95,7 @@ internal class GoatBotWaitingMessages(
         val rawThreadId = snapshot?.activeThreadId
         // Once the computer started on the message, only the person can tell whether the text should follow as a second one.
         if (calls == null || rawThreadId == null || message(inputId)?.isHeldByComputer != true) {
-            update { it.copy(editingQueuedId = null, actionErrorMessage = ALREADY_STARTED) }
+            update { it.copy(editingQueuedId = null, editingQueuedQuote = null, actionErrorMessage = ALREADY_STARTED) }
             return true
         }
         val written = now.composerText
@@ -100,7 +104,9 @@ internal class GoatBotWaitingMessages(
         scope.launch {
             try {
                 writeMutex.withLock {
-                    val text = ComposerContextWireCodec.expandCapabilityMentionsForSend(written.trim())
+                    val typed = ComposerContextWireCodec.expandCapabilityMentionsForSend(written.trim())
+                    // A quote that was written above the words is part of the text the computer holds.
+                    val text = QuotedReplies.written(now.editingQueuedQuote?.takeIf { it.isWrittenInText }, typed)
                     val failure = GoatBotQueueCalls.failure(calls.edit(threadId, inputId, text))
                     // The queue may have changed elsewhere, so the chat is read again.
                     if (failure != null) refresh()
@@ -110,6 +116,7 @@ internal class GoatBotWaitingMessages(
                             it.editingQueuedId != inputId -> it
                             else -> it.copy(
                                 editingQueuedId = null,
+                                editingQueuedQuote = null,
                                 composerText = if (it.composerText == written) "" else it.composerText,
                                 sendGeneration = it.sendGeneration + 1,
                             )

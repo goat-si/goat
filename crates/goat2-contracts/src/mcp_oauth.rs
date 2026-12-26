@@ -241,6 +241,8 @@ pub struct McpOAuthConnection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub updated_at_ms: Option<i64>,
+    /// Why the stored session stopped working, or how the last sign-in ended when it did not
+    /// finish (`access_denied` when the person declined it). A new sign-in clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<McpOAuthErrorCode>,
