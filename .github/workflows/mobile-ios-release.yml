@@ -1,0 +1,264 @@
+name: Mobile iOS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        required: true
+        type: choice
+        options: [nightly, stable]
+      build_number:
+        description: CFBundleVersion and App Store Connect build number
+        required: true
+        type: string
+      beta_group:
+        description: Optional exact TestFlight group name
+        required: false
+        default: ""
+        type: string
+      source_nightly_tag:
+        description: Optional published Nightly tag to promote exactly to Stable
+        required: false
+        default: ""
+        type: string
+      ffi_run_id:
+        description: Optional successful mobile iOS workflow run whose SHA-bound FFI artifact should be reused
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: Upload the archive and hand it to TestFlight
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: Verify and print the plan without uploading or promoting
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mobile-ios-release-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  resolve_source:
+    name: Resolve immutable mobile source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      source_nightly_tag: ${{ steps.resolve.outputs.source_nightly_tag }}
+      ffi_run_id: ${{ steps.resolve.outputs.ffi_run_id }}
+    steps:
+      - name: Checkout workflow source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+      - name: Resolve and validate source
+        id: resolve
+        shell: bash
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          SOURCE_NIGHTLY_TAG: ${{ inputs.source_nightly_tag }}
+          FFI_RUN_ID: ${{ inputs.ffi_run_id }}
+          DISPATCH_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          source_sha="$DISPATCH_SHA"
+          if [ "$CHANNEL" = stable ] && [ -n "$SOURCE_NIGHTLY_TAG" ]; then
+            release_json="$(gh api "repos/goat-si/goat2-releases/releases/tags/$SOURCE_NIGHTLY_TAG")"
+            mkdir -p "$RUNNER_TEMP/nightly-manifest"
+            gh release download "$SOURCE_NIGHTLY_TAG" --repo goat-si/goat2-releases --pattern 'mobile-release-manifest-*.json' --dir "$RUNNER_TEMP/nightly-manifest"
+            mapfile -t manifests < <(find "$RUNNER_TEMP/nightly-manifest" -type f -name 'mobile-release-manifest-*.json' -print)
+            [ "${#manifests[@]}" -eq 1 ]
+            manifest="${manifests[0]}"
+            source_sha="$(jq -r '.sourceSha' "$manifest")"
+            printf '%s' "$release_json" | jq -e --arg sha "$source_sha" '.body | contains($sha)' >/dev/null
+            jq -e --arg sha "$source_sha" --arg tag "$SOURCE_NIGHTLY_TAG" '.sourceSha == $sha and .tag == $tag and .channel == "nightly" and (.runId | test("^[1-9][0-9]*$"))' "$manifest" >/dev/null
+          fi
+          git fetch --force origin refs/heads/goat2:refs/remotes/origin/goat2
+          if ! git cat-file -e "$source_sha^{commit}" 2>/dev/null; then git fetch --force origin "$source_sha"; fi
+          git merge-base --is-ancestor "$source_sha" refs/remotes/origin/goat2
+          ci_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$source_sha&status=success&per_page=100")"
+          printf '%s' "$ci_runs" | jq -e --arg sha "$source_sha" 'any(.workflow_runs[]?; .head_sha == $sha and .conclusion == "success" and ((.display_title // "") | contains("lane=full")))' >/dev/null
+          if [ -n "$FFI_RUN_ID" ]; then
+            run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FFI_RUN_ID")"
+            printf '%s' "$run_json" | jq -e --arg sha "$source_sha" '.conclusion == "success" and .head_sha == $sha and (.path | endswith("mobile-ios-release.yml"))' >/dev/null
+          fi
+          MOBILE_RELEASE_CHANNEL="$CHANNEL" MOBILE_SOURCE_NIGHTLY_TAG="$SOURCE_NIGHTLY_TAG" MOBILE_SOURCE_SHA="$source_sha" MOBILE_FFI_RUN_ID="$FFI_RUN_ID" node scripts/release/mobile-release-config.ts validate >/dev/null
+          printf 'source_sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
+          printf 'source_nightly_tag=%s\n' "$SOURCE_NIGHTLY_TAG" >> "$GITHUB_OUTPUT"
+          printf 'ffi_run_id=%s\n' "$FFI_RUN_ID" >> "$GITHUB_OUTPUT"
+
+  build_ios:
+    name: Archive ${{ inputs.channel }} iOS app
+    needs: [resolve_source]
+    runs-on: xcode-27
+    timeout-minutes: 45
+    environment: goat2-ios-release
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CHANNEL: ${{ inputs.channel }}
+      BUILD_NUMBER: ${{ inputs.build_number }}
+      BETA_GROUP: ${{ inputs.beta_group }}
+      PUBLISH: ${{ inputs.publish }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      SOURCE_SHA: ${{ needs.resolve_source.outputs.source_sha }}
+      SOURCE_NIGHTLY_TAG: ${{ needs.resolve_source.outputs.source_nightly_tag }}
+      FFI_RUN_ID: ${{ needs.resolve_source.outputs.ffi_run_id }}
+    steps:
+      - name: Checkout resolved source SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve_source.outputs.source_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+      - name: Install protected Apple signing material
+        shell: bash
+        env:
+          IOS_SIGNING_CERTIFICATE_P12_B64: ${{ secrets.IOS_SIGNING_CERTIFICATE_P12_B64 }}
+          IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}
+          IOS_SIGNING_KEYCHAIN_PASSWORD: ${{ secrets.IOS_SIGNING_KEYCHAIN_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_B64 }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/goat2-signing.keychain-db"
+          security create-keychain -p "$IOS_SIGNING_KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$IOS_SIGNING_KEYCHAIN_PASSWORD" "$keychain"
+          printf '%s' "$IOS_SIGNING_CERTIFICATE_P12_B64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$IOS_SIGNING_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          printf '%s' "$IOS_PROVISIONING_PROFILE_B64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/goat2.mobileprovision"
+          printf 'IOS_SIGNING_KEYCHAIN=%s\n' "$keychain" >> "$GITHUB_ENV"
+      - name: Download verified FFI from Nightly run
+        if: ${{ env.FFI_RUN_ID != '' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mobile-ffi-ios-${{ needs.resolve_source.outputs.source_sha }}
+          path: ${{ runner.temp }}/ffi
+          run-id: ${{ needs.resolve_source.outputs.ffi_run_id }}
+          github-token: ${{ github.token }}
+      - name: Build Rust FFI when no verified reusable artifact was supplied
+        if: ${{ env.FFI_RUN_ID == '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          native/goat-pen-rs/scripts/build-goat-pen-rs.sh ios
+          mkdir -p "$RUNNER_TEMP/ffi"
+          cp -R native/goat-pen-rs/ios/Vendor/. "$RUNNER_TEMP/ffi/"
+      - name: Verify or write the FFI manifest
+        shell: bash
+        env:
+          MOBILE_FFI_DIR: ${{ runner.temp }}/ffi
+          MOBILE_SOURCE_SHA: ${{ needs.resolve_source.outputs.source_sha }}
+          MOBILE_SOURCE_NIGHTLY_TAG: ${{ needs.resolve_source.outputs.source_nightly_tag }}
+          MOBILE_FFI_RUN_ID: ${{ needs.resolve_source.outputs.ffi_run_id }}
+          MOBILE_FFI_PLATFORM: ios
+          MOBILE_FFI_ABIS: ios-arm64,ios-arm64-simulator
+        run: |
+          set -euo pipefail
+          if [ -n "$FFI_RUN_ID" ]; then
+            node scripts/release/mobile-android-publish.ts verify-ffi
+          else
+            manifest_run_id="${FFI_RUN_ID:-$GITHUB_RUN_ID}"
+            RUST_TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" MOBILE_FFI_RUN_ID="$manifest_run_id" node scripts/release/mobile-android-publish.ts write-ffi-manifest
+          fi
+      - name: Upload Nightly FFI artifact for Stable reuse
+        if: ${{ inputs.channel == 'nightly' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-ffi-ios-${{ needs.resolve_source.outputs.source_sha }}
+          path: ${{ runner.temp }}/ffi
+          if-no-files-found: error
+          retention-days: 30
+      - name: Sync GoatClientCore into the iOS package
+        shell: bash
+        run: |
+          set -euo pipefail
+          apps/mobile-ios/scripts/sync-goat-client-core.sh --source "$RUNNER_TEMP/ffi"
+          xcodegen generate --spec apps/mobile-ios/project.yml
+      - name: Archive the channel scheme
+        shell: bash
+        env:
+          IOS_SCHEME: ${{ inputs.channel == 'nightly' && 'GOAT2Native' || 'GOAT2ProductionCutover' }}
+        run: |
+          set -euo pipefail
+          xcodebuild archive -project apps/mobile-ios/GOAT2Native.xcodeproj -scheme "$IOS_SCHEME" -configuration Release -archivePath "$RUNNER_TEMP/GOAT2.xcarchive" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" CODE_SIGN_STYLE=Automatic CODE_SIGN_KEYCHAIN="$IOS_SIGNING_KEYCHAIN"
+      - name: Check archive symbols
+        shell: bash
+        env:
+          ARCHIVE_PATH: ${{ runner.temp }}/GOAT2.xcarchive
+          EXPECTED_BUNDLE_ID: ${{ inputs.channel == 'nightly' && 'si.goat.goat2.native' || 'si.goat.goat2.mobile' }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/check-archive-symbols.sh" <<'CHECK_ARCHIVE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          app="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          [ -n "$app" ]
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print:CFBundleIdentifier' "$app/Info.plist")"
+          [ "$bundle_id" = "$EXPECTED_BUNDLE_ID" ]
+          binary="$app/$(/usr/libexec/PlistBuddy -c 'Print:CFBundleExecutable' "$app/Info.plist")"
+          [ -s "$binary" ]
+          app_uuid="$(dwarfdump --uuid "$binary" | awk 'NR == 1 { print $2 }')"
+          [ -n "$app_uuid" ]
+          dsym="$(find "$ARCHIVE_PATH/dSYMs" -type d -name "$(basename "$app").dSYM" -print -quit)"
+          [ -n "$dsym" ]
+          dsym_uuid="$(dwarfdump --uuid "$dsym" | awk 'NR == 1 { print $2 }')"
+          [ "$app_uuid" = "$dsym_uuid" ]
+          CHECK_ARCHIVE
+          chmod +x "$RUNNER_TEMP/check-archive-symbols.sh"
+          ARCHIVE_PATH="$ARCHIVE_PATH" EXPECTED_BUNDLE_ID="$EXPECTED_BUNDLE_ID" "$RUNNER_TEMP/check-archive-symbols.sh"
+      - name: Assert channel bundle ID
+        shell: bash
+        env:
+          EXPECTED_BUNDLE_ID: ${{ inputs.channel == 'nightly' && 'si.goat.goat2.native' || 'si.goat.goat2.mobile' }}
+        run: |
+          set -euo pipefail
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print:CFBundleIdentifier' "$RUNNER_TEMP/GOAT2.xcarchive/Products/Applications/GOAT2.app/Info.plist")"
+          [ "$bundle_id" = "$EXPECTED_BUNDLE_ID" ]
+      - name: Export signed IPA
+        if: ${{ inputs.publish && !inputs.dry_run }}
+        shell: bash
+        env:
+          ASC_EXPORT_OPTIONS_PLIST: ${{ secrets.ASC_EXPORT_OPTIONS_PLIST }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ASC_EXPORT_OPTIONS_PLIST" > "$RUNNER_TEMP/export-options.plist"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/GOAT2.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export-options.plist" -exportPath "$RUNNER_TEMP/exported"
+      - name: Upload to App Store Connect and hand off to TestFlight
+        if: ${{ inputs.publish && !inputs.dry_run }}
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          MOBILE_BUILD_NUMBER: ${{ inputs.build_number }}
+          MOBILE_RELEASE_CHANNEL: ${{ inputs.channel }}
+          MOBILE_SOURCE_SHA: ${{ needs.resolve_source.outputs.source_sha }}
+          BETA_GROUP: ${{ inputs.beta_group }}
+        run: |
+          set -euo pipefail
+          MOBILE_VERSION="$(sed -n 's/^    MARKETING_VERSION: "\(.*\)"/\1/p' apps/mobile-ios/project.yml)"
+          export MOBILE_VERSION
+          xcrun altool --upload-app --type ios --file "$RUNNER_TEMP/exported/GOAT2.ipa" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          node scripts/release/native-ios-promote.ts testflight-build --execute --wait-for-processing
