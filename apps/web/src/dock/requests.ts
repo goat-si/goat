@@ -3,6 +3,7 @@
 // Oldest first, as v1 shows them (approvals before questions is the dock's choice).
 // - approval: request.opened kind approval + its approval_request item (kind, prompt, reason, the engine's options).
 // - question: kind question + its user_input_request item (v1's question shape, copied from v1 in the contracts).
+//   One without any item (itemId null: goat_ask without questions) is its summary, answered in the person's own words.
 // - decision (bot): a one-question user input; each option's consequence is its description and the recommended one
 //   is marked. Answers go back as decided + optionId. When the host takes typed answers (host_status decisionFreeText,
 //   lane goat2_decision_free_text) the question also takes the person's own words, v1's "Or write your own answer"
@@ -94,6 +95,8 @@ export interface Goat2DockRequests {
   readonly secretRequests: ReadonlyMap<string, Goat2DockSecretEntry>;
   /** Handoff asks supporting Take over plus accept / cancel outcomes without answers payloads. */
   readonly handoffRequests: ReadonlyMap<string, Goat2DockHandoffEntry>;
+  /** Questions that never had an item: the summary is the question, and its own request id names the answer. */
+  readonly summaryQuestions: ReadonlySet<string>;
   /** Requests whose waiting item is not loaded: shown, dismissible, never answered. */
   readonly unloaded: ReadonlySet<string>;
 }
@@ -409,6 +412,13 @@ export function signinUserInput(request: FixedChoiceRequest): ThreadPendingUserI
   };
 }
 
+/**
+ * An itemId names an item, which can be on an older page. Without one there never was an item to wait for. A question that
+ * a restart reopened, or that carries its own questions, is answered by those and never by its summary.
+ */
+const isSummaryQuestion = (r: Goat2OpenRequest): boolean =>
+  (r.itemId === null || r.itemId === undefined) && r.responseMode !== "message" && !r.restartQuestions?.length;
+
 export function dockRequests(
   open: ReadonlyArray<Goat2OpenRequest>,
   items: Readonly<Record<string, TurnItem>>,
@@ -427,6 +437,7 @@ export function dockRequests(
   const signinRequests = new Set<string>();
   const secretRequests = new Map<string, Goat2DockSecretEntry>();
   const handoffRequests = new Map<string, Goat2DockHandoffEntry>();
+  const summaryQuestions = new Set<string>();
   const unloaded = new Set<string>();
 
   // Shown and declinable, never approved: the end of a command can be what matters.
@@ -625,6 +636,25 @@ export function dockRequests(
       });
     } else if (r.kind === "question") {
       const q = item && isKnownTurnItem(item) && item.type === "user_input_request" ? item : null;
+      if (!q && !item && isSummaryQuestion(r)) {
+        summaryQuestions.add(r.requestId);
+        userInputs.push({
+          requestId,
+          createdAt,
+          questions: [
+            question({
+              id: r.requestId,
+              header: webT("dock.question.header"),
+              question: summaryWithContext({ requestId, createdAt, summary: r.summary, context: r.context }),
+              options: [],
+              allowCustomAnswer: true,
+            }),
+          ],
+          responseCapability: "live",
+          dismissible: true,
+        });
+        continue;
+      }
       if (!q) {
         notLoaded(requestId, createdAt, webT("dock.question.header"), r.summary);
         continue;
@@ -742,12 +772,13 @@ export function dockRequests(
     signinRequests,
     secretRequests,
     handoffRequests,
+    summaryQuestions,
     unloaded,
   };
 }
 
 export type Goat2Resolve =
-  | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]>; readonly text?: string }
   | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
   | { readonly outcome: "resend" | "dropped" }
@@ -780,6 +811,11 @@ export function resolveBody(
   }
   if (dock.resendRequests.has(requestId)) {
     return resendOutcome(answers[RESEND_QUESTION_ID]);
+  }
+  if (dock.summaryQuestions.has(requestId)) {
+    // The host hands the text to the agent. The answers go with it because a thread on an older machine refuses text alone.
+    const words = answers[requestId];
+    return typeof words === "string" && words.trim().length > 0 ? { outcome: "answered", text: words, answers: { [requestId]: words } } : null;
   }
   const decision = dock.decisionOptionIds.get(requestId);
   if (decision) {

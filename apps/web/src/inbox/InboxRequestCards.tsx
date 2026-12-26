@@ -46,6 +46,7 @@ import {
   HANDOFF_QUESTION_ID,
   KNOWN_APPROVAL_DECISIONS,
   RESEND_QUESTION_ID,
+  resolveBody,
   resendOutcome,
   SECRET_QUESTION_ID,
   SIGNIN_QUESTION_ID,
@@ -383,7 +384,7 @@ export function QuestionCardBody({
   readonly submitting: boolean;
   readonly onSubmitBody: (
     body:
-      | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+      | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]>; readonly text?: string }
       | { readonly outcome: "resend" | "dropped" | "accept" | "cancel" },
   ) => Promise<boolean>;
   readonly onResolved?: () => void;
@@ -572,6 +573,11 @@ export function QuestionCardBody({
     if (isResend) {
       const resend = resendOutcome(built[RESEND_QUESTION_ID]);
       if (resend) void onSubmitBody(resend);
+      return;
+    }
+    if (liveDock?.summaryQuestions.has(reqId)) {
+      const body = resolveBody(reqId, built, liveDock);
+      if (body?.outcome === "answered" && "answers" in body) void onSubmitBody(body);
       return;
     }
     const cleanAnswers: Record<string, string | string[]> = {};
