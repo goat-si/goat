@@ -313,14 +313,11 @@ pub(super) fn extract_attr(text: &str, key: &str) -> Option<String> {
         .chars()
         .take_while(|c| !c.is_whitespace() && *c != '>' && *c != ']')
         .collect();
-    let trimmed = val.trim_end_matches('-');
-    if trimmed.len() >= 10 {
-        let candidate = &trimmed[..10];
-        if NaiveDate::parse_from_str(candidate, "%Y-%m-%d").is_ok() {
-            return Some(candidate.to_owned());
-        }
-    }
-    None
+    // The value is free text: byte 10 can be inside a character, and then it is no date.
+    let candidate = val.trim_end_matches('-').get(..10)?;
+    NaiveDate::parse_from_str(candidate, "%Y-%m-%d")
+        .is_ok()
+        .then(|| candidate.to_owned())
 }
 
 pub(super) fn extract_inline_iso_date(line: &str) -> Option<String> {

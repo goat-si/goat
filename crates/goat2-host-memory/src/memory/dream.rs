@@ -57,6 +57,8 @@ mod safety_layers_tests;
 #[cfg(test)]
 mod tier_rank_tests;
 mod topic_routing;
+#[cfg(test)]
+mod utf8_boundary_tests;
 
 use page_family::PageFamily;
 use topic_routing::ConceptFactIndex;

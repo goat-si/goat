@@ -112,12 +112,12 @@ pub fn virtual_logical_path(date: &str) -> Result<String, MemoryError> {
 /// embedded headings, comments, or blank lines round-trip accurately through `parse_markdown_shard`.
 pub fn format_markdown_entry(record: &EpisodicRecord, date: &str) -> String {
     let hhmm = extract_hhmm_from_rfc3339(&record.at).unwrap_or("00:00");
-    let observed =
-        if record.at.len() >= 10 && validate_iso_date(&record.at[..10], &record.at).is_ok() {
-            &record.at[..10]
-        } else {
-            date
-        };
+    // `at` comes from peers and hand-edited shards: byte 10 can be inside a character.
+    let observed = record
+        .at
+        .get(..10)
+        .filter(|day| validate_iso_date(day, &record.at).is_ok())
+        .unwrap_or(date);
 
     let id = sanitize_meta_token(&record.id);
     let at = sanitize_meta_token(&record.at);
