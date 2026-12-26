@@ -42,8 +42,20 @@ not help it, and a test covers a fill from another thread and run.
 ## Verification
 - RED: with the new check in place and no gate asking it, 12 tests fail because the foreground card still opens. The
   tests for lower modes and outside senders pass.
-- `cargo test --lib`: goat2-host-cua 1238 passed, goat2-host-mcp-dispatch 830 passed and 2 failed. The two are the
-  `screen::headless_browser_host_tests` that also fail on `1d7b55b4f6` (see the per-app entry).
+- The secret fill without a delivery mode: the regression test failed on `c755cec478` and passes since `a549115166`.
+
+Observed on 2026-12-26, Linux, with `goat2` `9c4a181538` (which has the per-app change) merged in:
+
+- `cargo test --locked --lib`: goat2-host-core 775 passed. goat2-host-cua 1259 passed and 2 failed
+  (`a_new_picture_renews_its_own_points_and_keys_only`, `a_threads_own_input_never_makes_its_look_old`). They fail the
+  same way with the sources of `9c4a181538`.
+- goat2-host-mcp-dispatch: its tests do not compile on `9c4a181538`, because two fixtures lack `quoted_message`. With the
+  two lines of #7441 added for the run only: 836 passed and 2 failed, the known `screen::headless_browser_host_tests`.
+- `cargo test --locked -p goat2-host`: `remote_dispatch_pen2` 152 and `remote_computer_use` 5 passed.
+- Clippy with `-D warnings` on the three crates and all targets (with the same two lines), `cargo fmt --check`, parity,
+  discipline and layers pass.
+- Ratchets: `host-core-src-lines` fails. `9c4a181538` alone has 88,199 of 88,000, this change adds 14. #7441 lowers it.
+- NOT RUN: a real Mac with the driver, the owner's phone, Windows, macOS, the full workspace suite.
 
 ## Open
 - A foreground card that was open before this change stays visible until it is answered. The run no longer waits for it.
