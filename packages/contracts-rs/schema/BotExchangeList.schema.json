@@ -69,13 +69,13 @@
         "result": {
           "anyOf": [
             {
-              "$ref": "#/$defs/BotExchangeResult"
+              "$ref": "#/$defs/QuotedMessage"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The answer, once there is one. Left out when the target holds private connector output."
+          "description": "The answer as a quote, once there is one. The excerpt is one line of at most [BOT_EXCHANGE_PREVIEW_MAX_CHARS], with\nsecrets hidden before it was cut. Left out when the target holds private connector output."
         },
         "state": {
           "$ref": "#/$defs/BotExchangeLegState"
@@ -197,37 +197,6 @@
           "type": "string"
         }
       ]
-    },
-    "BotExchangeResult": {
-      "description": "How a request was answered, in one line, and where the whole answer is.",
-      "properties": {
-        "messageId": {
-          "description": "The message or item with the whole answer.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "preview": {
-          "description": "At most [BOT_EXCHANGE_PREVIEW_MAX_CHARS]. Secrets are hidden before it is cut.",
-          "type": "string"
-        },
-        "threadId": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ThreadId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The conversation that message is in. None: the one the request went to."
-        }
-      },
-      "required": [
-        "preview"
-      ],
-      "type": "object"
     },
     "BotExchangeState": {
       "anyOf": [
@@ -382,6 +351,89 @@
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
+    },
+    "QuoteAuthorKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "bot",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "QuotedMessage": {
+      "description": "A quoted message. Text limits count Unicode scalar values.",
+      "properties": {
+        "authorBotId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAuthorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authorLabel": {
+          "description": "The author's name when the message was quoted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "excerpt": {
+          "description": "Plain text for the quote block, at most [QUOTE_EXCERPT_MAX_CHARS].",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "The host's own id of the original: an `inputId`, an assistant `messageId` or item `id`, or\n`notify:<seq>` for a `user.notified` line. Absent when the original can no longer be named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectedText": {
+          "description": "The part the person selected, when they quoted a part. At most [QUOTE_SELECTION_MAX_CHARS].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMachineId": {
+          "description": "The machine [QuotedMessage::source_thread_id] is on, when it is not the receiving host. Thread\nids are unique per machine only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread the original is in, when it is not the thread this input goes to."
+        }
+      },
+      "required": [
+        "excerpt"
+      ],
+      "type": "object"
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",

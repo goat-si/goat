@@ -225,6 +225,8 @@ fn is_known(name: &str) -> bool {
         .find_map(|suffix| name.strip_suffix(suffix))
         .unwrap_or(name);
     KNOWN.contains(&base) || (name.starts_with("server-update-") && name.ends_with(".fence"))
+        // A finalizer that ended early did not take it away.
+        || (name.starts_with("goat2-decommission-") && name.ends_with(".go"))
 }
 
 /// Names in [KNOWN] that a person's own folder can have just as well, with what a host keeps in them. Anything else in

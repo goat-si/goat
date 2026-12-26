@@ -7,8 +7,8 @@ use goat2_contracts::{
     BOT_EXCHANGE_INPUTS_MAX, BOT_EXCHANGE_PARTICIPANTS_MAX, BOT_EXCHANGE_PREVIEW_MAX_CHARS,
     BOT_EXCHANGE_SUBJECT_MAX_CHARS, BotExchangeAction, BotExchangeChanged, BotExchangeLeg,
     BotExchangeLegState, BotExchangeParty, BotExchangeReason, BotExchangeReasonKnown,
-    BotExchangeResult, BotExchangeState, BotExchangeSummary, BotId, BotMessagePurpose,
-    BotMessagePurposeKnown, InputId, LogEvent, RunId, ThreadId,
+    BotExchangeState, BotExchangeSummary, BotId, BotMessagePurpose, BotMessagePurposeKnown,
+    InputId, LogEvent, QuoteAuthorKindKnown, QuotedMessage, RunId, ThreadId,
 };
 
 use super::*;
@@ -49,12 +49,34 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 /// The line of the card for an answer.
-pub(super) fn result_line(text: &str, message_id: Option<String>) -> Option<BotExchangeResult> {
-    let preview = cut(&one_line(text), BOT_EXCHANGE_PREVIEW_MAX_CHARS);
-    (!preview.is_empty()).then_some(BotExchangeResult {
-        preview,
+pub(super) fn result_line(text: &str, message_id: Option<String>) -> Option<QuotedMessage> {
+    let excerpt = cut(&one_line(text), BOT_EXCHANGE_PREVIEW_MAX_CHARS);
+    (!excerpt.is_empty()).then(|| QuotedMessage {
+        excerpt,
         message_id,
-        thread_id: None,
+        ..Default::default()
+    })
+}
+
+/// The answer to `hop` with who wrote it and where it is.
+fn quote(hop: &Hop, from: &BotExchangeParty, to: &BotExchangeParty) -> Option<QuotedMessage> {
+    let result = hop.result.clone()?;
+    // One the bot sent back as a message is in the conversation that asked.
+    let at = match &result.source_thread_id {
+        Some(thread) if thread == &from.thread_id => from,
+        _ => to,
+    };
+    let kind = match to.bot_id {
+        Some(_) => QuoteAuthorKindKnown::Bot,
+        None => QuoteAuthorKindKnown::Agent,
+    };
+    Some(QuotedMessage {
+        author_label: Some(to.name.clone()).filter(|name| !name.is_empty()),
+        author_kind: Some(kind.into()),
+        author_bot_id: to.bot_id.as_ref().map(ToString::to_string),
+        source_thread_id: Some(at.thread_id.clone()),
+        source_machine_id: at.machine.clone(),
+        ..result
     })
 }
 
@@ -276,18 +298,20 @@ pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
             Some(at) => remote_leg_state(flow, h, at, reachable(host, at, &h.to_thread)),
             None => (leg_state(host, flow, h), None),
         };
+        let from = asked_by(host, h);
+        let to = target(host, &h.to, &h.to_thread, h.machine.as_ref());
         BotExchangeLeg {
             leg_id: leg_id(&h.delivery),
             parent_leg_id: parent.map(|p| leg_id(p)),
             hop: h.hop,
-            from: asked_by(host, h),
-            to: target(host, &h.to, &h.to_thread, h.machine.as_ref()),
             purpose: purpose(&h.about),
             subject: h.about.subject.clone(),
             preview: h.about.preview.clone(),
             state,
             reason: reason.map(Into::into),
-            result: h.result.clone(),
+            result: quote(h, &from, &to),
+            from,
+            to,
             target_input_id: h.input.clone(),
             can_resend: open
                 && h.input.is_none()

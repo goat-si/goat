@@ -480,6 +480,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GitApplyPatchAction>(&cfg)?;
         export::<GitApplyPatchResult>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
+        export::<VaultFenceGap>(&cfg)?;
+        export::<VaultFenceHostStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
         export::<Goat1ImportProblem>(&cfg)?;
@@ -675,6 +677,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<BoardSubscription>(&cfg)?;
         export::<BoardThreadBoard>(&cfg)?;
         export::<BoardThreadBoards>(&cfg)?;
+        export::<BotRoom>(&cfg)?;
+        export::<BotRooms>(&cfg)?;
         export::<BoardStallClass>(&cfg)?;
         export::<BoardStallStatus>(&cfg)?;
         export::<BoardStatusMember>(&cfg)?;

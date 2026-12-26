@@ -122,6 +122,7 @@
   "pullRequestPanel.issueBack": "Zurück zum Pull Request",
   "pullRequestPanel.issueCandidatesTruncated": "Einige Optionen fehlen möglicherweise.",
   "pullRequestPanel.issueChecked": "Ich habe GitHub geprüft",
+  "pullRequestPanel.issueChooseRepository": "Repository auswählen",
   "pullRequestPanel.issueClose": "Details schließen",
   "pullRequestPanel.issueCloseAction": "Issue schließen",
   "pullRequestPanel.issueClosed": "geschlossen",

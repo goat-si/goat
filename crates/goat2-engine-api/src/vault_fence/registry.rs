@@ -57,7 +57,7 @@ impl FenceDecision {
 /// The folders GOAT must not open for a fenced agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FolderList {
-    /// GOAT's data folders.
+    /// GOAT's data folders, then the folders of its helpers that lie elsewhere.
     pub private: Vec<PathBuf>,
     /// Folders for managed worktrees inside them. Agents work there.
     pub worktrees: Vec<PathBuf>,
@@ -68,6 +68,8 @@ pub struct FolderList {
     pub repositories: Vec<PathBuf>,
     /// What agents may read and not change, such as GOAT's installation and the shell startup files.
     pub read_only: Vec<PathBuf>,
+    /// The fence could not say what it protects just now. An agent can cause that, so nothing may be opened by this list.
+    pub is_incomplete: bool,
 }
 
 /// The host's side of the fence. It is installed while the fence is turned on.

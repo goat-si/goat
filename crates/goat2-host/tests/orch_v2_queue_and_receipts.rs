@@ -193,6 +193,7 @@ async fn live_caps_promotes_queued_input() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -275,6 +276,7 @@ async fn check_unsteerable_agent_followup(live_override: bool) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -394,6 +396,7 @@ async fn live_caps_empty_turn_id_refuses_promotion_as_starting() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -557,6 +560,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -678,6 +682,7 @@ async fn b3_durable_receipts_replay_and_conflict_across_host_restart() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -791,6 +796,7 @@ async fn b6_merge_back_receipt_recovers_after_crash_across_restart() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1006,6 +1012,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1024,6 +1031,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1244,6 +1252,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1370,6 +1379,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1479,6 +1489,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1593,6 +1604,7 @@ async fn c2_promote_to_steer_fails_closed_after_stop_and_non_steerable_with_zero
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()

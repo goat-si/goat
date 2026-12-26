@@ -109,22 +109,6 @@ pub struct BotExchangeParty {
     pub machine: Option<String>,
 }
 
-/// How a request was answered, in one line, and where the whole answer is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BotExchangeResult {
-    /// At most [BOT_EXCHANGE_PREVIEW_MAX_CHARS]. Secrets are hidden before it is cut.
-    pub preview: String,
-    /// The message or item with the whole answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub message_id: Option<String>,
-    /// The conversation that message is in. None: the one the request went to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub thread_id: Option<ThreadId>,
-}
-
 /// One request of an exchange.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -147,10 +131,11 @@ pub struct BotExchangeLeg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<BotExchangeReason>,
-    /// The answer, once there is one. Left out when the target holds private connector output.
+    /// The answer as a quote, once there is one. The excerpt is one line of at most [BOT_EXCHANGE_PREVIEW_MAX_CHARS], with
+    /// secrets hidden before it was cut. Left out when the target holds private connector output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub result: Option<BotExchangeResult>,
+    pub result: Option<crate::QuotedMessage>,
     /// The input it became in the target's conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

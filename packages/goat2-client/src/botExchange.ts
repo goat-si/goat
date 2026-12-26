@@ -259,10 +259,15 @@ export function projectBotExchangeRows(input: BotExchangeRowsInput): BotExchange
 }
 
 function answerOf(leg: BotExchangeLeg): BotExchangeAnswer | null {
-  if (!leg.result) return null;
-  // The bot sent it back as a message, so it is in the conversation that asked.
-  const at = leg.result.threadId === leg.from.threadId ? leg.from : leg.to;
-  return { text: leg.result.preview, messageId: leg.result.messageId ?? null, threadId: at.threadId, machineId: at.machine ?? null };
+  const quote = leg.result;
+  if (!quote) return null;
+  const at = quote.sourceThreadId;
+  return {
+    text: quote.excerpt,
+    messageId: quote.messageId ?? null,
+    threadId: at ?? leg.to.threadId,
+    machineId: (at === undefined ? leg.to.machine : quote.sourceMachineId) ?? null,
+  };
 }
 
 function rowTone(leg: BotExchangeLeg, state: BotExchangeRowState): BotExchangeTone {

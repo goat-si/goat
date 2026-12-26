@@ -294,6 +294,7 @@ pub(crate) async fn unattended_run(host: &Host, like: &ThreadId) -> Caller {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(host, &id, |tx| Msg::Input(input, tx)).await.unwrap();
     let limit = std::time::Duration::from_secs(10);
@@ -3156,6 +3157,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3298,6 +3300,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3363,6 +3366,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3450,6 +3454,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     launched_by: None,
                     bot_work_kind: None,
                     personal_origin: false,
+                    inside_origin: false,
                     grant: None,
                     attachments: Vec::new(),
                 },

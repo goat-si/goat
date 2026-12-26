@@ -151,7 +151,8 @@ fn an_old_session_leaves_the_folder_of_the_new_one_alone() {
 /// Nothing starts behind such a fence, and what the one before it started still runs.
 #[test]
 fn a_fence_that_cannot_be_put_up_still_refuses_what_an_old_session_could_change() {
-    for (answer, writable_later) in [("unsupported", true), ("user_namespace_blocked", false)] {
+    // The first one only fails now, so what the old session could change is still not trusted afterwards.
+    for (answer, still_held_back) in [("unsupported", true), ("user_namespace_blocked", false)] {
         let host = Host::new();
         let first = on(&host);
         let (_, old) = start(&first, "t1");
@@ -163,8 +164,12 @@ fn a_fence_that_cannot_be_put_up_still_refuses_what_an_old_session_could_change(
         assert_eq!(ask(), Err(agents_running(&host)), "{answer}");
         assert!(second.agent_writable(&claude(&host)), "{answer}");
         drop(old);
-        assert_eq!(ask(), Ok(None), "{answer}");
-        assert_eq!(second.agent_writable(&claude(&host)), writable_later);
+        if still_held_back {
+            assert!(ask().is_err(), "{answer}");
+        } else {
+            assert_eq!(ask(), Ok(None), "{answer}");
+        }
+        assert_eq!(second.agent_writable(&claude(&host)), still_held_back);
     }
 }
 

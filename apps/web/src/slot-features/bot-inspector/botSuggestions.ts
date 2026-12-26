@@ -2,7 +2,7 @@
 // (Settings > Channels > Slack, the Routines page), chosen only from states the app has read. A state still loading or
 // out of reach suggests nothing, so a card never claims a gap that is not there. Adding a computer or pairing a phone
 // is not offered here; those flows live in Settings > Machines and Settings > System > Devices.
-import type { ChannelsHubState, SlackHubState } from "../../bot-home/connectStatus.ts";
+import type { ChannelsHubState, SlackHubState } from "./connectStatus.ts";
 
 export type SuggestionId = "connect-slack" | "create-routine";
 

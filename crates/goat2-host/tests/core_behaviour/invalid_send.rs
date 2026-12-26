@@ -158,6 +158,7 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     let refused = t
         .host

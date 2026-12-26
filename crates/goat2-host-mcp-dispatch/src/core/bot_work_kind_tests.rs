@@ -119,6 +119,7 @@ pub(crate) async fn person_says(host: &Host, thread: &ThreadId, key: &str, text:
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .expect("the person's message is accepted");
@@ -642,6 +643,7 @@ fn peer_launch(
             launched_by: None,
             bot_work_kind: kind,
             personal_origin: false,
+            inside_origin: false,
             interaction_mode: None,
             grant: None,
             attachments: Vec::new(),

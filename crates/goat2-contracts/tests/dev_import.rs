@@ -47,6 +47,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
     let host_validator = jsonschema::validator_for(&host_schema).expect("compile HostFrame schema");
 
     let status_frame = HostFrame::HostStatus {
+        vault_fence: None,
         contracts_version: 0,
         remote_thread_commands: false,
         remote_secret_answers: false,
@@ -195,6 +196,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         }),
         bot_model_policy: false,
         bot_chat_tabs: false,
+        quoted_reply: false,
         remote_bot_revision: None,
     };
     let status_json = serde_json::to_value(&status_frame).unwrap();

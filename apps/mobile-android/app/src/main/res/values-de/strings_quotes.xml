@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quote_title">Zitierte Nachricht</string>
+    <string name="quote_spoken">Zitierte Nachricht: %1$s</string>
+    <string name="quote_spoken_from">Zitierte Nachricht von %1$s: %2$s</string>
+    <string name="quote_show_original">Original anzeigen</string>
+    <string name="quote_remove">Zitat entfernen</string>
+    <string name="quote_original_away">Die ursprüngliche Nachricht wird hier nicht angezeigt.</string>
+    <string name="quote_author_you">Du</string>
+    <string name="quote_author_assistant">Assistent</string>
+    <string name="quote_edit_blocked">Entferne das Zitat aus dem Eingabefeld, bevor du diese Nachricht bearbeitest.</string>
+</resources>

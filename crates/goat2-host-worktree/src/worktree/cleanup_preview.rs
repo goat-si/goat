@@ -2,8 +2,10 @@
 //!
 //! Kept in `<data dir>/worktree-cleanup-preview.json`. Tracking `started_at`, `seen_at`, and
 //! `confirmed` per worktree path ensures that adding a newly eligible worktree never resets the
-//! 24-hour preview window (or confirmation) of worktrees already previewed, while never deleting
-//! an unseen worktree before its own preview window elapses.
+//! 24-hour post-seen preview window (or confirmation) of worktrees already previewed, while
+//! holding newly unseen worktrees until either a user sees them (starting the 24-hour window),
+//! confirms them, or the 72-hour unseen preview expiry elapses (preventing permanent deadlocks on
+//! headless hosts where no UI ever opens the preview).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,8 +18,26 @@ use goat2_contracts::storage_cleanup::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::cleanup_core::{Answer, DAY_MS, iso, now_ms};
+use super::cleanup_core::{Answer, DAY_MS, HOUR_MS, iso, now_ms};
 use super::storage::StorageCleanup;
+
+/// Maximum time an unseen worktree stays held in preview before automatically maturing.
+///
+/// Prevents permanent clean-up deadlocks on headless servers (e.g. Linux workers with no GUI)
+/// where no client ever sends `CleanupPreviewResponse::Seen`, while still giving desktop users
+/// who open the app within 3 days a full 24-hour post-seen preview window.
+pub const UNSEEN_PREVIEW_EXPIRY_MS: i64 = 3 * DAY_MS;
+
+fn seen_matured(seen_at: i64, now: i64) -> bool {
+    seen_at > 0 && seen_at.checked_add(DAY_MS).is_some_and(|due| now >= due)
+}
+
+fn unseen_expired(started_at: i64, now: i64) -> bool {
+    started_at > 0
+        && started_at
+            .checked_add(UNSEEN_PREVIEW_EXPIRY_MS)
+            .is_some_and(|due| now >= due)
+}
 
 /// Per-worktree preview progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +195,7 @@ pub fn preview_wire(state: &PreviewState) -> WorktreeCleanupPreview {
         // v1: a day after the preview was seen.
         activates_at: state
             .seen_at
+            .filter(|&s| s > 0)
             .and_then(|s| s.checked_add(DAY_MS))
             .and_then(iso_checked),
         requires_confirmation: false,
@@ -182,10 +203,13 @@ pub fn preview_wire(state: &PreviewState) -> WorktreeCleanupPreview {
 }
 
 /// Partitions `planned` into worktrees cleared for removal now and worktrees still waiting for
-/// their 24-hour preview window (or confirmation).
+/// their preview window (or confirmation).
 ///
-/// Worktrees that were already seen at least 24 hours ago or confirmed are allowed without being
-/// reset when newer worktrees join `planned`; unseen or immature worktrees stay held in `preview`.
+/// A worktree is cleared when explicitly confirmed, when seen at least 24 hours ago (`DAY_MS`),
+/// or when still unseen after [`UNSEEN_PREVIEW_EXPIRY_MS`] (72 hours since `started_at`, so
+/// headless hosts without a GUI client do not deadlock forever). Once a worktree is marked seen,
+/// it strictly honors its 24-hour post-seen window rather than expiring early on `started_at`.
+/// Already-approved worktrees are never reset when newer worktrees join `planned`.
 pub fn gate(data_dir: &Path, planned: &[String], now: i64) -> Result<GateOutcome, String> {
     let mut unique_planned: Vec<String> = planned.to_vec();
     unique_planned.sort();
@@ -207,21 +231,33 @@ pub fn gate(data_dir: &Path, planned: &[String], now: i64) -> Result<GateOutcome
     let mut next_entries = BTreeMap::new();
     let mut allowed = HashSet::new();
     let mut waiting = Vec::new();
+    let mut unseen_expired_count = 0usize;
     for path in &unique_planned {
         let entry = prior_entries.get(path).cloned().unwrap_or(PreviewEntry {
             started_at: now,
             seen_at: None,
             confirmed: false,
         });
-        let matured = entry
-            .seen_at
-            .is_some_and(|s| s.checked_add(DAY_MS).is_some_and(|due| now >= due));
+        let matured = match entry.seen_at {
+            Some(seen_at) => seen_matured(seen_at, now),
+            None => unseen_expired(entry.started_at, now),
+        };
         if entry.confirmed || matured {
+            if !entry.confirmed && entry.seen_at.is_none() && matured {
+                unseen_expired_count += 1;
+            }
             allowed.insert(path.clone());
         } else {
             waiting.push(path.clone());
         }
         next_entries.insert(path.clone(), entry);
+    }
+    if unseen_expired_count > 0 {
+        tracing::info!(
+            expired_unseen = unseen_expired_count,
+            expiry_hours = UNSEEN_PREVIEW_EXPIRY_MS / HOUR_MS,
+            "unseen worktree cleanup preview entries expired; allowing eligible worktrees"
+        );
     }
 
     if waiting.is_empty() {

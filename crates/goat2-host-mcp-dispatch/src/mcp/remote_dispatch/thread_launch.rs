@@ -847,6 +847,7 @@ pub async fn thread_launch(
             mode: None,
             client_request_id: first_key.clone(),
             model_override: None,
+            quoted_message: None,
         };
         if outside_client.is_none() {
             host.screen_state().record_pending_dispatched_input(

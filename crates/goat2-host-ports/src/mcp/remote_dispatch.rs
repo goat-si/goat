@@ -34,6 +34,8 @@ use crate::api::{
 };
 
 #[cfg(test)]
+mod origin_report_tests;
+#[cfg(test)]
 mod inbox_precheck_tests {
     use super::*;
     use goat2_contracts::{RunId, ThreadId};
@@ -616,11 +618,14 @@ pub fn precheck_thread_send(args: &ThreadSendArgs) -> Result<(), SurfaceResult> 
 #[allow(clippy::result_large_err)]
 pub fn precheck_origin_report(args: &OriginReportArgs) -> Result<(), SurfaceResult> {
     let summary = args.summary.trim();
-    if summary.is_empty() || summary.encode_utf16().count() > MAX_ORIGIN_REPORT_SUMMARY_UTF16 {
+    let summary_len = summary.encode_utf16().count();
+    if summary.is_empty() || summary_len > MAX_ORIGIN_REPORT_SUMMARY_UTF16 {
         return Err(SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "invalid_params",
-            "summary must be 1 to 4000 characters",
+            format!(
+                "summary must be 1 to {MAX_ORIGIN_REPORT_SUMMARY_UTF16} characters (got {summary_len})"
+            ),
             false,
         ));
     }

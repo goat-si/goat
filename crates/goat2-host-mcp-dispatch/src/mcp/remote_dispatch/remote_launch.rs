@@ -305,6 +305,13 @@ pub(super) async fn launch_on_remote_peer(
     // a change must not wait on a slow peer (Spot-Check P1 #15).
     let may_vouch =
         client.supports_personal_origin && !requires_session_caps && caller_card.is_some();
+    // Whether the launched thread may use apps without the per-app card there: this run must pass
+    // the same check here, and its lineage again right before the frame. It takes no fence: a launch
+    // without the personal vouch never waits for one.
+    let may_vouch_inside = client.supports_inside_origin
+        && caller_card.is_some()
+        && crate::cua::desk::is_full_access_app_run(host, &caller.thread_id, &caller.run_id, None)
+            .await;
     let capability_fence = if may_vouch {
         Some(host.secrets_state().memory().send_fence_read().await)
     } else {
@@ -315,6 +322,8 @@ pub(super) async fn launch_on_remote_peer(
             .store()
             .card(&caller.thread_id)
             .is_some_and(|live| !requires_remote_session_capabilities(host, Some(&live), None));
+    let inside_origin =
+        may_vouch_inside && crate::cua::desk::is_full_access_app_thread(host, &caller.thread_id);
     // Tests hold a launch here: its vouch is decided and its frame not yet written.
     let point = client_request_id.as_deref().unwrap_or_default();
     dispatch
@@ -359,6 +368,7 @@ pub(super) async fn launch_on_remote_peer(
         launched_by: outbound_launched_by,
         bot_work_kind: outbound_bot_work_kind,
         personal_origin,
+        inside_origin,
         grant: files.grant,
         attachments: files.attachments,
         exchange: place.map(Box::new),

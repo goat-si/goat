@@ -51,6 +51,11 @@ toml.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+# The contract schemas packed by build.rs (goat2 schema). goat2 already had the inflate half this links.
+flate2 = "1"
+
+[build-dependencies]
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

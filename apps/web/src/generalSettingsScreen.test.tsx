@@ -142,6 +142,33 @@ describe("GeneralSettingsScreen component integration", () => {
     client.close();
   }, 15_000);
 
+  it("keeps title and commit instructions in work while the page is away, and never saves them over newer ones", async () => {
+    const { fake, client } = await createConnectedHost();
+    await act(async () => { await client.command({ type: "update_settings", sourceControlWritingStyle: "custom" } as Parameters<HostClient["command"]>[0]); });
+    const open = async () => { unmountMounted(); const container = mountScreen(client); await flushMacrotasks(); return container; };
+    let container = await open();
+    const field = (label: string) => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="' + label + '"]')!;
+    const type = (label: string, text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(label), text);
+      field(label).dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const labels = ["Thread title instructions", [...container.querySelectorAll("textarea")].map((el) => el.getAttribute("aria-label")!).find((label) => label !== "Thread title instructions")!];
+    for (const label of labels) await type(label, "Half a rule");
+    container = await open();
+    for (const label of labels) expect(field(label).value).toBe("Half a rule");
+    await act(async () => { await client.command({ type: "update_settings", threadTitleInstructions: "Theirs" } as Parameters<HostClient["command"]>[0]); });
+    await flushMacrotasks();
+    const saves = () => fake.received.filter((f) => f.type === "update_settings" && f.threadTitleInstructions !== undefined).length;
+    const before = saves();
+    await act(async () => { field(labels[0]!).focus(); field(labels[0]!).blur(); });
+    await flushMacrotasks();
+    expect(saves()).toBe(before);
+    expect(field(labels[0]!).value).toBe("Half a rule");
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>("[data-kept-text-changed] button")].find((b) => b.textContent === "Use the new version")!.click());
+    expect(field(labels[0]!).value).toBe("Theirs");
+    client.close();
+  });
+
   it("wires live HostSettings toggles and threadTitleInstructions blur/reset to update_settings", async () => {
     const { fake, client } = await createConnectedHost();
     const container = mountScreen(client);

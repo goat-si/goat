@@ -82,6 +82,8 @@ export abstract class HostClientCommands extends HostClientSnapshot {
       if (this.hostFlags.botModelPolicySupported === null) return "defer";
       if (!this.hostFlags.botModelPolicySupported) return "This host can't switch the model for one reply. Update GOAT on it to use this.";
     }
+    // The first send fixes the form of a quote, so it waits until the host said whether it knows quotes.
+    if (entry.quotedMessage && !entry.quoteForm && this.hostFlags.quotedReplySupported === null) return "defer";
     if (!hasRemoteThreadContextRecord(entry.contextRecords)) return null;
     if (this.hostFlags.remoteThreadContextSupported === null) return "defer";
     return this.platform.remoteThreadContextError(entry.contextRecords ?? [], this.hostFlags.remoteThreadContextSupported);
@@ -115,8 +117,9 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>,
     contextRecords?: ReadonlyArray<ComposerContextRecord>,
     modelOverride?: import("@goat2/contracts-rs").PolicyReplyOverride,
+    quotedMessage?: import("@goat2/contracts-rs").QuotedMessage,
   ) {
-    const entry = this.outbox.add(target, text, mode, attachments, contextRecords, modelOverride);
+    const entry = this.outbox.add(target, text, mode, attachments, contextRecords, modelOverride, quotedMessage);
     if (mode === "steer") this.noteSteerSent(target, entry.clientRequestId);
     this.flushOutbox();
     return entry;

@@ -20,7 +20,8 @@ import { FastRepliesCacheCard } from "./bot/FastRepliesCacheCard.tsx";
 import { ArchivedBanner, LifecycleCard } from "./bot/LifecycleCard.tsx";
 import { ProactiveBotCard } from "./bot/ProactiveBotCard.tsx";
 import { ToolsCard } from "./bot/ToolsCard.tsx";
-import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "./bot/botSettingsModel.ts";
+import { orderBots, resolveBot } from "./bot/botSettingsModel.ts";
+import { useBotDrafts } from "./bot/useBotDrafts.ts";
 import { IdentityCard, InstructionsCard } from "./bot/editCards.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "./bot/linkCards.tsx";
 import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
@@ -162,19 +163,7 @@ function BotsChannelsInner({
     : availableBots;
   const online = useHostSelector((s) => s.connection === "open", Object.is);
   const [creating, setCreating] = useState(false);
-  const [drafts, setDrafts] = useState<Readonly<Record<string, BotDrafts>>>({});
-
-  const updateDraft =
-    <K extends keyof BotDrafts>(id: string, key: K) =>
-    (update: (current: BotDrafts[K] | undefined) => BotDrafts[K] | undefined) =>
-      setDrafts((all) => updateBotDraft(all, id, key, update));
-
-  const unsavedIds = new Set(
-    Object.keys(drafts).filter((id) => {
-      const b = bots[id];
-      return b !== undefined && hasUnsavedDrafts(b, drafts[id]);
-    }),
-  );
+  const { drafts, updateDraft, unsavedIds } = useBotDrafts(bots, remote?.machine.nodeId ?? null);
   const ordered = orderBots(bots);
   const flatBots: BotProfile[] = [
     ...(ordered.main ? [ordered.main] : []),

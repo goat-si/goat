@@ -340,6 +340,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
                 created_at: now_rfc3339(),
                 completion_seq: None,
                 personal_origin: false,
+                inside_origin: false,
             },
         );
     }
@@ -354,6 +355,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         "hello within ceiling".into(),
         None,
         Some("rem-send-ok".into()),
+        false,
         None,
         AgentFiles::default(),
         None,
@@ -395,6 +397,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         "must fail caller ceiling".into(),
         None,
         Some("rem-send-refuse-1".into()),
+        false,
         None,
         AgentFiles::default(),
         None,
@@ -419,6 +422,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         "must fail binding ceiling".into(),
         None,
         Some("rem-send-refuse-2".into()),
+        false,
         None,
         AgentFiles::default(),
         None,

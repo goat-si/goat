@@ -27,6 +27,8 @@ pub struct NewInput {
     pub target_boundary: Option<ThreadCursor>,
     /// `send_input.modelOverride`, admitted by the command (bot model policy).
     pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
+    /// `send_input.quotedMessage`, checked by the command.
+    pub quoted_message: Option<Box<goat2_contracts::QuotedMessage>>,
 }
 
 impl NewInput {
@@ -48,6 +50,7 @@ impl NewInput {
             request_hash: None,
             target_boundary: None,
             model_override: None,
+            quoted_message: None,
         }
     }
 }

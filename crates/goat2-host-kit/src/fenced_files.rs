@@ -152,6 +152,8 @@ pub mod named_by_git {
 
     use super::{FenceRule, FencedCaller, FencedFiles};
     use crate::data_folders::FolderRefusal;
+    #[cfg(unix)]
+    use crate::held_tree::HeldTree;
 
     fn files() -> Result<Option<FencedFiles>> {
         let Some(caller) = FencedCaller::any() else {
@@ -194,6 +196,16 @@ pub mod named_by_git {
         Ok(modified)
     }
 
+    /// Hold a folder that agents may write to, before GOAT writes or removes something below it. Refused when it is hidden,
+    /// when agents cannot change it, and when it holds such a thing.
+    #[cfg(unix)]
+    pub fn hold(path: &Path) -> Result<HeldTree> {
+        match files()? {
+            None => HeldTree::at(path),
+            Some(files) => files.tree(path).map_err(error),
+        }
+    }
+
     /// Refuse a file whose folder is hidden, before GOAT makes, replaces or locks it.
     pub fn check_place(path: &Path) -> Result<()> {
         match (files()?, path.parent()) {
@@ -215,7 +227,7 @@ impl FencedFiles {
     pub fn new(folders: FolderList) -> Result<Self, FenceRule> {
         let private = folders.private.clone();
         // A fenced agent always has something hidden from it. An empty list would open everything.
-        if private.is_empty() {
+        if private.is_empty() || folders.is_incomplete {
             return Err(FenceRule::NotChecked);
         }
         let guard = DataFolderGuard::new(GuardedFolders::from(folders)).map_err(|error| {
@@ -232,6 +244,12 @@ impl FencedFiles {
     /// Hold the folder at an absolute path. Links are followed.
     pub fn folder(&self, path: &Path) -> Checked<CheckedRoot> {
         self.guard.check_root(&self.resolve(path)?)
+    }
+
+    /// [Self::folder] for [DataFolderGuard::check_tree].
+    #[cfg(unix)]
+    pub fn tree(&self, path: &Path) -> Checked<crate::held_tree::HeldTree> {
+        self.guard.check_tree(&self.resolve(path)?)
     }
 
     /// [Self::folder] as a work folder, to open what is in it.

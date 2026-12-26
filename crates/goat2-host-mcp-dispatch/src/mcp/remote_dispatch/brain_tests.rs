@@ -834,6 +834,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -997,6 +998,7 @@ async fn a_receiver_write_after_its_confirmation_ran_out_creates_nothing() {
         launched_by: None,
         bot_work_kind: None,
         personal_origin: false,
+        inside_origin: false,
         grant: None,
         attachments: Vec::new(),
     };

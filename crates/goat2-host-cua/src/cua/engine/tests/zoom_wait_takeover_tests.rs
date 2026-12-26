@@ -760,6 +760,13 @@ async fn desktop_live_control_during_secure_input_blocks_agents_and_yields_to_lo
     )
     .await
     .expect("press_key");
+    {
+        let inner = engine.inner.lock().await;
+        let bound = &inner.bound[&(tid.clone(), "win-a".to_owned())];
+        let key = Map::from_iter([("key".to_owned(), json!("a"))]);
+        let stale = inner.foreign.check(&tid, bound, "press_key", &key);
+        assert!(stale.is_err(), "the person changed what the agent had seen");
+    }
     assert!(
         !engine.pause().is_paused(),
         "phone live-view input must not self-pause ScreenPause"

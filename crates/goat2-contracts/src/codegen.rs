@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 491] = [
+pub const ROOTS: [&str; 493] = [
     "ThreadCleanupTarget",
     "ThreadCleanupState",
     "ThreadCleanupReason",
@@ -508,6 +508,8 @@ pub const ROOTS: [&str; 491] = [
     "BoardSubscription",
     "BoardThreadBoard",
     "BoardThreadBoards",
+    "BotRoom",
+    "BotRooms",
     "BoardStallClass",
     "BoardStallStatus",
     "BoardStatusMember",

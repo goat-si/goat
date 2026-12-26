@@ -839,9 +839,8 @@ impl Actor {
             .inner
             .mesh
             .machine()
-            .get()
-            .and_then(|m| m.as_ref().ok())
-            .map(|m| m.node_id.clone());
+            .and_then(Result::ok)
+            .map(|m| m.node_id);
         Some(Box::new(crate::bot::model_policy::actual_execution(
             &settings.model_selection,
             provider,
@@ -1054,7 +1053,14 @@ impl Actor {
                 (q.clone(), eng.clone(), resolved, delegated_local_history)
             })
             .collect();
+        let (store, thread) = (self.host.inner.store.clone(), self.id.clone());
+        let quoted = batch.to_vec();
         let transformed = tokio::task::spawn_blocking(move || {
+            let quotes = goat2_host_ports::core::quoted_message::prompt_blocks(
+                store.as_ref(),
+                &thread,
+                &quoted,
+            );
             let effective_cwd =
                 crate::skills::effective_workspace_cwd(cwd_path.as_deref(), home_dir.as_deref());
             let discovered_roots = if personal_skills {
@@ -1078,7 +1084,8 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, mut eng, resolved_threads, delegated_local_history)| {
+                .zip(quotes)
+                .map(|((q, mut eng, resolved_threads, delegated_local_history), quote)| {
                     let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
                     let allow = is_trusted_context_input(&q);
                     let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
@@ -1135,6 +1142,12 @@ impl Actor {
                                 &resolved_threads,
                             )
                     {
+                        if !eng.text.is_empty() {
+                            eng.text.push_str("\n\n");
+                        }
+                        eng.text.push_str(&block);
+                    }
+                    if let Some(block) = quote {
                         if !eng.text.is_empty() {
                             eng.text.push_str("\n\n");
                         }

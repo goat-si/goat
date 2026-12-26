@@ -164,7 +164,7 @@ pub struct Hop {
     pub settled_at_ms: Option<i64>,
     /// The answer in one line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<goat2_contracts::BotExchangeResult>,
+    pub result: Option<goat2_contracts::QuotedMessage>,
     /// The machine `to_thread` is on, when it is another one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Remote>,
@@ -1122,7 +1122,7 @@ impl Ledger {
         &mut self,
         delivery: &str,
         answered: bool,
-        result: Option<goat2_contracts::BotExchangeResult>,
+        result: Option<goat2_contracts::QuotedMessage>,
         now_ms: i64,
     ) -> bool {
         for flow in &mut self.flows {
@@ -1143,18 +1143,19 @@ impl Ledger {
     }
 
     /// The message with which the result of `delivery` came back, as a line of the card.
-    pub fn sent_back(&self, delivery: &str) -> Option<goat2_contracts::BotExchangeResult> {
+    pub fn sent_back(&self, delivery: &str) -> Option<goat2_contracts::QuotedMessage> {
         let answers = |h: &&Hop| h.answers && h.parent.as_deref() == Some(delivery);
         let back = self.flows.iter().flat_map(|f| &f.hops).filter(answers);
         let back = back.max_by_key(|h| h.sent_at_ms)?;
         let about = &back.about;
-        Some(goat2_contracts::BotExchangeResult {
-            preview: about
+        Some(goat2_contracts::QuotedMessage {
+            excerpt: about
                 .preview
                 .clone()
                 .unwrap_or_else(|| about.subject.clone()),
             message_id: back.input.as_ref().map(ToString::to_string),
-            thread_id: Some(back.to_thread.clone()),
+            source_thread_id: Some(back.to_thread.clone()),
+            ..Default::default()
         })
     }
 

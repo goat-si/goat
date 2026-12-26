@@ -196,6 +196,7 @@ async fn board_delivery(t: &T, id: &ThreadId, key: &str, text: &str) {
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -419,6 +420,7 @@ async fn a_persons_message_during_board_work_is_answered_after_it_across_a_resta
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

@@ -645,6 +645,12 @@ pub struct QueuedInput {
     #[ts(optional, as = "Option<crate::ReplyModelOverride>")]
     #[schemars(with = "Option<crate::ReplyModelOverride>")]
     pub model_override: Option<Box<crate::ReplyModelOverride>>,
+    /// The message this input quotes. The host gives the model its whole text at delivery; `text` stays what the
+    /// person wrote. Absent on inputs without a quote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<crate::QuotedMessage>")]
+    #[schemars(with = "Option<crate::QuotedMessage>")]
+    pub quoted_message: Option<Box<crate::QuotedMessage>>,
 }
 
 /// Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the

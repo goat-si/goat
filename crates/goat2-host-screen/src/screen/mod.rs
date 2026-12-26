@@ -18,6 +18,7 @@ pub mod goat_port;
 pub mod headless_browser;
 pub mod image_ingest;
 pub mod journal;
+pub mod lanes;
 pub mod live_control;
 pub mod live_frames;
 pub mod login_handoff_guard;

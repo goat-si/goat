@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.features.bots.work.BotChatApprovalCodec
 import si.goat.mobile.features.bots.work.ChatApprovalWord
 import si.goat.mobile.features.richcontent.selection.MessageSelectionFocus
@@ -148,10 +149,19 @@ internal fun declineApprovalWithDraft(viewModel: ThreadViewModel, controller: Th
         viewModel.showFeedback(filesNotice)
         return true
     }
-    val decline = { controller.declineWithFeedback(feedback) {
+    val quote = draft.quote
+    // Feedback has no field for a quote.
+    val decline = { controller.declineWithFeedback(QuotedReplies.written(quote, feedback)) {
         if (viewModel.uiState.value.draftText.trim() == feedback) viewModel.updateDraftText("")
+        if (quote != null && viewModel.uiState.value.quote == quote) viewModel.setQuote(null)
     } }
-    val word = BotChatApprovalCodec.classify(feedback)?.takeIf { approval.canOperateThread && approval.presentation.confirmsRequests } ?: return decline()
+    val typed = BotChatApprovalCodec.classify(feedback)?.takeIf { approval.canOperateThread && approval.presentation.confirmsRequests }
+    if (quote != null && typed == ChatApprovalWord.ACCEPT) {
+        // The "yes" answers the quoted words, which need not be about this request.
+        viewModel.showApprovalNeedsTap()
+        return true
+    }
+    val word = typed?.takeIf { quote == null } ?: return decline()
     if (approval.respondingRequestId != null) return true
     val requestId = approval.approval.requestId
     val isStillOpen = { controller.uiState.value.let { it.approval?.requestId == requestId && !it.approvalClosed && it.respondingRequestId == null } }

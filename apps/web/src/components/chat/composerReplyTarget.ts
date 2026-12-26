@@ -1,4 +1,4 @@
-import type { ResponseContextRecord } from "@goat2/contracts";
+import type { QuotedMessage } from "@goat2/contracts-rs";
 
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -29,11 +29,11 @@ export function useComposerReplyTarget(
 export type ReplyOutcome = "replying" | "refused" | "no-composer";
 
 /** Hands a reply to the composer in the same chat column as `element`. */
-export function replyFromTimeline(element: Element, response: ResponseContextRecord): ReplyOutcome {
+export function replyFromTimeline(element: Element, quote: QuotedMessage): ReplyOutcome {
   const form = element
     .closest("[data-chat-column]")
     ?.querySelector('[data-chat-composer-form="true"]');
   const handle = form ? handles.get(form)?.current : null;
   if (!handle) return "no-composer";
-  return handle.replyToResponse(response) ? "replying" : "refused";
+  return handle.replyToResponse(quote) ? "replying" : "refused";
 }

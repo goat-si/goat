@@ -986,7 +986,10 @@ async fn critical_pressure_admits_one_starting_run_and_holds_the_rest_with_a_rea
     let snapshot = t.host.pressure();
     assert_eq!(
         snapshot.busy_message(),
-        "This Mac is busy: load 4 per core (threshold 3)"
+        format!(
+            "{}: load 4 per core (threshold 3)",
+            goat2_host_kit::pressure::Snapshot::host_busy_label()
+        )
     );
 
     // G15: one new run is admitted while critical; work already running does not count. Its
@@ -1237,6 +1240,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     );
     assert_eq!(value.admission.waiting, 1);
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
+        vault_fence: None,
         contracts_version: goat2_contracts::HOST_CONTRACTS_VERSION,
         remote_thread_commands: false,
         remote_secret_answers: false,
@@ -1365,6 +1369,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         pull_request_methods: Vec::new(),
         bot_model_policy: false,
         bot_chat_tabs: false,
+        quoted_reply: false,
         remote_bot_revision: None,
     })
     .expect("passes the contract's checks");

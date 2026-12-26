@@ -106,6 +106,7 @@ pub(super) async fn resolve_escalation_request(
             request_hash: None,
             target_boundary: None,
             model_override: None,
+            quoted_message: None,
         };
         // Between bots it takes its place in their exchange, which may have reached a limit or been stopped since.
         let ticket = match host.bot_runtime().approved_hand_off(host, &pending) {

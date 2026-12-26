@@ -284,6 +284,8 @@ pub(super) async fn resend(host: &Host, flow: &Flow, leg: &str) -> Result<(), Co
         mode: crate::core::actor::agent_send_mode(kept.mode),
         client_request_id: Some(key.to_owned()),
         reply_to: None,
+        // The run that wrote it is over, so nobody can vouch for it.
+        inside_origin: false,
         grant: None,
         attachments: Vec::new(),
         exchange: exchange.map(Box::new),

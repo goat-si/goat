@@ -690,10 +690,16 @@ const LAUNCHER_NAME: &str = if cfg!(windows) {
 /// The launcher in the folder where the host program `exe` really lies. The folder of a link to it, such as
 /// `~/.local/bin`, can be writable for agents.
 pub fn launcher_beside_host(exe: &Path) -> Option<PathBuf> {
-    let launcher = std::fs::canonicalize(exe)
-        .ok()?
-        .with_file_name(LAUNCHER_NAME);
-    launcher.is_file().then_some(launcher)
+    look_beside_host(exe).ok().flatten()
+}
+
+/// [launcher_beside_host], and an error when nobody could look or the host itself is gone.
+pub(crate) fn look_beside_host(exe: &Path) -> std::io::Result<Option<PathBuf>> {
+    let launcher = std::fs::canonicalize(exe)?.with_file_name(LAUNCHER_NAME);
+    match launcher.metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        found => Ok(found?.is_file().then_some(launcher)),
+    }
 }
 
 /// Resolve the `goat2-sandbox-exec` launcher binary path, failing closed if missing.

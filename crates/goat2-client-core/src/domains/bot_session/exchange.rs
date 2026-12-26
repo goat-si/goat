@@ -312,16 +312,15 @@ pub fn announces_bot_exchange(shown: Option<&str>, state: &str) -> bool {
 
 fn answer(leg: &BotExchangeLeg) -> Option<BotExchangeAnswer> {
     let result = leg.result.as_ref()?;
-    // The bot sent it back as a message, so it is in the conversation that asked.
-    let at = match &result.thread_id {
-        Some(thread) if thread == &leg.from.thread_id => &leg.from,
-        _ => &leg.to,
-    };
+    let at = result.source_thread_id.as_ref();
     Some(BotExchangeAnswer {
-        text: result.preview.clone(),
+        text: result.excerpt.clone(),
         message_id: result.message_id.clone(),
-        thread_id: at.thread_id.to_string(),
-        machine_id: at.machine.clone(),
+        thread_id: at.unwrap_or(&leg.to.thread_id).to_string(),
+        machine_id: match at {
+            Some(_) => result.source_machine_id.clone(),
+            None => leg.to.machine.clone(),
+        },
     })
 }
 

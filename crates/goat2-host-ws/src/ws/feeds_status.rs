@@ -334,7 +334,7 @@ pub(super) async fn host_status(
     let mut last: Option<HostStatusSnapshot> = None;
     loop {
         rx.borrow_and_update();
-        if let Some(value) = host.host_status_for_feed().await {
+        if let Some(value) = host.host_status_for_feed(local).await {
             let dev_import = host.dev_import_status();
             // Connections on this network change on their own watch (lease, Pen's report): part of the compared value,
             // so that wake sends (slice 2b review r1).
@@ -361,6 +361,7 @@ pub(super) async fn host_status(
                         // P1 backlog 2026-12-03: whether each provider instance reaches its model route.
                         provider_routes: value.provider_routes.clone(),
                         git_text_generation: value.git_text_generation,
+                        vault_fence: value.vault_fence.clone().filter(|_| local),
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),
@@ -631,6 +632,7 @@ pub(super) async fn host_status(
                         },
                         bot_model_policy: host.bot_model_policy(),
                         bot_chat_tabs: true,
+                        quoted_reply: true,
                         remote_bot_revision: value.pool_main.as_ref().map(|_| revision),
                     },
                 );

@@ -610,7 +610,9 @@ pub(crate) fn frame_turn(
     let person = from_person(q);
     let mut signals = fast_tier::FastTierInput {
         text: &q.text,
-        attachments: q.attachments.len() + q.context_records.len(),
+        attachments: q.attachments.len()
+            + q.context_records.len()
+            + usize::from(q.quoted_message.is_some()),
         from_person: person,
         prior_turn_used_tools: false,
         context_usage_ratio: ratio,

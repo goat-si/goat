@@ -2,9 +2,9 @@
 import type { BotExchangeLegState } from "./BotExchangeLegState.ts";
 import type { BotExchangeParty } from "./BotExchangeParty.ts";
 import type { BotExchangeReason } from "./BotExchangeReason.ts";
-import type { BotExchangeResult } from "./BotExchangeResult.ts";
 import type { BotMessagePurpose } from "./BotMessagePurpose.ts";
 import type { InputId } from "./InputId.ts";
+import type { QuotedMessage } from "./QuotedMessage.ts";
 
 /**
  * One request of an exchange.
@@ -19,9 +19,10 @@ parentLegId?: string, hop: number, from: BotExchangeParty, to: BotExchangeParty,
  */
 subject: string, preview?: string, state: BotExchangeLegState, reason?: BotExchangeReason,
 /**
- * The answer, once there is one. Left out when the target holds private connector output.
+ * The answer as a quote, once there is one. The excerpt is one line of at most [BOT_EXCHANGE_PREVIEW_MAX_CHARS], with
+ * secrets hidden before it was cut. Left out when the target holds private connector output.
  */
-result?: BotExchangeResult,
+result?: QuotedMessage,
 /**
  * The input it became in the target's conversation.
  */

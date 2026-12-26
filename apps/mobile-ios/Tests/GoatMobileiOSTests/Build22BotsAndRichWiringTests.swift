@@ -509,6 +509,19 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         XCTAssertNil(approval.error)
     }
 
+    /// The word answers the quoted message, so it goes out as a message and the card stays open.
+    func testAQuotedYesIsAMessage() async throws {
+        let (viewModel, host, approval) = try await approvalChat()
+        let rows = viewModel.rows.count
+        viewModel.composerText = "yes"
+        viewModel.composerQuote = GoatQuotedMessage(excerpt: "Shall I also fix the tests?", messageId: "m-1")
+        await approval.submit(viewModel)?.value
+        XCTAssertTrue(host.calls("send_chat_approval").isEmpty)
+        XCTAssertEqual(viewModel.rows.count, rows + 1)
+        XCTAssertEqual(viewModel.rows.last?.quote?.messageId, "m-1")
+        XCTAssertFalse(viewModel.approvalsInFlight.contains("req-1"))
+    }
+
     /// Send tapped again while the first answer is on its way: one answer, and no "yes" in the chat.
     func testASecondSendWhileAnsweringAddsNothing() async throws {
         let (viewModel, host, approval) = try await approvalChat()

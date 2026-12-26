@@ -835,6 +835,7 @@ impl Runner {
             request_hash: None,
             target_boundary: None,
             model_override: None,
+            quoted_message: None,
         };
 
         // One an agent set up goes on with that agent's exchange.

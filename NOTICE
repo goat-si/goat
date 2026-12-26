@@ -22,6 +22,10 @@ Lucide — https://github.com/lucide-icons/lucide
   ISC License, Copyright (c) 2026 Lucide Icons and Contributors.
   Full license text: LICENSES/Lucide-ISC.txt.
 
+Simple Icons — https://github.com/simple-icons/simple-icons
+  Service marks in apps/web/src/settings/connectors/connectorBrandMarks.ts (from simple-icons 16.41.0).
+  CC0-1.0. The marks belong to their owners and only identify the service a connector signs in to.
+
 LobeHub Icons — https://github.com/lobehub/lobe-icons
   The Antigravity mark's outline in packages/provider-icons/src/antigravityMark.ts
   (from @lobehub/icons-static-svg 1.107.0). MIT License, Copyright (c) 2023 LobeHub.

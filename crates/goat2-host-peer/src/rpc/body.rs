@@ -358,6 +358,12 @@ pub enum PeerRpcBody {
         /// peer with [crate::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN]; absent = false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         personal_origin: bool,
+        /// The launching run is full-access through its whole lineage, with no outside channel and
+        /// no untrusted bot behind it. The receiver records it with the origin binding; only then
+        /// does the launched full-access thread use apps without the per-app card. Sent only to a
+        /// peer with [crate::peer::MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN]; absent = false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inside_origin: bool,
         /// The grant the first input's files were staged under (MESH_CAP_REMOTE_ATTACHMENTS only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant: Option<String>,
@@ -380,6 +386,10 @@ pub enum PeerRpcBody {
         client_request_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<String>,
+        /// As on `LaunchThread`, for the run that sends this message. Sent only to a peer with
+        /// [crate::peer::MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN]; absent = false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        inside_origin: bool,
         /// The grant the files were uploaded under (MESH_CAP_REMOTE_ATTACHMENTS only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant: Option<String>,

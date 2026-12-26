@@ -1137,10 +1137,9 @@ async fn screen_cursor_multi_run_collision_returns_honest_enabled_and_restores_o
 }
 
 #[tokio::test]
-async fn single_screen_exclusion_serializes_screen_lane_while_non_screen_caps_at_4() {
+async fn the_gate_caps_code_cells_at_4_and_five_waiting_screen_cells_all_end() {
     use goat2_host_kit::exec_concurrency::{ConcurrencyError, ExecutionLane};
 
-    // Default Supervisor enables single-screen exclusion out of the box.
     let s = Arc::new(Supervisor::new(path()));
     let gate = s.concurrency_gate();
 
@@ -1187,3 +1186,6 @@ async fn single_screen_exclusion_serializes_screen_lane_while_non_screen_caps_at
     }
     assert_eq!(s.concurrency_gate().active_screen(), 0);
 }
+
+#[path = "lane_tests.rs"]
+mod lane_tests;

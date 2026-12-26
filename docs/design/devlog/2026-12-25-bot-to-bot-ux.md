@@ -635,7 +635,15 @@ set up now speaks in the chat.
 One test for private answers failed about once in forty runs. It looked for the digits 4200 in the whole card, and seven of 900
 further runs had them in a timestamp or a random id. The answer itself was never there. The test looks for its words now.
 
+### Shared quote type
+
+#7404 is on `goat2`. The answer on a request is its `QuotedMessage` now, with the bot, the conversation and the machine it is
+from. The type `BotExchangeResult` of round 1 is gone, so there is one format for quotes.
+
+"Send again" never claims `insideOrigin` (#7402), because the run that could vouch for it is over. The other machine then asks for
+an app as usual.
+
 ## Open Gaps
 
-- The shared quote type is in pull request 7404, which is held until the merge freeze ends.
+- Web and Desktop, iOS and Android show nothing of this yet. The host, the contracts and the shared client logic are done.
 - iOS and Android builds, tests and captures need a Mac and run after the pull request is open.

@@ -183,6 +183,7 @@ impl World {
     pub async fn person(&self, thread: &ThreadId, text: &str) {
         self.host
             .command(ClientFrame::SendInput {
+                quoted_message: None,
                 machine: None,
                 context_records: None,
                 req_id: format!("req {text}").replace(' ', "-"),

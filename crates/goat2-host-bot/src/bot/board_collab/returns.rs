@@ -598,7 +598,7 @@ struct Answer {
 
 impl Answer {
     /// Its line on the card.
-    fn line(&self, host: &Host, target: &ThreadId) -> Option<goat2_contracts::BotExchangeResult> {
+    fn line(&self, host: &Host, target: &ThreadId) -> Option<goat2_contracts::QuotedMessage> {
         let text = self
             .text
             .as_deref()

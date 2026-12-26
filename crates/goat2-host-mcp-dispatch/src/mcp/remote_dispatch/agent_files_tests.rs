@@ -104,6 +104,7 @@ fn launch(
         launched_by: None,
         bot_work_kind: None,
         personal_origin: false,
+        inside_origin: false,
         interaction_mode: None,
         grant: files.grant,
         attachments: files.attachments,

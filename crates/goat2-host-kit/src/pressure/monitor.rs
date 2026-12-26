@@ -40,6 +40,7 @@ pub(super) struct MonitorState {
     created: SystemTime,
     watchdog: WatchdogState,
     watchdog_hook: Option<WatchdogHook>,
+    watchdog_hooks: Vec<WatchdogHook>,
 }
 
 #[derive(Debug)]
@@ -81,17 +82,30 @@ impl Monitor {
                 created: now,
                 watchdog: WatchdogState::new(watchdog),
                 watchdog_hook: None,
+                watchdog_hooks: Vec::new(),
             }),
         }
     }
 
-    /// Install an optional hook executed strictly after releasing `Monitor`'s mutex when the
-    /// H-23 low-memory watchdog triggers.
+    /// Install an optional primary hook executed strictly after releasing `Monitor`'s mutex when
+    /// the H-23 low-memory watchdog triggers. Additive listeners registered via
+    /// [`Self::add_watchdog_hook`] remain intact.
     pub fn set_watchdog_hook(&self, hook: WatchdogHook) {
         self.inner
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .watchdog_hook = Some(hook);
+    }
+
+    /// Register an additive hook executed strictly after releasing `Monitor`'s mutex when the
+    /// H-23 low-memory watchdog triggers. Multiple subsystems can register without clobbering
+    /// each other or [`Self::set_watchdog_hook`].
+    pub fn add_watchdog_hook(&self, hook: WatchdogHook) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .watchdog_hooks
+            .push(hook);
     }
 
     pub fn watchdog_status(&self) -> WatchdogStatus {
@@ -104,7 +118,7 @@ impl Monitor {
 
     /// Feed one sample; the interval is how often samples are meant to come.
     pub fn feed(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
-        let (snap, trigger, hook) = {
+        let (snap, trigger, hooks) = {
             let mut st = self.inner.lock().expect("pressure");
             let trigger = self.step_resources(&mut st, sample, interval, now);
             self.step_disk(
@@ -113,29 +127,47 @@ impl Monitor {
                 interval,
                 now,
             );
-            let hook = trigger.as_ref().and_then(|_| st.watchdog_hook.clone());
-            (self.snapshot_of(&st), trigger, hook)
+            let hooks = if trigger.is_some() {
+                Self::clone_watchdog_hooks(&st)
+            } else {
+                Vec::new()
+            };
+            (self.snapshot_of(&st), trigger, hooks)
         };
         if let Some(trigger) = trigger {
-            Self::run_watchdog_reclaim(&trigger, hook.as_ref());
+            Self::run_watchdog_reclaim(&trigger, &hooks);
         }
         snap
     }
 
     pub fn feed_resources(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
-        let (snap, trigger, hook) = {
+        let (snap, trigger, hooks) = {
             let mut st = self.inner.lock().expect("pressure");
             let trigger = self.step_resources(&mut st, sample, interval, now);
-            let hook = trigger.as_ref().and_then(|_| st.watchdog_hook.clone());
-            (self.snapshot_of(&st), trigger, hook)
+            let hooks = if trigger.is_some() {
+                Self::clone_watchdog_hooks(&st)
+            } else {
+                Vec::new()
+            };
+            (self.snapshot_of(&st), trigger, hooks)
         };
         if let Some(trigger) = trigger {
-            Self::run_watchdog_reclaim(&trigger, hook.as_ref());
+            Self::run_watchdog_reclaim(&trigger, &hooks);
         }
         snap
     }
 
-    fn run_watchdog_reclaim(trigger: &WatchdogTrigger, hook: Option<&WatchdogHook>) {
+    fn clone_watchdog_hooks(st: &MonitorState) -> Vec<WatchdogHook> {
+        let mut hooks =
+            Vec::with_capacity(st.watchdog_hooks.len() + usize::from(st.watchdog_hook.is_some()));
+        if let Some(primary) = &st.watchdog_hook {
+            hooks.push(primary.clone());
+        }
+        hooks.extend(st.watchdog_hooks.iter().cloned());
+        hooks
+    }
+
+    fn run_watchdog_reclaim(trigger: &WatchdogTrigger, hooks: &[WatchdogHook]) {
         crate::heap::release_free_heap();
         tracing::warn!(
             severity = ?trigger.severity,
@@ -145,7 +177,7 @@ impl Monitor {
             memory_available_bytes = trigger.memory_available_bytes,
             "H-23 low-memory watchdog triggered; released free heap"
         );
-        if let Some(hook) = hook {
+        for hook in hooks {
             hook.invoke(trigger);
         }
     }
@@ -433,5 +465,68 @@ impl Sampler for SystemSampler {
             thermal_critical: crate::thermal::critical(),
             ..Sample::from_reading(&reading, swap)
         }
+    }
+}
+
+#[cfg(test)]
+mod watchdog_hooks_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
+    use crate::low_memory_watchdog::{WatchdogConfig, WatchdogHook};
+    use crate::pressure::{KernelPressure, Sample, Settings};
+
+    #[test]
+    fn additive_and_primary_watchdog_hooks_both_fire_after_releasing_lock() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let monitor = Arc::new(Monitor::new_with_watchdog(
+            Settings::default(),
+            now,
+            WatchdogConfig::default(),
+        ));
+        let additive_calls = Arc::new(AtomicUsize::new(0));
+        let primary_calls = Arc::new(AtomicUsize::new(0));
+
+        let m1 = Arc::clone(&monitor);
+        let a1 = Arc::clone(&additive_calls);
+        monitor.add_watchdog_hook(WatchdogHook::new(move |_| {
+            // Re-entering `monitor.snapshot()` / `watchdog_status()` proves the mutex was released.
+            let _ = m1.snapshot();
+            let _ = m1.watchdog_status();
+            a1.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        let m2 = Arc::clone(&monitor);
+        let p1 = Arc::clone(&primary_calls);
+        monitor.set_watchdog_hook(WatchdogHook::new(move |_| {
+            let _ = m2.snapshot();
+            p1.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        let sample = Sample {
+            macos: true,
+            kernel_memory_pressure: Some(KernelPressure::Critical),
+            ..Sample::default()
+        };
+        let _ = monitor.feed_resources(&sample, Duration::from_secs(30), now);
+        assert_eq!(additive_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(primary_calls.load(Ordering::SeqCst), 1);
+
+        // Replacing the primary hook must NOT clobber the additive hook.
+        let replaced_calls = Arc::new(AtomicUsize::new(0));
+        let r1 = Arc::clone(&replaced_calls);
+        monitor.set_watchdog_hook(WatchdogHook::new(move |_| {
+            r1.fetch_add(1, Ordering::SeqCst);
+        }));
+        let _ = monitor.feed_resources(
+            &sample,
+            Duration::from_secs(30),
+            now + Duration::from_secs(20),
+        );
+        assert_eq!(additive_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(primary_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(replaced_calls.load(Ordering::SeqCst), 1);
     }
 }

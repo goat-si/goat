@@ -167,6 +167,15 @@ export function settleIdentityEdits(current: IdentityEdits | undefined, submitte
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
+/** The host's value moved to something else while this edit was in work (not by the save that is running). */
+export function changedMeanwhile<T>(edit: FieldEdit<T> | undefined, live: T, same: (a: T, b: T) => boolean): boolean {
+  return edit !== undefined && !same(edit.value, edit.base) && !same(edit.base, live) && !same(edit.value, live);
+}
+export const identityChangedMeanwhile = (p: BotProfile, e: IdentityEdits | undefined): boolean =>
+  changedMeanwhile(e?.name, p.name, sameText) || changedMeanwhile(e?.purpose, p.purpose, sameText) || changedMeanwhile(e?.face, p.face, sameFace);
+export const instructionsChangedMeanwhile = (p: BotProfile, e: FieldEdit<string> | undefined): boolean =>
+  changedMeanwhile(e, p.instructions ?? "", (a, b) => a === b);
+
 /** Instructions compare exactly: whitespace in them is content. */
 export const liveInstructions = (profile: BotProfile, edit: FieldEdit<string> | undefined) =>
   liveEdit(edit, profile.instructions ?? "", (a, b) => a === b);

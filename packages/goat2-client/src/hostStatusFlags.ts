@@ -60,6 +60,8 @@ export interface HostStatusFlags {
   readonly remoteThreadContextSupported: boolean | null;
   /** host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   readonly botModelPolicySupported: boolean | null;
+  /** host_status.quotedReply: send_input.quotedMessage and rewind_branch.editedInputId; null before a status. */
+  readonly quotedReplySupported: boolean | null;
   /** The host forwards mark_read for another machine's thread; null until a status. */
   readonly remoteMarkReadSupported: boolean | null;
   /** The host forwards the other thread commands naming another machine. */
@@ -160,6 +162,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     readAttended: on("readAttended"),
     remoteThreadContextSupported: errorFalse("remoteThreadContext"),
     botModelPolicySupported: event === "status" ? hostStatusBotModelPolicy(s) : event === "error" ? false : null,
+    quotedReplySupported: event === "status" ? s?.quotedReply === true : event === "error" ? false : null,
     remoteMarkReadSupported: nullable("remoteMarkRead"),
     remoteThreadCommandsSupported: nullable("remoteThreadCommands"),
     remoteDeleteArchiveSupported: nullable("remoteDeleteArchive"),
@@ -200,13 +203,13 @@ export const UNKNOWN_HOST_STATUS_FLAGS: HostStatusFlags = readHostStatusFlags(nu
  * the current ones, and the client runs one effect after it, so a callback an effect calls synchronously sees exactly the
  * flags it saw before the move (remote panel watches before Settings, remote storage before Settings feeds, remote
  * preview before the outbox). Stage 0 writes the panel flags, 1 the Settings and storage flags, 2 the Settings pages
- * flags, 3 everything but the three flags the outbox waits for, 4 those three. */
+ * flags, 3 everything but the flags the outbox waits for, 4 those. */
 export const HOST_STATUS_FLAG_STAGES: ReadonlyArray<ReadonlyArray<keyof HostStatusFlags>> = (() => {
   const panels: Array<keyof HostStatusFlags> = ["workspaceFilesThreadScope", "remoteCaps", "vcsLiveStatusSupported", "remotePanelsSupported", "remotePanels"];
   const storage: Array<keyof HostStatusFlags> = ["remoteSettingsSupported", "remoteSettings", "remoteProviderSetup", "remoteStorageSupported"];
   const settings: Array<keyof HostStatusFlags> = ["remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
     "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting", "cloudAgents"];
-  const outbox: Array<keyof HostStatusFlags> = ["decisionFreeTextSupported", "remoteThreadContextSupported", "botModelPolicySupported"];
+  const outbox: Array<keyof HostStatusFlags> = ["decisionFreeTextSupported", "remoteThreadContextSupported", "botModelPolicySupported", "quotedReplySupported"];
   const staged = new Set([...panels, ...storage, ...settings, ...outbox]);
   const rest = (Object.keys(UNKNOWN_HOST_STATUS_FLAGS) as Array<keyof HostStatusFlags>).filter((key) => !staged.has(key));
   return [panels, storage, settings, rest, outbox];

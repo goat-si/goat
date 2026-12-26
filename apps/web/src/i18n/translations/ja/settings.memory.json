@@ -124,8 +124,6 @@
   "settings.memory.editor.conflictChangedTitle": "編集中に別のデバイスで変更されました",
   "settings.memory.editor.conflictDeletedBody": "編集中にこのページが削除されました。編集内容を保持して再作成するか、キャンセルしてください。",
   "settings.memory.editor.conflictDeletedTitle": "編集中に別のデバイスで削除されました",
-  "settings.memory.editor.discardChanges": "変更を破棄",
-  "settings.memory.editor.discardPrompt": "未保存の変更があります。編集を破棄して {path} を開きますか？",
   "settings.memory.editor.done": "完了",
   "settings.memory.editor.editing": "{path}の編集",
   "settings.memory.editor.keepEditing": "編集を続ける",
