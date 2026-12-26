@@ -1,5 +1,9 @@
 package si.goat.mobile.features.bots
 
+import si.goat.mobile.features.threads.optionAt
+import si.goat.mobile.features.threads.answerValue
+import si.goat.mobile.features.threads.answeredWith
+import si.goat.mobile.features.threads.InlineAskPayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -555,18 +559,15 @@ internal class LiveGoatBotFullService(
         return rpcThenSnapshot(targetEnv, "resolve_bot_proposal", JSONObject().put("proposalId", proposalId).put("accept", accept))
     }
 
-    override suspend fun answerQuestion(messageId: String, optionIndex: Int): M4CResult<GoatBotFullSnapshot> =
-        resolveQuestionAnswer(messageId, optionIndex = optionIndex, freeformText = null)
+    override suspend fun answerQuestion(messageId: String, optionIndex: Int) = sendAnswer(messageId) { ask -> ask.optionAt(optionIndex)?.let { ask.answeredWith(it.answerValue()) } }
 
-    override suspend fun answerQuestionFreeform(messageId: String, text: String): M4CResult<GoatBotFullSnapshot> =
-        resolveQuestionAnswer(messageId, optionIndex = null, freeformText = text.trim())
+    override suspend fun answerQuestionFreeform(messageId: String, text: String) = sendAnswer(messageId, isOwnWords = true) { ask -> text.trim().takeIf { it.isNotEmpty() }?.let(ask::answeredWith) }
 
-    private suspend fun resolveQuestionAnswer(messageId: String, optionIndex: Int?, freeformText: String?): M4CResult<GoatBotFullSnapshot> {
+    override suspend fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>) = sendAnswer(messageId) { answers.takeIf { it.isNotEmpty() } }
+
+    private suspend fun sendAnswer(messageId: String, isOwnWords: Boolean = false, answersTo: (InlineAskPayload) -> Map<String, List<String>>?): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
-        val rawTid = activeRawThreadId(route, resolveProfile(route, refreshRemote = false)) ?: messageId
-        val params = LiveGoatBotSendAndProactive.buildQuestionAnswerParams(route, rawTid, messageId, optionIndex, freeformText, runtime)
-            ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Answer text is required."))
-        return rpcThenSnapshot(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params)
+        return LiveGoatBotSendAndProactive.sendAnswer(route, activeRawThreadId(route, resolveProfile(route, refreshRemote = false)) ?: messageId, messageId, isOwnWords, runtime, freshCid(), answersTo) ?: loadSnapshot()
     }
 
     override suspend fun markVisited(threadId: String, visitedAtMillis: Long) {

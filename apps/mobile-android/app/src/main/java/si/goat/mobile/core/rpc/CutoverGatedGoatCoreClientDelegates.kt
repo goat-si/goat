@@ -395,6 +395,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun markVisited(threadId: String, visitedAtMillis: Long) { resolveClient()?.let { svc(it).markVisited(threadId, visitedAtMillis) } }
         override suspend fun refreshSnapshot() = gatedM4c { svc(it).refreshSnapshot() }
         override suspend fun renameChatTab(threadId: String, title: String) = gatedM4c { svc(it).renameChatTab(threadId, title) }
+        override suspend fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>) = gatedM4c { svc(it).answerQuestionForm(messageId, answers) }
         override suspend fun answerQuestionFreeform(messageId: String, text: String) = gatedM4c { svc(it).answerQuestionFreeform(messageId, text) }
         override suspend fun loadBotFiles() = gatedM4c { svc(it).loadBotFiles() }
         override suspend fun readBotFilePreview(file: GoatBotLibraryFile) = gatedM4c { svc(it).readBotFilePreview(file) }
