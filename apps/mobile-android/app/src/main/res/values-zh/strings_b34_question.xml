@@ -6,4 +6,7 @@
     <string name="b34_question_answered">你的回答：%1$s</string>
     <string name="b34_question_send_own">提交回答</string>
     <string name="b34_question_already_answered">此问题已有回答。</string>
+    <string name="b34_decision_answered">已回答</string>
+    <string name="b34_decision_answered_words">已回答 · %1$s</string>
+    <string name="b34_decision_closed">问题已关闭</string>
 </resources>

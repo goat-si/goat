@@ -320,7 +320,7 @@ class Beta17BotChatCleanViewTest {
             assertTrue(allText.contains("Both lanes are green; releasing now."))
             assertTrue("Human pasted preamble must remain visible", allText.contains("Explain this preamble."))
             assertTrue("Session reset divider must remain visible", allText.contains("Context cleared"))
-            assertTrue("Decision answer event must remain visible", allText.contains("Decision answered: Layout"))
+            assertTrue("Decision answer event must remain visible", allText.contains("Answered · Single line") && !allText.contains("Decision answered"))
 
             assertFalse(allText.contains("remote_reports"))
             assertFalse(allText.contains("Lane B finished"))

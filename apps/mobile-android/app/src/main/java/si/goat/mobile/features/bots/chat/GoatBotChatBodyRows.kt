@@ -138,6 +138,8 @@ internal fun GoatBotEntryBody(
             ThreadTooLargeLineRow()
         } else if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
             GoatBotSessionClearedDividerRow(entryId = entry.id)
+        } else if (entry.decision != null) {
+            GoatBotDecisionNoteRow(entry.decision)
         } else if (entry.isNotice) {
             GoatBotNoticeRow(entry.text, entry.createdAtMillis)
         } else {

@@ -39,6 +39,7 @@ import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
 import si.goat.mobile.features.bots.chat.GoatBotChatTab
+import si.goat.mobile.features.bots.chat.GoatBotDecisionNote
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotEntry
@@ -805,6 +806,6 @@ class Beta14RealBugParityTest {
             assertFalse(userEntry.readTimeLabel.isNullOrBlank())
 
             val decisionEvent = snap.entries.filterIsInstance<GoatBotEntry.Event>().single()
-            assertEquals("Decision answered: Ship?\nAnswer: Yes", decisionEvent.text)
+            assertEquals(GoatBotDecisionNote.Answered("Yes"), decisionEvent.decision)
         }
 }

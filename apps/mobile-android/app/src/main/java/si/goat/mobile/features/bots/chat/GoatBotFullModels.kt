@@ -231,6 +231,8 @@ sealed interface GoatBotEntry {
         override val createdAtMillis: Long,
         /** The computer wrote this line for the person, for example a webhook post. It is never filtered out. */
         val isNotice: Boolean = false,
+        /** How a question ended. [text] then has only its words. */
+        val decision: GoatBotDecisionNote? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.EVENT
     }

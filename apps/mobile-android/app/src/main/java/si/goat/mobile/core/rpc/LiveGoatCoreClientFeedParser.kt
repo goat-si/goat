@@ -282,7 +282,7 @@ internal object LiveGoatCoreClientFeedParser {
             if (parts.isNotEmpty()) return parts.joinToString(", ")
             if (ask?.questions.orEmpty().any { question -> question.options.any { it.value == "" } }) return ""
         }
-        obj.optNonNullString("text").trim().takeIf(String::isNotEmpty)?.let { return it }
+        // An agent that chose an option gives its reason as the text.
         obj.optNonNullString("optionId").trim().takeIf(String::isNotEmpty)?.let { optionId ->
             val mappedLabel = ask?.optionIdToLabel?.get(optionId)
                 ?.takeIf { label -> ask.optionIdToLabel.values.count { it == label } == 1 }
@@ -290,6 +290,7 @@ internal object LiveGoatCoreClientFeedParser {
                     ?.firstOrNull { it.value == optionId || it.label == optionId }?.label
             return mappedLabel?.takeIf(String::isNotBlank) ?: optionId
         }
+        obj.optNonNullString("text").trim().takeIf(String::isNotEmpty)?.let { return it }
         return when (outcome) {
             in WITHDRAWN_OUTCOMES -> DISMISSED
             "saved" -> "Saved"

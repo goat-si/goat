@@ -12,6 +12,7 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotBotTone
+import si.goat.mobile.features.bots.chat.GoatBotDecisionNotes
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotMemoryNote
@@ -257,6 +258,7 @@ internal object LiveGoatBotFullSupport {
             runtime.workspaceFlow.value.threads.firstOrNull { HostScopedThreadId.parse(it.id).threadId == childId }?.title
         }
         val chatEnvironmentId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId }
+        val asks = hostItems.mapNotNull { it.ask }
         var lastTs = 0L
         for (item in hostItems) {
             val ts = item.createdAtEpochMs ?: (lastTs + 1L)
@@ -374,12 +376,10 @@ internal object LiveGoatBotFullSupport {
                         val hidden = ThreadRemoteReportsParser.parse(item.body) != null ||
                             (classified != null && classified.kind != ThreadInternalDeliveryKind.DECISION) ||
                             (item.isInternalDelivery && classified?.kind != ThreadInternalDeliveryKind.DECISION)
-                        if (!hidden) {
-                            val raw = if (classified?.kind == ThreadInternalDeliveryKind.DECISION) {
-                                ThreadInternalDeliveryClassifier.stripEnvelope(item.body).body
-                            } else {
-                                ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body)
-                            }
+                        if (classified?.kind == ThreadInternalDeliveryKind.DECISION) {
+                            if (!hidden) GoatBotDecisionNotes.entryOf(item.id, item.body, ts, asks)?.let(projected::add)
+                        } else if (!hidden) {
+                            val raw = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(item.body)
                             if (raw.isNotBlank()) projected.add(GoatBotEntry.Event(item.id, raw, ts))
                         }
                     }

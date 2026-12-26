@@ -6,4 +6,7 @@
     <string name="b34_question_answered">あなたの回答: %1$s</string>
     <string name="b34_question_send_own">回答を送信</string>
     <string name="b34_question_already_answered">この質問にはすでに回答があります。</string>
+    <string name="b34_decision_answered">回答済み</string>
+    <string name="b34_decision_answered_words">回答済み · %1$s</string>
+    <string name="b34_decision_closed">質問は終了しました</string>
 </resources>

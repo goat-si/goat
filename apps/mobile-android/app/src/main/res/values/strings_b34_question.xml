@@ -6,4 +6,7 @@
     <string name="b34_question_answered">You answered: %1$s</string>
     <string name="b34_question_send_own">Send answer</string>
     <string name="b34_question_already_answered">This question was already answered.</string>
+    <string name="b34_decision_answered">Answered</string>
+    <string name="b34_decision_answered_words">Answered · %1$s</string>
+    <string name="b34_decision_closed">Question closed</string>
 </resources>

@@ -6,4 +6,7 @@
     <string name="b34_question_answered">내 답변: %1$s</string>
     <string name="b34_question_send_own">답변 보내기</string>
     <string name="b34_question_already_answered">이미 답변한 질문이에요.</string>
+    <string name="b34_decision_answered">답변함</string>
+    <string name="b34_decision_answered_words">답변함 · %1$s</string>
+    <string name="b34_decision_closed">질문 종료됨</string>
 </resources>

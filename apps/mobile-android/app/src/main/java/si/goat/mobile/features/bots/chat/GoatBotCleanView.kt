@@ -105,7 +105,7 @@ internal object GoatBotCleanView {
     }
 
     private fun cleanEventEntry(entry: GoatBotEntry.Event): GoatBotEntry.Event? {
-        if (entry.isNotice || GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) return entry
+        if (entry.isNotice || entry.decision != null || GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) return entry
         if (isMemoryRecallNotice(entry.id, entry.text)) return null
         if (isRemoteReportsEnvelope(entry.text)) return null
         val trimmed = entry.text.trim()
@@ -118,9 +118,7 @@ internal object GoatBotCleanView {
         val classified = ThreadInternalDeliveryClassifier.classify(entry.text, isSystemRole = true)
         if (classified != null) {
             if (classified.kind != ThreadInternalDeliveryKind.DECISION) return null
-            val stripped = ThreadInternalDeliveryClassifier.stripEnvelope(entry.text).body.trim()
-            if (stripped.isEmpty()) return null
-            return if (stripped == entry.text) entry else entry.copy(text = stripped)
+            return GoatBotDecisionNotes.entryOf(entry.id, entry.text, entry.createdAtMillis)
         }
         val sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(entry.text)
         if (sanitized.isBlank()) return null
