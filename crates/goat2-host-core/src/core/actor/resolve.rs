@@ -544,8 +544,21 @@ impl Actor {
             let answered_engine_question = engine_key.is_some()
                 && request.kind == RequestKind::Question
                 && r.outcome == RequestOutcome::Answered;
+            let refused_request_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let refused_flag = Arc::clone(&refused_request_closed);
+            let store = self.host.inner.store.clone();
+            let id = self.id.clone();
             let resolved_owned = resolved.clone();
             self.write_on_card_async(move |card| {
+                let still_open = store.fold(&id).is_some_and(|fold| {
+                    fold.open_requests
+                        .iter()
+                        .any(|q| q.request_id == resolved_owned.request_id)
+                });
+                if !still_open {
+                    refused_flag.store(true, std::sync::atomic::Ordering::Release);
+                    return Vec::new();
+                }
                 let mut events = Vec::new();
                 if answered_engine_question && card.snoozed_until.is_some() {
                     events.push(LogEvent::ThreadChanged(Box::new(
@@ -559,7 +572,14 @@ impl Actor {
                 events.push(LogEvent::RequestResolved(resolved_owned.clone()));
                 events
             })
-            .await?;
+            .await
+            .map_err(|err| {
+                if refused_request_closed.load(std::sync::atomic::Ordering::Acquire) {
+                    Refusal::new(Reason::RequestNotFound, "request is not open")
+                } else {
+                    err
+                }
+            })?;
         }
         if request.kind == RequestKind::Signin {
             self.preserved_signins.retain(|id| id != &r.request_id);

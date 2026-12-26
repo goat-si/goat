@@ -7,7 +7,10 @@ use std::{
     future::Future,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -150,9 +153,13 @@ impl Drop for Session {
         if self.reaped {
             return;
         }
-        let (Some(mut child), Some(permit)) = (self.child.take(), self.live.take()) else {
+        let Some(mut child) = self.child.take() else {
             return;
         };
+        // Synchronously kill the process group even if no Tokio runtime is running anymore
+        // (e.g., process teardown), then reap asynchronously when a runtime is available.
+        child.kill_group();
+        let permit = self.live.take();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 child.kill().await;
@@ -453,6 +460,7 @@ pub struct Supervisor {
     vault_policy: Mutex<Option<VaultPolicy>>,
     surface_policy: Mutex<Option<SurfacePolicy>>,
     threads: Arc<Mutex<HashMap<String, Arc<Thread>>>>,
+    shutting_down: AtomicBool,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
     concurrency_gate: goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate,

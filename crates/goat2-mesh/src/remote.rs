@@ -592,6 +592,21 @@ impl RemoteCards {
         self.lock().get(node_id)?.cards.card(id)
     }
 
+    /// Specific cards this hub holds for `node_id` in O(K) without cloning the whole peer snapshot,
+    /// ordered by `cardSeq`.
+    pub fn cards_by_ids(
+        &self,
+        node_id: &str,
+        ids: &std::collections::HashSet<ThreadId>,
+    ) -> Option<(Arc<MachineRef>, Vec<Arc<ThreadCard>>)> {
+        let machines = self.lock();
+        let entry = machines.get(node_id)?;
+        let mut cards: Vec<Arc<ThreadCard>> =
+            ids.iter().filter_map(|id| entry.cards.card(id)).collect();
+        cards.sort_by_key(|card| card.card_seq);
+        Some((entry.machine.clone(), cards))
+    }
+
     /// Machines in this hub and whether each currently holds the requested thread card.
     /// This reads the per-machine indexes without copying the cards themselves.
     pub fn thread_machines(&self, id: &ThreadId) -> Vec<(Arc<MachineRef>, bool)> {

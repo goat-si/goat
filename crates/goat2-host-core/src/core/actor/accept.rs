@@ -229,8 +229,12 @@ impl Actor {
                             .expect("title jobs")
                     })
                     .filter(|running| !running.contains(&id));
-                let (mut title_started, mut refused_watch, mut refused_archived) =
-                    (None, false, false);
+                let (
+                    mut title_started,
+                    mut refused_watch,
+                    mut refused_archived,
+                    mut refused_request_closed,
+                ) = (None, false, false, false);
                 let mut refused_ceiling: Option<goat2_contracts::RuntimeMode> = None;
                 let appended = host.append_decided_blocking(&id, |card| {
                     if let Some(c) = &ceiling
@@ -246,6 +250,26 @@ impl Actor {
                     if pr_watch && !crate::core::pr_watch::eligible(Some(card)) {
                         refused_watch = true;
                         return Vec::new();
+                    }
+                    // Re-verify under the thread's write lock that any request resolved in `pre`
+                    // is still open (closes the reverse TOCTOU race against `handoff.withdraw`).
+                    let pre_resolves: Vec<&RequestId> = pre
+                        .iter()
+                        .filter_map(|event| match event {
+                            LogEvent::RequestResolved(r) => Some(&r.request_id),
+                            _ => None,
+                        })
+                        .collect();
+                    if !pre_resolves.is_empty() {
+                        let still_open = host.inner.store.fold(&id).is_some_and(|fold| {
+                            pre_resolves
+                                .iter()
+                                .all(|rid| fold.open_requests.iter().any(|r| &r.request_id == *rid))
+                        });
+                        if !still_open {
+                            refused_request_closed = true;
+                            return Vec::new();
+                        }
                     }
                     let mut events = pre.clone();
                     if let Some(change) = crate::thread_actions::on_input_accepted(
@@ -291,6 +315,8 @@ impl Actor {
                             Reason::NotAllowed,
                             "pull request watch target is archived or done",
                         )
+                    } else if refused_request_closed {
+                        Refusal::new(Reason::RequestNotFound, "request is not open")
                     } else {
                         Refusal::new(Reason::Internal, "nothing to write")
                     };

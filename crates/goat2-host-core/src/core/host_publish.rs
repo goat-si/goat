@@ -404,7 +404,7 @@ impl Host {
 
     /// Append and broadcast only if the thread is still at `expected` (the card a decision was
     /// made on, `crate::store::card_cursor`); `Ok(None)` when another write came first.
-    pub(crate) fn append_if(
+    pub fn append_if(
         &self,
         id: &ThreadId,
         expected: &ThreadCursor,

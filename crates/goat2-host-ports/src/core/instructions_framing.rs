@@ -121,36 +121,41 @@ pub fn with_message_sender_note(sender: &MessageSender<'_>, text: &str) -> Strin
             "[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]"
                 .to_owned(),
         )
-    } else if let Some((team_id, channel_id, user_id)) = sender.slack_source {
-        Some(format!(
-            "[GOAT: this message came from Slack user {} in channel {} (team {}), not from the user typing in this app.]",
-            frame_literal(user_id),
-            frame_literal(channel_id),
-            frame_literal(team_id),
-        ))
-    } else if let Some((guild_id, channel_id, user_id)) = sender.discord_source {
-        Some(match guild_id {
-            Some(guild_id) => format!(
-                "[GOAT: this message came from Discord user {} in channel {} (guild {}), not from the user typing in this app.]",
-                frame_literal(user_id),
-                frame_literal(channel_id),
-                frame_literal(guild_id),
-            ),
-            None => format!(
-                "[GOAT: this message came from Discord user {} in channel {} (DM), not from the user typing in this app.]",
-                frame_literal(user_id),
-                frame_literal(channel_id),
-            ),
+    } else if let Some((kind, place, user_id, place_id, scope)) = sender
+        .slack_source
+        .map(|(team_id, channel_id, user_id)| {
+            (
+                "Slack",
+                "channel",
+                user_id,
+                channel_id,
+                format!(" (team {})", frame_literal(team_id)),
+            )
         })
-    } else if let Some((kind, place, user_id, place_id)) = sender
-        .telegram_source
-        .map(|(chat_id, user_id)| ("Telegram", "chat", user_id, chat_id))
-        .or(sender
-            .sidecar_source
-            .map(|(slot_id, sender_id)| ("sidecar", "slot", sender_id, slot_id)))
+        .or_else(|| {
+            sender
+                .discord_source
+                .map(|(guild_id, channel_id, user_id)| {
+                    let scope = match guild_id {
+                        Some(guild_id) => format!(" (guild {})", frame_literal(guild_id)),
+                        None => " (DM)".to_owned(),
+                    };
+                    ("Discord", "channel", user_id, channel_id, scope)
+                })
+        })
+        .or_else(|| {
+            sender
+                .telegram_source
+                .map(|(chat_id, user_id)| ("Telegram", "chat", user_id, chat_id, String::new()))
+        })
+        .or_else(|| {
+            sender
+                .sidecar_source
+                .map(|(slot_id, sender_id)| ("sidecar", "slot", sender_id, slot_id, String::new()))
+        })
     {
         Some(format!(
-            "[GOAT: this message came from {kind} user {} in {place} {}, not from the user typing in this app.]",
+            "[GOAT: this message came from {kind} user {} in {place} {}{scope}, not from the user typing in this app.]",
             frame_literal(user_id),
             frame_literal(place_id),
         ))
