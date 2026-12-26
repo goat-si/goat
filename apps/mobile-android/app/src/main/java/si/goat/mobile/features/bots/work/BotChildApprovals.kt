@@ -49,6 +49,7 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
+import si.goat.mobile.features.threads.withoutAllowing
 
 /** One open approval of a thread the bot started, directly or through another of its threads. */
 internal data class BotChildApproval(val item: InboxQueueItem, val environmentId: String, val threadId: String, val title: String)
@@ -96,9 +97,9 @@ internal fun promptWasCut(detail: String?): Boolean = detail != null && detail.c
 /** Anything but a refusal needs the device check, including an answer this version does not know. */
 internal fun InboxApprovalOption.approves(): Boolean = decision !in setOf("decline", "cancel")
 
-/** A request that lists no answers may not allow a session grant, so only the two plain answers are offered. */
+/** A request that lists no answers may not allow a session grant, so only the two plain answers are offered. One whose text is cut can only be refused. */
 private fun InboxQueueItem.offeredOptions(): List<InboxApprovalOption> =
-    approvalOptions ?: listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("decline", "Decline"))
+    (approvalOptions ?: listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("decline", "Decline"))).let { if (isTextCut) it.withoutAllowing() else it }
 
 /** A request without an id here, such as one of a computer this phone cannot reach, is answered in its worker. */
 private fun InboxQueueItem.answerable(): Boolean =

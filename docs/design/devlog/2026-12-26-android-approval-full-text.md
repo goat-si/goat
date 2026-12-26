@@ -59,3 +59,11 @@ The first commit had a fault: the reply to `get_turn_item` names the item `turnI
 had the same wrong name. Loading the whole request would have failed on every computer.
 
 11 tests failed before this commit, among them a typed "yes" that was sent for a marked summary.
+
+## The cards of a worker (security audit VULN-7, fourth commit)
+
+- The cards of a worker in its parent thread and in the bot chat offer no Allow for a text that is cut at 200 or at 4,000 characters, is
+  marked, or lacks its middle. Tests on both real cards show it, and fail when the list does not find the cut. The card of the bot chat now
+  refuses by itself too, whatever answers the list holds.
+- A missing `responseCapability` stays allowed. No crate of the computer writes that field, neither here nor on goat2. Only the clients read it.
+  The app gives its list a value of its own from the state of the request. Refusing without it would block every approval, so the text decides.

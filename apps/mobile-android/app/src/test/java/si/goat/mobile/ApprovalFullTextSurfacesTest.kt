@@ -34,10 +34,13 @@ import si.goat.mobile.core.push.NotificationReplyActionReceiver
 import si.goat.mobile.core.push.NotificationRequestKind
 import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.push.notificationRequestKind
+import si.goat.mobile.features.inbox.InboxApprovalOption
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueViewModel
 import si.goat.mobile.features.inbox.InboxRequestBody
 import si.goat.mobile.features.threads.ProviderApprovalDecision
+import si.goat.mobile.features.threads.detail.ChildThreadRequest
+import si.goat.mobile.features.threads.detail.ThreadChildApprovals
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.collectChildThreadRequests
@@ -94,13 +97,15 @@ class ApprovalFullTextSurfacesTest {
         try { screen.settle(); screen.verify() } finally { screen.close() }
     }
 
-    private fun answersInTheParent(item: InboxQueueItem): List<ProviderApprovalDecision> {
+    private fun answersInTheParent(item: InboxQueueItem): List<ProviderApprovalDecision> =
+        resolveApprovalPresentation(requestsInTheParent(item).single().approval!!).options.map { it.decision }
+
+    private fun requestsInTheParent(item: InboxQueueItem): List<ChildThreadRequest> {
         val threads = listOf(
             ThreadSummary(id = "${Beta26Computer.ENV}::thr-p", title = "Parent", projectName = "", environmentName = "", updatedRelativeLabel = "", environmentId = Beta26Computer.ENV),
             ThreadSummary(id = "${Beta26Computer.ENV}::thr-w", title = "Builder", projectName = "", environmentName = "", updatedRelativeLabel = "", environmentId = Beta26Computer.ENV, parentThreadId = "thr-p"),
         )
-        val request = collectChildThreadRequests("${Beta26Computer.ENV}::thr-p", listOf(item), threads, emptyMap()).single()
-        return resolveApprovalPresentation(request.approval!!).options.map { it.decision }
+        return collectChildThreadRequests("${Beta26Computer.ENV}::thr-p", listOf(item), threads, emptyMap())
     }
 
     @Test
@@ -132,6 +137,25 @@ class ApprovalFullTextSurfacesTest {
             assertNull(item.notificationRequestKind())
             assertEquals(listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
         }
+    }
+
+    /** On the real card in the parent thread. No computer sends whether a request can still be answered, so the text alone has to decide. */
+    @Test
+    fun theCardOfAWorkerOffersNothingToAllowForACutText() = runTest {
+        val long = "echo ".repeat(900).take(4_000).trimEnd().padEnd(4_000, 'x')
+        val cut = listOf(listed(null).second, listed(null, title = command.take(165).trimEnd() + "…").second, listed(long).second, listed(command.take(60) + "\n… [70000 bytes left out] …\n" + command.takeLast(60)).second)
+        for (item in cut.flatMap { listOf(it, it.copy(responseCapability = null), it.copy(approvalOptions = null), it.copy(approvalOptions = ANY_ANSWER)) }) {
+            workerCard(item) {
+                assertTrue("${texts()}", has("Decline") && has(CUT))
+                assertTrue("${texts()}", texts().none { it.startsWith("Allow") || it.startsWith("Always") })
+            }
+        }
+        workerCard(listed(command).second.copy(responseCapability = null)) { assertTrue("a whole one can be allowed: ${texts()}", command in texts() && has("Allow once") && !has(CUT)) }
+    }
+
+    private fun workerCard(item: InboxQueueItem, verify: Beta25TestScreen.() -> Unit) {
+        val screen = Beta25TestScreen { ThreadChildApprovals(requestsInTheParent(item), onRespond = { _, _ -> }, onOpenWorker = {}) }
+        try { screen.settle(); screen.verify() } finally { screen.close() }
     }
 
     @Test
@@ -175,6 +199,7 @@ class ApprovalFullTextSurfacesTest {
     }
 
     private companion object {
+        val ANY_ANSWER = listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("acceptForSession", "Allow session"), InboxApprovalOption("decline", "Decline"))
         const val CUT = "This text may be incomplete. You can approve it once the whole request is shown."
     }
 }
