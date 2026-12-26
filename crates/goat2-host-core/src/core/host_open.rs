@@ -645,6 +645,12 @@ impl Host {
                 svc: host.inner.mesh.remote_dispatch().clone(),
             },
         ));
+        // Wire the H-23 low-memory watchdog and host pressure feed to the memory embedding worker
+        // (holds only Weak<BekkoModelManager> + watch::Receiver, never host.inner).
+        host.inner
+            .secrets
+            .memory()
+            .attach_pressure_monitor(host.inner.pressure.monitor(), host.watch_pressure());
         // host_status.screenRelayReady follows the desktop's attachment (P3-S). The hook holds the
         // scheduler only, never the host (tests take the host's inner with Arc::get_mut).
         let sched = host.inner.sched.clone();

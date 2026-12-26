@@ -7,6 +7,9 @@ use super::*;
 /// Passes one build makes when edits keep landing while it embeds. Each pass keeps the vectors of the
 /// one before, so it embeds only what changed.
 const MAX_BUILD_PASSES: usize = 3;
+/// Cap on transparent worker re-prewarms within one build pass when a worker cleanly self-recycles
+/// (RSS/age threshold), preventing infinite reload loops under an aggressively low override.
+const MAX_RECYCLE_RELOADS_PER_PASS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VectorRebuildOutcome {
@@ -99,6 +102,7 @@ fn build_pass(
 ) -> Result<VectorRebuildOutcome, MemoryError> {
     if cancel.load(Ordering::Relaxed)
         || !mm.is_enabled()
+        || mm.is_memory_pressure_active()
         || !(mm.is_vector_ready() || mm.is_installed_on_disk())
     {
         return Ok(VectorRebuildOutcome::Skipped);
@@ -181,7 +185,8 @@ fn build_pass(
     mm.update_vector_build(status.clone());
     progress.status = Some(status);
 
-    let built = VectorIndex::build_incremental_batched(
+    let mut recycle_reloads = 0usize;
+    let built = match VectorIndex::build_incremental_batched(
         &root,
         &model.id,
         &model.sha256,
@@ -190,14 +195,65 @@ fn build_pass(
         &reuse,
         Some(cancel),
         |texts| {
-            mm.with_ready_embedder(|emb| match emb {
-                Some(e) => e.embed(texts),
-                None => Err(MemoryError::IndexUnavailable(
+            if cancel.load(Ordering::Relaxed) || mm.is_memory_pressure_active() {
+                return Err(MemoryError::IndexUnavailable(
+                    "embedder skipped due to cancellation or memory pressure".to_owned(),
+                ));
+            }
+            let first = mm.with_ready_embedder(|emb| match emb {
+                Some(e) => Ok(e.embed(texts)),
+                None => Err(()),
+            });
+            match first {
+                Ok(Ok(vectors)) => Ok(vectors),
+                Ok(Err(err))
+                    if !cancel.load(Ordering::Relaxed)
+                        && !mm.is_memory_pressure_active()
+                        && mm.status().state
+                            == goat2_contracts::MemorySemanticState::ReadyUnloaded
+                        && recycle_reloads < MAX_RECYCLE_RELOADS_PER_PASS =>
+                {
+                    // The worker cleanly self-recycled before answering this batch; rewarm once.
+                    recycle_reloads += 1;
+                    mm.prewarm();
+                    mm.with_ready_embedder(|emb| match emb {
+                        Some(e) => e.embed(texts),
+                        None => Err(err),
+                    })
+                }
+                Ok(Err(err)) => Err(err),
+                Err(())
+                    if !cancel.load(Ordering::Relaxed)
+                        && !mm.is_memory_pressure_active()
+                        && mm.status().state
+                            == goat2_contracts::MemorySemanticState::ReadyUnloaded
+                        && recycle_reloads < MAX_RECYCLE_RELOADS_PER_PASS =>
+                {
+                    // The worker cleanly self-recycled after the previous batch; rewarm once and
+                    // continue embedding without discarding already-embedded batches.
+                    recycle_reloads += 1;
+                    mm.prewarm();
+                    mm.with_ready_embedder(|emb| match emb {
+                        Some(e) => e.embed(texts),
+                        None => Err(MemoryError::IndexUnavailable(
+                            "embedder unloaded during vector rebuild".to_owned(),
+                        )),
+                    })
+                }
+                Err(()) => Err(MemoryError::IndexUnavailable(
                     "embedder unloaded during vector rebuild".to_owned(),
                 )),
-            })
+            }
         },
-    )?;
+    ) {
+        Ok(built) => built,
+        Err(_) if cancel.load(Ordering::Relaxed) || mm.is_memory_pressure_active() => {
+            // A watchdog unload or cancellation interrupted the build cleanly; never wedge
+            // `MemorySemanticState` into `FallbackFtsOnly`.
+            return Ok(VectorRebuildOutcome::Skipped);
+        }
+        Err(err) => return Err(err),
+    };
     if cancel.load(Ordering::Relaxed) {
         return Ok(VectorRebuildOutcome::Skipped);
     }

@@ -171,6 +171,8 @@ enum Failure {
     Abandoned,
     /// The worker is still working on requests a search gave up on; a search does not queue.
     Busy,
+    /// The worker exited cleanly on its own recycle/idle threshold (not a crash or failure).
+    Recycled,
 }
 
 impl Failure {
@@ -182,6 +184,7 @@ impl Failure {
                 "embedding helper did not answer within the search budget".to_owned()
             }
             Self::Busy => "embedding helper is still busy with an earlier request".to_owned(),
+            Self::Recycled => "embedding helper recycled cleanly".to_owned(),
         }
     }
 
@@ -198,6 +201,8 @@ struct Worker {
     next_id: u64,
     /// Requests a caller stopped waiting for, oldest first, with their hard deadlines.
     abandoned: VecDeque<(u64, Instant)>,
+    /// True once any response from this worker carried `recycling: true`.
+    recycling_seen: bool,
 }
 
 /// A worker is always killed and reaped when dropped, however it is dropped.
@@ -225,6 +230,10 @@ impl Worker {
         // fast (load footprint 469 -> 201 MB; docs/design/devlog/2026-12-08-bekko-worker-perf-opt.md).
         #[cfg(target_os = "macos")]
         cmd.env("MallocLargeCache", "0");
+        // Linux glibc spawns up to 8 * cores malloc arenas across ONNX Runtime threads, pinning
+        // freed memory across arenas. Cap the worker to 2 arenas so `malloc_trim(0)` reclaims pages.
+        #[cfg(target_os = "linux")]
+        cmd.env("MALLOC_ARENA_MAX", "2");
         for (key, value) in &config.extra_env {
             cmd.env(key, value);
         }
@@ -277,6 +286,7 @@ impl Worker {
             events,
             next_id: 1,
             abandoned: VecDeque::new(),
+            recycling_seen: false,
         })
     }
 
@@ -308,17 +318,59 @@ impl Worker {
         }
     }
 
-    /// Takes the responses already in, then fails if an abandoned request outlived its hard deadline.
-    fn settle_ready(&mut self) -> Result<(), Failure> {
+    /// Drains all buffered responses, settling abandoned requests and latching `recycling_seen`.
+    /// Returns `true` if stdout/event stream has closed.
+    fn drain_events(&mut self) -> bool {
         loop {
             match self.events.try_recv() {
-                Ok(Event::Response(response)) => self.settle(response.id),
-                Ok(Event::Hello(_)) => {}
-                Ok(Event::Closed) | Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err(Failure::Died("embedding helper exited".to_owned()));
+                Ok(Event::Response(response)) => {
+                    self.settle(response.id);
+                    if response.recycling {
+                        self.recycling_seen = true;
+                    }
                 }
-                Err(mpsc::TryRecvError::Empty) => break,
+                Ok(Event::Hello(_)) => {}
+                Ok(Event::Closed) | Err(mpsc::TryRecvError::Disconnected) => return true,
+                Err(mpsc::TryRecvError::Empty) => return false,
             }
+        }
+    }
+
+    /// True when the worker exited cleanly (either signalled `recycling: true` or exited with
+    /// status 0) and left no unanswered abandoned requests.
+    fn is_clean_exit(&mut self) -> bool {
+        if !self.abandoned.is_empty() {
+            return false;
+        }
+        if self.recycling_seen {
+            return true;
+        }
+        // Stdout EOF can arrive a few milliseconds before the kernel marks the process exited.
+        let deadline = Instant::now() + Duration::from_millis(25);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Takes the responses already in, then fails if the worker closed/recycled or an abandoned
+    /// request outlived its hard deadline.
+    fn settle_ready(&mut self) -> Result<(), Failure> {
+        let closed = self.drain_events();
+        if closed {
+            return if self.is_clean_exit() {
+                Err(Failure::Recycled)
+            } else {
+                Err(Failure::Died("embedding helper exited".to_owned()))
+            };
+        }
+        if self.recycling_seen {
+            return Err(Failure::Recycled);
         }
         match self.abandoned.front() {
             Some((_, hard)) if Instant::now() >= *hard => Err(Failure::Died(
@@ -371,12 +423,23 @@ impl Worker {
             match self.events.recv_timeout(remaining) {
                 Ok(Event::Response(response)) => {
                     self.settle(response.id);
+                    if response.recycling {
+                        self.recycling_seen = true;
+                    }
                     if response.id == id {
                         return Ok(response);
+                    }
+                    // An earlier abandoned request triggered a clean worker recycle: the worker
+                    // will exit before reading `id`, so surface clean recycle immediately.
+                    if self.recycling_seen {
+                        return Err(Failure::Recycled);
                     }
                 }
                 Ok(Event::Hello(_)) => {}
                 Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if self.is_clean_exit() {
+                        return Err(Failure::Recycled);
+                    }
                     return Err(Failure::Died(
                         "embedding helper exited during a request".to_owned(),
                     ));
@@ -562,6 +625,14 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
             self.record_failure(&mut st, "start", &why);
             return Err(unavailable(why));
         }
+        // Re-apply nice after Hello (post-exec, before Load spawns ONNX Runtime threads) so
+        // Linux per-thread priority is guaranteed on the worker's main thread and inference pool.
+        #[cfg(unix)]
+        if let Err(err) =
+            goat2_engine_api::process::lower_spawned_priority(worker.child.id(), WORKER_NICE)
+        {
+            tracing::warn!(error = %err, "could not lower the embedding helper's priority after hello");
+        }
         let model = model_path.to_path_buf();
         let tokenizer = tokenizer_path.to_path_buf();
         let response = worker.request(
@@ -612,24 +683,52 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
         if !st.loaded {
             return false;
         }
-        let lost = match st.worker.as_mut() {
-            None => Some("embedding helper is not running".to_owned()),
+        enum Check {
+            Alive,
+            CleanExit,
+            Failed(String),
+        }
+        let check = match st.worker.as_mut() {
+            None => Check::Failed("embedding helper is not running".to_owned()),
             Some(worker) => {
-                if worker.has_exited() {
-                    Some("embedding helper exited unexpectedly".to_owned())
+                // Always drain buffered responses first so abandoned requests settle and
+                // `recycling_seen` latches before checking process exit.
+                let closed = worker.drain_events();
+                if closed || worker.recycling_seen || worker.has_exited() {
+                    if !closed {
+                        let _ = worker.drain_events();
+                    }
+                    if worker.is_clean_exit() {
+                        Check::CleanExit
+                    } else {
+                        Check::Failed("embedding helper exited unexpectedly".to_owned())
+                    }
                 } else {
-                    worker.settle_ready().err().map(|f| f.message())
+                    match worker.settle_ready() {
+                        Ok(()) => Check::Alive,
+                        Err(Failure::Recycled) => Check::CleanExit,
+                        Err(err) => Check::Failed(err.message()),
+                    }
                 }
             }
         };
-        if let Some(why) = lost {
-            if let Some(worker) = st.worker.take() {
-                worker.kill();
+        match check {
+            Check::Alive => true,
+            Check::CleanExit => {
+                st.loaded = false;
+                if let Some(worker) = st.worker.take() {
+                    worker.stop_in_background(self.config.unload_grace);
+                }
+                false
             }
-            self.record_failure(&mut st, "exit", &why);
-            return false;
+            Check::Failed(why) => {
+                if let Some(worker) = st.worker.take() {
+                    worker.kill();
+                }
+                self.record_failure(&mut st, "exit", &why);
+                false
+            }
         }
-        true
     }
 
     fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, MemoryError> {
@@ -649,13 +748,32 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
             Ok(response) if response.ok => {
                 st.failures = 0;
                 st.retry_at = None;
+                if response.recycling {
+                    st.loaded = false;
+                    if let Some(worker) = st.worker.take() {
+                        worker.stop_in_background(self.config.unload_grace);
+                    }
+                }
                 Ok(response.vectors.unwrap_or_default())
             }
             // The worker is alive and refused this batch (say, a tokenizer error): not a crash.
             Ok(response) => {
+                if response.recycling {
+                    st.loaded = false;
+                    if let Some(worker) = st.worker.take() {
+                        worker.stop_in_background(self.config.unload_grace);
+                    }
+                }
                 Err(unavailable(response.error.unwrap_or_else(|| {
                     "embedding helper refused the batch".to_owned()
                 })))
+            }
+            Err(Failure::Recycled) => {
+                st.loaded = false;
+                if let Some(worker) = st.worker.take() {
+                    worker.stop_in_background(self.config.unload_grace);
+                }
+                Err(unavailable(Failure::Recycled.message()))
             }
             Err(failure) if !failure.is_fatal() => Err(unavailable(failure.message())),
             Err(failure) => {
