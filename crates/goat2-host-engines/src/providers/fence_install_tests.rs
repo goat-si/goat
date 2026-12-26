@@ -4,6 +4,7 @@ use goat2_contracts::ProviderInstallPhase as Phase;
 use goat2_engine_api::vault_fence::{ThreadFence, fence_for_this_thread, run_as_own_device};
 
 use super::super::fence_support_tests::{Fence, Host, in_own_home};
+use super::super::install_recipes;
 use super::*;
 
 /// npm without npm. It says that it started, waits for the word of the test, and gives up on its own after a while.

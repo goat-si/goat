@@ -229,7 +229,7 @@ fn an_id_of_ours_is_printed_whole_and_a_given_one_without_a_credential() {
         serde_json::from_value(session()["value"]["cloudAgent"].clone()).unwrap();
     let printed = |output: CliOutput| -> Value { serde_json::from_str(&output.stdout).unwrap() };
 
-    let ours = "cli-cloud-1-5c4111111111111111b0002da80e363f";
+    let ours = "cli-cloud-1-5c4111111111411180b0002da80e363f";
     let id = ShownId::whole(ours.to_owned());
     assert_eq!(
         printed(failed(&failure, Some(&id), true))["requestId"],
