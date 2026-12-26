@@ -14,6 +14,7 @@ import { poolMachineName, poolMachinesFromFleet, poolPrimaryChoices, type PoolPr
 import { setPoolPrimary, usePoolBrainSnapshot } from "../../bot-home/poolBrain.ts";
 import { usePoolCopy, type PoolCopy } from "../../bot-home/poolCopy.ts";
 import { HintTooltip } from "../../HintTooltip.tsx";
+import { ChevronDownIcon } from "../../components/solar";
 import "../../bot-home/botHome.css";
 
 const AUTO = "";
@@ -163,7 +164,7 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet, automaticHub = 
                 ))}
               </select>
             </HintTooltip>
-            <span className="bh-pool-select-chevron" aria-hidden="true">⌄</span>
+            <span className="bh-pool-select-chevron" aria-hidden="true"><ChevronDownIcon size={12} /></span>
           </div>
         </div>
         {phase.kind === "confirm" ? (

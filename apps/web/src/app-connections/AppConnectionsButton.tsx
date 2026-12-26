@@ -26,7 +26,7 @@ export function AppConnectionsButton({ place = "dock" }: AppConnectionsButtonPro
   const button = (
     <button
       type="button"
-      className={place === "dock" ? "ac-entry ac-entry-dock" : "ac-entry ac-entry-inspector"}
+      className={place === "dock" ? "bh-icon-btn ac-entry" : "ac-entry ac-entry-inspector"}
       data-app-connections-open={place}
       aria-haspopup="dialog"
       aria-expanded={open}

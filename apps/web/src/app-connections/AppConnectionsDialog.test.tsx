@@ -109,6 +109,9 @@ describe("App Connections", () => {
     start({ connectors: [record("notion", "expired", "needs_auth")] }, [{ server: "notion", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
     await show();
     await until(() => document.querySelectorAll("[data-app-needs-login]").length === 2, "all marks");
+    const dockButton = q('[data-app-connections-open="dock"]')!;
+    expect(dockButton.className).toContain("bh-icon-btn");
+    expect(dockButton.className).toContain("ac-entry");
     for (const place of ["dock", "inspector"]) {
       await press('[data-app-connections-open="' + place + '"]');
       expect(q("[data-app-list]")).not.toBeNull();

@@ -15,7 +15,7 @@
   appearance: none;
   background: var(--surface-card);
   border: var(--card-outline);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-card);
   box-sizing: border-box;
   color: var(--fg-muted);
   cursor: pointer;
