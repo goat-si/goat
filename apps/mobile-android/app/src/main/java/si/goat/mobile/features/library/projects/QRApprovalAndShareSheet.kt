@@ -22,7 +22,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -52,6 +51,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.GoatSheetBack
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -152,7 +152,7 @@ fun QrApprovalSheet(
     val mesh = state.payload is ApproveQrPayload.MeshJoin
     val title = if (mesh || state.payload == null) tr("Approve new computer") else tr("Approve temporary web login")
     val dismissible = state.phase != QrApprovalPhase.SIGNING
-    GoatModalSheet(dismissible = dismissible, onClose = onClose) {
+    QrApprovalModalSheet(dismissible = dismissible, onClose = onClose) {
         Column(
             modifier = modifier
                 .fillMaxWidth()
@@ -450,14 +450,17 @@ private fun CodeField(mesh: Boolean, code: String, onCodeChange: (String) -> Uni
     }
 }
 
+/**
+ * The design-system [GoatModalSheet] (its keyboard insets, chrome and grabber),
+ * fully open, that stays while [dismissible] is false (signing) and answers Back itself through [GoatSheetBack].
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GoatModalSheet(
+private fun QrApprovalModalSheet(
     dismissible: Boolean,
     onClose: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val colors = GoatTheme.colors
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { target -> dismissible || target != SheetValue.Hidden },
@@ -469,11 +472,9 @@ private fun GoatModalSheet(
         closed = true
         onClose()
     }
-    ModalBottomSheet(
+    GoatModalSheet(
         onDismissRequest = { if (dismissible) closeOnce() },
         sheetState = sheetState,
-        containerColor = colors.card,
-        shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
         GoatSheetBack {

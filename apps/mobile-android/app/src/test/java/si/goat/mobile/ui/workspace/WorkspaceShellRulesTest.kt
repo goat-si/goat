@@ -27,7 +27,8 @@ import si.goat.mobile.navigation.mediaStudioBadge
 import si.goat.mobile.navigation.mediaStudioTarget
 import si.goat.mobile.navigation.phoneOrientation
 import si.goat.mobile.navigation.resolveDockComposer
-import si.goat.mobile.navigation.workspaceDockClearance
+import si.goat.mobile.navigation.WorkspaceBottomSpace
+import si.goat.mobile.navigation.workspaceBottomSpace
 
 /** RN Android shell rules (WorkspaceMuseDock.tsx, AccountMenuPopover.tsx, workspace-tabs-state.ts). */
 class WorkspaceShellRulesTest {
@@ -52,9 +53,11 @@ class WorkspaceShellRulesTest {
     }
 
     @Test
-    fun dockClearanceMatchesRn() {
-        assertEquals(16.dp, workspaceDockClearance(180.dp, imeVisible = true))
-        assertEquals(180.dp + 12.dp, workspaceDockClearance(180.dp, imeVisible = false))
+    fun dockClearanceMatchesRnAndTheKeyboardShortensThePanes() {
+        // The dock: lists scroll under it and keep RN's 12 above what it covers.
+        assertEquals(WorkspaceBottomSpace(keyboardInset = 0.dp, listClearance = 180.dp + 12.dp), workspaceBottomSpace(180.dp, keyboardUp = false))
+        // The keyboard (P0-20): the panes end at its top, and lists keep RN's 16 above it.
+        assertEquals(WorkspaceBottomSpace(keyboardInset = 300.dp, listClearance = 16.dp), workspaceBottomSpace(300.dp, keyboardUp = true))
     }
 
     @Test

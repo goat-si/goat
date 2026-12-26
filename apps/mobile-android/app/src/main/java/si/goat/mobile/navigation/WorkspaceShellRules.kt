@@ -32,12 +32,24 @@ fun resolveDockComposer(
 }
 
 /**
- * Bottom clearance lists leave for the floating dock (RN museDockBottomClearance, workspace-tabs-state.ts:154-159,
- * and WorkspaceRootScreen.android.tsx:183-209): 16 while the keyboard is up, else what the dock covers (its
- * height and the navigation bar under it, measured by the dock layout) plus RN's 12 gap above it.
+ * The room at the bottom of the workspace tabs. [contentPadding] is what the floating dock layout reports: what the
+ * dock covers (its height and the navigation bar under it), or the keyboard while the dock is hidden for it.
+ *
+ * Lists scroll under the dock, so with the dock they keep [WorkspaceBottomSpace.listClearance] of what it covers plus
+ * RN's 12 gap (RN museDockBottomClearance, workspace-tabs-state.ts:154-159, WorkspaceRootScreen.android.tsx:183-209).
+ * The keyboard is different: nothing may scroll or sit under it, so the panes end at its top
+ * ([WorkspaceBottomSpace.keyboardInset]), as an adjustResize window does, and lists keep RN's 16 above it. A field
+ * or a Submit button at the bottom of a tab then stays in sight while the person types.
  */
-fun workspaceDockClearance(dockCovers: Dp, imeVisible: Boolean): Dp =
-    if (imeVisible) 16.dp else dockCovers + 12.dp
+fun workspaceBottomSpace(contentPadding: Dp, keyboardUp: Boolean): WorkspaceBottomSpace =
+    if (keyboardUp) {
+        WorkspaceBottomSpace(keyboardInset = contentPadding, listClearance = 16.dp)
+    } else {
+        WorkspaceBottomSpace(keyboardInset = 0.dp, listClearance = contentPadding + 12.dp)
+    }
+
+/** [keyboardInset] pads the tab panes; [listClearance] is the room a list leaves at its end ([LocalWorkspaceDockClearance]). */
+data class WorkspaceBottomSpace(val keyboardInset: Dp, val listClearance: Dp)
 
 /**
  * The dictation pill's floor above the phone dock: RN's Android pill offset assumes a 56dp FAB
