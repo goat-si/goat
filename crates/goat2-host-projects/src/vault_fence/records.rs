@@ -155,7 +155,13 @@ impl HostEnv {
         let startup: Vec<PathBuf> = folders
             .flat_map(|folder| SHELL_FILES.iter().map(|name| folder.join(name)))
             .collect();
-        goat2_engine_api::vault_fence::loaded_by_shells(&startup, home)
+        let loaded = goat2_engine_api::vault_fence::loaded_by_shells(&startup, home);
+        if loaded.is_cut {
+            tracing::warn!(
+                "the startup files of the shells load more files than GOAT can keep from being changed by agents"
+            );
+        }
+        loaded.files
     }
 
     /// Where a program that GOAT starts without the fence looks for its settings.
@@ -320,6 +326,10 @@ impl Records {
                 FenceStartError::refused("startup_folder_unusable", error.to_string())
             })?;
         }
+        #[cfg(unix)]
+        if !self.env.missing_names_stay_open {
+            make_ordinary_folders(&self.env);
+        }
         Ok(())
     }
 
@@ -461,6 +471,17 @@ fn make_read_only_places(env: &HostEnv) -> io::Result<()> {
         unless_nobody_can(&folder, make_missing(&at_its_end(&folder), 0o755))?;
     }
     Ok(())
+}
+
+/// The fence keeps missing folders above a protected name missing. Programs of all kinds use these two, so a new Mac needs them.
+#[cfg(unix)]
+fn make_ordinary_folders(env: &HostEnv) {
+    for name in [".config", ".local/share"] {
+        let folder = env.home.as_ref().map(|home| home.join(name));
+        if let Some(Err(error)) = folder.map(|folder| make_missing(&folder, 0o755)) {
+            tracing::warn!(%error, name, "a folder that agents cannot make themselves was not made");
+        }
+    }
 }
 
 /// Without this file a browser uses the folder that is named here. An agent could write another one into it.

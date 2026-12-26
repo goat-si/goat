@@ -4,7 +4,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use goat2_engine_api::ProviderTarget;
-use goat2_engine_api::vault_fence::{AccountFiles, files_in_commands, leads_to, texts_below};
+use goat2_engine_api::vault_fence::{
+    AccountFiles, NamedFiles, TOO_MANY_SCRIPTS, files_in_settings, leads_to,
+};
 
 use super::factory::{config_overrides, instance_layout, instance_options};
 use super::{CodexEngineOptions, HomeLayout};
@@ -95,17 +97,16 @@ pub(super) fn account_files(
     }
     let scripts = scripts_of(&own, &paths);
     let settings = if is_in_store {
-        paths.extend(scripts.iter().cloned());
         Vec::new()
     } else {
         settings_in(&paths)?
     };
     let (mut settings, settings_unknown) = add_links(settings);
-    if !is_in_store {
-        settings.extend(scripts);
-        settings.sort();
-        settings.dedup();
-    }
+    settings.extend(scripts.files);
+    settings.sort();
+    settings.dedup();
+    let settings_unknown =
+        settings_unknown.or_else(|| scripts.is_cut.then(|| TOO_MANY_SCRIPTS.to_owned()));
     Ok(AccountFiles {
         paths,
         settings,
@@ -115,7 +116,7 @@ pub(super) fn account_files(
 }
 
 /// The scripts that the settings in `homes` and in the launch arguments run. Codex says itself when it cannot read a file.
-fn scripts_of(options: &CodexEngineOptions, homes: &[PathBuf]) -> Vec<PathBuf> {
+fn scripts_of(options: &CodexEngineOptions, homes: &[PathBuf]) -> NamedFiles {
     let mut read: Vec<serde_json::Value> = Vec::new();
     let of_toml = |text: &str| -> Option<serde_json::Value> {
         serde_json::to_value(toml::from_str::<toml::Table>(text).ok()?).ok()
@@ -130,10 +131,9 @@ fn scripts_of(options: &CodexEngineOptions, homes: &[PathBuf]) -> Vec<PathBuf> {
         let word = word.to_string_lossy();
         of_toml(word.strip_prefix("--config=").unwrap_or(&word))
     }));
-    let commands = read.iter().flat_map(|value| texts_below(value, COMMANDS));
     let home = crate::state_volume::home_dir(options);
-    let mut scripts = files_in_commands(commands, home.as_deref());
-    scripts.retain(|script| !homes.iter().any(|home| script.starts_with(home)));
+    let mut scripts = files_in_settings(&read, COMMANDS, home.as_deref());
+    (scripts.files).retain(|script| !homes.iter().any(|home| script.starts_with(home)));
     scripts
 }
 

@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use goat2_engine_api::ProviderTarget;
-use goat2_engine_api::vault_fence::{AccountFiles, files_in_commands, leads_to, texts_below};
+use goat2_engine_api::vault_fence::{
+    AccountFiles, NamedFiles, TOO_MANY_SCRIPTS, files_in_settings, leads_to,
+};
 
 use super::factory::instance_launch;
 use crate::launch::{LaunchOptions, resolve_claude_config_dir_override, resolve_home_dir};
@@ -55,14 +57,11 @@ pub(super) fn account_files(
     target: &ProviderTarget,
 ) -> Result<AccountFiles, String> {
     let (launch, _) = instance_launch(options, Some(target));
-    Ok(AccountFiles {
-        paths: settings_of(&launch)?,
-        ..AccountFiles::default()
-    })
+    files_of(&launch)
 }
 
 /// The same for the launch of one account.
-pub(crate) fn settings_of(launch: &LaunchOptions) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn files_of(launch: &LaunchOptions) -> Result<AccountFiles, String> {
     let home = resolve_home_dir(&launch.env);
     let mut paths = match resolve_claude_config_dir_override(&launch.env, None) {
         Some(home) => vec![home],
@@ -80,12 +79,16 @@ pub(crate) fn settings_of(launch: &LaunchOptions) -> Result<Vec<PathBuf>, String
     paths.extend(managed.filter(|folder| folder.exists()));
     paths.extend(leads_to(&paths, DATA)?);
     let scripts = scripts_of(&paths, home.as_deref());
-    paths.extend(scripts);
-    Ok(paths)
+    Ok(AccountFiles {
+        paths,
+        settings: scripts.files,
+        settings_unknown: scripts.is_cut.then(|| TOO_MANY_SCRIPTS.to_owned()),
+        runs_fenced: false,
+    })
 }
 
 /// The scripts that hooks, servers and helpers in `settings` run. Claude says itself when it cannot read one of those files.
-fn scripts_of(settings: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
+fn scripts_of(settings: &[PathBuf], home: Option<&Path>) -> NamedFiles {
     let files = settings.iter().flat_map(|path| {
         let below = SETTINGS.iter().map(|name| path.join(name));
         std::iter::once(path.clone()).chain(below)
@@ -94,10 +97,9 @@ fn scripts_of(settings: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).ok()?).ok()
     });
     let read: Vec<_> = read.collect();
-    let commands = read.iter().flat_map(|value| texts_below(value, COMMANDS));
-    let mut scripts = files_in_commands(commands, home);
+    let mut scripts = files_in_settings(&read, COMMANDS, home);
     // What lies in a home stays as it is with the home.
-    scripts.retain(|script| !settings.iter().any(|path| script.starts_with(path)));
+    (scripts.files).retain(|script| !settings.iter().any(|path| script.starts_with(path)));
     scripts
 }
 

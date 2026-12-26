@@ -41,6 +41,12 @@ const DENIED_STARTERS: &[&str] = &[
 /// so each needs its own rule.
 const DENIED_STARTS: &[&str] = &["job-creation", "lsopen", "appleevent-send"];
 
+/// An older state of the disk would show the hidden folders under a new name.
+const DENIED_MOUNTS: &[&str] = &["fs-snapshot-mount"];
+
+/// The tops of the disk that holds the home folders. See `above_hidden`.
+const DISK_TOPS: &[&str] = &["/", "/System/Volumes/Data"];
+
 /// Ways to press keys and buttons in other programs. The agent runs in GOAT's name, so a permission a person gave GOAT
 /// for this counts for the agent too. A program that receives input checks only that permission, never the sender's
 /// profile, so the sender must not get as far as sending.
@@ -96,6 +102,9 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
     ];
 
     let mut pinned: BTreeSet<&Path> = BTreeSet::new();
+    // `clonefile` copies a folder with everything in it, and the kernel asks about the folder alone. So nobody may clone one
+    // that something hidden lies in.
+    let mut above_hidden: BTreeSet<&Path> = DISK_TOPS.iter().map(Path::new).collect();
     for step in &plan.mounts {
         match step {
             FenceMount::Cover { path } | FenceMount::Hide { path, .. } => {
@@ -103,6 +112,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
                     rule("deny", operation, "subpath", path)?;
                 }
                 pinned.extend(folders_above(path));
+                above_hidden.extend(folders_above(path));
             }
             FenceMount::Show {
                 path, read_only, ..
@@ -121,8 +131,9 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
                 allow_lookup(plan, path, &mut rule)?;
             }
             FenceMount::Protect { path } => {
-                // A hard link would give the file a second name, which these rules do not cover.
-                for operation in ["file-write*", "file-link"] {
+                // A hard link would give the file a second name, which these rules do not cover. A clone is a file of its own and
+                // is denied as in the other places that agents only read.
+                for operation in ["file-write*", "file-link", "file-clone"] {
                     rule("deny", operation, "subpath", path)?;
                 }
                 pinned.extend(folders_above(path));
@@ -140,12 +151,16 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
         for operation in everything {
             rule("deny", operation, "subpath", path)?;
         }
+        // Also when nothing is there yet: whoever moves a folder above away can put a link in its place.
+        pinned.extend(folders_above(path));
+        above_hidden.extend(folders_above(path));
     }
     for path in &plan.denied_prefixes {
         for operation in everything {
             rule("deny", operation, "prefix", path)?;
         }
         pinned.extend(folders_above(path));
+        above_hidden.extend(folders_above(path));
     }
     for path in &plan.startup {
         for operation in ["file-write*", "file-link"] {
@@ -153,7 +168,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
         }
         pinned.extend(folders_above(path));
     }
-    for path in &plan.startup_parents {
+    for path in &plan.missing_parents {
         rule("deny", "file-write-create", "literal", path)?;
     }
     // A data folder given as a link: whoever replaces the link or a folder above it decides what the next
@@ -165,6 +180,9 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
     // Rules follow paths, so moving a folder above a hidden one would show it under a new name.
     for dir in pinned {
         rule("deny", "file-write-unlink", "literal", dir)?;
+    }
+    for dir in above_hidden {
+        rule("deny", "file-clone", "literal", dir)?;
     }
 
     for service in DENIED_SERVICES.iter().chain([&FENCE_MARKER]) {
@@ -179,7 +197,8 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
         let marker = kept_free_marker(path);
         out.push_str(&format!("(deny mach-lookup (global-name \"{marker}\"))\n"));
     }
-    for operation in DENIED_STARTS.iter().chain(DENIED_INPUT) {
+    let denied = [DENIED_STARTS, DENIED_MOUNTS, DENIED_INPUT];
+    for operation in denied.into_iter().flatten() {
         out.push_str(&format!("(deny {operation})\n"));
     }
     for operation in OWN_PROCESSES_ONLY {

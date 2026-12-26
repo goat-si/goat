@@ -756,9 +756,9 @@ pub struct FencePlan {
     pub host_program: PathBuf,
     /// Startup files as given and as resolved, existing or not, for rules that follow paths.
     pub startup: Vec<PathBuf>,
-    /// Missing folders on the way to a missing one of [Self::startup]. Whoever moves a prepared folder there makes the
-    /// startup file with it.
-    pub startup_parents: Vec<PathBuf>,
+    /// Missing folders on the way to a missing one of [Self::startup] or to a socket that a service makes later. Whoever moves a
+    /// prepared folder or a link there makes the startup file with it, or decides where the socket goes.
+    pub missing_parents: Vec<PathBuf>,
 }
 
 #[cfg(unix)]

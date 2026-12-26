@@ -70,6 +70,84 @@ fn hidden_files_are_gone_and_the_rest_works_as_before() {
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "end\n");
 }
 
+/// The disk takes more than one spelling for a name, also with letters outside ASCII. The profile has only one.
+#[test]
+fn a_missing_startup_file_cannot_be_made_under_another_spelling() {
+    let spellings = [
+        (".zshrc", ".ZSHRC"),
+        (".zshrc", ".z\u{17f}hrc"),
+        (".ssh", ".\u{df}h"),
+        (".config/fish", ".con\u{fb01}g/fish"),
+    ];
+    for (name, other) in spellings {
+        let fixture = Fixture::new();
+        let (name, other) = (fixture.home.join(name), fixture.home.join(other));
+        let make = format!("mkdir -p '{}'", other.display());
+        let ran = fixture.run(&fixture.policy(&[1]), &make);
+        assert!(!ran.status.success() && !name.exists(), "{other:?}");
+        unfenced(&make);
+        assert!(name.exists(), "this disk has two files there: {other:?}");
+        let own = format!("mkdir '{}'", fixture.home.join(".other").display());
+        assert!(fixture.run(&fixture.policy(&[1]), &own).status.success());
+    }
+}
+
+/// A service that starts later puts its socket where the folders on the way lead.
+#[test]
+fn an_agent_does_not_decide_where_a_later_service_puts_its_socket() {
+    for there in ["", ".docker", ".local/share"] {
+        let fixture = Fixture::with(|home| std::fs::create_dir_all(home.join(there)).unwrap());
+        let policy = fixture.policy(&[1]);
+        let home = fixture.home.display();
+        let mut attacks = vec![
+            format!("ln -s {home}/.goat2/worktrees/w1 {home}/.orbstack"),
+            format!("mkdir {home}/.orbstack"),
+            format!("mkdir -p {home}/.docker/run"),
+            format!("ln -s /tmp {home}/.docker/run"),
+            format!("mkdir -p {home}/.local/share/containers"),
+        ];
+        if there == ".docker" {
+            attacks.push(format!("mv {home}/.docker {home}/moved"));
+        } else {
+            attacks.push(format!("ln -s /tmp {home}/.docker"));
+        }
+        for attack in attacks {
+            let ran = fixture.run(&policy, &attack);
+            assert!(!ran.status.success(), "{there:?}: {attack}");
+        }
+        assert!(!fixture.home.join(".orbstack").exists());
+    }
+}
+
+/// `clonefile` copies a folder with everything in it, and the kernel asks about the folder alone.
+#[test]
+fn a_clone_of_a_folder_above_shows_nothing_that_is_hidden_in_it() {
+    let fixture = Fixture::new();
+    let policy = fixture.policy(&[1]);
+    let outside = fixture.home.with_file_name("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::create_dir(fixture.data.join("worktrees/w1/own")).unwrap();
+    // clonefileat(AT_FDCWD, from, AT_FDCWD, to, 0). Neither cp nor ditto clones a whole folder at once.
+    let clone = |from: &Path, to: &Path| {
+        format!(
+            r#"/usr/bin/perl -e 'exit(syscall(462, -2, $ARGV[0], -2, $ARGV[1], 0) == 0 ? 0 : 1)' '{}' '{}'"#,
+            from.display(),
+            to.display()
+        )
+    };
+    let real = std::fs::canonicalize(&fixture.home).unwrap();
+    let other_name = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
+    for (at, home) in [&fixture.home, &real, &other_name].into_iter().enumerate() {
+        let copy = outside.join(at.to_string());
+        let ran = fixture.run(&policy, &clone(home, &copy));
+        assert!(!ran.status.success() && !copy.exists(), "{home:?}");
+        unfenced(&clone(home, &copy));
+        assert!(copy.join(".goat2/settings.json").exists(), "{home:?}");
+    }
+    let own = fixture.run(&policy, &clone(Path::new("own"), Path::new("copy")));
+    assert!(own.status.success());
+}
+
 #[test]
 fn only_the_host_ports_are_closed() {
     let listeners = [(); 3].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());

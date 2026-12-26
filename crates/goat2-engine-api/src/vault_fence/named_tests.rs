@@ -1,3 +1,5 @@
+use serde_json::json;
+
 use super::*;
 
 fn file(path: &Path, text: &str) -> PathBuf {
@@ -6,56 +8,151 @@ fn file(path: &Path, text: &str) -> PathBuf {
     path.to_path_buf()
 }
 
+/// The files that `settings` name below `hooks`, `servers` and `notify`, from `home` on.
+fn named(home: &Path, settings: serde_json::Value) -> Vec<String> {
+    let found = files_in_settings(&[settings], &["hooks", "servers", "notify"], Some(home));
+    assert!(!found.is_cut);
+    let of_home = |path: &PathBuf| path.strip_prefix(home).unwrap().display().to_string();
+    found.files.iter().map(of_home).collect()
+}
+
+fn in_hook(home: &Path, command: &str) -> Vec<String> {
+    named(
+        home,
+        json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}),
+    )
+}
+
 #[test]
-fn a_command_names_its_scripts_in_every_usual_way() {
+fn a_hook_names_its_scripts_in_every_usual_way() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let hook = file(&home.join("bin/my hook.sh"), "");
-    let tool = file(&home.join("bin/tool"), "");
-    let full = tool.to_str().unwrap();
+    file(&home.join("bin/my hook.sh"), "");
+    file(&home.join("bin/tool"), "");
     for command in [
         "bash '$HOME/bin/my hook.sh' --fast",
-        "~/bin/my\\ hook.sh;true",
-        "A=1 sh -c \"${HOME}/bin/my hook.sh\"",
-        "node --require=\"$HOME/bin/my hook.sh\"",
+        r"~/bin/my\ hook.sh;true",
+        r#"A=1 sh -c "${HOME}/bin/my hook.sh""#,
+        r#"node --require="$HOME/bin/my hook.sh""#,
+        r#""${TOOLS:-$HOME/bin}/my hook.sh""#,
     ] {
         // A shell leaves the first one alone. Reading more than it does no harm.
-        assert_eq!(
-            files_in_commands([command], Some(home)),
-            std::slice::from_ref(&hook),
-            "{command}"
-        );
+        assert_eq!(in_hook(home, command), ["bin/my hook.sh"], "{command}");
     }
-    assert_eq!(
-        files_in_commands([full, "~/bin/tool"], Some(home)),
-        std::slice::from_ref(&tool)
-    );
+    for command in [
+        "sh -c 'sleep 1; ~/bin/tool --fast'",
+        "cd ~/bin && ./tool",
+        "~/bin/tool >> ~/hooks.txt 2>&1",
+        "~/bin/tool &> ~/hooks.txt",
+        "~/bin/tool ~/hooks.log",
+    ] {
+        assert_eq!(in_hook(home, command), ["bin/tool"], "{command}");
+    }
     for command in [
         "tool",
         "./bin/tool",
         "~/bin",
-        "~/bin/missing",
         "$OTHER/bin/tool",
         "~other/tool",
     ] {
-        assert!(
-            files_in_commands([command], Some(home)).is_empty(),
-            "{command}"
-        );
+        assert!(in_hook(home, command).is_empty(), "{command}");
     }
-    assert!(files_in_commands(["~/bin/tool"], None).is_empty());
+    let unknown = json!({"hooks": "~/bin/tool"});
+    assert!(
+        files_in_settings(&[unknown], &["hooks"], None)
+            .files
+            .is_empty()
+    );
 }
 
 #[test]
-fn only_settings_that_run_something_are_read() {
-    let settings = serde_json::json!({
-        "permissions": {"allow": ["Read(/work/notes)"]},
-        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a"}]}]},
-        "projects": {"/work": {"mcpServers": {"x": {"command": "b", "args": ["c"]}}}},
+fn a_script_that_is_missing_counts_because_an_agent_could_make_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    file(&home.join("bin/tool"), "");
+    assert_eq!(in_hook(home, "[ -x ~/bin/new ] && ~/bin/new"), ["bin/new"]);
+    assert_eq!(in_hook(home, "cd ~/bin && ./new.sh"), ["bin/new.sh"]);
+    assert!(in_hook(home, "~/bin/../new").is_empty());
+}
+
+#[test]
+fn arguments_are_whole_words_and_belong_to_the_folder_of_their_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let at = |name: &str| home.join(name).display().to_string();
+    for name in ["App Support/server.js", "mcp/weather/weather.py", "mcp/run"] {
+        file(&home.join(name), "");
+    }
+    let server = |command: &str, args: &[String], cwd: Option<String>| {
+        named(
+            home,
+            json!({"servers": {"a": {"command": command, "args": args, "cwd": cwd}}}),
+        )
+    };
+    let spaced = at("App Support/server.js");
+    assert_eq!(
+        server("node", std::slice::from_ref(&spaced), None),
+        ["App Support/server.js"]
+    );
+    assert_eq!(server(&spaced, &[], None), ["App Support/server.js"]);
+    assert_eq!(
+        named(home, json!({"notify": ["node", spaced]})),
+        ["App Support/server.js"]
+    );
+    let missing = at("App Support/new server.js");
+    // It could be a command with an argument too, so both count.
+    assert_eq!(
+        server("node", &[missing], None),
+        ["App", "App Support/new server.js"]
+    );
+    let words = [
+        "--directory".into(),
+        at("mcp/weather"),
+        "run".into(),
+        "weather.py".into(),
+    ];
+    assert_eq!(server("uv", &words, None), ["mcp/weather/weather.py"]);
+    let own = ["weather.py".to_owned()];
+    assert_eq!(
+        server("python3", &own, Some(at("mcp/weather"))),
+        ["mcp/weather/weather.py"]
+    );
+    assert_eq!(server("./run", &[], Some(at("mcp"))), ["mcp/run"]);
+    let inner = ["-c".to_owned(), format!("exec '{}' --fast", at("mcp/run"))];
+    assert_eq!(server("sh", &inner, None), ["mcp/run"]);
+}
+
+#[test]
+fn only_what_runs_something_is_read_and_not_its_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let at = |name: &str| file(&home.join(name), "").display().to_string();
+    let (tool, loaded, data) = (at("tool"), at("load.js"), at("memory.json"));
+    let (notes, database) = (at("notes"), at("work.db"));
+    let settings = json!({
+        "permissions": {"allow": [notes]},
+        "env": {"BASH_ENV": "~/start.sh", "NOTES": notes},
+        "projects": {"/work": {"servers": {"x": {
+            "command": tool,
+            "args": ["--db", database],
+            "env": {"NODE_OPTIONS": format!("--require {loaded}"), "MEMORY_FILE_PATH": data},
+        }}}},
     });
-    let mut texts = texts_below(&settings, &["hooks", "mcpServers"]);
-    texts.sort_unstable();
-    assert_eq!(texts, ["a", "b", "c", "command"]);
+    assert_eq!(named(home, settings), ["load.js", "start.sh", "tool"]);
+    // A program may have any name.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(home.join("work.db"), PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(in_hook(home, "~/work.db"), ["work.db"]);
+}
+
+#[test]
+fn more_scripts_than_a_policy_holds_are_not_left_out_in_silence() {
+    let names =
+        |count: usize| -> Vec<String> { (0..count).map(|at| format!("/new/{at}")).collect() };
+    let ask = |count| files_in_settings(&[json!({"hooks": names(count)})], &["hooks"], None);
+    assert!(!ask(MOST_FILES).is_cut);
+    let more = ask(MOST_FILES + 1);
+    assert!(more.is_cut && more.files.len() == MOST_FILES);
 }
 
 #[test]
@@ -71,6 +168,7 @@ NVM_DIR=$HOME/.nvm
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
 source $ZSH/oh-my-zsh.sh
 if [ -f ~/.aliases ]; then . ~/.aliases; fi
+[[ ! -f ~/.missing.zsh ]] || source ~/.missing.zsh
 source "$(brew --prefix)/other.sh"
 "#,
     );
@@ -78,15 +176,17 @@ source "$(brew --prefix)/other.sh"
     let expected = [
         own(".aliases", "source ~/.more\nsource ~/.zshrc"),
         own(".more", "source ~/.aliases"),
+        home.join(".missing.zsh"),
         own(".nvm/nvm.sh", ""),
         own(".oh-my-zsh/oh-my-zsh.sh", "source $ZSH/$name"),
+        // Also those that are not there yet.
         home.join(".oh-my-zsh/lib"),
+        home.join(".oh-my-zsh/plugins"),
+        home.join(".oh-my-zsh/themes"),
         home.join(".oh-my-zsh/custom"),
+        home.join(".oh-my-zsh/tools"),
     ];
-    std::fs::create_dir_all(home.join(".oh-my-zsh/lib")).unwrap();
-    std::fs::create_dir_all(home.join(".oh-my-zsh/custom")).unwrap();
-    std::fs::create_dir_all(home.join(".oh-my-zsh/cache")).unwrap();
-    let mut found = loaded_by_shells(&[start], home);
+    let mut found = loaded_by_shells(&[start], home).files;
     found.sort();
     let mut expected = expected.to_vec();
     expected.sort();

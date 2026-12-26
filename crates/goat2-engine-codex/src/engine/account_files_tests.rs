@@ -200,13 +200,8 @@ fn scripts_that_the_settings_run_count_for_both_kinds_of_accounts() {
         .unwrap();
         let files = person.ask(&target(None, &args)).unwrap();
         assert_eq!(files.runs_fenced, runs_fenced);
-        let named = if runs_fenced {
-            &files.settings
-        } else {
-            &files.paths
-        };
         for script in [&notify, &server, &hook, &chosen] {
-            assert!(named.contains(script), "{script:?} {runs_fenced}");
+            assert!(files.settings.contains(script), "{script:?} {runs_fenced}");
         }
     }
 }

@@ -402,9 +402,8 @@ Before `VAULT_FENCE_READY` becomes true:
 
 - [x] The switch in the settings, with what is lost while it is on.
 - [ ] Linux: the missing settings file above.
-- [ ] The two tests for keyboard and mouse (`vault_fence_macos_input`) on the final code, started from a program with the Accessibility
-  permission. They passed at `8e1b8165a4`. On the final code the control without the fence could not send input, because the
-  program that ran it has no such permission.
+- [x] The two tests for keyboard and mouse (`vault_fence_macos_input`), started from a program with the Accessibility permission. 2 of 2
+  passed at 5914121c46 on a Mac with a logged-in user (run and reported by the coordinator). The rules about input have not changed since.
 - [x] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder. It could. Section 9 says what changed.
 
 ## 7. Verification of the merged tree (2026-12-25)
@@ -529,7 +528,7 @@ Open, before the fence is made ready:
 - [ ] At most 64 folders of earlier hosts are hidden (macOS: done, Linux: open). An agent can make more with such names, so that after a restart of the host a real one may stay visible.
   The host should say so and not count the fence as holding.
 - [x] The log of a decommission is opened again by its path when the finalizer starts, so an agent has a moment to put a link there.
-- [ ] The two tests for keyboard and mouse, see section 6.
+- [x] The two tests for keyboard and mouse, see section 6.
 
 NOT RUN: what section 7 lists, a real decommission, a download with the fence on in a real browser, the helpers of real phones with the fence on, and the settings page of a packaged app.
 
@@ -614,3 +613,33 @@ only, and those do not change. A test attaches a real debugger behind the fence.
 
 The same reviewer read that fix at 568d7be2f1 and found no P0, no P1 and no P2. Limit on Linux: when a settings folder is a link to something that is not there yet, such as a disk that is not mounted or a
 folder of settings that was not fetched, the host makes it. An agent could make it otherwise. Mounting the disk or fetching the folder may then complain that something is there.
+
+## 11. Sessions without the fence stay allowed (2026-12-26)
+
+**Decision of the owner (option A).** Sessions without the fence, such as Claude on macOS, stay allowed while the fence is on. The settings page says under the switch what that
+means, before anybody turns it on: such a session can read saved secrets, and so can a file that a fenced agent changed when such a session runs it. Everything that GOAT itself starts or
+opens is closed.
+
+- **MCP servers from GOAT's settings** run behind the fence also when the session does not.
+- **Files that settings of Claude and Codex name**, in hooks, MCP servers, `notify` and helpers, and files that the startup files of a shell load, are read-only for agents. One that is missing counts
+  too, because an agent could make it. Arguments of a list are whole words, so a path with a space is found, and names without a folder are looked for in `cwd` and in folders that
+  the command names. Places for output and data files (such as `.log`, `.db`, `.jsonl`) stay open. More than 48 such files refuse the account with a reason.
+- **Limits.** Not found is what a script loads by itself, a script in a folder that is given as a whole, a name that a shell works out, and a program that a startup file looks up by its name. When a named
+  script is new or moves, sessions without the fence do not start until the fence is turned off and on again, and the page says so. On Linux agents can still make a missing file.
+- **Windows.** A folder is known by its number on the drive, so a data folder that was moved stays hidden. Network and FAT drives have no such number, and there the path counts as before. The
+  Windows unit tests passed in CI at 5914121c46.
+
+A review (Opus 5.6, high) of 5914121c46 found two P1 in how these files were found: paths with spaces and missing files. Both are fixed, and so are its four P2.
+
+**Findings of another audit of the sandbox**, each tried with the real launcher where this Mac allows it:
+
+| Finding | Result |
+|---|---|
+| `clonefile` | **P0, fixed.** The kernel asks about the folder that is named and not about what is in it. A program behind the fence cloned the home folder and read a hidden file in the copy. Now no folder above a hidden one can be cloned |
+| A missing folder above a socket | **P1, fixed.** An agent could make `~/.docker` a link and so decide where Docker puts its socket later. The missing folders cannot be made, and existing ones cannot be moved away. GOAT makes `~/.config` and `~/.local/share` itself, because many programs need them |
+| `pidfd_open`, `pidfd_getfd` (Linux) | **P1, fixed.** Both are denied |
+| Other spellings of a missing name, such as `~/.ZSHRC` | **Not reproduced** on macOS 26.6.2 with APFS. The kernel compares `subpath` and `literal` as the disk does, also for letters outside ASCII. There is a test. NOT RUN on older versions of macOS |
+| Mounting an older state of the disk | Denied as a precaution. An attack was not shown |
+
+NOT RUN: the new Linux rules on a real kernel (CI does that), a saved secret used without asking in a real session, turning the setting on in the settings page of a packaged app, and a Claude session beside a
+fenced one.

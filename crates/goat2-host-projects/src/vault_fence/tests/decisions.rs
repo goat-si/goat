@@ -512,10 +512,19 @@ XDG_DOWNLOAD_DIR="$HOME/Geladen""#,
 #[test]
 fn agents_only_read_what_the_startup_files_of_a_shell_load() {
     let host = Host::new();
-    file(&host.home.join(".zshrc"), "source ~/.aliases\n");
+    file(
+        &host.home.join(".zshrc"),
+        "source ~/.aliases\n[ -f ~/.new ] && . ~/.new\n",
+    );
     file(&host.home.join(".aliases"), "");
     let policy = policy_of(&host.fence(), &session("t1"));
-    assert!(policy.startup_paths.contains(&host.home.join(".aliases")));
+    // The second one is not there, and an agent must not make it.
+    for name in [".aliases", ".new"] {
+        assert!(
+            policy.startup_paths.contains(&host.home.join(name)),
+            "{name}"
+        );
+    }
 }
 
 /// As on Linux, where an agent could make what is missing.

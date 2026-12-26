@@ -57,6 +57,30 @@ pub(super) fn startup(
     Ok(out)
 }
 
+/// The missing folders above `given`, a place that is hidden and not there yet, and the name that is still free. Whoever makes one
+/// of them as a link decides where a service that starts later puts its socket. Linux cannot keep a name free.
+pub(super) fn missing_above(
+    given: &Path,
+) -> Result<(BTreeSet<PathBuf>, BTreeSet<PathBuf>), FenceRefusal> {
+    let mut out = Startup::default();
+    let mut next = given.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        next = match find(&next)? {
+            Found::Missing => match out.add_missing(&next) {
+                Some(target) => target,
+                None => break,
+            },
+            Found::BrokenLink(link) => {
+                let target = std::fs::read_link(&link)
+                    .map_err(|err| cannot("read the link", &link, &err))?;
+                link.parent().unwrap_or(Path::new("/")).join(target)
+            }
+            Found::At(_) => break,
+        };
+    }
+    Ok((out.names, out.parents))
+}
+
 impl Startup {
     /// The answer is where to go on when a folder above `path` is a link that leads to nothing. Whoever makes what it leads
     /// to makes the startup file.

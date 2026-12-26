@@ -1,8 +1,9 @@
 {
   "settings.vaultFence.change.claude": "Claude 会忽略项目的钩子和 MCP 服务器。",
-  "settings.vaultFence.change.files": "它们不能更改 Shell 启动文件、GOAT 运行的程序，以及 Claude 和 Codex 设置中指定的脚本。",
+  "settings.vaultFence.change.files": "它们不能更改 Shell 启动文件、GOAT 运行的程序，以及 Claude 和 Codex 设置中指定的脚本。在 Linux 上，它们仍可以创建尚不存在的文件。",
   "settings.vaultFence.change.mcp": "GOAT 设置中的 MCP 服务器始终在围栏内运行，即使会话本身不在围栏内。",
   "settings.vaultFence.change.restart": "开启或关闭后，正在运行的会话会在下一轮之前重新启动。",
+  "settings.vaultFence.change.scripts": "如果 Claude 或 Codex 设置中指定的脚本是新增的或被移动，这些会话将无法启动，直到你关闭并重新开启围栏。",
   "settings.vaultFence.change.signIns": "它们不能使用系统密码存储中的登录信息，例如 git 和 gh 的登录。",
   "settings.vaultFence.change.tools": "围栏内的智能体不能控制应用或手机、打开 GOAT 终端、使用 Docker，也不能在其他机器上工作。",
   "settings.vaultFence.change.unfenced": "其他提供商和其他访问模式在围栏外运行。",
@@ -11,7 +12,7 @@
   "settings.vaultFence.description": "拥有完全访问权限的 Codex 会话无法读取 GOAT 的数据文件夹。围栏完整生效的会话使用已保存的密钥时不再每次询问你。",
   "settings.vaultFence.enforced": "当前围栏完全生效的会话：{count}",
   "settings.vaultFence.gaps": "这些会话使用密钥前，GOAT 会询问",
-  "settings.vaultFence.limit": "没有围栏的会话（例如 macOS 上的 Claude）仍然可以读取你保存的密钥。如果这样的会话运行了被围栏内智能体修改过的项目文件，该文件也能读取这些密钥。",
+  "settings.vaultFence.limit": "没有围栏的会话（例如 macOS 上的 Claude）仍然可以读取你保存的密钥。如果这样的会话运行了被围栏内智能体修改过的文件（例如项目中的文件），该文件也能读取这些密钥。",
   "settings.vaultFence.saveFailed": "未能更改 Vault 围栏。请重试。",
   "settings.vaultFence.secretUse": "智能体可以请求 GOAT 在网络请求中使用密钥。GOAT 不会向智能体显示密钥的值，并会先询问你，除非该会话的围栏完全生效。",
   "settings.vaultFence.title": "Vault 围栏"

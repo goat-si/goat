@@ -179,7 +179,10 @@ fn serve_in(
     port: u16,
     settings: &SettingsStore,
 ) -> Result<(TcpListener, PortGuard), String> {
-    if !hide_left_folders() {
+    let is_on_unread = is_on_unread(settings, &config.data_dir);
+    let is_on_now = settings.get().vault_fence_enabled || is_on_unread;
+    // Also while it is off, because it can come on later.
+    if !hide_left_folders() && is_on_now {
         tracing::warn!(
             "the temporary folder cannot be read, or holds too many folders with names of GOAT's helpers, so GOAT opens no files for fenced agents"
         );
@@ -198,7 +201,6 @@ fn serve_in(
         }
         None => bind_exclusive(port)?,
     };
-    let is_on_unread = is_on_unread(settings, &config.data_dir);
     let mut switch = Switch {
         place,
         port: bound

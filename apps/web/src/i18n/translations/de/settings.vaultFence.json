@@ -1,8 +1,9 @@
 {
   "settings.vaultFence.change.claude": "Claude ignoriert die Hooks und MCP-Server eines Projekts.",
-  "settings.vaultFence.change.files": "Sie können weder Startdateien der Shell noch Programme ändern, die GOAT ausführt, noch Skripte, die in den Einstellungen von Claude und Codex stehen.",
+  "settings.vaultFence.change.files": "Sie können weder Startdateien der Shell noch Programme ändern, die GOAT ausführt, noch Skripte, die in den Einstellungen von Claude und Codex stehen. Unter Linux können sie eine fehlende Datei weiterhin anlegen.",
   "settings.vaultFence.change.mcp": "MCP-Server aus den Einstellungen von GOAT laufen immer hinter dem Zaun, auch in Sitzungen ohne ihn.",
   "settings.vaultFence.change.restart": "Nach dem Ein- oder Ausschalten startet eine laufende Sitzung vor ihrem nächsten Zug neu.",
+  "settings.vaultFence.change.scripts": "Ist ein Skript, das in den Einstellungen von Claude oder Codex steht, neu oder verschoben, starten diese Sitzungen erst wieder, wenn du den Zaun aus- und wieder einschaltest.",
   "settings.vaultFence.change.signIns": "Sie können keine Anmeldungen aus dem Passwortspeicher des Systems nutzen, zum Beispiel die von git und gh.",
   "settings.vaultFence.change.tools": "Agenten hinter dem Zaun können keine Apps oder Telefone steuern, keine GOAT-Terminals öffnen, Docker nicht nutzen und nicht auf anderen Rechnern arbeiten.",
   "settings.vaultFence.change.unfenced": "Andere Anbieter und andere Zugriffsmodi laufen ohne den Zaun.",
@@ -11,7 +12,7 @@
   "settings.vaultFence.description": "Codex-Sitzungen mit Vollzugriff können den Datenordner von GOAT nicht lesen. Wo der Zaun vollständig hält, nutzen sie gespeicherte Secrets, ohne jedes Mal zu fragen.",
   "settings.vaultFence.enforced": "Sitzungen, deren Zaun jetzt vollständig hält: {count}",
   "settings.vaultFence.gaps": "GOAT fragt, bevor diese Sitzungen ein Secret nutzen",
-  "settings.vaultFence.limit": "Sitzungen ohne den Zaun, zum Beispiel Claude unter macOS, können deine gespeicherten Secrets weiterhin lesen. Führt eine davon eine Projektdatei aus, die ein Agent hinter dem Zaun geändert hat, kann auch diese Datei sie lesen.",
+  "settings.vaultFence.limit": "Sitzungen ohne den Zaun, zum Beispiel Claude unter macOS, können deine gespeicherten Secrets weiterhin lesen. Führt eine davon eine Datei aus, die ein Agent hinter dem Zaun geändert hat, zum Beispiel in einem Projekt, kann auch diese Datei sie lesen.",
   "settings.vaultFence.saveFailed": "Der Vault-Zaun wurde nicht geändert. Versuche es noch einmal.",
   "settings.vaultFence.secretUse": "Ein Agent kann GOAT bitten, ein Secret in einer Webanfrage zu nutzen. GOAT zeigt dem Agenten den Wert nicht und fragt dich zuerst, außer der Vault-Zaun der Sitzung hält vollständig.",
   "settings.vaultFence.title": "Vault-Zaun"

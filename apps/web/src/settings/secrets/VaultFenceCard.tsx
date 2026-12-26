@@ -54,6 +54,7 @@ const CHANGES: readonly WebTranslationKey[] = [
   "settings.vaultFence.change.tools",
   "settings.vaultFence.change.signIns",
   "settings.vaultFence.change.files",
+  "settings.vaultFence.change.scripts",
   "settings.vaultFence.change.updates",
   "settings.vaultFence.change.claude",
   "settings.vaultFence.change.mcp",

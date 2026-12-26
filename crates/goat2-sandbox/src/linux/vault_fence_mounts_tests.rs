@@ -47,7 +47,7 @@ fn plan() -> FencePlan {
         denied_loopback_ports: Vec::new(),
         host_program: "/opt/goat/goat2-host".into(),
         startup: Vec::new(),
-        startup_parents: Vec::new(),
+        missing_parents: Vec::new(),
         denied_prefixes: Vec::new(),
     }
 }

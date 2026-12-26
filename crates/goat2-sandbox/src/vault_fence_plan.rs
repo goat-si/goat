@@ -126,6 +126,7 @@ pub(crate) fn plan_for_homes(
 
     let mut leading: Vec<Leading> = data.leading.clone();
     let mut denied = BTreeSet::new();
+    let mut missing_parents: BTreeSet<PathBuf> = BTreeSet::new();
     let mut existing: BTreeMap<PathBuf, HiddenKind> = BTreeMap::new();
     let secrets = (policy.secret_paths.iter()).chain(&policy.control_paths);
     for (given, is_secret) in (secrets.map(|path| (path, true)))
@@ -139,6 +140,14 @@ pub(crate) fn plan_for_homes(
             Err(_) if !is_own => continue,
             found => found?,
         };
+        // What an earlier agent planted there must not stop this session. The name itself is denied in any case.
+        if !is_secret
+            && matches!(found, Found::Missing | Found::BrokenLink(_))
+            && let Ok((names, parents)) = session::missing_above(given)
+        {
+            denied.extend(names);
+            missing_parents.extend(parents);
+        }
         let (path, kind) = match found {
             Found::Missing => continue,
             // A secret saved through this link later would appear in a place that cannot be hidden now.
@@ -278,7 +287,9 @@ pub(crate) fn plan_for_homes(
         denied_loopback_ports: policy.denied_loopback_ports.clone(),
         host_program: policy.host_program.clone(),
         startup: startup.names.into_iter().collect(),
-        startup_parents: startup.parents.into_iter().collect(),
+        missing_parents: (startup.parents.into_iter())
+            .chain(missing_parents)
+            .collect(),
     })
 }
 

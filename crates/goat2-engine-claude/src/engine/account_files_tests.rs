@@ -152,8 +152,15 @@ fn scripts_that_hooks_and_servers_run_count() {
     std::fs::write(home.join("settings.json"), settings.to_string()).unwrap();
     let state = serde_json::json!({"mcpServers": {"a": {"command": "node", "args": [server]}}});
     std::fs::write(home.join(".claude.json"), state.to_string()).unwrap();
-    let paths = ask(&person, &target(Some(&home), &[])).unwrap();
-    assert_eq!(paths, [home.clone(), hook, server]);
+    let files = account_files(&options(&person), &target(Some(&home), &[])).unwrap();
+    assert_eq!(files.paths, std::slice::from_ref(&home));
+    assert_eq!(files.settings, [hook, server]);
+    // Without the last ones nobody can say that the session runs nothing of an agent.
+    let many: Vec<_> = (0..60).map(|at| format!("~/many/{at}")).collect();
+    let state = serde_json::json!({"mcpServers": {"a": {"command": "node", "args": many}}});
+    std::fs::write(home.join(".claude.json"), state.to_string()).unwrap();
+    let files = account_files(&options(&person), &target(Some(&home), &[])).unwrap();
+    assert!(files.settings_unknown.is_some());
     std::fs::write(home.join("settings.json"), "{ damaged").unwrap();
     assert!(ask(&person, &target(Some(&home), &[])).is_ok());
 }

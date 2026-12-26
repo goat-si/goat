@@ -54,7 +54,7 @@ pub use launch::{
     start_program,
 };
 pub use links::leads_to;
-pub use named::{files_in_commands, loaded_by_shells, texts_below};
+pub use named::{NamedFiles, TOO_MANY_SCRIPTS, files_in_settings, loaded_by_shells};
 pub use own_device::{Sender, is_from_own_device, run_as_own_device};
 pub use registry::{
     FenceDecision, FenceScope, FolderList, HostFence, InstallHold, PrivateFolder, account_refusal,
