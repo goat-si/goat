@@ -9,14 +9,15 @@ use std::time::{Duration, Instant};
 
 use chrono::{TimeZone, Utc};
 use goat2_contracts::{
-    ClientFrame, InputMode, LogEvent, ModelSelection, NotifyKind, RuntimeMode, ThreadId,
+    ClientFrame, InputId, InputMode, LogEvent, ModelSelection, NotifyKind, RuntimeMode, ThreadId,
     ThreadKind, UserNotified,
 };
 
 use goat2_host_kit::push::sign::PushKind;
 use goat2_host_ports::push::doorbell::Doorbell;
+use tokio::sync::broadcast;
 
-use crate::api::WsHost;
+use crate::api::{ThreadLive, WsHost};
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
@@ -394,6 +395,23 @@ fn queued_firings(host: &Host, thread: &ThreadId) -> usize {
         .count()
 }
 
+/// Waits until `live` (watched before the input could run) brings the stored delivery of `input`.
+/// The engine shows a turn before its inputs leave the queue, so [wait_turn] is too early for that.
+async fn wait_delivered(mut live: broadcast::Receiver<ThreadLive>, input: &InputId) {
+    let delivered = async {
+        loop {
+            if let ThreadLive::Line(line) = live.recv().await.expect("the thread's live lines")
+                && matches!(&line.event, LogEvent::InputDelivered(d) if &d.input_id == input)
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), delivered)
+        .await
+        .expect("the input was not delivered");
+}
+
 #[tokio::test]
 async fn a_task_deleted_after_the_ticker_claimed_it_never_fires() {
     let (_dir, host, fake) = open_host(false).await;
@@ -526,8 +544,12 @@ async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
         "only the deleted task's wake left the queue"
     );
     // The other task's wake still runs once the turn ends.
+    let wake = host.store().fold(&thread).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    let (live, _) = host.watch(&thread);
     assert!(fake.finish_turn(&thread, "done"));
-    wait_turn(&fake, &thread).await;
+    wait_delivered(live, &wake).await;
     assert_eq!(queued_firings(&host, &thread), 0);
     assert!(fake.finish_turn(&thread, "done"));
     wait_settled(svc, &other.scheduled_task_id).await;
