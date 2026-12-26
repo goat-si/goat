@@ -282,53 +282,89 @@ pub(super) fn replay_client_settings(host: &Host, reply: CommandReply) -> Comman
     Ok(value)
 }
 
+/// Bounded tail read per thread when rebuilding startup send de-duplication: keeps recovery on the
+/// active tail segment without decompressing sealed `.zst` history on long threads.
+const REBUILD_DEDUPE_PAGE_LINES: usize = 256;
+const REBUILD_DEDUPE_MAX_PAGES: usize = 2;
+
 /// Rebuild the recent-id table from `input.accepted.clientRequestId` of active and recent
 /// threads, so a UI resend after a lost reply is answered from the log.
 pub(crate) async fn rebuild_dedupe(host: &Host) {
     let store = host.inner.store.clone();
     let mut cards = store.cards();
     cards.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    let ids: Vec<ThreadId> = cards
+    let targets: Vec<(ThreadId, Option<goat2_contracts::ProjectId>)> = cards
         .iter()
         .enumerate()
         .filter(|(i, c)| *i < 50 || c.status != ThreadStatus::Idle)
         // Sequence one is thread.created. It holds no input.accepted to restore.
         .filter(|(_, c)| c.applied_seq > 1)
-        .map(|(_, c)| c.id.clone())
+        .map(|(_, c)| (c.id.clone(), c.project_id.clone()))
         .collect();
     let found = tokio::task::spawn_blocking(move || {
         let mut found = Vec::new();
-        for id in ids {
-            let Ok(lines) = store.read_after(&id, 0) else {
-                continue;
-            };
-            let mut seen_input = false;
-            let mut project_id = None;
-            for line in lines {
-                if let LogEvent::ThreadCreated(created) = &line.event {
-                    project_id = created.project_id.clone();
+        for (id, card_project_id) in targets {
+            let mut before = u64::MAX;
+            let mut pages = Vec::with_capacity(REBUILD_DEDUPE_MAX_PAGES);
+            let mut truncated = false;
+            let mut read_failed = false;
+            for _ in 0..REBUILD_DEDUPE_MAX_PAGES {
+                let Ok((page, more, first)) =
+                    store.read_page_cursor(&id, before, REBUILD_DEDUPE_PAGE_LINES)
+                else {
+                    read_failed = true;
+                    break;
+                };
+                let has_human_input = page.iter().any(|line| {
+                    matches!(&line.event, LogEvent::InputAccepted(input) if input.from.is_human())
+                });
+                pages.push(page);
+                truncated = more;
+                if !more || has_human_input {
+                    break;
                 }
-                if let LogEvent::InputAccepted(input) = line.event {
-                    let first_input = !seen_input;
-                    seen_input = true;
-                    if input.from.is_human() {
-                        let rebuilt = RebuiltInput {
-                            thread_id: id.clone(),
-                            text: input.text,
-                            attachments: input.attachments,
-                            context_records: input.context_records,
-                            first_input,
-                            project_id: project_id.clone(),
-                            model_override: input.model_override,
-                            quoted_message: input.quoted_message,
-                        };
-                        found.push((
-                            line.at,
-                            input.client_request_id,
-                            id.clone(),
-                            input.input_id,
-                            rebuilt,
-                        ));
+                match first {
+                    Some(next) if next < before => before = next,
+                    _ => {
+                        truncated = false;
+                        break;
+                    }
+                }
+            }
+            if read_failed && pages.is_empty() {
+                continue;
+            }
+            // If older lines precede the bounded tail window, we cannot prove an in-window
+            // input is the thread's very first input (`StartThread` dedupe stays conservative).
+            let mut seen_input = truncated;
+            let mut project_id = card_project_id;
+            for page in pages.into_iter().rev() {
+                for line in page {
+                    if let LogEvent::ThreadCreated(created) = &line.event {
+                        project_id = created.project_id.clone();
+                    }
+                    if let LogEvent::InputAccepted(input) = line.event {
+                        let first_input = !seen_input;
+                        seen_input = true;
+                        if input.from.is_human() {
+                            let rebuilt = RebuiltInput {
+                                thread_id: id.clone(),
+                                text: input.text,
+                                attachments: input.attachments,
+                                context_records: input.context_records,
+                                first_input,
+                                project_id: project_id.clone(),
+                                model_override: input.model_override,
+                                quoted_message: input.quoted_message,
+                            };
+                            found.push((
+                                line.at,
+                                input.client_request_id,
+                                id.clone(),
+                                input.input_id,
+                                rebuilt,
+                            ));
+                        }
                     }
                 }
             }

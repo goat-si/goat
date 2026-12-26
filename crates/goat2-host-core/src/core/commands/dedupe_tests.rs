@@ -3284,3 +3284,237 @@ async fn additional_workspace_roots_persist_on_one_chat_and_invalid_folders_are_
     assert_eq!(side_card.engine.additional_workspace_roots, None);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn rebuild_dedupe_uses_bounded_tail_read_not_full_log_scan() {
+    use crate::store::{LaneAStore, ThreadStore};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct DedupeReadCountingStore {
+        inner: Arc<LaneAStore>,
+        read_after_calls: AtomicUsize,
+        page_cursor_calls: AtomicUsize,
+    }
+    impl ThreadStore for DedupeReadCountingStore {
+        fn index_epoch(&self) -> goat2_contracts::Epoch {
+            self.inner.index_epoch()
+        }
+        fn create(
+            &self,
+            id: &ThreadId,
+            created: goat2_contracts::ThreadCreated,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.create(id, created)
+        }
+        fn append(
+            &self,
+            id: &ThreadId,
+            events: Vec<LogEvent>,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.append(id, events)
+        }
+        fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+            self.inner.fold(id)
+        }
+        fn card_and_fold(
+            &self,
+            id: &ThreadId,
+        ) -> Option<(goat2_contracts::ThreadCard, goat2_contracts::Fold)> {
+            self.inner.card_and_fold(id)
+        }
+        fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+            self.inner.cards()
+        }
+        fn cards_after(
+            &self,
+            after: Option<&goat2_contracts::CardCursor>,
+        ) -> crate::store::CardsAfter {
+            self.inner.cards_after(after)
+        }
+        fn subscribe_cards(
+            &self,
+            after: Option<&goat2_contracts::CardCursor>,
+        ) -> (
+            crate::store::CardsAfter,
+            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+        ) {
+            self.inner.subscribe_cards(after)
+        }
+        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<goat2_contracts::Epoch> {
+            self.inner.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(
+            &self,
+            id: &ThreadId,
+            after: u64,
+        ) -> crate::store::StoreResult<Vec<goat2_contracts::LogLine>> {
+            self.read_after_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.read_after(id, after)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<goat2_contracts::LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_page_cursor(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<goat2_contracts::LogLine>, bool, Option<u64>)> {
+            self.page_cursor_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.read_page_cursor(id, before, limit)
+        }
+        fn read_page_sized(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<(goat2_contracts::LogLine, usize)>, bool, Option<u64>)>
+        {
+            self.inner.read_page_sized(id, before, limit)
+        }
+        fn read_blob(
+            &self,
+            id: &ThreadId,
+            blob: &goat2_contracts::BlobRef,
+        ) -> crate::store::StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, blob)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn latest_run_started(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> crate::store::StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (raw_store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let counting = Arc::new(DedupeReadCountingStore {
+        inner: Arc::new(raw_store),
+        read_after_calls: AtomicUsize::new(0),
+        page_cursor_calls: AtomicUsize::new(0),
+    });
+    let host = Host::open(
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        counting.clone(),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+
+    let make_created = |title: &str, project_id: &str| -> goat2_contracts::ThreadCreated {
+        serde_json::from_value(serde_json::json!({
+            "kind": "user",
+            "title": title,
+            "projectId": project_id,
+            "engine": {
+                "providerInstanceId": "codex",
+                "modelSelection": {"instanceId": "codex", "model": "test-model"},
+                "runtimeMode": "full-access",
+                "cwd": "/tmp"
+            },
+            "followUpMode": "steer"
+        }))
+        .unwrap()
+    };
+    let make_input = |input_id: &str, crid: &str, text: &str| -> LogEvent {
+        serde_json::from_value(serde_json::json!({
+            "type": "input.accepted",
+            "inputId": input_id,
+            "from": {"kind": "user"},
+            "mode": "followup",
+            "text": text,
+            "attachments": [],
+            "clientRequestId": crid,
+            "startsRun": false
+        }))
+        .unwrap()
+    };
+
+    // Long thread (> 600 lines): early input + 600 filler events + tail input.
+    let long_id = ThreadId::new("thr_long_dedupe");
+    counting
+        .create(&long_id, make_created("Long", "proj-long"))
+        .unwrap();
+    let mut long_events = vec![make_input("in-old", "cr-old", "ancient message")];
+    for i in 0..600 {
+        long_events.push(LogEvent::ThreadChanged(Box::new(
+            goat2_contracts::ThreadChanged {
+                title: Some(format!("Long {i}")),
+                ..Default::default()
+            },
+        )));
+    }
+    long_events.push(make_input("in-tail", "cr-tail", "recent message"));
+    counting.append(&long_id, long_events).unwrap();
+
+    // Short thread (<= 256 lines): first input must keep first_input == true.
+    let short_id = ThreadId::new("thr_short_dedupe");
+    counting
+        .create(&short_id, make_created("Short", "proj-short"))
+        .unwrap();
+    counting
+        .append(
+            &short_id,
+            vec![make_input("in-short", "cr-short", "first message")],
+        )
+        .unwrap();
+
+    super::rebuild_dedupe(&host).await;
+
+    assert_eq!(
+        counting.read_after_calls.load(Ordering::SeqCst),
+        0,
+        "rebuild_dedupe must use bounded tail pages instead of full read_after(0)"
+    );
+    assert!(
+        counting.page_cursor_calls.load(Ordering::SeqCst) >= 2,
+        "rebuild_dedupe must read bounded pages via read_page_cursor"
+    );
+
+    let mut dedupe = host.inner.dedupe.lock().unwrap();
+    let tail_entry = dedupe.get("cr-tail").expect("tail input rebuilt").clone();
+    let tail_rebuilt = tail_entry.rebuilt.expect("rebuilt tail");
+    assert_eq!(tail_rebuilt.text, "recent message");
+    assert!(
+        !tail_rebuilt.first_input,
+        "truncated long thread must not mark tail as first_input"
+    );
+    assert_eq!(
+        tail_rebuilt.project_id,
+        Some(goat2_contracts::ProjectId::new("proj-long"))
+    );
+
+    let short_entry = dedupe.get("cr-short").expect("short input rebuilt").clone();
+    let short_rebuilt = short_entry.rebuilt.expect("rebuilt short");
+    assert_eq!(short_rebuilt.text, "first message");
+    assert!(
+        short_rebuilt.first_input,
+        "short thread must preserve first_input == true"
+    );
+    assert_eq!(
+        short_rebuilt.project_id,
+        Some(goat2_contracts::ProjectId::new("proj-short"))
+    );
+}

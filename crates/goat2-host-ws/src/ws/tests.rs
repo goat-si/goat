@@ -11081,3 +11081,207 @@ async fn subscriptions_waiting_for_room_sleep_until_the_client_reads() {
     drop(rx);
     assert!(wait.poll_unpin(&mut cx).is_ready());
 }
+
+#[test]
+fn cursor_resume_uses_card_fold_without_disk_scan_when_upto_equals_last() {
+    struct PageCountingStore {
+        inner: Arc<LaneAStore>,
+        page_cursor: AtomicUsize,
+    }
+    impl ThreadStore for PageCountingStore {
+        fn index_epoch(&self) -> Epoch {
+            self.inner.index_epoch()
+        }
+        fn create(
+            &self,
+            id: &ThreadId,
+            created: goat2_contracts::ThreadCreated,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.create(id, created)
+        }
+        fn append(
+            &self,
+            id: &ThreadId,
+            events: Vec<LogEvent>,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.append(id, events)
+        }
+        fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+            self.inner.fold(id)
+        }
+        fn card_and_fold(
+            &self,
+            id: &ThreadId,
+        ) -> Option<(goat2_contracts::ThreadCard, goat2_contracts::Fold)> {
+            self.inner.card_and_fold(id)
+        }
+        fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+            self.inner.cards()
+        }
+        fn cards_after(&self, after: Option<&CardCursor>) -> crate::store::CardsAfter {
+            self.inner.cards_after(after)
+        }
+        fn subscribe_cards(
+            &self,
+            after: Option<&CardCursor>,
+        ) -> (
+            crate::store::CardsAfter,
+            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+        ) {
+            self.inner.subscribe_cards(after)
+        }
+        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+            self.inner.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
+            self.inner.read_after(id, after)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_page_cursor(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+            self.page_cursor.fetch_add(1, Ordering::SeqCst);
+            self.inner.read_page_cursor(id, before, limit)
+        }
+        fn read_page_sized(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<(LogLine, usize)>, bool, Option<u64>)> {
+            self.inner.read_page_sized(id, before, limit)
+        }
+        fn read_blob(
+            &self,
+            id: &ThreadId,
+            blob: &goat2_contracts::BlobRef,
+        ) -> crate::store::StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, blob)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn latest_run_started(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> crate::store::StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let raw = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
+    let id = ThreadId::new("thr_replay_fast");
+    let created: goat2_contracts::ThreadCreated = serde_json::from_value(json!({
+        "kind": "user",
+        "title": "Replay fast path",
+        "engine": {
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test-model"},
+            "runtimeMode": "full-access",
+            "cwd": "/tmp"
+        },
+        "followUpMode": "steer"
+    }))
+    .unwrap();
+    raw.create(&id, created).unwrap();
+    let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+    raw.append(
+        &id,
+        vec![
+            ev(json!({
+                "type": "input.accepted",
+                "inputId": "in-1",
+                "from": {"kind": "user"},
+                "mode": "followup",
+                "text": "hello",
+                "attachments": [],
+                "clientRequestId": "cr-1",
+                "startsRun": false
+            })),
+            ev(json!({
+                "type": "run.started",
+                "runId": "run-1",
+                "inputIds": ["in-1"],
+                "generation": 1,
+                "engineRef": {"driver": "codex", "id": "c-1"}
+            })),
+            ev(json!({
+                "type": "run.finished",
+                "runId": "run-1",
+                "outcome": "completed"
+            })),
+            ev(json!({
+                "type": "thread.changed",
+                "title": "Updated after checkpoint"
+            })),
+        ],
+    )
+    .unwrap();
+    let (card, fold) = raw.card_and_fold(&id).unwrap();
+    let counting = PageCountingStore {
+        inner: raw.clone(),
+        page_cursor: AtomicUsize::new(0),
+    };
+    let cursor_at_head = ThreadCursor {
+        epoch: card.epoch.clone(),
+        seq: card.applied_seq,
+    };
+    let res_head = super::replay::replay_once(
+        &counting,
+        &id,
+        Some(cursor_at_head),
+        None,
+        super::replay::TailBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        counting.page_cursor.load(Ordering::SeqCst),
+        0,
+        "cursor resume at head must reuse card_fold without disk scan"
+    );
+    assert_eq!(res_head.native.last_settled, fold.last_settled_turn_id);
+    assert_eq!(res_head.native.from, fold.native_agents_from);
+
+    let cursor_before_tail = ThreadCursor {
+        epoch: card.epoch.clone(),
+        seq: card.applied_seq - 1,
+    };
+    let res_delta = super::replay::replay_once(
+        &counting,
+        &id,
+        Some(cursor_before_tail),
+        None,
+        super::replay::TailBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        counting.page_cursor.load(Ordering::SeqCst),
+        0,
+        "cursor resume with delta ending at last must reuse card_fold without disk scan"
+    );
+    assert_eq!(res_delta.lines.len(), 1);
+    assert_eq!(res_delta.native.last_settled, fold.last_settled_turn_id);
+}
