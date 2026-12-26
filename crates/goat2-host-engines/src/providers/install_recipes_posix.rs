@@ -175,10 +175,11 @@ fi
 }
 
 /// The script that removes `recipe`'s npm package from the global prefix `$1` (an install this host made, see
-/// providers/lifecycle.rs). None for a vendor installer.
+/// providers/lifecycle.rs). None for a CLI npm never installed.
 pub fn remove_script(recipe: &Recipe) -> Option<String> {
-    let Method::Npm { package, .. } = &recipe.method else {
-        return None;
+    let package = match &recipe.method {
+        Method::Npm { package, .. } => package,
+        Method::VendorScript { .. } => super::support::earlier_npm_package(recipe.driver)?,
     };
     Some(format!(
         "{}set -eu\ncommand -v npm >/dev/null 2>&1 || {{ printf 'GOAT2_MISSING\\tnpm\\n'; exit 90; }}\nnpm uninstall -g --prefix \"${{1:?}}\" {}\n",

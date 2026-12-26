@@ -101,7 +101,7 @@
   "providers.driver.grok.blurb": "Кодинг-агент xAI. Использует ваш вход в Grok.",
   "providers.driver.mhc.blurb": "Запускает mhc — нативного агента для написания кода с общими настройками OmO.",
   "providers.driver.muse.blurb": "Кодинг-агент Meta. Бета-версия.",
-  "providers.driver.omo.blurb": "Работает на Pi вместе с командой агентов-помощников.",
+  "providers.driver.omo.blurb": "Агент для написания кода с командой агентов-помощников.",
   "providers.driver.opencode.blurb": "Агент с открытым кодом, который запускает модели многих провайдеров.",
   "providers.driver.pi.blurb": "Минимальный агент, который запускает модель, настроенную в Pi.",
   "providers.envVar.invalidName": "Используйте только латинские буквы, цифры и подчёркивания. Имя не может начинаться с цифры.",

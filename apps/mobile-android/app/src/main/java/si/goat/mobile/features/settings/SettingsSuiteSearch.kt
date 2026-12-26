@@ -35,7 +35,7 @@ object SettingsSearch {
         "SettingsThreads" to listOf("auto-settle", "settle", "snooze", "usage limits", "auto-resume", "working section", "use last project", "tool calls in chat", "hide tool calls", "commands edits searches", "work log", "zen", "final answers only"),
         "SettingsFollowUp" to listOf("queue", "steer", "while the agent is running"),
         "SettingsArchive" to listOf("archive", "archived", "restore", "unarchive"),
-        "SettingsProviderAccounts" to listOf("codex", "claude", "cursor", "opencode", "sign in", "login", "auth"),
+        "SettingsProviderAccounts" to listOf("codex", "claude", "cursor", "opencode", "omo", "sign in", "login", "auth"),
         "SettingsEnvironmentNewThreads" to listOf("default workspace", "worktree", "submodules", "default permissions", "access"),
         "SettingsEnvironmentSourceControl" to listOf("git", "github", "branch naming", "pull requests", "co-authors", "agent credits", "default branch", "automatically pull", "worktrees", "clone into host folders", "ghq", "start from remote"),
         "SettingsEnvironmentAgentBehavior" to listOf("response streaming", "preview browser", "browser access"),

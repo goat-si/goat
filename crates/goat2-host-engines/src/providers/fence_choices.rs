@@ -70,7 +70,14 @@ const LOADS_FILES: &[&str] = &[
     "ZDOTDIR",
 ];
 /// Homes that their programs expand `~/` in. For `HOME` and `XDG_*` nobody does.
-const EXPANDED: &[&str] = &["MUSE_HOME", "PI_CODING_AGENT_DIR"];
+const EXPANDED: &[&str] = &[
+    "MUSE_HOME",
+    "OMO_CODING_AGENT_DIR",
+    "OMO_CODING_AGENT_SESSION_DIR",
+    "PI_CODING_AGENT_DIR",
+    "SENPI_CODING_AGENT_DIR",
+    "SENPI_CODING_AGENT_SESSION_DIR",
+];
 
 const HOME_UNKNOWN: &str =
     "one of its settings starts with ~/, and this computer names no home folder";

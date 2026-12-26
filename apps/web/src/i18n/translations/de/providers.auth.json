@@ -53,6 +53,6 @@
   "providers.auth.terminalPlaceholder": "Eingeben, dann Senden",
   "providers.auth.tryAgain": "Erneut versuchen",
   "providers.auth.tryAlternative": "Oder eine andere Anmeldemethode verwenden",
-  "providers.auth.usesOwn": "Nutzt eine eigene Anmeldung",
-  "providers.auth.usesPi": "Nutzt deine Pi-Anmeldung"
+  "providers.auth.usesOmo": "Nutzt deine OmO-Anmeldung",
+  "providers.auth.usesOwn": "Nutzt eine eigene Anmeldung"
 }

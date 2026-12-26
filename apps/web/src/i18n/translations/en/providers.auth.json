@@ -53,6 +53,6 @@
   "providers.auth.terminalPlaceholder": "Type, then Send",
   "providers.auth.tryAgain": "Try again",
   "providers.auth.tryAlternative": "Or try another sign-in method",
-  "providers.auth.usesOwn": "Uses its own sign-in",
-  "providers.auth.usesPi": "Uses your Pi sign-in"
+  "providers.auth.usesOmo": "Uses your OmO sign-in",
+  "providers.auth.usesOwn": "Uses its own sign-in"
 }

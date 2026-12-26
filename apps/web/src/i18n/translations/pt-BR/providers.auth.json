@@ -53,6 +53,6 @@
   "providers.auth.terminalPlaceholder": "Digite e depois clique em Enviar",
   "providers.auth.tryAgain": "Tentar novamente",
   "providers.auth.tryAlternative": "Ou tente outro método de login",
-  "providers.auth.usesOwn": "Usa o próprio login",
-  "providers.auth.usesPi": "Usa seu login do Pi"
+  "providers.auth.usesOmo": "Usa seu login do OmO",
+  "providers.auth.usesOwn": "Usa o próprio login"
 }

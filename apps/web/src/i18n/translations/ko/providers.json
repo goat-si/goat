@@ -101,7 +101,7 @@
   "providers.driver.grok.blurb": "xAI의 코딩 에이전트예요. Grok 로그인을 사용해요.",
   "providers.driver.mhc.blurb": "OmO와 설정을 공유하는 네이티브 코딩 에이전트 mhc를 실행해요.",
   "providers.driver.muse.blurb": "Meta의 코딩 에이전트예요. 베타 버전이에요.",
-  "providers.driver.omo.blurb": "도우미 에이전트 팀과 함께 Pi에서 실행돼요.",
+  "providers.driver.omo.blurb": "도우미 에이전트 팀과 함께 일하는 코딩 에이전트예요.",
   "providers.driver.opencode.blurb": "여러 프로바이더의 모델을 실행하는 오픈 소스 에이전트예요.",
   "providers.driver.pi.blurb": "Pi에서 설정한 모델을 실행하는 가벼운 에이전트예요.",
   "providers.envVar.invalidName": "영문자, 숫자, 밑줄만 쓸 수 있고 숫자로 시작할 수 없어요.",
