@@ -93,7 +93,7 @@ class BotsTabStabilityTest {
     /** The host's exact sentences (goat2-host-core bot admission, FIX-HOST-BRAIN-FENCED-STALE-LOCK). */
     private val hubSentences = linkedMapOf(
         "The Hub is moving to another computer. Try again when the transfer ends." to Kind.MOVING,
-        "The Hub is unavailable: this computer is not connected to it. Check the connection and retry." to Kind.UNREACHABLE,
+        "The Hub is unavailable: it did not confirm that this computer may answer. Keep your computers online and retry." to Kind.UNREACHABLE,
         "The Hub is locked on this computer: its bots stay frozen until it finishes joining. Keep your computers online and retry." to Kind.LOCKED,
         "The Hub could not accept this message. Check the connection and retry." to Kind.BUSY,
     )
@@ -108,6 +108,21 @@ class BotsTabStabilityTest {
             Kind.BUSY,
             LiveGoatBotHostRefusals.kind("failed_precondition", "not sent: this machine does not hold the Pool's brain; mac-studio answers for the Pool's main bot now"),
         )
+        // The wording before #7483 still reads the same way.
+        assertEquals(Kind.UNREACHABLE, LiveGoatBotHostRefusals.kind("failed_precondition", "The Hub is unavailable: this computer is not connected to it. Check the connection and retry."))
+    }
+
+    @Test
+    fun aMovingOrLockedHubThatIsNotAvailableIsAHubRefusal() {
+        val moving = "The Hub is moving to another computer. Try again when the transfer ends."
+        val locked = "The Hub is locked on this computer: its bots stay frozen until it finishes joining. Keep your computers online and retry."
+        // Reason not_available goes on the wire as code unavailable; a client that gets the reason sees not_available.
+        for (code in listOf("not_available", "unavailable")) {
+            assertEquals(code, Kind.MOVING, LiveGoatBotHostRefusals.kind(code, moving))
+            assertEquals(code, Kind.LOCKED, LiveGoatBotHostRefusals.kind(code, locked))
+            assertNull("Without the Hub's words it is another error", LiveGoatBotHostRefusals.kind(code, "bots are not enabled on this host"))
+            assertNull(LiveGoatBotHostRefusals.kind(code, "proactive bot is not running"))
+        }
     }
 
     @Test

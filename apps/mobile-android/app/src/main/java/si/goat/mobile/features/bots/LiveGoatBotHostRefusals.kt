@@ -51,7 +51,11 @@ internal object LiveGoatBotHostRefusals {
         return M4CResult.Failure(if (failure.isUnavailable) M4CServiceError.Offline(text) else M4CServiceError.ValidationFailed(text))
     }
 
-    private val CODES = setOf("failed_precondition", "brain_fenced")
+    /**
+     * The fence's code and reason, and those of a Hub that is moving or locked: reason `not_available`, which goes on the wire as
+     * code `unavailable` (goat2-host-api api/commands.rs). The Hub's words are still needed, so other such errors stay as they are.
+     */
+    private val CODES = setOf("failed_precondition", "brain_fenced", "not_available", "unavailable")
 
     /** The Hub's sentences (bot_write.rs, bot/runtime.rs) and the older fence refusals (goat2-host-ports bot/brain_fence.rs). */
     private val FENCE_WORDS = listOf(

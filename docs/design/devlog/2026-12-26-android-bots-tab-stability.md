@@ -84,3 +84,11 @@ Commands run in `apps/mobile-android` on this branch (Linux, JDK 21, Android SDK
   live check on the `goat-dev` emulator or a Samsung device.
 - NOT RUN: `scripts/disk-preflight.sh` passing: it reported 136 GB free but exits 1 on this Linux VM because cargo there does not
   use kache and OpenSSL headers are missing; the Gradle-only runs above do not use either.
+
+### Update 2026-12-26: Hub refusals after #7483
+
+- `#7483` (`a88ad413710`) finalised the away sentence ("The Hub is unavailable: it did not confirm that this computer may
+  answer. ...") and refuses a moving or locked Hub also with reason `not_available`, which goes on the wire as code
+  `unavailable` (`crates/goat2-host-api/src/api/commands.rs`). `LiveGoatBotHostRefusals` accepts both codes; the Hub's words
+  are still required, so "bots are not enabled on this host" stays the host's own text.
+- Observed: `Beta33BotHistoryTest` 25 tests, `BotsTabStabilityTest` 8 tests, 0 failed; Android ratchets PASS.
