@@ -699,6 +699,19 @@ fn pid_alive(pid: i32) -> bool {
     }
 }
 
+/// Requires that killed processes are gone, after a bounded wait for the kernel to reap them.
+#[cfg(unix)]
+fn assert_gone(pids: &[i32]) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while pids.iter().any(|pid| pid_alive(*pid)) && std::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded polling interval waiting for kernel reap
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for pid in pids {
+        assert!(!pid_alive(*pid), "activation process {pid} leaked");
+    }
+}
+
 #[cfg(unix)]
 const HANG_HOST_SCRIPT: &str = r#"#!/bin/sh
 root=$FAKE_ROOT
@@ -799,19 +812,7 @@ impl HangingActivation {
         );
         let receipt = std::fs::read_to_string(self.run_dir.join("code")).unwrap();
         assert_eq!(receipt.trim(), code.to_string());
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while (pid_alive(self.child) || pid_alive(self.grandchild))
-            && std::time::Instant::now() < deadline
-        {
-            // discipline-allow: test-fixed-sleep bounded polling interval waiting for kernel reap
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!pid_alive(self.child), "child {} leaked", self.child);
-        assert!(
-            !pid_alive(self.grandchild),
-            "grandchild {} leaked",
-            self.grandchild
-        );
+        assert_gone(&[self.child, self.grandchild]);
         stderr
     }
 }
@@ -852,10 +853,7 @@ fn watchdog_repeating_its_signal_during_cleanup_keeps_the_timeout_receipt() {
         ),
     );
     // Their first runs, which macOS checks, must not use up the budget below.
-    for tool in ["bin/ps", "bin/uname", "home/.local/bin/goat2-host"] {
-        let first = std::process::Command::new(machine.root.join(tool)).output();
-        assert!(first.unwrap().status.success(), "{tool}");
-    }
+    machine.run("ps; uname; \"$HOME/.local/bin/goat2-host\"");
     let cmd = super::upgrade::build_activation_command_with_timeout("~/.goat2", run_id, 1).unwrap();
     let out = machine.run(&cmd);
     assert!(machine.root.join("repeated").exists(), "{out:?}");
@@ -866,6 +864,13 @@ fn watchdog_repeating_its_signal_during_cleanup_keeps_the_timeout_receipt() {
     );
     let receipt = std::fs::read_to_string(run_dir.join("code")).unwrap();
     assert_eq!(receipt.trim(), "124");
+    // A budget this short can end before the child has started.
+    let started: Vec<i32> = ["child.pid", "grandchild.pid"]
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(machine.root.join(file)).ok())
+        .map(|pid| pid.trim().parse().unwrap())
+        .collect();
+    assert_gone(&started);
 }
 
 /// Audit #9 P1-8: when neither `setsid` nor `perl` exists (`nohup sh -c` fallback), a timed-out
