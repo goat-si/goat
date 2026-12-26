@@ -77,6 +77,14 @@ function commandError(error: CommandError): Omit<CommandResult, "reqId"> {
   return { type: "command_result", ok: false, error };
 }
 
+const memoryConflict = (currentRevision: string, currentContent: string) => commandError({
+  code: "conflict",
+  reason: "memory_conflict",
+  message: "Memory file revision mismatch; reload current content and retry.",
+  retryable: false,
+  details: { currentRevision, currentContent },
+});
+
 export class FakeMemory {
   private readonly hooks: FakeMemoryHooks;
   private readonly subscribers = new Set<string>();
@@ -486,23 +494,11 @@ export class FakeMemory {
         content: "Updated on Mac Studio just before your save.",
       });
       this.broadcastStatus();
-      return commandError({
-        code: "conflict",
-        reason: "memory_conflict",
-        message: "Memory file revision mismatch; reload current content and retry.",
-        retryable: false,
-        details: { currentRevision: existing.revision, currentContent: existing.content },
-      });
+      return memoryConflict(existing.revision, existing.content);
     }
 
     if (existing && baseRevision !== undefined && baseRevision !== existing.revision) {
-      return commandError({
-        code: "conflict",
-        reason: "memory_conflict",
-        message: "Memory file revision mismatch; reload current content and retry.",
-        retryable: false,
-        details: { currentRevision: existing.revision, currentContent: existing.content },
-      });
+      return memoryConflict(existing.revision, existing.content);
     }
 
     const oldBytes = existing ? utf8Bytes(existing.content) : 0;
@@ -565,13 +561,7 @@ export class FakeMemory {
 
     // The file was deleted since the edit began. An empty base says that the person knows it, and only creates the file.
     if (baseRevision !== undefined && baseRevision !== "") {
-      return commandError({
-        code: "conflict",
-        reason: "memory_conflict",
-        message: "Memory file revision mismatch; reload current content and retry.",
-        retryable: false,
-        details: { currentRevision: "", currentContent: "" },
-      });
+      return memoryConflict("", "");
     }
 
     const created = makeFakeMemoryFile(path, 1, now, content, [
@@ -951,13 +941,7 @@ export class FakeMemory {
       });
     }
     if (baseRevision !== undefined && baseRevision !== existing.revision) {
-      return commandError({
-        code: "conflict",
-        reason: "memory_conflict",
-        message: "Memory file revision mismatch; reload current content and retry.",
-        retryable: false,
-        details: { currentRevision: existing.revision, currentContent: existing.content },
-      });
+      return memoryConflict(existing.revision, existing.content);
     }
     const now = this.hooks.now();
     const runId = `run-remove-${++this.runSeq}`;
