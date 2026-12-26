@@ -219,12 +219,16 @@ export function createInspectActions(ctx: InspectContext) {
         ref,
         async () => {
           // Recorded before sending, so a later reset clears whatever part of the plan landed.
-          tab.emulation = next;
+          // Until re-enable is acknowledged the reset must still restore scripts.
+          const pending = previous?.javaScriptEnabled === false && next?.javaScriptEnabled === true
+            ? { ...next, javaScriptEnabled: false } : next;
+          tab.emulation = pending;
           tab.emulationMustClear = false;
           setAgentMedia(state.webContentsId, next);
           const zoom = ctx.tabs.zoomControl?.(ref.tabId) ?? undefined;
           const ran = await runEmulationPlan(session, steps, dialogOpen, undefined, zoom);
           if (ran !== "ok") throw new Error("emulation " + ran);
+          if (tab.emulation === pending) tab.emulation = next;
         },
         options?.deadlineAt,
         true,

@@ -17,6 +17,7 @@ test("the emulated CDP clip covers the right edge and masks below the fold", {
       { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true },
     ]) {
       for (const step of emulationPlan(null, { viewport }, "system")) await page.sendCommand(step.method, step.params);
+      await page.sendCommand("Emulation.setScriptExecutionDisabled", { value: true });
       await page.sendCommand("Page.setDocumentContent", {
         frameId: frameTree.frame.id,
         html: `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -28,7 +29,15 @@ test("the emulated CDP clip covers the right edge and masks below the fold", {
           @media(max-width:500px) { header { background:#126655 } }
           </style>
           <header>GOAT Browser<br>${viewport.width} × ${viewport.height} at ${viewport.deviceScaleFactor}×</header>
-          <input type=password value="masked"><aside></aside>`,
+          <input type=password value="masked"><aside></aside>
+          <noscript><span style="position:absolute;top:1110px;left:16px">4111 1111 1111 1111</span></noscript>`,
+      });
+      // The fallback stays painted after script execution is restored.
+      await page.sendCommand("Emulation.setScriptExecutionDisabled", { value: false });
+      // Wait for the viewport resize and document replacement to paint before freezing.
+      await page.sendCommand("Runtime.evaluate", {
+        expression: "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))",
+        awaitPromise: true,
       });
       for (const fullPage of [false, true]) {
         const clip = screenshotClip(await page.sendCommand("Page.getLayoutMetrics"), viewport, fullPage);
@@ -46,7 +55,10 @@ test("the emulated CDP clip covers the right edge and masks below the fold", {
           assert.deepEqual([width, height], [clip.width * factor, (fullPage ? 1200 : viewport.height) * factor]);
           const pixel = (x: number, y: number) => [...rgba.slice((y * width + x) * 4, (y * width + x) * 4 + 3)];
           assert.deepEqual(pixel(width - 24 * factor, height - 4), [0, 0, 255]);
-          if (fullPage) assert.deepEqual(pixel(60 * factor, 1060 * factor), [128, 128, 128]);
+          if (fullPage) {
+            assert.deepEqual(pixel(60 * factor, 1060 * factor), [128, 128, 128]);
+            assert.deepEqual(pixel(30 * factor, 1120 * factor), [128, 128, 128]);
+          }
         } finally {
           await redaction.cleanup();
         }

@@ -83,7 +83,7 @@
         } else if (n.nodeType === 3 && n.parentElement && (n.nodeValue || '').trim()) {
           let el = n.parentElement, skip = false;
           while (el) {
-            if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA|OPTION|TITLE|DESC|METADATA)$/.test(el.tagName)) { skip = true; break; }
+            if (/^(SCRIPT|STYLE|TEMPLATE|TEXTAREA|OPTION|TITLE|DESC|METADATA)$/.test(el.tagName)) { skip = true; break; }
             const style = doc.defaultView.getComputedStyle(el);
             if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) { skip = true; break; }
             el = el.parentElement;

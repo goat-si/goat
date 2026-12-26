@@ -895,6 +895,14 @@ async fn call_single_step(
         .as_ref()
         .filter(|_| method == TabMethod::Screenshot)
         .map(|(_, tab_ref)| SentCapture::begin(tabs, tab_ref));
+    // At the dispatch boundary, remember a possible script override even on
+    // cancellation. A definitive refusal below can retire only this new one.
+    let added_override = match &request {
+        ScreenTabRequest::Emulate { emulation, tab_ref } if !emulation.is_reset() => {
+            note_emulated(tabs, tab_ref, emulation)
+        }
+        _ => false,
+    };
     let ok = match send_and_unwrap_with_upload_roots(
         port,
         &thread,
@@ -907,6 +915,15 @@ async fn call_single_step(
     {
         Ok(reply) => reply,
         Err(err) => {
+            if added_override
+                && !err.1
+                && let Some((_, tab)) = target.as_ref()
+            {
+                tabs.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .script_overrides
+                    .remove(tab.tab_id.as_str());
+            }
             if let Some(capture) = sent_capture.take() {
                 capture.failed(tabs, &err.0);
             }

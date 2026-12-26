@@ -100,7 +100,7 @@ pub(super) fn note_emulated(
     tabs: &Mutex<super::super::child::Bindings>,
     tab_ref: &ScreenTabRef,
     emulation: &ScreenTabEmulation,
-) {
+) -> bool {
     // offline and latencyMs leave the page where it is.
     let lays_out = emulation.java_script_enabled.is_some()
         || emulation.viewport.is_some()
@@ -109,11 +109,10 @@ pub(super) fn note_emulated(
     let mut table = tabs
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if emulation.java_script_enabled == Some(false) {
-        table
+    let added = emulation.java_script_enabled == Some(false)
+        && table
             .script_overrides
             .insert(tab_ref.tab_id.as_str().to_owned());
-    }
     if lays_out {
         forget_pictures(&mut table, tab_ref);
     }
@@ -127,6 +126,7 @@ pub(super) fn note_emulated(
     table
         .emulated_tabs
         .push((tab_ref.clone(), lays_out || before));
+    added
 }
 
 /// Forgets a tab whose emulation was just cleared by the cell itself.

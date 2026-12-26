@@ -564,6 +564,7 @@ export const createScreencast = (deps: {
         let attemptCssHeight: number | undefined;
         let attemptPageScaleFactor: number | undefined;
         let attemptVisualViewport: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number } | undefined;
+        if (options?.viewport || options?.fullPage) await confirmPreviewPaint(control.debugger, port);
         const readClip = async () => screenshotClip(
           await control.debugger.sendCommand("Page.getLayoutMetrics", {}),
           options?.viewport,

@@ -7389,3 +7389,29 @@ async fn a_claim_without_an_engine_follows_the_tab_id() {
         );
     }
 }
+
+#[tokio::test]
+async fn unsupported_script_emulation_does_not_block_following_cells() {
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { .. } => Some(ScreenTabOutcome::Refused {
+            reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UnsupportedOp,
+            receipt: None,
+        }),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-script",
+        "unsupported",
+        r#"
+        const t = await screen.openTab({url:'http://localhost:3000'});
+        try { await t.emulate({javaScriptEnabled:false}); } catch (error) { return error.code; }
+    "#,
+    )
+    .await;
+    assert_eq!(res.frame["value"], "unsupported_op");
+    let res = cell(&s, "turn-script", "next", "return 42;").await;
+    assert_eq!(res.frame["value"], 42);
+}

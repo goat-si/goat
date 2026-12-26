@@ -370,7 +370,9 @@ footer { position:absolute; top:1840px; height:60px; width:100%; background:gree
 input { position:absolute; top:1600px; left:10px; background:red; width:160px;height:48px }
 @media(max-width:500px) { header { background:#126655 } }
 </style>
-<header>GOAT browser capture</header><aside></aside><input type=password value="masked"><footer></footer>
+<header>GOAT browser capture</header>
+<noscript><span style="position:absolute;left:20px;top:1720px;font:24px sans-serif">4111 1111 1111 1111</span></noscript>
+<aside></aside><input type=password value="masked"><footer></footer>
 <script>document.querySelector("header").textContent += " / " + innerWidth + " x " + innerHeight + " @ " + devicePixelRatio;</script>"##;
 
 #[tokio::test]
@@ -439,7 +441,11 @@ async fn responsive_capture_saves_png_without_holding_an_image() {
         &[dir.path().canonicalize().unwrap()],
         rig.cell(
             (900, 600, 1, false),
-            "return await t.screenshot({path:'page.png',fullPage:true,includeImage:false});",
+            r#"
+            await t.emulate({javaScriptEnabled:false});
+            await t.reload();
+            await t.waitFor({load:'load'});
+            return await t.screenshot({path:'page.png',fullPage:true,includeImage:false});"#,
         ),
     )
     .await;
@@ -454,6 +460,11 @@ async fn responsive_capture_saves_png_without_holding_an_image() {
         .to_rgb8();
     assert_eq!(rgb.dimensions(), (900, 1900));
     assert_eq!(rgb.get_pixel(50, 1620).0, [128; 3]);
+    assert_eq!(
+        rgb.get_pixel(30, 1730).0,
+        [128; 3],
+        "visible noscript text is classified too"
+    );
     rig.port.shutdown().await;
 }
 

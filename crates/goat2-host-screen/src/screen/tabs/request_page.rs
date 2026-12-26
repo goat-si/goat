@@ -345,14 +345,7 @@ pub(super) fn page_request(
             }
         }
         TabMethod::Emulate => match emulate_request(args, tab_ref) {
-            Ok(request) => {
-                if let ScreenTabRequest::Emulate { emulation, .. } = &request
-                    && !emulation.is_reset()
-                {
-                    note_emulated(tabs, tab_ref, emulation);
-                }
-                request
-            }
+            Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
         },
         TabMethod::ClearStorage => match clear_storage_request(args, tab_ref) {

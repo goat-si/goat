@@ -211,7 +211,7 @@ async fn emulate(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     }
     for (index, (method, params)) in steps.into_iter().enumerate() {
         if handle.cdp(method, params).await.is_err() {
-            return if index == 0 {
+            return if index == 0 && method != "Emulation.setScriptExecutionDisabled" {
                 refused("unavailable")
             } else {
                 lost_channel()

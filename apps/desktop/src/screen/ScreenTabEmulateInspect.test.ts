@@ -157,7 +157,7 @@ function makeState(tabId: string, url: string, extra: Partial<DesktopPreviewTabS
   };
 }
 
-function harness() {
+function harness(failFirstEnable = false) {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const listeners = new Set<(method: string, params: unknown) => void>();
@@ -176,6 +176,10 @@ function harness() {
     send: async (method: string, params: Record<string, unknown>) => {
       if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
       sent.push({ method, params });
+      if (failFirstEnable && method === "Emulation.setScriptExecutionDisabled" && params["value"] === false) {
+        failFirstEnable = false;
+        throw new Error("re-enable interrupted");
+      }
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F1" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 77 };
       if (method === "Runtime.evaluate") {
@@ -383,4 +387,19 @@ test("a script execution override survives unrelated changes and resets", () => 
   assert.deepEqual(emulationPlan(null, off, "system"), [{ method: "Emulation.setScriptExecutionDisabled", params: { value: true } }]);
   const merged = mergeEmulation(off, { offline: true });
   assert.deepEqual(emulationPlan(merged, null, "system").find(s => s.method === "Emulation.setScriptExecutionDisabled")?.params, { value: false });
+});
+
+test("a failed script re-enable is retried when a person takes the tab", async () => {
+  const h = harness(true);
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  assert.equal(opened.kind, "ok");
+  const tabRef = (opened as { tabRef: { tabId: string } }).tabRef;
+  for (const javaScriptEnabled of [false, true]) {
+    const result = await serveRequest(h.port, reqId(javaScriptEnabled ? 3 : 2), { op: "emulate", tabRef, emulation: { javaScriptEnabled } }, 60_000, () => 0);
+    assert.equal(result.kind === "ok", !javaScriptEnabled);
+  }
+  const calls = () => h.sent.filter((step) => step.method === "Emulation.setScriptExecutionDisabled").map((step) => step.params["value"]);
+  h.setState(tabRef.tabId, makeState(tabRef.tabId, "https://app.example.test/", { controller: "human" }));
+  await waitUntil(() => calls().length >= 3, "script reset");
+  assert.deepEqual(calls(), [true, false, false]);
 });

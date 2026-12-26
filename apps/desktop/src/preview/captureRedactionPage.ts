@@ -289,7 +289,7 @@ export function captureRedactionPage(
     shownElements.delete(element); shownValues.delete(element); hiddenEmptyShown.delete(element); changedFields.add(element);
     if (!isLive) notes?.setHides();
   };
-  const SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE", "DESC", "METADATA"]);
+  const SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE", "DESC", "METADATA"]);
   const isSkippedElement = (element: Element): boolean => {
     let cur: Element | null = element;
     while (cur) {
