@@ -105,8 +105,8 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   /** A change since the decision showed a text that is only noted with the kept ones. */
   let repeated = false, reading = false;
   const keptOut = new Set<Element>();
-  /** Fields of other frames that held a value: their own helper may come too late to see it go. */
-  const elsewhere = new Set<Element>();
+  /** Fields of other frames, whether they held a value, and what they were called: their own helper may come too late. */
+  const elsewhere = new Map<Element, { filled: boolean; readonly called: string }>();
   /** Text was drawn as dots, or a frame could not be looked into, when the helper was installed or since. */
   let disguised = false, unread = false;
   type Run = Array<Omit<CollectedText, "index" | "groupId">>;
@@ -296,8 +296,15 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   };
   /** Elements of another frame are not instances of this frame's classes. */
   const holdsValueElsewhere = (el: Element): boolean =>
-    !["hidden", "range", "radio", "checkbox", "color"].includes((el as HTMLInputElement).type) &&
+    !["range", "radio", "checkbox", "color"].includes((el as HTMLInputElement).type) &&
     String((el as HTMLInputElement).value ?? el.textContent ?? "") !== "";
+  const calledElsewhere = (el: Element): string =>
+    JSON.stringify([...["type", "autocomplete", "name", "id", "aria-label", "placeholder", "title"].map((name) => el.getAttribute(name)), ...[...((el as HTMLInputElement).labels ?? [])].map((label) => label.textContent)]);
+  const seeElsewhere = (el: Element): void => {
+    const known = elsewhere.get(el), filled = holdsValueElsewhere(el);
+    if (!known) elsewhere.set(el, { filled, called: calledElsewhere(el) });
+    else known.filled ||= filled;
+  };
   const lookElsewhere = (first: boolean): void => {
     const lookIn = (view: Window): void => {
       // Throws for a page of another site.
@@ -305,7 +312,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
       if (view !== window) {
         const trees: Array<Document | ShadowRoot> = [doc];
         for (const tree of trees) {
-          for (const el of tree.querySelectorAll(page.FIELDS)) if (holdsValueElsewhere(el)) elsewhere.add(el);
+          for (const el of tree.querySelectorAll(page.FIELDS)) seeElsewhere(el);
           if (!first) continue;
           if (drawnAsDots(tree)) unread = true;
           for (const el of tree.querySelectorAll("*")) if (el.shadowRoot) trees.push(el.shadowRoot);
@@ -386,7 +393,8 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     holdsEarly: () => held.length > 0,
     settleEarly: () => {
       deciding = false;
-      const gone = (el: Element): boolean => !el.isConnected || !el.ownerDocument.defaultView || !holdsValueElsewhere(el);
+      const gone = ([el, was]: readonly [Element, { readonly filled: boolean; readonly called: string }]): boolean =>
+        !el.isConnected || !el.ownerDocument.defaultView || (was.filled && !holdsValueElsewhere(el)) || calledElsewhere(el) !== was.called;
       if (held.length === 0) { hides(); return []; }
       if (hides() || couldTakeSecret() || takenOut.size > MAX_TAKEN_OUT || [...elsewhere].some(gone)) return giveUp();
       // What was shown and is gone again is in no picture: only the text of now counts.

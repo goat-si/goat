@@ -53,7 +53,7 @@ Linux, real Chrome.
 - An independent review of the first commit found two leaks that the baseline did not have. A password that was set, copied
   and cleared in one step before the decision was shown, and headless showed filled "private comment" fields. Four new
   desktop cases fail on that commit and pass now. The two Korean words are secret labels again.
-- A second and a third review found four more, all fixed with a test that fails without the fix: a copied form token, a
+- Later reviews found more, all fixed with a test that fails without the fix: a copied form token, also from an iframe, a
   password copied to a second place just after the decision, text drawn as dots for one step, and in headless an iframe
   that hangs out of a closed component which turns it. Headless now masks a frame whole when its size is not the one its
   ancestors explain, to a tenth of a pixel.
@@ -72,7 +72,8 @@ The pull request lists the results on its final commit.
   change. Before the decision the baseline masked every change. This change still does so beside a secret field that is not
   drawn, and where a style or a stylesheet may have drawn text as dots. A copy from a field that no rule calls secret is
   judged by its own text, as it is after the decision. A rule that a script adds to a stylesheet and removes in the same
-  step is not seen. Next step: note values as they are set, which needs a hook in the page.
+  step is not seen, and neither is a field that comes and goes in an iframe before the helper is in it. Next step: note
+  values as they are set, which needs a hook in the page.
 - A page with a stylesheet of another site that cannot be read, and that changes a class and a text in one step at every
   frame, is still refused, as on the baseline.
 - A same-site iframe that hangs out of a closed component which turns it without changing its size is not noticed in
