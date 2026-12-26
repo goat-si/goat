@@ -3,7 +3,8 @@ import Foundation
 /// Readable names of the GOAT tools an agent calls (`packages/shared/src/goatMcpToolPresentation.ts`), so a row says
 /// "Read a GOAT thread" where the host sends "mcp__goat__goat_thread_read".
 enum GoatToolLabels {
-    /// The label of a GOAT tool, or nil for any other tool. A `goat_call` reads as the tool its path names.
+    /// The label of a GOAT tool, or nil for any other tool. A `goat_call` reads as the tool its path names. It is English, as
+    /// the feed keeps it. `localized` translates it where it is drawn.
     static func label(toolName: String, input: Any?) -> String? {
         guard let tool = goatTool(toolName) else { return nil }
         if tool == "goat_call", let path = calledPath(input) {
@@ -12,8 +13,15 @@ enum GoatToolLabels {
         return names[tool] ?? words(tool)
     }
 
-    /// The label of a path or a tool name inside a Code Mode cell.
-    static func label(path: String) -> String { names[path] ?? goatTool(path).flatMap { names[$0] } ?? words(path) ?? path }
+    /// The label of a path or a tool name inside a Code Mode cell, in the app's language.
+    static func label(path: String) -> String {
+        localized(names[path] ?? goatTool(path).flatMap { names[$0] } ?? words(path) ?? path)
+    }
+
+    /// A label of the table below in the app's language. Any other text stays as it is.
+    static func localized(_ label: String, _ locale: Locale? = nil) -> String {
+        known.contains(label) ? GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: label), locale: locale) : label
+    }
 
     // MARK: Recognizing a GOAT tool
 
@@ -89,6 +97,8 @@ enum GoatToolLabels {
         }
         return result
     }()
+
+    private static let known = Set(names.values)
 
     /// Label, then every tool name and `goat_call` path that carries it. Written from goatMcpToolPresentation.ts and
     /// agentSurface/registry.ts.

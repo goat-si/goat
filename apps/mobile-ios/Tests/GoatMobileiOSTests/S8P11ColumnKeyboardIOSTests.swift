@@ -33,9 +33,12 @@ final class S8P11ColumnKeyboardIOSTests: XCTestCase {
         defer { window.isHidden = true }
         // The software keyboard: 336 pt from the bottom, as on an iPhone 17e.
         controller.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 0, bottom: 336, right: 0)
+        // This thread waits for an answer, so the first letter brings a line that says so. The menu is measured against that.
+        viewModel.draftText = "a"
         settle(controller)
         let closed = probe.composerFrame
         XCTAssertGreaterThan(closed.height, 0, "the composer laid out")
+        XCTAssertNil(Self.menuHeight(in: controller.view), "no menu yet")
 
         viewModel.draftText = "/"
         settle(controller)
@@ -44,6 +47,7 @@ final class S8P11ColumnKeyboardIOSTests: XCTestCase {
         textView.delegate?.textViewDidChangeSelection?(textView)
         settle(controller)
         XCTAssertNotNil(viewModel.slashTrigger(cursorUTF16: 1), "the caret after '/' opens the slash menu")
+        XCTAssertNotNil(Self.menuHeight(in: controller.view), "the menu is on the screen")
         XCTAssertGreaterThanOrEqual(
             ComposerSlashCommandCatalog.matches(viewModel.slashContext(
                 canOpenStatus: false, canOpenBoard: false, offersFork: false, canClear: false, cursorUTF16: 1
@@ -65,6 +69,12 @@ final class S8P11ColumnKeyboardIOSTests: XCTestCase {
             controller.view.layoutIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         }
+    }
+
+    /// The floating menus mark their place for the feed's taps. The mark has no height while none is open.
+    private static func menuHeight(in view: UIView) -> CGFloat? {
+        if let mark = view as? ThreadFeedTapRegionView, mark.kind == .excluded, mark.bounds.height > 40 { return mark.bounds.height }
+        return view.subviews.lazy.compactMap { menuHeight(in: $0) }.first
     }
 
     private static func firstTextView(in view: UIView) -> UITextView? {

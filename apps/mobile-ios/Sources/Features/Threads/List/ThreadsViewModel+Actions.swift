@@ -32,7 +32,7 @@ extension ThreadsViewModel {
 
     /// RN `threadDeletionMessage` (`useThreadListActions.ts:255-287`).
     public func deletionMessage(for thread: ThreadSummary) -> String {
-        let title = thread.title
+        let title = GoatThreadTitle.display(thread.title)
         let life = lifecycle.lifecycle(for: thread.id)
         if let machine = life.remoteMachineName {
             guard !machine.trimmingCharacters(in: .whitespaces).isEmpty else {

@@ -46,7 +46,7 @@ public final class ConnectionsSheetModel {
 
     /// `LocalEnvironmentList.tsx:40-44`.
     public static let emptyLines = ["No environments connected yet.", "Tap + to pair a machine."]
-    public static let title = "Environments"
+    public static var title: String { GoatL10n.sourceText("Environments") }
 
     public private(set) var phase: Phase = .loading
     public private(set) var records: [SettingsMachineRecord] = []
@@ -108,7 +108,7 @@ public final class ConnectionsSheetModel {
     public var showsEmpty: Bool { phase == .loaded && records.isEmpty }
 
     /// `useConnectHubEntryLabel.ts`: the pairing screen becomes Change hub once a machine is saved.
-    public var addTitle: String { records.isEmpty ? "Connect hub" : "Change hub" }
+    public var addTitle: String { records.isEmpty ? GoatL10n.sourceText("Connect hub") : GoatL10n.sourceText("Change hub") }
 
     public func add() { onAdd() }
 
@@ -142,7 +142,7 @@ public final class ConnectionsSheetModel {
 
     public var canEditExpanded: Bool { expandedDetails?.isManagedByAccount == false }
     public var managedNote: String? {
-        expandedDetails?.isManagedByAccount == true ? "Managed by your GOAT account. Its name and routes update automatically." : nil
+        expandedDetails?.isManagedByAccount == true ? GoatL10n.sourceText("Managed by your GOAT account. Its name and routes update automatically.") : nil
     }
 
     public var canSaveEdits: Bool {
@@ -155,7 +155,7 @@ public final class ConnectionsSheetModel {
         guard canSaveEdits, let id = expandedID, let editor else { return }
         let label = Self.trimmed(labelDraft)
         guard !label.isEmpty else {
-            editError = "Environment label cannot be empty."
+            editError = GoatL10n.sourceText("Environment label cannot be empty.")
             return
         }
         isSavingEdits = true
@@ -197,7 +197,7 @@ public final class ConnectionsSheetModel {
     public func requestRemove(_ id: String) {
         guard let record = records.first(where: { $0.id == id }) else { return }
         var prompt = SettingsMachineRemoval.prompt(for: record)
-        prompt.message = "Forget \(record.label) and its cached threads on this device."
+        prompt.message = GoatL10n.sourceText("Forget \(record.label) and its cached threads on this device.")
         removePrompt = prompt
     }
 
@@ -251,7 +251,7 @@ public final class ConnectionsSheetModel {
                 subtitle: machine.subtitle,
                 valueLabel: machine.permission.label,
                 expanded: routingExpanded.contains(machine.id),
-                accessibilityLabel: "\(machine.label) pull request routing",
+                accessibilityLabel: GoatL10n.sourceText("\(machine.label) pull request routing"),
                 options: SettingsPullRequestRoutingPermission.allCases.map { permission in
                     SettingsPullRequestRoutingOption(
                         id: permission, label: permission.label, detail: permission.detail,
@@ -288,7 +288,9 @@ public final class ConnectionsSheetModel {
 
 /// A typed direct address in the form the phone transport dials, `ip:port` or `name.tailnet.ts.net:port`.
 public enum ConnectionAddress {
-    public static let invalid = "Enter a local or Tailscale IP address, such as 192.168.1.4:47021, or a full Tailscale name ending in .ts.net."
+    public static var invalid: String {
+        GoatL10n.sourceText("Enter a local or Tailscale IP address, such as 192.168.1.4:47021, or a full Tailscale name ending in .ts.net.")
+    }
 
     /// Nil for anything the transport would not dial. A missing port is the host's own (goat2-pen-node direct.rs:36-41).
     public static func normalize(_ raw: String, defaultPort: UInt16) -> String? {
@@ -368,14 +370,14 @@ extension LiveGoatCoreClient {
     func updateSavedEnvironment(_ environmentID: String, label: String, address: String) async throws {
         let addressChanged: Bool = try lock.withLock {
             guard let saved = pairedMachines[environmentID] else {
-                throw GoatCoreError.rpcFailure(message: "This environment is no longer saved on this device.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("This environment is no longer saved on this device."))
             }
             var direct = saved.direct
             if address != (direct.first ?? "") {
                 if !direct.isEmpty { direct.removeFirst() }
                 if address.isEmpty {
                     guard !saved.relays.isEmpty || !direct.isEmpty else {
-                        throw GoatCoreError.rpcFailure(message: "This environment has no relay, so it needs an address.")
+                        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("This environment has no relay, so it needs an address."))
                     }
                 } else {
                     let port: UInt16 = identity.penChannel == .dev ? 47022 : 47021

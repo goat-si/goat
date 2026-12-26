@@ -174,7 +174,7 @@ public final class LiveVoiceByokViewModel {
         guard !isBusy else { return false }
         let trimmed = (draftKeysByProvider[provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            rowErrorsByProvider[provider] = "Enter an API key before saving."
+            rowErrorsByProvider[provider] = GoatL10n.sourceText("Enter an API key before saving.")
             return false
         }
 

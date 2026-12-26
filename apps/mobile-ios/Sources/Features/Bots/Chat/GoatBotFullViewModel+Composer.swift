@@ -88,7 +88,7 @@ extension GoatBotFullViewModel {
     }
 
     public var canOpenModelPicker: Bool {
-        guard chatCanSend else { return false }
+        guard chatCanSend, !isDemo else { return false }
         if let state = activeModelState ?? bot?.modelState {
             return state.canChange
         }
@@ -179,7 +179,7 @@ extension GoatBotFullViewModel {
     }
 
     public var hasDraft: Bool {
-        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || attachmentsBeingFitted > 0
+        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachmentSlotsInUse > 0
     }
 
     /// RN `GoatBotEmptyChat` `onSelectStarter`: populates the composer only when empty and ready.
@@ -192,8 +192,14 @@ extension GoatBotFullViewModel {
         return true
     }
 
-    /// RN canSubmit: the chat can send and there is a draft (text or attachments). A photo still being made smaller belongs to it.
-    public var canSubmit: Bool { chatCanCompose && hasDraft && attachmentsBeingFitted == 0 }
+    /// RN canSubmit: the chat can send and there is a draft (text or attachments). A photo that is still being copied or made
+    /// smaller belongs to it. A queued message that is being changed keeps its own files, so it needs words and waits for nothing.
+    public var canSubmit: Bool {
+        guard queuedEdit == nil else {
+            return chatCanCompose && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return chatCanCompose && hasDraft && attachmentsBeingPrepared == 0
+    }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).
     public var showsStop: Bool { !hasDraft && turnRunning }
@@ -206,7 +212,9 @@ extension GoatBotFullViewModel {
             items += [.photoLibrary, .takePhoto]
             if bot.maxUploadBytes != nil { items.append(.chooseFiles) }
         }
-        if chatCanSend { items += [.newRoutine, .resetSession, .resetBotMemory] }
+        if chatCanSend { items.append(.newRoutine) }
+        // The demo has no session and no memory to reset.
+        if chatCanSend, !isDemo { items += [.resetSession, .resetBotMemory] }
         return items
     }
 
@@ -226,7 +234,8 @@ extension GoatBotFullViewModel {
             Task { await resetSession() }
             return
         }
-        guard canSubmit, ComposerSecretState.shared.allowsText(text, in: secretScope) else { return }
+        guard canSubmit, ComposerSecretState.shared.allowsText(text, in: secretScope),
+              allowsAIData(resume: { $0.send(followUp: followUp) }) else { return }
         guard enqueueMessage(text, attachments: attachments, quote: composerQuote, followUp: followUp) else { return }
         composerText = ""
         composerQuote = nil
@@ -242,7 +251,7 @@ extension GoatBotFullViewModel {
         default: break
         }
         // The error's own words, before any translation.
-        let lowered = ((error as? GoatBotServiceError)?.message ?? error.localizedDescription).lowercased()
+        let lowered = ((error as? GoatBotServiceError)?.message ?? error.englishDescription).lowercased()
         if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
             return (.tooLarge, nil)
         }
@@ -350,8 +359,8 @@ extension GoatBotFullViewModel {
 
     /// A pick that failed before staging (camera unavailable, unreadable photo).
     public func reportAttachmentFailure(title: String, message: String, expectedGeneration: Int? = nil) {
-        if let expectedGeneration, expectedGeneration != generation { return }
-        attachmentAlert = GoatBotAlertMessage(title: title, message: message)
+        guard let home = attachmentHome(of: expectedGeneration) else { return }
+        unsentFiles[home.chat].alert = GoatBotAlertMessage(title: title, message: message)
     }
 
     static func mimeType(for url: URL) -> String {
@@ -462,7 +471,7 @@ extension GoatBotFullViewModel {
             break
         }
         guard let bot, let renamer = service as? any GoatBotChatTabRenaming else {
-            banner = GoatBotHomeL10n.chatTabRenameFailed("This computer cannot rename chat tabs.", GoatL10n.activeLocale)
+            banner = GoatBotHomeL10n.chatTabRenameFailed(GoatL10n.sourceText("This computer cannot rename chat tabs."), GoatL10n.activeLocale)
             return false
         }
         let captured = generation

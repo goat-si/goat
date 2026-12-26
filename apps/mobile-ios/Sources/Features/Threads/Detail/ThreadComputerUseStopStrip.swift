@@ -10,7 +10,7 @@ struct ThreadComputerUseActivity: Equatable {
     /// The newest running call. The feed names the target; the host's running items also cover tools the feed draws plainly.
     static func current(feed: ThreadFeedSource?, running items: [LiveRunningToolItem] = []) -> Self? {
         for case .activity(let activity) in (feed?.entries ?? []).reversed() {
-            if let cell = activity.screenCell, cell.status == .running { return Self(itemID: activity.id, target: cell.targetLabel) }
+            if let cell = activity.screenCell, cell.status == .running { return Self(itemID: activity.id, target: cell.shownTargetLabel) }
         }
         return items.last { $0.completedSeq == nil && usesComputer($0.item) }.map { Self(itemID: $0.itemID, target: nil) }
     }

@@ -44,10 +44,23 @@ public enum NewThreadLink: Sendable, Equatable {
 }
 
 public struct PromptLinkError: Error, Sendable, Equatable {
-    public let message: String
+    private let english: GoatL10nSourceText
 
+    /// In the app's language of the moment, as a link can arrive before the language is known.
+    public var message: String { GoatL10n.sourceText(english) }
+
+    init(_ english: GoatL10nSourceText) {
+        self.english = english
+    }
+
+    /// The same for words held in a constant.
+    @_disfavoredOverload
     public init(_ message: String) {
-        self.message = message
+        english = GoatL10nSourceText(stringLiteral: message)
+    }
+
+    public static func == (left: PromptLinkError, right: PromptLinkError) -> Bool {
+        left.english.text == right.english.text
     }
 }
 
@@ -75,7 +88,7 @@ public enum PromptLinksResolver {
     public static let productionScheme = "goat2"
     public static let threadLinkProtocols = ["goat-thread", "t3-thread"]
     public static let promptLinkParamKeys = ["prompt", "repo", "pr", "provider", "model"]
-    public static let noticeTitle = "Prompt from a link"
+    public static var noticeTitle: String { GoatL10n.sourceText("Prompt from a link") }
 
     public static func sanitize(_ raw: String) -> LinkedPrompt {
         let normalized = normalizePromptNewlines(raw)
@@ -378,15 +391,15 @@ public enum PromptLinksResolver {
     ) -> String {
         var lines = [
             hiddenCharacters > 0
-                ? "This prompt had hidden characters, it may be malicious. They were removed. Read it before you send."
-                : "This prompt came from a link. Read it before you send.",
+                ? GoatL10n.sourceText("This prompt had hidden characters, it may be malicious. They were removed. Read it before you send.")
+                : GoatL10n.sourceText("This prompt came from a link. Read it before you send."),
         ]
         if modelUnavailable {
-            lines.append("The requested model is not available, so your default is used.")
+            lines.append(GoatL10n.sourceText("The requested model is not available, so your default is used."))
         }
         if let pullRequestUnavailable {
             lines.append(
-                "Pull request #\(pullRequestUnavailable) could not be loaded, so this task starts from your default branch."
+                GoatL10n.sourceText("Pull request #\(pullRequestUnavailable) could not be loaded, so this task starts from your default branch.")
             )
         }
         return lines.joined(separator: "\n\n")

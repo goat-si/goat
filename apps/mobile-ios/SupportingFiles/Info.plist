@@ -34,6 +34,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>$(GOAT_URL_SCHEME)</string>
+				<string>$(GOAT_PAIR_LINK_SCHEME)</string>
 			</array>
 		</dict>
 	</array>
@@ -82,8 +83,6 @@
 	<string>Allow GOAT2 to save images to your photo library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>GOAT2 turns your speech into text for messages.</string>
-	<key>NSSupportsLiveActivities</key>
-	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

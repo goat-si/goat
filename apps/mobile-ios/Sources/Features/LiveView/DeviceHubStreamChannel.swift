@@ -319,7 +319,7 @@ public enum DeviceHubStreamCodec {
             case "status":
                 switch (obj["status"] as? String)?.lowercased() {
                 case "connecting": return .status(.connecting); case "streaming": return .status(.streaming)
-                case "error": let d = (obj["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); return .status(.error((d?.isEmpty == false ? d! : nil) ?? "Device stream failed."))
+                case "error": let d = (obj["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); return .status(.error((d?.isEmpty == false ? d! : nil) ?? GoatL10n.sourceText("Device stream failed.")))
                 default: return nil
                 }
             case "screen", "config": return parseScreenConfig(obj).map(DeviceHubInboundEvent.screenConfig)

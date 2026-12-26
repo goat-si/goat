@@ -1,0 +1,419 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSCameraUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 verwendet die Kamera, um Fotos für deine Nachrichten aufzunehmen und QR-Codes zum Koppeln zu scannen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow GOAT2 to use your camera to take photos for your messages and scan pairing QR codes."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 usa la cámara para hacer fotos para tus mensajes y escanear códigos QR de emparejamiento."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 utilise l’appareil photo pour prendre des photos pour vos messages et scanner les codes QR de jumelage."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ用の写真の撮影とペアリング用QRコードの読み取りのために、GOAT2がカメラを使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지에 넣을 사진을 찍고 페어링 QR 코드를 스캔하기 위해 GOAT2가 카메라를 사용합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O GOAT2 usa a câmera para tirar fotos para suas mensagens e ler códigos QR de pareamento."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 использует камеру, чтобы делать фото для ваших сообщений и сканировать QR-коды для сопряжения."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 使用相机为你的消息拍摄照片，并扫描配对二维码。"
+          }
+        }
+      }
+    },
+    "NSFaceIDUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 verwendet Face ID, um Gerätefreigaben und vorübergehende Webanmeldungen zu bestätigen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow GOAT2 to use Face ID to confirm device approvals and temporary web logins."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 usa Face ID para confirmar aprobaciones de dispositivos e inicios de sesión web temporales."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 utilise Face ID pour confirmer les approbations d’appareils et les connexions web temporaires."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デバイスの承認と一時的なWebログインを確認するために、GOAT2がFace IDを使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기 승인과 임시 웹 로그인을 확인하기 위해 GOAT2가 Face ID를 사용합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O GOAT2 usa o Face ID para confirmar aprovações de dispositivos e logins temporários na web."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 использует Face ID, чтобы подтверждать одобрение устройств и временный вход в веб-версию."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 使用面容 ID 确认设备批准和临时网页登录。"
+          }
+        }
+      }
+    },
+    "NSLocalNetworkUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 verwendet das lokale Netzwerk, um sich mit GOAT2-Servern in deinem Netzwerk oder Tailnet zu verbinden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow GOAT2 to connect to GOAT2 servers on your local network or tailnet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 usa la red local para conectarse a servidores GOAT2 de tu red o tailnet."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 utilise le réseau local pour se connecter aux serveurs GOAT2 de votre réseau ou tailnet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルネットワークやtailnet上のGOAT2サーバーに接続するために、GOAT2がローカルネットワークを使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 네트워크나 tailnet에 있는 GOAT2 서버에 연결하기 위해 GOAT2가 로컬 네트워크를 사용합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O GOAT2 usa a rede local para se conectar a servidores GOAT2 na sua rede ou tailnet."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 использует локальную сеть, чтобы подключаться к серверам GOAT2 в вашей сети или tailnet."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 使用本地网络连接你的网络或 tailnet 中的 GOAT2 服务器。"
+          }
+        }
+      }
+    },
+    "NSMicrophoneUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 verwendet das Mikrofon für Spracheingaben und Live-Sprachanrufe."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow GOAT2 to use your microphone for voice input and live voice calls."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 usa el micrófono para la entrada de voz y las llamadas de voz en directo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 utilise le micro pour la saisie vocale et les appels vocaux en direct."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声入力とライブ音声通話のために、GOAT2がマイクを使用します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 입력과 실시간 음성 통화를 위해 GOAT2가 마이크를 사용합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O GOAT2 usa o microfone para entrada de voz e chamadas de voz ao vivo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 использует микрофон для голосового ввода и голосовых звонков в реальном времени."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 使用麦克风进行语音输入和实时语音通话。"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryAddUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 fügt deiner Fotomediathek Bilder hinzu, die du sicherst."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow GOAT2 to save images to your photo library."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 añade a tu fototeca las imágenes que guardas."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 ajoute à votre photothèque les images que vous enregistrez."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像を写真ライブラリに保存するために、GOAT2が写真を追加します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미지를 사진 보관함에 저장하기 위해 GOAT2가 사진을 추가합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O GOAT2 adiciona à sua fototeca as imagens que você salva."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 добавляет в медиатеку изображения, которые вы сохраняете."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 将你保存的图像添加到照片图库。"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 greift auf deine Fotos zu, damit du ein Foto für deinen Bot auswählen kannst."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow GOAT2 to choose a photo for your bot."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 accede a tus fotos para que puedas elegir una para tu bot."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 accède à vos photos pour que vous puissiez en choisir une pour votre bot."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボットに使う写真を選ぶために、GOAT2が写真ライブラリにアクセスします。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "봇에 사용할 사진을 고르기 위해 GOAT2가 사진 보관함에 접근합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O GOAT2 acessa suas fotos para que você possa escolher uma para o seu bot."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 обращается к вашим фото, чтобы вы могли выбрать снимок для бота."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 访问你的照片，以便你为机器人选择一张照片。"
+          }
+        }
+      }
+    },
+    "NSSpeechRecognitionUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 wandelt deine Sprache in Text für Nachrichten um."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 turns your speech into text for messages."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 convierte tu voz en texto para los mensajes."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 convertit votre voix en texte pour vos messages."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2が話した内容をメッセージ用のテキストに変換します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2가 말한 내용을 메시지에 넣을 텍스트로 바꿉니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O GOAT2 converte sua fala em texto para mensagens."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 преобразует вашу речь в текст для сообщений."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GOAT2 将你的语音转换为消息文本。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

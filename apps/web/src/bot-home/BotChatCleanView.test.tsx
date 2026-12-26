@@ -271,9 +271,9 @@ describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
     expect(rule(".bot-fold-chevron")).toContain("transition: transform 120ms ease-out");
     expect(rule('.bot-fold-toggle[aria-expanded="true"] .bot-fold-chevron')).toContain("rotate(180deg)");
     expect(css).toMatch(/prefers-reduced-motion: reduce\) \{[^}]*\.bot-fold-chevron/s);
-    // The answer has no surface of its own, so the fade is the canvas token (both themes), solid under the toggle.
-    expect(rule('[data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]')).not.toMatch(/background|border:|border-radius|padding/);
-    expect(rule('[data-thread-find-text][data-bot-folded="true"]::after')).toContain("inset 0 -34px 0 0 var(--surface-well)");
+    // The fade is the bubble's own surface token (both themes), solid under the toggle.
+    expect(rule('[data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]')).toContain("background: var(--surface-bevel-outer)");
+    expect(rule('[data-thread-find-text][data-bot-folded="true"]::after')).toContain("inset 0 -34px 0 0 var(--surface-bevel-outer)");
   });
 });
 

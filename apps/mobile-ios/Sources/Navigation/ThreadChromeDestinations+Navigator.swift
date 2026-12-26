@@ -198,7 +198,7 @@ extension ThreadChromeDestinations {
                     return
                 } catch {
                     onAlert?(ThreadChromeAlert(
-                        title: "Side chat not started",
+                        title: GoatL10n.sourceText("Side chat not started"),
                         message: error.localizedDescription
                     ))
                 }
@@ -249,7 +249,7 @@ extension ThreadChromeDestinations {
                     return
                 } catch {
                     onAlert?(ThreadChromeAlert(
-                        title: "Could not archive side chat",
+                        title: GoatL10n.sourceText("Could not archive side chat"),
                         message: error.localizedDescription
                     ))
                 }
@@ -363,8 +363,8 @@ extension ThreadChromeDestinations {
                         ?? matchingEnvCandidates.first
                     guard let bot = preferred, let chat = bot.chats.first else {
                         reportError(
-                            title: stop ? "Could not stop following" : "No bot available",
-                            message: "No connected bot is available on this computer."
+                            title: stop ? GoatL10n.sourceText("Could not stop following") : GoatL10n.sourceText("No bot available"),
+                            message: GoatL10n.sourceText("No connected bot is available on this computer.")
                         )
                         return
                     }
@@ -380,7 +380,7 @@ extension ThreadChromeDestinations {
                         clientKey: "thread-follow-\(UUID().uuidString.lowercased())"
                     )
                     ThreadGitActionFeedbackStore.shared.recordSuccess(
-                        title: stop ? "Asked \(bot.name) to stop following" : "Asked \(bot.name) to follow",
+                        title: stop ? GoatL10n.sourceText("Asked \(bot.name) to stop following") : GoatL10n.sourceText("Asked \(bot.name) to follow"),
                         description: nil,
                         for: ref
                     )
@@ -388,7 +388,7 @@ extension ThreadChromeDestinations {
                     return
                 } catch {
                     reportError(
-                        title: stop ? "Could not stop following" : "Could not follow thread",
+                        title: stop ? GoatL10n.sourceText("Could not stop following") : GoatL10n.sourceText("Could not follow thread"),
                         message: error.localizedDescription
                     )
                 }

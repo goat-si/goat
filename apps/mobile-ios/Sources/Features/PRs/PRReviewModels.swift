@@ -46,7 +46,7 @@ public enum ReviewPosition: Sendable, Equatable, Hashable, Codable {
 
     /// RN 'reviewPositionLabel' (pullRequestDiffComments.ts:24-28): 'Old line N' on the old side, else 'Line N'.
     public var label: String {
-        "\(side == .left ? "Old line" : "Line") \(line)"
+        side == .left ? GoatL10n.sourceText("Old line \(line)") : GoatL10n.sourceText("Line \(line)")
     }
 }
 
@@ -150,9 +150,9 @@ public enum ReviewVerdict: String, CaseIterable, Identifiable, Sendable, Equatab
 
     public var title: String {
         switch self {
-        case .comment: return "Comment"
-        case .approve: return "Approve"
-        case .requestChanges: return "Request changes"
+        case .comment: return GoatL10n.sourceTextInContext("review verdict", "Comment")
+        case .approve: return GoatL10n.sourceText("Approve")
+        case .requestChanges: return GoatL10n.sourceText("Request changes")
         }
     }
 
@@ -225,27 +225,27 @@ public enum PRReviewRules {
 
     /// RN submit button label (PullRequestReviewSheet.tsx:151-163).
     public static func submitTitle(verdict: ReviewVerdict?, isBusy: Bool) -> String {
-        if isBusy { return "Submitting…" }
+        if isBusy { return GoatL10n.sourceText("Submitting…") }
         switch verdict {
-        case .approve: return "Approve"
-        case .requestChanges: return "Request changes"
-        case .comment, .none: return "Submit review"
+        case .approve: return GoatL10n.sourceText("Approve")
+        case .requestChanges: return GoatL10n.sourceText("Request changes")
+        case .comment, .none: return GoatL10n.sourceText("Submit review")
         }
     }
 
     /// RN summary placeholder (PullRequestReviewSheet.tsx:191-197).
     public static func summaryPlaceholder(summaryRequired: Bool) -> String {
-        summaryRequired ? "Summary required to request changes…" : "Summarize your review…"
+        summaryRequired ? GoatL10n.sourceText("Summary required to request changes…") : GoatL10n.sourceText("Summarize your review…")
     }
 
     /// RN pending count (PullRequestReviewSheet.tsx:208-211).
     public static func pendingCountLabel(_ count: Int) -> String {
-        "\(count) pending line \(count == 1 ? "comment" : "comments")"
+        count == 1 ? GoatL10n.sourceText("1 pending line comment") : GoatL10n.sourceText("\(count) pending line comments")
     }
 
     /// RN sheet subtitle (PullRequestReviewSheet.tsx:148).
     public static func reviewSubtitle(number: Int, headSHA: String?, repository: String? = nil) -> String {
-        if let headSHA, !headSHA.isEmpty { return "#\(number) \u{00B7} reviewing \(headSHA.prefix(7))" }
+        if let headSHA, !headSHA.isEmpty { return GoatL10n.sourceText("#\(number) · reviewing \(headSHA.prefix(7))") }
         if let repository, !repository.isEmpty { return "#\(number) \u{00B7} \(repository)" }
         return "#\(number)"
     }
@@ -255,45 +255,49 @@ public enum PRReviewRules {
     /// action whenever a verdict is offered (PullRequestRouteScreen.tsx:1069-1071). No verdict, no entry.
     public static func submitEntryTitle(pendingCount: Int, permissions: PRReviewPermissions) -> String? {
         guard !offeredVerdicts(permissions).isEmpty else { return nil }
-        return pendingCount > 0 ? "Submit review · \(pendingCount)" : "Submit review"
+        return pendingCount > 0 ? GoatL10n.sourceText("Submit review · \(pendingCount)") : GoatL10n.sourceText("Submit review")
     }
 
     /// RN 'lineCommentLabel' (PullRequestRouteScreen.tsx:1018-1020).
     public static func lineCommentLabel(isReplacingDraft: Bool) -> String {
-        isReplacingDraft ? "Move draft to this line" : "Add review comment"
+        isReplacingDraft ? GoatL10n.sourceText("Move draft to this line") : GoatL10n.sourceText("Add review comment")
     }
 
-    public static let submitSheetTitle = "Submit review"
-    public static let summaryHeading = "Summary"
-    public static let staleMessage = "The branch changed since you wrote a comment. Choose its current line before submitting."
-    public static let notSubmittableMessage = "Add your feedback and check your permissions before submitting."
+    public static var submitSheetTitle: String { GoatL10n.sourceText("Submit review") }
+    public static var summaryHeading: String { GoatL10n.sourceText("Summary") }
+    public static var staleMessage: String { GoatL10n.sourceText("The branch changed since you wrote a comment. Choose its current line before submitting.") }
+    public static var notSubmittableMessage: String { GoatL10n.sourceText("Add your feedback and check your permissions before submitting.") }
     public static var submitFailureFallback: String { GoatL10n.sourceText("The provider could not complete this action. Try again.") }
-    public static let draftRowCurrentFooter = "Tap to edit"
-    public static let draftRowStaleFooter = "Branch changed · Tap to choose a new line"
+    public static var draftRowCurrentFooter: String { GoatL10n.sourceText("Tap to edit") }
+    public static var draftRowStaleFooter: String { GoatL10n.sourceText("Branch changed · Tap to choose a new line") }
     /// RN blocked-line-comments sentence with the forge's change request noun (PullRequestReviewSheet.tsx:258-264).
     public static func lineCommentsBlockedMessage(changeRequestSingular: String) -> String {
-        "You can no longer submit line comments on this \(changeRequestSingular). Your drafts are kept here."
+        switch changeRequestSingular {
+        case "pull request": GoatL10n.sourceText("You can no longer submit line comments on this pull request. Your drafts are kept here.")
+        case "merge request": GoatL10n.sourceText("You can no longer submit line comments on this merge request. Your drafts are kept here.")
+        default: "You can no longer submit line comments on this \(changeRequestSingular). Your drafts are kept here."
+        }
     }
 
     // PullRequestInlineCommentScreen.tsx copy.
     public static func inlineCommentTitle(isEditing: Bool) -> String {
-        isEditing ? "Edit review comment" : "Review comment"
+        isEditing ? GoatL10n.sourceText("Edit review comment") : GoatL10n.sourceText("Review comment")
     }
     public static func inlineCommentSubtitle(number: Int, position: ReviewPosition) -> String {
         "#\(number) · \(position.label)"
     }
-    public static func saveTitle(isBusy: Bool) -> String { isBusy ? "Saving…" : "Save draft" }
-    public static let inlineCommentPlaceholder = "Write feedback on this line…"
-    public static let inlineCommentPrivacyNote = "Saved comments are private until you submit your review."
-    public static let inlineCommentStaleMessage = "The branch changed. Return to the current diff and select the line again."
-    public static let deleteDraftTitle = "Delete draft"
-    public static let deleteDraftConfirmTitle = "Delete this draft?"
-    public static let deleteDraftConfirmMessage = "Your other review comments will be kept."
-    public static let copyLineTitle = "Copy line"
-    public static let deleteDraftConfirmAction = "Delete"
-    public static let cancelTitle = "Cancel"
+    public static func saveTitle(isBusy: Bool) -> String { isBusy ? GoatL10n.sourceText("Saving…") : GoatL10n.sourceText("Save draft") }
+    public static var inlineCommentPlaceholder: String { GoatL10n.sourceText("Write feedback on this line…") }
+    public static var inlineCommentPrivacyNote: String { GoatL10n.sourceText("Saved comments are private until you submit your review.") }
+    public static var inlineCommentStaleMessage: String { GoatL10n.sourceText("The branch changed. Return to the current diff and select the line again.") }
+    public static var deleteDraftTitle: String { GoatL10n.sourceText("Delete draft") }
+    public static var deleteDraftConfirmTitle: String { GoatL10n.sourceText("Delete this draft?") }
+    public static var deleteDraftConfirmMessage: String { GoatL10n.sourceText("Your other review comments will be kept.") }
+    public static var copyLineTitle: String { GoatL10n.sourceText("Copy line") }
+    public static var deleteDraftConfirmAction: String { GoatL10n.sourceText("Delete") }
+    public static var cancelTitle: String { GoatL10n.sourceText("Cancel") }
     /// RN banner while an outdated draft waits for its new line (PullRequestRouteScreen.tsx:1161-1165).
-    public static let replacingDraftBanner = "Select a current line, then choose “Move draft to this line” from its menu."
+    public static var replacingDraftBanner: String { GoatL10n.sourceText("Select a current line, then choose “Move draft to this line” from its menu.") }
 
     /// RN 'PullRequestReadStatus' error title (PullRequestPresentation.tsx:26-31); the error is the detail.
     public static func loadErrorTitle(changeRequestSingular: String) -> String {

@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "App-Verbindungen",
   "botSidebar.appConnectionsNeedsLogin": "App-Verbindungen. Bei einer App musst du dich neu anmelden.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "Bei einer App musst du dich neu anmelden.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.botsHeader": "Chats",
   "botSidebar.botsLoading": "Bots werden geladen",
   "botSidebar.botsOffline": "Dein Host ist nicht erreichbar. Bots erscheinen hier, sobald die Verbindung wieder steht.",

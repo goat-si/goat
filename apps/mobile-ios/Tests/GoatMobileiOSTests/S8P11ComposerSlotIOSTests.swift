@@ -64,6 +64,51 @@ final class S8P11ComposerSlotIOSTests: XCTestCase {
         #endif
     }
 
+    @Observable
+    final class Draft {
+        var text = "ask /"
+        var caret: Int?
+        @ObservationIgnored var reported: [Int] = []
+    }
+
+    /// A menu's pick sets the caret from outside. Wherever the person taps next is reported, also at the last place that was.
+    func testACaretSetFromOutsideDoesNotHideTheNextTap() async throws {
+        #if canImport(UIKit)
+        struct Editor: View {
+            @Bindable var draft: Draft
+
+            var body: some View {
+                ComposerTextEditor(
+                    text: $draft.text, placeholder: "", textColor: .label, placeholderColor: .secondaryLabel, tintColor: .label,
+                    enterBehavior: .send, onSelectionChange: { draft.reported.append($0) },
+                    cursorRequest: draft.caret, onCursorApplied: { draft.caret = nil }, onSubmit: { _ in }
+                )
+            }
+        }
+        let draft = Draft()
+        let (window, controller) = host(Editor(draft: draft))
+        defer { window.isHidden = true }
+        settle(controller)
+        let textView = try XCTUnwrap(Self.first(ComposerKeyTextView.self, in: controller.view))
+        func tap(at caret: Int) {
+            textView.selectedRange = NSRange(location: caret, length: 0)
+            textView.delegate?.textViewDidChangeSelection?(textView)
+        }
+        tap(at: 5)
+        XCTAssertEqual(draft.reported.last, 5, "a tap behind the text that was there from the start")
+        tap(at: 2)
+        XCTAssertEqual(draft.reported.last, 2)
+        draft.caret = 4
+        settle(controller)
+        XCTAssertEqual(textView.selectedRange.location, 4)
+        draft.reported = []
+        tap(at: 2)
+        XCTAssertEqual(draft.reported, [2])
+        #else
+        throw XCTSkip("iOS only")
+        #endif
+    }
+
     func testTheHiddenSlotsEditorTakesNoFocusTypingOrReturn() async throws {
         #if canImport(UIKit)
         let viewModel = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())

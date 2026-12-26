@@ -110,10 +110,10 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
     private let worker: NotesOutboxWorker
 
     public var title: String
-    public var body: String = ""
-    public var status: GoatNoteStatus = .idea
-    public var revision: String?
-    public var isEditing: Bool = false
+    public var body: String = "" { didSet { typingDidChange() } }
+    public var status: GoatNoteStatus = .idea { didSet { typingDidChange() } }
+    public var revision: String? { didSet { typingDidChange() } }
+    public var isEditing: Bool = false { didSet { typingDidChange() } }
     public var isLoading: Bool = false
     public var isSaving: Bool = false
     public var isDeleting: Bool = false
@@ -129,12 +129,18 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
     public private(set) var isBodyAvailable: Bool
 
     /// What Cancel returns to: the saved draft, or the hub's version when there is none.
-    private var savedBody: String = ""
-    private var savedStatus: GoatNoteStatus = .idea
+    private var savedBody: String = "" { didSet { typingDidChange() } }
+    private var savedStatus: GoatNoteStatus = .idea { didSet { typingDidChange() } }
+    /// Where typing that was not saved is kept. Nil keeps it only in the open editor.
+    @ObservationIgnored let typing: NoteTypingStore?
+    /// The kept typing is this editor's own.
+    @ObservationIgnored var holdsTyping = false
+    /// False until the note is set up.
+    @ObservationIgnored private(set) var followsTyping = false
     private var loadGeneration: UInt64 = 0
     private var mutationGeneration: UInt64 = 0
 
-    public init(
+    public convenience init(
         environmentID: String,
         path: String,
         client: any GoatCoreClientProtocol,
@@ -142,9 +148,25 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
         coordinator: NotesDeliveryCoordinator? = nil,
         startEditing: Bool = false
     ) {
+        self.init(
+            environmentID: environmentID, path: path, client: client, outbox: outbox, coordinator: coordinator,
+            startEditing: startEditing, typing: nil
+        )
+    }
+
+    init(
+        environmentID: String,
+        path: String,
+        client: any GoatCoreClientProtocol,
+        outbox: GoatNotesOutboxStore? = nil,
+        coordinator: NotesDeliveryCoordinator? = nil,
+        startEditing: Bool = false,
+        typing: NoteTypingStore?
+    ) {
         self.environmentID = environmentID
         self.path = path
         self.client = client
+        self.typing = typing
         let resolvedOutbox = outbox ?? GoatNotesOutboxStore.forClient(client)
         let resolvedCoordinator = coordinator ?? .shared
         self.outbox = resolvedOutbox
@@ -159,10 +181,42 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
             show(draft)
             self.hasLoaded = true
         }
+        bringTypingBack()
+        followsTyping = true
         resolvedCoordinator.addObserver(self)
     }
 
-    private var deliveryKey: NoteDeliveryKey {
+    /// Opens the editor with what was typed here before and not saved. It keeps the version it started from, so a hub that
+    /// changed meanwhile is a conflict and is not written over.
+    private func bringTypingBack() {
+        guard let typed = typing?.record(for: deliveryKey), let typedStatus = GoatNoteStatus(rawValue: typed.status) else { return }
+        if savedDraft == nil {
+            title = typed.title
+            savedBody = typed.savedBody
+            savedStatus = GoatNoteStatus(rawValue: typed.savedStatus) ?? .idea
+            revision = typed.revision
+        }
+        guard typed.body != savedBody || typedStatus != savedStatus else {
+            // Saved after all, right before the app ended.
+            typing?.remove(deliveryKey)
+            return
+        }
+        body = typed.body
+        status = typedStatus
+        isEditing = true
+        isBodyAvailable = true
+        hasLoaded = true
+        holdsTyping = true
+    }
+
+    var typingRecord: NoteTypingRecord {
+        NoteTypingRecord(
+            environmentID: environmentID, path: path, title: title, body: body, status: status.rawValue,
+            savedBody: savedBody, savedStatus: savedStatus.rawValue, revision: revision
+        )
+    }
+
+    var deliveryKey: NoteDeliveryKey {
         NoteDeliveryKey(environmentID: environmentID, path: path)
     }
 
@@ -178,8 +232,8 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
         conflictCurrent != nil
     }
 
-    /// Leaving now would drop typing that is stored nowhere. A running save has stored what it sends, so only typing
-    /// added since then counts.
+    /// The editor holds typing that was not saved. A running save has stored what it sends, so only typing added since then
+    /// counts.
     public var shouldPreventLeave: Bool {
         isEditing && isDirty
     }
@@ -216,7 +270,11 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
             updateAccess()
             hasLoaded = true
             // Typing keeps the revision it was based on, so saving it over a newer hub version becomes a conflict.
-            guard !keepsTyping else { return }
+            if keepsTyping {
+                // The hub holds the very text the typing started from, under a newer revision: this phone's own edit was delivered.
+                if storedDraft == nil, doc.body == savedBody, doc.status == savedStatus { revision = doc.revision }
+                return
+            }
             if storedDraft?.isUntouchedNewNote == true {
                 // The list added an empty row for a note the hub already has. It holds no text.
                 _ = try? outbox.removeNoteOutbox(environmentID: environmentID, path: path)
@@ -251,7 +309,7 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
         body = draft.body
         status = draft.status
         continueFrom(draft)
-        errorMessage = draft.lastError
+        errorMessage = draft.lastError.map(NotesL10n.savedDraftError)
         if threads.isEmpty { threads = draft.conflictCurrent?.threads ?? [] }
     }
 
@@ -560,7 +618,7 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
 public final class NoteStartWorkViewModel {
     public let environmentID: String
     public let path: String
-    private let client: any GoatCoreClientProtocol
+    let client: any GoatCoreClientProtocol
 
     public var hosts: [GoatNoteWorkHost] = []
     public var projectsByHost: [String: [GoatNoteWorkProject]] = [:]
@@ -571,6 +629,7 @@ public final class NoteStartWorkViewModel {
     public var isLoading: Bool = false
     public var isLaunching: Bool = false
     public var errorMessage: String?
+    @ObservationIgnored var isOnScreen = true
 
     /// Captured idempotency key for this launch attempt so retries never create duplicate threads.
     private var capturedClientRequestID: String?
@@ -633,9 +692,12 @@ public final class NoteStartWorkViewModel {
 
     public func launch() async -> GoatThreadRef? {
         guard let hostID = selectedHostID, let projectID = selectedProjectID, !isLaunching else { return nil }
+        let modelID = selectedModelID
         isLaunching = true
         errorMessage = nil
         defer { isLaunching = false }
+        // The note becomes the first message of an agent.
+        guard await agreesToAIData(hostID: hostID, projectID: projectID, modelID: modelID) else { return nil }
         let requestID = capturedClientRequestID ?? UUID().uuidString
         capturedClientRequestID = requestID
         do {
@@ -644,7 +706,7 @@ public final class NoteStartWorkViewModel {
                 path: path,
                 targetEnvironmentID: hostID,
                 projectID: projectID,
-                modelID: selectedModelID,
+                modelID: modelID,
                 clientRequestID: requestID
             )
             capturedClientRequestID = nil

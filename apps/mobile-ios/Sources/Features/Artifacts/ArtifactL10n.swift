@@ -32,6 +32,17 @@ enum ArtifactL10n {
         GoatL10n.string(forKey: key.rawValue, defaultValue: key.rawValue, locale: locale)
     }
 
+    /// How a version was made: the host's word, "create" for one, in the app's language. An unknown word stays as sent.
+    static func change(_ wire: String) -> String {
+        switch wire {
+        case "create": GoatL10n.sourceTextInContext("artifact version", "create")
+        case "patch": GoatL10n.sourceTextInContext("artifact version", "patch")
+        case "replace": GoatL10n.sourceTextInContext("artifact version", "replace")
+        case "restore": GoatL10n.sourceTextInContext("artifact version", "restore")
+        default: wire
+        }
+    }
+
     static func format(_ key: Key, locale: Locale = GoatL10n.activeLocale, _ arguments: any CVarArg...) -> String {
         String(format: string(key, locale: locale), locale: locale, arguments: arguments)
     }

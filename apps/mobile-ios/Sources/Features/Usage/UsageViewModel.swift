@@ -20,6 +20,7 @@ public final class UsageViewModel {
     /// Computers whose last limits refresh failed.
     private var limitsRefreshFailedIDs: Set<String> = []
     public private(set) var resetCreditStatus: String?
+    private(set) var resetCreditResult: UsageResetCreditResult?
     public private(set) var resetCreditIsError = false
     public private(set) var resettingAccountID: String?
 
@@ -439,6 +440,7 @@ public final class UsageViewModel {
     }
 
     public func dismissResetCreditStatus() {
+        resetCreditResult = nil
         resetCreditStatus = nil
         resetCreditIsError = false
     }
@@ -451,6 +453,7 @@ public final class UsageViewModel {
     ) async {
         guard let service, resettingAccountID == nil else { return }
         resettingAccountID = accountID
+        resetCreditResult = nil
         resetCreditStatus = nil
         resetCreditIsError = false
         let previousSnapshot = snapshot
@@ -463,6 +466,7 @@ public final class UsageViewModel {
                 environmentID: environmentID,
                 creditID: creditID
             )
+            resetCreditResult = result
             resetCreditStatus = UsageFormatting.resetCreditFeedback(result, locale: locale)
             resetCreditIsError = result.outcome != .reset
             if result.outcome == .reset {

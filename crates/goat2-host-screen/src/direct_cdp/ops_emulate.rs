@@ -42,10 +42,11 @@ pub(crate) fn media_params(emulation: Option<&State>) -> Value {
 /// The checked emulate request: Ok(None) for a reset, Ok(Some(state)) for a change.
 pub(crate) fn parse_emulation(raw: Option<&Value>) -> Result<Option<State>, ()> {
     let obj = raw.and_then(Value::as_object).ok_or(())?;
-    const ALLOWED: [&str; 6] = [
+    const ALLOWED: [&str; 7] = [
         "viewport",
         "colorScheme",
         "reducedMotion",
+        "javaScriptEnabled",
         "offline",
         "latencyMs",
         "reset",
@@ -110,6 +111,9 @@ pub(crate) fn parse_emulation(raw: Option<&Value>) -> Result<Option<State>, ()> 
             .ok_or(())?;
         out.insert("reducedMotion".into(), json!(s));
     }
+    if let Some(b) = obj.get("javaScriptEnabled") {
+        out.insert("javaScriptEnabled".into(), json!(b.as_bool().ok_or(())?));
+    }
     if let Some(b) = obj.get("offline") {
         out.insert("offline".into(), json!(b.as_bool().ok_or(())?));
     }
@@ -158,6 +162,13 @@ pub(crate) fn emulation_steps(
     {
         steps.push(("Emulation.setEmulatedMedia", media_params(Some(after))));
     }
+    let disabled = |s: &State| s.get("javaScriptEnabled") == Some(&Value::Bool(false));
+    if disabled(before) != disabled(after) {
+        steps.push((
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value":disabled(after)}),
+        ));
+    }
     let offline = |s: &State| s.get("offline") == Some(&json!(true));
     let latency = |s: &State| s.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
     if offline(before) != offline(after) || latency(before) != latency(after) {
@@ -191,16 +202,23 @@ async fn emulate(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         return refused("expired");
     }
     // Recorded before sending, so a later reset clears whatever part of the plan landed.
-    handle.with_tab(|t| t.emulation = next.clone());
+    // Keep the previous state until a reset or script re-enable actually lands.
+    if let Some(mut pending) = next.clone() {
+        if previous.as_ref().and_then(|s| s.get("javaScriptEnabled")) == Some(&Value::Bool(false)) {
+            pending.insert("javaScriptEnabled".into(), Value::Bool(false));
+        }
+        handle.with_tab(|t| t.emulation = Some(pending));
+    }
     for (index, (method, params)) in steps.into_iter().enumerate() {
         if handle.cdp(method, params).await.is_err() {
-            return if index == 0 {
+            return if index == 0 && method != "Emulation.setScriptExecutionDisabled" {
                 refused("unavailable")
             } else {
                 lost_channel()
             };
         }
     }
+    handle.with_tab(|t| t.emulation = next.clone());
     dispatched_ok(
         &handle.request_id,
         Some(json!({"emulation": next.map(Value::Object).unwrap_or(json!({}))})),

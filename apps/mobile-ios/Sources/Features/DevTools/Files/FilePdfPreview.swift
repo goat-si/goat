@@ -2,6 +2,7 @@ import SwiftUI
 import PDFKit
 
 struct FilePdfPreview: View {
+    @Environment(\.locale) private var locale
     let url: URL
     var fixture = false
     @State private var pdf: PDFDocument?
@@ -18,10 +19,10 @@ struct FilePdfPreview: View {
             if let pdf { FilePdfView(document: pdf, openURL: openURL) }
             else if let error {
                 VStack {
-                    Text("Could not load PDF").bold()
+                    Text(GoatL10n.sourceText("Could not load PDF", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).bold()
                     Text(error)
                 }.padding()
-            } else { ProgressView("Loading PDF…") }
+            } else { ProgressView(GoatL10n.sourceText("Loading PDF…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) }
         }.task { await load() }
     }
 

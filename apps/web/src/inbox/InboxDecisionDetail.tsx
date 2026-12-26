@@ -26,6 +26,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { decisionInbox } from "../state/decisionInbox";
 import { useThreadShell } from "../state/entities";
 import { dockRequests } from "../dock/requests.ts";
+import { withWholeHostApproval } from "./feed.ts";
 import { inboxCardRows, type InboxCardRow } from "./feed";
 import { DecisionCardBody } from "./InboxDecisionCard";
 import { ApprovalCardBody, HandoffCardBody, QuestionCardBody } from "./InboxRequestCards";
@@ -163,7 +164,7 @@ function SelectedItemDetail({
   // The other machine refuses this answer from anywhere but its own app: show what it asks, with no live controls.
   const ownerOnlyMachine = machineName !== null && isOwnerOnlyRequestId(requestId) ? machineName : null;
 
-  const effectiveDock =
+  const effectiveDock = withWholeHostApproval(
     live.openDock ??
     (sourceThread
       ? dockRequests(
@@ -171,7 +172,9 @@ function SelectedItemDetail({
           sourceThread.items,
           { decisionFreeText: live.decisionFreeText !== false },
         )
-      : null);
+      : null),
+    meta.hostItem,
+  );
 
   const decisionView = extractDecisionView({
     item,
@@ -188,7 +191,7 @@ function SelectedItemDetail({
           card,
           requestId,
           hostRequestKind: meta.hostItem?.pending?.approval?.kind,
-          liveApprovals: effectiveDock?.approvals ?? [],
+          liveApprovals: effectiveDock?.approvals.filter((approval) => !approval.incomplete) ?? [],
           summary: item.request.detail ?? meta.hostItem?.title,
           truncated: meta.truncated,
         })

@@ -145,7 +145,8 @@ public final class MediaStudioViewModel {
 
     @discardableResult
     public func applyMaskPNG(_ pngData: Data) async -> Bool {
-        guard !Task.isCancelled, !disposed, !pngData.isEmpty else { return false }
+        guard !Task.isCancelled, !disposed, !pngData.isEmpty,
+              await AIDataConsentGate.shared.confirm(aiDataRecipient, in: aiDataMaskScope, joins: true) else { return false }
         isUploadingMask = true
         defer { isUploadingMask = false }
         do {
@@ -458,6 +459,9 @@ public final class MediaStudioViewModel {
             capsuleHint = issue.capsuleHint
             return result
         case .ok(let request, let count):
+            guard AIDataConsentGate.shared.allows(aiDataRecipient, in: aiDataScope, resume: { [weak self] in self?.submitGeneration() }) else {
+                return result
+            }
             let parallelCount = request.operation == .generateVideo ? 1 : max(1, min(MediaStudioDraft.maxCount, count))
             for _ in 0..<parallelCount {
                 startJob(request: request, reuseId: nil)
@@ -483,6 +487,7 @@ public final class MediaStudioViewModel {
         guard let job = pendingJobs.first(where: { $0.id == id && $0.status == .failed }) else {
             return nil
         }
+        guard AIDataConsentGate.shared.allows(aiDataRecipient(retrying: job.request), in: aiDataScope, resume: { [weak self] in self?.retryJob(id: id) }) else { return nil }
         pendingJobs.removeAll { $0.id == id }
         return startJob(request: job.request, reuseId: job.id)
     }
@@ -580,6 +585,7 @@ public final class MediaStudioViewModel {
         }
         reservedReferenceSlots += 1
         defer { reservedReferenceSlots = max(0, reservedReferenceSlots - 1) }
+        guard await AIDataConsentGate.shared.confirm(aiDataRecipient, in: aiDataScope, joins: true) else { return false }
         do {
             let uploaded = try await client.uploadMediaInput(environmentId: environmentId, data: data, mimeType: mimeType)
             guard !Task.isCancelled, !disposed else { return false }

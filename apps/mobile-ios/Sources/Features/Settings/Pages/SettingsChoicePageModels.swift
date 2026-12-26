@@ -97,7 +97,7 @@ public final class SettingsKeyboardPageModel {
     }
 
     public func localizedFooter(locale: Locale) -> String {
-        SettingsL10n.pair(en: footer, ko: "하드웨어 키보드가 연결되어 있을 때 입력창에 적용됩니다.", locale: locale)
+        SettingsL10n.pair(en: "Applies to the composer when a hardware keyboard is connected.", ko: "하드웨어 키보드가 연결되어 있을 때 입력창에 적용됩니다.", locale: locale)
     }
 
     public func select(_ id: String) {
@@ -214,11 +214,11 @@ public final class SettingsFollowUpsPageModel {
     }
 
     public func localizedSectionTitle(locale: Locale) -> String {
-        SettingsL10n.pair(en: sectionTitle, ko: "에이전트 실행 중", locale: locale)
+        SettingsL10n.pair(en: "While the agent is running", ko: "에이전트 실행 중", locale: locale)
     }
 
     public func localizedFooter(locale: Locale) -> String {
-        SettingsL10n.pair(en: footer, ko: "전송 버튼을 길게 누르면 해당 메시지에만 다른 옵션을 사용할 수 있습니다. 하드웨어 키보드에서는 Command 키를 누른 채 전송하세요.", locale: locale)
+        SettingsL10n.pair(en: "Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending.", ko: "전송 버튼을 길게 누르면 해당 메시지에만 다른 옵션을 사용할 수 있습니다. 하드웨어 키보드에서는 Command 키를 누른 채 전송하세요.", locale: locale)
     }
 
     public func select(_ id: String) {

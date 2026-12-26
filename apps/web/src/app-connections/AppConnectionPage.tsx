@@ -340,7 +340,7 @@ function SignInAgain(props: PageProps & { readonly asksAtOnce?: boolean; readonl
     );
   }
   return (
-    <div className="ac-block-actions">
+    <div className={quiet ? "ac-block-actions" : "ac-block-actions ac-relogin-actions"}>
       <Button variant={quiet ? "outline" : "default"} disabled={!live || busy} {...(quiet ? { "data-app-relogin": "" } : { "data-app-primary": "" })} onClick={() => { if (asks) setAsking(true); else void connectApp(entry, { ai }); }}>
         {t("appConnections.action.signInAgain")}
       </Button>

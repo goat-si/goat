@@ -184,7 +184,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
         guard !lifecycle.isBackgrounded else {
             lifecycle.setRecordingActive(false)
             await underlying.cancelRecording()
-            throw VoiceInputError.recordingInterrupted("Voice input stopped when the app moved to the background.")
+            throw VoiceInputError.recordingInterrupted(GoatL10n.sourceText("Voice input stopped when the app moved to the background."))
         }
         let startGeneration = lifecycle.currentGeneration
         lifecycle.setRecordingActive(true)
@@ -197,7 +197,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
         if lifecycle.isBackgrounded || lifecycle.currentGeneration != startGeneration {
             lifecycle.setRecordingActive(false)
             await underlying.cancelRecording()
-            throw VoiceInputError.recordingInterrupted("Voice input stopped when the app moved to the background.")
+            throw VoiceInputError.recordingInterrupted(GoatL10n.sourceText("Voice input stopped when the app moved to the background."))
         }
     }
 
@@ -209,7 +209,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
         guard !lifecycle.isBackgrounded else {
             lifecycle.setRecordingActive(false)
             await underlying.cancelRecording()
-            throw VoiceInputError.recordingInterrupted("Voice input stopped when the app moved to the background.")
+            throw VoiceInputError.recordingInterrupted(GoatL10n.sourceText("Voice input stopped when the app moved to the background."))
         }
         let startGeneration = lifecycle.currentGeneration
         lifecycle.setRecordingActive(true)
@@ -222,7 +222,7 @@ actor BackgroundGuardedVoiceRecorder: VoiceAudioRecording {
         if lifecycle.isBackgrounded || lifecycle.currentGeneration != startGeneration {
             lifecycle.setRecordingActive(false)
             await underlying.cancelRecording()
-            throw VoiceInputError.recordingInterrupted("Voice input stopped when the app moved to the background.")
+            throw VoiceInputError.recordingInterrupted(GoatL10n.sourceText("Voice input stopped when the app moved to the background."))
         }
     }
 
@@ -305,7 +305,7 @@ enum ComposerDictationEngine {
             },
             onInterruptionStop: { [weak viewModel] in
                 Task { @MainActor in
-                    await viewModel?.handleRecordingInterruption(message: "Voice recording was interrupted.")
+                    await viewModel?.handleRecordingInterruption(message: GoatL10n.sourceText("Voice recording was interrupted."))
                 }
             }
         )

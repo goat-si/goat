@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "アプリ連携",
   "botSidebar.appConnectionsNeedsLogin": "アプリ連携。再ログインが必要なアプリがあります。",
+  "botSidebar.appConnectionsNeedsLoginDetail": "再ログインが必要なアプリがあります。",
+  "botSidebar.appConnectionsShort": "アプリ",
   "botSidebar.botsHeader": "チャット",
   "botSidebar.botsLoading": "ボットを読み込み中",
   "botSidebar.botsOffline": "ホストに接続できません。再接続するとここにボットが表示されます。",

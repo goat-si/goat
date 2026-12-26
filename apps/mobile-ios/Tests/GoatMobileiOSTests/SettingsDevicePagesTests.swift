@@ -423,7 +423,7 @@ struct SettingsDevicePagesTests {
         )
         #expect(section(dev.sections, "app")?.title == "App")
         #expect(dev.sections.flatMap(\.rows).map(\.title) == [
-            "Storage on this device", "Diagnostics", "Open source licenses", "Legal", "Version",
+            "Storage on this device", "Diagnostics", "Open source licenses", "Legal", "Report a problem", "Version",
         ])
         #expect(row(dev.sections, "storage")?.symbol == "internaldrive")
         #expect(row(dev.sections, "diagnostics")?.symbol == "stethoscope")
@@ -471,7 +471,7 @@ struct SettingsDevicePagesTests {
                 ),
                 onOpen: { opened.route($0) }
             )
-            #expect(model.sections.flatMap(\.rows).map(\.id) == ["storage", "diagnostics", "licenses", "legal", "version"])
+            #expect(model.sections.flatMap(\.rows).map(\.id) == ["storage", "diagnostics", "licenses", "legal", "report", "version"])
             #expect(!model.sections.flatMap(\.rows).contains { $0.trailing == "TestFlight" })
         }
     }

@@ -57,11 +57,11 @@ extension SettingsMemoryLegacyViewModel {
                     browseScope = resolvedKey.map { .project(projectKey: $0) }
                 }
                 if browseScope == nil {
-                    scopeError = "This project needs a repository or an explicit shared memory key."
+                    scopeError = GoatL10n.sourceText("This project needs a repository or an explicit shared memory key.")
                 }
             } catch {
                 guard scopeGeneration == attempt else { return }
-                scopeError = "Could not load project memory scope. Choose the project again to retry."
+                scopeError = GoatL10n.sourceText("Could not load project memory scope. Choose the project again to retry.")
                 return
             }
         }
@@ -257,7 +257,7 @@ extension SettingsMemoryLegacyViewModel {
             }
             page = nil
             loadedPageKey = nil
-            pageError = "Could not load memory. Refresh to try again."
+            pageError = GoatL10n.sourceText("Could not load memory. Refresh to try again.")
             syncBatchMoveModel()
         }
     }
@@ -414,14 +414,14 @@ extension SettingsMemoryLegacyViewModel {
                 self?.closeDetail()
             },
             onMoved: { [weak self] in
-                self?.notice = "Memory moved."
+                self?.notice = GoatL10n.sourceText("Memory moved.")
                 self?.closeDetail()
                 Task { await self?.loadPage() }
             },
             onForgotten: { [weak self] forgottenID, imported in
                 if self?.selectedMemoryID == forgottenID { self?.closeDetail() }
                 let suffix = imported ? " \(SettingsMemoryLegacyPresentation.forgetImportNotice)" : ""
-                self?.notice = "Forgotten. Other devices remove it when they sync.\(suffix)"
+                self?.notice = GoatL10n.sourceText("Forgotten. Other devices remove it when they sync.") + suffix
                 Task { await self?.loadPage() }
             }
         )
