@@ -1,137 +1,25 @@
-//! Live cross-language interoperability tests: Rust Pen initiator (`goat2-mobile-transport`)
-//! talking to the authoritative Go Pen responder (`pen/internal/interoptest`) over loopback.
+//! The phone's initiator (`goat2-mobile-transport`) talking to a live Pen responder over loopback: `goat2-pen-testkit`'s
+//! reference responder on the node's own handshake code. What Go's responder sent and accepted is replayed in
+//! `pen_go_responder_recorded.rs`.
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_mobile_transport::pen::client::{
     CachedHints, PenClientError, PenDialOptions, WinningPathKind, dial_pen_session,
     dial_pen_session_with_hints, splice_pen_stream, upgrade_inner_websocket,
 };
-use goat2_mobile_transport::pen::identity::{PenIdentity, decode_b64url};
+use goat2_mobile_transport::pen::identity::PenIdentity;
 use goat2_mobile_transport::pen::noise::{NEGOTIATED_REKEY_INTERVAL, PqMode};
 use goat2_mobile_transport::pen::pathrace::RelayWinnerCache;
 use goat2_mobile_transport::pen::wire::ChannelTag;
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use goat2_pen_testkit::Responder;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn build_go_harness_once() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let pen_dir = repo_root().join("pen");
-        let out_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        std::fs::create_dir_all(&out_dir).expect("create CARGO_TARGET_TMPDIR");
-        let bin_path = out_dir.join(format!(
-            "pen-interopharness{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        let status = Command::new("go")
-            .current_dir(&pen_dir)
-            .args([
-                "build",
-                "-o",
-                bin_path.to_str().expect("utf8 path"),
-                "./internal/interoptest",
-            ])
-            .status()
-            .expect("invoke go build for interoptest");
-        assert!(status.success(), "go build ./internal/interoptest failed");
-        bin_path
-    })
-    .clone()
-}
-
-struct GoResponderGuard {
-    child: Child,
-    addr: String,
-    node_id: String,
-    noise_pub: [u8; 32],
-}
-
-impl GoResponderGuard {
-    fn spawn(channel: &str, pq: &str) -> Self {
-        let bin = build_go_harness_once();
-        let mut child = Command::new(&bin)
-            .args(["-channel", channel, "-pq", pq])
-            .env_clear()
-            .envs(
-                ["PATH", "HOME", "TMPDIR", "GOCACHE", "GOMODCACHE"]
-                    .into_iter()
-                    .filter_map(|k| std::env::var(k).ok().map(|v| (k, v))),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn Go interopharness");
-
-        let stdout = child.stdout.take().expect("stdout pipe");
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() {
-                let _ = tx.send(line);
-            }
-        });
-
-        // Bounded readiness wait (10s) before arming any protocol deadline.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let ready = rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("Go interopharness did not emit READY within 10s");
-
-        let parts: Vec<&str> = ready.split_whitespace().collect();
-        assert_eq!(
-            parts.len(),
-            5,
-            "unexpected READY line from Go harness: {ready:?}"
-        );
-        assert_eq!(parts[0], "READY");
-        let addr = parts[1].to_string();
-        let node_id = parts[2].to_string();
-        let pub_bytes = decode_b64url(parts[3]).expect("decode noise pub");
-        let noise_pub: [u8; 32] = pub_bytes.try_into().expect("32-byte noise pub");
-
-        Self {
-            child,
-            addr,
-            node_id,
-            noise_pub,
-        }
-    }
-
-    fn relay_url(&self) -> String {
-        format!("http://{}", self.addr)
-    }
-
-    fn slow_relay_url(&self) -> String {
-        format!("http://{}/slow", self.addr)
-    }
-}
-
-impl Drop for GoResponderGuard {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 #[tokio::test]
-async fn rust_initiator_talks_to_go_responder_pq_hybrid_ws_text_and_binary() {
-    let go = GoResponderGuard::spawn("release", "prefer");
+async fn initiator_talks_to_the_responder_pq_hybrid_ws_text_and_binary() {
+    let node = Responder::start(ChannelTag::Release, PqMode::Prefer);
     let client_id = PenIdentity::generate().expect("generate client identity");
     let winners = RelayWinnerCache::new();
     let cancel = Notify::new();
@@ -140,9 +28,9 @@ async fn rust_initiator_talks_to_go_responder_pq_hybrid_ws_text_and_binary() {
     let opts = PenDialOptions {
         channel: ChannelTag::Release,
         pq_mode: PqMode::Prefer,
-        node_id: go.node_id.clone(),
-        remote_noise_pub: go.noise_pub,
-        relays: vec![go.relay_url()],
+        node_id: node.node_id.clone(),
+        remote_noise_pub: node.noise_pub,
+        relays: vec![node.relay_url()],
         fallback_relays: vec![],
         direct: vec![],
         service: "echo".into(),
@@ -157,16 +45,16 @@ async fn rust_initiator_talks_to_go_responder_pq_hybrid_ws_text_and_binary() {
     let (link, session, path_kind) =
         dial_pen_session(&opts, &client_id, &winners, None, &cancel, &canceled)
             .await
-            .expect("Rust initiator handshake against Go responder failed");
+            .expect("the handshake failed");
 
     assert_eq!(path_kind, WinningPathKind::Relay);
     assert!(session.hybrid, "expected ML-KEM-768 hybrid upgrade");
     assert_eq!(session.rekey_interval, NEGOTIATED_REKEY_INTERVAL);
 
     let (io, _close_rx) = splice_pen_stream(link, session);
-    let mut ws = upgrade_inner_websocket(io, &go.node_id, "/ws")
+    let mut ws = upgrade_inner_websocket(io, &node.node_id, "/ws")
         .await
-        .expect("inner WebSocket upgrade over Go Pen stream failed");
+        .expect("inner WebSocket upgrade over the Pen stream failed");
 
     // 1. UTF-8 text round-trip.
     ws.send(WsMessage::Text("hello-from-rust-pen".into()))
@@ -209,8 +97,8 @@ async fn rust_initiator_talks_to_go_responder_pq_hybrid_ws_text_and_binary() {
 }
 
 #[tokio::test]
-async fn rust_initiator_receives_go_explained_refusals() {
-    let go = GoResponderGuard::spawn("release", "prefer");
+async fn initiator_receives_explained_refusals() {
+    let node = Responder::start(ChannelTag::Release, PqMode::Prefer);
     let client_id = PenIdentity::generate().expect("generate client identity");
     let winners = RelayWinnerCache::new();
     let cancel = Notify::new();
@@ -227,9 +115,9 @@ async fn rust_initiator_receives_go_explained_refusals() {
         let opts = PenDialOptions {
             channel: ChannelTag::Release,
             pq_mode: PqMode::Prefer,
-            node_id: go.node_id.clone(),
-            remote_noise_pub: go.noise_pub,
-            relays: vec![go.relay_url()],
+            node_id: node.node_id.clone(),
+            remote_noise_pub: node.noise_pub,
+            relays: vec![node.relay_url()],
             fallback_relays: vec![],
             direct: vec![],
             service: service.into(),
@@ -261,8 +149,8 @@ async fn rust_initiator_receives_go_explained_refusals() {
 }
 
 #[tokio::test]
-async fn rust_pathrace_direct_beats_slow_go_relay() {
-    let go = GoResponderGuard::spawn("release", "prefer");
+async fn pathrace_direct_beats_a_slow_relay() {
+    let node = Responder::start(ChannelTag::Release, PqMode::Prefer);
     let client_id = PenIdentity::generate().expect("generate client identity");
     let winners = RelayWinnerCache::new();
     let cancel = Notify::new();
@@ -271,11 +159,11 @@ async fn rust_pathrace_direct_beats_slow_go_relay() {
     let opts = PenDialOptions {
         channel: ChannelTag::Release,
         pq_mode: PqMode::Prefer,
-        node_id: go.node_id.clone(),
-        remote_noise_pub: go.noise_pub,
-        relays: vec![go.slow_relay_url()],
+        node_id: node.node_id.clone(),
+        remote_noise_pub: node.noise_pub,
+        relays: vec![node.slow_relay_url()],
         fallback_relays: vec![],
-        direct: vec![go.addr.clone()],
+        direct: vec![node.addr.clone()],
         service: "echo".into(),
         ws_path: "/ws".into(),
         offer_rekey: true,
@@ -295,8 +183,8 @@ async fn rust_pathrace_direct_beats_slow_go_relay() {
 }
 
 #[tokio::test]
-async fn rust_dev_channel_isolation_against_go_dev_responder() {
-    let go = GoResponderGuard::spawn("dev", "require");
+async fn dev_channel_isolation_against_a_dev_responder() {
+    let node = Responder::start(ChannelTag::Dev, PqMode::Require);
     let client_id = PenIdentity::generate().expect("generate client identity");
     let winners = RelayWinnerCache::new();
     let cancel = Notify::new();
@@ -306,9 +194,9 @@ async fn rust_dev_channel_isolation_against_go_dev_responder() {
     let wrong_channel = PenDialOptions {
         channel: ChannelTag::Release,
         pq_mode: PqMode::Require,
-        node_id: go.node_id.clone(),
-        remote_noise_pub: go.noise_pub,
-        relays: vec![go.relay_url()],
+        node_id: node.node_id.clone(),
+        remote_noise_pub: node.noise_pub,
+        relays: vec![node.relay_url()],
         fallback_relays: vec![],
         direct: vec![],
         service: "echo".into(),
@@ -341,10 +229,10 @@ async fn rust_dev_channel_isolation_against_go_dev_responder() {
     let (link, session, _) =
         dial_pen_session(&dev_opts, &client_id, &winners, None, &cancel, &canceled)
             .await
-            .expect("dev initiator with PQ Require must connect to Go dev responder");
+            .expect("dev initiator with PQ Require must connect to the dev responder");
     assert!(session.hybrid);
     let (io, _) = splice_pen_stream(link, session);
-    let mut ws = upgrade_inner_websocket(io, &go.node_id, "/ws")
+    let mut ws = upgrade_inner_websocket(io, &node.node_id, "/ws")
         .await
         .expect("dev inner ws");
     ws.send(WsMessage::Text("dev-ok".into()))
@@ -478,13 +366,13 @@ async fn magicdns_quad100_udp_resolver_enforces_tailnet_only_answers() {
 // even with nothing saved; the race reports the direct endpoints it tried in Go's bare form.
 #[tokio::test]
 async fn cached_relays_alone_reach_the_node_and_raced_endpoints_are_bare() {
-    let go = GoResponderGuard::spawn("release", "prefer");
+    let node = Responder::start(ChannelTag::Release, PqMode::Prefer);
     let client_id = PenIdentity::generate().expect("generate client identity");
     let opts = PenDialOptions {
         channel: ChannelTag::Release,
         pq_mode: PqMode::Prefer,
-        node_id: go.node_id.clone(),
-        remote_noise_pub: go.noise_pub,
+        node_id: node.node_id.clone(),
+        remote_noise_pub: node.noise_pub,
         relays: vec![],
         fallback_relays: vec![],
         direct: vec!["10.255.255.1:9".into()],
@@ -498,7 +386,7 @@ async fn cached_relays_alone_reach_the_node_and_raced_endpoints_are_bare() {
     };
     let cached = CachedHints {
         direct: vec!["[fd7a:115c:a1e0::1]:9".into()],
-        relays: vec![go.relay_url()],
+        relays: vec![node.relay_url()],
     };
     let (_link, _session, path, raced) = dial_pen_session_with_hints(
         &opts,

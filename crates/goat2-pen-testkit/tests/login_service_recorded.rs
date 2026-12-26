@@ -461,11 +461,7 @@ fn the_service_answers_as_go_did() {
         lose_first_reset_answer: true,
         ..LoginOptions::default()
     });
-    let got = converse(std::env::var("PEN4C2_GO_URL").unwrap_or(service.url.clone()));
-    if let Some(out) = std::env::var_os("PEN4C2_RECORD") {
-        std::fs::write(out, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
-        return;
-    }
+    let got = converse(service.url.clone());
     let want: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("go_recorded/login_service.json")).unwrap();
     let steps = |m: &BTreeMap<String, Value>| m.keys().cloned().collect::<Vec<_>>();

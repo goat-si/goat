@@ -1,8 +1,8 @@
 //! The Rust phone transport (`PenTransportManager`) against a real `goat2-pen` daemon and real relays (design
-//! "Go/Rust interop harness", L1-D; failback L1-C). Unix only: the daemon's control socket is AF_UNIX here.
+//! "Go/Rust interop harness", L1-D; both ends are Rust since Phase 4c; failback L1-C). Unix only: the daemon's control socket is AF_UNIX here.
 #![cfg(unix)]
 
-mod pen_go_support;
+mod pen_support;
 
 use goat2_client_ffi::{
     PenChannel, PenCloseEvent, PenIdentityKeys, PenListenerError, PenOpenOptions, PenPathKind,
@@ -13,7 +13,7 @@ use goat2_mobile_transport::pen::failback::manual::ManualClock;
 use goat2_mobile_transport::pen::failback::{
     FailbackClock, REDIAL_CLOSE_CODE, REDIAL_REASON, WsRelayProber,
 };
-use pen_go_support::{
+use pen_support::{
     EchoService, GatedProxy, Node, NodeOptions, Registration, Relay, Root, poll_until,
 };
 use std::sync::atomic::{AtomicU64, Ordering};

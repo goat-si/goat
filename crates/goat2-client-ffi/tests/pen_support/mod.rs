@@ -1,4 +1,4 @@
-//! A real Pen 2 world for the Rust phone transport: a `goat2-pen` built from `pen/`, plain loopback relays, a daemon
+//! A real Pen 2 world for the phone transport: this checkout's `goat2-pen-rust` as plain loopback relays and as a daemon
 //! per test, a `goat2` registration held on the daemon's control socket, and a loopback service that runs the
 //! local delivery greeting (`PENSVC/1`, contract "Local delivery") and then echoes an inner WebSocket.
 //!
@@ -18,7 +18,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -27,46 +27,6 @@ type HmacSha256 = Hmac<Sha256>;
 pub const PROTO: &str = "goat2-pen";
 /// Readiness bound for any child (a relay line, a control socket, an uplink).
 pub const READY_TIMEOUT: Duration = Duration::from_secs(20);
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-/// Builds `goat2-pen` once per test binary into this crate's test temp dir.
-pub fn goat2_pen() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goat2-pen-interop");
-        let mut cmd = Command::new("go");
-        cmd.current_dir(repo_root().join("pen"))
-            .args(["build", "-o"])
-            .arg(&out)
-            .arg(".")
-            .env_clear();
-        for key in [
-            "PATH",
-            "HOME",
-            "TMPDIR",
-            "GOCACHE",
-            "GOMODCACHE",
-            "GOPATH",
-            "GOPROXY",
-            "GOFLAGS",
-        ] {
-            if let Some(v) = std::env::var_os(key) {
-                cmd.env(key, v);
-            }
-        }
-        let status = cmd.status().expect("run go build for goat2-pen");
-        assert!(status.success(), "go build of goat2-pen failed");
-        out
-    })
-    .clone()
-}
 
 /// Polls `check` until it returns `Some` or `READY_TIMEOUT` passes (readiness of a child we do not control).
 pub fn poll_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
@@ -148,7 +108,7 @@ impl Root {
 
     /// An empty environment for a goat2-pen child plus the isolated homes of `node`.
     fn command(&self, node: &str) -> Command {
-        let mut cmd = Command::new(goat2_pen());
+        let mut cmd = Command::new(goat2_pen_testkit::pen_binary());
         let home = self.path().join(node);
         cmd.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())

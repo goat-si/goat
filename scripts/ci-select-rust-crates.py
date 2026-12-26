@@ -56,8 +56,7 @@ RUST_DEPS_CHANGED_RE = re.compile(
 # The host consumers of the Go Pen binary (goat2-pen).
 PEN_HOST = ("goat2-host-mesh", "goat2-host", "goat2-mesh")
 # The Pen daemon, relay, session, wire and stream packages and the phone library are also what the phone's
-# Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them,
-# and its interop tests build the reference Go responder (pen/internal/interoptest over pen/internal/phoneoracle).
+# Rust transport talks to.
 # goat2-pen-proto embeds pen/internal/relays/*.txt (src/pen/wire.rs include_str!), which the phone transport
 # re-exports since gate X-1.
 PEN_PHONE = (*PEN_HOST, "goat2-mobile-transport", "goat2-client-ffi")
@@ -130,10 +129,19 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
 # harness lives in goat2-client-ffi.
 PR_TEST_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("goat2-mobile-transport", ("goat2-client-ffi",)),
-    # The Rust Pen node is driven end to end by goat2-pen-cli's process-level harness against Go (D8).
-    ("goat2-pen-node", ("goat2-pen-cli",)),
-    # So is the Rust relay (relay serve, and the P3-E load harness in goat2-pen-cli's tests).
-    ("goat2-pen-relay", ("goat2-pen-cli",)),
+    # The tests of these crates run goat2-pen-rust as the live relay or daemon (goat2_pen_testkit::pen_binary, which
+    # cargo metadata cannot show). goat2-pen-cli comes first: a crate added below for its harness does not pull its own.
+    (PEN_CLI, ("goat2-mobile-transport", "goat2-client-ffi")),
+    # The Rust Pen node is driven end to end by goat2-pen-cli's process-level harness (D8) and by the phone's.
+    (PEN_NODE, (PEN_CLI, "goat2-mobile-transport", "goat2-client-ffi")),
+    # So is the Rust relay (relay serve, and the P3-E load harness in goat2-pen-cli's tests); goat2-pen-net and
+    # goat2-pen-node dial it.
+    (PEN_RELAY, (PEN_CLI, PEN_NET, PEN_NODE, "goat2-mobile-transport", "goat2-client-ffi")),
+    # The test peers themselves.
+    (
+        "goat2-pen-testkit",
+        (PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_NODE, PEN_CLI, "goat2-mobile-transport", "goat2-client-ffi"),
+    ),
 )
 
 # The same for one source folder: since gate X-1 goat2-pen-proto's src/pen/ holds the phone's identity, noise, wire,

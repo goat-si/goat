@@ -1,4 +1,4 @@
-//! L2-E against a real `goat2-pen` relay and daemon: relay legs over the multiplexed tunnel (switch on and off), Go's error
+//! L2-E against a real `goat2-pen` relay and daemon: relay legs over the multiplexed tunnel (switch on and off), the error
 //! precedence and wording for 4429, the phone slot a socket frees from the key's idle HTTP sessions, and Z1 frames on a
 //! Rust Pen socket. Unix only (the daemon's control socket is AF_UNIX).
 //!
@@ -6,7 +6,7 @@
 //! relay winners or tunnels surviving.
 #![cfg(unix)]
 
-mod pen_go_support;
+mod pen_support;
 
 use goat2_client_ffi::pen_http_media_ffi::{
     PenHttpCompletion, PenHttpFailure, PenHttpMedia, PenHttpMediaConfig,
@@ -19,7 +19,7 @@ use goat2_client_ffi::{
     PenPqMode, PenSocketListener, PenTransportConfig, PenTransportManager, pen_forget_paths,
     pen_new_identity, pen_retire_tunnels,
 };
-use pen_go_support::{
+use pen_support::{
     EchoService, GatedProxy, Node, NodeOptions, Registration, Relay, Root, greet, poll_until,
 };
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -411,7 +411,7 @@ fn every_relay_failing_reports_the_handshake_4429_before_4404_on_ws_and_http() {
     let ev = s.closed();
     assert_eq!(ev.code, 4429, "{ev:?}");
     let said = format!("{ev:?}");
-    assert!(said.contains("(4429)"), "Go's busy words: {said}");
+    assert!(said.contains("(4429)"), "the busy words: {said}");
     assert!(
         !said.contains("ERR_PEN_UNLISTED"),
         "a relay's reason is never kept: {said}"

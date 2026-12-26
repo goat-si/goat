@@ -28,13 +28,6 @@ fn client() -> PenIdentity {
 struct Tape<'a> {
     name: &'a str,
     events: std::slice::Iter<'a, Value>,
-    live: Option<Live>,
-}
-
-/// PEN_GO_RECORD: the same steps against Go's `interoptest` binary, noted as they happen.
-struct Live {
-    ws: tokio_tungstenite::tungstenite::WebSocket<std::net::TcpStream>,
-    noted: Vec<Value>,
 }
 
 impl Tape<'_> {
@@ -45,12 +38,6 @@ impl Tape<'_> {
     }
 
     fn send(&mut self, bytes: &[u8]) {
-        if let Some(l) = &mut self.live {
-            use tokio_tungstenite::tungstenite::Message;
-            l.ws.send(Message::binary(bytes.to_vec())).unwrap();
-            l.noted.push(format!(">{}", encode_b64url(bytes)).into());
-            return;
-        }
         let name = self.name;
         let (to, recorded) = self.event();
         assert_eq!(to, ">", "{name}: Go expected a message");
@@ -59,21 +46,6 @@ impl Tape<'_> {
 
     /// Go's next message, or its close code.
     fn recv(&mut self) -> Result<Vec<u8>, u16> {
-        if let Some(l) = &mut self.live {
-            use tokio_tungstenite::tungstenite::Message;
-            return match l.ws.read().unwrap() {
-                Message::Binary(b) => {
-                    l.noted.push(format!("<{}", encode_b64url(&b)).into());
-                    Ok(b.to_vec())
-                }
-                Message::Close(Some(f)) => {
-                    let code = u16::from(f.code);
-                    l.noted.push(format!("x{code}").into());
-                    Err(code)
-                }
-                m => panic!("{m:?}"),
-            };
-        }
         let name = self.name;
         match self.event() {
             ("<", b) => Ok(decode_b64url(b).unwrap()),
@@ -267,50 +239,12 @@ fn the_initiator_and_go_understand_each_other() {
     let recorded: Value =
         serde_json::from_str(include_str!("go_recorded/responder_sessions.json")).unwrap();
     let cases = cases();
-    let go = std::env::var_os("PEN_GO_RECORD");
-    let mut out = serde_json::Map::new();
-    if go.is_none() {
-        assert_eq!(recorded.as_object().unwrap().len(), cases.len());
-    }
+    assert_eq!(recorded.as_object().unwrap().len(), cases.len());
     for c in cases {
-        let (mut child, mut live, mut fresh) = (None, None, Value::Null);
-        if let Some(bin) = &go {
-            use std::io::BufRead as _;
-            let (ch, pq) = match c.name {
-                "dev-require" | "release-to-dev" | "classical-to-require" => ("dev", "require"),
-                _ => ("release", "prefer"),
-            };
-            let mut p = std::process::Command::new(bin)
-                .args(["-channel", ch, "-pq", pq])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut line = String::new();
-            std::io::BufReader::new(p.stdout.take().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            let w: Vec<&str> = line.split_whitespace().collect();
-            let tcp = std::net::TcpStream::connect(w[1]).unwrap();
-            let url = format!("ws://{}/v1/client/{}", w[1], w[2]);
-            let (ws, _) = tokio_tungstenite::tungstenite::client(url, tcp).unwrap();
-            live = Some(Live {
-                ws,
-                noted: Vec::new(),
-            });
-            fresh =
-                serde_json::json!({ "addr": w[1], "nodeId": w[2], "noisePub": w[3], "events": [] });
-            child = Some(p);
-        }
-        let session = if go.is_some() {
-            &fresh
-        } else {
-            &recorded[c.name]
-        };
+        let session = &recorded[c.name];
         let mut t = Tape {
             name: c.name,
             events: session["events"].as_array().unwrap().iter(),
-            live,
         };
         let node_id = session["nodeId"].as_str().unwrap();
         let noise = decode_b64url(session["noisePub"].as_str().unwrap()).unwrap();
@@ -368,22 +302,5 @@ fn the_initiator_and_go_understand_each_other() {
             }
         }
         assert!(t.events.next().is_none(), "{}: more was recorded", c.name);
-        if let Some(l) = t.live.take() {
-            let mut session = fresh.clone();
-            session["events"] = l.noted.into();
-            out.insert(c.name.into(), session);
-            let mut p = child.take().unwrap();
-            p.kill().unwrap();
-            p.wait().unwrap();
-        }
-    }
-    if go.is_some() {
-        let to = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/go_recorded/responder_sessions.json");
-        std::fs::write(
-            to,
-            serde_json::to_string_pretty(&Value::Object(out)).unwrap() + "\n",
-        )
-        .unwrap();
     }
 }

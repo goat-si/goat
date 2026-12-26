@@ -352,6 +352,8 @@ class CiSelectRustCratesTests(unittest.TestCase):
         "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-node", "goat2-pen-relay",
         "goat2-pen-cli",
     }
+    # The test peers build on goat2-pen-proto, so every change of it reaches them.
+    PEN_TEST_CRATES = {"goat2-pen-testkit"}
 
     def test_pen_go_packages_select_the_rust_crates_that_port_them(self) -> None:
         # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Target architecture": the crate that ports
@@ -428,7 +430,10 @@ class CiSelectRustCratesTests(unittest.TestCase):
             self.run_cached("--changed-stdin", stdin_text="crates/goat2-host-mesh/src/lib.rs\n").stdout
         )
         self.assertIn("goat2-host", mesh["crates"])
-        self.assertEqual(set(data["crates"]), self.PEN_RUST_CRATES | set(phone["crates"]) | set(mesh["crates"]))
+        self.assertEqual(
+            set(data["crates"]),
+            self.PEN_RUST_CRATES | self.PEN_TEST_CRATES | set(phone["crates"]) | set(mesh["crates"]),
+        )
 
     def test_the_node_crate_selects_itself_and_the_cli_only(self) -> None:
         # goat2-pen-node (layer 3, P2-0) is used only by goat2-pen-cli; no host or phone crate depends on it (D10).
@@ -644,16 +649,29 @@ class PrRustTestShardTests(unittest.TestCase):
         for crate in ("goat2-pen-node", "goat2-pen-cli", "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net"):
             self.assertRegex(core[0], rf"(?:^|\s)-p {crate}(?:\s|$)")
 
-    def test_a_node_change_also_runs_the_cli_harness(self) -> None:
-        # D8: the process-level differential harness that exercises the node lives in goat2-pen-cli.
+    def test_a_node_change_also_runs_the_harnesses_that_drive_it(self) -> None:
+        # D8: the process-level harness that exercises the node lives in goat2-pen-cli; the phone's runs goat2-pen-rust.
         self.assertEqual(self.plan("crates/goat2-pen-node/src/runtime/mod.rs"), {
-            "core": ["cargo test --locked --no-fail-fast -p goat2-pen-cli -p goat2-pen-node"],
+            "core": [
+                "cargo test --locked --no-fail-fast -p goat2-client-ffi -p goat2-mobile-transport -p goat2-pen-cli"
+                " -p goat2-pen-node"
+            ],
         })
 
-    def test_a_relay_change_also_runs_the_cli_harness(self) -> None:
-        # relay serve and the P3-E load harness that exercise the relay live in goat2-pen-cli.
+    def test_a_relay_change_also_runs_the_harnesses_that_drive_it(self) -> None:
+        # relay serve and the P3-E load harness live in goat2-pen-cli; the net, node and phone tests dial goat2-pen-rust.
         self.assertEqual(self.plan("crates/goat2-pen-relay/src/tunnel/mod.rs"), {
-            "core": ["cargo test --locked --no-fail-fast -p goat2-pen-cli -p goat2-pen-relay"],
+            "core": [
+                "cargo test --locked --no-fail-fast -p goat2-client-ffi -p goat2-mobile-transport -p goat2-pen-cli"
+                " -p goat2-pen-net -p goat2-pen-node -p goat2-pen-relay"
+            ],
+        })
+
+    def test_a_cli_change_also_runs_the_phone_harness(self) -> None:
+        self.assertEqual(self.plan("crates/goat2-pen-cli/src/verbs/up.rs"), {
+            "core": [
+                "cargo test --locked --no-fail-fast -p goat2-client-ffi -p goat2-mobile-transport -p goat2-pen-cli"
+            ],
         })
 
     def test_a_go_relay_server_change_runs_the_relay_that_ports_it(self) -> None:
