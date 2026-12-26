@@ -79,6 +79,36 @@ public enum WorkspaceAgentActivityProjector {
                 input.threads[index].runID = card.stoppableRunID(environmentID: thread.environmentID, threadID: thread.threadID)
             }
         }
+        // P0-2: Gate Watch-approvable refs through the same strict full-text, non-biometric,
+        // non-incomplete, single-request policy used by Live Activities.
+        input.approvals = input.approvals.map { ref in
+            let hides = card.hidesRequests(ref.environmentID)
+            if let eligible = WatchApprovalSecurityPolicy.eligibleApproval(
+                in: snapshot.inboxItems,
+                environmentID: ref.environmentID,
+                threadID: ref.threadID,
+                showsRequestText: card.showsRequestText,
+                hidesRequests: hides
+            ), eligible.item.id == ref.requestID {
+                return LocalApprovalRef(
+                    environmentID: ref.environmentID,
+                    threadID: ref.threadID,
+                    requestID: ref.requestID,
+                    shownText: eligible.approval.text,
+                    requiresBiometricApproval: false,
+                    isTruncated: false
+                )
+            }
+            let matching = snapshot.inboxItems.first { $0.id == ref.requestID && $0.machineID == ref.environmentID }
+            return LocalApprovalRef(
+                environmentID: ref.environmentID,
+                threadID: ref.threadID,
+                requestID: ref.requestID,
+                shownText: nil,
+                requiresBiometricApproval: matching?.requiresBiometricApproval ?? false,
+                isTruncated: matching?.isIncomplete ?? true
+            )
+        }
         return input
     }
 

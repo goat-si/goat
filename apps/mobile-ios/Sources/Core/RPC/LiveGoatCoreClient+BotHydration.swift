@@ -40,7 +40,32 @@ extension LiveGoatCoreClient {
             let content = UNMutableNotificationContent()
             let defaults = sealedPush.sharedDefaults
             payload.presentation.apply(to: content, conversation: payload.conversation) { PhoneAlertBurst.isQuiet(defaults) }
-            content.userInfo = payload.userInfo
+            var info = payload.userInfo
+            if content.categoryIdentifier == InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier {
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                if let requestID = payload.requestID,
+                   let receiptID = ApprovalAlertReceipt.generateReceiptID(),
+                   sealedPush.receiptLedger.record(ApprovalAlertReceipt(
+                       receiptID: receiptID,
+                       source: .localHostFrame,
+                       notificationIdentifier: payload.identifier,
+                       eventID: payload.eventID,
+                       environmentID: payload.environmentID,
+                       threadID: payload.threadID,
+                       requestID: requestID,
+                       categoryIdentifier: content.categoryIdentifier,
+                       shownTitle: content.title,
+                       shownSubtitle: content.subtitle,
+                       shownBody: content.body,
+                       issuedAtMs: nowMs,
+                       expiresAtMs: nowMs + ApprovalAlertReceipt.defaultLocalTTLMs
+                   )) {
+                    info[ApprovalAlertReceipt.userInfoReceiptIDKey] = receiptID
+                } else {
+                    content.categoryIdentifier = InteractiveNotificationActionCoordinator.needsYouKindCategoryIdentifier
+                }
+            }
+            content.userInfo = info
             let request = UNNotificationRequest(identifier: payload.identifier, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
         }

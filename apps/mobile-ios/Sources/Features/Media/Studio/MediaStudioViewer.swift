@@ -396,12 +396,7 @@ public struct MediaStudioViewer: View {
     }
 
     private func copyPrompt(_ prompt: String) {
-        #if canImport(UIKit) && !os(macOS)
-        UIPasteboard.general.string = prompt
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(prompt, forType: .string)
-        #endif
+        GoatSecurePasteboard.copy(prompt, sensitivity: .auto())
         copied = true
         copyResetTask?.cancel()
         copyResetTask = Task {

@@ -61,7 +61,9 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         self.penTransport = penTransport
         self.phoneContext = phoneContext
         self.signer = signer
-        self.externalTransport = externalTransport ?? Self.defaultExternalTransport
+        self.externalTransport = externalTransport ?? { url, body in
+            try await Self.defaultExternalTransport(url, body, allowLoopback: allowLoopbackOriginForTests)
+        }
         self.loginBaseURL = loginBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         self.allowLoopbackOriginForTests = allowLoopbackOriginForTests
         self.nowMs = nowMs
@@ -350,14 +352,57 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
 
     // MARK: - Helpers
 
-    private static func defaultExternalTransport(_ url: URL, _ body: [String: Any]) async throws -> (status: Int, body: String) {
+    private static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+    }
+
+    static func validateExternalEndpointURL(_ url: URL, allowLoopback: Bool) throws {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "https" { return }
+        if allowLoopback, scheme == "http", isLoopbackHost(url.host) { return }
+        throw QrApprovalServerError(
+            status: 0,
+            code: "insecure_transport_rejected",
+            message: GoatL10n.sourceText("HTTPS is required for QR approval requests.")
+        )
+    }
+
+    private final class NoQrApprovalRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    private static func defaultExternalTransport(
+        _ url: URL,
+        _ body: [String: Any],
+        allowLoopback: Bool
+    ) async throws -> (status: Int, body: String) {
+        try validateExternalEndpointURL(url, allowLoopback: allowLoopback)
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.httpShouldHandleCookies = false
         req.timeoutInterval = 20
         req.httpBody = Data(LiveGoatCoreClientProjections.encodeJSON(body).utf8)
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        let session = URLSession(configuration: config, delegate: NoQrApprovalRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         return (status, String(decoding: data, as: UTF8.self))
     }

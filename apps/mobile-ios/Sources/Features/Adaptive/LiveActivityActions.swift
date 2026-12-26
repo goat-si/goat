@@ -99,13 +99,15 @@ enum LiveActivityApprovalPolicy {
     }
 
     /// False for control characters, and for characters that are not drawn or that turn the reading direction around.
-    private static func isVisible(_ scalar: Unicode.Scalar) -> Bool {
+    static func isVisibleScalar(_ scalar: Unicode.Scalar) -> Bool {
         if scalar.properties.isDefaultIgnorableCodePoint { return false }
         switch scalar.properties.generalCategory {
         case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate, .unassigned: return false
         default: return true
         }
     }
+
+    private static func isVisible(_ scalar: Unicode.Scalar) -> Bool { isVisibleScalar(scalar) }
 }
 
 /// What decides which buttons a card gets.

@@ -73,6 +73,7 @@ final class FakeProtectedDataProvider: ProtectedDataAvailabilityProvider, @unche
 }
 
 final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable {
+    var supportsAccessibilityAttributes: Bool { true }
     struct EntryKey: Hashable {
         let service: String
         let accountData: Data
@@ -89,9 +90,13 @@ final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable
     private var store: [EntryKey: StoredRecord] = [:]
     private(set) var recordedQueries: [LegacyKeychainLookupQuery] = []
     private(set) var recordedWrites: [NativeKeychainWriteItem] = []
+    private(set) var recordedAccessibilityUpdates: [(query: LegacyKeychainLookupQuery, accessibility: KeychainAccessibility)] = []
     var simulateInteractionNotAllowed: Bool = false
+    var simulateAccessibilityUpdateError: OSStatus?
     var corruptNextReadBackForService: String?
     var onBeforeAddIfAbsent: ((NativeKeychainWriteItem) -> Void)?
+    var onBeforeUpdateAccessibility: ((LegacyKeychainLookupQuery, KeychainAccessibility) -> Void)?
+    var onBeforeUpdateDataConditional: ((LegacyKeychainLookupQuery, KeychainAccessibility?, KeychainAccessibility?) -> Void)?
 
     func seedLegacy(
         service: String,
@@ -124,6 +129,15 @@ final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable
     }
 
     func copyMatching(_ query: LegacyKeychainLookupQuery) -> KeychainLookupOutcome {
+        switch copyMatchingWithAttributes(query) {
+        case .found(let record): return .found(record.data)
+        case .notFound: return .notFound
+        case .interactionNotAllowed: return .interactionNotAllowed
+        case .osError(let status): return .osError(status)
+        }
+    }
+
+    func copyMatchingWithAttributes(_ query: LegacyKeychainLookupQuery) -> KeychainRecordLookupOutcome {
         lock.withLock {
             recordedQueries.append(query)
             if simulateInteractionNotAllowed {
@@ -140,9 +154,78 @@ final class InMemoryKeychainBackend: KeychainStorageBackend, @unchecked Sendable
             }
             if corruptNextReadBackForService == query.service {
                 corruptNextReadBackForService = nil
-                return .found(Data("corrupted".utf8))
+                return .found(KeychainItemRecord(data: Data("corrupted".utf8), accessibility: record.accessibility))
             }
-            return .found(record.data)
+            return .found(KeychainItemRecord(data: record.data, accessibility: record.accessibility))
+        }
+    }
+
+    func updateAccessibility(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility?,
+        to accessibility: KeychainAccessibility
+    ) -> OSStatus {
+        let hook = lock.withLock { onBeforeUpdateAccessibility }
+        hook?(query, accessibility)
+        return lock.withLock {
+            recordedAccessibilityUpdates.append((query, accessibility))
+            if simulateInteractionNotAllowed {
+                return errSecInteractionNotAllowed
+            }
+            if let err = simulateAccessibilityUpdateError {
+                return err
+            }
+            let key = EntryKey(
+                service: query.service,
+                accountData: query.accountData,
+                genericData: query.genericData,
+                accessGroup: query.accessGroup
+            )
+            guard let existing = store[key] else {
+                return errSecItemNotFound
+            }
+            if let expectedAccessibility, existing.accessibility != expectedAccessibility {
+                return errSecItemNotFound
+            }
+            store[key] = StoredRecord(data: existing.data, accessibility: accessibility)
+            return errSecSuccess
+        }
+    }
+
+    func updateDataConditional(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility?,
+        valueData: Data,
+        newAccessibility: KeychainAccessibility?
+    ) -> OSStatus {
+        let hook = lock.withLock { onBeforeUpdateDataConditional }
+        hook?(query, expectedAccessibility, newAccessibility)
+        return lock.withLock {
+            if simulateInteractionNotAllowed {
+                return errSecInteractionNotAllowed
+            }
+            let key = EntryKey(
+                service: query.service,
+                accountData: query.accountData,
+                genericData: query.genericData,
+                accessGroup: query.accessGroup
+            )
+            guard let existing = store[key] else {
+                return errSecItemNotFound
+            }
+            if let expectedAccessibility, existing.accessibility != expectedAccessibility {
+                return errSecItemNotFound
+            }
+            let finalAcc = newAccessibility ?? existing.accessibility
+            store[key] = StoredRecord(data: valueData, accessibility: finalAcc)
+            recordedWrites.append(NativeKeychainWriteItem(
+                service: query.service,
+                logicalKey: String(decoding: query.accountData, as: UTF8.self),
+                valueData: valueData,
+                accessGroup: query.accessGroup,
+                accessibility: finalAcc
+            ))
+            return errSecSuccess
         }
     }
 
@@ -287,7 +370,7 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
             .migrated(
                 matchedService: "app:no-auth",
                 matchedKey: "t3code.pen.machines",
-                accessibility: .afterFirstUnlock
+                accessibility: .whenUnlockedThisDeviceOnly
             )
         )
         // Migrated entry is saved under canonical `goat.pen.machines` while legacy `t3code.pen.machines` stays intact
@@ -406,13 +489,22 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
 
         XCTAssertEqual(
             outcome,
-            .migrated(matchedService: "app:no-auth", matchedKey: dekKey, accessibility: .afterFirstUnlock)
+            .migrated(matchedService: "app:no-auth", matchedKey: dekKey, accessibility: .whenUnlockedThisDeviceOnly)
         )
 
         let migrated = try XCTUnwrap(
             backend.storedRecord(service: LegacyExpoSecureStoreReader.defaultNativeService, logicalKey: dekKey)
         )
-        XCTAssertEqual(migrated.accessibility, .afterFirstUnlock)
+        XCTAssertEqual(migrated.accessibility, .whenUnlockedThisDeviceOnly)
+
+        // Legacy item seeded with `.afterFirstUnlock` upgrades to `.afterFirstUnlockThisDeviceOnly`.
+        let afuKey = LegacyExpoSecureStoreKeys.homeTokenV1
+        backend.seedLegacy(service: "app:no-auth", logicalKey: afuKey, value: "tok-afu", accessibility: .afterFirstUnlock)
+        let afuOutcome = try reader.migrateKeyToNativeStorage(forKey: afuKey)
+        XCTAssertEqual(
+            afuOutcome,
+            .migrated(matchedService: "app:no-auth", matchedKey: afuKey, accessibility: .afterFirstUnlockThisDeviceOnly)
+        )
         XCTAssertEqual(
             String(data: migrated.data, encoding: .utf8),
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

@@ -417,8 +417,9 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         #if canImport(UserNotifications)
+        let sealedProvisioner = SealedPushProvisioner.live(identity: bootstrap.identity)
         if SealedPushEnvelope.isPresent(in: userInfo) {
-            guard let clear = SealedPushProvisioner.live(identity: bootstrap.identity).openClear(userInfo) else {
+            guard let clear = sealedProvisioner.openClear(userInfo) else {
                 completionHandler(.noData)
                 return
             }
@@ -434,6 +435,12 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         }
         #endif
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
+            #if canImport(UserNotifications)
+            if sealedProvisioner.shouldRejectUnsealedRemoteNotification() {
+                completionHandler(.noData)
+                return
+            }
+            #endif
             guard MultiHostBadgeCoordinator.shared.shouldProcessSilentDismiss(userInfo: userInfo) else {
                 completionHandler(.noData)
                 return
@@ -604,7 +611,12 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
             completionHandler([.badge])
             return
         }
+        let isRemotePush = notification.request.trigger is UNPushNotificationTrigger
         if GoatDeepLink.isSilentNotificationDismiss(userInfo) {
+            if isRemotePush && SealedPushProvisioner.live(identity: bootstrap.identity).shouldRejectUnsealedRemoteNotification() {
+                completionHandler([])
+                return
+            }
             if MultiHostBadgeCoordinator.shared.shouldProcessSilentDismiss(userInfo: userInfo) {
                 let ids = GoatDeepLink.notificationDismissIdentifiers(from: userInfo)
                 Self.removeDeliveredNotifications(threadID: ids.threadID, requestID: ids.requestID, asksOnly: false, nonAsksOnly: false)
@@ -618,7 +630,6 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
             return
         }
 
-        let isRemotePush = notification.request.trigger is UNPushNotificationTrigger
         let disposition = ForegroundNotificationPolicy.evaluate(
             identifier: notification.request.identifier,
             userInfo: userInfo,
@@ -644,8 +655,21 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
         if InteractiveNotificationActionCoordinator.isInteractiveAction(actionID) {
             let userText = (response as? UNTextInputNotificationResponse)?.userText
             let payload = InteractiveNotificationActionCoordinator.extractPayload(from: userInfo)
+            let req = response.notification.request
+            let content = req.content
+            let flat = ForegroundNotificationPolicy.flattenedPayload(userInfo)
+            let delivery = NotificationDeliveryContext(
+                isRemotePush: req.trigger is UNPushNotificationTrigger,
+                notificationIdentifier: req.identifier,
+                categoryIdentifier: content.categoryIdentifier,
+                shownTitle: content.title,
+                shownSubtitle: content.subtitle,
+                shownBody: content.body,
+                receiptID: userInfo[ApprovalAlertReceipt.userInfoReceiptIDKey] as? String,
+                eventID: ForegroundNotificationPolicy.firstNonEmptyString(in: flat, keys: ["eventId", "event_id"])
+            )
             let bootstrap = self.bootstrap
-            let notificationID = response.notification.request.identifier
+            let notificationID = req.identifier
             let completionBox = SendableCompletionBox(completionHandler)
             Task.detached(priority: .userInitiated) {
                 defer { completionBox.call() }
@@ -654,11 +678,22 @@ extension GoatAppDelegate: UNUserNotificationCenterDelegate {
                     InteractiveNotificationActionCoordinator.postFailureRecoveryNotificationIfAvailable(payload: payload)
                     return
                 }
+                let ledger: ApprovalAlertReceiptLedger? = if let live = await LiveGoatCoreClient.resolveLiveClient(from: bootstrap.coreClient) {
+                    live.sealedPush.receiptLedger
+                } else {
+                    SealedPushProvisioner.live(identity: bootstrap.identity).receiptLedger
+                }
+                let isApprovalAction = actionID == InteractiveNotificationActionCoordinator.approveActionIdentifier
+                    || actionID == InteractiveNotificationActionCoordinator.denyActionIdentifier
+                let provenance: NotificationApprovalProvenance = isApprovalAction
+                    ? NotificationActionSecurityGuard.claimDeliveryReceipt(delivery: delivery, payload: payload, ledger: ledger)
+                    : .unverified
                 let outcome = await InteractiveNotificationActionCoordinator.handleAction(
                     actionIdentifier: actionID,
                     userText: userText,
                     payload: payload,
-                    client: bootstrap.coreClient
+                    client: bootstrap.coreClient,
+                    provenance: provenance
                 )
                 switch outcome {
                 case .accepted, .queuedOffline:
