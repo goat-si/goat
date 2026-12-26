@@ -32,6 +32,7 @@ import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
 import { useWorkspacePanelHost } from "./useWorkspacePanelHost.tsx";
 import { Face } from "../bot-home/Face.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
+import { useWorkspaceBotManagement } from "./useWorkspaceBotManagement.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
 import { BotHomeOwner } from "../bot-home/BotHomeOwner.tsx";
@@ -356,13 +357,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   };
   const splitTitle = useCardsSelector((s) => (splitThreadId ? s.state.cards[splitThreadId]?.title ?? null : null), Object.is);
+  const { controller: botManagement, headerManagement } = useWorkspaceBotManagement({ bot, selectedRow: selectedBot, selectedBotId: selectedBot?.botId ?? ui.botId, mode: ui.mode, main, rows, setUi, closeRightPanel: responsiveRightPanel.closeOverlay, closeSidebar: responsiveSidebar.closeOverlay });
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
     <BotTopActions stamp={stamp} splitLabel={webT("split.open")} splitShortcut={paneChordLabel(SPLIT_PICKER_KEYS, navigator.platform)} onSplit={openSplitDialog}
       panelLabel={webT("nav.toggleRightPanel")} panelShortcut={isDefaultKeybindingCommand("rightPanel.toggle") ? modShortcutLabel("\\") : null}
-      panelOpen={responsiveRightPanel.effectiveOpen} onTogglePanel={toggleBotRightPanel} />,
+      panelOpen={responsiveRightPanel.effectiveOpen} onTogglePanel={toggleBotRightPanel} management={headerManagement} />,
   );
-
   const forgeEnabled = useForgeCapability(client);
   const artifactsFeed = useArtifactsFeed(client);
   // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
@@ -379,7 +380,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const knownIcons = new Set(defaultOrder);
   const orderCustomized = railOrder.filter((id) => knownIcons.has(id)).some((id, index) => id !== defaultOrder[index]);
   const railCustomized = railOrder.includes(ACCOUNT_RAIL_ICON) || orderCustomized || explicitlyHiddenScheduled || isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
-
   const railMoreDestinations: RailMoreDestinationEntry[] = resolvedRailDestinations.map((entry) => {
     const meta = railDestinationMeta[entry.id];
     return {
@@ -392,7 +392,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       onOpen: meta.onOpen,
     };
   });
-
   // Cmd+Option+1..9 (Ctrl+Alt+1..9 off macOS) opens the rail's destinations top to bottom in visual railOrder
   // (More and the account menu have no slot). Cmd+1..9 stays with the inner sidebar.
   const railJumpLabels = useRailJumpShortcutLabels();
@@ -569,6 +568,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           onSelectBot={() => {
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
           }}
+          botManagement={botManagement}
         />,
       )
     : null;
@@ -990,6 +990,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       {hostedAuthGateSnap ? <DeferredCloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedAuthGateSnap} onHostedSignIn={(provider) => startHostedProviderSignIn(provider)} />
         : authGateEligible && !authGateDismissed && authGateMounted ? <DeferredCloudAuthGate key={cloudAccountSnap.data?.account?.accountId ?? "anon"} forceVisible={isForcedAuthGate} onUnlocked={() => setAuthGateDismissed(true)} /> : null}
       <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
+      <V1Boundary style={{ display: "contents" }}>{botManagement.dialog}</V1Boundary>
       <LiveVoiceWorkspaceShell client={client} activeThreadId={activeReportThreadId} activeBotId={bot?.botId ?? null} activeBotName={bot?.name ?? null} activeBotChatKey={bot ? botThreadKey(bot) : null} workspaceBlocked={workspaceBlocked} onOpenVoiceSettings={() => { setSettingsHash("#voice"); setUi((s) => ({ mode: "settings", settingsPath: "/settings/general", settingsSearch: withPreservedScope(s.settingsSearch) })); }} onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}

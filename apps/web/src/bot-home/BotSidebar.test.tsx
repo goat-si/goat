@@ -59,25 +59,31 @@ describe("Bot Home lists conversations with bots", () => {
 });
 
 describe("Pin and Unpin, kept on the host", () => {
-  it("pins from the row's Pin button and unpins from the tile's Unpin button, both real buttons in the tab order", async () => {
+  it("pins and unpins from the shared More menu using host-synced commands", async () => {
     const { container, client } = await mountBotHome();
     const pinButton = q(container, '[data-pin="scout"]')!;
     expect(pinButton.tagName).toBe("BUTTON");
-    expect(pinButton.getAttribute("aria-label")).toBe("Pin Scout");
+    expect(pinButton.getAttribute("aria-label")).toBe("More actions for Scout");
     expect(pinButton.tabIndex).toBe(0);
-    await click(pinButton, "Pin Scout");
+    await click(pinButton, "More actions for Scout");
+    const pinMenu = await waitFor(() => q(document.body, '[role="menu"]'), "Scout management menu");
+    await flush(25);
+    await click([...pinMenu.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Pin") ?? null, "Pin");
     await waitFor(() => q(container, '[data-tile="scout"]'), "Scout on the shelf");
     expect(hostPins(client)).toEqual(["scout"]);
     expect(q(container, '[data-bot-row="scout"]')).toBeNull();
 
     const unpinButton = q(container, '[data-unpin="scout"]')!;
     expect(unpinButton.tagName).toBe("BUTTON");
-    expect(unpinButton.getAttribute("aria-label")).toBe("Unpin Scout");
-    await click(unpinButton, "Unpin Scout");
+    expect(unpinButton.getAttribute("aria-label")).toBe("More actions for Scout");
+    await click(unpinButton, "More actions for Scout");
+    const unpinMenu = await waitFor(() => q(document.body, '[role="menu"]'), "Scout pinned management menu");
+    await flush(25);
+    await click([...unpinMenu.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Unpin") ?? null, "Unpin");
     await waitFor(() => q(container, '[data-bot-row="scout"]'), "Scout back in the list");
     expect(hostPins(client)).toEqual([]);
     // The main bot always leads: there is nothing to unpin.
-    expect(q(container, '[data-unpin="main"], [data-pin="main"]')).toBeNull();
+    expect(q(container, '[data-bot-more="main"]')).not.toBeNull();
   });
 
   it("moves this window's old pins to the host once and then keeps none here", async () => {
@@ -293,7 +299,7 @@ describe("the owner line, App Connections and the way back", () => {
     expect(qa(sidebar, "[data-bot-home-dock]")).toHaveLength(1);
     const dock = sidebar.lastElementChild!;
     expect(dock.matches("footer[data-bot-home-dock]")).toBe(true);
-    expect(qa(container, "[data-app-connections-open]")).toHaveLength(1);
+    expect(qa(dock, "[data-app-connections-open]")).toHaveLength(1);
     expect(qa(dock, "input, button").map((el) => el.getAttribute("aria-label"))).toEqual([
       expect.stringContaining("Open Machines settings"), "Search bots and chats", "App connections", "New bot",
     ]);

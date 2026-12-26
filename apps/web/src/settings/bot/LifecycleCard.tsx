@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { BotProfile } from "@goat2/contracts-rs";
 import { Button, INK, MUTED, text } from "../../providers/ui.tsx";
 import { DeleteBotDialog } from "./DeleteBotDialog.tsx";
+import { ArchiveBotConfirmation } from "./ArchiveBotConfirmation.tsx";
 import { BotCard, InlineError, useCardCommand } from "./ui.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { CARD_SURFACE } from "../../cardSurface.ts";
@@ -63,14 +64,7 @@ export function LifecycleCard({ bot, online, onDeleted }: { bot: BotProfile; onl
           <Button danger onClick={() => open("delete")} disabled={actionsDisabled}>{tr("settings.bot.lifecycle.deletePermanently")}</Button>
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={text(13)}>{tr("settings.bot.lifecycle.archiveConfirm", { name: bot.name })}</div>
-          <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end" }}>
-            {cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-            <Button onClick={() => open(null)} disabled={cmd.busy}>{tr("settings.bot.cancel")}</Button>
-            <Button primary onClick={() => void archive()} disabled={actionsDisabled}>{tr("settings.bot.lifecycle.archiveName", { name: bot.name })}</Button>
-          </div>
-        </div>
+        <ArchiveBotConfirmation botName={bot.name} busy={cmd.busy} error={cmd.error} portal={false} onCancel={() => open(null)} onArchive={() => void archive()} />
       )}
       {confirm === "delete" ? (
         <DeleteBotDialog botName={bot.name} archived={archived} busy={cmd.busy} disabled={actionsDisabled} error={cmd.error}
