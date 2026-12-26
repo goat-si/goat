@@ -174,13 +174,14 @@ fn redact(value: &mut Value) {
 
 fn failed(failure: &Failure, request_id: Option<&str>, json: bool) -> CliOutput {
     let mut answer = json!({ "status": "error", "code": failure.code, "message": failure.message });
-    if let Some(id) = request_id {
-        answer["requestId"] = json!(id);
-    }
     if let Some(id) = &failure.session {
         answer["sessionId"] = json!(id);
     }
     redact(&mut answer);
+    // Whole, as [succeeded] prints it: a random id can look like a card number, and a repeat needs all of it.
+    if let Some(id) = request_id {
+        answer["requestId"] = json!(id);
+    }
     if json {
         return CliOutput {
             stdout: answer.to_string(),

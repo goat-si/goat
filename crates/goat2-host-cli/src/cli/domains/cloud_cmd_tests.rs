@@ -220,6 +220,22 @@ async fn a_write_without_an_answer_is_unknown_and_names_its_request_id() {
     }
 }
 
+/// A random id can hold digits that read as a card number. With a part of it hidden nobody could ask
+/// for the outcome, and the step would run twice.
+#[test]
+fn a_request_id_that_looks_like_a_card_number_is_printed_whole() {
+    let id = "cli-cloud-1-5c4111111111111111b0002da80e363ff7";
+    let failure = Failure::new(UNKNOWN, "No answer", false);
+    let printed: Value = serde_json::from_str(&failed(&failure, Some(id), true).stdout).unwrap();
+    assert_eq!(printed["requestId"], id);
+    let output = failed(&failure, Some(id), false);
+    assert!(
+        output.stderr.contains(&format!("--request-id {id} ")),
+        "{}",
+        output.stderr
+    );
+}
+
 #[tokio::test]
 async fn a_read_without_an_answer_is_a_plain_error() {
     let (output, _) = against(Host::Closes, "cloud status s-1", true).await;

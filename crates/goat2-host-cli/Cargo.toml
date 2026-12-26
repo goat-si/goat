@@ -65,4 +65,5 @@ windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 axum.workspace = true
+ring.workspace = true
 tempfile.workspace = true

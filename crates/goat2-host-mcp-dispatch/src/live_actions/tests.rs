@@ -897,22 +897,21 @@ async fn startup_context_is_limited_to_the_selected_bot_chat() {
             }
             // Bot prompts can exceed the card excerpt. Emit a known answer.
             assert!(fake.finish_turn(&thread, &format!("reply to {message}")));
-            while !b
-                .host
-                .store()
-                .card(&thread)
-                .unwrap()
-                .latest_answer_excerpt
-                .contains(message)
-            {
-                tokio::task::yield_now().await;
+        })
+        .await
+        .unwrap();
+        // The run writes more after its answer, and a log that moves gives no context.
+        let (mut subscription, items) = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let mut subscription = b.subscribe(&scope).await.unwrap();
+                let items = subscription.initial_context().await.unwrap();
+                if items.len() == 3 {
+                    return (subscription, items);
+                }
             }
         })
         .await
         .unwrap();
-        let mut subscription = b.subscribe(&scope).await.unwrap();
-        let items = subscription.initial_context().await.unwrap();
-        assert_eq!(items.len(), 3);
         assert!(
             items[0]
                 .text

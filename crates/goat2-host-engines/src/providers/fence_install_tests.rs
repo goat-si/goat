@@ -123,11 +123,15 @@ fn what_a_person_installs_counts_where_it_was_written() {
         machine.running().await;
         assert!(fence.is_held(), "agents could start");
         machine.go_on("1.0.0").await;
-        let end = machine.end().await;
-        assert_eq!((end.phase, end.message), (Phase::Succeeded, None));
+        let mut end = machine.end().await;
+        assert_eq!((&end.phase, &end.message), (&Phase::Succeeded, &None));
         let program = ("codex".to_owned(), machine.codex());
         assert_eq!(*fence.installed.lock().unwrap(), [program]);
         assert!(!fence.is_held());
+        // GOAT may remove only what it installed first, and /usr/local/bin of this machine can hold a Codex too.
+        end.source = Some(Some(goat2_contracts::ProviderInstallSource::Managed));
+        end.executable_path = Some(Some(machine.codex().display().to_string()));
+        machine.host.providers.note_install("codex", &end);
 
         // Another one while a session runs, and the removal, do not begin.
         let probe = serde_json::json!({
