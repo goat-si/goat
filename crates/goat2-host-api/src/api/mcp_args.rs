@@ -60,7 +60,9 @@ pub struct ActiveCodeCellCall {
     pub path: String,
     pub fingerprint: String,
     pub call_line: Option<u32>,
-    pub args_summary: Option<String>,
+    /// What a person allows the call by, if it needs one: its arguments without secrets, with the mark of a cut
+    /// where they were too long. The journal and the agent get a shorter text.
+    pub approval_args: Option<String>,
     pub completed_steps: Vec<goat2_contracts::CodeCellCompletedStep>,
     pub redacted_script: Arc<String>,
 }

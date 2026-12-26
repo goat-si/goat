@@ -140,6 +140,11 @@ impl Host {
                     if let Some(item) = &mut opened.item {
                         actor::redact_approval_item(self, item);
                     }
+                    if let Some(cell) = &mut opened.code_cell_approval
+                        && let Some(args) = &mut cell.blocked_args_summary
+                    {
+                        *args = values.redact(args);
+                    }
                     if let Some(options) = &mut opened.options {
                         for option in options {
                             option.label = values.redact(&option.label);

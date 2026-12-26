@@ -454,6 +454,15 @@ async fn start_code_mode_thread(
     engine: &FakeEngine,
     client_req_id: &str,
 ) -> (goat2_contracts::ThreadId, String) {
+    start_code_mode_thread_in(running, engine, client_req_id, RuntimeMode::Auto).await
+}
+
+async fn start_code_mode_thread_in(
+    running: &goat2_host::server::Running,
+    engine: &FakeEngine,
+    client_req_id: &str,
+    mode: RuntimeMode,
+) -> (goat2_contracts::ThreadId, String) {
     let mut prov_rx = running.host.watch_providers();
     tokio::time::timeout(Duration::from_secs(10), prov_rx.wait_for(Option::is_some))
         .await
@@ -480,7 +489,7 @@ async fn start_code_mode_thread(
                 model: "gpt-6.1-terra".into(),
                 options: None,
             }),
-            runtime_mode: Some(RuntimeMode::Auto),
+            runtime_mode: Some(mode),
             cwd: Some("/tmp".into()),
             text: Some("Run code mode".into()),
             mode: None,
@@ -2026,5 +2035,120 @@ return reasons;
         "{cell}"
     );
     assert!(!running.host.settings_store().get().vault_fence_enabled);
+    running.shutdown().await;
+}
+
+/// A person allows a blocked call by its whole arguments: the card shows them past the 512 bytes the agent gets, without
+/// a secret that stands behind them. The answer counts for exactly that call, also when another differs only at the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_blocked_call_is_shown_whole_and_only_that_call_runs() {
+    let _helper = goat2_host::screen::test_support::ensure_helper();
+    let dir = private_tempdir();
+    let engine = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running = start_test_host(dir.path(), engine.clone()).await;
+    let (thread_id, mcp_token) = start_code_mode_thread_in(
+        &running,
+        &engine,
+        "start-whole",
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let mcp_url = &running.ready.mcp_url;
+
+    let pattern = "sk-canary9876543210abcdef9876543210";
+    // JSON writes the quote as two characters, so the text of the call never holds this value as it is.
+    let registered = "quoted\"live-value-7731";
+    let _live = running.host.register_approval_value(registered).unwrap();
+    let script = |end: &str| {
+        let prompt = format!(
+            "{} {pattern} {registered}\nAuthorization: Digest header-value-5512\n{} {end}",
+            "한글 설명 ".repeat(60),
+            "가나다 \"인용\" ".repeat(150),
+        );
+        format!(
+            "return await goat.call(\"schedule.create\", {});",
+            json!({
+                "title": "zz the last field",
+                "prompt": prompt,
+                "schedule": { "type": "interval", "everyMs": 300_000 },
+            })
+        )
+    };
+    let call = async |id: u64, code: String, lineage: Option<&str>| {
+        let mut args = json!({ "code": code });
+        if let Some(lineage) = lineage {
+            args["lineageId"] = json!(lineage);
+        }
+        mcp_tool_call_envelope(&client, mcp_url, &mcp_token, id, "goat_run", args).await
+    };
+    let asked = call(1, script("끝-A"), None).await;
+    assert_eq!(asked["status"], "needs_human", "{asked}");
+    let request_id = asked["handoff"]["handoffId"].as_str().unwrap().to_owned();
+    let lineage_id = asked["cellAbort"]["lineageId"].as_str().unwrap().to_owned();
+
+    let shown_args = |request_id: &str| {
+        let lines = running.host.store().read_after(&thread_id, 0).unwrap();
+        lines
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestOpened(r) if r.request_id.as_str() == request_id => Some(r),
+                _ => None,
+            })
+            .and_then(|r| r.code_cell_approval)
+            .and_then(|cell| cell.blocked_args_summary)
+            .expect("the arguments of the blocked call")
+    };
+    let shown = shown_args(&request_id);
+    let read: Value = serde_json::from_str(&shown).expect("the whole arguments, so still JSON");
+    assert_eq!(read["title"], "zz the last field");
+    assert!(read["prompt"].as_str().unwrap().ends_with("끝-A"));
+    assert!(read["prompt"].as_str().unwrap().contains("[REDACTED]"));
+
+    // The agent keeps its short text.
+    let agent = asked["cellAbort"]["blockedCall"]["argsSummary"]
+        .as_str()
+        .unwrap();
+    assert!(agent.len() <= 512, "{} bytes", agent.len());
+    assert!(agent.ends_with("… (truncated)"));
+
+    let log = serde_json::to_string(&running.host.store().read_after(&thread_id, 0).unwrap());
+    for text in [shown.as_str(), &log.unwrap(), &asked.to_string()] {
+        for secret in ["canary987", "live-value-7731", "header-value-5512"] {
+            assert!(!text.contains(secret), "{secret} came through");
+        }
+    }
+
+    // Only the last character differs, far behind the first 512 bytes.
+    let other = call(2, script("끝-B"), Some(&lineage_id)).await;
+    assert_eq!(other["status"], "needs_human", "{other}");
+    let other_id = other["handoff"]["handoffId"].as_str().unwrap().to_owned();
+    assert_ne!(other_id, request_id);
+    assert!(shown_args(&other_id).contains("끝-B"));
+
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "res-whole".into(),
+            client_request_id: "res-whole-1".into(),
+            thread_id: thread_id.clone(),
+            request_id: goat2_contracts::RequestId::new(request_id),
+            outcome: RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .expect("approve the first call");
+    let still = call(3, script("끝-B"), Some(&lineage_id)).await;
+    assert_eq!(still["status"], "needs_human", "{still}");
+    assert_eq!(still["handoff"]["handoffId"], other_id.as_str());
+    let ran = call(4, script("끝-A"), Some(&lineage_id)).await;
+    assert_eq!(ran["status"], "ok", "{ran}");
+    assert_eq!(ran["value"]["status"], "completed", "{ran}");
     running.shutdown().await;
 }

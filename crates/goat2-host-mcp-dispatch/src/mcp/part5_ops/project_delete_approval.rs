@@ -6,9 +6,7 @@ use std::collections::HashSet;
 use goat2_contracts::{
     ApprovalDecision, ApprovalOption, ItemId, LogEvent, Project, ProjectId, ProviderRequestKind,
     RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RunId, ThreadId,
-    TurnItem, TurnItemBody, TurnItemStatus,
-    limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS},
-    text::clamp_chars,
+    TurnItem, TurnItemBody, TurnItemStatus, limits::NEEDS_YOU_SUMMARY_MAX_CHARS, text::clamp_chars,
 };
 
 use crate::api::{Caller, ErrorCode, Handoff, NextCall, SurfaceResult};
@@ -170,20 +168,22 @@ pub(super) async fn ensure_project_delete_human_approval(
     );
     let thread_clause = if force && idle_thread_count > 0 {
         format!(
-            " This has force:true and will also delete {idle_thread_count} idle non-bot thread(s)."
+            "This has force:true and will also delete {idle_thread_count} idle non-bot thread(s). "
         )
     } else {
         String::new()
     };
-    let reason = clamp_chars(
+    let reason = host.approval_card_text(
         &format!(
-            "The agent wants to soft-delete project '{}' ({}, workspace '{}') via project.delete (clientRequestId '{}').{thread_clause} Approve: this exact single delete call only. Decline: refuse this delete.",
+            "The agent wants to soft-delete project '{}' ({}, workspace '{}') via project.delete (clientRequestId '{}').",
             project.title.as_str(),
             project.id,
             project.workspace_root.as_str(),
             client_request_id,
         ),
-        REQUEST_CONTEXT_MAX_CHARS,
+        &format!(
+            "{thread_clause}Approve: this exact single delete call only. Decline: refuse this delete."
+        ),
     );
     let handoff_title = format!(
         "Deleting project '{}' ({}) always requires a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer.",

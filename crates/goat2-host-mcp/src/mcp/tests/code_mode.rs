@@ -2873,7 +2873,7 @@ async fn code_run_host_side_rejects_task_create_and_thread_start_mode_wait_insid
         path: "task.create".to_owned(),
         fingerprint: "fp_host_guard".to_owned(),
         call_line: Some(1),
-        args_summary: None,
+        approval_args: None,
         completed_steps: Vec::new(),
         redacted_script: Arc::new(String::new()),
     };
@@ -3333,4 +3333,38 @@ async fn a_screen_call_without_a_label_marks_the_thread() {
     actions.lock().unwrap().action_count = 1;
     drop(reads);
     assert!(svc.saving_thread(&grant, "code.run").is_none());
+}
+
+/// A card that got no call when it was opened gets the whole one afterwards, while the agent and the call's row in the
+/// thread keep their short texts.
+#[tokio::test]
+async fn an_approval_attached_late_has_the_whole_call_too() {
+    let host = CodeModeMockHost::new();
+    host.require_approval_for_update
+        .store(true, Ordering::SeqCst);
+    let secret = "sk-secret1234567890abcdef1234567890";
+    let mut order: Vec<String> = (0..100).map(|n| format!("account-{n:03}")).collect();
+    order[90] = secret.to_owned();
+    let args = json!({ "instanceId": "claude", "accountOrder": order });
+    let code = format!("return await goat.call(\"provider.update\", {args});");
+    let svc = host.service();
+    let asked = run_code(&svc, host.grant("claude").unwrap(), json!({ "code": code })).await;
+    let SurfaceResult::NeedsHuman { cell_abort, .. } = asked else {
+        panic!("{asked:?}")
+    };
+    let agent = cell_abort.unwrap().blocked_call.args_summary.unwrap();
+    assert!(agent.len() <= 512 && agent.ends_with("… (truncated)"));
+
+    let attached = host.attached_approvals.lock().unwrap().clone();
+    let shown = attached[0].1.blocked_args_summary.clone().unwrap();
+    let read: Value = serde_json::from_str(&shown).unwrap();
+    order[90] = "[REDACTED]".to_owned();
+    assert_eq!(read["accountOrder"], json!(order));
+
+    let rows = host.finished_progress.lock().unwrap().clone();
+    let row = rows.iter().flat_map(|(_, calls, _)| calls).next().unwrap();
+    assert!(row.args_summary.as_ref().unwrap().chars().count() <= 160);
+    for text in [agent, shown, row.args_summary.clone().unwrap()] {
+        assert!(!text.contains("secret1234"));
+    }
 }

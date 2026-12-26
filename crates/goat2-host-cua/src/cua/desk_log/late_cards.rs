@@ -258,7 +258,8 @@ fn resolved(request_id: RequestId, outcome: RequestOutcome, text: String) -> Log
 }
 
 /// The "Allow GOAT foreground computer use?" card `computer_use.request({ foreground: true })`
-/// opens for `thread`'s `run` (moved from goat2-host-core's extra_dispatch), and its summary.
+/// opens for `thread`'s `run` (moved from goat2-host-core's extra_dispatch), and its summary. Only `purpose` is
+/// shortened when the card is too long, so its caller removes secrets from it first.
 pub fn foreground_card(
     thread: &ThreadId,
     run: &RunId,
@@ -268,23 +269,24 @@ pub fn foreground_card(
     expires_at: Option<String>,
 ) -> (RequestOpened, String) {
     use goat2_contracts::limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS};
-    use goat2_contracts::text::clamp_chars;
+    use goat2_contracts::text::{clamp_chars, words_before_tail};
     let summary = clamp_chars(
         "Allow GOAT foreground computer use?",
         NEEDS_YOU_SUMMARY_MAX_CHARS,
     );
-    let mut context = format!(
+    let words = format!(
         "GOAT's computer use wants temporary foreground desktop control for this run.\nPurpose: {purpose}"
     );
+    let mut scope = String::new();
     if let Some(m) = minutes {
-        context.push_str(&format!(
+        scope.push_str(&format!(
             "\nThis approval request expires in {m} minute(s)."
         ));
     }
-    context.push_str(
+    scope.push_str(
         "\nApprove: this run only (can bring windows to the front and use foreground input); if the run has ended, the run your answer starts. Decline: not in that run.",
     );
-    let clamped_context = clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS);
+    let context = words_before_tail(&words, &scope, REQUEST_CONTEXT_MAX_CHARS);
     let now = crate::util::now_rfc3339();
     let option = |decision, label: &str| goat2_contracts::ApprovalOption {
         decision,
@@ -309,7 +311,7 @@ pub fn foreground_card(
             request_id: id.clone(),
             request_kind: goat2_contracts::ProviderRequestKind::Permission,
             prompt: Some(summary.clone()),
-            reason: Some(clamped_context.clone()),
+            reason: Some(context.clone()),
             options: Some(vec![
                 option(goat2_contracts::ApprovalDecision::Accept, "Approve"),
                 option(goat2_contracts::ApprovalDecision::Decline, "Decline"),
@@ -329,7 +331,7 @@ pub fn foreground_card(
         item_id: None,
         kind: RequestKind::Approval,
         summary: summary.clone(),
-        context: Some(clamped_context),
+        context: Some(context),
         options: None,
         recommended: None,
         item,

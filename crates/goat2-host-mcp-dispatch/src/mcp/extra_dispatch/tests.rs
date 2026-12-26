@@ -62,7 +62,7 @@ fn sample_code_cell(
         path: path.to_owned(),
         fingerprint: fingerprint.to_owned(),
         call_line: Some(1),
-        args_summary: Some("{}".to_owned()),
+        approval_args: Some("{}".to_owned()),
         completed_steps: Vec::new(),
         redacted_script: Arc::new(format!("await goat.call({path:?}, {{}});")),
     }
@@ -5282,4 +5282,144 @@ async fn a_masked_command_refuses_the_whole_record_and_stores_nothing() {
     // The request id is still free, so the honest record goes through with it.
     let accepted = run(record("cargo test", "req-1")).await.unwrap();
     assert!(matches!(accepted, SurfaceResult::Ok { .. }), "{accepted:?}");
+}
+
+fn opened_card(host: &Host, thread: &ThreadId, id: &str) -> RequestOpened {
+    host.store()
+        .read_after(thread, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestOpened(o) if o.request_id.as_str() == id => Some(o),
+            _ => None,
+        })
+        .expect("the card")
+}
+
+/// Both texts of a card a person may read: the request's own and its item's.
+fn card_texts(card: &RequestOpened) -> Vec<String> {
+    let mut texts = vec![card.context.clone().unwrap()];
+    if let Some(TurnItemBody::ApprovalRequest { reason, .. }) = card.item.as_ref().map(|i| &i.body)
+    {
+        texts.push(reason.clone().unwrap());
+    }
+    texts
+}
+
+fn assert_scope_stays(card: &RequestOpened, scope: &str) {
+    for text in card_texts(card) {
+        assert!(text.ends_with(scope), "{scope:?} is gone");
+        assert!(text.contains('…'), "nothing says that the text was cut");
+        assert!(text.chars().count() <= REQUEST_CONTEXT_MAX_CHARS);
+        assert!(!text.contains("abcdefgh"), "part of a secret came through");
+    }
+}
+
+/// Words of an agent that alone fill a card, with a secret where they are cut.
+fn long_words() -> Vec<String> {
+    (3_600..3_760)
+        .step_by(20)
+        .map(|n| {
+            format!(
+                "{} sk-abcdefgh12345678abcdefgh12345678 {}",
+                "가".repeat(n),
+                "나".repeat(4_000)
+            )
+        })
+        .collect()
+}
+
+/// However long an agent's purpose is, both computer use cards still say what Approve covers.
+#[tokio::test]
+async fn a_long_purpose_never_pushes_out_what_approve_covers() {
+    let once = "Approve: this exact single call only. Decline: not in this run.";
+    let run = "Approve: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.";
+    let foreground = "Approve: this run only (can bring windows to the front and use foreground input); if the run has ended, the run your answer starts. Decline: not in that run.";
+    let (host, codex, dir) = make_host_with_desk(Some(Arc::new(HostDesk::default()))).await;
+    let cwd = dir.path().display().to_string();
+    let mode = RuntimeMode::ApprovalRequired;
+    let (tid, caller) = start_thread_with_mode(&host, &codex, "cua-long", &cwd, mode).await;
+    for (n, purpose) in long_words().into_iter().enumerate() {
+        for (in_cell, args, scope) in [
+            (
+                false,
+                json!({"purpose": purpose, "apps": ["com.apple.TextEdit"], "minutes": 5}),
+                run,
+            ),
+            (
+                true,
+                json!({"purpose": purpose, "apps": ["com.apple.Safari"], "minutes": 5}),
+                once,
+            ),
+            (
+                false,
+                json!({"purpose": purpose, "foreground": true, "minutes": 5}),
+                foreground,
+            ),
+        ] {
+            let ask = handle_host(&host, &caller, "computer_use.request", args);
+            let asked = if in_cell {
+                let cell = sample_code_cell("computer_use.request", 0, "long");
+                crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+                    .scope(cell, ask)
+                    .await
+            } else {
+                ask.await
+            };
+            let Some(SurfaceResult::NeedsHuman { handoff, .. }) = asked else {
+                panic!("{asked:?}")
+            };
+            let card = opened_card(&host, &tid, &handoff.handoff_id);
+            assert_scope_stays(&card, scope);
+            assert!(card.context.unwrap().contains("expires in 5 minute(s)."));
+            let key = format!("long-{n}-{in_cell}-{}", scope.len());
+            resolve_approval(
+                &host,
+                &tid,
+                &handoff.handoff_id,
+                RequestOutcome::Cancel,
+                &key,
+            )
+            .await;
+        }
+    }
+}
+
+/// The same for the gates whose cards name what an agent asked for before they say what Approve covers.
+#[tokio::test]
+async fn a_long_detail_never_pushes_out_what_approve_covers() {
+    let once = "Approve: this exact single call only. Decline: not in this run.";
+    let (host, codex, dir) = make_host().await;
+    let cwd = dir.path().display().to_string();
+    let mode = RuntimeMode::ApprovalRequired;
+    let (tid, caller) = start_thread_with_mode(&host, &codex, "gate-long", &cwd, mode).await;
+    for (n, detail) in long_words().into_iter().enumerate() {
+        let policy = ExtraWritePolicy {
+            scope: format!("test.long:{n}"),
+            allow_session: false,
+            summary: "Open a pull request?".into(),
+            detail: detail.clone(),
+            handoff_title: "Ask".into(),
+        };
+        let asked =
+            extra_write_standing_or_open(&host, &tid, &caller.run_id, &policy, None).unwrap();
+        let ExtraWriteStanding::Pending(id) = asked else {
+            panic!("{asked:?}")
+        };
+        assert_scope_stays(&opened_card(&host, &tid, id.as_str()), once);
+
+        let target = format!("sha:{n}\n{detail}");
+        let asked = crate::control::gate::fence_and_authorize_write(
+            &host,
+            &caller,
+            "workflow.run",
+            Some(&target),
+        )
+        .await
+        .map(|_| ());
+        let Err(SurfaceResult::NeedsHuman { handoff, .. }) = asked else {
+            panic!("{asked:?}")
+        };
+        assert_scope_stays(&opened_card(&host, &tid, &handoff.handoff_id), once);
+    }
 }

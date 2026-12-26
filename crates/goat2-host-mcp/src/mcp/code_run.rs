@@ -25,8 +25,7 @@ use crate::screen::goat_port::{
     CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
 };
 use crate::screen::journal::{
-    CellJournalStore, MAX_ARGS_SUMMARY_BYTES, canonical_json, redact_preserving_lines,
-    step_fingerprint, truncate_args_summary,
+    CellJournalStore, approval_args, redact_preserving_lines, redacted_args, step_fingerprint,
 };
 use crate::screen::supervisor::SupervisorError;
 
@@ -218,7 +217,7 @@ impl ServiceGoatCallPort {
     }
 
     fn format_inner_args_summary(&self, args: &Value) -> Option<String> {
-        let raw = canonical_json(args);
+        let raw = redacted_args(args, |s| self.redact_text(s));
         if raw == "{}" || raw == "null" || raw.trim().is_empty() {
             return None;
         }
@@ -462,12 +461,7 @@ impl GoatCallPort for ServiceGoatCallPort {
             let fingerprint = meta
                 .fingerprint
                 .unwrap_or_else(|| step_fingerprint(canonical_path, &args));
-            let raw_args = canonical_json(&args);
-            let redacted_args = self.redact_text(&raw_args);
-            let args_summary = Some(truncate_args_summary(
-                &redacted_args,
-                MAX_ARGS_SUMMARY_BYTES,
-            ));
+            let approval_args = approval_args(&args, |s| self.redact_text(s));
 
             // Inject host-authoritative lineageId idempotency key when the target accepts
             // `clientRequestId` and the script did not supply one.
@@ -507,7 +501,7 @@ impl GoatCallPort for ServiceGoatCallPort {
                 path: canonical_path.to_owned(),
                 fingerprint,
                 call_line: meta.call_line,
-                args_summary,
+                approval_args: Some(approval_args),
                 completed_steps,
                 redacted_script: self.redacted_script.clone(),
             };
@@ -974,7 +968,9 @@ pub(super) async fn execute_code_run(
                 blocked_step: abort.blocked_step,
                 blocked_path: abort.blocked_path.clone(),
                 blocked_line: abort.blocked_line,
-                blocked_args_summary: abort.cell_abort.blocked_call.args_summary.clone(),
+                blocked_args_summary: Some(approval_args(&abort.blocked_args, |s| {
+                    service.host.redact_text(s)
+                })),
                 completed_steps: abort.completed_steps.clone(),
                 script_blob_id,
             };

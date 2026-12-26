@@ -275,7 +275,7 @@ fn policy(path: &str, step: &CloudStep) -> (ExtraWriteAsk, ExtraWritePolicy) {
         scope,
         allow_session: shared,
         summary: summary.to_owned(),
-        detail: clamp_chars(&detail, REQUEST_CONTEXT_MAX_CHARS),
+        detail,
         handoff_title: format!(
             "This needs a person's approval for {path}. GOAT asked them on the needs-you card; call again with the same arguments once they answer."
         ),

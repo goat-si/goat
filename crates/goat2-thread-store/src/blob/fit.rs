@@ -8,6 +8,7 @@
 //! kinds are exhaustive, so a new kind has to decide here.
 
 use super::*;
+use goat2_contracts::text::CUT_MARK;
 
 /// Room on an item's line for what is added after it is measured: seq, time and blob references.
 const LINE_ROOM: usize = 2048;
@@ -130,6 +131,9 @@ pub(crate) fn fit_event(event: &mut LogEvent) -> Result<()> {
         return Ok(());
     }
     cut_event(event, REDACT);
+    if fit_blocked_args(event)? {
+        return Ok(());
+    }
     for keep in TRIES {
         let mut cut = event.clone();
         if !cut_event(&mut cut, keep) {
@@ -147,6 +151,49 @@ pub(crate) fn fit_event(event: &mut LogEvent) -> Result<()> {
         "{} event is {size} bytes",
         event.type_tag()
     )))
+}
+
+/// Least room worth giving a blocked call's arguments before the rest of its card gives way too.
+const BLOCKED_ARGS_MIN: usize = 2 * 1024;
+
+/// Fit an approval of a script's call by its arguments alone, so the card's own words stay whole. True when it fits.
+fn fit_blocked_args(event: &mut LogEvent) -> Result<bool> {
+    let size = encoded_len(event)?;
+    let LogEvent::RequestOpened(e) = event else {
+        return Ok(false);
+    };
+    let Some(args) = (e.code_cell_approval.as_mut()).and_then(|c| c.blocked_args_summary.as_mut())
+    else {
+        return Ok(size <= ITEM_MAX);
+    };
+    let room = (encoded_len(args)? + ITEM_MAX).saturating_sub(size);
+    if size > ITEM_MAX {
+        if room < BLOCKED_ARGS_MIN {
+            return Ok(false);
+        }
+        cut_with_mark(args, room);
+    }
+    Ok(encoded_len(event)? <= ITEM_MAX)
+}
+
+/// Cut text so that it takes at most room bytes as a JSON string, and end it with [CUT_MARK].
+fn cut_with_mark(text: &mut String, room: usize) {
+    let whole = text.strip_suffix(CUT_MARK).unwrap_or(text);
+    let mut left = room.saturating_sub(CUT_MARK.len() + 2);
+    let mut end = 0;
+    for c in whole.chars() {
+        let takes = match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => c.len_utf8(),
+        };
+        if takes > left {
+            break;
+        }
+        left -= takes;
+        end += c.len_utf8();
+    }
+    *text = format!("{}{CUT_MARK}", &whole[..end]);
 }
 
 /// Cut the event's own texts. False for a kind whose content is never cut.
@@ -174,7 +221,12 @@ fn cut_event(event: &mut LogEvent, keep: Keep) -> bool {
                 cut_item(item, keep);
             }
             if let Some(cell) = &mut e.code_cell_approval {
-                opt(&mut cell.blocked_args_summary, keep);
+                match &mut cell.blocked_args_summary {
+                    Some(args) if !keep.redact && args.len() > keep.text => {
+                        cut_with_mark(args, keep.text);
+                    }
+                    args => opt(args, keep),
+                }
             }
         }
         LogEvent::RequestResolved(e) => {

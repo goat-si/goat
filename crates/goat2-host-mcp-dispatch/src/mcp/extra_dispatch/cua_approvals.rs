@@ -398,25 +398,30 @@ pub(super) fn build_cua_approval_request_opened(
     active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
 ) -> (RequestOpened, String) {
     let summary = clamp_chars(&cua_app_title(app), NEEDS_YOU_SUMMARY_MAX_CHARS);
-    let mut context = format!(
+    let mut words = format!(
         "GOAT's computer use wants to read and control {} for this conversation.",
         crate::cua::app_names::app_name_with_id(&app.app)
     );
     if let Some(p) = purpose {
-        context.push_str(&format!("\nPurpose: {p}"));
+        words.push_str(&format!("\nPurpose: {}", host.redact_card_words(p)));
     }
+    let mut scope = String::new();
     if let Some(m) = minutes {
-        context.push_str(&format!(
+        scope.push_str(&format!(
             "\nThis approval request expires in {m} minute(s)."
         ));
     }
     let code_cell_approval = active_code_cell
         .map(|ctx| Box::new(host.code_cell_approval_for_request(&caller.thread_id, &id, ctx)));
+    scope.push_str(if code_cell_approval.is_some() {
+        "\nApprove: this exact single call only. Decline: not in this run."
+    } else {
+        "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run."
+    });
+    let context = words_before_tail(&words, &scope, REQUEST_CONTEXT_MAX_CHARS);
     let item = if code_cell_approval.is_some() {
         // Inside `goat_run`, CUA approvals are strictly scoped per-request/per-target and never
         // offer session-wide `AcceptForSession` escalation.
-        context.push_str("\nApprove: this exact single call only. Decline: not in this run.");
-        let clamped_context = clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS);
         let now = crate::util::now_rfc3339();
         Some(Box::new(TurnItem {
             id: ItemId::new(id.to_string()),
@@ -436,7 +441,7 @@ pub(super) fn build_cua_approval_request_opened(
                 request_id: id.clone(),
                 request_kind: ProviderRequestKind::Permission,
                 prompt: Some(summary.clone()),
-                reason: Some(clamped_context.clone()),
+                reason: Some(context.clone()),
                 options: Some(vec![
                     ApprovalOption {
                         decision: ApprovalDecision::Accept,
@@ -453,12 +458,8 @@ pub(super) fn build_cua_approval_request_opened(
             },
         }))
     } else {
-        context.push_str(
-            "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
-        );
         None
     };
-    let clamped_context = clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS);
     let opened = RequestOpened {
         response_mode: None,
         restart_questions: None,
@@ -471,7 +472,7 @@ pub(super) fn build_cua_approval_request_opened(
         item_id: None,
         kind: RequestKind::Approval,
         summary: summary.clone(),
-        context: Some(clamped_context),
+        context: Some(context),
         options: None,
         recommended: None,
         item,

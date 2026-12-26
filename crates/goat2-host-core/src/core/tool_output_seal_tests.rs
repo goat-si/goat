@@ -817,3 +817,44 @@ async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_bas
         "undo ref must be deleted unconditionally when t1's new turn starts"
     );
 }
+
+/// The arguments a person allows are approval text like the rest of the card: a value that became live after the call was
+/// written down is still removed before the card is stored.
+#[test]
+fn a_late_value_leaves_a_blocked_calls_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path());
+    let mut opened: goat2_contracts::RequestOpened = serde_json::from_value(serde_json::json!({
+        "requestId": "q", "kind": "approval", "summary": "Allow?",
+        "codeCellApproval": {
+            "cellId": "c", "lineageId": "l", "blockedStep": 0, "blockedPath": "schedule.create",
+            "blockedArgsSummary": format!("{{\"prompt\":\"{} {SECRET}\"}}", "가".repeat(400)),
+        },
+    }))
+    .unwrap();
+    opened.origin = Some(goat2_contracts::RequestOrigin::Engine);
+    let mut events = vec![LogEvent::RequestOpened(opened)];
+    let _live = host.register_approval_value(SECRET).unwrap();
+    host.redact_approval_events(&mut events);
+    let text = serde_json::to_string(&events).unwrap();
+    assert!(
+        !text.contains(SECRET) && text.contains("[REDACTED]"),
+        "{text}"
+    );
+}
+
+/// What Approve covers stays on a card also when removing a live value makes the text before it longer.
+#[test]
+fn a_cards_scope_stays_when_a_removed_value_makes_it_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path());
+    let _live = host.register_approval_value("k9!").unwrap();
+    let scope = "Approve: this exact single call only.";
+    assert_eq!(
+        host.approval_card_text("Opens k9! now.", scope),
+        format!("Opens [REDACTED] now. {scope}")
+    );
+    let text = host.approval_card_text(&"k9! ".repeat(980), scope);
+    assert!(text.ends_with(&format!("… {scope}")) && !text.contains("k9!"));
+    assert_eq!(text.chars().count(), 4000);
+}

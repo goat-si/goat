@@ -988,3 +988,67 @@ fn a_shared_folder_gets_a_rollback_journal() {
         CellJournalStore::open(&dir.join("cells.sqlite")).unwrap();
     });
 }
+
+fn redact(text: &str) -> String {
+    let text = text.replace("quoted\"live-value", "[REDACTED]");
+    crate::secrets::redact::redact_text(&text)
+}
+
+/// JSON hides these from the rules: a quote in a registered value, the line break before a header, and a list, whose
+/// field name stands before none of its values.
+#[test]
+fn a_calls_arguments_lose_secrets_that_json_would_hide() {
+    let args = json!({
+        "z": "the last field",
+        "body": "first line\nAuthorization: Digest header-value-5512\nlast line",
+        "deep": [{"note": "uses quoted\"live-value here"}],
+        "tokens": ["plain-one", ["plain-two"], 4711],
+        "apiKey": "plain-three",
+        "session": {"title": "일정"},
+        "includeSession": true,
+    });
+    let text = redacted_args(&args, redact);
+    for secret in ["5512", "live-value", "plain-", "4711"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    let read: Value = serde_json::from_str(&text).unwrap();
+    let body = read["body"].as_str().unwrap();
+    assert!(body.starts_with("first line\nAuthorization:") && body.ends_with("\nlast line"));
+    // What is no secret stays readable: the person decides by it.
+    assert_eq!(read["session"], json!({"title": "일정"}));
+    assert_eq!(read["includeSession"], json!(true));
+    assert_eq!(read["z"], "the last field");
+    assert_eq!(redacted_args(&json!({}), redact), "{}");
+}
+
+/// Secrets go first and the cut comes second, wherever it falls, and it never splits a Korean character.
+#[test]
+fn an_approvals_arguments_are_cut_last_and_say_so() {
+    let mark = "… (truncated)";
+    let fits = json!({"prompt": "가".repeat(5_000)});
+    assert_eq!(approval_args(&fits, redact), canonical_json(&fits));
+    for before in 5_420..5_470 {
+        let secret = "sk-abcdefgh12345678abcdefgh12345678";
+        let prompt = format!("{} {secret} {}", "가".repeat(before), "나".repeat(9_000));
+        let text = approval_args(&json!({ "prompt": prompt }), redact);
+        assert!(text.len() <= MAX_APPROVAL_ARGS_BYTES && text.len() > MAX_APPROVAL_ARGS_BYTES - 4);
+        assert!(
+            text.ends_with(mark) && !text.contains("abcdefgh"),
+            "{before}"
+        );
+    }
+}
+
+/// What a person cannot see any more still makes it another call, so one answer never covers both.
+#[test]
+fn calls_that_differ_behind_the_cut_are_different_calls() {
+    let call = |end: &str| json!({"prompt": format!("{}{end}", "가".repeat(20_000))});
+    assert_eq!(
+        approval_args(&call("A"), redact),
+        approval_args(&call("B"), redact)
+    );
+    assert_ne!(
+        step_fingerprint("schedule.create", &call("A")),
+        step_fingerprint("schedule.create", &call("B"))
+    );
+}

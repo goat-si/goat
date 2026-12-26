@@ -322,7 +322,7 @@ pub(super) async fn handle_computer_use_foreground_request(
             &caller.thread_id,
             &caller.run_id,
             id.clone(),
-            &purpose,
+            &host.redact_card_words(&purpose),
             minutes,
             expires_at.clone(),
         );

@@ -404,3 +404,104 @@ fn a_whole_item_is_packed_and_read_back() {
     let kept: TurnItem = serde_json::from_slice(&store.read_blob(&t, &full).unwrap()).unwrap();
     assert!(matches!(kept.body, TurnItemBody::CommandExecution { input, .. } if input == command));
 }
+
+/// An approval of a script's call whose card has as much text as it may, in Korean, and all 128 completed steps.
+fn blocked_call(args: &str, words: usize, steps: usize) -> LogEvent {
+    let LogEvent::RequestOpened(mut asked) = request("q1", Some("r1"), RequestKind::Approval)
+    else {
+        unreachable!()
+    };
+    let context = "가".repeat(words);
+    let steps: Vec<Value> = (0..steps)
+        .map(|n| {
+            json!({"stepIndex":n,"path":"environment.settings_update","status":"completed",
+                "key":format!("codecell:lin_{}:step:{n}", "0".repeat(32))})
+        })
+        .collect();
+    asked.code_cell_approval = Some(
+        serde_json::from_value(json!({
+            "cellId":"cell","lineageId":"lin","blockedStep":steps.len(),"blockedPath":"schedule.create",
+            "blockedArgsSummary":args,"completedSteps":steps,
+        }))
+        .unwrap(),
+    );
+    let LogEvent::ItemCompleted(inner) = item(
+        "r1",
+        "inner",
+        json!({"type":"approval_request","requestId":"q1","requestKind":"permission",
+            "prompt":"Allow?","reason":context}),
+    ) else {
+        unreachable!()
+    };
+    asked.item = Some(Box::new(inner.item));
+    asked.context = Some(context);
+    LogEvent::RequestOpened(asked)
+}
+
+fn logged_request(store: &goat2_thread_store::Store, t: &ThreadId) -> RequestOpened {
+    let lines = store.read_after(t, 0).unwrap();
+    lines
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestOpened(r) => Some(r),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// What a person allows is not shortened while there is room, and says so where it is: the arguments end with the mark the
+/// apps look for, and the card's own words stay whole.
+#[test]
+fn a_blocked_calls_arguments_give_way_with_their_mark_and_the_card_stays_whole() {
+    // JSON in a JSON line at its worst: nearly every character gains a backslash.
+    let args = format!("{{\"a\":\"{}\"}}", "\\\"".repeat(8 * 1024 - 8));
+    assert!((16 * 1024 - 16..=16 * 1024).contains(&args.len()));
+
+    let (dir, store, t) = running_thread();
+    store
+        .append(&t, vec![blocked_call(&args, 1000, 16)])
+        .unwrap();
+    assert_lines_fit(dir.path());
+    let whole = logged_request(&store, &t).code_cell_approval.unwrap();
+    assert_eq!(whole.blocked_args_summary.as_deref(), Some(args.as_str()));
+
+    let (dir, store, t) = running_thread();
+    store
+        .append(&t, vec![blocked_call(&args, 4000, 128)])
+        .unwrap();
+    assert_lines_fit(dir.path());
+    let asked = logged_request(&store, &t);
+    assert_eq!(asked.context, Some("가".repeat(4000)));
+    let TurnItemBody::ApprovalRequest { reason, .. } = asked.item.unwrap().body else {
+        unreachable!()
+    };
+    assert_eq!(reason, Some("가".repeat(4000)));
+    let cell = asked.code_cell_approval.unwrap();
+    assert_eq!(cell.completed_steps.len(), 128);
+    let cut = cell.blocked_args_summary.unwrap();
+    let kept = cut.strip_suffix("… (truncated)").expect("the mark");
+    assert!(
+        args.starts_with(kept) && kept.len() > 4 * 1024,
+        "{}",
+        kept.len()
+    );
+}
+
+/// The mark also ends arguments that arrive too long, cut between Korean characters, with their secrets removed first.
+#[test]
+fn a_blocked_calls_oversized_arguments_keep_no_part_of_a_secret() {
+    let secret = "Authorization: Bearer abcdefgh12345678ijkl";
+    for before in 9_990..10_010 {
+        let (dir, store, t) = running_thread();
+        let args = format!("{}\n{secret}\n{}", "가".repeat(before), "나".repeat(40_000));
+        store.append(&t, vec![blocked_call(&args, 10, 1)]).unwrap();
+        assert_lines_fit(dir.path());
+        assert!(!log_text(dir.path(), "t").contains("abcdefgh"));
+        let cell = logged_request(&store, &t).code_cell_approval.unwrap();
+        assert!(
+            cell.blocked_args_summary
+                .unwrap()
+                .ends_with("… (truncated)")
+        );
+    }
+}

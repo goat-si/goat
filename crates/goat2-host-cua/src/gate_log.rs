@@ -227,7 +227,7 @@ pub fn slim_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::In
 }
 
 /// A request as the readers match on it: id, run, kind, origin, the app it names and whether it
-/// is a code-cell approval; the person-facing text and payloads dropped.
+/// is a code-cell approval, and of which call; the person-facing text and payloads dropped.
 pub fn slim_opened(opened: &goat2_contracts::RequestOpened) -> goat2_contracts::RequestOpened {
     let mut opened = opened.clone();
     opened.item = None;
@@ -239,6 +239,10 @@ pub fn slim_opened(opened: &goat2_contracts::RequestOpened) -> goat2_contracts::
     opened.opened_at = None;
     opened.secret = None;
     opened.handoff = None;
+    if let Some(cell) = &mut opened.code_cell_approval {
+        cell.blocked_args_summary = None;
+        cell.completed_steps = Vec::new();
+    }
     opened
 }
 
@@ -933,5 +937,33 @@ pub mod fixture {
         let viewed = decide(&view.events.iter().collect::<Vec<_>>());
         let all: Vec<&LogEvent> = whole.iter().map(|l| &l.event).collect();
         (viewed, decide(&all), view.held())
+    }
+}
+
+#[cfg(test)]
+mod slim_tests {
+    use super::fixture::opened;
+    use super::*;
+    use goat2_contracts::RequestId;
+
+    /// The gates look at which call a card was for. Its arguments and finished steps are for the person, so the view, which
+    /// stays in memory, does not hold them.
+    #[test]
+    fn a_kept_request_names_its_call_without_the_arguments() {
+        let LogEvent::RequestOpened(mut asked) = opened(&RequestId::new("q"), "r") else {
+            unreachable!()
+        };
+        asked.code_cell_approval = Some(
+            serde_json::from_value(serde_json::json!({
+                "cellId": "c", "lineageId": "l", "blockedStep": 1, "blockedPath": "terminal.list",
+                "blockedArgsSummary": "{}",
+                "completedSteps": [{"stepIndex": 0, "path": "a.b", "status": "completed"}],
+            }))
+            .unwrap(),
+        );
+        let cell = slim_opened(&asked).code_cell_approval.unwrap();
+        assert_eq!(cell.blocked_path, "terminal.list");
+        assert_eq!(cell.blocked_args_summary, None);
+        assert!(cell.completed_steps.is_empty());
     }
 }

@@ -19,7 +19,14 @@ const MAX_LINEAGES: usize = 256;
 const DEFAULT_JOURNAL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const APPROVAL_GRACE_TTL: Duration = Duration::from_secs(60 * 60);
 pub const MAX_RECENT_KEYS: usize = 3;
+/// The arguments of a blocked call as the journal keeps them and the agent gets them. A person allows a call by
+/// [approval_args], which has more room.
 pub const MAX_ARGS_SUMMARY_BYTES: usize = 512;
+/// The arguments of a blocked call on its approval card. The card is one log line, at most 64 KB
+/// ([goat2_contracts::limits::BLOB_THRESHOLD_BYTES]). JSON inside that JSON at most doubles, as each `"` and `\`
+/// gains a `\`, so this takes at most half of the line. The other half holds the card's own words, which it carries
+/// twice, and the completed steps of a cell. Where those need more, the store shortens these arguments first.
+pub const MAX_APPROVAL_ARGS_BYTES: usize = 16 * 1024;
 pub const KV_MAX_KEY_BYTES: usize = 128;
 pub const KV_MAX_VALUE_BYTES: usize = 16 * 1024;
 pub const KV_MAX_ENTRIES_PER_THREAD: usize = 64;
@@ -147,6 +154,43 @@ pub fn canonical_json(value: &Value) -> String {
     serde_json::to_string(&sort_value(value)).unwrap_or_else(|_| "null".to_owned())
 }
 
+/// A call's arguments as [canonical_json] without their secrets, which `redact` (the host's redactor) removes. JSON
+/// escapes a quote or a line break, and an escaped secret looks like none, so each string is read as it is first. The
+/// whole text is read after that, because some rules need the name of the field a value belongs to.
+pub fn redacted_args(args: &Value, redact: impl Fn(&str) -> String) -> String {
+    use crate::secrets::redact::{insert_apart, is_secret_name, replacement};
+    fn clean(value: &mut Value, in_secret_list: bool, redact: &dyn Fn(&str) -> String) {
+        match value {
+            Value::String(_) | Value::Number(_) if in_secret_list => {
+                *value = Value::from(replacement());
+            }
+            Value::String(text) => *text = redact(text),
+            Value::Array(items) => {
+                for item in items {
+                    clean(item, in_secret_list, redact);
+                }
+            }
+            Value::Object(fields) => {
+                for (name, mut field) in std::mem::take(fields) {
+                    let secret_list = field.is_array() && is_secret_name(&name);
+                    clean(&mut field, secret_list, redact);
+                    insert_apart(fields, redact(&name), field);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut args = args.clone();
+    clean(&mut args, false, &redact);
+    redact(&canonical_json(&args))
+}
+
+/// The arguments a person allows a blocked call by: without secrets, and only then shortened to
+/// [MAX_APPROVAL_ARGS_BYTES], with the mark the apps look for.
+pub fn approval_args(args: &Value, redact: impl Fn(&str) -> String) -> String {
+    truncate_args_summary(&redacted_args(args, redact), MAX_APPROVAL_ARGS_BYTES)
+}
+
 /// Stable hex SHA-256 fingerprint of `(path, canonical_json(args))`.
 pub fn step_fingerprint(path: &str, args: &Value) -> String {
     let mut hasher = Sha256::new();
@@ -200,7 +244,7 @@ pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
 /// Truncate redacted tool argument summaries to at most `max_bytes` UTF-8 bytes with an explicit
 /// `"… (truncated)"` marker so reviewers always know fields were omitted.
 pub fn truncate_args_summary(text: &str, max_bytes: usize) -> String {
-    truncate_utf8_with_suffix(text, max_bytes, "… (truncated)")
+    truncate_utf8_with_suffix(text, max_bytes, goat2_contracts::text::CUT_MARK)
 }
 
 /// Outcome of consulting `CellJournalStore` before executing step `step_index`.

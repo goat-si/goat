@@ -262,14 +262,14 @@ impl CellState<'_> {
                 let possibly_landed_call_ids: Vec<u64> =
                     landed.lock().unwrap().iter().copied().collect();
                 let blocked_step = done.step_index.unwrap_or(0);
-                let raw_args_summary = screen::journal::canonical_json(&done.args);
+                let args = screen::journal::redacted_args(&done.args, |s| ctx.port.redact_text(s));
                 let cell_abort = ctx.journal.abort_summary(
                     thread,
                     &ctx.lineage_id,
                     blocked_step,
                     &done.path,
                     done.line,
-                    Some(&raw_args_summary),
+                    Some(&args),
                     possibly_landed_call_ids,
                     |s| ctx.port.redact_text(s),
                 );

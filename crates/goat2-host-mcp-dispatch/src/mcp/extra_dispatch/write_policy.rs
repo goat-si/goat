@@ -294,7 +294,7 @@ pub(super) fn extra_write_standing_or_open(
     } else {
         "No person started this run, so an approval counts for this run only. Decline: not in this run."
     };
-    let reason = format!("{} {choices}", policy.detail);
+    let reason = host.approval_card_text(&policy.detail, choices);
     let mut options = vec![ApprovalOption {
         decision: ApprovalDecision::Accept,
         label: "Approve".to_owned(),

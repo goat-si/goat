@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use goat2_contracts::limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS};
-use goat2_contracts::text::clamp_chars;
+use goat2_contracts::text::{clamp_chars, words_before_tail};
 use goat2_contracts::{
     ApprovalDecision, ApprovalOption, ComputerUseApp, InputSource, ItemCompleted, ItemId, LogEvent,
     ProviderRequestKind, PullRequestState, PullRequestSummary, RequestId, RequestKind,
