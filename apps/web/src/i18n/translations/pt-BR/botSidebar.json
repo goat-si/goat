@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "Conexões de apps",
   "botSidebar.appConnectionsNeedsLogin": "Conexões de apps. Um app precisa que você entre de novo.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "Um app precisa que você entre de novo.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.archiveAction": "Arquivar bot",
   "botSidebar.archiveDetail": "Interrompe o trabalho atual e as mensagens na fila, e pausa as rotinas. A conversa e as notas são mantidas.",
   "botSidebar.archiveFailed": "Não foi possível arquivar o bot",

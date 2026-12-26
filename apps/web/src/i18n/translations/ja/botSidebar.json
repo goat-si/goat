@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "アプリ連携",
   "botSidebar.appConnectionsNeedsLogin": "アプリ連携。再ログインが必要なアプリがあります。",
+  "botSidebar.appConnectionsNeedsLoginDetail": "再ログインが必要なアプリがあります。",
+  "botSidebar.appConnectionsShort": "アプリ",
   "botSidebar.archiveAction": "ボットをアーカイブ",
   "botSidebar.archiveDetail": "現在の作業と待機中のメッセージを停止し、ルーティンを一時停止します。会話とメモは残ります。",
   "botSidebar.archiveFailed": "ボットをアーカイブできませんでした",

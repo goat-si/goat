@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "Conexiones de apps",
   "botSidebar.appConnectionsNeedsLogin": "Conexiones de apps. Una app necesita que vuelvas a iniciar sesión.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "Una app necesita que vuelvas a iniciar sesión.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.archiveAction": "Archivar bot",
   "botSidebar.archiveDetail": "Detiene el trabajo actual y los mensajes en cola, y pausa las rutinas. La conversación y las notas se conservan.",
   "botSidebar.archiveFailed": "No se pudo archivar el bot",

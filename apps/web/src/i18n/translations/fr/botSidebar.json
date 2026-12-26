@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "Connexions d’apps",
   "botSidebar.appConnectionsNeedsLogin": "Connexions d’apps. Une app vous demande de vous reconnecter.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "Une app vous demande de vous reconnecter.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.archiveAction": "Archiver le bot",
   "botSidebar.archiveDetail": "Arrête le travail en cours et les messages en attente, puis suspend les routines. La conversation et les notes sont conservées.",
   "botSidebar.archiveFailed": "Impossible d’archiver le bot",

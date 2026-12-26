@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "App-Verbindungen",
   "botSidebar.appConnectionsNeedsLogin": "App-Verbindungen. Bei einer App musst du dich neu anmelden.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "Bei einer App musst du dich neu anmelden.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.archiveAction": "Bot archivieren",
   "botSidebar.archiveDetail": "Beendet laufende Arbeiten und ausstehende Nachrichten und pausiert Routinen. Unterhaltung und Notizen bleiben erhalten.",
   "botSidebar.archiveFailed": "Bot konnte nicht archiviert werden",

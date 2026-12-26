@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "应用连接",
   "botSidebar.appConnectionsNeedsLogin": "应用连接。有应用需要重新登录。",
+  "botSidebar.appConnectionsNeedsLoginDetail": "有应用需要重新登录。",
+  "botSidebar.appConnectionsShort": "应用",
   "botSidebar.archiveAction": "归档机器人",
   "botSidebar.archiveDetail": "停止当前工作和排队中的消息，并暂停例行任务。对话和笔记会保留。",
   "botSidebar.archiveFailed": "无法归档机器人",

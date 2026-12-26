@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "App connections",
   "botSidebar.appConnectionsNeedsLogin": "App connections. An app needs you to sign in again.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "An app needs you to sign in again.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.archiveAction": "Archive bot",
   "botSidebar.archiveDetail": "Stops current work and queued messages, pauses routines. Conversation and notes stay.",
   "botSidebar.archiveFailed": "Couldn't archive bot",

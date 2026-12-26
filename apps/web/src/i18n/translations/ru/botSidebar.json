@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "Подключения приложений",
   "botSidebar.appConnectionsNeedsLogin": "Подключения приложений. В одном приложении нужно войти снова.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "В одном приложении нужно войти снова.",
+  "botSidebar.appConnectionsShort": "Прил.",
   "botSidebar.archiveAction": "Архивировать бота",
   "botSidebar.archiveDetail": "Останавливает текущую работу и сообщения в очереди, а также приостанавливает рутины. Разговор и заметки сохраняются.",
   "botSidebar.archiveFailed": "Не удалось архивировать бота",
