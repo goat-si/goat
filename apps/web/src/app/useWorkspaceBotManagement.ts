@@ -106,7 +106,7 @@ export function useWorkspaceBotManagement({
       const operation = lifecycleOperations.current.get(key);
       if (operation?.commandConfirmed && returnToAfterArchive.current.has(key) && isLifecycleOmission(rows.find((candidate) => candidate.botId === target.botId && rowMachineKey(candidate) === machineKey(target.machine)))) {
         archiveObserved.current.add(key);
-        operation.archiveRows = rows;
+        lifecycleOperations.current.set(key, { ...operation, archiveRows: rows });
       }
     }
   }, [rows]);
@@ -115,14 +115,16 @@ export function useWorkspaceBotManagement({
       if (!operation.shouldReturn || !operation.commandConfirmed || !operation.restoreSucceeded) continue;
       const row = rows.find((candidate) => candidate.botId === operation.botId && rowMachineKey(candidate) === machineKey(operation.machine));
       if (!isRestoredRow(row)) continue;
-      if (!operation.restoreReady) {
+      let activeOperation = operation;
+      if (!activeOperation.restoreReady) {
         const before = archiveBeforeRoster.current.get(key);
-        const signatureChanged = Boolean(before && rowSignatureFor(rows, operation.botId, operation.machine) !== before);
+        const signatureChanged = Boolean(before && rowSignatureFor(rows, activeOperation.botId, activeOperation.machine) !== before);
         const crossedArchiveState = archiveObserved.current.has(key) && operation.archiveRows !== rows;
         if (!signatureChanged && !crossedArchiveState) continue;
-        operation.restoreReady = true;
+        activeOperation = { ...activeOperation, restoreReady: true };
+        lifecycleOperations.current.set(key, activeOperation);
       }
-      if (modeRef.current !== "bots" || operation.originMode !== "bots") {
+      if (modeRef.current !== "bots" || activeOperation.originMode !== "bots") {
         lifecycleOperations.current.delete(key);
         returnToAfterArchive.current.delete(key);
         archiveTargets.current.delete(key);
@@ -130,7 +132,7 @@ export function useWorkspaceBotManagement({
         archiveBeforeRoster.current.delete(key);
         continue;
       }
-      if (!selectionCanFollowOperation(key, operation)) {
+      if (!selectionCanFollowOperation(key, activeOperation)) {
         lifecycleOperations.current.delete(key);
         returnToAfterArchive.current.delete(key);
         archiveTargets.current.delete(key);
@@ -143,7 +145,7 @@ export function useWorkspaceBotManagement({
       archiveTargets.current.delete(key);
       archiveObserved.current.delete(key);
       lifecycleOperations.current.delete(key);
-      setUi({ mode: "bots", botId: operation.botId, panelThreadId: null });
+      setUi({ mode: "bots", botId: activeOperation.botId, panelThreadId: null });
     }
   }, [restoreIntentVersion, rows, selectedManagementKey, mode, setUi]);
   const openSettings = (target: BotRowData) => {
@@ -191,8 +193,9 @@ export function useWorkspaceBotManagement({
     const key = managementKey(archivedId, machine);
     const operation = lifecycleOperations.current.get(key);
     if (!operation) return;
-    operation.commandConfirmed = true;
-    if (!operation.shouldReturn) {
+    const confirmedOperation = { ...operation, commandConfirmed: true };
+    lifecycleOperations.current.set(key, confirmedOperation);
+    if (!confirmedOperation.shouldReturn) {
       lifecycleOperations.current.delete(key);
       returnToAfterArchive.current.delete(key);
       archiveTargets.current.delete(key);
@@ -203,9 +206,9 @@ export function useWorkspaceBotManagement({
     const currentRow = rowFor(archivedId, machine);
     if (isLifecycleOmission(currentRow)) {
       archiveObserved.current.add(key);
-      operation.archiveRows = rowsRef.current;
+      lifecycleOperations.current.set(key, { ...confirmedOperation, archiveRows: rowsRef.current });
     }
-    if (selectionCanFollowOperation(key, operation)) {
+    if (selectionCanFollowOperation(key, confirmedOperation)) {
       closeRightPanel();
       setUi({ mode: "bots", botId: mainId(), panelThreadId: null, splitThreadId: null, panelOpen: false });
     }
@@ -230,10 +233,13 @@ export function useWorkspaceBotManagement({
       archiveBeforeRoster.current.delete(key);
       return;
     }
-    operation.restoreSucceeded = true;
     const row = rowFor(restoredId, machine);
     const before = archiveBeforeRoster.current.get(key);
-    operation.restoreReady = Boolean(isRestoredRow(row) && before && rowSignature(restoredId, machine) !== before);
+    lifecycleOperations.current.set(key, {
+      ...operation,
+      restoreSucceeded: true,
+      restoreReady: Boolean(isRestoredRow(row) && before && rowSignature(restoredId, machine) !== before),
+    });
     setRestoreIntentVersion((version) => version + 1);
   };
   const controller = useBotManagementController({
