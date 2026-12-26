@@ -222,14 +222,9 @@ pub(crate) async fn join_learners(
     join_learners_default(hosts).await
 }
 
-pub(crate) async fn join_learners_default(
-    hosts: &BTreeMap<String, Host>,
-) -> (Vec<tokio::sync::MutexGuard<'_, ()>>, BTreeSet<u64>) {
-    use crate::control_plane::PeerEndpoint;
-    let owner = &hosts["first"];
-    let mut locks = Vec::new();
+/// Lets the control planes of these computers reach each other.
+pub(crate) fn route(hosts: &BTreeMap<String, Host>) {
     for (name, host) in hosts {
-        locks.push(host.bot_services().auto_hub.transitions.lock().await);
         host.control_plane().attach_transport(
             Arc::new(Route {
                 sender: name.clone(),
@@ -241,6 +236,18 @@ pub(crate) async fn join_learners_default(
             None,
         );
     }
+}
+
+pub(crate) async fn join_learners_default(
+    hosts: &BTreeMap<String, Host>,
+) -> (Vec<tokio::sync::MutexGuard<'_, ()>>, BTreeSet<u64>) {
+    use crate::control_plane::PeerEndpoint;
+    let owner = &hosts["first"];
+    let mut locks = Vec::new();
+    for host in hosts.values() {
+        locks.push(host.bot_services().auto_hub.transitions.lock().await);
+    }
+    route(hosts);
     let n = node(owner).unwrap();
     let cluster = &n.lineage().id;
     propose(
@@ -292,14 +299,20 @@ pub(crate) async fn join_learners_default(
 }
 
 pub(crate) fn connect_learner(hosts: &BTreeMap<String, Host>) -> Arc<BTreeMap<String, Host>> {
+    connect_from(hosts, "first")
+}
+
+pub(crate) fn connect_from(
+    hosts: &BTreeMap<String, Host>,
+    me: &str,
+) -> Arc<BTreeMap<String, Host>> {
     let peers = Arc::new(hosts.clone());
-    let owner = &hosts["first"];
-    owner
+    hosts[me]
         .bot_services()
         .auto_hub
         .test_mesh
         .set(TestMesh {
-            me: "first".into(),
+            me: me.into(),
             peers: Arc::downgrade(&peers),
         })
         .unwrap();

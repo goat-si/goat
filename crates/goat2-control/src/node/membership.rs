@@ -422,9 +422,16 @@ impl ControlNode {
         }
     }
 
-    /// A newer-format entry is written only while every voter has recorded that format and no
-    /// voter change is under way: a voter that skipped it would hold another record.
-    pub(super) async fn format_ready(&self, version: u16) -> Result<(), ProposeError> {
+    /// A newer-format entry is written only while every voter has recorded that format: a voter
+    /// that skipped it would hold another record. While the voters change, only an automatic
+    /// record's `during_change` entries are written, and only if the voters of both sets recorded
+    /// it. The change stays open until every new voter answered, and an owner that cannot renew its
+    /// lease until then has to refuse every message to its bots.
+    pub(super) async fn format_ready(
+        &self,
+        version: u16,
+        during_change: bool,
+    ) -> Result<(), ProposeError> {
         let membership = self
             .raft
             .metrics()
@@ -432,9 +439,10 @@ impl ControlNode {
             .membership_config
             .membership()
             .clone();
-        if membership.get_joint_config().len() > 1 {
+        if membership.get_joint_config().len() > 1 && !(during_change && self.lineage.is_auto()) {
             return Err(ProposeError::VotersChanging { version });
         }
+        // Of both sets while they change.
         let voters: Vec<NodeId> = membership.voter_ids().collect();
         self.formats_at_least(voters, version).await
     }
