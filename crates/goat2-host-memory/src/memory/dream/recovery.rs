@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Maximum age (in days) for an unapproved `.dream/pending_l1_approval.json` proposal before it
+/// is automatically expired so stuck proposals can never wedge future dream runs indefinitely.
+pub const PENDING_L1_MAX_AGE_DAYS: i64 = 7;
+
 impl MemoryDreamEngine {
     /// Recovers any incomplete `.dream/<runId>/` transactional staging directories left behind
     /// by a crash on boot:
@@ -20,7 +24,17 @@ impl MemoryDreamEngine {
         }
         let _guard = RunningGuard(self);
         let summary = self.recover_incomplete_dreams_inner(service).await?;
-        self.expire_stale_pending_l1_approvals(service).await?;
+        let now = Utc::now();
+        self.expire_stale_pending_l1_approvals_at(service, now)
+            .await?;
+        if service.is_enabled()
+            && !service.dream_require_l1_approval()
+            && let Err(err) = self
+                .drain_pending_l1_for_auto_apply(service, now, true)
+                .await
+        {
+            tracing::warn!(%err, "failed to auto-apply clean pending L1 approvals on boot");
+        }
         Ok(summary)
     }
 
@@ -516,7 +530,8 @@ impl MemoryDreamEngine {
 
     /// Synchronously expires any staged `.dream/pending_l1_approval.json` items whose
     /// `base_sha256` no longer matches the current on-disk SHA-256 of their target L1 file
-    /// (`MEMORY.md` or `USER.md`).
+    /// (`MEMORY.md` or `USER.md`) OR whose RFC3339 `at` timestamp is older than
+    /// [`PENDING_L1_MAX_AGE_DAYS`] days.
     ///
     /// Preserves still-fresh items and the `cleanupMigration` envelope flag; removes the file
     /// completely when no fresh items remain. Called at startup outside a runtime, so it never waits:
@@ -525,21 +540,31 @@ impl MemoryDreamEngine {
         let Ok(_guard) = self.pending_l1_lock.try_lock() else {
             return Ok(Vec::new());
         };
-        self.expire_stale_pending_l1_locked()
+        self.expire_stale_pending_l1_locked_at(Utc::now())
     }
 
-    /// Expires stale items; the caller holds `pending_l1_lock`.
-    fn expire_stale_pending_l1_locked(&self) -> Result<Vec<String>, MemoryError> {
+    /// Expires stale items relative to `now`; the caller holds `pending_l1_lock`.
+    fn expire_stale_pending_l1_locked_at(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, MemoryError> {
         let (items, cleanup_migration) = self.read_pending_l1_envelope()?;
         if items.is_empty() {
             return Ok(Vec::new());
         }
+        let max_age = chrono::Duration::days(PENDING_L1_MAX_AGE_DAYS);
         let mut surviving = Vec::with_capacity(items.len());
         let mut expired = Vec::new();
         for item in items {
             let target_path = item.path.as_deref().unwrap_or("MEMORY.md");
             if !matches!(target_path, "MEMORY.md" | "USER.md") {
                 expired.push(format!("{target_path}@{}", item.run_id));
+                continue;
+            }
+            let age_expired = DateTime::parse_from_rfc3339(&item.at)
+                .is_ok_and(|at| now.signed_duration_since(at.with_timezone(&Utc)) > max_age);
+            if age_expired {
+                expired.push(format!("{target_path}@{} (age>7d)", item.run_id));
                 continue;
             }
             let abs = resolve_no_symlinks(&self.memory_root, Path::new(target_path))?;
@@ -572,14 +597,292 @@ impl MemoryDreamEngine {
         &self,
         service: &MemoryService,
     ) -> Result<Vec<String>, MemoryError> {
+        self.expire_stale_pending_l1_approvals_at(service, Utc::now())
+            .await
+    }
+
+    /// Expires stale pending L1 approvals relative to an explicit `now` timestamp.
+    pub async fn expire_stale_pending_l1_approvals_at(
+        &self,
+        service: &MemoryService,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, MemoryError> {
         let expired = {
             let _guard = self.lock_pending_l1().await;
-            self.expire_stale_pending_l1_locked()?
+            self.expire_stale_pending_l1_locked_at(now)?
         };
         if !expired.is_empty() {
             service.mark_status_dirty();
         }
         Ok(expired)
+    }
+
+    /// Auto-applies clean pending L1 approvals on Home when `require_l1_approval == false`.
+    ///
+    /// Safety invariants:
+    /// - Home-leader only (`leader_status().await.is_leader`); followers never auto-apply.
+    /// - Serializes with active dream runs via `claim_slot(None)` when `!already_holds_slot`.
+    /// - Acquires `service.try_send_fence_read()` and re-checks `service.is_enabled()` and
+    ///   `!service.dream_require_l1_approval()` while holding `pending_l1_lock`.
+    /// - Expires stale items (SHA mismatch or age > 7 days), validates each surviving item
+    ///   individually through `MemoryTrustGate`, `AntiWipeoutGuard`, claim-level diff gate
+    ///   (honoring `cleanupMigration`), tombstones, and `prepare_history_archival`, and commits
+    ///   clean items via `write_family_v2` (recording a revertible Dreaming run in `.history/runs.jsonl`).
+    /// - Drops individually invalid/stale items with a warning log (never letting one bad item
+    ///   block another clean item); preserves items only on transient/fatal I/O errors.
+    pub async fn drain_pending_l1_for_auto_apply(
+        &self,
+        service: &MemoryService,
+        now: DateTime<Utc>,
+        already_holds_slot: bool,
+    ) -> Result<usize, MemoryError> {
+        if !service.is_enabled() || service.dream_require_l1_approval() {
+            return Ok(0);
+        }
+        if !self.leader_status().await.is_leader {
+            return Ok(0);
+        }
+        let _slot_guard = if already_holds_slot {
+            None
+        } else {
+            if !self.claim_slot(None) {
+                return Ok(0);
+            }
+            Some(RunningGuard(self))
+        };
+        let Some(_permit) = service.try_send_fence_read() else {
+            return Ok(0);
+        };
+        let _pending_guard = self.lock_pending_l1().await;
+        if !service.is_enabled() || service.dream_require_l1_approval() {
+            return Ok(0);
+        }
+
+        let expired = self.expire_stale_pending_l1_locked_at(now)?;
+        let (items, cleanup_migration) = self.read_pending_l1_envelope()?;
+        if items.is_empty() {
+            if !expired.is_empty() {
+                service.mark_status_dirty();
+            }
+            return Ok(0);
+        }
+
+        let root_for_verify = self.memory_root.clone();
+        let (tombstones, archived_demoted_keys) = tokio::task::spawn_blocking(move || {
+            let tombstones = read_tombstones(&root_for_verify)?;
+            let archived = collect_archived_demoted_keys_from_disk(&root_for_verify);
+            Ok::<_, MemoryError>((tombstones, archived))
+        })
+        .await
+        .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+
+        let on_disk_non_l1_claims: Option<BTreeSet<String>> = if cleanup_migration {
+            let mut claims = BTreeSet::new();
+            if let Ok(files) = service.list_files(None, false).await {
+                for meta in files {
+                    if matches!(meta.path.as_str(), "MEMORY.md" | "USER.md" | "TAXONOMY.md")
+                        || meta.path.starts_with("episodic/")
+                        || meta.path.starts_with("projects/")
+                    {
+                        continue;
+                    }
+                    if let Ok(doc) = service.read_file(meta.path, false).await {
+                        for line in doc.content.lines() {
+                            if is_bullet_line(line) {
+                                let norm = normalize_for_dedup(strip_leading_date_tag(
+                                    strip_bullet_prefix(line.trim()),
+                                ));
+                                if !norm.is_empty() {
+                                    claims.insert(norm);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(claims)
+        } else {
+            None
+        };
+
+        let mut applied_count = 0usize;
+        let mut retry_items = Vec::new();
+        for pending in items {
+            let target_path = pending.path.as_deref().unwrap_or("MEMORY.md").to_owned();
+            if target_path != "MEMORY.md" && target_path != "USER.md" {
+                continue;
+            }
+            let current = match service.read_file(target_path.clone(), false).await {
+                Ok(doc) => Some(doc),
+                Err(MemoryError::NotFound { .. }) => None,
+                Err(err) if is_fatal_store_error(&err) => {
+                    retry_items.push(pending);
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(path = %target_path, %err, "dropping unreadable pending L1 during auto-apply drain");
+                    continue;
+                }
+            };
+            let current_content = current
+                .as_ref()
+                .map(|d| d.content.as_str())
+                .unwrap_or_default();
+            let current_sha = sha256_str_hex(current_content);
+            if current_sha != pending.base_sha256 {
+                tracing::info!(
+                    path = %target_path,
+                    run_id = %pending.run_id,
+                    "dropping stale pending L1 during auto-apply drain (SHA mismatch)"
+                );
+                continue;
+            }
+            if let Err(trust_err) = MemoryTrustGate::validate_edit(
+                &target_path,
+                current_content,
+                &pending.proposed_content,
+                TrustGateMode::Universal,
+            ) {
+                tracing::warn!(
+                    path = %target_path,
+                    run_id = %pending.run_id,
+                    ?trust_err,
+                    "dropping pending L1 during auto-apply drain (trust gate)"
+                );
+                continue;
+            }
+            let cleanup_opts = CleanupGateOptions {
+                allow_broken_fragments: cleanup_migration,
+                cross_file_preserved_claims: if cleanup_migration {
+                    on_disk_non_l1_claims.as_ref()
+                } else {
+                    None
+                },
+            };
+            if let Err(wipeout_err) = AntiWipeoutGuard::default().check_single_file(
+                &target_path,
+                current_content,
+                &pending.proposed_content,
+                &tombstones,
+                &archived_demoted_keys,
+                cleanup_opts,
+            ) {
+                tracing::warn!(
+                    path = %target_path,
+                    run_id = %pending.run_id,
+                    ?wipeout_err,
+                    "dropping pending L1 during auto-apply drain (anti-wipeout guard)"
+                );
+                continue;
+            }
+            let gate_res = if cleanup_migration {
+                validate_claim_level_diff_gate_with_cleanup(
+                    &target_path,
+                    current_content,
+                    &pending.proposed_content,
+                    &tombstones,
+                    &archived_demoted_keys,
+                    cleanup_opts,
+                )
+            } else {
+                validate_claim_level_diff_gate_with_archive(
+                    &target_path,
+                    current_content,
+                    &pending.proposed_content,
+                    &tombstones,
+                    &archived_demoted_keys,
+                )
+            };
+            if let Err(gate_err) = gate_res {
+                tracing::warn!(
+                    path = %target_path,
+                    run_id = %pending.run_id,
+                    ?gate_err,
+                    "dropping pending L1 during auto-apply drain (claim gate)"
+                );
+                continue;
+            }
+            let (capped_content, archive_entries) = prepare_history_archival(
+                &self.memory_root,
+                &target_path,
+                current_content,
+                &pending.proposed_content,
+                &tombstones,
+            );
+            let write = FamilyWrite {
+                req: EditRequest {
+                    path: target_path.clone(),
+                    content: capped_content.clone(),
+                    base_revision: None,
+                    require_base_if_exists: false,
+                    allow_shrink: true,
+                    actor: DREAM_ACTOR.to_owned(),
+                    source: Some(format!("dream-l1-auto-applied:{}", pending.run_id)),
+                },
+                base_sha256: pending.base_sha256.clone(),
+                new_sha256: sha256_str_hex(&capped_content),
+                archive_entries,
+                retire: false,
+            };
+            match service
+                .write_family_v2(
+                    vec![write],
+                    WriteV2Options {
+                        pin_preimage: true,
+                        run_kind: MemoryHistoryRunKind::Dreaming,
+                        run_summary: Some(format!(
+                            "Auto-applied pending dreamed {target_path} update"
+                        )),
+                        ..WriteV2Options::default()
+                    },
+                )
+                .await
+            {
+                Ok(mut outcomes) => match outcomes.pop() {
+                    Some(Ok(
+                        FamilyWriteOutcome::Written(_)
+                        | FamilyWriteOutcome::AlreadyWritten
+                        | FamilyWriteOutcome::Retired { .. },
+                    )) => {
+                        applied_count += 1;
+                    }
+                    Some(Err(err)) if is_fatal_store_error(&err) => {
+                        retry_items.push(pending);
+                    }
+                    Some(Err(err)) => {
+                        tracing::warn!(
+                            path = %target_path,
+                            run_id = %pending.run_id,
+                            %err,
+                            "dropping pending L1 after non-fatal write failure during auto-apply drain"
+                        );
+                    }
+                    None => {}
+                },
+                Err(MemoryError::Conflict { .. }) => {
+                    tracing::info!(
+                        path = %target_path,
+                        run_id = %pending.run_id,
+                        "dropping stale pending L1 during auto-apply drain (concurrent edit conflict)"
+                    );
+                }
+                Err(err) if is_fatal_store_error(&err) => {
+                    retry_items.push(pending);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        path = %target_path,
+                        run_id = %pending.run_id,
+                        %err,
+                        "dropping pending L1 after non-fatal error during auto-apply drain"
+                    );
+                }
+            }
+        }
+
+        self.write_pending_l1_approvals(&retry_items, cleanup_migration)?;
+        service.mark_status_dirty();
+        Ok(applied_count)
     }
 
     /// On-disk envelope supporting both legacy single-object `.dream/pending_l1_approval.json`

@@ -649,15 +649,88 @@ pub(super) struct CandidateFilePlan {
     pub retire: bool,
 }
 
-/// Stage 2 L1 consolidation output (USER.md plan, MEMORY.md plan or pending approval, and L2
+/// Stage 2 L1 consolidation output (USER.md and MEMORY.md plans or pending approvals, plus L2
 /// archive plans).
 pub(super) struct StagedL1Outcome {
-    pub pending_l1: Option<PendingL1Approval>,
-    pub pending_l1_archived_keys: BTreeSet<String>,
-    pub pending_l1_archive_deps: BTreeSet<String>,
-    pub prior_pending_run_id: Option<String>,
+    pub pending_l1: Vec<PendingL1Approval>,
+    pub pending_l1_archived_keys: BTreeMap<String, BTreeSet<String>>,
+    pub pending_l1_archive_deps: BTreeMap<String, BTreeSet<String>>,
+    pub prior_pending_run_ids: BTreeMap<String, String>,
     pub duplicates_pruned: u32,
     pub conflicts: Vec<MemoryDreamConflict>,
+}
+
+/// Merges an existing pending L1 approval (for `USER.md` or `MEMORY.md`) with `base_content` so
+/// purely additive proposals are re-filtered cleanly while non-additive condensations survive.
+fn seed_from_existing_pending_l1(
+    base_content: &str,
+    base_sha256: &str,
+    existing: &PendingL1Approval,
+    today: &str,
+    combined_candidates: &mut Vec<(String, String)>,
+) -> String {
+    if existing.base_sha256 == base_sha256 {
+        let proposed_lines: BTreeSet<&str> = existing
+            .proposed_content
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let is_purely_additive = base_content
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .all(|line| proposed_lines.contains(line));
+        if is_purely_additive {
+            let base_keys: BTreeSet<String> = parse_file_items(base_content)
+                .into_iter()
+                .filter_map(|it| match it {
+                    FileItem::Bullet(b) => Some(canonical_dedup_key(&b.clean_text)),
+                    FileItem::RawLine(_) => None,
+                })
+                .filter(|k| !k.is_empty())
+                .collect();
+            for item in parse_file_items(&existing.proposed_content) {
+                if let FileItem::Bullet(b) = item {
+                    let key = canonical_dedup_key(&b.clean_text);
+                    if !key.is_empty() && !base_keys.contains(&key) {
+                        let observed = b
+                            .dream_date
+                            .or_else(|| {
+                                b.raw_lines.first().and_then(|l| {
+                                    extract_leading_date_tag(strip_bullet_prefix(l.trim()))
+                                })
+                            })
+                            .map(|d| d.format("%Y-%m-%d").to_string())
+                            .unwrap_or_else(|| today.to_owned());
+                        combined_candidates.push((observed, b.clean_text));
+                    }
+                }
+            }
+            base_content.to_owned()
+        } else {
+            existing.proposed_content.clone()
+        }
+    } else {
+        for diff_line in existing.unified_diff.lines() {
+            if let Some(added_bullet) = diff_line.strip_prefix("+- ") {
+                let trimmed = added_bullet.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix('[')
+                    && let Some((date_part, body)) = rest.split_once("] ")
+                    && date_part.len() == 10
+                    && !body.trim().is_empty()
+                {
+                    combined_candidates.push((date_part.to_owned(), body.trim().to_owned()));
+                } else {
+                    combined_candidates.push((today.to_owned(), trimmed.to_owned()));
+                }
+            }
+        }
+        base_content.to_owned()
+    }
 }
 
 /// Stages bounded L1 consolidation for `USER.md` and `MEMORY.md` alongside their L2 `## History`
@@ -678,6 +751,10 @@ pub(super) async fn stage_l1_and_archive_plans(
     let mut conflicts = Vec::new();
     let mut duplicates_pruned: u32 = 0;
     let mut demoted_l2_groups: BTreeMap<String, Vec<ParsedBullet>> = BTreeMap::new();
+    let mut pending_l1: Vec<PendingL1Approval> = Vec::new();
+    let mut pending_l1_archived_keys: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut pending_l1_archive_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut prior_pending_run_ids: BTreeMap<String, String> = BTreeMap::new();
     // A Pressure Dream tightens the demotion budget only for files whose own slot is pressured.
     let pressured: BTreeSet<&'static str> = if opts.pressure_only {
         let root = service.memory_root().to_path_buf();
@@ -694,193 +771,90 @@ pub(super) async fn stage_l1_and_archive_plans(
         BTreeSet::new()
     };
 
-    // 1. Consolidate USER.md (<= 2,000 chars).
-    // When `opts.require_l1_approval` is enabled, never silently append unapproved new dream
-    // additions directly into USER.md (maintenance: tombstone scrubbing, duplicate pruning, and
-    // pressure demotion still run safely on existing USER.md content).
-    let effective_user_candidates: &[(String, String)] = if opts.require_l1_approval {
-        &[]
-    } else {
-        user_l1_candidates
-    };
-    let user_base_doc = match service.read_file("USER.md".to_owned(), false).await {
-        Ok(doc) => Some(doc),
-        Err(MemoryError::NotFound { .. }) => None,
-        Err(e) => return Err(e),
-    };
-    if user_base_doc.is_some() || !effective_user_candidates.is_empty() {
-        let (base_content, base_revision) = match user_base_doc {
-            Some(doc) => (doc.content, Some(doc.revision)),
-            None => (String::new(), None),
-        };
-        let base_sha256 = sha256_str_hex(&base_content);
-        let l1_plan = plan_l1_consolidation(
-            "USER.md",
-            "# User Profile",
-            &base_content,
-            effective_user_candidates,
-            tombstones,
-            pressured.contains("USER.md"),
-        );
-        duplicates_pruned = duplicates_pruned.saturating_add(l1_plan.duplicates_pruned);
-        if l1_plan.budget_full {
-            conflicts.push(MemoryDreamConflict {
-                path: "USER.md".to_owned(),
-                kind: MemoryDreamConflictKind::Duplicate,
-                existing_fact: String::new(),
-                candidate_fact: String::new(),
-                source_turn_id: None,
-                resolution: "l1_budget_full".to_owned(),
-            });
-        }
-        let mut user_archived_keys = BTreeSet::new();
-        let mut user_archive_deps = BTreeSet::new();
-        if !l1_plan.demoted_bullets.is_empty() {
-            for b in &l1_plan.demoted_bullets {
-                let key = canonical_dedup_key(&b.clean_text);
-                if !key.is_empty() {
-                    user_archived_keys.insert(key);
-                }
-            }
-            let routed = route_demoted_l1_bullets(service, l1_plan.demoted_bullets).await?;
-            for (target, bullets) in routed {
-                user_archive_deps.insert(target.clone());
-                demoted_l2_groups.entry(target).or_default().extend(bullets);
-            }
-        }
-        if l1_plan.new_l1_content != base_content {
-            plans.push(CandidateFilePlan {
-                path: "USER.md".to_owned(),
-                is_l1: true,
-                base_content,
-                base_revision,
-                base_sha256,
-                new_content: l1_plan.new_l1_content,
-                facts_added: l1_plan.facts_added,
-                facts_moved_to_history: u32::try_from(user_archived_keys.len()).unwrap_or(u32::MAX),
-                facts_removed: l1_plan.duplicates_pruned,
-                family: None,
-                family_order: 0,
-                gate: None,
-                allow_shrink: true,
-                archived_demoted_keys: user_archived_keys,
-                archive_deps: user_archive_deps,
-                archive_entries: Vec::new(),
-                retire: false,
-            });
-        }
-    }
-
-    // 2. Consolidate MEMORY.md (<= 2,500 chars), honoring `opts.require_l1_approval`.
-    let mut pending_l1: Option<PendingL1Approval> = None;
-    let mut pending_l1_archived_keys = BTreeSet::new();
-    let mut pending_l1_archive_deps = BTreeSet::new();
-    let existing_pending_l1 = if opts.require_l1_approval {
+    let existing_pending_map: BTreeMap<String, PendingL1Approval> = if opts.require_l1_approval {
         engine
             .pending_l1_approvals_settled()
             .await?
             .into_iter()
-            .find(|p| p.path.as_deref().unwrap_or("MEMORY.md") == "MEMORY.md")
+            .map(|p| {
+                let key = p.path.clone().unwrap_or_else(|| "MEMORY.md".to_owned());
+                (key, p)
+            })
+            .collect()
     } else {
-        None
+        BTreeMap::new()
     };
-    let prior_pending_run_id = existing_pending_l1.as_ref().map(|p| p.run_id.clone());
-    let mem_base_doc = match service.read_file("MEMORY.md".to_owned(), false).await {
-        Ok(doc) => Some(doc),
-        Err(MemoryError::NotFound { .. }) => None,
-        Err(e) => return Err(e),
-    };
-    if mem_base_doc.is_some() || !rules_l1_candidates.is_empty() || existing_pending_l1.is_some() {
-        let (base_content, base_revision) = match mem_base_doc {
+
+    // 1. Consolidate MEMORY.md (<= 2,500 chars) and USER.md (<= 2,000 chars), honoring
+    //    `opts.require_l1_approval` consistently for BOTH L1 files (never dropping `USER.md`
+    //    candidates when approval is required; staging them in `pending_l1` instead).
+    //    Order MEMORY.md first so `pending_l1_approval()` keeps MEMORY.md primary when both stage.
+    let l1_targets = [
+        ("MEMORY.md", "# Global Operating Rules", rules_l1_candidates),
+        ("USER.md", "# User Profile", user_l1_candidates),
+    ];
+    for (target_path, heading, new_candidates) in l1_targets {
+        let existing_pending = existing_pending_map.get(target_path);
+        if let Some(existing) = existing_pending {
+            prior_pending_run_ids.insert(target_path.to_owned(), existing.run_id.clone());
+        }
+        let base_doc = match service.read_file(target_path.to_owned(), false).await {
+            Ok(doc) => Some(doc),
+            Err(MemoryError::NotFound { .. }) => None,
+            Err(e) => return Err(e),
+        };
+        if base_doc.is_none() && new_candidates.is_empty() && existing_pending.is_none() {
+            continue;
+        }
+        let (base_content, base_revision) = match base_doc {
             Some(doc) => (doc.content, Some(doc.revision)),
             None => (String::new(), None),
         };
         let base_sha256 = sha256_str_hex(&base_content);
-        let mut seed_content = base_content.clone();
         let mut combined_candidates: Vec<(String, String)> = Vec::new();
-        // When an existing pending MEMORY.md matches the on-disk base:
-        // - If it is purely additive (every non-empty line of `base_content` is preserved),
-        //   re-seed from `base_content` and re-filter the added bullets so stale junk/HTML-entity
-        //   proposals are pruned cleanly across upgrades.
-        // - If it removes, condenses, or rewrites on-disk lines (e.g. an Agentic cleanup),
-        //   keep `seed_content = existing.proposed_content` so valid removals/condensations are
-        //   never dropped or deleted by a subsequent deterministic/semantic run.
-        if let Some(ref existing) = existing_pending_l1 {
-            if existing.base_sha256 == base_sha256 {
-                let proposed_lines: BTreeSet<&str> = existing
-                    .proposed_content
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .collect();
-                let is_purely_additive = base_content
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .all(|line| proposed_lines.contains(line));
-                if is_purely_additive {
-                    let base_keys: BTreeSet<String> = parse_file_items(&base_content)
-                        .into_iter()
-                        .filter_map(|it| match it {
-                            FileItem::Bullet(b) => Some(canonical_dedup_key(&b.clean_text)),
-                            FileItem::RawLine(_) => None,
-                        })
-                        .filter(|k| !k.is_empty())
-                        .collect();
-                    for item in parse_file_items(&existing.proposed_content) {
-                        if let FileItem::Bullet(b) = item {
-                            let key = canonical_dedup_key(&b.clean_text);
-                            if !key.is_empty() && !base_keys.contains(&key) {
-                                let observed = b
-                                    .dream_date
-                                    .or_else(|| {
-                                        b.raw_lines.first().and_then(|l| {
-                                            extract_leading_date_tag(strip_bullet_prefix(l.trim()))
-                                        })
-                                    })
-                                    .map(|d| d.format("%Y-%m-%d").to_string())
-                                    .unwrap_or_else(|| today.to_owned());
-                                combined_candidates.push((observed, b.clean_text));
-                            }
-                        }
-                    }
-                } else {
-                    seed_content = existing.proposed_content.clone();
-                }
-            } else {
-                for diff_line in existing.unified_diff.lines() {
-                    if let Some(added_bullet) = diff_line.strip_prefix("+- ") {
-                        let trimmed = added_bullet.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        if let Some(rest) = trimmed.strip_prefix('[')
-                            && let Some((date_part, body)) = rest.split_once("] ")
-                            && date_part.len() == 10
-                            && !body.trim().is_empty()
-                        {
-                            combined_candidates
-                                .push((date_part.to_owned(), body.trim().to_owned()));
-                        } else {
-                            combined_candidates.push((today.to_owned(), trimmed.to_owned()));
-                        }
-                    }
-                }
-            }
-        }
-        combined_candidates.extend(rules_l1_candidates.iter().cloned());
+        let seed_content = if let Some(existing) = existing_pending {
+            seed_from_existing_pending_l1(
+                &base_content,
+                &base_sha256,
+                existing,
+                today,
+                &mut combined_candidates,
+            )
+        } else {
+            base_content.clone()
+        };
+        let prior_candidate_count = combined_candidates.len();
+        combined_candidates.extend(new_candidates.iter().cloned());
         let l1_plan = plan_l1_consolidation(
-            "MEMORY.md",
-            "# Global Operating Rules",
+            target_path,
+            heading,
             &seed_content,
             &combined_candidates,
             tombstones,
-            pressured.contains("MEMORY.md"),
+            pressured.contains(target_path),
         );
+        // If an existing pending approval is already clean and unchanged (same on-disk base,
+        // no new candidates added, no prior candidates pruned, no duplicates or demotions),
+        // preserve it verbatim so neither its `run_id` nor its 7-day expiry `at` clock resets.
+        let unchanged_existing = existing_pending.filter(|existing| {
+            existing.base_sha256 == base_sha256
+                && new_candidates.is_empty()
+                && l1_plan.duplicates_pruned == 0
+                && l1_plan.demoted_bullets.is_empty()
+                && (l1_plan.new_l1_content == existing.proposed_content
+                    || (prior_candidate_count > 0
+                        && l1_plan.facts_added as usize == prior_candidate_count))
+        });
+        if let Some(existing) = unchanged_existing {
+            if opts.require_l1_approval {
+                pending_l1.push(existing.clone());
+            }
+            continue;
+        }
         duplicates_pruned = duplicates_pruned.saturating_add(l1_plan.duplicates_pruned);
         if l1_plan.budget_full {
             conflicts.push(MemoryDreamConflict {
-                path: "MEMORY.md".to_owned(),
+                path: target_path.to_owned(),
                 kind: MemoryDreamConflictKind::Duplicate,
                 existing_fact: String::new(),
                 candidate_fact: String::new(),
@@ -888,53 +862,56 @@ pub(super) async fn stage_l1_and_archive_plans(
                 resolution: "l1_budget_full".to_owned(),
             });
         }
-        let mut mem_archived_keys = BTreeSet::new();
-        let mut mem_archive_deps = BTreeSet::new();
+        let mut archived_keys = BTreeSet::new();
+        let mut archive_deps = BTreeSet::new();
         if !l1_plan.demoted_bullets.is_empty() {
             for b in &l1_plan.demoted_bullets {
                 let key = canonical_dedup_key(&b.clean_text);
                 if !key.is_empty() {
-                    mem_archived_keys.insert(key);
+                    archived_keys.insert(key);
                 }
             }
             let routed = route_demoted_l1_bullets(service, l1_plan.demoted_bullets).await?;
             for (target, bullets) in routed {
-                mem_archive_deps.insert(target.clone());
+                archive_deps.insert(target.clone());
                 demoted_l2_groups.entry(target).or_default().extend(bullets);
             }
         }
         if l1_plan.new_l1_content != base_content {
             if opts.require_l1_approval {
                 let diff =
-                    build_simple_unified_diff("MEMORY.md", &base_content, &l1_plan.new_l1_content);
-                pending_l1_archived_keys = mem_archived_keys;
-                pending_l1_archive_deps = mem_archive_deps;
-                pending_l1 = Some(PendingL1Approval {
+                    build_simple_unified_diff(target_path, &base_content, &l1_plan.new_l1_content);
+                if !archived_keys.is_empty() {
+                    pending_l1_archived_keys.insert(target_path.to_owned(), archived_keys);
+                }
+                if !archive_deps.is_empty() {
+                    pending_l1_archive_deps.insert(target_path.to_owned(), archive_deps);
+                }
+                pending_l1.push(PendingL1Approval {
                     run_id: run_id.to_owned(),
                     at: ts_str.to_owned(),
                     base_sha256,
                     proposed_content: l1_plan.new_l1_content,
                     unified_diff: diff,
-                    path: Some("MEMORY.md".to_owned()),
+                    path: Some(target_path.to_owned()),
                 });
             } else {
                 plans.push(CandidateFilePlan {
-                    path: "MEMORY.md".to_owned(),
+                    path: target_path.to_owned(),
                     is_l1: true,
                     base_content,
                     base_revision,
                     base_sha256,
                     new_content: l1_plan.new_l1_content,
                     facts_added: l1_plan.facts_added,
-                    facts_moved_to_history: u32::try_from(mem_archived_keys.len())
-                        .unwrap_or(u32::MAX),
+                    facts_moved_to_history: u32::try_from(archived_keys.len()).unwrap_or(u32::MAX),
                     facts_removed: l1_plan.duplicates_pruned,
                     family: None,
                     family_order: 0,
                     gate: None,
                     allow_shrink: true,
-                    archived_demoted_keys: mem_archived_keys,
-                    archive_deps: mem_archive_deps,
+                    archived_demoted_keys: archived_keys,
+                    archive_deps,
                     archive_entries: Vec::new(),
                     retire: false,
                 });
@@ -942,7 +919,7 @@ pub(super) async fn stage_l1_and_archive_plans(
         }
     }
 
-    // 3. Merge demoted bullets into L2 `## History` archive plans (committed before L1).
+    // 2. Merge demoted bullets into L2 `## History` archive plans (committed before L1).
     for (target, bullets) in demoted_l2_groups {
         if let Some(existing_plan) = plans.iter_mut().find(|p| p.path == target) {
             let (updated, changed) =
@@ -991,7 +968,7 @@ pub(super) async fn stage_l1_and_archive_plans(
         pending_l1,
         pending_l1_archived_keys,
         pending_l1_archive_deps,
-        prior_pending_run_id,
+        prior_pending_run_ids,
         duplicates_pruned,
         conflicts,
     })

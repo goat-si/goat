@@ -465,6 +465,7 @@ async fn mixed_batch_rejection_preserves_all_scopes_and_cursor() {
         engine.set_provider_pool(Arc::new(AgentPool));
         engine.set_agentic_runner(Arc::new(interruption));
         let root = svc.memory_root();
+        let now = Utc::now();
         fs::create_dir_all(root.join("projects")).unwrap();
         fs::create_dir_all(root.join("episodic/2026-12-12")).unwrap();
         fs::write(root.join("episodic/2026-12-12/home.md"),"## 10:00 UTC · thread:t1 · project:alpha\n<!-- e:example01 src:user observed:2026-12-12 scope:project -->\n- Use cargo fmt for alpha.\n## 11:00 UTC · thread:t2\n<!-- e:example02 src:user observed:2026-12-12 scope:shared -->\n- Use signed tags for releases.\n").unwrap();
@@ -473,7 +474,7 @@ async fn mixed_batch_rejection_preserves_all_scopes_and_cursor() {
                 .write_pending_l1_approvals(
                     &[PendingL1Approval {
                         run_id: "prior".into(),
-                        at: "2026-12-10".into(),
+                        at: (now - chrono::Duration::hours(1)).to_rfc3339(),
                         base_sha256: sha256_str_hex(""),
                         path: Some("USER.md".into()),
                         proposed_content: "Keep the prior proposal.".into(),
@@ -486,12 +487,35 @@ async fn mixed_batch_rejection_preserves_all_scopes_and_cursor() {
         let before = svc.sync_hello_state().await.unwrap().1;
         let history_bytes = goat2_memory::history::total_history_bytes(root).unwrap();
         let result = svc
-            .run_transactional_dream_now(TransactionalDreamOptions {
-                force: true,
-                ..Default::default()
-            })
+            .run_transactional_dream_at(
+                TransactionalDreamOptions {
+                    force: true,
+                    require_l1_approval: true,
+                    ..Default::default()
+                },
+                now,
+            )
             .await
             .unwrap();
+        if matches!(interruption, Interruption::PendingConflict) {
+            // An existing pending L1 approval must NEVER abort mixed L2/project writes:
+            // project + L2 commit cleanly, the prior pending USER.md proposal is preserved,
+            // and the project entry advances the cursor.
+            assert_eq!(result.report.status, MemoryDreamStatus::Completed);
+            assert_eq!(engine.pending_l1_approvals().unwrap()[0].run_id, "prior");
+            assert!(root.join("projects/alpha.md").exists());
+            assert!(root.join("concepts/tools.md").exists());
+            assert!(!root.join("USER.md").exists());
+            assert!(
+                engine
+                    .cursor_store()
+                    .load()
+                    .unwrap()
+                    .consumed_entry_ids
+                    .contains("example01")
+            );
+            continue;
+        }
         assert_eq!(result.report.status, MemoryDreamStatus::Failed);
         assert_eq!(result.entries_consumed, 0);
         assert!(
@@ -507,12 +531,7 @@ async fn mixed_batch_rejection_preserves_all_scopes_and_cursor() {
         );
         assert!(result.file_changes.is_empty());
         assert_eq!(engine.cursor_store().load().unwrap().dream_epoch, 0);
-        if matches!(interruption, Interruption::PendingConflict) {
-            assert_eq!(engine.pending_l1_approvals().unwrap()[0].run_id, "prior");
-            assert!(!root.join("projects/alpha.md").exists());
-        } else {
-            assert!(engine.pending_l1_approvals().unwrap().is_empty());
-        }
+        assert!(engine.pending_l1_approvals().unwrap().is_empty());
         for path in ["concepts/tools.md", "USER.md", "MEMORY.md"] {
             assert!(!root.join(path).exists());
         }

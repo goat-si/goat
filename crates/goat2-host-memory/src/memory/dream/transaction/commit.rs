@@ -40,7 +40,7 @@ impl MemoryDreamEngine {
             duplicates_pruned,
             pending_l1_archived_keys,
             pending_l1_archive_deps,
-            prior_pending_run_id,
+            prior_pending_run_ids,
             executed_tier,
             executed_mode,
             resolved_model,
@@ -48,7 +48,7 @@ impl MemoryDreamEngine {
             agent_turns,
             usage_summary,
             agentic_telemetry,
-            prior_memory_pending_pruned,
+            prior_pending_pruned_paths,
         } = run;
         let Gated {
             gated_plans,
@@ -61,6 +61,8 @@ impl MemoryDreamEngine {
             allow_cross_file_relocation,
             mut pending_l1_list,
         } = stage;
+        // L1 paths skipped solely because a fresh prior proposal already awaits user review.
+        let mut awaiting_approval_paths: BTreeSet<String> = BTreeSet::new();
 
         self.stage_tx.send_replace(Some(DreamStage::Commit));
         if self.cancel_flag.load(Ordering::SeqCst) {
@@ -228,6 +230,8 @@ impl MemoryDreamEngine {
                     )
                 };
                 // Keep approval state stable across preflight, writes and publish.
+                // NEVER abort L2/project writes because an old L1 approval is pending: skip only
+                // the conflicting L1 item(s) while preserving the existing proposal on disk.
                 let pending_guard = if pending_l1_list.is_empty() {
                     None
                 } else {
@@ -235,19 +239,23 @@ impl MemoryDreamEngine {
                 };
                 if pending_guard.is_some() {
                     let (existing, _) = self.read_pending_l1_envelope()?;
-                    for item in &pending_l1_list {
+                    let mut kept = Vec::with_capacity(pending_l1_list.len());
+                    for item in pending_l1_list.drain(..) {
                         let path = item.path.as_deref().unwrap_or("MEMORY.md");
                         if existing
                             .iter()
                             .any(|p| p.path.as_deref().unwrap_or("MEMORY.md") == path)
                         {
-                            return Ok(rejected());
+                            awaiting_approval_paths.insert(path.to_owned());
+                        } else {
+                            kept.push(item);
                         }
                     }
+                    pending_l1_list = kept;
                 }
                 let engine = Arc::clone(service.dream_engine());
                 let mem_root = self.memory_root.clone();
-                let publish_pending = pending_guard.is_some();
+                let publish_pending = !pending_l1_list.is_empty();
                 let pending_for_lock = pending_l1_list.clone();
                 let Some((staging, results)) = service
                     .write_mixed_dream(
@@ -567,14 +575,16 @@ impl MemoryDreamEngine {
         // Validate and persist pending L1 approval queue (`MEMORY.md` and/or `USER.md`) AFTER
         // non-L1 topic pages have committed, so cleanup-migration L1 relocations verify strictly
         // against files actually on disk (matching `approve_pending_l1_inner`).
-        if pending_l1_archive_deps
-            .iter()
-            .any(|dep| skipped_paths.contains(dep))
-            || (!pending_l1_archive_deps.is_empty()
-                && !pending_l1_archived_keys.is_subset(&committed_demoted_keys))
-        {
-            skipped_paths.insert("MEMORY.md".to_owned());
-            pending_l1_list.retain(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md");
+        for target_path in ["MEMORY.md", "USER.md"] {
+            let deps = pending_l1_archive_deps.get(target_path);
+            let archived_keys = pending_l1_archived_keys.get(target_path);
+            let dep_failed = deps.is_some_and(|d| d.iter().any(|dep| skipped_paths.contains(dep)));
+            let keys_missing = deps.is_some_and(|d| !d.is_empty())
+                && archived_keys.is_some_and(|k| !k.is_subset(&committed_demoted_keys));
+            if dep_failed || keys_missing {
+                skipped_paths.insert(target_path.to_owned());
+                pending_l1_list.retain(|p| p.path.as_deref().unwrap_or("MEMORY.md") != target_path);
+            }
         }
         if !mixed_agentic && !pending_l1_list.is_empty() {
             let on_disk_non_l1_claims: Option<BTreeSet<String>> = if needs_cleanup_migration {
@@ -605,24 +615,25 @@ impl MemoryDreamEngine {
             } else {
                 None
             };
-            let pending_gate_archived = if prior_pending_run_id.is_some() {
+            let on_disk_archived_keys: BTreeSet<String> = if !prior_pending_run_ids.is_empty() {
                 let root = self.memory_root.clone();
-                let mut combined = tokio::task::spawn_blocking(move || {
-                    collect_archived_demoted_keys_from_disk(&root)
-                })
-                .await
-                .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?;
-                combined.extend(pending_l1_archived_keys.iter().cloned());
-                combined
+                tokio::task::spawn_blocking(move || collect_archived_demoted_keys_from_disk(&root))
+                    .await
+                    .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))?
             } else {
-                pending_l1_archived_keys.clone()
+                BTreeSet::new()
             };
             let _pending_guard = self.lock_pending_l1().await;
             let (existing_items, existing_cleanup_flag) = self.read_pending_l1_envelope()?;
-            let current_pending_run_id = existing_items
+            let current_pending_run_ids: BTreeMap<String, String> = existing_items
                 .iter()
-                .find(|p| p.path.as_deref().unwrap_or("MEMORY.md") == "MEMORY.md")
-                .map(|p| p.run_id.clone());
+                .map(|p| {
+                    (
+                        p.path.clone().unwrap_or_else(|| "MEMORY.md".to_owned()),
+                        p.run_id.clone(),
+                    )
+                })
+                .collect();
             let mut surviving = Vec::new();
             for pending in pending_l1_list {
                 let target_path = pending.path.as_deref().unwrap_or("MEMORY.md").to_owned();
@@ -635,14 +646,15 @@ impl MemoryDreamEngine {
                     allow_broken_fragments: needs_cleanup_migration,
                     cross_file_preserved_claims: on_disk_non_l1_claims.as_ref(),
                 };
-                let archived_pending = if target_path == "MEMORY.md" {
-                    &pending_gate_archived
-                } else {
-                    static EMPTY: BTreeSet<String> = BTreeSet::new();
-                    &EMPTY
-                };
-                let stale_memory_pending =
-                    target_path == "MEMORY.md" && current_pending_run_id != prior_pending_run_id;
+                let mut archived_pending = pending_l1_archived_keys
+                    .get(&target_path)
+                    .cloned()
+                    .unwrap_or_default();
+                if prior_pending_run_ids.contains_key(&target_path) {
+                    archived_pending.extend(on_disk_archived_keys.iter().cloned());
+                }
+                let stale_prior_pending = current_pending_run_ids.get(&target_path)
+                    != prior_pending_run_ids.get(&target_path);
                 // Agentic edits use the on-disk base, so replacing a prior proposal
                 // would silently discard it. Keep both the proposal and the new source.
                 let awaiting_approval = executed_mode == "agentic"
@@ -650,10 +662,10 @@ impl MemoryDreamEngine {
                         .iter()
                         .any(|p| p.path.as_deref().unwrap_or("MEMORY.md") == target_path);
                 if awaiting_approval {
-                    skipped_paths.insert(target_path);
+                    awaiting_approval_paths.insert(target_path);
                     continue;
                 }
-                if sha256_str_hex(&live_mem) != pending.base_sha256 || stale_memory_pending {
+                if sha256_str_hex(&live_mem) != pending.base_sha256 || stale_prior_pending {
                     skipped_paths.insert(target_path.clone());
                     conflicts.push(MemoryDreamConflict {
                         path: target_path,
@@ -684,7 +696,7 @@ impl MemoryDreamEngine {
                     &live_mem,
                     &pending.proposed_content,
                     &tombstones,
-                    archived_pending,
+                    &archived_pending,
                     cleanup_pending,
                 ) {
                     facts_rejected = facts_rejected.saturating_add(1);
@@ -702,7 +714,7 @@ impl MemoryDreamEngine {
                     &live_mem,
                     &pending.proposed_content,
                     &tombstones,
-                    archived_pending,
+                    &archived_pending,
                     cleanup_pending,
                 ) {
                     facts_rejected = facts_rejected.saturating_add(1);
@@ -750,24 +762,41 @@ impl MemoryDreamEngine {
                 surviving.retain(|p| kept_ids.contains(&p.run_id));
             }
             pending_l1_list = surviving;
-        } else if prior_memory_pending_pruned
-            && !skipped_paths.contains("MEMORY.md")
-            && let Some(ref prior_id) = prior_pending_run_id
-        {
-            // All carried-over MEMORY.md pending candidates were pruned as stale/junk: remove
-            // only that stale MEMORY.md entry while preserving any unrelated valid USER.md item.
+        }
+        if !prior_pending_pruned_paths.is_empty() {
+            // Pruned carried-over pending L1 candidates (stale/junk): remove only those exact
+            // matching prior entries while preserving any unrelated valid pending L1 item.
             let _pending_guard = self.lock_pending_l1().await;
             let (existing_items, existing_cleanup_flag) = self.read_pending_l1_envelope()?;
-            let matches_prior = existing_items.iter().any(|p| {
-                p.path.as_deref().unwrap_or("MEMORY.md") == "MEMORY.md" && p.run_id == *prior_id
-            });
-            if matches_prior {
-                let remaining: Vec<PendingL1Approval> = existing_items
-                    .into_iter()
-                    .filter(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md")
-                    .collect();
+            let mut changed = false;
+            let remaining: Vec<PendingL1Approval> = existing_items
+                .into_iter()
+                .filter(|p| {
+                    let path = p.path.as_deref().unwrap_or("MEMORY.md");
+                    if prior_pending_pruned_paths.contains(path)
+                        && !skipped_paths.contains(path)
+                        && prior_pending_run_ids.get(path).map(String::as_str)
+                            == Some(p.run_id.as_str())
+                    {
+                        changed = true;
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect();
+            if changed {
                 self.write_pending_l1_approvals(&remaining, existing_cleanup_flag)?;
             }
+        }
+        if !opts.dry_run
+            && file_changes
+                .iter()
+                .any(|c| matches!(c.path.as_str(), "MEMORY.md" | "USER.md"))
+        {
+            let _ = self
+                .expire_stale_pending_l1_approvals_at(service, now)
+                .await;
         }
 
         // Advance `.dream/cursor.json` sidecar (never mutating episodic shards).
@@ -785,24 +814,36 @@ impl MemoryDreamEngine {
             let had_agentic_rejections = agentic_telemetry
                 .as_ref()
                 .is_some_and(AgenticRunTelemetry::has_rejections_or_errors);
-            if needs_cleanup_migration && skipped_paths.is_empty() && !had_agentic_rejections {
+            if needs_cleanup_migration
+                && skipped_paths.is_empty()
+                && awaiting_approval_paths.is_empty()
+                && !had_agentic_rejections
+            {
                 cursor.cleanup_migration_version = DREAM_CLEANUP_MIGRATION_VERSION;
             }
             if needs_zero_edit_recovery {
                 cursor.zero_edit_recovery_version = DREAM_ZERO_EDIT_RECOVERY_VERSION;
             }
-            // Rejections with no accepted edits must leave the evidence retryable.
+            // Rejections or awaiting-approval skips with no accepted edits must leave the evidence retryable.
             let block_cursor_consumption = file_changes.is_empty()
                 && pending_l1_list.is_empty()
                 && executed_mode == "agentic"
-                && (had_agentic_rejections || !conflicts.is_empty() || !skipped_paths.is_empty());
+                && (had_agentic_rejections
+                    || !conflicts.is_empty()
+                    || !skipped_paths.is_empty()
+                    || !awaiting_approval_paths.is_empty());
             let mut consumed_count = 0usize;
             let mut unique_consumed_count = 0usize;
             if !block_cursor_consumption {
                 for entry in &entries {
-                    let any_skipped = entry_target_paths
-                        .get(&entry.entry_id)
-                        .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
+                    let any_skipped =
+                        entry_target_paths
+                            .get(&entry.entry_id)
+                            .is_some_and(|targets| {
+                                targets.iter().any(|p| {
+                                    skipped_paths.contains(p) || awaiting_approval_paths.contains(p)
+                                })
+                            });
                     if !any_skipped && !deferred_entry_ids.contains(&entry.entry_id) {
                         if cursor.consumed_entry_ids.insert(entry.entry_id.clone()) {
                             unique_consumed_count += 1;

@@ -79,6 +79,24 @@ impl MemoryService {
         {
             self.mark_status_dirty();
         }
+        // Only drain on a live `true -> false` toggle (boot draining is owned by
+        // `recover_incomplete_dreams` after leader-oracle wiring and crash recovery).
+        if prev_approval
+            && !dream_require_l1_approval
+            && memory_enabled
+            && let Some(svc) = self.upgrade_arc()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move {
+                if let Err(err) = svc
+                    .dream
+                    .drain_pending_l1_for_auto_apply(&svc, Utc::now(), false)
+                    .await
+                {
+                    tracing::warn!(%err, "failed to auto-apply pending L1 approvals after toggling off manual approval");
+                }
+            });
+        }
     }
 
     /// Current persisted Dreaming model selection preference (`Auto`, `Pinned`, or `DeterministicOnly`).
