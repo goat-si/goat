@@ -18,6 +18,8 @@ fn send(id: &ThreadId, text: &str, mode: Option<InputMode>) -> ThreadSendArgs {
         wait_timeout_ms: None,
         reply_to: None,
         attachments: None,
+        purpose: None,
+        subject: None,
     }
 }
 

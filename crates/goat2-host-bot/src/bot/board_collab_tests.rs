@@ -35,14 +35,21 @@ impl World {
         self.next += 1;
         let delivery = format!("d{}", self.next);
         let admitted = self.ledger.admit(&HopRequest {
+            machine: None,
             cursor,
             from: &bot(from),
             to: &bot(to),
             to_thread: &thread(to),
             delivery: &delivery,
+            visibility: Visibility::Internal,
+            from_run: None,
+            from_thread: None,
             from_external: ext.0,
             to_external: ext.1,
+            to_ordinary: false,
             now_ms: self.now,
+            about: &About::default(),
+            shown_in: None,
         })?;
         Ok((delivery, admitted))
     }
@@ -185,14 +192,21 @@ fn an_external_boundary_never_reaches_an_owner_bot() {
 fn a_retry_keeps_its_hop_and_a_failed_send_leaves_nothing() {
     let mut w = World::new();
     let request = |delivery: &'static str| HopRequest {
+        machine: None,
         cursor: None,
         from: Box::leak(Box::new(bot("a"))),
         to: Box::leak(Box::new(bot("b"))),
         to_thread: Box::leak(Box::new(thread("b"))),
         delivery,
+        visibility: Visibility::Internal,
+        from_run: None,
+        from_thread: None,
         from_external: false,
         to_external: false,
         now_ms: 5,
+        to_ordinary: false,
+        shown_in: None,
+        about: Box::leak(Box::default()),
     };
     let first = w.ledger.admit(&request("k")).unwrap();
     let again = w
@@ -231,9 +245,13 @@ fn flows_age_out_are_bounded_and_survive_a_save() {
 #[test]
 fn a_board_root_counts_from_zero_and_a_lost_flow_never_restarts() {
     let mut w = World::new();
-    let root = w
-        .ledger
-        .open_root(&bot("a"), &thread("a"), "root", false, w.now);
+    let root = w.ledger.open_board(
+        &bot("a"),
+        &thread("a"),
+        "root",
+        BoardStart::default(),
+        w.now,
+    );
     assert_eq!(root.hop, 0);
     let a = w.deliver("a", "root");
     assert_eq!(a.hop, 0);
@@ -312,6 +330,10 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
         Refusal::ExternalBoundary
     );
     // Board work from a person's run there is fenced the same way.
+    let input = InputId::new("in_run-person-ext");
+    let root = Some(Cursor::root(&input));
+    origin::place(&host, &external, &input, root);
+    bound(&host, &RunId::new("run-person-ext"), &[input]);
     assert_eq!(
         ext_to_owner("k-ext-2", &RunId::new("run-person-ext"), true).unwrap_err(),
         Refusal::ExternalBoundary
@@ -346,6 +368,10 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
     );
     assert_eq!(input_marks(dir.path()), 1, "no refusal marked anything");
 
+    let input = InputId::new("in_run-owner");
+    let root = Some(Cursor::root(&input));
+    origin::place(&host, &owner.session_thread_id, &input, root);
+    bound(&host, &RunId::new("run-owner"), &[input]);
     // The owner's person run hands work out as board work: hop 1 of a new flow, marked before
     // it is sent; unsent, nothing stays.
     let hop = prepare(
@@ -374,19 +400,40 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
             .flat_map(|f| f.hops.iter())
             .all(|h| h.delivery != "k-out")
     );
-    // A person's run that is not board work sends as usual.
-    assert!(
-        prepare(
-            &host,
-            &owner.session_thread_id,
-            &RunId::new("run-person"),
-            &external,
-            "k-person",
-            false,
-        )
-        .unwrap()
-        .is_none()
+    // A run the host cannot trace hands nothing on.
+    let untraced = RunId::new("run-untraced");
+    let owner_to_member = |run: &RunId| {
+        let (from, to) = (&owner.session_thread_id, &member.session_thread_id);
+        prepare(&host, from, run, to, "k-untraced", false)
+    };
+    assert_eq!(
+        owner_to_member(&untraced).unwrap_err().code(),
+        "unknown_origin"
     );
+    let input = InputId::new("in_run-person");
+    let root = Some(Cursor::root(&input));
+    origin::place(&host, &owner.session_thread_id, &input, root);
+    bound(&host, &RunId::new("run-person"), &[input]);
+    // A person's run that is not board work starts a conversation: counted from hop 1 and never marked internal.
+    let hop = prepare(
+        &host,
+        &owner.session_thread_id,
+        &RunId::new("run-person"),
+        &external,
+        "k-person",
+        false,
+    )
+    .unwrap()
+    .expect("a hand-off between two bots");
+    assert_eq!(hop.hop, 1);
+    assert_eq!(input_marks(dir.path()), 1, "a conversation is not hidden");
+    drop(hop);
+    let stored = Ledger::load(&dir.path().join(FLOWS_FILE)).unwrap();
+    let sent = |key: &str| (stored.flows.iter().flat_map(|f| &f.hops)).any(|h| h.delivery == key);
+    assert!(!sent("k-person"), "an unsent hand-off leaves nothing");
+    // The boundary holds in a conversation too, under the reason its card shows.
+    let refused = ext_to_owner("k-ext-3", &RunId::new("run-person-ext"), false).unwrap_err();
+    assert_eq!(refused.code(), "external_boundary");
     host.shutdown().await;
 }
 
@@ -483,4 +530,263 @@ fn external_conversation(host: &Host, bot: &goat2_contracts::BotProfile) -> Thre
         )
         .unwrap();
     id
+}
+
+/// Belonging to a flow and being hidden are two things: only a run that takes work of an internal flow is hidden.
+/// A stored flow without the field is from before it and stays internal.
+#[tokio::test]
+async fn only_an_internal_flow_hides_the_run_that_takes_its_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let flow = |id: &str, visibility: Option<&str>| {
+        let mut flow = serde_json::json!({
+            "id": format!("flow_{id}"), "origin": "a", "updatedAtMs": now,
+            "hops": [{ "delivery": id, "from": "a", "to": "b", "toThread": "thr_b", "hop": 1, "input": format!("in_{id}") }],
+        });
+        if let Some(visibility) = visibility {
+            flow["visibility"] = visibility.into();
+        }
+        flow
+    };
+    let stored = serde_json::json!({ "flows": [
+        flow("old", None),
+        flow("board", Some("internal")),
+        flow("chat", Some("conversation")),
+    ] });
+    std::fs::write(dir.path().join(FLOWS_FILE), stored.to_string()).unwrap();
+    let host = host_at(dir.path()).await;
+    let sink_after = |id: &str| {
+        let run = RunId::new(format!("run_{id}"));
+        bound(&host, &run, &[InputId::new(format!("in_{id}"))]);
+        assert_eq!(
+            run_cursor(&host, &run).map(|c| c.hop),
+            Some(1),
+            "{id} is counted"
+        );
+        reply_sink::run_sink(&host, &run)
+    };
+    assert_eq!(sink_after("old"), ReplySink::InternalBoard);
+    assert_eq!(sink_after("board"), ReplySink::InternalBoard);
+    assert_eq!(sink_after("chat"), ReplySink::UserChat);
+    host.shutdown().await;
+}
+
+/// A run that takes board work and a bot's message is hidden, and stands at the higher of the two hops.
+#[test]
+fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
+    let hop = |id: &str, hop: u32| Hop {
+        result: None,
+        delivery: id.into(),
+        from: bot("a"),
+        to: bot("b"),
+        to_thread: thread("b"),
+        hop,
+        parent: None,
+        input: Some(InputId::new(format!("in_{id}"))),
+        taken: false,
+        carried: false,
+        from_run: None,
+        taken_by: None,
+        from_thread: None,
+        sent_at_ms: 0,
+        answers: false,
+        ret: Return::Open,
+        to_ordinary: false,
+        about: About::default(),
+        answered: None,
+        settled_at_ms: None,
+        machine: None,
+        asker: None,
+    };
+    let flow = |id: &str, visibility: Visibility, at: u32| Flow {
+        launched_on: Vec::new(),
+        id: format!("flow_{id}"),
+        origin: bot("a"),
+        visibility,
+        continues: None,
+        external: false,
+        halted: false,
+        linked: 0,
+        sealed: false,
+        hops: vec![hop(id, at)],
+        updated_at_ms: 1,
+        extra_hops: 0,
+        refused: Vec::new(),
+        peer: None,
+        unconfirmed: Vec::new(),
+        over_at_ms: None,
+        shown: Shown::default(),
+        shown_in: None,
+        stopped_at_ms: None,
+    };
+    let mut ledger = Ledger {
+        flows: vec![
+            flow("board", Visibility::Internal, 1),
+            flow("chat", Visibility::Conversation, 3),
+        ],
+        ..Ledger::default()
+    };
+    let (_, at) = ledger.take(&[InputId::new("in_board"), InputId::new("in_chat")]);
+    let at = at.unwrap();
+    assert_eq!((at.flow.as_str(), at.hop), ("flow_board", 3));
+    assert_eq!(at.parent.as_deref(), Some("board"));
+}
+
+/// A bot in a visible conversation posts on a board: that work stays hidden, and it goes on with the conversation's
+/// count, so a board is no way around the limit.
+#[test]
+fn board_work_from_a_conversation_is_internal_and_goes_on_counting() {
+    let mut w = World::new();
+    let mut hand_off = |at: Option<&Cursor>, key: &str, visibility: Visibility| {
+        w.ledger.admit(&HopRequest {
+            machine: None,
+            cursor: at,
+            from: &bot("a"),
+            to: &bot("b"),
+            to_thread: &thread("b"),
+            delivery: key,
+            visibility,
+            from_run: None,
+            from_thread: None,
+            from_external: false,
+            to_external: false,
+            to_ordinary: false,
+            now_ms: 1_000,
+            about: &About::default(),
+            shown_in: None,
+        })
+    };
+    let chat = hand_off(None, "chat", Visibility::Conversation).unwrap();
+    let at = |hop: u32| Cursor {
+        flow: chat.flow.clone(),
+        hop,
+        parent: None,
+    };
+    let board = hand_off(Some(&at(2)), "board", Visibility::Internal).unwrap();
+    let past = hand_off(Some(&at(4)), "past", Visibility::Internal);
+    assert_eq!(board.hop, 3, "the count goes on");
+    assert_ne!(
+        board.flow, chat.flow,
+        "a conversation never holds board work"
+    );
+    assert!(w.ledger.is_internal(&board.flow));
+    assert!(!w.ledger.is_internal(&chat.flow));
+    let continues = |id: &str| {
+        w.ledger
+            .flows
+            .iter()
+            .find(|f| f.id == id)
+            .unwrap()
+            .continues
+            .clone()
+    };
+    assert_eq!(continues(&board.flow), Some(chat.flow.clone()));
+    assert_eq!(
+        past.unwrap_err(),
+        Refusal::HopLimitExceeded { hop: 5, max: 4 }
+    );
+}
+
+/// One message of a person pays for 64 hand-offs in all, board work included, however short each chain is.
+#[test]
+fn everything_a_person_started_shares_one_budget() {
+    let mut w = World::new();
+    let start = Cursor::root(&InputId::new("in_person"));
+    let mut send = |at: &Cursor, visibility: Visibility| {
+        w.next += 1;
+        let delivery = format!("d{}", w.next);
+        w.ledger.admit(&HopRequest {
+            machine: None,
+            cursor: Some(at),
+            from: &bot("a"),
+            to: &bot("b"),
+            to_thread: &thread("b"),
+            delivery: &delivery,
+            visibility,
+            from_run: None,
+            from_thread: None,
+            from_external: false,
+            to_external: false,
+            to_ordinary: false,
+            now_ms: w.now,
+            about: &About::default(),
+            shown_in: None,
+        })
+    };
+    for n in 0..FLOW_HOPS_MAX {
+        let visibility = match n % 2 {
+            0 => Visibility::Conversation,
+            _ => Visibility::Internal,
+        };
+        assert_eq!(send(&start, visibility).unwrap().hop, 1, "hand-off {n}");
+    }
+    for visibility in [Visibility::Conversation, Visibility::Internal] {
+        assert_eq!(
+            send(&start, visibility).unwrap_err(),
+            Refusal::RequestLimit { max: FLOW_HOPS_MAX }
+        );
+    }
+    // Another message of the person is another exchange.
+    let next = Cursor::root(&InputId::new("in_person_2"));
+    assert_eq!(send(&next, Visibility::Conversation).unwrap().hop, 1);
+}
+
+/// A hand-off that was not sent gives its part of the budget back and leaves no empty exchange.
+#[test]
+fn unsent_board_work_leaves_no_exchange_behind() {
+    let mut w = World::new();
+    let start = Cursor::root(&InputId::new("in_person"));
+    let (delivery, admitted) = w.send(Some(&start), "a", "b").unwrap();
+    assert_eq!(
+        w.ledger.flows.len(),
+        2,
+        "the conversation and its board work"
+    );
+    assert!(w.ledger.revoke(&admitted.flow, &delivery));
+    assert!(w.ledger.flows.is_empty(), "{:?}", w.ledger.flows);
+}
+
+/// Queued work of one kind shares a run, and a person's message goes with either. The other kind waits.
+#[tokio::test]
+async fn hidden_and_visible_work_never_share_a_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_at(dir.path()).await;
+    let owner = host.bots_snapshot()[0].session_thread_id.clone();
+    let (hidden, visible, person) = (
+        InputId::new("in_hidden"),
+        InputId::new("in_visible"),
+        InputId::new("in_person"),
+    );
+    (open_root(&host, &owner, "post").unwrap().unwrap()).sent(&hidden);
+    origin::place(&host, &owner, &visible, Some(Cursor::root(&person)));
+    let len = |inputs: [&InputId; 3]| batch_len(&host, &inputs.map(Clone::clone));
+    assert_eq!(len([&hidden, &person, &visible]), 2);
+    assert_eq!(len([&person, &visible, &hidden]), 2);
+    assert_eq!(len([&person, &visible, &visible]), 3);
+
+    let (seen, board) = (RunId::new("run-seen"), RunId::new("run-board"));
+    bound(&host, &seen, std::slice::from_ref(&visible));
+    bound(&host, &board, std::slice::from_ref(&hidden));
+    assert!(!may_join(&host, &seen, &hidden));
+    assert!(!may_join(&host, &board, &visible));
+    assert!(may_join(&host, &seen, &visible) && may_join(&host, &board, &hidden));
+    assert!(may_join(&host, &seen, &person) && may_join(&host, &board, &person));
+    host.shutdown().await;
+}
+
+/// An older GOAT takes every flow for hidden work, so visible ones are in a file it does not know.
+#[test]
+fn the_flows_of_an_older_version_are_taken_over_and_its_file_stays_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join(OLD_FLOWS_FILE);
+    let flows = r#"{"flows":[{"id":"f1","origin":"a","hops":[],"updatedAtMs":1}]}"#;
+    std::fs::write(&old, flows).unwrap();
+    let path = dir.path().join(FLOWS_FILE);
+    let mut ledger = Ledger::load(&path).unwrap();
+    assert_eq!(ledger.flows.len(), 1);
+    assert!(ledger.flows[0].visibility.is_internal());
+    ledger.flows.clear();
+    ledger.save(&path).unwrap();
+    assert!(Ledger::load(&path).unwrap().flows.is_empty());
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), flows);
 }

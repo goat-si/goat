@@ -26,6 +26,9 @@ pub(super) async fn retire_stale_escalation(
         answered_by: None,
     };
     ask(host, thread_id, |tx| Msg::ResolveEscalation(resolution, tx)).await?;
+    if let Ok(pending) = crate::bot::escalation::load(host, request_id) {
+        host.bot_runtime().approval_refused(host, &pending.digest);
+    }
     crate::bot::escalation::remove(host, request_id)
         .map_err(|_| command_error(Reason::Internal, "could not remove stale approval"))?;
     Ok(())
@@ -105,6 +108,17 @@ pub(super) async fn resolve_escalation_request(
             model_override: None,
             quoted_message: None,
         };
+        // Between bots it takes its place in their exchange, which may have reached a limit or been stopped since.
+        let ticket = match host.bot_runtime().approved_hand_off(host, &pending) {
+            Ok(ticket) => ticket,
+            Err(refusal) => {
+                let why = match refusal {
+                    crate::api::SurfaceResult::Error { error } => error.message,
+                    _ => "the message cannot be sent".to_owned(),
+                };
+                return Err(command_error(Reason::NotAllowed, why).into());
+            }
+        };
         let grant = crate::bot::escalation::grant(&pending.digest);
         let admitted = ask(host, &pending.recipient, |tx| {
             Msg::ApprovedInput(
@@ -117,6 +131,9 @@ pub(super) async fn resolve_escalation_request(
             )
         })
         .await;
+        if let (Ok(ack), Some(ticket)) = (&admitted, ticket) {
+            ticket.sent(&ack.input_id);
+        }
         if let Err(error) = admitted {
             if !crate::bot::escalation::valid_now(host, &pending) {
                 Box::pin(retire_stale_escalation(host, &thread_id, &request_id)).await?;
@@ -125,10 +142,14 @@ pub(super) async fn resolve_escalation_request(
             return Err(error.into());
         }
     }
+    let refused = resolution.outcome != goat2_contracts::RequestOutcome::Accept;
     ask(host, &thread_id, |tx| {
         Msg::ResolveEscalation(resolution, tx)
     })
     .await?;
+    if refused {
+        host.bot_runtime().approval_refused(host, &pending.digest);
+    }
     crate::bot::escalation::remove(host, &request_id).map_err(|_| {
         command_error(
             Reason::Internal,

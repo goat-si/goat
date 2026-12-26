@@ -577,6 +577,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BoardStatusResult>(&mut files, "BoardStatusResult");
     schema_file::<BoardWakeInput>(&mut files, "BoardWakeInput");
     schema_file::<BoardWakeResult>(&mut files, "BoardWakeResult");
+    schema_file::<BotExchangeSummary>(&mut files, "BotExchangeSummary");
+    schema_file::<BotExchangeList>(&mut files, "BotExchangeList");
+    schema_file::<BotExchangePage>(&mut files, "BotExchangePage");
     schema_file::<BotWaitsSnapshot>(&mut files, "BotWaitsSnapshot");
     schema_file::<BotWaitCancelResult>(&mut files, "BotWaitCancelResult");
     schema_file::<TeamRoutinesListResult>(&mut files, "TeamRoutinesListResult");

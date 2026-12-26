@@ -63,6 +63,8 @@ pub struct BotState {
     /// Wakes the waits poller, which parks while no wait and no wake delivery is pending
     /// ([waits::start], P4-B 0 Hz idle).
     pub(crate) waits_wake: std::sync::Arc<tokio::sync::Notify>,
+    /// Something the card of a bot-to-bot exchange shows may have changed.
+    pub(crate) exchanges_changed: std::sync::Arc<tokio::sync::Notify>,
     pub(crate) wait_wake_fences:
         Mutex<std::collections::HashMap<(ThreadId, String), waits::WakeFence>>,
     pub(crate) proposals_lock: tokio::sync::Mutex<()>,
@@ -159,6 +161,7 @@ impl Default for BotState {
             waits_tick: tokio::sync::Mutex::new(()),
             waits_fs: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             waits_wake: std::sync::Arc::default(),
+            exchanges_changed: std::sync::Arc::default(),
             wait_wake_fences: Mutex::default(),
             proposals_lock: tokio::sync::Mutex::new(()),
             chat_tabs_locks: Mutex::default(),
@@ -250,6 +253,7 @@ pub(crate) fn inputs_bound(host: &Host, run: &RunId, inputs: &[InputId]) {
 
 /// Hook (a steer the engine declined): the input is queued again, its guard goes on.
 pub(crate) fn inputs_unbound(host: &Host, run: &RunId, inputs: &[InputId]) {
+    board_collab::unbound(host, run, inputs);
     guards::unbind(host, run, inputs);
 }
 
@@ -681,6 +685,7 @@ pub(crate) fn run_finished(
             if silent { "" } else { last_answer },
         );
     }
+    board_collab::recheck(host, thread);
 }
 
 #[cfg(test)]

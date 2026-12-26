@@ -97,8 +97,19 @@ impl McpSurface {
                 args.host = Some(resolved.clone());
             }
             let timeout_ms = args.wait_timeout_ms.take();
+            // Another bot's result goes to this wait and not to a wake: said before the send, under its key.
+            args.purpose =
+                (args.purpose).or(Some(goat2_contracts::BotMessagePurposeKnown::Question));
+            let id = args.client_request_id.get_or_insert_with(|| new_id("call"));
+            let key = format!("mcp:{}:send:{id}", caller.thread_id);
+            let awaited =
+                goat2_host_bot::bot::board_collab::expect_reply(self, &key, &caller.run_id);
             let sent = Box::pin(self.thread_send(caller, args)).await;
-            return self.attach_reply(caller, host, timeout_ms, sent).await;
+            let mut answer = self.attach_reply(caller, host, timeout_ms, sent).await;
+            if let (Some(awaited), SurfaceResult::Ok { value, .. }) = (awaited, &mut answer) {
+                *value = awaited.hand_over(value.take()).await;
+            }
+            return answer;
         }
         if args.wait_timeout_ms.is_some() {
             return err(
@@ -299,16 +310,44 @@ impl McpSurface {
                             "This thread cannot send chats.",
                         );
                     }
+                    // Between bots the limits of their exchange hold before the person is asked.
+                    let about = goat2_host_bot::bot::board_collab::about(
+                        &args.text,
+                        args.purpose,
+                        args.subject.as_deref(),
+                    );
+                    let hop = match goat2_host_bot::bot::board_collab::before_approval(
+                        self,
+                        (&caller.thread_id, &caller.run_id),
+                        &child.id,
+                        &request.approval_digest,
+                        &about,
+                    ) {
+                        Ok(hop) => hop,
+                        Err(refusal) => {
+                            return goat2_host_bot::bot::board_collab::surface(&refusal);
+                        }
+                    };
+                    let message = crate::bot::escalation::Message {
+                        text: &args.text,
+                        mode: args.mode.clone(),
+                        purpose: args.purpose,
+                        subject: args.subject.as_deref(),
+                    };
                     return match crate::bot::escalation::open(
                         self,
                         caller,
                         &child.id,
-                        &args.text,
-                        args.mode.clone(),
+                        message,
                         request.escalated_axes,
                         request.approval_digest,
                     ) {
-                        Ok(result) => result,
+                        Ok(result) => {
+                            if let Some(hop) = hop {
+                                hop.waits_for_person();
+                            }
+                            result
+                        }
                         Err(message) => err(
                             ErrorCode::PermissionDenied,
                             "escalation_approval_unavailable",
@@ -555,22 +594,26 @@ impl McpSurface {
         let client_request_id = key
             .clone()
             .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call")));
-        // P0-05 (C04): a hand-off between two bots that is board work (the sending run is internal
-        // or carries a board flow) passes its flow's hop, ring, crossing and boundary checks and
-        // its input is marked internal before anything is uploaded or sent; dropped unsent, the
-        // hop and the mark go.
+        let about = goat2_host_bot::bot::board_collab::about(
+            &args.text,
+            args.purpose,
+            args.subject.as_deref(),
+        );
+        // P0-05 (C04): a hand-off between two bots passes its flow's hop, ring, crossing and boundary checks, and board
+        // work is marked internal, before anything is uploaded or sent. Dropped unsent, the hop and the mark go.
         let board_hop = match outside_client {
             Some(_) => None,
-            None => match goat2_host_bot::bot::board_collab::prepare(
+            None => match goat2_host_bot::bot::board_collab::prepare_about(
                 self,
                 &caller.thread_id,
                 &caller.run_id,
                 &child.id,
                 &client_request_id,
                 false,
+                &about,
             ) {
                 Ok(hop) => hop,
-                Err(refusal) => return board_hop_refusal(&refusal),
+                Err(refusal) => return goat2_host_bot::bot::board_collab::surface(&refusal),
             },
         };
         let attachments = if !requested {
@@ -847,19 +890,4 @@ impl McpSurface {
             Err(r) => thread_send_refusal(r),
         }
     }
-}
-
-/// A refused bot-to-bot board hand-off ([goat2_host_bot::bot::board_collab::Refusal]).
-fn board_hop_refusal(refusal: &goat2_host_bot::bot::board_collab::Refusal) -> SurfaceResult {
-    use goat2_host_bot::bot::board_collab::Refusal;
-    let (code, retryable) = match refusal {
-        Refusal::HopLimitExceeded { .. } => (ErrorCode::ResourceExhausted, false),
-        Refusal::RingDetected { .. } => (ErrorCode::FailedPrecondition, false),
-        Refusal::Crossed { .. } => (ErrorCode::Conflict, false),
-        Refusal::ExternalBoundary => (ErrorCode::PermissionDenied, false),
-        Refusal::FlowUnknown => (ErrorCode::FailedPrecondition, false),
-        Refusal::OwnConversation => (ErrorCode::PermissionDenied, false),
-        Refusal::Unavailable(_) => (ErrorCode::Unavailable, true),
-    };
-    SurfaceResult::err(code, refusal.code(), refusal.message(), retryable)
 }

@@ -8,6 +8,7 @@
 
 use super::remote_queue::{CallerOp, caller_op_remote};
 use super::*;
+use crate::bot::runtime::RoutineChange;
 use goat2_host_peer::remote_surface::{machine_arg, surface_path};
 use goat2_host_ports::remote_symmetry::{
     decode_surface_call, dispatch_thread_read, surface_args, surface_capability_and_repo_target,
@@ -73,6 +74,7 @@ pub async fn surface_with_host(
             caller_runtime_mode,
             path,
             args,
+            exchange: None,
         },
         None => PeerRpcBody::SurfaceRead {
             caller_thread_id,
@@ -86,6 +88,70 @@ pub async fn surface_with_host(
         crate::bot::guards::schedule_created(host, &caller.run_id);
     }
     Some(answer)
+}
+
+/// Where the agent on another machine that writes a schedule here stands in a bot-to-bot exchange: what the routine sends
+/// other bots counts there.
+pub(super) struct RoutinePlace {
+    caller: ThreadId,
+    /// The routine. None: the call makes it.
+    task: Option<String>,
+    change: RoutineChange,
+    at: Box<goat2_host_peer::rpc::PeerExchange>,
+}
+
+impl RoutinePlace {
+    pub(super) fn of(
+        path: &str,
+        args: &Value,
+        caller: &ThreadId,
+        at: Option<Box<goat2_host_peer::rpc::PeerExchange>>,
+    ) -> Option<Self> {
+        let named = |field: &str| args.get(field).and_then(Value::as_str).map(str::to_owned);
+        let (task, change) = match path {
+            "schedule.create" => (None, RoutineChange::Created),
+            "schedule.update" => {
+                let change = match args.get("schedule").is_some_and(|s| !s.is_null()) {
+                    true => RoutineChange::Schedule,
+                    false => RoutineChange::Other,
+                };
+                (Some(named("scheduledTaskId")?), change)
+            }
+            "schedule.run" => (Some(named("taskId")?), RoutineChange::RunNow),
+            _ => return None,
+        };
+        Some(Self {
+            caller: caller.clone(),
+            task,
+            change,
+            at: at?,
+        })
+    }
+
+    fn store(&self, host: &Host, node: &str, task: &str) {
+        (host.bot_runtime()).routine_arrives(host, node, &self.caller, task, self.change, &self.at);
+    }
+
+    /// Before the call: starting the routine fires it at once.
+    pub(super) fn before(&self, host: &Host, node: &str) {
+        if let (RoutineChange::RunNow, Some(task)) = (self.change, &self.task) {
+            self.store(host, node, task);
+        }
+    }
+
+    /// After the call. One that was refused leaves the routine as it was.
+    pub(super) fn after(self, host: &Host, node: &str, result: &SurfaceResult) {
+        if let (RoutineChange::RunNow, Some(task)) = (self.change, &self.task) {
+            return host.bot_runtime().routine_ran(host, task);
+        }
+        let SurfaceResult::Ok { value, .. } = result else {
+            return;
+        };
+        let made = value.get("scheduledTaskId").and_then(Value::as_str);
+        if let Some(task) = self.task.as_deref().or(made) {
+            self.store(host, node, task);
+        }
+    }
 }
 
 /// Owning machine: a thread-scoped read for the thread's launcher or, for a full peer, any thread,

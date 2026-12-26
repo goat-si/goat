@@ -225,6 +225,14 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
         data(&["gmail", "google-drive"], false),
         Some(vec!["gmail".to_owned(), "google-drive".to_owned()])
     );
+    // The card of a bot-to-bot exchange changes nothing of the thread itself, so it is no activity either.
+    let card: goat2_contracts::BotExchangeChanged = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/log_event/bot_exchange_changed.json"
+    ))
+    .unwrap();
+    let before = store.fold(&p).unwrap();
+    (store.append(&p, vec![LogEvent::BotExchangeChanged(Box::new(card))])).unwrap();
+    assert_eq!(store.fold(&p).unwrap(), before);
     // Lists sort and page by this time, and looking through an old thread is not activity in it.
     assert_eq!(
         store.card(&p).unwrap().unwrap().updated_at,

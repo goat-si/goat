@@ -16,6 +16,7 @@ use crate::core::commands;
 
 struct HostBgWakeSink {
     host: Host,
+    caller: Caller,
 }
 
 impl BgProcessWakeSink for HostBgWakeSink {
@@ -79,6 +80,15 @@ impl BgProcessWakeSink for HostBgWakeSink {
     fn notify_changed(&self, thread_id: &ThreadId) {
         self.host.refresh_overlay_card(thread_id);
     }
+
+    fn started(&self, process_id: &str) {
+        goat2_host_bot::bot::board_collab::work_started(
+            &self.host,
+            &self.caller.thread_id,
+            Some(&self.caller.run_id),
+            process_id,
+        );
+    }
 }
 
 fn map_bg_error(err: BgProcessError) -> SurfaceResult {
@@ -135,9 +145,18 @@ pub(super) async fn handle_process_run(host: &Host, caller: &Caller, args: Value
         wake_mode: decoded.wake_mode,
         client_request_id: decoded.client_request_id,
     };
-    let sink: Arc<dyn BgProcessWakeSink> = Arc::new(HostBgWakeSink { host: host.clone() });
+    let sink: Arc<dyn BgProcessWakeSink> = Arc::new(HostBgWakeSink {
+        host: host.clone(),
+        caller: caller.clone(),
+    });
     match host.bg_processes().start(sink, params).await {
-        Ok(snapshot) => SurfaceResult::ok(json!({ "process": snapshot })),
+        Ok(snapshot) => {
+            // It ended while the call waited, so no wake follows.
+            if snapshot.ended_at.is_some() {
+                goat2_host_bot::bot::board_collab::work_ended(host, &snapshot.process_id);
+            }
+            SurfaceResult::ok(json!({ "process": snapshot }))
+        }
         Err(err) => map_bg_error(err),
     }
 }
@@ -176,13 +195,19 @@ pub(super) async fn handle_process_stop(
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    let sink = HostBgWakeSink { host: host.clone() };
+    let sink = HostBgWakeSink {
+        host: host.clone(),
+        caller: caller.clone(),
+    };
     match host
         .bg_processes()
         .stop(&sink, &caller.thread_id, &decoded.process_id)
         .await
     {
-        Ok(snapshot) => SurfaceResult::ok(json!({ "process": snapshot })),
+        Ok(snapshot) => {
+            goat2_host_bot::bot::board_collab::work_ended(host, &snapshot.process_id);
+            SurfaceResult::ok(json!({ "process": snapshot }))
+        }
         Err(err) => map_bg_error(err),
     }
 }

@@ -193,6 +193,8 @@ pub enum Msg {
     /// A trusted automatic board wake (P0-02, [board_wake]); the flag is the typed fast path.
     BoardWake(NewInput, bool, Reply<InputAck>),
     CancelWatchWakes(Vec<String>, Reply<()>),
+    /// These queued inputs carry work of a bot-to-bot exchange a person stopped: they go.
+    Withdraw(Vec<InputId>, Reply<()>),
     OpenTui((u16, u16), Reply<TerminalInfo>),
     /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
     /// work waiting for the session's terminal UI tries again.
@@ -502,6 +504,7 @@ impl std::fmt::Debug for Msg {
             Msg::Wake(..) => "wake",
             Msg::BoardWake(..) => "board_wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
+            Msg::Withdraw(..) => "withdraw",
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",

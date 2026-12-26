@@ -338,7 +338,7 @@ impl Actor {
         }
         let bot = card.as_ref().is_some_and(|c| c.kind == ThreadKind::Bot);
         let continuations: Vec<_> = self.continuations.iter().map(|c| c.0.clone()).collect();
-        crate::core::queue_policy::next_batch(
+        let mut batch = crate::core::queue_policy::next_batch(
             pending,
             &crate::core::queue_policy::BatchRules {
                 bot,
@@ -347,7 +347,12 @@ impl Actor {
                 archived,
                 asked: &self.asked,
             },
-        )
+        );
+        if !batch.is_empty() {
+            let ids: Vec<_> = batch.iter().map(|q| q.input_id.clone()).collect();
+            batch.truncate(self.host.bot_runtime().batch_len(&self.host, &ids));
+        }
+        batch
     }
 
     pub(super) fn archived(&self) -> bool {

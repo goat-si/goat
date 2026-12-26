@@ -685,6 +685,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<BoardStatusResult>(&cfg)?;
         export::<BoardWakeInput>(&cfg)?;
         export::<BoardWakeResult>(&cfg)?;
+        export::<BotExchangeSummary>(&cfg)?;
+        export::<BotExchangeList>(&cfg)?;
+        export::<BotExchangePage>(&cfg)?;
         export::<BotWaitsSnapshot>(&cfg)?;
         export::<BotWaitCancelResult>(&cfg)?;
         export::<TeamRoutinesListResult>(&cfg)?;

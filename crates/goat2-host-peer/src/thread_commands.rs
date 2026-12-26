@@ -48,6 +48,8 @@ pub enum ThreadCommandKind {
     DeleteFinished,
     /// set_thread_project: `ui_thread_control.set_project/1`, with ManageThreads.
     SetProject,
+    /// bot_exchange_list, bot_exchange_read, bot_exchange_action: `ui_thread_control.bot_exchanges/1`.
+    BotExchange,
     /// Person merge and fresh memory receipt reads.
     MergeReceipts,
     /// approve_worktree_script: `ui_thread_control.worktree_scripts/1`; the owner also needs the
@@ -72,6 +74,7 @@ impl ThreadCommandKind {
             Self::Offload => Some(crate::peer::MESH_CAP_UI_OFFLOAD),
             Self::DeleteFinished => Some(crate::peer::MESH_CAP_UI_DELETE_FINISHED),
             Self::SetProject => Some(crate::peer::MESH_CAP_UI_SET_PROJECT),
+            Self::BotExchange => Some(crate::peer::MESH_CAP_UI_BOT_EXCHANGES),
             _ => None,
         }
     }
@@ -193,6 +196,11 @@ macro_rules! forwarded {
             }
             ClientFrame::SetThreadProject { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SetProject)
+            }
+            ClientFrame::BotExchangeList { machine: $bind, .. }
+            | ClientFrame::BotExchangeRead { machine: $bind, .. }
+            | ClientFrame::BotExchangeAction { machine: $bind, .. } => {
+                $body(ThreadCommandKind::BotExchange)
             }
             ClientFrame::ApproveWorktreeScript { machine: $bind, .. } => {
                 $body(ThreadCommandKind::WorktreeScript)

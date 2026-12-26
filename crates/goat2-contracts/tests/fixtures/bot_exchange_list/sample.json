@@ -1,0 +1,57 @@
+{
+  "exchanges": [
+    {
+      "exchangeId": "root_in_1",
+      "revision": 7,
+      "origin": {
+        "botId": "goat",
+        "name": "GOAT",
+        "threadId": "thr_goat"
+      },
+      "originInputId": "in_1",
+      "participants": [
+        {
+          "botId": "goat",
+          "name": "GOAT",
+          "threadId": "thr_goat"
+        },
+        {
+          "botId": "bot_scout",
+          "name": "Scout",
+          "threadId": "thr_scout"
+        }
+      ],
+      "participantCount": 2,
+      "state": "limit_reached",
+      "reason": "hop_limit",
+      "hop": 4,
+      "maxHops": 4,
+      "legCount": 2,
+      "latestLeg": {
+        "legId": "leg_2",
+        "parentLegId": "leg_1",
+        "hop": 5,
+        "from": {
+          "botId": "bot_scout",
+          "name": "Scout",
+          "threadId": "thr_scout"
+        },
+        "to": {
+          "botId": "goat",
+          "name": "GOAT",
+          "threadId": "thr_goat"
+        },
+        "purpose": "handoff",
+        "subject": "Please check",
+        "state": "not_sent",
+        "reason": "hop_limit",
+        "createdAtMs": 1766600070000,
+        "updatedAtMs": 1766600070000
+      },
+      "actions": [
+        "continue"
+      ],
+      "updatedAtMs": 1766600070000
+    }
+  ]
+}

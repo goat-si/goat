@@ -376,6 +376,7 @@ pub(super) async fn handle_remote_send(
     inside_origin: bool,
     access: Option<&PeerAccess>,
     files: AgentFiles,
+    exchange: Option<&goat2_host_peer::rpc::PeerExchange>,
 ) -> SurfaceResult {
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
         return e;
@@ -491,6 +492,7 @@ pub(super) async fn handle_remote_send(
         remote_environment_id: Some(&environment),
         ..Default::default()
     };
+    let written = text.clone();
     let text = crate::core::instructions::with_message_sender_note(&sender, &text);
     // An agent's files (lane AT): uploaded under a grant prepared for this very send.
     let granted = match granted_files(
@@ -549,6 +551,20 @@ pub(super) async fn handle_remote_send(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
+    // Bots count what they send each other, across machines too.
+    let message = crate::bot::runtime::PeerMessage {
+        node: &peer.node_id,
+        name: &peer.name,
+        from_thread: &caller_thread_id,
+        to_thread: &card.id,
+        key: &input.client_request_id,
+        text: &written,
+        exchange,
+    };
+    let ticket = match host.bot_runtime().receive_exchange(host, &message) {
+        Ok(ticket) => ticket,
+        Err(refusal) => return refusal,
+    };
     vouch(vouched);
     let delivered = crate::mcp::agent_attachments::deliver(
         host,
@@ -572,6 +588,9 @@ pub(super) async fn handle_remote_send(
                     .remote_dispatch()
                     .attachment_receiver()
                     .finish(grant);
+            }
+            if let Some(ticket) = ticket {
+                ticket.sent(&input_id);
             }
             let mut value = json!({
                 "threadId": card.id,

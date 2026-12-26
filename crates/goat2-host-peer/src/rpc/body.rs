@@ -370,6 +370,9 @@ pub enum PeerRpcBody {
         /// The owner's staged uploads for the first input (MESH_CAP_REMOTE_ATTACHMENTS only).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<goat2_contracts::ChatAttachment>,
+        /// Where the launching run stands in a bot-to-bot exchange (MESH_CAP_BOT_EXCHANGE only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exchange: Option<Box<crate::rpc::PeerExchange>>,
     },
     SendThread {
         caller_thread_id: ThreadId,
@@ -393,6 +396,9 @@ pub enum PeerRpcBody {
         /// The owner's uploads of the thread for this message (MESH_CAP_REMOTE_ATTACHMENTS only).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<goat2_contracts::ChatAttachment>,
+        /// Its place in a bot-to-bot exchange (MESH_CAP_BOT_EXCHANGE only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exchange: Option<Box<crate::rpc::PeerExchange>>,
     },
     ReadThread {
         caller_thread_id: ThreadId,
@@ -556,6 +562,9 @@ pub enum PeerRpcBody {
         caller_runtime_mode: RuntimeMode,
         path: String,
         args: Value,
+        /// Where the run that writes a schedule stands in a bot-to-bot exchange (MESH_CAP_BOT_EXCHANGE only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exchange: Option<Box<crate::rpc::PeerExchange>>,
     },
     /// Agent-origin `thread.organize` with `host` ([crate::peer::MESH_CAP_REMOTE_ORGANIZE]): the
     /// peer runs `input` (its `threadId` and `clientRequestId` set, `host` cleared) on its own
@@ -650,6 +659,17 @@ pub enum PeerRpcBody {
     /// that advertises [crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE_CONFIRM].
     BrainFenceConfirm {
         fence: PeerBrainFence,
+    },
+    /// The end of a request the receiver sent in a bot-to-bot exchange. Taken only for a request it sent to the asker's
+    /// machine. Sent only to a peer that advertises [crate::peer::MESH_CAP_BOT_EXCHANGE].
+    BotExchangeResult {
+        result: Box<crate::rpc::PeerExchangeResult>,
+    },
+    /// A person stopped a bot-to-bot exchange the asker passed work of to the receiver. The receiver ends that work, passes
+    /// the stop on, and answers with a [crate::rpc::PeerExchangeStopAck]. An exchange it does not know yet is marked, so a
+    /// message that arrives later is refused.
+    BotExchangeStop {
+        exchange_id: String,
     },
     /// A bounded Hub operation. Its typed payload belongs to the bot coordinator,
     /// never to the client command router.

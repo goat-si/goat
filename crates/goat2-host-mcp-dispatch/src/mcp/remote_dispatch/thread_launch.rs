@@ -767,6 +767,8 @@ pub async fn thread_launch(
             }
             linked
         };
+        let (launcher, run) = (&caller.thread_id, &caller.run_id);
+        goat2_host_bot::bot::board_collab::thread_launched(host, launcher, run, &card.id);
         if linked && notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
             host.mesh_state().remote_dispatch().await_result(
                 host,

@@ -34,6 +34,22 @@ impl Host {
         svc.linked_private_output_status(thread.as_str(), || self.thread_links())
     }
 
+    /// Whether `thread` holds private connector output, or that cannot be told now.
+    pub fn holds_private_output(&self, thread: &ThreadId) -> bool {
+        self.inner.mcp.connectors().is_some()
+            && matches!(
+                self.linked_private_output_status(thread),
+                PrivateOutputStatus::Marked | PrivateOutputStatus::Unreadable
+            )
+    }
+
+    /// Another machine says that what it hands `thread` holds private connector output.
+    pub fn mark_private_output_from_peer(&self, thread: &ThreadId) {
+        if let Some(svc) = self.inner.mcp.connectors() {
+            svc.mark_private_output([thread.as_str()]);
+        }
+    }
+
     /// Marks `from` and `to` when `from` (directly or through a linked parent/side-chat/fork)
     /// holds confirmed private connector content and is about to hand some over. While the mark
     /// file is temporarily unreadable, records bounded pending edges to replay on recovery.

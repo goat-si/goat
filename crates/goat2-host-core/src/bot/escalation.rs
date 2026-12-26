@@ -88,7 +88,20 @@ pub struct Pending {
     #[serde(default)]
     pub request_id: Option<RequestId>,
     pub expires_ms: i64,
+    /// What the message is for between two bots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<goat2_contracts::BotMessagePurposeKnown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     pub policy: Policy,
+}
+
+/// The message a person is asked about.
+pub struct Message<'a> {
+    pub text: &'a str,
+    pub mode: Option<InputMode>,
+    pub purpose: Option<goat2_contracts::BotMessagePurposeKnown>,
+    pub subject: Option<&'a str>,
 }
 
 impl Pending {
@@ -273,11 +286,16 @@ pub fn open(
     host: &Host,
     caller: &Caller,
     recipient: &ThreadId,
-    text: &str,
-    mode: Option<InputMode>,
+    message: Message<'_>,
     axes: Vec<String>,
     approval_digest: String,
 ) -> Result<SurfaceResult, String> {
+    let Message {
+        text,
+        mode,
+        purpose,
+        subject,
+    } = message;
     if matches!(mode, Some(InputMode::Unknown(_))) {
         return Ok(crate::core::peer_exec::thread_send_refusal(
             crate::core::actor::unknown_send_mode(),
@@ -404,6 +422,8 @@ pub fn open(
             digest: approval_digest.clone(),
             request_id: Some(request_id.clone()),
             expires_ms: crate::thread_actions::now_ms() + TTL_MS,
+            purpose,
+            subject: subject.map(str::to_owned),
             policy,
         };
         if pending.digest != digest(&pending.run, recipient, text) {
@@ -586,6 +606,7 @@ pub async fn sweep(host: &Host) {
                     .any(|r| r.request_id == request_id)
             })
         {
+            host.bot_runtime().approval_refused(host, &pending.digest);
             let _ = remove(host, &request_id);
         }
     }

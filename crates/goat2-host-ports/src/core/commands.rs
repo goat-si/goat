@@ -163,6 +163,9 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::SendInput { .. }
         | Command::StopAgents { .. }
         | Command::StopThread { .. }
+        | Command::BotExchangeList { .. }
+        | Command::BotExchangeRead { .. }
+        | Command::BotExchangeAction { .. }
         | Command::StopHeldTurn { .. }
         | Command::PersistenceControl { .. }
         | Command::GoalControl { .. } => 3,

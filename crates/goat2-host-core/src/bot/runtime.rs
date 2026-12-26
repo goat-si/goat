@@ -28,6 +28,10 @@ use crate::api::{
 use crate::core::{ChildOutcome, Host};
 use crate::engine::EngineInput;
 
+/// Prefix of the key a bot's result comes back to the asking thread under. The thread takes each such key once, also after
+/// a restart.
+pub const EXCHANGE_RETURN_KEY: &str = "exchange-return:";
+
 /// Builds one host's bot runtime (`HostOptions.bot_runtime`): every `Host::open` gets its own.
 pub type BotRuntimeFactory = fn() -> Arc<dyn BotRuntime>;
 
@@ -35,6 +39,40 @@ pub use goat2_host_ports::thread_rules::{BoardWakeAdmit, BoardWakeTicket};
 
 /// The bot services host-core calls (see the module docs). Implemented by
 /// `goat2_host_bot::BotService`.
+/// A message an agent on another machine sent to a thread here.
+pub struct PeerMessage<'a> {
+    pub node: &'a str,
+    /// The machine's name.
+    pub name: &'a str,
+    pub from_thread: &'a ThreadId,
+    pub to_thread: &'a ThreadId,
+    /// The key of the input it becomes.
+    pub key: &'a str,
+    pub text: &'a str,
+    /// Its place in a bot-to-bot exchange. None: that machine does not keep the count.
+    pub exchange: Option<&'a goat2_host_peer::rpc::PeerExchange>,
+}
+
+/// What an agent does to a routine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutineChange {
+    Created,
+    /// It fires at other times from now on.
+    Schedule,
+    /// Anything else, such as its text or whether it is on.
+    Other,
+    RunNow,
+}
+
+fn no_exchanges() -> crate::api::SurfaceResult {
+    crate::api::SurfaceResult::err(
+        crate::api::ErrorCode::FailedPrecondition,
+        "not_available",
+        "bots are not enabled on this host",
+        false,
+    )
+}
+
 #[async_trait]
 pub trait BotRuntime: Send + Sync + 'static {
     /// Admit board work before it enters the target actor.
@@ -65,6 +103,129 @@ pub trait BotRuntime: Send + Sync + 'static {
     fn inputs_bound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_unbound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_dropped(&self, host: &Host, run: &RunId, inputs: &[InputId]);
+    /// A message of another machine is about to enter a thread here. The ticket is told which input it became. Err: refused.
+    #[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope
+    fn receive_exchange(
+        &self,
+        _: &Host,
+        _: &PeerMessage<'_>,
+    ) -> Result<Option<Box<dyn BoardWakeTicket>>, crate::api::SurfaceResult> {
+        Ok(None)
+    }
+    /// The conversation `thread` was deleted.
+    fn thread_gone(&self, _: &Host, _thread: &ThreadId) {}
+    /// `work` of [Self::work_started] wakes nobody any more.
+    fn work_ended(&self, _: &Host, _work: &str) {}
+    /// The routine `task` is about to fire as the input with the key `firing`.
+    fn routine_fires(&self, _: &Host, _task: &str, _firing: &str) {}
+    /// The place in a bot-to-bot exchange that travels with what `run` of `thread` starts on the machine `node`.
+    fn place_elsewhere(
+        &self,
+        _: &Host,
+        _thread: &ThreadId,
+        _run: &RunId,
+        _node: &str,
+        _correlation: &str,
+    ) -> Option<goat2_host_peer::rpc::PeerExchange> {
+        None
+    }
+    /// An agent on the machine `node` launches a thread here. Err: refused, nothing is made.
+    #[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope
+    fn launch_arrives(
+        &self,
+        _: &Host,
+        _node: &str,
+        _caller: &ThreadId,
+        _correlation: &str,
+        _: &goat2_host_peer::rpc::PeerExchange,
+    ) -> Result<(), crate::api::SurfaceResult> {
+        Ok(())
+    }
+    /// An agent on the machine `node` set up, changed or is about to start the routine `task` here.
+    fn routine_arrives(
+        &self,
+        _: &Host,
+        _node: &str,
+        _caller: &ThreadId,
+        _task: &str,
+        _: RoutineChange,
+        _: &goat2_host_peer::rpc::PeerExchange,
+    ) {
+    }
+    /// The person changed the routine `task` in Settings.
+    fn routine_is_persons(&self, _: &Host, _task: &str) {}
+    /// The call of such an agent to start the routine `task` now is over.
+    fn routine_ran(&self, _: &Host, _task: &str) {}
+    /// The person approved a message between bots. The ticket is told which input it became. Err: refused.
+    #[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope
+    fn approved_hand_off(
+        &self,
+        _: &Host,
+        _: &super::escalation::Pending,
+    ) -> Result<Option<Box<dyn BoardWakeTicket>>, crate::api::SurfaceResult> {
+        Ok(None)
+    }
+    /// The person said no to the message `digest`, or did not answer in time.
+    fn approval_refused(&self, _: &Host, _digest: &str) {}
+    /// The machine `node` says how a request ended that this one sent it.
+    async fn exchange_result(
+        &self,
+        _: &Host,
+        _node: &str,
+        _: goat2_host_peer::rpc::PeerExchangeResult,
+    ) -> crate::api::SurfaceResult {
+        no_exchanges()
+    }
+    /// The machine `node` stops the part of an exchange that it passed to this one.
+    async fn exchange_stop(
+        &self,
+        _: &Host,
+        _node: &str,
+        _exchange: &str,
+    ) -> crate::api::SurfaceResult {
+        no_exchanges()
+    }
+    /// Whether this host shows bot-to-bot exchanges ([goat2_contracts::BOT_EXCHANGES_CAPABILITY]).
+    fn shows_exchanges(&self) -> bool {
+        false
+    }
+    /// The bot-to-bot exchanges whose card is in `thread`.
+    fn exchanges(&self, _: &Host, _: &ThreadId) -> goat2_contracts::BotExchangeList {
+        goat2_contracts::BotExchangeList::default()
+    }
+    #[allow(clippy::result_large_err)] // reason: wire command error envelope
+    fn exchange_page(
+        &self,
+        _: &Host,
+        _: &ThreadId,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<goat2_contracts::BotExchangePage, crate::api::CommandError> {
+        Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "bots are not enabled on this host",
+        ))
+    }
+    async fn exchange_act(
+        &self,
+        _: &Host,
+        _: &ThreadId,
+        _: &str,
+        _: goat2_contracts::BotExchangeActionKnown,
+        _: Option<u64>,
+        _leg: Option<&str>,
+    ) -> Result<goat2_contracts::BotExchangeSummary, crate::api::CommandError> {
+        Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "bots are not enabled on this host",
+        ))
+    }
+    /// Whether the queued `input` may go into the turn of `run`. If not, it waits for a run of its own.
+    fn may_join(&self, host: &Host, run: &RunId, input: &InputId) -> bool;
+    /// How many of the queued `inputs`, from the first, may share a run.
+    fn batch_len(&self, host: &Host, inputs: &[InputId]) -> usize;
+    /// `work` will wake `thread` later. `run` set it up, or a person did (None).
+    fn work_started(&self, host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &str);
     fn rotation_due(
         &self,
         host: &Host,

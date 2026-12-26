@@ -58,7 +58,13 @@ pub fn admit_target(frame: &Command, local: bool) -> AdmitTarget<'_> {
         | Command::ArchiveBot { .. }
         | Command::RestoreBot { .. }
         | Command::DeleteBot { .. } => AdmitTarget::RequireView,
-        Command::ChangeThread { thread_id, .. }
+        // Stop always reaches the bots, as for one thread.
+        Command::BotExchangeAction {
+            action: goat2_contracts::BotExchangeActionKnown::Stop,
+            ..
+        } => AdmitTarget::Skip,
+        Command::BotExchangeAction { thread_id, .. }
+        | Command::ChangeThread { thread_id, .. }
         | Command::ClearSession { thread_id, .. }
         | Command::RewindBranch { thread_id, .. }
         | Command::SwitchBranch { thread_id, .. }
@@ -73,6 +79,8 @@ pub fn admit_target(frame: &Command, local: bool) -> AdmitTarget<'_> {
         | Command::PromoteToSteer { thread_id, .. }
         | Command::RetryThread { thread_id, .. }
         | Command::GoalControl { thread_id, .. }
+        | Command::BotExchangeList { thread_id, .. }
+        | Command::BotExchangeRead { thread_id, .. }
         | Command::ResolveRequest { thread_id, .. }
         | Command::SendChatApproval { thread_id, .. } => AdmitTarget::Thread(thread_id),
         _ => AdmitTarget::Skip,

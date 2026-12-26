@@ -211,6 +211,12 @@ impl RemoteDispatchService {
             .is_none_or(|b| completed && !b.notify_on_completion)
     }
 
+    /// Who launched `thread_id` from another machine.
+    pub fn origin_binding(&self, thread_id: &ThreadId) -> Option<RemoteOriginBinding> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (guard.persisted.origin_bindings.get(thread_id.as_str())).cloned()
+    }
+
     /// The launch of `thread_id` by a thread on this machine, while they are linked.
     pub fn local_launch(&self, thread_id: &ThreadId) -> Option<LocalLaunchBinding> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -273,6 +279,14 @@ impl RemoteDispatchService {
             .filter(|d| origins.contains(&d.origin_thread_id))
             .cloned()
             .collect()
+    }
+
+    /// The thread of this host that started `thread` on the machine `node`.
+    pub fn launched_thread_on(&self, node: &str, thread: &ThreadId) -> Option<ThreadId> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (guard.persisted.dispatched.values())
+            .find(|d| d.remote_peer_node_id == node && d.remote_thread_id.as_ref() == Some(thread))
+            .map(|d| d.origin_thread_id.clone())
     }
 
     pub fn has_pending_cancel(&self, correlation_id: &str) -> bool {

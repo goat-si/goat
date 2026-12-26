@@ -1967,8 +1967,12 @@ async fn escalation_digest_cannot_overwrite_another_senders_pending_message() {
         &host,
         &other_caller,
         &recipient,
-        "approval message",
-        None,
+        crate::bot::escalation::Message {
+            text: "approval message",
+            mode: None,
+            purpose: None,
+            subject: None,
+        },
         vec!["runtimeMode".into()],
         digest,
     );

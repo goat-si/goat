@@ -528,6 +528,11 @@ artifactAi?: boolean,
  */
 threadGroups?: boolean,
 /**
+ * This host serves the `bot_exchange_*` frames and writes `bot_exchange.changed` (capability
+ * [crate::BOT_EXCHANGES_CAPABILITY]). Omitted when false, which is also what a host before it sends.
+ */
+botExchanges?: boolean,
+/**
  * This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames
  * (capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host
  * before it sends.

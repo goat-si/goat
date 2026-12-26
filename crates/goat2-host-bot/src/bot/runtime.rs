@@ -157,10 +157,10 @@ impl BotRuntime for BotService {
         host: &Host,
         wake: &goat2_host_ports::thread_rules::BoardWake,
     ) -> BoardWakeAdmit {
-        // Only a bot's conversation takes board work through a flow: every other wake goes in as
-        // before, with no lock and no read (the actor's own request-id check keeps it one input).
+        // Only a bot's conversation takes board work through a flow. Every other thread only gets its place, with no lock
+        // (the actor's own request-id check keeps it one input).
         if !super::board_collab::is_bot_conversation(host, &wake.thread) {
-            return BoardWakeAdmit::Deliver(None);
+            return super::board_collab::admit_board_wake(host, wake).await;
         }
         let lock = {
             let mut locks = self
@@ -304,6 +304,159 @@ impl BotRuntime for BotService {
 
     fn inputs_dropped(&self, host: &Host, run: &RunId, inputs: &[InputId]) {
         super::inputs_dropped(host, run, inputs)
+    }
+
+    fn receive_exchange(
+        &self,
+        host: &Host,
+        message: &goat2_host_core::bot::runtime::PeerMessage<'_>,
+    ) -> Result<
+        Option<Box<dyn goat2_host_core::bot::runtime::BoardWakeTicket>>,
+        crate::api::SurfaceResult,
+    > {
+        super::board_collab::receive(host, message)
+    }
+
+    fn thread_gone(&self, host: &Host, thread: &ThreadId) {
+        super::board_collab::thread_gone(host, thread)
+    }
+
+    fn work_ended(&self, host: &Host, work: &str) {
+        super::board_collab::work_ended(host, work)
+    }
+
+    fn routine_fires(&self, host: &Host, task: &str, firing: &str) {
+        super::board_collab::routine_fires(host, task, firing)
+    }
+
+    fn place_elsewhere(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        run: &RunId,
+        node: &str,
+        correlation: &str,
+    ) -> Option<goat2_host_peer::rpc::PeerExchange> {
+        super::board_collab::launch_place(host, thread, run, node, correlation)
+    }
+
+    fn routine_arrives(
+        &self,
+        host: &Host,
+        node: &str,
+        caller: &ThreadId,
+        task: &str,
+        change: goat2_host_core::bot::runtime::RoutineChange,
+        place: &goat2_host_peer::rpc::PeerExchange,
+    ) {
+        super::board_collab::routine_arrives(host, node, caller, task, change, place)
+    }
+
+    fn routine_is_persons(&self, host: &Host, task: &str) {
+        super::board_collab::routine_is_persons(host, task)
+    }
+
+    fn routine_ran(&self, host: &Host, task: &str) {
+        super::board_collab::routine_ran(host, task)
+    }
+
+    fn launch_arrives(
+        &self,
+        host: &Host,
+        node: &str,
+        caller: &ThreadId,
+        correlation: &str,
+        place: &goat2_host_peer::rpc::PeerExchange,
+    ) -> Result<(), crate::api::SurfaceResult> {
+        super::board_collab::launch_arrives(host, node, caller, correlation, place)
+            .map_err(|refusal| super::board_collab::surface(&refusal))
+    }
+
+    fn approved_hand_off(
+        &self,
+        host: &Host,
+        pending: &goat2_host_core::bot::escalation::Pending,
+    ) -> Result<
+        Option<Box<dyn goat2_host_core::bot::runtime::BoardWakeTicket>>,
+        crate::api::SurfaceResult,
+    > {
+        super::board_collab::approved_hand_off(
+            host,
+            (&pending.sender, &pending.run),
+            &pending.recipient,
+            &pending.digest,
+            &pending.text,
+            pending.purpose,
+            pending.subject.as_deref(),
+        )
+    }
+
+    fn approval_refused(&self, host: &Host, digest: &str) {
+        super::board_collab::approval_refused(host, digest)
+    }
+
+    async fn exchange_result(
+        &self,
+        host: &Host,
+        node: &str,
+        result: goat2_host_peer::rpc::PeerExchangeResult,
+    ) -> crate::api::SurfaceResult {
+        match super::board_collab::take_result(host, node, result).await {
+            Ok(ack) => crate::api::SurfaceResult::ok(serde_json::json!(ack)),
+            Err(refused) => refused,
+        }
+    }
+
+    async fn exchange_stop(
+        &self,
+        host: &Host,
+        node: &str,
+        exchange: &str,
+    ) -> crate::api::SurfaceResult {
+        let ack = super::board_collab::take_stop(host, node, exchange).await;
+        crate::api::SurfaceResult::ok(serde_json::json!(ack))
+    }
+
+    fn shows_exchanges(&self) -> bool {
+        true
+    }
+
+    fn exchanges(&self, host: &Host, thread: &ThreadId) -> goat2_contracts::BotExchangeList {
+        super::board_collab::list(host, thread)
+    }
+
+    fn exchange_page(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        exchange: &str,
+        after: Option<&str>,
+    ) -> Result<goat2_contracts::BotExchangePage, crate::api::CommandError> {
+        super::board_collab::read(host, thread, exchange, after)
+    }
+
+    async fn exchange_act(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        exchange: &str,
+        action: goat2_contracts::BotExchangeActionKnown,
+        revision: Option<u64>,
+        leg: Option<&str>,
+    ) -> Result<goat2_contracts::BotExchangeSummary, crate::api::CommandError> {
+        super::board_collab::act(host, thread, exchange, action, revision, leg).await
+    }
+
+    fn may_join(&self, host: &Host, run: &RunId, input: &InputId) -> bool {
+        super::board_collab::may_join(host, run, input)
+    }
+
+    fn batch_len(&self, host: &Host, inputs: &[InputId]) -> usize {
+        super::board_collab::batch_len(host, inputs)
+    }
+
+    fn work_started(&self, host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &str) {
+        super::board_collab::work_started(host, thread, run, work)
     }
 
     fn rotation_due(

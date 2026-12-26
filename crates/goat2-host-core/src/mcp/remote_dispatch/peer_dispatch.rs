@@ -461,6 +461,7 @@ pub async fn handle_peer_rpc_body(
             inside_origin,
             grant,
             attachments,
+            exchange,
         } => {
             // Only an owner-trusted full peer (it may start and drive threads here) can vouch
             // that the launch came from its person's own unrestricted thread; a narrower role
@@ -501,6 +502,7 @@ pub async fn handle_peer_rpc_body(
                 personal_origin,
                 inside_origin,
                 AgentFiles { grant, attachments },
+                exchange,
             ))
             .await
         }
@@ -515,6 +517,7 @@ pub async fn handle_peer_rpc_body(
             inside_origin,
             grant,
             attachments,
+            exchange,
         } => {
             handle_remote_send(
                 host,
@@ -528,6 +531,7 @@ pub async fn handle_peer_rpc_body(
                 inside_origin,
                 access.map(Arc::as_ref),
                 AgentFiles { grant, attachments },
+                exchange.as_deref(),
             )
             .await
         }
@@ -787,9 +791,20 @@ pub async fn handle_peer_rpc_body(
             caller_runtime_mode,
             path,
             args,
+            exchange,
         } => {
             let (access, mode) = (access.map(Arc::as_ref), Some(caller_runtime_mode));
-            handle_remote_surface(host, peer, caller_thread_id, mode, path, args, access).await
+            let place =
+                super::remote_surface::RoutinePlace::of(&path, &args, &caller_thread_id, exchange);
+            if let Some(place) = &place {
+                place.before(host, &peer.node_id);
+            }
+            let result =
+                handle_remote_surface(host, peer, caller_thread_id, mode, path, args, access).await;
+            if let Some(place) = place {
+                place.after(host, &peer.node_id, &result);
+            }
+            result
         }
         PeerRpcBody::HostDiagnostics {
             caller_thread_id,
@@ -984,6 +999,16 @@ pub async fn handle_peer_rpc_body(
                     SurfaceResult::err(code, reason, refusal.to_string(), retryable)
                 }
             }
+        }
+        PeerRpcBody::BotExchangeResult { result } => {
+            (host.bot_runtime())
+                .exchange_result(host, &peer.node_id, *result)
+                .await
+        }
+        PeerRpcBody::BotExchangeStop { exchange_id } => {
+            (host.bot_runtime())
+                .exchange_stop(host, &peer.node_id, &exchange_id)
+                .await
         }
         // A machine outside this machine's Pool record asks it to confirm its own brain fence
         // (#6312). The stream gate already required agent dispatch trust.

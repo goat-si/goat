@@ -3134,6 +3134,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
             brain_fence: None,
             req_id: "rpc-1".into(),
             body: PeerRpcBody::LaunchThread {
+                exchange: None,
                 interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
@@ -3276,6 +3277,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
             brain_fence: None,
             req_id: "rpc-launch-1".into(),
             body: PeerRpcBody::LaunchThread {
+                exchange: None,
                 interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
@@ -3341,6 +3343,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
             brain_fence: None,
             req_id: "rpc-launch-retry".into(),
             body: PeerRpcBody::LaunchThread {
+                exchange: None,
                 interaction_mode: None,
                 caller_thread_id: full_id.clone(),
                 caller_runtime_mode: RuntimeMode::FullAccess,
@@ -3428,6 +3431,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 brain_fence: None,
                 req_id: req_id.into(),
                 body: PeerRpcBody::LaunchThread {
+                    exchange: None,
                     interaction_mode: None,
                     caller_thread_id: full_id.clone(),
                     caller_runtime_mode: RuntimeMode::FullAccess,

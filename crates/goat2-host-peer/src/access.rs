@@ -524,6 +524,10 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // A machine this one dispatched to asks it to confirm its own brain fence (#6312): the
         // trust of agent dispatch, the same as that machine's origin reports back to this one.
         PeerRpcBody::BrainFenceConfirm { .. } => PeerCapability::RemoteDispatch,
+        // The receiver also checks that it sent the request, or got the exchange, over this very machine.
+        PeerRpcBody::BotExchangeResult { .. } | PeerRpcBody::BotExchangeStop { .. } => {
+            PeerCapability::RemoteDispatch
+        }
         PeerRpcBody::PackHandoff { .. } => PeerCapability::RemoteThreads,
     }
 }
@@ -787,6 +791,7 @@ mod tests {
             ),
             (
                 PeerRpcBody::SurfaceWrite {
+                    exchange: None,
                     caller_thread_id: c(),
                     caller_runtime_mode: RuntimeMode::AutoAcceptEdits,
                     path: "schedule.delete".into(),

@@ -250,6 +250,8 @@ async fn report_case(remote: bool) {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -413,6 +415,8 @@ async fn opted_out_failure_case(remote: bool, opt: OptOut, key: &str) {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,

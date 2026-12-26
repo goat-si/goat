@@ -16,8 +16,12 @@ mod agent_attachments;
 mod archived_launcher;
 #[path = "remote_dispatch_pen2/artifacts.rs"]
 mod artifacts;
+#[path = "remote_dispatch_pen2/bot_exchange.rs"]
+mod bot_exchange;
 #[path = "remote_dispatch_pen2/bot_remote_lanes.rs"]
 mod bot_remote_lanes;
+#[path = "remote_dispatch_pen2/bot_two_askers.rs"]
+mod bot_two_askers;
 #[path = "remote_dispatch_pen2/delegation_delivery.rs"]
 mod delegation_delivery;
 #[path = "remote_dispatch_pen2/external_jobs.rs"]
@@ -1058,6 +1062,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -1083,6 +1089,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -1158,6 +1166,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -1257,6 +1267,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -1480,6 +1492,8 @@ async fn remote_send_respects_mode_and_worker_scope() {
         wait_timeout_ms: None,
         reply_to: None,
         attachments: None,
+        purpose: None,
+        subject: None,
     };
     let denied = a
         .host
@@ -2080,6 +2094,8 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -2741,6 +2757,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
         brain_fence: None,
         req_id: "compat-launch-1".into(),
         body: PeerRpcBody::LaunchThread {
+            exchange: None,
             interaction_mode: None,
             caller_thread_id: coord_id.clone(),
             caller_runtime_mode: RuntimeMode::Auto,
@@ -3097,6 +3114,7 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
         brain_fence: None,
         req_id: "spoof-lineage-1".into(),
         body: PeerRpcBody::LaunchThread {
+            exchange: None,
             interaction_mode: None,
             caller_thread_id: ThreadId::new("thr_real_caller"),
             caller_runtime_mode: RuntimeMode::Auto,
@@ -3187,6 +3205,7 @@ async fn remote_launch_names_a_bound_launcher_by_its_device_id_stored_and_served
         brain_fence: None,
         req_id: format!("device-lineage-{n}"),
         body: PeerRpcBody::LaunchThread {
+            exchange: None,
             interaction_mode: None,
             caller_thread_id: ThreadId::new("thr_parent"),
             caller_runtime_mode: RuntimeMode::Auto,
@@ -5149,6 +5168,8 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -6333,6 +6354,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
         brain_fence: None,
         req_id: req_id.into(),
         body: PeerRpcBody::LaunchThread {
+            exchange: None,
             caller_thread_id: caller.thread_id.clone(),
             caller_runtime_mode: RuntimeMode::FullAccess,
             correlation_id: format!("corr-{req_id}"),
@@ -6395,6 +6417,7 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
         brain_fence: None,
         req_id: req_id.into(),
         body: PeerRpcBody::LaunchThread {
+            exchange: None,
             caller_thread_id: ThreadId::new("thr_tilde_origin"),
             caller_runtime_mode: RuntimeMode::Auto,
             correlation_id: format!("corr-{req_id}"),
@@ -7196,6 +7219,8 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
         wait_timeout_ms: None,
         reply_to: None,
         attachments: None,
+        purpose: None,
+        subject: None,
     };
     let read = || ThreadReadArgs {
         thread_id: target.clone(),
@@ -7346,6 +7371,8 @@ async fn send_while_the_caller_changes(
                         wait_timeout_ms: None,
                         reply_to: None,
                         attachments: None,
+                        purpose: None,
+                        subject: None,
                     },
                 )
                 .await
@@ -7930,6 +7957,8 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -9219,6 +9248,8 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                         wait_timeout_ms: None,
                         reply_to: None,
                         attachments: None,
+                        purpose: None,
+                        subject: None,
                     },
                 )
                 .await,
@@ -9271,6 +9302,8 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -9298,6 +9331,8 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -9406,6 +9441,8 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                         wait_timeout_ms: None,
                         reply_to: None,
                         attachments: None,
+                        purpose: None,
+                        subject: None,
                     },
                 )
                 .await,

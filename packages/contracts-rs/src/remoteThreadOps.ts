@@ -161,6 +161,9 @@ export const REMOTE_THREAD_OPS = {
   set_thread_parent: cmd("Moving a thread"),
   // Filed under a project of its own machine (goat2-host-peer thread_commands.rs SetProject); an older one asks for an update.
   set_thread_project: cmd("Changing the project of"),
+  bot_exchange_list: cmd("Reading the bot conversations of"),
+  bot_exchange_read: cmd("Reading the bot conversations of"),
+  bot_exchange_action: cmd("Controlling the bot conversations of"),
   snooze_thread: cmd("Snoozing"), unsnooze_thread: cmd("Unsnoozing"), pin_thread: cmd("Pinning"), unpin_thread: cmd("Unpinning"),
   reorder_pinned_thread: { remote: "owner", since: "remoteMoreThreadCommands", what: "Reordering pinned" },
   // computer use, skills, memory

@@ -413,6 +413,7 @@ pub fn sanitize_log_event(event: &mut LogEvent) -> bool {
         | LogEvent::ProviderSwitched(_)
         | LogEvent::SessionCleared(_)
         | LogEvent::GoogleWorkspaceData(_)
+        | LogEvent::BotExchangeChanged(_)
         | LogEvent::BranchSwitched(_) => {}
     }
     changed

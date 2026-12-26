@@ -419,6 +419,7 @@ impl Host {
                 let _ = qs.forget(&self.inner.opts.data_dir, id);
             }
             crate::bot::attention::forget(self, id);
+            self.bot_runtime().thread_gone(self, id);
         }
         (seq, result)
     }

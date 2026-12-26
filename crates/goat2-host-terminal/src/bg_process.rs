@@ -57,6 +57,9 @@ pub trait BgProcessWakeSink: Send + Sync + 'static {
     ) -> WakeFuture;
 
     fn notify_changed(&self, thread_id: &ThreadId);
+
+    /// The process runs, and none of its wakes has been sent yet.
+    fn started(&self, _process_id: &str) {}
 }
 
 /// Public snapshot of one host-managed background process.
@@ -501,6 +504,7 @@ impl BgProcessManager {
         }
         drop(starting);
         reservation.notify.notify_waiters();
+        sink.started(&process_id);
 
         // Snapshot initial Running state before launching the supervisor so `waitMs == 0`
         // returns `Running` consistently while the supervisor owns the completion wake.
@@ -663,6 +667,13 @@ impl BgProcessManager {
         stop_entry(&entry).await;
         sink.notify_changed(thread_id);
         Ok(entry.snapshot(true, None))
+    }
+
+    /// [Self::stop] for the host itself: one that is gone already is as good as stopped.
+    pub async fn stop_quietly(&self, thread_id: &ThreadId, process_id: &str) {
+        if let Ok(entry) = self.find_owned(thread_id, process_id) {
+            stop_entry(&entry).await;
+        }
     }
 
     /// Stop every running background process owned by `thread_id` (on Stop / Delete / Settle).

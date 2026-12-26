@@ -807,6 +807,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
     let request = |n: &str, brain: Option<PeerBrainFence>| PeerRpcRequest {
         req_id: format!("rpc-{n}"),
         body: PeerRpcBody::LaunchThread {
+            exchange: None,
             caller_thread_id: p.bot.thread_id.clone(),
             caller_runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
             correlation_id: format!("corr-{n}"),
@@ -970,6 +971,7 @@ async fn a_receiver_write_after_its_confirmation_ran_out_creates_nothing() {
     use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE, wall_now_ms};
     let p = pair(true).await;
     let launch = |n: &str, key: Option<&str>| PeerRpcBody::LaunchThread {
+        exchange: None,
         caller_thread_id: p.bot.thread_id.clone(),
         caller_runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
         correlation_id: format!("corr-late-{n}"),

@@ -157,6 +157,8 @@ async fn typed_local_thread_send_validates_mode_and_key_before_dedup_or_child_re
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -190,6 +192,8 @@ async fn typed_local_thread_send_validates_mode_and_key_before_dedup_or_child_re
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -223,6 +227,8 @@ async fn typed_local_thread_send_validates_mode_and_key_before_dedup_or_child_re
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -257,6 +263,8 @@ async fn typed_local_thread_send_validates_mode_and_key_before_dedup_or_child_re
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -275,6 +283,8 @@ async fn typed_local_thread_send_validates_mode_and_key_before_dedup_or_child_re
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;

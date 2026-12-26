@@ -134,6 +134,16 @@ async fn remove_generation(host: &Host, generation: &str) -> std::io::Result<()>
     Ok(())
 }
 
+/// The watches (their generations) whose updates the input `id` brings to `thread`.
+pub fn carried_by(host: &Host, thread: &ThreadId, id: &str) -> Vec<String> {
+    let watches = read(&path(host)).unwrap_or_default();
+    (watches.into_iter())
+        .filter(|w| &w.thread_id == thread)
+        .filter(|w| w.pending.as_ref().is_some_and(|p| p.delivery() == id))
+        .map(|w| w.generation)
+        .collect()
+}
+
 // Caller holds pr_watch_lock across admission, so unwatch cannot race the check.
 pub fn pending_wake(host: &Host, thread: &ThreadId, id: &str) -> std::io::Result<bool> {
     let watches = read(&path(host))?;
