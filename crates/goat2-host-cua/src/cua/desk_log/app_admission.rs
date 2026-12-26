@@ -474,8 +474,8 @@ pub fn app_is_revoked<'a>(
 }
 
 /// Whether `run` of `thread` may use `app` without the per-app card. `None` asks for no app in
-/// particular: foreground control, and the vouch of a launch on another machine. It decides nothing else: a Decline, excluded apps, Plan mode, pause
-/// and every other guard are checked by the callers.
+/// particular: foreground control, and the vouch of a launch on another machine. It decides nothing
+/// else: a Decline, excluded apps, Plan mode, pause and every other guard are checked by the callers.
 pub async fn is_full_access_app_run_with_views<H: CuaProvenanceHost>(
     host: &H,
     views: Option<&Arc<LogViews<DeskEvents>>>,

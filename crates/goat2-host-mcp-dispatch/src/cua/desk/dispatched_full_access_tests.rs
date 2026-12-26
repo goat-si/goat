@@ -778,6 +778,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -843,6 +844,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -967,6 +969,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -1116,6 +1119,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -1214,6 +1218,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::InputSteering(goat2_contracts::InputSteering {
                 input_id: bad_steer_id,
@@ -1253,6 +1258,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
             request_hash: None,
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         })],
     )
     .unwrap();
@@ -1348,6 +1354,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: bad_child_run.clone(),
@@ -1382,6 +1389,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: wake_parent_run.clone(),
@@ -1444,6 +1452,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -1932,6 +1941,7 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -2040,6 +2050,7 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
                         request_hash: None,
                         target_boundary: None,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 )
@@ -2209,6 +2220,7 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::InputSteering(goat2_contracts::InputSteering {
                 input_id: bad_steer_in,

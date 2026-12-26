@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "VaultFenceGap": {
+      "additionalProperties": false,
+      "description": "A session whose fence does not hold in full.",
+      "properties": {
+        "message": {
+          "description": "Why, for a person.",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Sent only by a host on which the fence can be turned on.",
+  "properties": {
+    "enforced": {
+      "description": "Running sessions whose fence holds in full now. Always 0 while the setting is off.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "notEnforced": {
+      "description": "Other sessions that run while the setting is on, at most 32.",
+      "items": {
+        "$ref": "#/$defs/VaultFenceGap"
+      },
+      "maxItems": 32,
+      "type": "array"
+    }
+  },
+  "required": [
+    "enforced"
+  ],
+  "title": "VaultFenceHostStatus",
+  "type": "object"
+}

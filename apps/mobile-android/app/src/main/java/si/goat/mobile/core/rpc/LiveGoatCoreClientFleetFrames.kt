@@ -52,6 +52,8 @@ internal data class HostStatusRecord(
     val updatedAtMs: Long,
     val poolOwner: PoolOwnerRecord? = null,
     val poolMain: PoolMainBotRecord? = null,
+    /** Whether the computer reads `quotedMessage`. Null until its own status says so. */
+    val quotedReply: Boolean? = null,
 )
 
 /**
@@ -302,6 +304,8 @@ internal class LiveGoatCoreClientFleetState(
                 updatedAtMs = clockMs(),
                 poolOwner = parsePoolOwner(root.optJSONObject("poolOwner")),
                 poolMain = parsePoolMain(root.optJSONObject("poolMain")),
+                // A status about another machine says nothing about the computer that relayed it.
+                quotedReply = if (root.isNull("machine")) root.optBoolean("quotedReply") else hostStatusByEnv[environmentId]?.quotedReply,
             )
         }
         return true

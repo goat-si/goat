@@ -2094,3 +2094,108 @@ async fn the_list_listener_hears_every_change() {
     phones.save().unwrap();
     assert_eq!(*heard.lock().unwrap(), [None, Some(vec![])]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn connect_and_disconnect_persist_last_seen_at_with_throttle() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A)]);
+    let path = dir.path().join("mesh/phones.json");
+    let phones = Arc::new(Phones::load(dir.path()));
+
+    let read_last_seen = || -> Option<String> {
+        let bytes = std::fs::read(&path).unwrap();
+        let file: PhonesFile = serde_json::from_slice(&bytes).unwrap();
+        file.phones
+            .into_iter()
+            .find(|p| p.id == A)
+            .and_then(|p| p.last_seen_at)
+    };
+    assert_eq!(read_last_seen(), None);
+
+    // 1. Initial connect persists lastSeenAt promptly.
+    let g1 = phones.connect(A, KEY_A).expect("listed phone connects");
+    let flushes = phones.wait_last_seen_flush_after(0).await;
+    assert_eq!(flushes, 1);
+    let persisted_first = read_last_seen().expect("first connect must persist lastSeenAt to disk");
+
+    // 2. Second connect within 60s is throttled (no immediate rewrite of phones.json).
+    let raw_after_first = std::fs::read(&path).unwrap();
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    let g2 = phones.connect(A, KEY_A).expect("second stream connects");
+    // Drop non-final stream while g1 stays open: still throttled.
+    drop(g2);
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(phones.last_seen_flush_count(), 1);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        raw_after_first,
+        "connect/non-final disconnect inside 60s throttle window must not rewrite phones.json immediately"
+    );
+
+    // 3. Advancing past the 60s throttle window flushes the deferred lastSeenAt update.
+    // Replace disk lastSeenAt with a sentinel so we prove the trailing flush rewrote phones.json.
+    {
+        let mut file: PhonesFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        file.phones
+            .iter_mut()
+            .find(|p| p.id == A)
+            .unwrap()
+            .last_seen_at = Some("2020-01-01T00:00:00.000Z".into());
+        std::fs::write(&path, serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+    }
+    tokio::time::advance(std::time::Duration::from_secs(55)).await;
+    let flushes = phones.wait_last_seen_flush_after(flushes).await;
+    assert_eq!(flushes, 2);
+    let persisted_second =
+        read_last_seen().expect("trailing flush after 60s must persist lastSeenAt");
+    assert_ne!(
+        persisted_second, "2020-01-01T00:00:00.000Z",
+        "trailing flush after 60s must rewrite phones.json with fresh lastSeenAt"
+    );
+    let _ = persisted_first;
+
+    // 4. Final disconnect (connected -> 0) persists immediately even inside the new 60s window.
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
+    {
+        let mut file: PhonesFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        file.phones
+            .iter_mut()
+            .find(|p| p.id == A)
+            .unwrap()
+            .last_seen_at = Some("2020-01-02T00:00:00.000Z".into());
+        std::fs::write(&path, serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+    }
+    drop(g1);
+    let flushes = phones.wait_last_seen_flush_after(flushes).await;
+    assert_eq!(flushes, 3);
+    let persisted_disconnect = read_last_seen().expect("final disconnect must persist lastSeenAt");
+    assert_ne!(
+        persisted_disconnect, "2020-01-02T00:00:00.000Z",
+        "final disconnect must flush fresh lastSeenAt to phones.json"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_moved_aside_phones_list_never_flips_own_list_on_connect_or_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("mesh")).unwrap();
+    std::fs::write(dir.path().join("mesh/phones.json"), b"{not json").unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    assert!(!phones.own_list.load(Ordering::SeqCst));
+    phones.add_phone_for_test(A, KEY_A);
+    let g = phones.connect(A, KEY_A).expect("test phone connects");
+    drop(g);
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !phones.own_list.load(Ordering::SeqCst),
+        "connect/disconnect must never flip own_list to true after an unreadable phones.json was moved aside"
+    );
+    assert!(
+        !dir.path().join("mesh/phones.json").exists(),
+        "phones.json must not be created while own_list is false"
+    );
+}

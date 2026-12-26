@@ -209,11 +209,11 @@ fn pipe_sddl(sid: &str, elevated: bool) -> String {
 mod unix {
     use std::ffi::OsString;
     use std::io;
-    use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    use goat2_engine_api::vault_fence::HostFolder;
     use tokio::io::AsyncWriteExt;
 
     use super::{
@@ -226,7 +226,7 @@ mod unix {
     const STALE_AFTER: Duration = Duration::from_secs(60);
 
     pub struct Relay {
-        dir: PathBuf,
+        _folder: HostFolder,
         pub socket: PathBuf,
         listener: tokio::net::UnixListener,
     }
@@ -235,20 +235,14 @@ mod unix {
         pub fn bind() -> io::Result<Self> {
             // Unix sockets have short path limits. A private directory protects the socket even
             // on a shared /tmp and a new random path is used for every launch.
-            let dir = Path::new("/tmp").join(format!("{RELAY_PREFIX}{}", uuid::Uuid::new_v4()));
-            std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-            let socket = dir.join("s");
-            match tokio::net::UnixListener::bind(&socket) {
-                Ok(listener) => Ok(Self {
-                    dir,
-                    socket,
-                    listener,
-                }),
-                Err(e) => {
-                    let _ = std::fs::remove_dir(&dir);
-                    Err(e)
-                }
-            }
+            let folder = HostFolder::new_in(Path::new("/tmp"), RELAY_PREFIX)?;
+            let socket = folder.path().join("s");
+            let listener = tokio::net::UnixListener::bind(&socket)?;
+            Ok(Self {
+                _folder: folder,
+                socket,
+                listener,
+            })
         }
 
         pub async fn send(&self, args: Vec<OsString>, env: Environment) -> io::Result<()> {
@@ -265,13 +259,6 @@ mod unix {
                 stream.shutdown().await
             })
             .await?
-        }
-    }
-
-    impl Drop for Relay {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.socket);
-            let _ = std::fs::remove_dir(&self.dir);
         }
     }
 
@@ -292,7 +279,9 @@ mod unix {
             let Some(id) = name.to_str().and_then(|n| n.strip_prefix(RELAY_PREFIX)) else {
                 continue;
             };
-            if uuid::Uuid::try_parse(id).is_err() {
+            // Older versions gave them a longer name.
+            let is_tag = id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+            if !is_tag && uuid::Uuid::try_parse(id).is_err() {
                 continue;
             }
             let path = entry.path();

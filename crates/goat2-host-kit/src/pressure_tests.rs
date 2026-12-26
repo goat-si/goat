@@ -647,8 +647,10 @@ fn the_monitor_combines_disk_and_other_signals_and_a_gap_restarts_evidence() {
     assert_eq!(snap.level, Level::Critical);
     assert_eq!(snap.disk_level, Level::Critical);
     assert!(
-        snap.busy_message()
-            .starts_with("This Mac is busy: disk 10 GiB free"),
+        snap.busy_message().starts_with(&format!(
+            "{}: disk 10 GiB free",
+            Snapshot::host_busy_label()
+        )),
         "{}",
         snap.busy_message()
     );
@@ -810,6 +812,13 @@ fn heavy_swap_is_critical() {
     );
     assert_eq!(
         snap.busy_message(),
+        format!(
+            "{}: macOS memory pressure critical; runs resume after triggering resources are observed healthy for 90 seconds; swapping 223.6 MiB/s (threshold 128 MiB/s); runs resume after triggering resources are observed healthy for 90 seconds",
+            Snapshot::host_busy_label()
+        )
+    );
+    assert_eq!(
+        snap.busy_message_for_os("macos"),
         "This Mac is busy: macOS memory pressure critical; runs resume after triggering resources are observed healthy for 90 seconds; swapping 223.6 MiB/s (threshold 128 MiB/s); runs resume after triggering resources are observed healthy for 90 seconds"
     );
 }
@@ -1002,4 +1011,43 @@ fn inside_a_limited_cgroup_the_capped_memory_is_shown_and_the_machine_and_cgroup
         ..cache_full
     };
     assert_eq!(held(&stalled).level, Level::Critical);
+}
+
+#[test]
+fn busy_message_is_os_aware() {
+    let empty = Snapshot::quiet(at(0));
+    assert_eq!(empty.busy_message_for_os("macos"), "This Mac is busy");
+    assert_eq!(empty.busy_message_for_os("linux"), "This machine is busy");
+    assert_eq!(empty.busy_message_for_os("windows"), "This machine is busy");
+    assert_eq!(empty.busy_message(), Snapshot::host_busy_label());
+
+    let mut snap = Snapshot::quiet(at(0));
+    snap.reasons.push(Reason {
+        signal: Signal::Load,
+        level: Level::Critical,
+        message: "load 4 per core (threshold 3)".to_owned(),
+    });
+    assert_eq!(
+        snap.busy_message_for_os("macos"),
+        "This Mac is busy: load 4 per core (threshold 3)"
+    );
+    assert_eq!(
+        snap.busy_message_for_os("linux"),
+        "This machine is busy: load 4 per core (threshold 3)"
+    );
+    assert_eq!(
+        snap.busy_message_for_os("windows"),
+        "This machine is busy: load 4 per core (threshold 3)"
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            snap.busy_message(),
+            "This Mac is busy: load 4 per core (threshold 3)"
+        );
+    } else {
+        assert_eq!(
+            snap.busy_message(),
+            "This machine is busy: load 4 per core (threshold 3)"
+        );
+    }
 }

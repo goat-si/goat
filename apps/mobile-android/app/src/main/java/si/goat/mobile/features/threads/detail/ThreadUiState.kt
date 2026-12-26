@@ -1,21 +1,18 @@
 package si.goat.mobile.features.threads.detail
 
 import android.content.Context
-import android.content.SharedPreferences
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
-import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.ComposerPromptSuggestion
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
-import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
@@ -197,6 +194,7 @@ class ThreadDraftStore(
             draftText = current.draftText,
             attachments = current.attachments,
             token = token,
+            quote = current.quote,
         )
         flow.value = current.copy(isSending = true, sendReservationToken = token)
         reservation
@@ -219,6 +217,8 @@ class ThreadDraftStore(
             current.copy(
                 draftText = "",
                 attachments = emptyList(),
+                // A quote chosen while this message went out belongs to the next one.
+                quote = current.quote.takeIf { it != reservation.quote },
                 draftRevision = current.draftRevision + 1L,
                 isSending = false,
                 sendReservationToken = 0L,
@@ -326,10 +326,10 @@ class ThreadDraftStore(
         flows.getOrPut(threadId) { MutableStateFlow(ThreadDraftEntry()) }
 
     private fun draftContentChanged(prev: ThreadDraftEntry, next: ThreadDraftEntry): Boolean =
-        prev.draftText != next.draftText || prev.attachments != next.attachments || prev.recipient != next.recipient
+        prev.draftText != next.draftText || prev.attachments != next.attachments || prev.recipient != next.recipient || prev.quote != next.quote
 
     private fun updateTimestampLocked(threadId: String, entry: ThreadDraftEntry) {
-        if (entry.draftText.isEmpty() && entry.attachments.isEmpty()) {
+        if (!entry.hasContent) {
             persistedTimestamps.remove(threadId)
         } else {
             persistedTimestamps[threadId] = clockMs()
@@ -356,6 +356,7 @@ class ThreadDraftStore(
                 draftText = record.draftText,
                 recipient = record.recipient,
                 attachments = record.attachments,
+                quote = record.quote,
                 nextAttachmentSeq = maxOf(flow.value.nextAttachmentSeq, maxSeq + 1),
             )
             persistedTimestamps[threadId] = record.updatedAtMs
@@ -367,12 +368,13 @@ class ThreadDraftStore(
         val snapshot = LinkedHashMap<String, PersistedThreadDraft>()
         for ((threadId, flow) in flows) {
             val entry = flow.value
-            if (entry.draftText.isEmpty() && entry.attachments.isEmpty()) continue
+            if (!entry.hasContent) continue
             if (handedOver[threadId] == entry.draftRevision) continue
             snapshot[threadId] = PersistedThreadDraft(
                 draftText = entry.draftText,
                 recipient = entry.recipient,
                 attachments = entry.attachments,
+                quote = entry.quote,
                 updatedAtMs = persistedTimestamps[threadId] ?: clockMs(),
             )
         }
@@ -392,7 +394,7 @@ class ThreadDraftStore(
             if (id != keepThreadId &&
                 !entry.isSending &&
                 // Text and files nobody sent are the person's work; only opened threads are forgotten.
-                entry.draftText.isEmpty() && entry.attachments.isEmpty() &&
+                !entry.hasContent &&
                 entry.inFlightActionTokens.isEmpty() &&
                 flow.subscriptionCount.value == 0
             ) {
@@ -444,6 +446,8 @@ data class ThreadUiState(
     val items: List<ThreadFeedItem> = emptyList(),
     val unreadBelowCount: Int = 0,
     val outbox: List<OutboxMessageItem> = emptyList(),
+    /** What the message in the composer quotes. */
+    val quote: QuotedMessage? = null,
     val draftText: String = "",
     val attachments: List<ComposerAttachment> = emptyList(),
     val composerSelection: ComposerSelection = ComposerSelection(),

@@ -58,6 +58,8 @@ export interface TimelineRowSharedState {
   onAppFullscreenChange: (rowId: string, fullscreen: boolean) => void;
   onRunShellCommand: ((command: string) => void) | undefined;
   findActive: boolean;
+  /** Scrolls to the message a quote names; false when it has no row now. */
+  onRevealMessage: (quote: import("@goat2/contracts").QuotedMessageView) => boolean;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   displayThreadKey?: string;
   onOpenTurnDiff: OpenTurnDiff | undefined;

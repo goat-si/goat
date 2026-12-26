@@ -855,6 +855,7 @@ export declare const V1ThreadTimeline: ComponentType<{
     readonly text: string;
     readonly createdAt: string;
     readonly attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachment | import("@goat2/contracts-rs").ChatAttachmentInput> | undefined;
+    readonly quotedMessage?: import("@goat2/contracts-rs").QuotedMessage | undefined;
     /** A steer into the running turn (inline Steer marker, v1 UserMessageIntentMarker). */
     readonly inputIntent?: "steer" | undefined;
     readonly outbox?: {

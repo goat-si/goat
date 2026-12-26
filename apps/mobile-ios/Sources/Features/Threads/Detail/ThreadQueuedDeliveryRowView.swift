@@ -10,14 +10,14 @@ extension ThreadQueuedInputSummary {
         return ThreadQueuedInputSummary(
             inputID: id, text: (wire["text"] as? String) ?? "", mode: (wire["mode"] as? String) ?? "followup",
             isFromPerson: sender.role == .user, hasModelOverride: wire["modelOverride"] is [String: Any],
-            attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(wire["attachments"])
+            attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(wire["attachments"]), quote: GoatQuotedMessage(wire: wire["quotedMessage"])
         )
     }
 
     func replacing(text: String? = nil, mode: String? = nil) -> ThreadQueuedInputSummary {
         ThreadQueuedInputSummary(
             inputID: inputID, text: text ?? self.text, mode: mode ?? self.mode, isFromPerson: isFromPerson,
-            hasModelOverride: hasModelOverride, attachments: attachments
+            hasModelOverride: hasModelOverride, attachments: attachments, quote: quote
         )
     }
 }

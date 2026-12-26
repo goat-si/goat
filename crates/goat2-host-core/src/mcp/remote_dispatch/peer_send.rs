@@ -530,6 +530,7 @@ pub(super) async fn handle_remote_send(
             )
         }),
         model_override: None,
+        quoted_message: None,
     };
     // Only the thread's own launcher, on a machine that may drive threads here, vouches for its
     // message. Set before the input can start a run, and taken back when it is refused.

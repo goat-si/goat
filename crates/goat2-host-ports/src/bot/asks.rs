@@ -159,15 +159,81 @@ pub fn question_item(
     }
 }
 
+/// An answer as text. An agent may answer with a number, true or false, or an object of its own.
 fn answer_words(v: &Value) -> Option<String> {
     match v {
+        Value::Null => None,
         Value::String(s) => Some(s.clone()),
+        Value::Bool(_) | Value::Number(_) => Some(v.to_string()),
         Value::Array(items) => {
             let words: Vec<String> = items.iter().filter_map(answer_words).collect();
             (!words.is_empty()).then(|| words.join(", "))
         }
-        Value::Object(map) => map.get("answers").and_then(answer_words),
-        _ => None,
+        Value::Object(map) => match map.get("answers") {
+            Some(answers) => answer_words(answers),
+            None => (!map.is_empty()).then(|| v.to_string()),
+        },
+    }
+}
+
+/// An agent's own question that is only its summary: it has no waiting item, so nobody was given a
+/// question id to answer by.
+pub fn asks_without_questions(r: &RequestOpened) -> bool {
+    is_agent_ask(r) && r.kind == RequestKind::Question && r.item_id.is_none() && r.item.is_none()
+}
+
+/// The words in answers that no question explains. Several answers keep their names. One alone goes
+/// without, because phones name it by the request's id.
+pub fn words_without_questions(answers: &serde_json::Map<String, Value>) -> Option<String> {
+    let mut words: Vec<(&String, String)> = answers
+        .iter()
+        .filter_map(|(name, answer)| Some((name, answer_words(answer)?)))
+        .filter(|(_, words)| !words.trim().is_empty())
+        .collect();
+    if words.len() < 2 {
+        return words.pop().map(|(_, only)| only);
+    }
+    let named: Vec<String> = words
+        .iter()
+        .map(|(name, words)| format!("{name}: {words}"))
+        .collect();
+    Some(named.join(", "))
+}
+
+const NOTE: &str = "\n- note: ";
+
+/// What an answerer added to an answer, on its own line.
+fn note_line(note: Option<&str>) -> String {
+    note.filter(|n| !n.trim().is_empty())
+        .map(|n| format!("{NOTE}{n}"))
+        .unwrap_or_default()
+}
+
+/// The words that answer a question without questions, and what the answerer added to them.
+pub fn words_with_note(words: &str, note: Option<&str>) -> String {
+    format!("{words}{}", note_line(note))
+}
+
+/// A recorded answer to a question without questions, for the history: the words and what was added,
+/// each once. The text holds both, or the same words when a phone sent them twice. In a log from
+/// before that, an agent's text is its reason alone.
+pub fn recorded_words(
+    answers: &serde_json::Map<String, Value>,
+    text: Option<&str>,
+) -> Option<String> {
+    let Some(words) = words_without_questions(answers) else {
+        return text.map(str::to_owned);
+    };
+    match text {
+        Some(text)
+            if text.trim() == words.trim()
+                || text
+                    .strip_prefix(words.as_str())
+                    .is_some_and(|rest| rest.starts_with(NOTE)) =>
+        {
+            Some(text.to_owned())
+        }
+        _ => Some(words_with_note(&words, text)),
     }
 }
 
@@ -187,9 +253,7 @@ pub fn answers_text(
             format!("\n- {}: {}", q.question, answer)
         })
         .collect();
-    if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
-        lines.push(format!("\n- note: {note}"));
-    }
+    lines.push(note_line(note));
     lines.concat()
 }
 
@@ -318,6 +382,73 @@ mod tests {
         assert_eq!(
             answers_text(&qs, &answers, None),
             "\n- scope?: Unit\n- pr?: One"
+        );
+    }
+
+    #[test]
+    fn words_of_answers_without_questions() {
+        let words = |v: Value| words_without_questions(v.as_object().unwrap());
+        assert_eq!(
+            words(serde_json::json!({"ask_1": "Canary"})).as_deref(),
+            Some("Canary")
+        );
+        assert_eq!(
+            words(serde_json::json!({"ask_1": ["Canary", "Nightly"]})).as_deref(),
+            Some("Canary, Nightly")
+        );
+        assert_eq!(
+            words(serde_json::json!({"a": {"answers": ["Canary"]}, "b": " ", "c": "Edge"}))
+                .as_deref(),
+            Some("a: Canary, c: Edge")
+        );
+        assert_eq!(
+            words(serde_json::json!({"channel": "beta", "n": 7, "signed": false})).as_deref(),
+            Some("channel: beta, n: 7, signed: false")
+        );
+        assert_eq!(
+            words(serde_json::json!({"size": {"w": 1.5}})).as_deref(),
+            Some(r#"{"w":1.5}"#)
+        );
+        for empty in [
+            serde_json::json!({}),
+            serde_json::json!({"a": " ", "b": [], "c": null, "d": {"answers": [""]}, "e": {}}),
+        ] {
+            assert_eq!(words(empty), None);
+        }
+    }
+
+    /// What had no words before was told as "(no answer)", also for a question with an id.
+    #[test]
+    fn a_number_answers_a_named_question_too() {
+        let qs = ["n", "many", "own", "none"].map(|id| q(id, &["x", "y"]));
+        let answers = serde_json::json!({
+            "n": 7, "many": ["a", 1, true, null], "own": {"w": 1}, "none": null,
+        });
+        assert_eq!(
+            answers_text(&qs, answers.as_object().unwrap(), None),
+            "\n- n?: 7\n- many?: a, 1, true\n- own?: {\"w\":1}\n- none?: (no answer)"
+        );
+    }
+
+    #[test]
+    fn a_recorded_answer_without_questions_shows_words_and_note_once() {
+        let answers = serde_json::json!({"name": ["Canary", "Nightly"]});
+        let recorded = |text| recorded_words(answers.as_object().unwrap(), text);
+        let both = words_with_note("Canary, Nightly", Some("Both are free"));
+        assert_eq!(both, "Canary, Nightly\n- note: Both are free");
+        assert_eq!(recorded(Some(&both)).as_deref(), Some(both.as_str()));
+        // An agent's answer in a log from before the note.
+        assert_eq!(
+            recorded(Some("Both are free")).as_deref(),
+            Some(both.as_str())
+        );
+        for same in [None, Some(" "), Some("Canary, Nightly")] {
+            assert_eq!(recorded(same).as_deref(), Some("Canary, Nightly"));
+        }
+        let none = serde_json::json!({"name": " "});
+        assert_eq!(
+            recorded_words(none.as_object().unwrap(), Some("Ask the person")).as_deref(),
+            Some("Ask the person")
         );
     }
 }

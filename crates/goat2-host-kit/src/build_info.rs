@@ -1,8 +1,8 @@
 //! The host's runtime build stamp (PART_HOT_W2 section 3 rule 6). The facade stamps it once with
-//! `goat2_host::server::version()` (the only place that reads `GOAT2_BUILD_VERSION` /
-//! `GOAT2_BUILD_COMMIT` at compile time) in each entry point: `goat2-host`'s `main`,
-//! `server::start*` and the `goat2` CLI. Crates below the facade read it here, so a new commit
-//! does not rebuild them.
+//! `goat2_host::server::version()` (its `version.rs` is the only file that reads `GOAT2_BUILD_VERSION` /
+//! `GOAT2_BUILD_COMMIT` at compile time) in `goat2-host`'s `main` and `server::start*`. The `goat2` binary
+//! compiles `version.rs` itself and hands the version to `goat2_host_cli::cli::run_main`. Crates below the
+//! facade read it here, so a new commit does not rebuild them.
 
 use std::sync::OnceLock;
 

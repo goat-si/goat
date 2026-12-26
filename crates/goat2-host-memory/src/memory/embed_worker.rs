@@ -12,7 +12,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goat2_memory::MemoryError;
 use goat2_memory::semantic::BekkoInferenceBackend;
@@ -22,6 +22,12 @@ use serde::{Deserialize, Serialize};
 pub const WORKER_FLAG: &str = "--memory-embed-worker";
 /// Worker environment variable: seconds without a request before the worker exits by itself.
 pub const IDLE_EXIT_ENV: &str = "GOAT2_EMBED_WORKER_IDLE_SECS";
+/// Worker environment variable: maximum footprint/RSS bytes before the worker recycles cleanly
+/// after finishing a batch (`0` disables RSS-based recycling).
+pub const MAX_RSS_ENV: &str = "GOAT2_EMBED_WORKER_MAX_RSS_BYTES";
+/// Worker environment variable: maximum worker lifetime in seconds before clean self-recycle
+/// (`0` disables age-based recycling).
+pub const MAX_AGE_ENV: &str = "GOAT2_EMBED_WORKER_MAX_AGE_SECS";
 /// Name in the [`Hello`] line.
 pub const HELLO_NAME: &str = "goat2-embed-worker";
 /// Wire protocol version; the host refuses a worker that speaks another one.
@@ -30,6 +36,61 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 /// Idle limit when the host passes none.
 pub const DEFAULT_WORKER_IDLE_EXIT: Duration = Duration::from_secs(240);
+/// Default footprint/RSS recycle ceiling (512 MiB: safely above normal post-indexing footprint
+/// while catching runaway allocator/arena growth).
+pub const DEFAULT_WORKER_MAX_RSS_BYTES: u64 = 512 * 1024 * 1024;
+/// Default maximum worker lifetime (10 minutes) so periodic turns cannot pin a worker forever.
+pub const DEFAULT_WORKER_MAX_AGE: Duration = Duration::from_secs(600);
+/// Inactivity period after a request before trimming freed heap pages once while idle.
+pub const DEFAULT_IDLE_TRIM_AFTER: Duration = Duration::from_secs(15);
+
+/// Lifecycle limits controlling idle exit, idle heap trimming, and RSS/age self-recycling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerLimits {
+    pub idle_exit: Duration,
+    pub idle_trim_after: Duration,
+    /// `0` disables RSS-based self-recycling.
+    pub max_rss_bytes: u64,
+    /// `None` disables age-based self-recycling.
+    pub max_age: Option<Duration>,
+}
+
+impl WorkerLimits {
+    /// Limits for the real worker process, reading [`IDLE_EXIT_ENV`], [`MAX_RSS_ENV`], and
+    /// [`MAX_AGE_ENV`] with safe production defaults.
+    pub fn from_env() -> Self {
+        let idle_exit = idle_exit_from_env();
+        let max_rss_bytes = std::env::var(MAX_RSS_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_WORKER_MAX_RSS_BYTES);
+        let max_age = match std::env::var(MAX_AGE_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            Some(0) => None,
+            Some(secs) => Some(Duration::from_secs(secs)),
+            None => Some(DEFAULT_WORKER_MAX_AGE),
+        };
+        Self {
+            idle_exit,
+            idle_trim_after: DEFAULT_IDLE_TRIM_AFTER.min(idle_exit),
+            max_rss_bytes,
+            max_age,
+        }
+    }
+
+    /// Idle-only limits (no RSS or max-age recycle), used by in-process unit tests that share the
+    /// test binary's address space.
+    pub fn for_idle_only(idle_exit: Duration) -> Self {
+        Self {
+            idle_exit,
+            idle_trim_after: DEFAULT_IDLE_TRIM_AFTER.min(idle_exit),
+            max_rss_bytes: 0,
+            max_age: None,
+        }
+    }
+}
 
 /// First line the worker writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +141,9 @@ pub struct Response {
     pub vectors: Option<Vec<Vec<f32>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// True when the worker is exiting cleanly after this response (RSS or age recycle threshold).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recycling: bool,
 }
 
 impl Response {
@@ -116,21 +180,22 @@ pub fn read_bounded_line(reader: &mut impl BufRead) -> std::io::Result<Option<Ve
     Ok(Some(line))
 }
 
-/// Entry point of `goat2-host --memory-embed-worker` (idle limit from [`IDLE_EXIT_ENV`]); returns the
-/// exit code. Extra arguments are ignored.
+/// Entry point of `goat2-host --memory-embed-worker` (limits from [`IDLE_EXIT_ENV`],
+/// [`MAX_RSS_ENV`], and [`MAX_AGE_ENV`]); returns the exit code. Extra arguments are ignored.
 pub fn run_from_args(_args: impl Iterator<Item = OsString>) -> i32 {
-    let idle = idle_exit_from_env();
+    let limits = WorkerLimits::from_env();
     let backend: Arc<dyn BekkoInferenceBackend> =
         match goat2_memory::semantic::default_onnx_backend() {
             Some(backend) => backend,
             None => Arc::new(NoRuntimeBackend),
         };
-    serve(
+    serve_with_limits(
         backend,
         std::io::BufReader::new(std::io::stdin()),
         std::io::stdout(),
-        idle,
+        limits,
         true,
+        goat2_host_kit::heap::current_process_footprint_bytes,
     )
 }
 
@@ -150,13 +215,38 @@ pub fn idle_exit_from_env() -> Duration {
 pub fn serve<R, W>(
     backend: Arc<dyn BekkoInferenceBackend>,
     input: R,
-    mut output: W,
+    output: W,
     idle: Duration,
     exit_process_on_eof: bool,
 ) -> i32
 where
     R: BufRead + Send + 'static,
     W: Write,
+{
+    serve_with_limits(
+        backend,
+        input,
+        output,
+        WorkerLimits::for_idle_only(idle),
+        exit_process_on_eof,
+        || None,
+    )
+}
+
+/// Like [`serve`], enforcing [`WorkerLimits`] (idle exit, idle heap trim, RSS/footprint ceiling,
+/// and maximum worker age) with an injectable footprint reader for deterministic tests.
+pub fn serve_with_limits<R, W, F>(
+    backend: Arc<dyn BekkoInferenceBackend>,
+    input: R,
+    mut output: W,
+    limits: WorkerLimits,
+    exit_process_on_eof: bool,
+    rss_reader: F,
+) -> i32
+where
+    R: BufRead + Send + 'static,
+    W: Write,
+    F: Fn() -> Option<u64>,
 {
     if write_line(&mut output, &Hello::current()).is_err() {
         return 0;
@@ -175,23 +265,94 @@ where
             }
         }
     });
+    let started = Instant::now();
+    let mut last_activity = started;
+    let mut needs_idle_trim = false;
     loop {
-        let line = match rx.recv_timeout(idle) {
+        let now = Instant::now();
+        let idle_remaining = limits
+            .idle_exit
+            .saturating_sub(now.saturating_duration_since(last_activity));
+        if idle_remaining.is_zero() {
+            backend.unload();
+            goat2_host_kit::heap::release_free_heap();
+            return 0;
+        }
+        let mut wait = idle_remaining;
+        if let Some(max_age) = limits.max_age {
+            let age_remaining = max_age.saturating_sub(now.saturating_duration_since(started));
+            if age_remaining.is_zero() {
+                backend.unload();
+                goat2_host_kit::heap::release_free_heap();
+                return 0;
+            }
+            wait = wait.min(age_remaining);
+        }
+        if needs_idle_trim && limits.idle_trim_after < limits.idle_exit {
+            let trim_remaining = limits
+                .idle_trim_after
+                .saturating_sub(now.saturating_duration_since(last_activity));
+            if trim_remaining.is_zero() {
+                goat2_host_kit::heap::release_free_heap();
+                needs_idle_trim = false;
+                if rss_exceeded(limits.max_rss_bytes, &rss_reader) {
+                    backend.unload();
+                    goat2_host_kit::heap::release_free_heap();
+                    return 0;
+                }
+            } else {
+                wait = wait.min(trim_remaining);
+            }
+        }
+        let line = match rx.recv_timeout(wait) {
             Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) | Err(mpsc::RecvTimeoutError::Timeout) => return 0,
+            Ok(Ok(None)) => {
+                backend.unload();
+                goat2_host_kit::heap::release_free_heap();
+                return 0;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => return 2,
         };
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let response = match serde_json::from_slice::<Request>(&line) {
-            Ok(request) => handle(backend.as_ref(), request),
-            Err(err) => Response::failed(0, format!("invalid embedding request: {err}")),
+        needs_idle_trim = true;
+        let (mut response, is_embed) = match serde_json::from_slice::<Request>(&line) {
+            Ok(request) => {
+                let is_embed = matches!(request, Request::Embed { .. });
+                (handle(backend.as_ref(), request), is_embed)
+            }
+            Err(err) => (
+                Response::failed(0, format!("invalid embedding request: {err}")),
+                false,
+            ),
         };
+        let recycle_now = is_embed
+            && (limits
+                .max_age
+                .is_some_and(|max_age| started.elapsed() >= max_age)
+                || rss_exceeded(limits.max_rss_bytes, &rss_reader));
+        if recycle_now {
+            response.recycling = true;
+        }
         if write_line(&mut output, &response).is_err() {
+            backend.unload();
+            goat2_host_kit::heap::release_free_heap();
+            return 0;
+        }
+        // Stamp completion too so a slow Load/Embed never looks immediately idle on the next tick.
+        last_activity = Instant::now();
+        if recycle_now {
+            backend.unload();
+            goat2_host_kit::heap::release_free_heap();
             return 0;
         }
     }
+}
+
+fn rss_exceeded(max_rss_bytes: u64, rss_reader: &impl Fn() -> Option<u64>) -> bool {
+    max_rss_bytes > 0 && rss_reader().is_some_and(|rss| rss >= max_rss_bytes)
 }
 
 fn handle(backend: &dyn BekkoInferenceBackend, request: Request) -> Response {
@@ -202,7 +363,7 @@ fn handle(backend: &dyn BekkoInferenceBackend, request: Request) -> Response {
             tokenizer,
         } => {
             backend.unload();
-            match backend.load(&model, &tokenizer) {
+            let res = match backend.load(&model, &tokenizer) {
                 Ok(ram_bytes) => Response {
                     id,
                     ok: true,
@@ -210,13 +371,16 @@ fn handle(backend: &dyn BekkoInferenceBackend, request: Request) -> Response {
                     ..Response::default()
                 },
                 Err(err) => Response::failed(id, err),
-            }
+            };
+            // Parsing tokenizer.json peaks near 400 MB; release freed glibc arenas in the worker.
+            goat2_host_kit::heap::release_free_heap();
+            res
         }
         Request::Embed { id, texts } => {
             if !backend.is_loaded() {
                 return Response::failed(id, "embedding worker has no loaded model");
             }
-            match backend.embed_batch(&texts) {
+            let res = match backend.embed_batch(&texts) {
                 Ok(vectors) => Response {
                     id,
                     ok: true,
@@ -224,7 +388,10 @@ fn handle(backend: &dyn BekkoInferenceBackend, request: Request) -> Response {
                     ..Response::default()
                 },
                 Err(err) => Response::failed(id, err),
-            }
+            };
+            // Return transient tensor/arena allocations to the OS before sampling footprint.
+            goat2_host_kit::heap::release_free_heap();
+            res
         }
     }
 }

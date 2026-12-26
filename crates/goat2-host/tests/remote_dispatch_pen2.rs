@@ -1515,6 +1515,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1570,6 +1571,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2429,6 +2431,7 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     peer_b
         .host
@@ -5374,6 +5377,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -5463,6 +5467,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -5783,6 +5788,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                         attachments: Vec::new(),
                         context_records: Vec::new(),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                         run_id: RunId::new("run-seed-1"),
@@ -7543,6 +7549,7 @@ async fn narrowing_cancels_a_remote_thread_and_holds_its_queue() {
             client_request_id: "queued-after".into(),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
             thread_id: tid.clone(),
             text: "and then this".into(),
             mode: InputMode::Followup,
@@ -7763,6 +7770,7 @@ async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
             client_request_id: "queued-old".into(),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
             thread_id: tid.clone(),
             text: "and then this".into(),
             mode: InputMode::Followup,
@@ -8280,6 +8288,112 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     assert!(!inbox.items.iter().any(|i| i.id == id));
     let again = surface_error(a.host.mcp().decision_answer(&coord, answer("again")).await);
     assert_eq!(again.reason, "decision_not_found", "{again:?}");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// A worker's question that is only its summary is answered from another machine: by a person whose
+/// phone sends the words under the request's id, without text or with the same words as text, and by
+/// the agent that launched the worker. The worker and its machine's history get the words once, and
+/// the agent's reason as a note.
+#[tokio::test]
+async fn an_answer_from_another_machine_to_a_question_without_questions_arrives_as_words() {
+    use goat2_host::api::{AskKind, RequestAskArgs};
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "words-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-words-1").await;
+    let cases = [
+        // (key, a phone's text, an agent's reason, the answer, who answered)
+        ("phone", None, None, "Canary", "the person"),
+        ("both", Some("Canary"), None, "Canary", "the person"),
+        (
+            "agent",
+            None,
+            Some("It is the first one"),
+            "Canary\n- note: It is the first one",
+            "Coordinator on peer-a",
+        ),
+    ];
+    for (key, text, reason, words, by) in cases {
+        let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+        let summary = format!("What should it be called ({key})?");
+        let asked = b
+            .host
+            .mcp()
+            .request_ask(
+                &worker,
+                RequestAskArgs {
+                    kind: AskKind::Question,
+                    summary: summary.clone(),
+                    detail: None,
+                    options: Vec::new(),
+                    recommended: None,
+                    questions: Vec::new(),
+                    expires_at: None,
+                    non_blocking: None,
+                    client_request_id: Some(format!("words-ask-{key}")),
+                },
+            )
+            .await;
+        let SurfaceResult::NeedsHuman { handoff, .. } = asked else {
+            panic!("{asked:?}")
+        };
+        let request_id = handoff.handoff_id;
+        if let Some(reason) = reason {
+            let answer = serde_json::from_value(serde_json::json!({
+                "id": format!("pending:{tid}:{request_id}"),
+                "answers": {"name": "Canary"}, "reason": reason,
+            }))
+            .unwrap();
+            unwrap_ok(a.host.mcp().decision_answer(&coord, answer).await);
+        } else {
+            let mut answer = serde_json::json!({
+                "type": "resolve_request", "reqId": "r", "clientRequestId": format!("words-{key}"),
+                "threadId": tid, "machine": {"nodeId": "peer-b", "name": "peer-b"},
+                "requestId": request_id, "outcome": "answered",
+                "answers": {request_id.as_str(): "Canary"},
+            });
+            if let Some(text) = text {
+                answer["text"] = text.into();
+            }
+            a.host
+                .command(serde_json::from_value(answer).unwrap())
+                .await
+                .unwrap();
+        }
+        b.fake.finish_turn(&tid, "asked");
+        let told = format!(
+            "Decision answered: {summary}\nDecision id: pending:{tid}:{request_id}\nAnswer: {words}\nAnswered by: {by}"
+        );
+        let start = Instant::now();
+        while !b.fake.turn_texts(&tid).iter().any(|x| x.contains(&told)) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{key}: the worker never got the words: {:?}",
+                b.fake.turn_texts(&tid).last()
+            );
+            // discipline-allow: test-fixed-sleep poll of a bounded wait
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let card = b.host.store().card(&tid).unwrap();
+        let history = goat2_host::bot::decisions::closed(&b.host, &card).unwrap();
+        let item = history.iter().find(|i| i.title == summary).unwrap();
+        assert_eq!(item.answer.as_deref(), Some(words), "{key}: the history");
+    }
     a.host.shutdown().await;
     b.host.shutdown().await;
 }

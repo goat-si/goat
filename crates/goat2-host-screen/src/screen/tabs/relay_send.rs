@@ -67,8 +67,12 @@ pub(super) fn unwrap_tab_outcome(
                 }});
                 return Err((body, true));
             }
-            let message =
-                format!("The desktop refused the tab request ({reason}); nothing was sent.");
+            let message = match reason.as_str() {
+                "no_open_dialog" => {
+                    "No JavaScript dialog is open on this tab; nothing was sent.".to_owned()
+                }
+                _ => format!("The desktop refused the tab request ({reason}); nothing was sent."),
+            };
             if reason == "chrome_access_refused" {
                 return Err((
                     json!({"error": {"code": reason, "message": message,
@@ -99,6 +103,23 @@ pub(super) fn unwrap_tab_outcome(
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned));
             match reason_str.as_deref() {
+                // The browser closed the new tab, so nothing is left that later steps could act on by mistake: the
+                // cell goes on, for example to wait for a development server. A request may still have been sent.
+                Some(code @ ("navigation_failed" | "navigation_blocked")) => {
+                    let message = match code {
+                        "navigation_blocked" => {
+                            "GOAT's browser rules stopped the page from loading, so the browser closed the new tab."
+                        }
+                        _ => "The page did not load, so the browser closed the new tab.",
+                    };
+                    let body = json!({"error": {
+                        "code": code,
+                        "message": message,
+                        "nextStep": refusal_step(code),
+                        "effectStarted": true,
+                    }});
+                    Err((body, false))
+                }
                 Some("evaluation_failed") => Err((
                     possibly_landed(
                         "evaluation_failed",

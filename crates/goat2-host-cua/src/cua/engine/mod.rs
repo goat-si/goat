@@ -125,6 +125,7 @@ mod expected_change;
 mod final_frame;
 mod find_text;
 mod foreground_mark;
+mod foreign_input;
 mod gate;
 mod guards;
 mod hover;
@@ -535,6 +536,7 @@ struct Inner {
     /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
     /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,
+    foreign: foreign_input::ForeignInputs,
     /// The engine's slot, here so dropping a target ends its hold.
     foreground_mark: foreground_mark::ForegroundSlot,
     /// Set while the silent-freeze recovery raises a window: that raise is no foreground hold.
@@ -798,6 +800,8 @@ pub struct CuaAppEngine {
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// The system clipboard's change counter (same-cell paste ownership).
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
+    /// Seconds since the last hardware key press, click or scroll, or None where it is not known.
+    person_idle: fn() -> Option<f64>,
     /// Presses closed menu items through the macOS helper.
     closed_menu: Arc<dyn closed_menu::ClosedMenuRpc>,
     /// Moves the held window through the macOS helper, and what it moved.

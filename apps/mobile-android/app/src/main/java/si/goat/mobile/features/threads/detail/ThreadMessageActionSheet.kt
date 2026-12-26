@@ -130,7 +130,6 @@ internal fun userMessageActionTarget(key: String, item: ThreadFeedItem, runId: S
 )
 
 object ThreadMessageActionsResolver {
-    private const val MAX_QUOTE_CHARS = 400
     private val mdLinkRegex = Regex("""!?\[([^\]\n]*)\]\([^)\n]+\)""")
     private val mdBoldRegex = Regex("""\*\*([^*\n]+)\*\*|__([^_\n]+)__""")
     private val mdItalicRegex = Regex("""\*([^*\n]+)\*|_([^_\n]+)_""")
@@ -216,21 +215,6 @@ object ThreadMessageActionsResolver {
         text = mdQuotePrefixRegex.replace(text, "")
         return text.trim()
     }
-
-    /** The beginning of a whole message, for its quote. Words that somebody selected are quoted as they are. */
-    fun quoteExcerpt(text: String): String {
-        val normalized = text.trim()
-        return if (normalized.length > MAX_QUOTE_CHARS) normalized.take(MAX_QUOTE_CHARS).trimEnd() + "…" else normalized
-    }
-
-    fun mergeQuotedIntoDraft(existingDraft: String, quotedText: String): String {
-        val normalized = quotedText.trim()
-        if (normalized.isEmpty()) return existingDraft
-        val quote = normalized.lines().joinToString("\n") { line -> if (line.isBlank()) ">" else "> $line" } + "\n\n"
-        if (existingDraft.isBlank()) return quote
-        if (existingDraft.startsWith(quote)) return existingDraft
-        return quote + existingDraft
-    }
 }
 
 internal fun shareThreadMessage(context: Context, text: String): Boolean = runCatching {
@@ -278,6 +262,8 @@ internal class ThreadMessageBranchDispatcher(
         restore: ThreadBranchRestore? = null,
         /** The same for every try of one edit, see [ThreadBranchRequests]. */
         clientRequestId: String = "crq-${UUID.randomUUID()}",
+        /** The computer's id of the message being edited, for one that reads it. It keeps the message's quote. */
+        editedInputId: String? = null,
         onOutcome: (ThreadBranchOutcome) -> Unit = { report(it, "Could not rewind and resend.") },
     ) {
         val client = extended ?: return
@@ -286,8 +272,8 @@ internal class ThreadMessageBranchDispatcher(
         if (cleanRun.isEmpty() || cleanText.isEmpty()) return
         scope.launch {
             onOutcome(
-                if (restore == null) outcomeOf { client.rewindThreadBranch(threadKey, cleanRun, cleanText, clientRequestId) }
-                else rewindWithFiles(cleanRun, cleanText, restore, clientRequestId),
+                if (restore == null && editedInputId == null) outcomeOf { client.rewindThreadBranch(threadKey, cleanRun, cleanText, clientRequestId) }
+                else rewindByFrame(cleanRun, cleanText, restore, clientRequestId, editedInputId),
             )
         }
     }
@@ -296,12 +282,16 @@ internal class ThreadMessageBranchDispatcher(
      * The host answers a refused restore inside an accepted `rewind_branch`, and then it did not rewind either. A
      * [CoreActionResult] cannot say that, so this reads the answer itself.
      */
-    private suspend fun rewindWithFiles(runId: String, text: String, restore: ThreadBranchRestore, clientRequestId: String): ThreadBranchOutcome {
+    private suspend fun rewindByFrame(
+        runId: String, text: String, restore: ThreadBranchRestore?, clientRequestId: String, editedInputId: String?,
+    ): ThreadBranchOutcome {
         val params = JSONObject().put("targetRunId", runId).put("newText", text)
-            .put("restoreCheckpointTurn", restore.checkpointTurn).put("expectedPlanHash", restore.planHash)
+        restore?.let { params.put("restoreCheckpointTurn", it.checkpointTurn).put("expectedPlanHash", it.planHash) }
+        editedInputId?.let { params.put("editedInputId", it) }
         return when (val answer = callBranchHost(coreClient, threadKey, "rewind_branch", params, clientRequestId)) {
             is CoreValueResult.Failure -> ThreadBranchOutcome.Failed(answer.message, isUnanswered = answer.isUnavailable || isUnanswered(answer.errorCode))
             is CoreValueResult.Success -> {
+                if (restore == null) return ThreadBranchOutcome.Done
                 val restored = (answer.value.optJSONObject("value") ?: answer.value).optJSONObject("checkpointRestore")
                 val refusal = restored?.optJSONObject("refusal")
                 // Files were asked for, so only an answer that says they went back is a success.
@@ -441,7 +431,7 @@ internal fun ThreadMessageMenu(
             ThreadMessageActionKind.COPY_PROMPT_LINK -> promptLink?.let { onCopy(target.key, it) }
             ThreadMessageActionKind.SELECT_TEXT -> state.selectText = message
             ThreadMessageActionKind.SHARE -> shareThreadMessage(context, message)
-            ThreadMessageActionKind.QUOTE_REPLY -> actions.onQuoteReply?.invoke(ThreadMessageActionsResolver.quoteExcerpt(message))
+            ThreadMessageActionKind.QUOTE_REPLY -> actions.onQuoteReply?.invoke(target.item, message, null)
             ThreadMessageActionKind.READ_ALOUD ->
                 reader.read(screen, target.key, target.rawMarkdown, context.resources.configuration.locales[0], codeSummary)
             ThreadMessageActionKind.STOP_READING -> reader.stop()

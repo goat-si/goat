@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "Координируйте мультибот-процессы с этапами зависимостей, параллелизмом и предпроверками.",
   "settings.routines.team.title": "Командные рутины",
   "settings.routines.team.unavailable": "Каталог командных рутин недоступен на этом хосте.",
+  "settings.routines.team.validationBotUnavailable": "Бот одного из шагов сейчас недоступен. Выберите другого или подождите, пока он вернётся.",
   "settings.routines.team.validationCycle": "Зависимости шагов не могут образовывать цикл.",
   "settings.routines.team.validationDuplicateStep": "ID шагов должны быть уникальными.",
   "settings.routines.team.validationNameRequired": "Введите название командной рутины.",

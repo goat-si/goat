@@ -1462,3 +1462,44 @@ async fn a_service_host_reports_no_keepalive_mode() {
     assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
     assert_eq!(res.service_mode, None);
 }
+
+/// Agents on this machine can open the file from which the script is sent. With a Vault fence the script runs over there only when it
+/// arrived as GOAT wrote it.
+#[tokio::test]
+async fn with_a_fence_a_changed_install_script_does_not_run() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let _fence = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let probe = "OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n";
+    let request = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        version: Some("0.5.0".into()),
+        ..Default::default()
+    };
+    let config = fast_test_config();
+    let sent = config.install_script_source.clone().unwrap();
+    let digest = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(sent.as_bytes())
+    );
+
+    for (there, runs) in [("0".repeat(64), false), (digest, true)] {
+        let transport = MockTransport::new();
+        transport.push_exec_ok(probe);
+        transport.push_exec_ok("/tmp/goat2-prepare.abc123\n");
+        transport.push_exec_ok(format!("{there}\n"));
+        if runs {
+            transport.push_exec(|_, _| Err(SshTransportError::Io("enough".into())));
+        }
+        transport.push_exec_ok(""); // cleanup
+        let result = prepare_host_with_config(&transport, &request, &config).await;
+        let commands = transport.exec_commands();
+        assert!(commands[2].contains("sha256sum"), "{commands:?}");
+        let is_install = |command: &String| command.contains("--base-url");
+        assert_eq!(commands.iter().any(is_install), runs, "{commands:?}");
+        assert_eq!(result.status, SshHostPrepareStatus::Failed);
+        if !runs {
+            assert_eq!(result.stage, SshHostPrepareStage::Verify);
+        }
+    }
+}

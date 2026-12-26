@@ -455,6 +455,7 @@ describe("WeakMap card indexing for workerThreads & botRows across 30 machines /
 
     // Subsequent card_changed must copy cards and reflect new card in botRows
     transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard("t-bot", 2, { kind: "bot", botId: "helper", title: "Updated Helper", status: "running" }) });
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 2 } });
     const rowsAfter = botRows(client.getSnapshot().state);
     expect(rowsAfter).not.toBe(rowsBefore);
     expect(rowsAfter.find((r) => r.botId === "helper")?.state).toBe("working");

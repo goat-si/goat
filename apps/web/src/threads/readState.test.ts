@@ -100,4 +100,45 @@ describe("stored read state is pruned after a full card sync", () => {
     expect(prunedReadState(st, known)).toEqual({ readPositions: { a: { seq: 1, excerpt: "" } }, firstSeenAnswers: { b: "" }, readMarks: {} });
     expect(prunedReadState({ readPositions: { a: { seq: 1, excerpt: "" } }, firstSeenAnswers: { b: "" }, readMarks: {} }, known)).toBeNull();
   });
+
+  it("clears host-confirmed readPositions when hostReadState is true, keeps live unconfirmed reads, and caps excess off-page entries to 100", () => {
+    const readPositions: Record<string, { seq: number; excerpt: string }> = {
+      confirmedRead: { seq: 10, excerpt: "" },
+      supersededUnread: { seq: 5, excerpt: "" },
+      pendingUnread: { seq: 10, excerpt: "" },
+    };
+    for (let i = 0; i < 150; i++) {
+      readPositions[`offpage-${i}`] = { seq: 1, excerpt: "" };
+    }
+    const cards: Record<string, { appliedSeq: number; unread?: boolean | undefined }> = {
+      confirmedRead: { appliedSeq: 10 },
+      supersededUnread: { appliedSeq: 12, unread: true },
+      pendingUnread: { appliedSeq: 10, unread: true },
+    };
+    const pruned = prunedReadState(
+      { readPositions, firstSeenAnswers: {}, readMarks: {} },
+      () => true,
+      {
+        hostReadState: true,
+        isConfirmedByHost: (id, pos) => {
+          const c = cards[id];
+          return c !== undefined && (c.unread !== true || c.appliedSeq > pos.seq);
+        },
+        isPendingLiveRead: (id, pos) => {
+          const c = cards[id];
+          return c !== undefined && c.unread === true && c.appliedSeq <= pos.seq;
+        },
+      },
+    );
+    expect(pruned).not.toBeNull();
+    const kept = pruned!.readPositions!;
+    expect(kept.confirmedRead).toBeUndefined();
+    expect(kept.supersededUnread).toBeUndefined();
+    expect(kept.pendingUnread).toEqual({ seq: 10, excerpt: "" });
+    // Off-page entries are capped to the 100 newest (keeping pendingUnread exempt).
+    const offpageKeys = Object.keys(kept).filter((k) => k.startsWith("offpage-"));
+    expect(offpageKeys).toHaveLength(100);
+    expect(kept["offpage-0"]).toBeUndefined();
+    expect(kept["offpage-149"]).toEqual({ seq: 1, excerpt: "" });
+  });
 });

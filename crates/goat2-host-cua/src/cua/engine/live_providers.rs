@@ -504,6 +504,9 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             window_yield: engine.window_yield.clone(),
         };
         let session = host_cursor_session_for_generation(inner.generation);
+        inner
+            .foreign
+            .note_input(u64::from(target.pid), foreign_input::InputSource::Person);
         for bound in inner
             .bound
             .values_mut()
