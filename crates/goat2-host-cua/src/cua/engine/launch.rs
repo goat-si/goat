@@ -324,9 +324,23 @@ impl CuaAppEngine {
             .await?
         {
             InputDispatch::Envelope(envelope) => envelope,
-            InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
-            InputDispatch::Ambiguous { error, .. } => return Err(app_error(&error)),
+            InputDispatch::PassThroughRefusal(refused) => {
+                if Self::refusal_clears_foreground(&refused.value) {
+                    self.invalidate_foreground_lease(inner, ctx);
+                }
+                return Ok(refused);
+            }
+            InputDispatch::Ambiguous { envelope, error } => {
+                if Self::result_names_sheet(&envelope) || Self::refusal_clears_foreground(&envelope)
+                {
+                    self.invalidate_foreground_lease(inner, ctx);
+                }
+                return Err(app_error(&error));
+            }
         };
+        if Self::result_names_sheet(&reply) {
+            self.invalidate_foreground_lease(inner, ctx);
+        }
         if copies_clipboard {
             let before = inner.clipboard_copy_before.take().flatten();
             let sent = driver_error(&reply, Some("invoke_menu"), None).is_none();
