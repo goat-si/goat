@@ -236,7 +236,8 @@ describe("Micro-polish Chromium regressions: Composer Send/Stop stability & Pinn
     const nameStyle = getComputedStyle(selectedName);
 
     // Clean rounded tile fill, NO circular black ring shadow around the face.
-    expect(tileStyle.borderRadius).toBe("14px");
+    // --radius-row, the corner scale of DESIGN.md 2.3 (#7306).
+    expect(tileStyle.borderRadius).toBe("12px");
     expect(tileStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(faceStyle.boxShadow).toBe("none");
     expect(Number(nameStyle.fontWeight)).toBeGreaterThanOrEqual(600);

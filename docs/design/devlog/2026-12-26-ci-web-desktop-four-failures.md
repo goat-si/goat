@@ -1,4 +1,4 @@
-# Four Web & Desktop failures on the release base
+# Web & Desktop and Web browser failures on the release base
 
 - Date: 2026-12-26. Base: `82d78a06ff93`, where `Web & Desktop` of `lane=full` failed. All four were reproduced there first.
 
@@ -8,6 +8,13 @@
 | `deltaOta.test.ts`, built-in ML-DSA-65 key | #7444 committed the release key and embedded it in the host only. Desktop still had `null`. | `deltaManifest.ts` carries the committed key. |
 | `desktopHolds.test.tsx`, `PreviewSessionIntegration.test.tsx` | #7418 stopped background transcript watches. See below. | One product fix, and fixtures that say which threads are on screen. |
 | `bootBundle.test.ts`, 206,037 of 200,000 bytes | 37 bytes were free before #7415 (+5,485) and #7418 (+1,587). #7437 made the chunk 904 bytes smaller. | The idle memory reclaimer loads with the subsystems: 197,725 bytes. The budget is unchanged. |
+
+The `Web browser` job of the same run failed in two more files, fixed here too:
+
+| Failing test | Root cause | Fix |
+|---|---|---|
+| `BrowserPreviewCard.browser.test.tsx` | Its harness has a placeholder for the timeline, so nothing subscribed to the thread once #7418 ended background watches. The host reports tab owners only to subscribers. | The harness subscribes, as the timeline of the thread on screen does. |
+| `ComposerPrimaryActionPolish.browser.test.tsx` | #7306 moved the pinned bot tile to `--radius-row` (12px, `DESIGN.md` 2.3). The test still expected 14px. | It expects 12px, like `cornerSurfaces.browser.test.tsx`. |
 
 ## Emergency stop while a background run is unwatched
 
