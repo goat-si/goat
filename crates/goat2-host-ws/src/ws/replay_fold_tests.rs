@@ -679,6 +679,13 @@ fn silent_bot_ending_keeps_the_previous_short_reply_on_reopen() {
     ] {
         let mut seq = 0;
         let mut lines = settled_turn(&mut seq, "first", last);
+        if last == "HEARTBEAT_OK" {
+            lines[4].0.event = item(
+                "first",
+                "directive",
+                answer("::browser-complete{title=\"Done\"}"),
+            );
+        }
         let LogEvent::Checkpoint(checkpoint) = &mut lines.last_mut().unwrap().0.event else {
             unreachable!()
         };

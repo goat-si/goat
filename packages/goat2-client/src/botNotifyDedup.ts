@@ -467,7 +467,9 @@ function firstUnitAndRest(text: string): readonly [string, string] | null {
  * both run the shared vectors in botNotifyDedup.parity.json.
  */
 export function isBotNoReplyPlaceholder(raw: string): boolean {
-  const text = stripInlineMarks(stripLeafDirectives(raw));
+  const cleaned = stripLeafDirectives(raw);
+  if (!cleaned.trim() && raw.trim()) return true;
+  const text = stripInlineMarks(cleaned);
   if (isWholeNoReplyPlaceholder(text)) return true;
   const split = firstUnitAndRest(text);
   return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1], false) === "internal";
@@ -483,7 +485,7 @@ export function isBotNoReplyPlaceholder(raw: string): boolean {
  */
 export function botNoReplyEchoAnswerStart(text: string): number {
   const split = firstUnitAndRest(text);
-  if (split === null || !isWholeNoReplyPlaceholder(split[0])) return 0;
+  if (split === null || !isWholeNoReplyPlaceholder(stripInlineMarks(split[0]))) return 0;
   const [kind, at] = classifyTurnEchoAt(split[1], true);
   return kind === "no" && at !== null ? text.length - split[1].length + at : 0;
 }

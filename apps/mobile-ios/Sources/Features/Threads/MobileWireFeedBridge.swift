@@ -87,18 +87,11 @@ struct WireHistoryBackfillApplyResult: Sendable, Equatable {
 enum MobileWireFeedBridge {
     static func isNoReplySuppressed(_ raw: String, bot: Bool = false) -> Bool {
         #if canImport(GoatClientCore)
-        let text = raw
+        // Coding threads can contain literal bot controls. Use their own body rule there.
+        return GoatClientCore.isNoReplySuppressed(text: raw)
+            && (bot || GoatClientCore.isSuppressedAssistantMessage(text: raw, streaming: false))
         #else
         let text = bot ? InlineMarkScanner.strip(ThreadLeafDirectives.strip(raw, streaming: false)) : raw
-        #endif
-        // A coding thread may be asked to print a literal heartbeat.
-        if text.localizedCaseInsensitiveContains("HEARTBEAT_OK") {
-            let bare = text.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。~“”‘’ \t\r\n"))
-            if bare.uppercased() == "HEARTBEAT_OK" { return bot }
-        }
-        #if canImport(GoatClientCore)
-        return GoatClientCore.isNoReplySuppressed(text: text)
-        #else
         let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !stripped.isEmpty else { return false }
         let upper = stripped.uppercased()

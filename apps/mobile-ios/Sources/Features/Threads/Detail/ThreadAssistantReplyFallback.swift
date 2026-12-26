@@ -101,6 +101,7 @@ enum ThreadAssistantReplyFallback {
             $0.properties.isWhitespace || "()[]<>*`~_\"'.!…-—–。".unicodeScalars.contains($0)
         }
         let bare = inner.drop(while: wrapping).trimmingEnd(wrapping)
+        if bot, bare.equalsIgnoringCase("HEARTBEAT_OK") { return true }
         if bot, inner.contains(where: { "`~*".unicodeScalars.contains($0) }), exact.contains(where: bare.equalsIgnoringCase) { return true }
         let core = bare.string
             .replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")

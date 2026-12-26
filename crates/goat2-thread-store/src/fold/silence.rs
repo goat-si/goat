@@ -380,7 +380,7 @@ pub fn stream_visible_start(text: &str) -> usize {
     let Some((first, rest)) = first_unit_and_rest(text) else {
         return 0;
     };
-    if !is_whole_placeholder(first) {
+    if !is_whole_placeholder(&goat2_contracts::inline_marks::strip_inline_marks(first)) {
         return 0;
     }
     match classify_turn_echo_at(rest, true) {
@@ -622,6 +622,10 @@ fn unquote_marker(text: &str) -> &str {
 /// `packages/goat2-client/src/botNotifyDedup.parity.json`.
 pub fn is_no_reply_placeholder(text: &str) -> bool {
     let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, false);
+    // A separate, directive-only item cannot stand in for the preceding answer.
+    if cleaned.trim().is_empty() && !text.trim().is_empty() {
+        return true;
+    }
     let displayed = goat2_contracts::inline_marks::strip_inline_marks(&cleaned);
     let text = displayed.as_ref();
     is_whole_placeholder(text)

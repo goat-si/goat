@@ -322,6 +322,10 @@ fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
 /// `crates/goat2-thread-store/src/fold/silence.rs` (`is_no_reply_placeholder`).
 pub fn is_no_reply_suppressed(text: &str) -> bool {
     let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, false);
+    // A separate, directive-only item cannot stand in for the preceding answer.
+    if cleaned.trim().is_empty() && !text.trim().is_empty() {
+        return true;
+    }
     let displayed = goat2_contracts::inline_marks::strip_inline_marks(&cleaned);
     let text = displayed.as_ref();
     is_whole_placeholder(text)

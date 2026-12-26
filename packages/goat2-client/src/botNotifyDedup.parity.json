@@ -1,6 +1,7 @@
 {
   "_doc": "Shared no-reply placeholder vectors (bug report 2026-12-18, bot-host-noreply-harden). Read by crates/goat2-thread-store/src/fold/silence_echo_tests.rs (is_no_reply_placeholder, could_be_no_reply_placeholder_prefix) and packages/goat2-client/src/botNotifyDedup.test.ts (isBotNoReplyPlaceholder, couldBeBotNoReplyPlaceholderPrefix): both must return the same for every entry. answerAfterEcho: [text, the text from where its answer starts] for stream_visible_start (Rust) and stripLeadingNoReplyEcho (TypeScript).",
   "placeholder": [
+    ["::browser-complete{title=\"Done\"}", true],
     [":mark[NO_REPLY]{rank=1}", true],
     [":mark[HEARTBEAT_OK]{tone=good}", true],
     ["Use :mark[NO_REPLY]{rank=1} here", false],
@@ -819,6 +820,7 @@
     ]
   ],
   "answerAfterEcho": [
+    [":mark[NO_REPLY]{rank=1}\n<USER_REQUEST>internal</USER_REQUEST>\nReady", "Ready"],
     [
       "NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>\nThe result is ready.",
       "The result is ready."
