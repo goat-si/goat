@@ -1,10 +1,10 @@
 //! The fake login service (contract "Accounts"), a port of Go `pen/internal/logintest` with the switches its command had
 //! (`pen/internal/logintest/cmd/logintest`): the device flow with every sign-in approved for one account, assertions, the
-//! mesh registry (register, vouch, forget), fleet resets, entitlement refresh and account deletion. Every check, its order
-//! and its answer are Go's; `tests/login_service_recorded.rs` holds them against what Go answered.
+//! mesh registry (register, vouch, forget), fleet resets, entitlement refresh, early access and account deletion. Every
+//! check, its order and its answer are Go's; `tests/login_service_recorded.rs` holds them against what Go answered.
 //!
 //! It serves on loopback from threads of the test process and stops on drop. A route that no Rust test used on the Go
-//! service (web QR sign-in, early access) answers 501, so a new use fails loudly instead of meeting a guess.
+//! service (web QR sign-in) answers 501, so a new use fails loudly instead of meeting a guess.
 
 mod http;
 mod registry;

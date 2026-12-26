@@ -4,7 +4,7 @@
 //! service draws are masked.
 
 use std::collections::BTreeMap;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -38,11 +38,19 @@ impl Talk {
             body.len()
         )
         .unwrap();
-        let mut answer = String::new();
-        c.read_to_string(&mut answer).unwrap();
-        let (head, text) = answer.split_once("\r\n\r\n").unwrap();
+        // by its length: Go resets a connection whose request body it did not read once it has answered
+        let mut r = BufReader::new(c);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(r.read_line(&mut head).unwrap(), 0, "{step}: {head}");
+        }
+        let head = head.to_ascii_lowercase();
         let status: u16 = head.split(' ').nth(1).unwrap().parse().unwrap();
-        let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        let length = head.split("content-length: ").nth(1).unwrap();
+        let length: usize = length.split("\r\n").next().unwrap().parse().unwrap();
+        let mut text = vec![0; length];
+        r.read_exact(&mut text).unwrap();
+        let v: Value = serde_json::from_slice(&text).unwrap_or(Value::Null);
         let masked = self.mask(&v);
         let noted = self
             .notes
@@ -77,7 +85,12 @@ impl Talk {
                     (k.clone(), x)
                 })
                 .collect(),
-            Value::Array(a) => a.iter().map(|x| self.mask(x)).collect(),
+            // only the mesh's members can be several, and Go lists them in map order
+            Value::Array(a) => {
+                let mut a: Vec<Value> = a.iter().map(|x| self.mask(x)).collect();
+                a.sort_by_key(|x| x["nodeId"].to_string());
+                a.into()
+            }
             Value::String(s) => json!(s.replace(&self.url, "<url>")),
             x => x.clone(),
         }
@@ -286,6 +299,69 @@ fn converse(url: String) -> BTreeMap<String, Value> {
     t.post("refresh: stale", path, &refresh(&a, now_ms() - 121_000));
     t.post("refresh: by a stranger", path, &refresh(&d, now_ms()));
     t.post("refresh", path, &refresh(&a, now_ms()));
+
+    // early access: no code and no bearer is known to the service
+    let redeem = |by: &PenIdentity, account: &str, code: &str, ts: u64| {
+        let m = login::redeem_early_access_message(account, code, ts);
+        json!({ "code": code, "accountId": account, "by": by.sign_pub_b64(), "ts": ts, "proof": sig(by, &m) })
+    };
+    let path = "/v1/early-access/redeem";
+    let good = "GOAT-AB12-CD34";
+    t.post("redeem: bad request", path, &json!({ "code": 1 }));
+    for (step, code) in [
+        ("redeem: short code", "GOAT-AB12-CD3"),
+        ("redeem: another prefix", "BOAT-AB12-CD34"),
+        ("redeem: a sign in the code", "GOAT-AB1!-CD34"),
+        ("redeem: groups of another size", "GOAT-AB1-CD345"),
+    ] {
+        t.post(step, path, &redeem(&a, "acct-1", code, now_ms()));
+    }
+    let known = redeem(&a, "acct-1", good, now_ms());
+    t.ask("redeem: unknown bearer", "POST", path, &known, bearer);
+    let basic = "Authorization: Basic x\r\n";
+    t.ask("redeem: another scheme", "POST", path, &known, basic);
+    t.post("redeem: nobody", path, &json!({ "code": good }));
+    t.post(
+        "redeem: stale",
+        path,
+        &redeem(&a, "acct-1", good, now_ms() - 121_000),
+    );
+    t.post(
+        "redeem: another's key",
+        path,
+        &changed(known, "by", json!(b.sign_pub_b64())),
+    );
+    t.post(
+        "redeem: by a stranger",
+        path,
+        &redeem(&d, "acct-1", good, now_ms()),
+    );
+    t.post(
+        "redeem: for another account",
+        path,
+        &redeem(&a, "acct-2", good, now_ms()),
+    );
+    t.post(
+        "redeem",
+        path,
+        &redeem(&a, "acct-1", " goat-ab12-cd34 ", now_ms()),
+    );
+    let path = "/v1/early-access/status";
+    t.ask("early access: no bearer", "GET", path, &Value::Null, "");
+    t.ask(
+        "early access: another scheme",
+        "GET",
+        path,
+        &Value::Null,
+        basic,
+    );
+    t.ask(
+        "early access: unknown bearer",
+        "GET",
+        path,
+        &Value::Null,
+        bearer,
+    );
 
     // apple
     let apple = |token: &str, signer: &PenIdentity| {

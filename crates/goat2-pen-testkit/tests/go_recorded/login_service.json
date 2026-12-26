@@ -387,6 +387,24 @@
     },
     "status": 400
   },
+  "early access: another scheme": {
+    "body": {
+      "error": "missing_bearer"
+    },
+    "status": 401
+  },
+  "early access: no bearer": {
+    "body": {
+      "error": "missing_bearer"
+    },
+    "status": 401
+  },
+  "early access: unknown bearer": {
+    "body": {
+      "error": "invalid_bearer"
+    },
+    "status": 401
+  },
   "forget": {
     "body": {
       "ok": true
@@ -433,6 +451,84 @@
       ]
     },
     "status": 200
+  },
+  "redeem": {
+    "body": {
+      "error": "invalid_code"
+    },
+    "status": 404
+  },
+  "redeem: a sign in the code": {
+    "body": {
+      "error": "invalid_code_format"
+    },
+    "status": 400
+  },
+  "redeem: another prefix": {
+    "body": {
+      "error": "invalid_code_format"
+    },
+    "status": 400
+  },
+  "redeem: another scheme": {
+    "body": {
+      "error": "invalid_code"
+    },
+    "status": 404
+  },
+  "redeem: another's key": {
+    "body": {
+      "error": "bad_proof_or_stale_ts"
+    },
+    "status": 400
+  },
+  "redeem: bad request": {
+    "body": {
+      "error": "bad_request"
+    },
+    "status": 400
+  },
+  "redeem: by a stranger": {
+    "body": {
+      "error": "forbidden"
+    },
+    "status": 403
+  },
+  "redeem: for another account": {
+    "body": {
+      "error": "forbidden"
+    },
+    "status": 403
+  },
+  "redeem: groups of another size": {
+    "body": {
+      "error": "invalid_code_format"
+    },
+    "status": 400
+  },
+  "redeem: nobody": {
+    "body": {
+      "error": "unauthorized"
+    },
+    "status": 401
+  },
+  "redeem: short code": {
+    "body": {
+      "error": "invalid_code_format"
+    },
+    "status": 400
+  },
+  "redeem: stale": {
+    "body": {
+      "error": "bad_proof_or_stale_ts"
+    },
+    "status": 400
+  },
+  "redeem: unknown bearer": {
+    "body": {
+      "error": "invalid_bearer"
+    },
+    "status": 401
   },
   "refresh": {
     "body": {

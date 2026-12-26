@@ -196,7 +196,14 @@ impl Service {
             ("POST", "/v1/entitlement/refresh") => {
                 self.refresh_entitlement(&r.authorization, &r.body)
             }
-            (_, p) if p.starts_with("/v1/web/") || p.starts_with("/v1/early-access/") => {
+            ("GET", "/v1/early-access/status") => match bearer(&r.authorization) {
+                "" => error(401, "missing_bearer"),
+                _ => error(401, "invalid_bearer"),
+            },
+            ("POST", "/v1/early-access/redeem") => {
+                self.redeem_early_access(bearer(&r.authorization), &r.body)
+            }
+            (_, p) if p.starts_with("/v1/web/") => {
                 error(501, "the test login service does not port this route")
             }
             // Go's text page; no client reads it
@@ -386,6 +393,14 @@ fn apple_sign_in(body: &[u8]) -> Answer {
         error(403, "denied")
     } else {
         error(400, "bad proof")
+    }
+}
+
+/// `extractBearer`: the token of a `Bearer` authorization, else nothing.
+fn bearer(authorization: &str) -> &str {
+    match authorization.trim().split_at_checked(7) {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer ") => token.trim(),
+        _ => "",
     }
 }
 

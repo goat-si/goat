@@ -262,6 +262,44 @@ impl Service {
         (200, json!({ "deleted": true, "accountId": account }))
     }
 
+    /// The command's service holds no invite code and knows no bearer: a proven request of a registered machine reaches
+    /// the code check and finds none.
+    pub(super) fn redeem_early_access(&self, bearer: &str, body: &[u8]) -> Answer {
+        let Some(input) = Input::read(body, &["code", "accountId", "by", "proof"], &["ts"]) else {
+            return error(400, "bad_request");
+        };
+        let code = login::normalize_early_access_code(input.text("code"));
+        if !valid_early_access_code(&code) {
+            return error(400, "invalid_code_format");
+        }
+        if !bearer.is_empty() {
+            return error(401, "invalid_bearer");
+        }
+        let account = input.text("accountId");
+        let given = ["accountId", "by", "proof"].map(|n| !input.text(n).is_empty());
+        if given.contains(&false) || input.ts == 0 {
+            return error(401, "unauthorized");
+        }
+        let message = login::redeem_early_access_message(account, &code, input.ts);
+        let now = millis(SystemTime::now());
+        let Some(by) = input
+            .key("by")
+            .filter(|by| input.fresh(now) && input.proven(by, &message))
+        else {
+            return error(400, "bad_proof_or_stale_ts");
+        };
+        let by_id = node_id(&by);
+        let s = self.lock();
+        match s
+            .registry
+            .iter()
+            .find(|(_, e)| e.nodes.contains_key(&by_id))
+        {
+            Some((owner, _)) if owner == account => error(404, "invalid_code"),
+            _ => error(403, "forbidden"),
+        }
+    }
+
     pub(super) fn fleet_reset(&self, body: &[u8]) -> Answer {
         const NAMES: [&str; 6] = [
             "oldMeshId",
@@ -374,4 +412,11 @@ fn member(a: &login::Assertion, name: String) -> Member {
         noise_pub: a.claims.noise_pub.clone(),
         name,
     }
+}
+
+/// `login.ValidEarlyAccessCode` of a normalized code: `GOAT-XXXX-XXXX`.
+fn valid_early_access_code(code: &str) -> bool {
+    let groups: Vec<&str> = code.split('-').collect();
+    let group = |g: &str| g.len() == 4 && g.bytes().all(|b| b.is_ascii_alphanumeric());
+    groups.len() == 3 && groups[0] == "GOAT" && group(groups[1]) && group(groups[2])
 }
