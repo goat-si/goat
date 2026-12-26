@@ -179,6 +179,7 @@ struct ThreadFeedRetainedItemView: View {
 
 private struct ThreadHtmlRenderRetainedCardView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
     let scope: ThreadFeedAttachmentCacheScope?
     let slotID: String
     let attachmentID: String
@@ -191,6 +192,9 @@ private struct ThreadHtmlRenderRetainedCardView: View {
 
     @State private var cardState = ThreadHtmlRenderCardState()
     @State private var reloadGeneration = 0
+
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
+    private var shownTitle: String { title.isEmpty ? GoatL10n.sourceText("HTML Render", locale: locale) : title }
 
     private var identity: ThreadHtmlRenderCardState.Identity {
         ThreadHtmlRenderCardState.Identity(scope: scope, slotID: slotID, attachmentID: attachmentID)
@@ -222,7 +226,7 @@ private struct ThreadHtmlRenderRetainedCardView: View {
             } else if asyncLoader != nil {
                 if let loadError = cardState.errorMessage(for: currentIdentity) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(title.isEmpty ? "HTML Render" : title)
+                        Text(shownTitle)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
@@ -232,7 +236,7 @@ private struct ThreadHtmlRenderRetainedCardView: View {
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(2)
                             Spacer(minLength: 8)
-                            Button("Retry") {
+                            Button(GoatL10n.sourceText("Retry", locale: locale)) {
                                 invalidator?(attachmentID)
                                 cardState.prepareRetry(identity: currentIdentity)
                                 reloadGeneration &+= 1
@@ -249,7 +253,7 @@ private struct ThreadHtmlRenderRetainedCardView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(title.isEmpty ? "HTML Render" : title)
+                        Text(shownTitle)
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)

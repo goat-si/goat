@@ -13,6 +13,7 @@ public struct ThreadFeedScrollView: View {
     @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.locale) private var environmentLocale
     @Bindable public var viewModel: ThreadDetailViewModel
     public let detail: ThreadDetailSnapshot
     @Binding public var scrolledRowID: String?
@@ -23,6 +24,7 @@ public struct ThreadFeedScrollView: View {
     private var findBarHeight: CGFloat = 0
     /// Ambiguous cross-machine `goat-thread://v1/<id>` alert (RN `THREAD_LINK_AMBIGUOUS`, fail-closed).
     @State private var ambiguousThreadLinkAlert = false
+    private var effectiveLinkAlertLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     /// Coarse top-edge fade step (0 = at top, 1 = partial 0..<14pt, 2 = full >= 14pt). Only the edge itself reads it, so
     /// scrolling evaluates neither this view nor its rows.
     @State private var topFade = ThreadFeedTopFade()
@@ -315,10 +317,10 @@ public struct ThreadFeedScrollView: View {
         .webViewPoolLifecycle()
         // Use template (RN ThreadDetailScreen.tsx:1372-1381).
         .environment(\.threadUseArtifactTemplate, actions.surroundings.useTemplate)
-        .alert("Thread unavailable", isPresented: $ambiguousThreadLinkAlert) {
-            Button("OK", role: .cancel) {}
+        .alert(GoatL10n.sourceText("Thread unavailable", locale: effectiveLinkAlertLocale), isPresented: $ambiguousThreadLinkAlert) {
+            Button(GoatL10n.sourceText("OK", locale: effectiveLinkAlertLocale), role: .cancel) {}
         } message: {
-            Text("More than one machine has a thread with this id.")
+            Text(GoatL10n.sourceText("More than one machine has a thread with this id.", locale: effectiveLinkAlertLocale))
         }
     }
 

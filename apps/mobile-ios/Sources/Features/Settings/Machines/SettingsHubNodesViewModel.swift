@@ -12,6 +12,8 @@ public final class SettingsHubNodesViewModel {
     public private(set) var checkingAll = false
     public private(set) var busyNodeIDs: Set<String> = []
     public private(set) var actionError: String?
+    /// The Remove question on screen, naming its device.
+    public private(set) var removeConfirm: SettingsConfirm?
 
     @ObservationIgnored private let service: any SettingsHubNodesServing
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
@@ -250,6 +252,28 @@ public final class SettingsHubNodesViewModel {
                 actionError = SettingsHostErrorText.message(error)
             }
         }
+    }
+
+    /// Remove asks first; the device leaves the hub only after Remove in the question.
+    public func requestRemoveNode(_ nodeID: String, locale: Locale? = nil) {
+        guard let node = snapshot?.nodes.first(where: { $0.id == nodeID }), node.removable else { return }
+        removeConfirm = SettingsConfirm(
+            title: GoatL10n.sourceText("Remove \(node.label)?", locale: locale),
+            message: GoatL10n.sourceText("It is removed from this hub. You can add it again later.", locale: locale),
+            confirmTitle: GoatL10n.sourceText("Remove", locale: locale),
+            cancelTitle: GoatL10n.sourceText("Cancel", locale: locale),
+            isDestructive: true,
+            targetID: nodeID
+        )
+    }
+
+    public func cancelRemoveNode() { removeConfirm = nil }
+
+    /// Takes the question the alert showed: closing the alert clears the shown one first.
+    public func confirmRemoveNode(_ prompt: SettingsConfirm) async {
+        removeConfirm = nil
+        guard let nodeID = prompt.targetID else { return }
+        await removeNode(nodeID)
     }
 
     public func removeNode(_ nodeID: String) async {

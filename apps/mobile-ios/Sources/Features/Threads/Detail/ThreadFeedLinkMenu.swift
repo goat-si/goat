@@ -13,13 +13,15 @@ struct ThreadFeedLinkMenu: Equatable, Identifiable {
         /// `useThreadFeedMarkdown.tsx:389-390`): media opens its viewer, a plain file the file screen.
         case open(href: String)
 
-        var title: String {
+        var title: String { title(locale: GoatL10n.activeLocale) }
+
+        func title(locale: Locale) -> String {
             switch self {
-            case .openThread: "Open thread"
-            case .copyLink: "Copy link"
-            case .copyFullPath: "Copy full path"
-            case .copyRelativePath: "Copy relative path"
-            case .open: "Open in file viewer"
+            case .openThread: GoatL10n.sourceText("Open thread", locale: locale)
+            case .copyLink: GoatL10n.sourceText("Copy link", locale: locale)
+            case .copyFullPath: GoatL10n.sourceText("Copy full path", locale: locale)
+            case .copyRelativePath: GoatL10n.sourceText("Copy relative path", locale: locale)
+            case .open: GoatL10n.sourceText("Open in file viewer", locale: locale)
             }
         }
 
@@ -48,7 +50,7 @@ struct ThreadFeedLinkMenu: Equatable, Identifiable {
     static func menu(href: String, label: String, workspaceRoot: String?, canOpenFile: Bool, canLoadMedia: Bool = false) -> ThreadFeedLinkMenu? {
         if let url = URL(string: href), ThreadInlineMarkdownRenderer.extractThreadID(from: url) != nil {
             let title = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ThreadFeedLinkMenu(id: href, title: title.isEmpty ? "Thread" : title, actions: [.openThread(url), .copyLink(href)])
+            return ThreadFeedLinkMenu(id: href, title: title.isEmpty ? GoatL10n.sourceText("Thread") : title, actions: [.openThread(url), .copyLink(href)])
         }
         guard case .file(let path, let line) = ThreadFeedLink.classify(href) else { return nil }
         guard let linkPath = normalizedLinkPath(path) else { return nil }

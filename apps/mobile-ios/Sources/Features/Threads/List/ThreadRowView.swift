@@ -287,7 +287,9 @@ struct ThreadRowView: View, Equatable {
         .contextMenu { ThreadRowMenuContent(entries: ThreadRowActionResolver.layoutMenu(menu, nested: true, locale: effectiveLocale), onAction: onAction) }
         .swipeActions(edge: .trailing, allowsFullSwipe: swipe.primary != nil) {
             if let primary = swipe.primary {
-                Button(role: primary.destructive ? .destructive : nil) {
+                // No destructive role: SwiftUI takes the row away the moment such a button fires, while Stop first asks
+                // in a dialog and the thread stays listed. The tint keeps the red.
+                Button {
                     onAction(primary.action)
                 } label: {
                     Label(primary.label, systemImage: primary.systemImage)

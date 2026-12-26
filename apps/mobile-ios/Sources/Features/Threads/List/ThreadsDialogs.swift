@@ -42,6 +42,16 @@ struct ThreadsDialogs: ViewModifier {
             } message: { thread in
                 Text(viewModel.deletionMessage(for: thread))
             }
+            .confirmationDialog(localized("Stop \(GoatThreadTitle.display(viewModel.stopTarget?.title ?? ""))?"), isPresented: Binding(
+                get: { isOnTop && viewModel.stopTarget != nil }, set: { if !$0 { viewModel.stopTarget = nil } }
+            ), titleVisibility: .visible, presenting: viewModel.stopTarget) { thread in
+                Button(localized("Stop"), role: .destructive) {
+                    Task { await viewModel.confirmStop(thread, client: client, refresh: refresh) }
+                }
+                Button(localized("Cancel"), role: .cancel) {}
+            } message: { _ in
+                Text(localized("Its current run stops now. The thread and its messages stay."))
+            }
             .sheet(item: Binding(get: { isOnTop ? viewModel.customSnoozeTarget : nil }, set: { viewModel.customSnoozeTarget = $0 })) { thread in
                 ThreadsCustomSnoozeSheet(
                     onClose: { viewModel.customSnoozeTarget = nil },
