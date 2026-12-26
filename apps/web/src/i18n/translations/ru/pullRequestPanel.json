@@ -122,6 +122,7 @@
   "pullRequestPanel.issueBack": "Вернуться к запросу на слияние",
   "pullRequestPanel.issueCandidatesTruncated": "Некоторые варианты могут отсутствовать.",
   "pullRequestPanel.issueChecked": "Я проверил GitHub",
+  "pullRequestPanel.issueChooseRepository": "Выберите репозиторий",
   "pullRequestPanel.issueClose": "Закрыть сведения",
   "pullRequestPanel.issueCloseAction": "Закрыть задачу",
   "pullRequestPanel.issueClosed": "закрыта",

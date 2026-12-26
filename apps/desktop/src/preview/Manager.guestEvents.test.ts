@@ -401,6 +401,41 @@ describe("PreviewManager guest events", () => {
     assert.equal(statuses.at(-1)?.kind, "Success");
   });
 
+  it("tells a page that was cut off after it committed from one that never arrived", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    const wc = Object.assign(makeTestPreviewWebContents(42), {
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      },
+    });
+    const emit = (event: string, ...args: unknown[]) => {
+      for (const listener of listeners.get(event) ?? []) listener(...args);
+    };
+    const start = () => emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    const fail = (code: number) => emit("did-fail-load", {}, code, "", "https://cut.local/", true);
+    const failed = (code: number) => ({ kind: "LoadFailed", url: "https://cut.local/", title: "Example", code, description: "" });
+    const statuses: PreviewNavStatus[] = [];
+    manager.subscribeStateChanges((_tabId, state) => statuses.push(state.navStatus));
+    await manager.createTab("tab_cut");
+    await manager.prepareWebview(wc as never);
+    // Before the tab knows its guest, then on a tab that has it.
+    start();
+    emit("did-navigate");
+    fail(-354);
+    setFromId(() => wc);
+    await manager.registerWebview("tab_cut", 42);
+    assert.deepEqual(statuses.at(-1), { ...failed(-354), committed: true });
+    start();
+    fail(-102);
+    assert.deepEqual(statuses.at(-1), failed(-102), "the earlier page does not count for the next load");
+    start();
+    emit("did-navigate");
+    fail(-354);
+    emit("did-stop-loading");
+    assert.deepEqual(statuses.at(-1), { ...failed(-354), committed: true });
+  });
+
   // GOAT 2 case for v1 Manager.ts:1008-1015: did-stop-loading follows did-fail-load without proving success.
   it("keeps a load failure through did-stop-loading until a navigation commits", async () => {
     const { manager, setFromId } = makeTestManager();

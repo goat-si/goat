@@ -40,6 +40,27 @@ impl CuaProvenanceHost for Host {
         )
     }
 
+    fn vouched_remote_launcher(&self, thread_id: &ThreadId) -> Option<ThreadId> {
+        let dispatch = self.inner.mesh.remote_dispatch();
+        let state = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
+        let binding = state.persisted.origin_bindings.get(thread_id.as_str())?;
+        binding
+            .inside_origin
+            .then(|| binding.origin_thread_id.clone())
+    }
+
+    fn clean_runs(&self) -> &crate::cua::desk_log::CleanRuns {
+        &self.inner.screen.clean_runs
+    }
+
+    fn vouched_remote_input(&self, thread_id: &ThreadId, key: &str) -> bool {
+        let dispatch = self.inner.mesh.remote_dispatch();
+        let state = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
+        let binding = state.persisted.origin_bindings.get(thread_id.as_str());
+        binding.is_some_and(|b| b.vouches_for_launch(key))
+            || state.vouched_sends.has(thread_id, key)
+    }
+
     fn lookup_dispatched_input(
         &self,
         thread_id: &ThreadId,
@@ -54,6 +75,17 @@ impl CuaProvenanceHost for Host {
 pub async fn is_full_access_cua_run(host: &Host, thread_id: &ThreadId, run_id: &RunId) -> bool {
     let views = host.cua_desk().map(|desk| &desk.views);
     is_full_access_cua_run_with_views(host, views, thread_id, run_id).await
+}
+
+/// Whether the run may use `app` without the per-app card ([is_full_access_app_run_with_views]).
+pub async fn is_full_access_app_run(
+    host: &Host,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+    app: Option<&str>,
+) -> bool {
+    let views = host.cua_desk().map(|desk| &desk.views);
+    is_full_access_app_run_with_views(host, views, thread_id, run_id, app).await
 }
 
 #[async_trait]
@@ -116,6 +148,8 @@ impl ApprovalDesk for HostDesk {
             return Err(());
         };
         let app_name = cua_app.app.clone();
+        let title = crate::cua::app_names::app_name(&app_name);
+        let described = crate::cua::app_names::app_name_with_id(&app_name);
         let revoke_base = revoke_request_base(thread, &app_name);
         self.open(
             thread,
@@ -123,9 +157,9 @@ impl ApprovalDesk for HostDesk {
             &request_id(thread, run, &app_name),
             Some(&revoke_base),
             Some(cua_app),
-            format!("{ASK_PREFIX}{app_name}?"),
+            format!("{ASK_PREFIX}{title}?"),
             format!(
-                "GOAT's computer use wants to read and control {app_name} for this conversation. Approve: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run. Nothing is sent to {app_name} until you answer."
+                "GOAT's computer use wants to read and control {described} for this conversation. Approve: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run. Nothing is sent to {title} until you answer."
             ),
         )
         .await
@@ -233,6 +267,24 @@ impl ApprovalDesk for HostDesk {
             return false;
         };
         is_full_access_cua_run_with_views(&host, Some(&self.views), thread, run).await
+    }
+
+    async fn full_access_app_run(&self, thread: &ThreadId, run: &RunId, app: &str) -> bool {
+        let Some(host) = self.host() else {
+            return false;
+        };
+        is_full_access_app_run_with_views(&host, Some(&self.views), thread, run, Some(app)).await
+    }
+
+    async fn active_run_full_access_app(&self, thread: &ThreadId, app: &str) -> Option<bool> {
+        let Some(run) = self
+            .host()
+            .and_then(|host| host.runtime_of(thread))
+            .and_then(|rt| rt.active_run)
+        else {
+            return Some(false);
+        };
+        Some(self.full_access_app_run(thread, &run, app).await)
     }
 
     async fn active_run_full_access(&self, thread: &ThreadId) -> Option<bool> {

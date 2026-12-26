@@ -249,7 +249,11 @@ pub(super) async fn run_teardown(
     let mut go_file = None;
     if request.uninstall || !data.is_empty() {
         let receipt_path = goat2_host_service::decommission::receipt_path(device_id);
-        let go = receipt_path.with_extension("go");
+        // Agents see nothing of the data folder, so none can let the finalizer go or have this written elsewhere.
+        let mut go = roots
+            .data_dir
+            .join(receipt_path.file_stem().unwrap_or_default());
+        go.set_extension("go");
         let now = now_ms();
         let deadline = now
             .saturating_add(u64::try_from(hooks.ack_wait().as_millis()).unwrap_or(u64::MAX))

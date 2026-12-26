@@ -119,7 +119,7 @@ internal class LiveGoatCoreClientMachineCleanup(
         val store = drafts()
         for (threadKey in saved) {
             if (HostScopedThreadId.parse(threadKey).environmentId != environmentId) continue
-            store.mutate(threadKey) { it.copy(draftText = "", attachments = emptyList(), draftRevision = it.draftRevision + 1L) }
+            store.mutate(threadKey) { it.copy(draftText = "", attachments = emptyList(), quote = null, draftRevision = it.draftRevision + 1L) }
         }
     }
 

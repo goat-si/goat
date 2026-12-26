@@ -39,6 +39,9 @@ pub struct HostEnv {
     pub op_config_dir: Option<PathBuf>,
     /// A fenced agent can make a file at a protected name that is free. The fence on Linux covers only what exists.
     pub missing_names_stay_open: bool,
+    /// Asks for the folders of GOAT's helpers outside the data folder. The whole process shares that list, so a test that is
+    /// not about them leaves this out.
+    pub host_folders: Option<fn() -> Vec<PathBuf>>,
 }
 
 impl HostEnv {
@@ -62,7 +65,18 @@ impl HostEnv {
             aws_credentials_file: path("AWS_SHARED_CREDENTIALS_FILE"),
             op_config_dir: path("OP_CONFIG_DIR"),
             missing_names_stay_open: !cfg!(target_os = "macos"),
+            host_folders: Some(goat2_engine_api::vault_fence::open_host_folders),
         }
+    }
+
+    pub(super) fn open_host_folders(&self) -> Vec<PathBuf> {
+        self.host_folders.map(|ask| ask()).unwrap_or_default()
+    }
+
+    /// Where a person's own services lie when `XDG_CONFIG_HOME` is set. They start at sign-in without the fence.
+    pub(super) fn units_folder(&self) -> Option<PathBuf> {
+        let config = self.config_home.as_ref().filter(|dir| dir.is_absolute());
+        Some(config?.join("systemd/user"))
     }
 
     /// Where a program that GOAT starts without the fence looks for its settings.
@@ -174,6 +188,7 @@ impl Records {
             *(self.terminal_folders.write()).unwrap_or_else(PoisonError::into_inner) = folders;
         }
         self.make_tmux_folders();
+        make_open_host_folders();
         Ok(())
     }
 
@@ -194,14 +209,16 @@ impl Records {
     pub(super) fn install_paths(&self) -> Result<Vec<PathBuf>, FenceStartError> {
         #[cfg(unix)]
         {
+            let unusable = |err: std::io::Error| {
+                FenceStartError::refused("installation_unusable", err.to_string())
+            };
             let inputs = goat2_sandbox::InstallInputs {
                 host_program: &self.host_program,
                 launcher: &self.launcher,
                 links: &self.launcher_links(),
-                files: &self.service_files(),
+                files: &self.service_files().map_err(unusable)?,
             };
-            goat2_sandbox::install_paths(&inputs, self.env.home.as_deref())
-                .map_err(|err| FenceStartError::refused("installation_unusable", err.to_string()))
+            goat2_sandbox::install_paths(&inputs, self.env.home.as_deref()).map_err(unusable)
         }
         #[cfg(not(unix))]
         Err(FenceStartError::refused(
@@ -221,20 +238,22 @@ impl Records {
     }
 
     /// Service definitions of GOAT outside the folders the fence protects anyway, and the AppImage.
-    fn service_files(&self) -> Vec<PathBuf> {
-        let units = self
-            .env
-            .config_home
-            .iter()
-            .map(|dir| dir.join("systemd/user"));
-        let entries = units
-            .filter_map(|dir| std::fs::read_dir(dir).ok())
-            .flatten();
-        let ours = |name: &std::ffi::OsStr| name.to_string_lossy().contains("goat2");
-        (entries.flatten().map(|entry| entry.path()))
-            .filter(|path| path.file_name().is_some_and(ours))
-            .chain(self.env.app_image.clone())
-            .collect()
+    #[cfg(unix)]
+    fn service_files(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut files = Vec::from_iter(self.env.app_image.clone());
+        let Some(units) = self.env.units_folder() else {
+            return Ok(files);
+        };
+        let Some(entries) = goat2_sandbox::if_there(&units, std::fs::read_dir(&units))? else {
+            return Ok(files);
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().contains("goat2") {
+                files.push(entry.path());
+            }
+        }
+        Ok(files)
     }
 
     /// The installation as it is now. Every link that leads into it counts, so a new one is a change too.
@@ -279,6 +298,16 @@ impl Records {
             if let Err(error) = make_missing(&folder, 0o700) {
                 tracing::warn!(%error, ?folder, "the folder for tmux sockets was not made");
             }
+        }
+    }
+}
+
+/// A helper that starts later makes its folder itself. The fence on Linux can hide it only when it is there already.
+fn make_open_host_folders() {
+    #[cfg(target_os = "linux")]
+    for folder in goat2_engine_api::vault_fence::own_host_folders() {
+        if let Err(error) = make_missing(&folder, 0o700) {
+            tracing::warn!(%error, "a folder for GOAT's helpers was not made");
         }
     }
 }

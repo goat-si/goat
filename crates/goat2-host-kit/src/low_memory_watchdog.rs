@@ -4,7 +4,8 @@
 //! - macOS (`sample.macos == true`): kernel memory pressure (`Warn`/`Critical`) and swap traffic only;
 //!   never judges raw `memory_free_ratio` because healthy macOS fills RAM with purgeable file cache.
 //! - Linux: machine `MemAvailable` (`sample.memory_free_ratio`, already machine-wide inside cgroups)
-//!   and Linux memory PSI (`some_avg10` / `full_avg10`).
+//!   and Linux memory PSI (`some_avg10`+`some_avg60` / `full_avg10`+`full_avg60`), gated on
+//!   effective free-memory scarcity (`min(machine, cgroup)`) with a sustained extreme-PSI bypass.
 //! - Windows: `LowMemoryResourceNotification` (`sample.low_memory`), `commit_ratio`, and available ratio.
 //!
 //! Designed to be evaluated purely under [`crate::pressure::Monitor`]'s mutex and executed
@@ -34,8 +35,20 @@ pub struct WatchdogConfig {
     pub critical_free_ratio: f64,
     /// Linux memory PSI `some` avg10 warning threshold (%).
     pub warning_psi_some_avg10: f64,
+    /// Linux memory PSI `some` avg60 sustained warning threshold (%).
+    pub warning_psi_some_avg60: f64,
     /// Linux memory PSI `full` avg10 critical threshold (%).
     pub critical_psi_full_avg10: f64,
+    /// Linux memory PSI `full` avg60 sustained critical threshold (%).
+    pub critical_psi_full_avg60: f64,
+    /// Maximum effective free-memory ratio under which Linux PSI `some` may trigger Warning.
+    pub warning_psi_max_free_ratio: f64,
+    /// Maximum effective free-memory ratio under which Linux PSI `full` may trigger Critical.
+    pub critical_psi_max_free_ratio: f64,
+    /// High-water Linux PSI `full` avg10 bypass for sustained extreme thrashing (e.g. MemoryHigh-only cgroups).
+    pub extreme_psi_full_avg10: f64,
+    /// High-water Linux PSI `full` avg60 bypass paired with `extreme_psi_full_avg10`.
+    pub extreme_psi_full_avg60: f64,
     /// macOS swap traffic warning threshold (bytes/sec).
     pub warning_swap_bytes_per_sec: f64,
     /// macOS swap traffic critical threshold (bytes/sec).
@@ -55,7 +68,13 @@ impl Default for WatchdogConfig {
             warning_free_ratio: 0.10,
             critical_free_ratio: 0.05,
             warning_psi_some_avg10: 25.0,
+            warning_psi_some_avg60: 10.0,
             critical_psi_full_avg10: 10.0,
+            critical_psi_full_avg60: 5.0,
+            warning_psi_max_free_ratio: 0.30,
+            critical_psi_max_free_ratio: 0.20,
+            extreme_psi_full_avg10: 50.0,
+            extreme_psi_full_avg60: 30.0,
             warning_swap_bytes_per_sec: 16.0 * MIB,
             critical_swap_bytes_per_sec: 64.0 * MIB,
             warning_commit_ratio: 0.90,
@@ -124,6 +143,23 @@ impl std::fmt::Debug for WatchdogHook {
     }
 }
 
+/// Effective free-memory ratio for Linux PSI gating: takes the minimum of the machine-wide
+/// `memory_free_ratio` and the cgroup-capped `memory_available_bytes / memory_total_bytes` so
+/// limited containers still trigger when their cgroup is tight while bare-metal hosts use
+/// `MemAvailable`. Ignores non-finite ratios and zero totals.
+fn effective_free_ratio(sample: &Sample) -> Option<f64> {
+    let machine = sample.memory_free_ratio.filter(|r| r.is_finite());
+    let cgroup = match (sample.memory_available_bytes, sample.memory_total_bytes) {
+        (Some(avail), Some(total)) if total > 0 => Some((avail.min(total) as f64) / (total as f64)),
+        _ => None,
+    };
+    match (machine, cgroup) {
+        (Some(m), Some(c)) => Some(m.min(c)),
+        (Some(r), None) | (None, Some(r)) => Some(r),
+        (None, None) => None,
+    }
+}
+
 /// Classify a resource sample on OS-accurate low-memory signals.
 pub fn classify_memory(sample: &Sample, cfg: &WatchdogConfig) -> (WatchdogSeverity, &'static str) {
     if sample.macos || sample.kernel_memory_pressure.is_some() {
@@ -152,12 +188,22 @@ pub fn classify_memory(sample: &Sample, cfg: &WatchdogConfig) -> (WatchdogSeveri
         return (WatchdogSeverity::Normal, "ok");
     }
 
+    let eff_free = effective_free_ratio(sample);
+
     // Critical checks first (Linux & Windows).
     if sample.low_memory == Some(true) {
         return (WatchdogSeverity::Critical, "os_low_memory");
     }
     if sample.memory_psi.is_some_and(|psi| {
-        psi.full_avg10.is_finite() && psi.full_avg10 >= cfg.critical_psi_full_avg10
+        if !psi.full_avg10.is_finite() || !psi.full_avg60.is_finite() {
+            return false;
+        }
+        let sustained_scarce = psi.full_avg10 >= cfg.critical_psi_full_avg10
+            && psi.full_avg60 >= cfg.critical_psi_full_avg60
+            && eff_free.is_none_or(|ratio| ratio <= cfg.critical_psi_max_free_ratio);
+        let sustained_extreme = psi.full_avg10 >= cfg.extreme_psi_full_avg10
+            && psi.full_avg60 >= cfg.extreme_psi_full_avg60;
+        sustained_scarce || sustained_extreme
     }) {
         return (WatchdogSeverity::Critical, "linux_memory_psi_full");
     }
@@ -176,7 +222,11 @@ pub fn classify_memory(sample: &Sample, cfg: &WatchdogConfig) -> (WatchdogSeveri
 
     // Warning checks (Linux & Windows).
     if sample.memory_psi.is_some_and(|psi| {
-        psi.some_avg10.is_finite() && psi.some_avg10 >= cfg.warning_psi_some_avg10
+        psi.some_avg10.is_finite()
+            && psi.some_avg60.is_finite()
+            && psi.some_avg10 >= cfg.warning_psi_some_avg10
+            && psi.some_avg60 >= cfg.warning_psi_some_avg60
+            && eff_free.is_none_or(|ratio| ratio <= cfg.warning_psi_max_free_ratio)
     }) {
         return (WatchdogSeverity::Warning, "linux_memory_psi_some");
     }
@@ -367,12 +417,12 @@ mod tests {
         );
 
         let linux_psi_crit = Sample {
-            memory_free_ratio: Some(0.25),
+            memory_free_ratio: Some(0.18),
             memory_psi: Some(Psi {
                 some_avg10: 30.0,
-                some_avg60: 0.0,
+                some_avg60: 15.0,
                 full_avg10: 12.0,
-                full_avg60: 0.0,
+                full_avg60: 6.0,
             }),
             ..Sample::default()
         };
@@ -397,6 +447,142 @@ mod tests {
         assert_eq!(
             classify_memory(&win_commit, &cfg),
             (WatchdogSeverity::Warning, "windows_commit_warning")
+        );
+    }
+
+    #[test]
+    fn linux_psi_spike_with_ample_free_ram_does_not_trigger_critical() {
+        let cfg = WatchdogConfig::default();
+        // 60% free RAM with brief or moderate PSI spike must NOT trigger Critical or Warning.
+        let ample_ram_spike = Sample {
+            memory_free_ratio: Some(0.60),
+            memory_psi: Some(Psi {
+                some_avg10: 40.0,
+                some_avg60: 15.0,
+                full_avg10: 15.0,
+                full_avg60: 8.0,
+            }),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&ample_ram_spike, &cfg),
+            (WatchdogSeverity::Normal, "ok")
+        );
+
+        // Brief 10s spike (full_avg60 == 0.0) even at 18% free RAM must NOT trigger Critical.
+        let transient_spike = Sample {
+            memory_free_ratio: Some(0.18),
+            memory_psi: Some(Psi {
+                some_avg10: 30.0,
+                some_avg60: 2.0,
+                full_avg10: 15.0,
+                full_avg60: 0.0,
+            }),
+            ..Sample::default()
+        };
+        assert_ne!(
+            classify_memory(&transient_spike, &cfg).0,
+            WatchdogSeverity::Critical
+        );
+
+        // Sustained PSI with <=20% free RAM MUST trigger Critical.
+        let scarce_sustained = Sample {
+            memory_free_ratio: Some(0.20),
+            memory_psi: Some(Psi {
+                some_avg10: 35.0,
+                some_avg60: 18.0,
+                full_avg10: 12.0,
+                full_avg60: 6.0,
+            }),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&scarce_sustained, &cfg),
+            (WatchdogSeverity::Critical, "linux_memory_psi_full")
+        );
+
+        // Sustained `some` PSI with 25% free RAM triggers Warning (not Critical).
+        let scarce_some_warn = Sample {
+            memory_free_ratio: Some(0.25),
+            memory_psi: Some(Psi {
+                some_avg10: 30.0,
+                some_avg60: 12.0,
+                full_avg10: 2.0,
+                full_avg60: 1.0,
+            }),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&scarce_some_warn, &cfg),
+            (WatchdogSeverity::Warning, "linux_memory_psi_some")
+        );
+
+        // Tight cgroup (10% free of 4 GiB limit) on a 60% free host MUST still trigger Critical.
+        let tight_cgroup = Sample {
+            memory_free_ratio: Some(0.60),
+            memory_available_bytes: Some(400 * 1024 * 1024),
+            memory_total_bytes: Some(4 * 1024 * 1024 * 1024),
+            memory_psi: Some(Psi {
+                some_avg10: 40.0,
+                some_avg60: 20.0,
+                full_avg10: 15.0,
+                full_avg60: 8.0,
+            }),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&tight_cgroup, &cfg),
+            (WatchdogSeverity::Critical, "linux_memory_psi_full")
+        );
+
+        // MemoryHigh-only cgroup (host 60% free, no memory.max) with sustained extreme PSI bypasses ratio gate.
+        let memory_high_extreme = Sample {
+            memory_free_ratio: Some(0.60),
+            memory_psi: Some(Psi {
+                some_avg10: 75.0,
+                some_avg60: 55.0,
+                full_avg10: 55.0,
+                full_avg60: 35.0,
+            }),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&memory_high_extreme, &cfg),
+            (WatchdogSeverity::Critical, "linux_memory_psi_full")
+        );
+
+        // Missing or NaN free ratio + zero total must not silently disable sustained PSI Critical.
+        let nan_ratio = Sample {
+            memory_free_ratio: Some(f64::NAN),
+            memory_available_bytes: Some(100),
+            memory_total_bytes: Some(0),
+            memory_psi: Some(Psi {
+                some_avg10: 35.0,
+                some_avg60: 18.0,
+                full_avg10: 12.0,
+                full_avg60: 6.0,
+            }),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&nan_ratio, &cfg),
+            (WatchdogSeverity::Critical, "linux_memory_psi_full")
+        );
+
+        // Non-finite avg60 is safely ignored.
+        let nan_psi = Sample {
+            memory_free_ratio: Some(0.15),
+            memory_psi: Some(Psi {
+                some_avg10: 35.0,
+                some_avg60: f64::NAN,
+                full_avg10: 15.0,
+                full_avg60: f64::NAN,
+            }),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&nan_psi, &cfg),
+            (WatchdogSeverity::Normal, "ok")
         );
     }
 

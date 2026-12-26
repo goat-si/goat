@@ -256,6 +256,10 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
 `2026-12-25-cut5-cli-size`). Dev and test builds and the other crates are not built for size.
 `scripts/release/host-size-budget.json` holds a ceiling in bytes for both binaries on each release target.
 
+- What `goat2` must not pull in, each measured on linux-x64 (devlog `2026-12-26-cut6-cli-size`): the contract generator
+  `goat2_contracts::codegen` (+52 MB, `goat2 schema` prints files that its build script packs), the decoder of
+  `ClientFrame` (+7 MB, a command builds its frame and never reads one from JSON), and the `goat2_host` library
+  (+15 MB of exception tables on Linux, `bin/goat2.rs` calls `goat2-host-cli`).
 - Each release leg compares its binaries with the ceilings. A nightly over one fails. A stable build only warns, because
   it rebuilds a commit that a nightly already passed.
 - Ceilings only go down. After a nightly with smaller binaries, lower them from its server archive:

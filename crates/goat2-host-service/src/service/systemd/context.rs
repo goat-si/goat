@@ -130,12 +130,28 @@ impl Context<'_> {
             .filter(|d| !d.is_zero())
             .ok_or_else(|| "service command timed out after 60 seconds".into())
     }
-    pub(super) fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
-        let timeout = self.remaining()?.min(Duration::from_secs(10));
+    pub(super) fn run_with_timeout(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String, String> {
         self.runner
             .run(program, args, timeout)
             .map(|o| o.stdout)
             .map_err(|e| format!("{program} {}: {e:?}", args.join(" ")))
+    }
+    pub(super) fn run(&self, program: &str, args: &[&str]) -> Result<String, String> {
+        let timeout = self.remaining()?.min(Duration::from_secs(10));
+        self.run_with_timeout(program, args, timeout)
+    }
+    /// Stops the systemd user unit cleanly, disarming `Restart=always` / `RestartSec=5`.
+    /// Timeout exceeds systemd's 90 s `DefaultTimeoutStopSec` by 15 s so a host that reaches
+    /// `FinalKillSignal=SIGKILL` still finishes cleanly instead of tripping a client timeout.
+    pub(super) fn stop_unit(&self) -> Result<(), String> {
+        let timeout = self.remaining()?.min(Duration::from_secs(105));
+        self.run_with_timeout("systemctl", &["--user", "stop", &self.unit], timeout)?;
+        Ok(())
     }
     pub(super) fn prerequisites(&self) -> Result<(), String> {
         self.run("systemctl", &["--user", "show-environment"])?;
@@ -650,7 +666,7 @@ impl Context<'_> {
         let timeout = self.remaining()?.min(Duration::from_secs(2));
         self.report_with(self.runner.host_status(self.dir, timeout))
     }
-    pub(super) fn require_idle(&self, allow_activating: bool) -> Result<(), String> {
+    pub(super) fn unit_state(&self) -> Result<(String, u32), String> {
         let output = self.run(
             "systemctl",
             &[
@@ -663,22 +679,78 @@ impl Context<'_> {
                 &self.unit,
             ],
         )?;
-        let state = output
-            .lines()
-            .find_map(|line| line.strip_prefix("ActiveState="));
-        let pid = output.lines().find_map(|line| {
-            line.strip_prefix("MainPID=")
-                .and_then(|v| v.parse::<u32>().ok())
-        });
+        let (mut state, mut pid) = (None, None);
+        for line in output.lines().filter(|line| !line.trim().is_empty()) {
+            match line.split_once('=') {
+                Some(("ActiveState", value)) => {
+                    if state.replace(value.trim().to_owned()).is_some() {
+                        return Err("duplicate systemd output for ActiveState".into());
+                    }
+                }
+                Some(("MainPID", value)) => {
+                    let parsed = value
+                        .trim()
+                        .parse::<u32>()
+                        .map_err(|_| "invalid systemd output for MainPID".to_owned())?;
+                    if pid.replace(parsed).is_some() {
+                        return Err("duplicate systemd output for MainPID".into());
+                    }
+                }
+                _ => return Err("unexpected systemd output for ActiveState/MainPID".into()),
+            }
+        }
+        let state = state.ok_or("missing systemd output for ActiveState")?;
+        let pid = pid.ok_or("missing systemd output for MainPID")?;
+        Ok((state, pid))
+    }
+    /// Waits (bounded by verification timeout and command deadline) until the unit reaches
+    /// `inactive` / `dead` / `failed` with `MainPID=0`, any expected old PID has exited, and
+    /// no host answers for this data directory.
+    pub(super) fn wait_for_inactive(
+        &self,
+        old_pid: Option<(u32, Option<&str>)>,
+    ) -> Result<(), String> {
+        let until = Instant::now() + self.runner.verification_timeout().min(self.remaining()?);
+        loop {
+            let (state, main_pid) = self.unit_state()?;
+            let inactive = matches!(state.as_str(), "inactive" | "dead" | "failed");
+            let pid_exited = old_pid.is_none_or(|(pid, id)| self.runner.pid_gone(pid, id));
+            let mut host_running = None;
+            if inactive && main_pid == 0 && pid_exited {
+                let host = self
+                    .runner
+                    .host_status(self.dir, self.remaining()?.min(Duration::from_secs(2)));
+                if host["running"] == false {
+                    return Ok(());
+                }
+                host_running = Some(host["running"].clone());
+            }
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!(
+                    "service did not become inactive after stop (state={state}, main_pid={main_pid}, pid_exited={pid_exited}, host_running={})",
+                    host_running
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "unchecked".into())
+                ));
+            }
+            self.runner
+                .wait_for_stop_poll(remaining.min(Duration::from_millis(200)));
+        }
+    }
+    pub(super) fn require_idle(&self) -> Result<(), String> {
+        let (state, main_pid) = self.unit_state()?;
         let host = self
             .runner
             .host_status(self.dir, self.remaining()?.min(Duration::from_secs(2)));
-        if !(matches!(state, Some("inactive" | "failed"))
-            || (allow_activating && state == Some("activating")))
-            || pid != Some(0)
+        if !matches!(state.as_str(), "inactive" | "dead" | "failed")
+            || main_pid != 0
             || host["running"] != false
         {
-            return Err("service or host changed after stop; refusing change".into());
+            return Err(format!(
+                "service or host changed after stop; refusing change (state={state}, main_pid={main_pid}, host_running={})",
+                host["running"]
+            ));
         }
         Ok(())
     }

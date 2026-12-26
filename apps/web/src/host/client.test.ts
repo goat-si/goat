@@ -169,16 +169,16 @@ describe("client + fake host", () => {
     // A running card first, so the idle ones below are an end (running -> idle).
     const running = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "running", cardSeq: 899_999 };
     for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card: running });
-    await tick(1);
+    await tick(170);
     // An idle card from before the run started (cards and lines travel apart) leaves the text live.
     idle(900_000, 999_999);
-    await tick(1);
+    await tick(170);
     expect(view().streaming).toEqual({ "it-live": "1 … 87" });
     // Running again, then the idle card that has applied the run's start ends it.
     for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card: { ...running, cardSeq: 900_001 } });
-    await tick(1);
+    await tick(170);
     idle(900_002, 1_000_000);
-    await tick(1);
+    await tick(170);
     expect(view().streaming).toEqual({});
     stop();
   });
@@ -934,7 +934,7 @@ describe("buffered cardDraft clear ordering (P2-7)", () => {
         subId: cardSub.subId,
         card: { ...baseCard, status: "running", cardSeq: 1 },
       });
-      vi.advanceTimersByTime(50);
+      vi.advanceTimersByTime(200);
       t.emit({
         type: "text_append",
         subId: threadSub.subId,
@@ -962,7 +962,7 @@ describe("buffered cardDraft clear ordering (P2-7)", () => {
       });
 
       // Advance past CARD_PUBLISH_MS so any delayed cardDraft publish would have fired.
-      vi.advanceTimersByTime(50);
+      vi.advanceTimersByTime(200);
 
       const view = client.getSnapshot().state.threads[baseCard.id];
       expect(view?.streaming["item-old"]).toBeUndefined();

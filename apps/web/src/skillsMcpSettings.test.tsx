@@ -777,6 +777,40 @@ describe("SkillsMcpSettingsScreen", () => {
     }
   });
 
+  it("asks before Escape throws away an entered server, and not when nothing was entered", async () => {
+    const fake = new FakeHost(demoWorld(), { connect: "open", now: () => "2026-12-01T10:00:00.000Z" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "mcp" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const run = (step: () => void) => act(async () => { step(); await flushMicrotasks(); });
+    const name = () => document.body.querySelector<HTMLInputElement>("#mcp-name");
+    const add = () => run(() => [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Add server")!.click());
+    const escape = () => run(() => { name()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    try {
+      await run(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, null, createElement(SkillsMcpSettingsScreen)) })));
+      await add();
+      await escape();
+      expect(name()).toBeNull();
+      expect(confirm).not.toHaveBeenCalled();
+      await add();
+      await run(() => setNativeValue(name()!, "linear"));
+      await escape();
+      expect(confirm).toHaveBeenCalledWith("Discard what you entered for this server?");
+      expect(name()?.value).toBe("linear");
+      confirm.mockReturnValue(true);
+      await escape();
+      expect(name()).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+      client.close();
+      fake.close();
+    }
+  });
+
   it("P2 regression: local upsertMcpServer completing after switching to a remote machine does not mutate remote displayed settings", async () => {
     const macA: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
     const macB: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };

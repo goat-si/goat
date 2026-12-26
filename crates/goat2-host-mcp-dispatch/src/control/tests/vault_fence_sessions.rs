@@ -72,6 +72,7 @@ async fn next_turn(host: &Host, codex: &FakeEngine, thread: &ThreadId, key: &str
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     crate::core::commands::ask(host, thread, |tx| crate::core::actor::Msg::Input(input, tx))
         .await
@@ -169,6 +170,7 @@ async fn a_thread_that_a_fenced_agent_made_runs_behind_the_fence_or_not_at_all()
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             })
             .await;
     }
@@ -192,6 +194,7 @@ async fn send(host: &Host, thread: &ThreadId, key: &str) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     });
     sent.await.unwrap();
 }

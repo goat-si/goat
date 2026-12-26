@@ -738,7 +738,7 @@ export function createAutomationPorts(deps: {
               }
               if (error instanceof GuestInputRefusedError) return threadLedger().settle(requestId as string, truthful(refusal("unavailable", error.message))) as AutomationRefusal;
               if (method === "Page.handleJavaScriptDialog" && /No dialog is showing/i.test(error instanceof Error ? error.message : String(error))) {
-                return threadLedger().settle(requestId as string, refusal("unavailable", "No JavaScript dialog is currently open.")) as AutomationRefusal;
+                return threadLedger().settle(requestId as string, refusal("no_open_dialog", "No JavaScript dialog is currently open.")) as AutomationRefusal;
               }
               noteHeld(method, cdpParams, "unknown", inFlight.flight);
               collabGuards.latchUnknownEffect(ref.tabId, requestId as string, method, now());

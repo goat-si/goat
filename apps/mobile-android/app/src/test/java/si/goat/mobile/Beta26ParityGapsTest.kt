@@ -103,8 +103,8 @@ class Beta26ParityGapsTest : Beta23BranchingHarness() {
     @Test
     fun i1_threadTurnTextAndFilePlanNameAnEdit() {
         val plan = ThreadBranchRestore(1, "hash-a")
-        fun key(thread: String = "t", run: String = "r", text: String = "x", restore: ThreadBranchRestore? = null) = ThreadBranchRequests.key(thread, run, text, restore)
-        val keys = listOf(key(), key(thread = "t2"), key(run = "r2"), key(text = "y"), key(restore = plan), key(restore = plan.copy(planHash = "hash-b")))
+        fun key(thread: String = "t", run: String = "r", text: String = "x", restore: ThreadBranchRestore? = null, input: String? = null) = ThreadBranchRequests.key(thread, run, text, restore, input)
+        val keys = listOf(key(), key(thread = "t2"), key(run = "r2"), key(text = "y"), key(restore = plan), key(restore = plan.copy(planHash = "hash-b")), key(input = "in-1"), key(input = "in-2"))
         assertEquals(keys.size, keys.distinct().size)
         assertEquals(keys.first(), key())
     }

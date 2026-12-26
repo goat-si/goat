@@ -573,7 +573,7 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
     expect(handle!.getValue()).toContain("Quarterly results");
   });
 
-  it("integrates quote-reply (ComposerHandleContext) and global shortcut guards (Escape stop-turn & Cmd+B bold)", () => {
+  it("takes Markdown quotes through ComposerHandleContext, with the global shortcut guards (Escape stop-turn & Cmd+B bold)", () => {
     let draftValue = "";
     let handle: ComposerEditorHandle | null = null;
 
@@ -603,13 +603,12 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
     const mainHandle = createMainComposerHandle({
       blocked: null,
       send: async () => true,
-      getDraft: () => draftValue,
       focusAtEnd: () => handle?.focusAtEnd(),
       insert: (text) => handle?.setValue(draftWithInsert(draftValue, text), { focus: "end" }),
     });
 
     act(() => {
-      expect(mainHandle.replyToResponse({ text: "Architecture decision\nLine 2" })).toBe(true);
+      expect(mainHandle.insertTextAtEnd("> Architecture decision\n> Line 2\n\n")).toBe(true);
     });
     expect(handle!.getValue()).toBe("> Architecture decision\n> Line 2\n\n");
     expect(textbox.querySelector("blockquote")).not.toBeNull();

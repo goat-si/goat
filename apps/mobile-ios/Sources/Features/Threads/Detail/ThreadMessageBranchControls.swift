@@ -111,7 +111,7 @@ struct ThreadMessageEditButton: View {
         if let host, let runID = host.branchEditRunID(forMessageID: messageID) {
             Button {
                 haptics?.selectionTick()
-                host.beginRewindEdit(targetRunID: runID, originalText: text)
+                host.beginRewindEdit(targetRunID: runID, messageID: messageID, text: text)
             } label: {
                 Image(systemName: "pencil")
                     .font(.system(size: ThreadRNFeedStyle.messageFooterIconSize, weight: .regular))
@@ -170,7 +170,7 @@ struct ThreadMessageForkButton: View {
 
     private func fork(on host: ThreadDetailViewModel, worktree: ThreadForkWorktreeOptions? = nil) {
         haptics?.selectionTick()
-        Task { await host.forkBeforeMessage(id: message.id, text: message.body, worktree: worktree) }
+        Task { await host.forkBeforeMessage(id: message.id, text: message.quotedText.body, quote: message.quotedText.composerQuote, worktree: worktree) }
     }
 }
 
@@ -243,6 +243,9 @@ struct ThreadBranchEditSheetView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let quote = state.rewindQuoted?.quote {
+                        GoatQuoteBlockView(authorLabel: quote.shownAuthor(locale), excerpt: quote.excerpt, style: .composer)
+                    }
                     let comments = ComposerReviewComments.chips(in: state.rewindEditedText)
                     if !comments.isEmpty { ComposerContextChipsStripView(chips: comments) { state.removeComposerChip($0) } }
                     TextEditor(text: $state.composerText)

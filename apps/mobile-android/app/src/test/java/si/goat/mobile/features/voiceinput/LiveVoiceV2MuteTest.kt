@@ -3,6 +3,7 @@ package si.goat.mobile.features.voiceinput
 import android.speech.tts.TextToSpeech
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -174,6 +175,28 @@ class LiveVoiceV2MuteTest {
         phone.engine.reclaimAudio()
         waitFor("The audio comes back: $reports") { "back" in reports }
         assertEquals(2, phone.requests)
+        phone.engine.releaseAll()
+    }
+
+    /** The report about the audio at the start of a call can still be on its way when another app takes the audio. */
+    @Test
+    fun anOlderReportDoesNotUndoAnUnmuteThatFollowsALoss() {
+        val phone = Phone(Dispatchers.IO)
+        val hasMet = AtomicBoolean()
+        phone.engine.setRouteListener(object : LiveVoiceAudioRouteListener {
+            override fun onRouteChanged(route: LiveVoiceAudioRoute) = Unit
+            override fun onHeadsetLost(playsAloud: Boolean) = Unit
+            override fun onAudioPaused(paused: Boolean) {
+                if (paused || !hasMet.compareAndSet(false, true)) return
+                val person = Thread {
+                    phone.lose(true)
+                    phone.engine.setCaptureMuted(false)
+                }.apply { start() }
+                waitFor("The loss waits for this report, or the unmute is done") { person.state == Thread.State.BLOCKED || !person.isAlive }
+            }
+        })
+        runBlocking { phone.engine.startCallAudio() }
+        waitFor("Unmuting asks for the audio again") { phone.requests == 2 }
         phone.engine.releaseAll()
     }
 

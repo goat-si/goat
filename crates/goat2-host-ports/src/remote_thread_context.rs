@@ -56,7 +56,9 @@ pub fn format_remote_read_content(value: &Value, max_chars: usize) -> (Option<St
                     let text = input.text.trim();
                     if !text.is_empty() {
                         last_user_text = Some(text.to_owned());
-                        entries.push(format!("User: {text}"));
+                        let quote = input.quoted_message.as_deref();
+                        let said = goat2_contracts::transcript_text(quote, text);
+                        entries.push(format!("User: {said}"));
                     }
                 }
                 LogEvent::ItemCompleted(ic) => match ic.item.body {

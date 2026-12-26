@@ -57,11 +57,12 @@ import { useViewedFiles } from "./useViewedFiles.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
 import { localizeForgeError } from "./localizeForgeError.ts";
-import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrChangeBase, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks, PrRerunAllChecks, PrMergeQueue } from "./V1PullRequestActions.tsx";
+import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrChangeBase, PrDeleteConfirmation, PrDescriptionEditor, type PrDescriptionDraft, PrMergeBox, PrRerunFailedChecks, PrRerunAllChecks, PrMergeQueue } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
 const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
+import { keptPlace, useKeptText } from "../ui-state/keptText.ts";
 import { V1IssueDetailSurface } from "./V1IssueDetailSurface.tsx";
 import { WorkflowRuns } from "./WorkflowRuns.tsx";
 import { Deployments } from "./Deployments.tsx";
@@ -177,7 +178,6 @@ export function V1PullRequestDetailSurface({
   const [mergeSelection, setMergeSelection] = useState<{ scope: string; method: PullRequestMergeMethod } | null>(null);
   const [deleteScope, setDeleteScope] = useState<string | null>(null);
   const [checkoutScope, setCheckoutScope] = useState<string | null>(null);
-  const [descriptionDraft, setDescriptionDraft] = useState<{ key: string; text: string } | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<{ scope: string; issue: { host: string; repository: string; number: number } } | null>(null);
   const refKey = pullRequestKey(reference);
   // Cards and capabilities are read through their stores: plain reads in render would be cached by the client's and the
@@ -197,6 +197,7 @@ export function V1PullRequestDetailSurface({
   const supportsDeployments = usePortSupport(port, (current) => current.supportsPullRequestDeployments?.());
   const supportsIssueGet = usePortSupport(port, (current) => current.supportsIssueGet?.());
   const actionScopeKey = JSON.stringify([machineNodeId, threadId, cwd, refKey]);
+  const [descriptionDraft, setDescriptionDraft] = useKeptText<PrDescriptionDraft>(keptPlace("pr-description", actionScopeKey));
   const mergeMethod = mergeSelection?.scope === actionScopeKey ? mergeSelection.method : "merge";
   const discussion = usePrDiscussion(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey);
   const people = usePrPeople(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, discussion);
@@ -564,7 +565,7 @@ export function V1PullRequestDetailSurface({
                 ) : (
                   <p className="text-muted-foreground text-xs">{webT("pullRequest.noDescription")}</p>
                 )}
-                <PrDescriptionEditor body={activeDetail.body} canEdit={actionPolicy(activeDetail, prActions, port).edit} state={prActions} draft={descriptionDraft?.key === actionScopeKey ? descriptionDraft.text : null} setDraft={(value) => setDescriptionDraft(value === null ? null : { key: actionScopeKey, text: value })} />
+                <PrDescriptionEditor body={activeDetail.body} canEdit={actionPolicy(activeDetail, prActions, port).edit} state={prActions} draft={descriptionDraft} setDraft={setDescriptionDraft} />
                 {enabled && visible && cwd && supportsTimeline ? <V1PullRequestDescriptionReactions key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /> : null}
               </section>
 
@@ -652,7 +653,7 @@ export function V1PullRequestDetailSurface({
                 </div>
                 <PullRequestChecksList checks={effectiveChecks} onLoadLog={cwd && port.getPullRequestCheckLog ? (checkUrl) => port.getPullRequestCheckLog?.({ cwd, pullRequest: reference, checkUrl, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable")) : undefined} />
                 {cwd && capabilities?.workflowRuns === true && supportsWorkflowRuns && port.getPullRequestWorkflowRuns ? <WorkflowRuns key={`${actionScopeKey}:${activeDetail.headSha ?? ""}:${actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run")}`} load={(runId) => port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, ...(runId === undefined ? {} : { runId }), ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable"))} disabled={prActions.pending || !!prActions.uncertain} loadWorkflows={async () => { const result = await port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, includeWorkflows: true, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }); if (!result?.workflows) throw new Error("Workflow definitions unavailable"); return { workflows: result.workflows, truncated: result.truncated }; }} dispatch={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("dispatch-workflow") ? (workflowId, workflowInputs) => prActions.perform("action", { action: "dispatch-workflow", headSha: activeDetail.headSha ?? "", workflowId, workflowInputs }) : undefined} cancel={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run") ? (runId) => prActions.perform("action", { action: "cancel-workflow-run", headSha: activeDetail.headSha ?? "", runId }) : undefined} /> : null}
-                {cwd && (provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com") && supportsDeployments && port.getPullRequestDeployments ? <Deployments key={`deployments:${actionScopeKey}:${activeDetail.headSha ?? ""}:${refreshTick}`} load={async () => { const result = await port.getPullRequestDeployments?.({ cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }); if (!result || !activeDetail.headSha || result.headSha !== activeDetail.headSha) throw new Error("stale deployment data"); return result; }} disabled={prActions.pending} uncertain={prActions.uncertain} message={prActions.message} review={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("approve-deployment") && actionPolicy(activeDetail, prActions, port).action("reject-deployment") ? (runId, environmentIds, state, message) => prActions.perform("action", { action: state === "approved" ? "approve-deployment" : "reject-deployment", headSha: activeDetail.headSha ?? "", runId, environmentIds, message }) : undefined} /> : null}
+                {cwd && (provider === "github" || activeDetail.summary.host.toLowerCase() === "github.com") && supportsDeployments && port.getPullRequestDeployments ? <Deployments place={actionScopeKey} key={`deployments:${actionScopeKey}:${activeDetail.headSha ?? ""}:${refreshTick}`} load={async () => { const result = await port.getPullRequestDeployments?.({ cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }); if (!result || !activeDetail.headSha || result.headSha !== activeDetail.headSha) throw new Error("stale deployment data"); return result; }} disabled={prActions.pending} uncertain={prActions.uncertain} message={prActions.message} review={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("approve-deployment") && actionPolicy(activeDetail, prActions, port).action("reject-deployment") ? (runId, environmentIds, state, message) => prActions.perform("action", { action: state === "approved" ? "approve-deployment" : "reject-deployment", headSha: activeDetail.headSha ?? "", runId, environmentIds, message }) : undefined} /> : null}
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrMergeQueue key={`queue:${confirmScopeKey}:${activeDetail.headSha ?? ""}:${activeDetail.mergeQueue?.entryState ?? ""}`} detail={activeDetail} state={prActions} port={port} onRefresh={() => setRefreshTick((value) => value + 1)} />
                 <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />

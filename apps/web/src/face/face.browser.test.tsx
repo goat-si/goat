@@ -380,21 +380,18 @@ it("shows its face, not its back, when the page begins to rest in the middle of 
   expect(eyesShown()).toBeGreaterThan(50);
 });
 
-it("keeps a working face moving on a resting page until another window has the focus", async () => {
+it("stops a working face while the page rests even with focus, and resumes when rest clears (Audit #4 P0-6)", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   draw({ ...ROW, state: "working" });
   await moves("row");
   const sent = toWorker();
   await pageRests(true);
-  expect(sent.types()).toEqual([]);
-  await windowFocus(focus, false);
   expect(sent.types()).toEqual(["stop"]);
   expect(stillOf("row")).toBe("visible");
-  await windowFocus(focus, true);
+  await pageRests(false);
   await moves("row");
   expect(sent.types()).toEqual(["stop", "start"]);
   // Without the rest, the focus alone stops nothing.
-  await pageRests(false);
   await windowFocus(focus, false);
   expect(sent.types()).toEqual(["stop", "start"]);
 });
@@ -455,12 +452,13 @@ it("shows the new state when it changes on a page that rests", async () => {
   await moves("row");
 });
 
-it("rests when its work ends on a page that rests", async () => {
+it("rests a working face on a resting page and stays still when work ends", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   draw({ ...ROW, state: "working" });
   await moves("row");
   await pageRests(true);
-  expect(moving()).toEqual(["row"]);
+  expect(moving()).toEqual([]);
+  expect(stillOf("row")).toBe("visible");
   draw({ ...ROW, state: "idle" });
   await frames(2);
   expect(moving()).toEqual([]);
@@ -475,7 +473,7 @@ it("does not give the slot to a resting hero face under the pointer", async () =
   await pageRests(true);
   pointer(faceOf("hero"), "pointermove", middle(faceOf("hero")));
   await frames(3);
-  expect(moving()).toEqual(["row"]);
+  expect(moving()).toEqual([]);
   await pageRests(false);
   pointer(faceOf("hero"), "pointermove", middle(faceOf("hero")));
   await moves("hero");

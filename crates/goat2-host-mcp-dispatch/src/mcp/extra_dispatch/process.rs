@@ -67,6 +67,7 @@ impl BgProcessWakeSink for HostBgWakeSink {
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             };
             commands::ask(&host, &thread_id, |tx| Msg::Wake(input, tx))
                 .await

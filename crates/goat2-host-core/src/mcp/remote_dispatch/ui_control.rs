@@ -134,6 +134,9 @@ pub(crate) async fn ui_thread_control(
             format!("{label} does not run one-reply model overrides; send the message without one"),
         ));
     }
+    if !client.supports_quoted_reply {
+        goat2_contracts::write_quote_as_text(&mut frame);
+    }
     // An older owner refuses the field: its Stop goes without the fence.
     if let goat2_contracts::ClientFrame::StopThread {
         expected_run_id, ..

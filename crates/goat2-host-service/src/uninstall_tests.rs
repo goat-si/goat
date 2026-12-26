@@ -441,6 +441,7 @@ fn a_purge_takes_the_folders_a_host_makes_on_first_use() {
     for files in [
         &["keys/mcp-lazy.key", "keys/.mcp-lazy.key.7.a1.tmp"][..],
         &["secret-files/thr_a/0123"],
+        &["goat2-decommission-cc-11-42-a1.go"],
         &[
             "settings/client.json",
             "settings/client.initialized",

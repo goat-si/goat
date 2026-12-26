@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use goat2_contracts::{ClientFrame, PullRequestArtifactQuery, PullRequestRef};
+use goat2_contracts::{ClientFrame, ProjectText, PullRequestArtifactQuery, PullRequestDiffArgs};
 use serde_json::{Value, json};
 
 use crate::cli::CliOutcome;
@@ -58,45 +58,75 @@ pub(crate) async fn execute_with_client(
     }
 }
 
+/// Built field by field and checked like the host's decoder: reading it from JSON would link the decoder of every
+/// client frame into goat2 (docs/RELEASE.md "Host binary size").
 fn frame(command: &PrCommand, req_id: &str, folder: &str) -> Result<ClientFrame, CliOutcome> {
-    let reference = |pull_request: &PullRequestRef| json!(pull_request);
-    let mut frame = json!({
-        "reqId": req_id,
-        "clientRequestId": format!("cli-{}", uuid::Uuid::new_v4()),
-        "cwd": folder,
-    });
-    match command {
+    let invalid = || CliOutcome::error("invalid_arguments", "the request is not valid");
+    let cwd = ProjectText::parse(folder).map_err(|_| invalid())?;
+    let req_id = req_id.to_owned();
+    let client_request_id = format!("cli-{}", uuid::Uuid::new_v4());
+    let (valid, frame) = match command {
         PrCommand::Files {
             pull_request,
             cursor,
             patches,
         } => {
-            frame["type"] = json!("pull_request_diff");
-            frame["pullRequest"] = reference(pull_request);
-            if let Some(cursor) = cursor {
-                frame["cursor"] = json!(cursor);
-            }
-            if patches.is_empty() {
-                frame["patchesDeferred"] = json!(true);
-            } else {
-                frame["paths"] = json!(patches);
-            }
+            let args = PullRequestDiffArgs {
+                reference: pull_request.clone(),
+                cursor: cursor.clone(),
+                commit: None,
+                path: None,
+                revision: None,
+                merge_proof: None,
+                patches_deferred: patches.is_empty().then_some(true),
+                paths: (!patches.is_empty()).then(|| patches.clone()),
+            };
+            let cursor_given = args.cursor.as_deref() != Some("");
+            (
+                pull_request.is_valid() && cursor_given && args.options_agree(),
+                ClientFrame::PullRequestDiff {
+                    req_id,
+                    client_request_id,
+                    cwd,
+                    pull_request: args.reference,
+                    cursor: args.cursor,
+                    commit: args.commit,
+                    path: args.path,
+                    revision: args.revision,
+                    merge_proof: args.merge_proof,
+                    patches_deferred: args.patches_deferred,
+                    paths: args.paths,
+                    thread_id: None,
+                    machine: None,
+                },
+            )
         }
         PrCommand::Artifacts {
             pull_request,
             artifact_id,
             entry,
         } => {
-            frame["type"] = json!("pull_request_workflow_runs");
-            frame["pullRequest"] = reference(pull_request);
-            frame["artifacts"] = json!(PullRequestArtifactQuery {
+            let query = PullRequestArtifactQuery {
                 artifact_id: *artifact_id,
                 entry: entry.clone(),
-            });
+            };
+            (
+                pull_request.is_valid() && query.is_valid(),
+                ClientFrame::PullRequestWorkflowRuns {
+                    req_id,
+                    client_request_id,
+                    cwd,
+                    pull_request: pull_request.clone(),
+                    run_id: None,
+                    include_workflows: None,
+                    artifacts: Some(query),
+                    thread_id: None,
+                    machine: None,
+                },
+            )
         }
-    }
-    serde_json::from_value(frame)
-        .map_err(|_| CliOutcome::error("invalid_arguments", "the request is not valid"))
+    };
+    valid.then_some(frame).ok_or_else(invalid)
 }
 
 /// Text of a forge for a terminal: line breaks and tabs stay, every other control character goes.

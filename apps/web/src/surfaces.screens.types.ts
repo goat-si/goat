@@ -367,6 +367,12 @@ export declare const V1PullRequestsScreen: ComponentType<{
   }) => void) | undefined;
   readonly hideToolbarSearch?: boolean | undefined;
   readonly externalSearchInputRef?: import("react").RefObject<HTMLInputElement | null> | undefined;
+  readonly issues?: {
+    readonly shown: boolean;
+    readonly onShownChange: (shown: boolean) => void;
+    readonly filters: import("./forge/V1IssuesScreen.tsx").IssueListFilters;
+    readonly onFiltersChange: (filters: import("./forge/V1IssuesScreen.tsx").IssueListFilters) => void;
+  } | undefined;
 }>;
 /** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
 export declare const StorageSettingsScreen: ComponentType<{
