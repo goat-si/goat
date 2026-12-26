@@ -38,6 +38,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.LocalBotLinks
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.markdown.KnownArtifacts
+import si.goat.mobile.navigation.LocalGoatNavigator
 
 internal enum class BotArtifactState { READING, KNOWN, GONE }
 
@@ -81,12 +82,14 @@ internal object BotArtifactStates {
     }
 }
 
-/** An artifact of a bot chat. A link can name another computer: drawing it asks that computer nothing, only a tap does. */
+/** An artifact of a bot chat. A link can name another computer than the bot's: drawing it asks that computer nothing, only a tap does. */
 @Composable
 internal fun GoatBotArtifactCard(entry: GoatBotEntry.Artifact, isOnline: Boolean, onOpen: ((String, Int?) -> Unit)?) {
     val scope = LocalRichContentScope.current
     val links = LocalBotLinks.current
-    val isHere = entry.host == null
+    val navigator = LocalGoatNavigator.current
+    // A link names a computer by its mesh id, and this phone knows a paired one by another id.
+    val isHere = entry.host == null || (navigator.machineOf(entry.host) ?: entry.host) == scope?.environmentId
     if (isHere && scope != null) {
         LaunchedEffect(entry.artifactId, scope.environmentId, isOnline) {
             if (isOnline) BotArtifactStates.read(scope.host, scope.environmentId, entry.artifactId)

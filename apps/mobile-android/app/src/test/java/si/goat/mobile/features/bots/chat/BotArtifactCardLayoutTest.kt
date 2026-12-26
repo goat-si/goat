@@ -15,7 +15,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.Beta25TestScreen
+import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -86,6 +89,37 @@ class BotArtifactCardLayoutTest {
 
     @Test
     fun theLastBubbleOfAGroupHasTheFooter() = shown(reply("a"), card("one"), reply("b")) { assertOneFooterBelow(bubbleBottom("b")) }
+
+    /** A reply and its card are one message, as on iOS. */
+    @Test
+    fun aReplyWithACardIsOneNewMessage() {
+        val chat = listOf(reply("old", 1_000L), reply("a"), card("one"), card("two"))
+        assertEquals(listOf("old", "a"), goatBotNewBelowIds(chat))
+        assertEquals(listOf("a"), computeGoatBotUnreadMark(chat, readUpToMillis = 1_000L, newestAtOpenMillis = at)?.ids)
+    }
+
+    private fun offlineCard(host: String?, check: Beta25TestScreen.() -> Unit) {
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()).apply { machineOf = { mapOf("node-1" to "env")[it] } }
+        val screen = Beta25TestScreen {
+            GoatNativeTheme {
+                CompositionLocalProvider(
+                    LocalGoatNavigator provides navigator,
+                    LocalRichContentScope provides RichContentScope(object : GoatRichContentHost {}, "env", "thr", "Mac"),
+                ) {
+                    GoatBotArtifactCard(GoatBotEntry.Artifact("c", at, "art_c", "Plan", 1, "markdown", host = host), isOnline = false, onOpen = { _, _ -> })
+                }
+            }
+        }
+        try { screen.check() } finally { screen.close() }
+    }
+
+    /** The link names the bot's own computer by its mesh id, not by the id this phone paired it under. */
+    @Test
+    fun aLinkToTheBotsOwnComputerShowsItsState() {
+        offlineCard("node-1") { assertEquals(1, countOf("Plan, Markdown · Offline")) }
+        offlineCard("env") { assertEquals(1, countOf("Plan, Markdown · Offline")) }
+        offlineCard("node-2") { assertEquals("another computer", 1, countOf("Plan, Markdown")) }
+    }
 
     @Test
     fun aPageAfterAReplyLeavesTheEllipsisWithTheBubble() {

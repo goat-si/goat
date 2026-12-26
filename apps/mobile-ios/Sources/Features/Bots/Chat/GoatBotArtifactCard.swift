@@ -44,15 +44,21 @@ struct GoatBotArtifactCard: View {
     let artifact: GoatBotArtifactRef
     let viewModel: GoatBotFullViewModel
 
-    /// A link can name another computer. Drawing it asks that computer nothing, only a tap does.
-    private var machineID: String? { artifact.host == nil ? artifact.machineID ?? viewModel.bot?.machineID : nil }
+    /// The bot's computer, when it keeps the artifact. A link can name another one: drawing it asks that computer nothing, only a tap does.
+    var machineID: String? {
+        guard let host = artifact.host else { return artifact.machineID ?? viewModel.bot?.machineID }
+        // A link names a computer by its mesh id, and this phone knows a paired one by another id.
+        let named = (viewModel.liveVoiceClient as? any GoatCoreClientProtocol)
+            .map { LiveGoatCoreClient.pairedEnvironmentID(forPushMachine: host, client: $0) } ?? host
+        return named == viewModel.bot?.machineID ? named : nil
+    }
 
     var body: some View {
         let isOnline = viewModel.isBotOnline
         GoatBotArtifactRowView(
             artifact: artifact, state: viewModel.artifactStates.states[artifact.artifactID], isOffline: machineID != nil && !isOnline
         ) { viewModel.openArtifact(artifact) }
-            .task(id: isOnline) {
+            .task(id: isOnline ? machineID : nil) {
                 guard isOnline, let machineID, let client = viewModel.liveVoiceClient as? any GoatCoreClientProtocol else { return }
                 await viewModel.artifactStates.read(
                     artifact.artifactID, machineID: machineID, client: GoatLibraryClientResolver.resolveArtifacts(client)
