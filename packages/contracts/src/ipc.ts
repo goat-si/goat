@@ -806,6 +806,8 @@ export interface DesktopPreviewTabState {
   capturing: boolean;
   /** An agent CDP lease or step is active (plus bounded post-step grace); keeps hidden guest painting at 60 Hz. */
   agentActive?: boolean;
+  /** An agent holds the tab, so the person's keyboard focus must not stay in it; absent when it may, and on older hosts. */
+  keyboardShielded?: boolean;
   /** Additive internal IPC signal; absent on older hosts. */
   unresponsive?: boolean;
   /** Loading has continued for at least ten seconds; absent on older hosts. */

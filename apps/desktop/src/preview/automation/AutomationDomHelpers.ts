@@ -29,7 +29,7 @@ export interface LiveSession {
   readonly letGo?: { readonly send: DebuggerSend; readonly sendMain: DebuggerSend };
   readonly onMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
   readonly offMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
-  readonly runAsAgentInput?: <T>(opts: { readonly kind: "pointer" | "key" }, fn: () => Promise<T>) => Promise<T>;
+  readonly runAsAgentInput?: <T>(opts: { readonly kind: "pointer" | "key"; readonly presses?: boolean }, fn: () => Promise<T>) => Promise<T>;
 }
 
 export type SessionLookup = (tabId: string, frameId?: string) => Promise<LiveSession | "devtools_open" | "unavailable" | null>;
