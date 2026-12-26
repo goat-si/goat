@@ -9,7 +9,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use goat2_pen_net::clock::Cancel;
-use goat2_pen_net::conn::{Link, LinkError};
+use goat2_pen_net::conn::{Link, LinkError, close_code};
+use goat2_pen_net::pathrace::offline_memory::{OFFLINE_MAX_WAIT, OfflineMemory};
 use goat2_pen_net::pathrace::plan::RelayWinnerCache;
 use goat2_pen_net::pathrace::runtime::{
     NetDialer, PathDialer, Race, RaceError, RaceWin, StartError,
@@ -31,6 +32,11 @@ use crate::runtime::{Core, Install, Lane, StopSignal, TaskFuture};
 
 /// How long the accept loop waits, once the daemon stops, for its sessions to end (the gate already closed them).
 pub const SESSION_DRAIN: Duration = Duration::from_secs(5);
+
+/// Bounds how long a remembered 4404 holds back a `goat2-raft` stream (Go `raftOfflineWait`, #7079:
+/// 1 s caused 0 elections in 960 restart-sweep runs).
+const RAFT_OFFLINE_WAIT: Duration = Duration::from_secs(1);
+const RAFT_SERVICE: &str = "goat2-raft";
 
 /// Where a race may reach a member.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,6 +79,7 @@ pub struct Sessions {
     meters: Arc<MeterBook>,
     traffic: Arc<TrafficBook>,
     winners: RelayWinnerCache,
+    offline: OfflineMemory,
     env: NetEnv,
     dialer: RwLock<Option<Arc<dyn PathDialer>>>,
 }
@@ -93,6 +100,7 @@ impl Sessions {
             meters: Arc::new(MeterBook::default()),
             traffic: Arc::new(TrafficBook::new(env.clock.clone())),
             winners: RelayWinnerCache::new(),
+            offline: OfflineMemory::new(env.clock.clone()),
             env,
             dialer: RwLock::new(None),
         }
@@ -165,6 +173,11 @@ impl Sessions {
         &self.winners
     }
 
+    /// Shared 4404 offline memory for `service.dial` (`Mode::Any`).
+    pub fn offline_memory(&self) -> &OfflineMemory {
+        &self.offline
+    }
+
     /// The network environment the races and the traffic window run on.
     pub fn env(&self) -> &NetEnv {
         &self.env
@@ -182,8 +195,30 @@ impl Sessions {
         paths: &Paths,
         owner: &Cancel,
     ) -> Result<Opened, RaceError> {
-        self.open_member_as(core, target, payload, paths, owner, true)
+        self.open_member_as(core, target, payload, paths, owner, true, false)
             .await
+    }
+
+    /// [`Self::open_member`] with optional `OfflineMemory` fast-fail (`service.dial` `Mode::Any`).
+    pub async fn open_member_with_offline(
+        &self,
+        core: &Arc<Core>,
+        target: &Target,
+        payload: SessionPayload,
+        paths: &Paths,
+        owner: &Cancel,
+        use_offline_memory: bool,
+    ) -> Result<Opened, RaceError> {
+        self.open_member_as(
+            core,
+            target,
+            payload,
+            paths,
+            owner,
+            true,
+            use_offline_memory,
+        )
+        .await
     }
 
     /// [`Self::open_member`] for a mesh push: held only while the member is one, never on this node's own
@@ -197,10 +232,11 @@ impl Sessions {
         paths: &Paths,
         owner: &Cancel,
     ) -> Result<Opened, RaceError> {
-        self.open_member_as(core, target, payload, paths, owner, false)
+        self.open_member_as(core, target, payload, paths, owner, false, false)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)] // reason: internal open_member helper carrying target, payload, paths, cancel, and offline-memory mode flags
     async fn open_member_as(
         &self,
         core: &Arc<Core>,
@@ -209,6 +245,7 @@ impl Sessions {
         paths: &Paths,
         owner: &Cancel,
         need_self: bool,
+        use_offline_memory: bool,
     ) -> Result<Opened, RaceError> {
         let Some(identity) = self.identity() else {
             return Err(RaceError::Start(StartError::Other(
@@ -233,14 +270,39 @@ impl Sessions {
                 },
             })
         });
+        let seen_before = if need_self && use_offline_memory {
+            core.view()
+                .member_by_noise(&peer)
+                .and_then(|m| core.seen(&m.sign_pub))
+                .map_or(0, |s| s.sightings)
+        } else {
+            0
+        };
+        let offline_dial = if need_self && use_offline_memory && payload.stream == "service" {
+            let max_wait = if payload.name.as_deref() == Some(RAFT_SERVICE) {
+                RAFT_OFFLINE_WAIT
+            } else {
+                OFFLINE_MAX_WAIT
+            };
+            let basis = format!(
+                "{}\0{}\0{}",
+                core.records(),
+                paths.relays.join("\n"),
+                paths.fallback.join("\n")
+            );
+            Some(self.offline.dial(&target.node_id, &peer, max_wait, &basis))
+        } else {
+            None
+        };
         let initiator = Initiator {
             channel: core.channel(),
             identity,
             pq: core.settings().pq_mode,
             cancel: race_cancel.clone(),
         };
-        let race = Race::new(self.env.clock.clone(), self.winners.clone());
-        let RaceWin { secure, label, url } = race
+        let mut race = Race::new(self.env.clock.clone(), self.winners.clone());
+        race.offline = offline_dial.clone();
+        let opened_race = race
             .open(
                 dialer,
                 &paths.direct,
@@ -250,7 +312,28 @@ impl Sessions {
                 initiator.start_fn(target.clone(), payload),
                 &race_cancel,
             )
-            .await?;
+            .await;
+        let RaceWin { secure, label, url } = match opened_race {
+            Ok(win) => {
+                if let Some(off) = &offline_dial {
+                    off.end();
+                }
+                win
+            }
+            Err(err) => {
+                if let Some(off) = &offline_dial {
+                    let is_offline_err = matches!(
+                        &err,
+                        RaceError::Start(s) if s.code() == close_code::OFFLINE
+                    );
+                    if is_offline_err && !race_cancel.is_cancelled() && off.all_relays_offline() {
+                        core.mark_seen_offline_if_unchanged(&peer, seen_before);
+                    }
+                    off.end();
+                }
+                return Err(err);
+            }
+        };
         let session = Arc::new(secure);
         let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // The race's hold is released only once the session holds its own place, so no sweep falls between them.
@@ -259,6 +342,13 @@ impl Sessions {
         match held {
             Ok(()) => {
                 if need_self {
+                    self.offline.forget_peer(&peer);
+                    let via = if label == goat2_pen_net::direct::DIRECT_LABEL {
+                        ""
+                    } else {
+                        label.as_str()
+                    };
+                    core.mark_seen(&peer, true, via);
                     // Go registers a `service.dial` stream (`servicedial.go:220`), never a push (`push.go:164-174`).
                     self.meters.members().note(&session);
                 }
@@ -306,6 +396,7 @@ impl SessionsLane {
 
 async fn accept_loop(sx: Arc<Sessions>, core: Arc<Core>, mut stop: StopSignal) {
     let mut handlers = JoinSet::new();
+    let mut events = core.bus().subscribe();
     loop {
         tokio::select! {
             c = sx.accept.accept() => match c {
@@ -313,6 +404,13 @@ async fn accept_loop(sx: Arc<Sessions>, core: Arc<Core>, mut stop: StopSignal) {
                     handlers.spawn(handle_open(Arc::clone(&sx), Arc::clone(&core), conn));
                 }
                 None => break,
+            },
+            ev = events.recv() => match ev {
+                Ok(crate::runtime::Event::ViewChanged { .. } | crate::runtime::Event::LinkChanged)
+                | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    sx.offline.reset();
+                }
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
             },
             Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
             _ = stop.stopped() => break,

@@ -11,8 +11,10 @@ struct GoatBotAttachmentStrip: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let attachments: [ComposerAttachmentItem]
+    var imports: [ComposerAttachmentImports.Item] = []
     let staticLayout: Bool
     let onRemove: (String) -> Void
+    var onCancelImport: (UUID) -> Void = { _ in }
     var readFile: @Sendable (URL) -> Data? = GoatBotLocalImage.read
 
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
@@ -48,6 +50,9 @@ struct GoatBotAttachmentStrip: View {
                     .padding(4)
                     .accessibilityLabel(GoatBotChatCopy.removeAttachment(item.fileName, locale: copyLocale))
                 }
+            }
+            ForEach(imports) { item in
+                ComposerImportingTile(isVideo: item.isVideo) { onCancelImport(item.id) }
             }
         }
     }

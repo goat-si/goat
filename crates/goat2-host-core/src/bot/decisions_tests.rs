@@ -320,3 +320,175 @@ async fn inbox_merges_remote_peer_cards_with_machine_attribution_and_skips_unrea
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn open_request_with_inline_item_and_opened_at_skips_log_read() {
+    use crate::store::{LaneAStore, ThreadStore};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ReadAfterCountingStore {
+        inner: Arc<LaneAStore>,
+        read_after_calls: AtomicUsize,
+    }
+    impl ThreadStore for ReadAfterCountingStore {
+        fn index_epoch(&self) -> goat2_contracts::Epoch {
+            self.inner.index_epoch()
+        }
+        fn create(
+            &self,
+            id: &ThreadId,
+            created: goat2_contracts::ThreadCreated,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.create(id, created)
+        }
+        fn append(
+            &self,
+            id: &ThreadId,
+            events: Vec<LogEvent>,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.append(id, events)
+        }
+        fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+            self.inner.fold(id)
+        }
+        fn card_and_fold(&self, id: &ThreadId) -> Option<(ThreadCard, goat2_contracts::Fold)> {
+            self.inner.card_and_fold(id)
+        }
+        fn cards(&self) -> Vec<ThreadCard> {
+            self.inner.cards()
+        }
+        fn cards_after(
+            &self,
+            after: Option<&goat2_contracts::CardCursor>,
+        ) -> crate::store::CardsAfter {
+            self.inner.cards_after(after)
+        }
+        fn subscribe_cards(
+            &self,
+            after: Option<&goat2_contracts::CardCursor>,
+        ) -> (
+            crate::store::CardsAfter,
+            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+        ) {
+            self.inner.subscribe_cards(after)
+        }
+        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<goat2_contracts::Epoch> {
+            self.inner.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(
+            &self,
+            id: &ThreadId,
+            after: u64,
+        ) -> crate::store::StoreResult<Vec<goat2_contracts::LogLine>> {
+            self.read_after_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.read_after(id, after)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<goat2_contracts::LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_page_cursor(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<goat2_contracts::LogLine>, bool, Option<u64>)> {
+            self.inner.read_page_cursor(id, before, limit)
+        }
+        fn read_page_sized(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<(goat2_contracts::LogLine, usize)>, bool, Option<u64>)>
+        {
+            self.inner.read_page_sized(id, before, limit)
+        }
+        fn read_blob(
+            &self,
+            id: &ThreadId,
+            blob: &goat2_contracts::BlobRef,
+        ) -> crate::store::StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, blob)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn latest_run_started(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> crate::store::StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (raw_store, _) = LaneAStore::open(dir.path()).unwrap();
+    let counting = Arc::new(ReadAfterCountingStore {
+        inner: Arc::new(raw_store),
+        read_after_calls: AtomicUsize::new(0),
+    });
+    let host = Host::open(
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        counting.clone(),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let tid = ThreadId::new("thr_inline_req");
+    let created: goat2_contracts::ThreadCreated = serde_json::from_value(json!({
+        "kind": "user",
+        "title": "Inline request",
+        "engine": {
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test-model"},
+            "runtimeMode": "full-access",
+            "cwd": "/tmp"
+        },
+        "followUpMode": "steer"
+    }))
+    .unwrap();
+    counting.create(&tid, created).unwrap();
+    let mut inline_item = crate::engine::fake::assistant_item(&tid, &"item-1".into(), "turn-1", "");
+    inline_item.body = TurnItemBody::ApprovalRequest {
+        request_id: RequestId::new("req-inline"),
+        request_kind: goat2_contracts::ProviderRequestKind::Command,
+        prompt: Some("Approve deploy?".into()),
+        reason: None,
+        options: None,
+        exact: false,
+    };
+    let mut req = opened("req-inline", Some("run-1"), "item-1");
+    req.opened_at = Some("2026-12-26T00:00:00Z".into());
+    req.item = Some(Box::new(inline_item));
+    counting
+        .append(&tid, vec![LogEvent::RequestOpened(req)])
+        .unwrap();
+
+    let card = counting.card(&tid).unwrap();
+    let items = items_of(&host, &card, None).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].context, "Approve deploy?");
+    assert_eq!(
+        counting.read_after_calls.load(Ordering::SeqCst),
+        0,
+        "inline r.item + opened_at must not trigger a full log read"
+    );
+}

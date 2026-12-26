@@ -8,7 +8,7 @@ extension ThreadDetailViewModel {
     public func forkThread(runID: String? = nil, worktree: ThreadForkWorktreeOptions? = nil) async -> ThreadSummary? {
         guard forkingRunID == nil else { return nil }
         guard let actions = ThreadSessionActionsClientResolver.resolve(client) else {
-            sessionActionAlert = ComposerAlert(title: "Could not fork thread", message: "Forking is unavailable on this host.")
+            sessionActionAlert = ComposerAlert(title: GoatL10n.sourceText("Could not fork thread"), message: GoatL10n.sourceText("Forking is unavailable on this host."))
             return nil
         }
         let sentinel = runID ?? "__thread__"
@@ -35,7 +35,7 @@ extension ThreadDetailViewModel {
             openedForkedThread = forked
             return forked
         } catch {
-            sessionActionAlert = ComposerAlert(title: "Could not fork thread", message: error.localizedDescription)
+            sessionActionAlert = ComposerAlert(title: GoatL10n.sourceText("Could not fork thread"), message: error.localizedDescription)
             return nil
         }
     }
@@ -89,7 +89,7 @@ extension ThreadDetailViewModel {
         guard let entry = editingQueuedEntry, !isSavingQueuedEdit else { return false }
         guard let trimmed = preparedSecretText(draftText) else { return false }
         guard !trimmed.isEmpty else {
-            sendErrorMessage = "Queued message text cannot be empty."
+            sendErrorMessage = GoatL10n.sourceText("Queued message text cannot be empty.")
             return false
         }
         guard inFlightOutboxIDs.insert(entry.id).inserted else {
@@ -106,16 +106,18 @@ extension ThreadDetailViewModel {
             let updated: OutboxMessageEntry
             if let actions = ThreadSessionActionsClientResolver.resolve(client) {
                 let scopedTID = Self.scopedThreadIDForSessionAction(threadID: threadID, machineID: machineID)
-                updated = try await actions.editQueuedMessage(threadID: scopedTID, entryID: entry.id, newText: trimmed)
+                // A quote written in the text by an earlier build stays above the changed words.
+                updated = try await actions.editQueuedMessage(threadID: scopedTID, entryID: entry.id, newText: entry.quotedText.replacingBody(trimmed))
             } else {
                 updated = OutboxMessageEntry(
                     id: entry.id,
                     threadID: entry.threadID,
-                    text: trimmed,
+                    text: entry.quotedText.replacingBody(trimmed),
                     attachments: entry.attachments,
                     createdAt: entry.createdAt,
                     waitReason: entry.waitReason,
-                    status: entry.status
+                    status: entry.status,
+                    quote: entry.quote
                 )
             }
             let mergedEntry = OutboxMessageEntry(
@@ -125,7 +127,8 @@ extension ThreadDetailViewModel {
                 attachments: updated.attachments.isEmpty ? entry.attachments : updated.attachments,
                 createdAt: entry.createdAt,
                 waitReason: updated.waitReason,
-                status: updated.status
+                status: updated.status,
+                quote: updated.quote ?? entry.quote
             )
             // Never re-insert a zombie entry if the queued message already drained or was cancelled while awaiting.
             silentRefreshGeneration &+= 1
@@ -165,6 +168,9 @@ extension ThreadDetailViewModel {
     /// send itself and never on whatever the draft holds after it (RN ThreadDetailScreen.tsx:1295-1333).
     @discardableResult
     public func sendDraft(action: ComposerSendAction = .primary) async -> Bool {
+        if draftReachesAIProvider {
+            guard await agreesToAIData() else { return false }
+        }
         if editingQueuedEntry != nil {
             return await saveEditedQueuedMessage()
         }
@@ -173,11 +179,11 @@ extension ThreadDetailViewModel {
         guard !awaitingQuestionAnswer, !hidesOpenRequest else { return false }
         if sendsBeforeLoading { return await sendBeforeLoading() }
         guard case .loaded(let loadedDetail) = loadState else {
-            sendErrorMessage = "Cannot send while thread is not loaded."
+            sendErrorMessage = GoatL10n.sourceText("Cannot send while thread is not loaded.")
             return false
         }
         if let scopedMachineID = machineID, loadedDetail.summary.machineID != scopedMachineID {
-            sendErrorMessage = "Thread belongs to a different host."
+            sendErrorMessage = GoatL10n.sourceText("Thread belongs to a different host.")
             return false
         }
         let rawDraft = draftText
@@ -226,13 +232,14 @@ extension ThreadDetailViewModel {
         isSending = true
         sendErrorMessage = nil
         // While small copies of the photos are made nothing else holds the message yet, so its saved draft stays that long.
+        let quote = outgoingQuote(with: trimmed)
         let makesPictures = PhonePhotoThumbnails.shared.isMissing(anyOf: attachmentsSnapshot)
         clearDraft(keepingSavedCopy: compactsFirst || makesPictures)
         defer { isSending = false }
 
         // Optimistic user message ensures the utterance never vanishes during network latency (Audit-N2 P1-4).
         let requestID = UUID().uuidString
-        let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID)
+        let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID, quote: quote)
         if makesPictures, !compactsFirst { releaseHeldDraft() }
         let requestsBefore = openSecretRequestIDs
 
@@ -253,7 +260,8 @@ extension ThreadDetailViewModel {
                 attachments: attachmentsSnapshot,
                 configuration: composerConfig,
                 dispatchMode: compactsFirst ? .queue : dispatchMode,
-                clientRequestID: requestID
+                clientRequestID: requestID,
+                quote: quote
             )
             if case .queued(let kept) = result.message.localTime {
                 // The host may have the message although its answer never came. Its keys went out with it then.
@@ -270,6 +278,8 @@ extension ThreadDetailViewModel {
             confirmSentMessage(optimistic, with: result.message)
             // The answer says only that a turn runs. The card says whether that turn takes a message.
             applyTurnControl()
+            // The demo has answered already, and no computer tells the page so.
+            if isDemoMode { await refreshSilently() }
             return true
         } catch _ where hostHasMessage(requestID) {
             // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
@@ -279,42 +289,44 @@ extension ThreadDetailViewModel {
         } catch GoatCoreError.environmentOffline {
             withdrawSentMessage(optimistic)
             if keepsSecretsOutOfOutbox(secretIDs) {
-                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: GoatCoreError.environmentOffline(environmentID: machineID ?? ""))
+                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, quote: quote, error: GoatCoreError.environmentOffline(environmentID: machineID ?? ""))
                 return false
             }
             do {
                 let queued = try await client.queueOutboxMessage(
                     threadID: actionThreadID,
                     text: trimmed,
-                    attachments: attachmentsSnapshot
+                    attachments: attachmentsSnapshot,
+                    quote: quote
                 )
                 locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: queued, queuedAfter: snapshotRequestCounter))
                 outboxEntries.append(queued)
                 secretsHeldBack(secretIDs)
                 return true
             } catch {
-                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
+                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, quote: quote, error: error)
                 return false
             }
         } catch {
             withdrawSentMessage(optimistic)
-            restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
+            restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, quote: quote, error: error)
             return false
         }
     }
 
     public func queueCurrentDraftToOutbox() async {
+        guard await agreesToAIData() else { return }
         guard !isSending, !isStagingAttachments else { return }
         if sendsBeforeLoading {
             _ = await sendBeforeLoading()
             return
         }
         guard case .loaded(let loadedDetail) = loadState else {
-            sendErrorMessage = "Cannot queue while thread is not loaded."
+            sendErrorMessage = GoatL10n.sourceText("Cannot queue while thread is not loaded.")
             return
         }
         if let scopedMachineID = machineID, loadedDetail.summary.machineID != scopedMachineID {
-            sendErrorMessage = "Thread belongs to a different host."
+            sendErrorMessage = GoatL10n.sourceText("Thread belongs to a different host.")
             return
         }
         let rawDraft = draftText
@@ -338,13 +350,14 @@ extension ThreadDetailViewModel {
         trimmed: String,
         attachments: [ComposerAttachmentItem]
     ) async -> Bool {
-        let secretIDs = outgoingSecretIDs
+        let secretIDs = outgoingSecretIDs, quote = outgoingQuote(with: trimmed)
         isSending = true
         sendErrorMessage = nil
         pinDraftAttachments(attachments)
         defer { unpinDraftAttachments(attachments) }
         // Clear draft & attachments BEFORE suspending so newer edits typed mid-flight are never wiped.
         draftText = ""
+        composerQuote = nil
         stagedAttachments = []
         defer { isSending = false }
 
@@ -352,7 +365,8 @@ extension ThreadDetailViewModel {
             let entry = try await client.queueOutboxMessage(
                 threadID: actionThreadID,
                 text: trimmed,
-                attachments: attachments
+                attachments: attachments,
+                quote: quote
             )
             // The outbox entry keeps the files pinned from here (outboxEntries didSet).
             locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))
@@ -360,12 +374,13 @@ extension ThreadDetailViewModel {
             secretsHeldBack(secretIDs)
             return true
         } catch {
-            restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, error: error)
+            restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, quote: quote, error: error)
             return false
         }
     }
 
     public func retryOutboxEntry(id: String) async {
+        guard await agreesToAIData() else { return }
         guard !inFlightOutboxIDs.contains(id) else { return }
         inFlightOutboxIDs.insert(id)
         sendErrorMessage = nil
@@ -456,6 +471,14 @@ extension ThreadDetailViewModel {
         ThreadSlashInterceptRegistry.shared.remove(for: self)
     }
 
+    /// An empty box sends nothing, and a command such as /status stays on this phone.
+    private var draftReachesAIProvider: Bool {
+        if editingQueuedEntry != nil { return true }
+        guard stagedAttachments.isEmpty else { return true }
+        return !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && resolveTypedSlashIntercept(text: draftText, attachmentCount: 0) == nil
+    }
+
     func resolveTypedSlashIntercept(text: String, attachmentCount: Int) -> ComposerSendInterceptKind? {
         let handlers = ThreadSlashInterceptRegistry.shared.handlers(for: self)
         return ComposerSendIntercept.resolve(
@@ -488,8 +511,8 @@ extension ThreadDetailViewModel {
                 _ = await forkThread()
             } else if isMachineOffline || connection.phase != .connected {
                 sessionActionAlert = ComposerAlert(
-                    title: "Could not fork thread",
-                    message: "Connect to this environment to fork this thread."
+                    title: GoatL10n.sourceText("Could not fork thread"),
+                    message: GoatL10n.sourceText("Connect to this environment to fork this thread.")
                 )
             } else {
                 _ = await forkThread()
@@ -549,8 +572,8 @@ extension ThreadDetailViewModel {
         guard !isForceStoppingRun else { return false }
         guard let forceClient = ThreadForceStopClientResolver.resolve(client) else {
             sessionActionAlert = ComposerAlert(
-                title: "Could not force stop the agent",
-                message: "Force stop is unavailable on this host."
+                title: GoatL10n.sourceText("Could not force stop the agent"),
+                message: GoatL10n.sourceText("Force stop is unavailable on this host.")
             )
             return false
         }
@@ -578,7 +601,7 @@ extension ThreadDetailViewModel {
             ThreadRunStopCoordinator.shared.setForceStopping(false, for: self)
             if !Self.isCancellation(error) {
                 sessionActionAlert = ComposerAlert(
-                    title: "Could not force stop the agent",
+                    title: GoatL10n.sourceText("Could not force stop the agent"),
                     message: error.localizedDescription
                 )
             }
@@ -590,21 +613,21 @@ extension ThreadDetailViewModel {
         let normalized = (response.outcome ?? response.status).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == "releasing" || normalized == "pending" {
             return ComposerAlert(
-                title: "Turn stopped; the agent is still shutting down",
-                message: "The stop request was accepted and the agent process is finishing shutdown."
+                title: GoatL10n.sourceText("Turn stopped; the agent is still shutting down"),
+                message: GoatL10n.sourceText("The stop request was accepted and the agent process is finishing shutdown.")
             )
         }
         if normalized == "shared" {
             let count = response.sharedWithThreadIDs.count
             let message: String = if count == 0 {
-                "Newer work is using it."
+                GoatL10n.sourceText("Newer work is using it.")
             } else if count == 1 {
-                "It is shared with 1 working thread. Stop that thread to free it."
+                GoatL10n.sourceText("It is shared with 1 working thread. Stop that thread to free it.")
             } else {
-                "It is shared with \(count) working threads. Stop those to free it."
+                GoatL10n.sourceText("It is shared with \(count) working threads. Stop those to free it.")
             }
             return ComposerAlert(
-                title: "Turn stopped; the agent process kept running",
+                title: GoatL10n.sourceText("Turn stopped; the agent process kept running"),
                 message: message
             )
         }

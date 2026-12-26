@@ -175,6 +175,9 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         settle()
     }
 
+    /** What stands in the only field. */
+    fun fieldText(): String = nodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }.config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
     /** Types into the field labelled [field], or into the only one. */
     fun type(text: String, field: String? = null) {
         val fields = nodes().filter { it.config.getOrNull(SemanticsActions.SetText) != null }

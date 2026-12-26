@@ -68,10 +68,12 @@ struct GoatBotComposerBar: View {
     private var voice: VoiceInputViewModel { dictationStore.voiceInput(for: viewModel.dictationOwnerKey) ?? nextVoice }
     private var isInCall: Bool { voiceRootHostID != nil && ThreadLiveVoiceSessionStore.shared.isSessionActive }
 
+    private var showsAttachmentStrip: Bool { !viewModel.attachments.isEmpty || !viewModel.pendingAttachmentImports.isEmpty }
+
     private var layoutMode: GoatBotComposerLayoutMode {
         GoatBotComposerLayoutMode.resolve(
             text: viewModel.shownComposerText,
-            hasAttachments: !viewModel.attachments.isEmpty,
+            hasAttachments: showsAttachmentStrip,
             hasWrappedCompactLine: wrappedCompactLatchLength != nil
         )
     }
@@ -178,13 +180,17 @@ struct GoatBotComposerBar: View {
 
     private var composerCapsule: some View {
         let isExpanded = layoutMode == .expandedTwoRow
-        let hasAttachments = !viewModel.attachments.isEmpty
+        let hasAttachments = showsAttachmentStrip
         return GoatBotGlassGroup(spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
+                if let quote = viewModel.shownComposerQuote {
+                    GoatComposerQuoteView(quote: quote, onClose: viewModel.queuedEdit == nil ? { viewModel.removeComposerQuote() } : nil)
+                }
                 if hasAttachments {
-                    GoatBotAttachmentStrip(attachments: viewModel.attachments, staticLayout: staticLayout) {
-                        viewModel.removeAttachment(id: $0)
-                    }
+                    GoatBotAttachmentStrip(
+                        attachments: viewModel.attachments, imports: viewModel.pendingAttachmentImports, staticLayout: staticLayout,
+                        onRemove: { viewModel.removeAttachment(id: $0) }, onCancelImport: { viewModel.unsentFiles.imports.cancel($0) }
+                    )
                     .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
                     .padding(.top, 10)
                     .padding(.bottom, 2)
@@ -195,7 +201,7 @@ struct GoatBotComposerBar: View {
                 ) {
                     attachSlot
                     field
-                    modelPillButton(isExpanded: isExpanded)
+                    modelSlot(isExpanded: isExpanded)
                     HStack(spacing: 0) {
                         dictationControl
                         trailingAction
@@ -217,12 +223,11 @@ struct GoatBotComposerBar: View {
         #if os(iOS)
         .sheet(isPresented: $showsPhotos) {
             ComposerPhotoLibraryPicker(
-                selectionLimit: max(1, GoatBotAttachmentLimits.maxCount - viewModel.attachments.count),
+                selectionLimit: max(1, GoatBotAttachmentLimits.maxCount - viewModel.attachmentSlotsInUse),
                 includesVideos: Self.allowsVideoSelection(for: viewModel)
             ) { results in
+                importPicked(results) { ComposerAttachmentPickers.pickedFile($0.itemProvider) }
                 showsPhotos = false
-                guard !results.isEmpty else { return }
-                stagePickerResults(results)
             }
             .ignoresSafeArea()
         }
@@ -246,7 +251,11 @@ struct GoatBotComposerBar: View {
             selection: $photoSelection,
             matching: Self.allowsVideoSelection(for: viewModel) ? .any(of: [.images, .videos]) : .images
         )
-        .onChange(of: photoSelection) { _, items in stagePhotos(items) }
+        .onChange(of: photoSelection) { _, items in
+            guard !items.isEmpty else { return }
+            photoSelection = []
+            importPicked(items, as: ComposerAttachmentPickers.pickedFile)
+        }
         #endif
     }
 
@@ -259,6 +268,16 @@ struct GoatBotComposerBar: View {
             Color.clear
                 .frame(width: 12, height: ComposerCapsuleStyle.compactRowHeight)
                 .accessibilityHidden(true)
+        }
+    }
+
+    /// The model button. The demo has no models for a bot, and an empty view keeps the four subviews then.
+    @ViewBuilder
+    private func modelSlot(isExpanded: Bool) -> some View {
+        if viewModel.isDemo {
+            Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+        } else {
+            modelPillButton(isExpanded: isExpanded)
         }
     }
 
@@ -371,71 +390,9 @@ struct GoatBotComposerBar: View {
         #endif
     }
 
-    #if os(iOS)
-    private func stagePickerResults(_ results: [PHPickerResult]) {
-        let generation = viewModel.generation
-        let limit = max(0, GoatBotAttachmentLimits.maxCount - viewModel.attachments.count)
-        let capped = Array(results.prefix(limit))
-        Task {
-            for result in capped {
-                do {
-                    guard let url = try await ComposerAttachmentPickers.copyPickerItemToTemp(result.itemProvider) else { continue }
-                    defer { try? FileManager.default.removeItem(at: url) }
-                    let data = try Data(contentsOf: url)
-                    let mime = GoatBotFullViewModel.mimeType(for: url)
-                    viewModel.stageData(
-                        data,
-                        fileName: url.lastPathComponent,
-                        mimeType: mime,
-                        failureTitle: GoatBotChatCopy.attachFailed,
-                        expectedGeneration: generation
-                    )
-                } catch {
-                    viewModel.reportAttachmentFailure(
-                        title: GoatBotChatCopy.attachFailed,
-                        message: error.localizedDescription,
-                        expectedGeneration: generation
-                    )
-                }
-            }
-        }
-    }
-    #endif
-
-    private func stagePhotos(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
-        photoSelection = []
-        let generation = viewModel.generation
-        Task {
-            for (index, item) in items.enumerated() {
-                let type = item.supportedContentTypes.first
-                let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
-                let ext = DraftAttachmentMediaMIME.preferredFileExtension(
-                    forMimeType: type?.preferredMIMEType,
-                    isVideoHint: isVideo,
-                    existingExtension: type?.preferredFilenameExtension ?? ""
-                )
-                let prefix = isVideo ? "video" : "photo"
-                let name = "\(prefix)-\(index + 1).\(ext)"
-                let fallbackMime = isVideo ? "video/mp4" : "image/jpeg"
-                do {
-                    guard let data = try await item.loadTransferable(type: Data.self) else { continue }
-                    viewModel.stageData(
-                        data,
-                        fileName: name,
-                        mimeType: type?.preferredMIMEType ?? fallbackMime,
-                        failureTitle: GoatBotChatCopy.attachFailed,
-                        expectedGeneration: generation
-                    )
-                } catch {
-                    viewModel.reportAttachmentFailure(
-                        title: GoatBotChatCopy.attachFailed,
-                        message: BotL10n.failedToRead(name, copyLocale),
-                        expectedGeneration: generation
-                    )
-                }
-            }
-        }
+    /// Called before the picker closes, so Send already waits when the composer can be tapped again.
+    private func importPicked<Pick>(_ picks: [Pick], as file: (Pick) -> ComposerPickedFile) {
+        viewModel.importPickedFiles(picks.prefix(max(0, GoatBotAttachmentLimits.maxCount - viewModel.attachmentSlotsInUse)).map(file))
     }
 
     /// Opens the model and effort picker. The same button as in a thread's composer.
@@ -469,6 +426,7 @@ struct GoatBotComposerBar: View {
                 || dictationStore.isBusy(outside: viewModel.dictationOwnerKey)
             ComposerDictationControl(
                 voice: voice,
+                isOffered: !viewModel.isDemo,
                 onStart: startDictation,
                 onConfirm: finishDictation,
                 onCancel: { Task { await dictationStore.cancel() } }

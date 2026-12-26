@@ -105,7 +105,7 @@ async fn clear_storage_in_real_browser() {
     )
     .await;
     assert_eq!(no_dialog["kind"], "refused", "{no_dialog}");
-    assert_eq!(no_dialog["reason"], "unavailable", "{no_dialog}");
+    assert_eq!(no_dialog["reason"], "no_open_dialog", "{no_dialog}");
     let reload = send(&port, &thread, json!({"op":"reload", "tabRef":tab})).await;
     assert_eq!(reload["kind"], "ok", "{reload}");
     let before = send(&port, &thread, json!({"op":"observe", "tabRef":tab})).await;

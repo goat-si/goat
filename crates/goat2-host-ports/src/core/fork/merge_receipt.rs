@@ -423,6 +423,7 @@ mod tests {
                     )),
                     starts_run: false,
                     model_override: None,
+                    quoted_message: None,
                 })],
             )
             .unwrap();

@@ -445,13 +445,14 @@ impl Goat2PhoneAdapter {
 
     /// Creates a deterministic in-process adapter backed by the provided [`MockPhoneDriver`].
     pub fn with_mock(driver: Arc<MockPhoneDriver>) -> Self {
-        let engine = CommandEngine::with_mock(driver);
-        let privacy_curtain = engine.privacy_curtain();
         let config = SidecarConfig::default();
         let sensitive_denylist =
             DenylistPolicyGuard::default_sensitive().gated_by(Arc::clone(&config.guard_toggles));
-        engine.set_sensitive_denylist(sensitive_denylist.clone());
         let policy_guard: Arc<dyn PolicyGuard> = Arc::new(sensitive_denylist.clone());
+        let engine = CommandEngine::with_mock(driver)
+            .with_policy_guard(Arc::clone(&policy_guard))
+            .with_sensitive_denylist(sensitive_denylist.clone());
+        let privacy_curtain = engine.privacy_curtain();
         let sidecar = Arc::new(SidecarTransport::new(config));
         let ios_handle = PhysicalIosSidecarHandle::new(Arc::clone(&sidecar));
         Self {

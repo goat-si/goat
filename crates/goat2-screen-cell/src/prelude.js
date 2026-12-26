@@ -557,7 +557,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   },
   emulate: (options) => {
     if (!tab) throw new ScreenError('unsupported', 'Emulation is only available on tabs.', true);
-    return call('tab_emulate', __only('emulate options', options, ['viewport', 'colorScheme', 'reducedMotion', 'offline', 'latencyMs', 'reset']));
+    return call('tab_emulate', __only('emulate options', options, ['viewport', 'colorScheme', 'reducedMotion', 'offline', 'latencyMs', 'javaScriptEnabled', 'reset']));
   },
   setViewport: (width, height, options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'Viewport emulation is only available on tabs.', true);
@@ -2684,11 +2684,13 @@ const __target = (binding, note, owner, extraProps = {}) => {
     // One screenshot call, whatever its options (no observation snapshot is taken for it);
     // element numbers retire so they wait for the next observe().
     screenshot: async (arg = {}) => {
-      const opts = __shotOptions(arg);
+      const opts = __shotOptions(arg, 'screenshot options', [...__shotKeys, 'fullPage', 'path', 'includeImage']);
       const image = await call('screenshot', opts);
       seen.observation = undefined;
       observationScope = undefined;
-      if (image && typeof image === 'object') {
+      if (opts.fullPage || opts.includeImage === false) {
+        retire();
+      } else if (image && typeof image === 'object') {
         holdShot(image);
       }
       return __shownShot(image);

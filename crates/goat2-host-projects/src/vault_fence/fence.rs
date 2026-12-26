@@ -88,10 +88,8 @@ pub(super) enum Able {
 impl VaultFence {
     /// This looks at nothing yet and makes no folder. The first question does, or [Self::prepare].
     pub fn new(config: FenceConfig) -> Arc<Self> {
-        let launcher =
-            (config.host_program.as_deref()).and_then(crate::sandbox::launcher_beside_host);
         Arc::new(Self {
-            machine: Machine::new(launcher, config.probe.clone()),
+            machine: Machine::new(config.host_program.clone(), config.probe.clone()),
             records: Mutex::default(),
             ports: RwLock::default(),
             programs: Programs::load(&config.data_dir, &config.env, config.running.clone()),
@@ -212,10 +210,10 @@ impl VaultFence {
         Ok(made.insert(records).clone())
     }
 
-    /// Whether this fence keeps no agent from anything: without records nothing starts behind it, and nothing runs behind an
-    /// earlier one.
+    /// Whether this fence keeps no agent from anything: this machine cannot fence, and nothing runs behind an earlier fence.
+    /// Not when the fence only fails now. Agents from before may have changed something, and may have caused the failure.
     fn holds_nobody_back(&self) -> bool {
-        !matches!(self.able_before(), Able::Ready { .. }) && self.running.is_empty()
+        self.cannot() && self.running.is_empty()
     }
 
     /// How to start `program`, a name or a full path, without the fence. None = as without the setting, because no agent is
@@ -233,7 +231,7 @@ impl VaultFence {
         if self.holds_nobody_back() {
             return Ok(None);
         }
-        let is_ready = matches!(self.able_before(), Able::Ready { .. });
+        let is_ready = matches!(self.able_before(), Able::Ready { .. }) || self.running.is_empty();
         let running = || ProgramRefusal::AgentsRunning {
             program: program.to_path_buf(),
         };
@@ -441,17 +439,22 @@ impl HostFence for VaultFence {
         if self.cannot() {
             return FolderList::default();
         }
-        let private = data_folders(&self.config.data_dir, self.config.env.home.as_deref());
+        let mut private = data_folders(&self.config.data_dir, self.config.env.home.as_deref());
         let below = |name: &str| private.iter().map(|dir| dir.join(name)).collect();
         let read_only = self.common_policy().map(|policy| {
             let mut paths = policy.read_only_paths;
             paths.extend(policy.startup_paths);
             paths
         });
+        let [worktrees, projects, repositories] =
+            ["worktrees", "projects", policy::REPOSITORIES].map(below);
+        // GOAT must not open for an agent what the policy hides from it.
+        private.extend(self.config.env.open_host_folders());
         FolderList {
-            worktrees: below("worktrees"),
-            projects: below("projects"),
-            repositories: below(policy::REPOSITORIES),
+            worktrees,
+            projects,
+            repositories,
+            is_incomplete: read_only.is_none() || !self.config.env.knows_all_host_folders(),
             read_only: read_only.unwrap_or_default(),
             private,
         }
@@ -503,13 +506,16 @@ impl HostFence for VaultFence {
     }
 
     fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
-        if self.cannot() {
+        // Without waiting for the launcher, because this is asked for on the runtime too. A folder that nobody had to hide does
+        // no harm.
+        if matches!(self.machine.known(), Some(MachineFence::Cannot(_))) {
             return Ok(None);
         }
+        // Short, because sockets lie in some of them and their paths have a limit.
         let name = uuid::Uuid::new_v4().simple().to_string();
         let folder = (self.config.data_dir)
             .join(policy::PRIVATE_STARTS)
-            .join(name);
+            .join(&name[..16]);
         create_private_dir_all(&folder)?;
         Ok(Some(PrivateFolder::new(folder)))
     }

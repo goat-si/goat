@@ -38,6 +38,7 @@ public struct MediaStudioViewer: View {
     @State private var shareFileToPresent: MediaDownloadedFile?
     @State private var isShareErrorPresented = false
     @State private var isDeleteConfirmPresented = false
+    @State private var reporter = ProblemReporter()
     @State private var resolvedURLs: [String: URL] = [:]
     @State private var lastResolvedGeneration: UInt64 = 0
     @State private var isResolvingURLs = false
@@ -115,6 +116,7 @@ public struct MediaStudioViewer: View {
             await resolveCurrentItemURLs()
         }
         .accessibilityAction(.escape) { onClose() }
+        .problemReports(reporter)
         .sheet(item: $shareFileToPresent) { file in
             MediaStudioShareSheet(file: file)
         }
@@ -131,6 +133,12 @@ public struct MediaStudioViewer: View {
         HStack {
             viewerButton(label: MediaL10n.close(locale: effectiveLocale), icon: "xmark", action: onClose)
             Spacer(minLength: 8)
+            if let current = currentItem {
+                viewerButton(label: AppStoreComplianceL10n.report(effectiveLocale), icon: "flag") {
+                    let provider = MediaStudioLogic.formatProviderName(current.provider, capabilities: capabilities)
+                    Task { await reporter.start(.media(current, provider: provider), locale: effectiveLocale) }
+                }
+            }
             viewerButton(label: MediaL10n.info(locale: effectiveLocale), icon: "info.circle", selected: isInfoPresented) {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { isInfoPresented.toggle() }
             }
@@ -353,7 +361,7 @@ public struct MediaStudioViewer: View {
                         return MediaDownloadedFile(localFileURL: dest, fileName: name, mimeType: mime)
                     }.value
                 } else {
-                    throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
+                    throw MediaStudioClientError.invalidInput(reason: MediaL10n.mediaUnavailable())
                 }
                 guard !Task.isCancelled, file.localFileURL.isFileURL else {
                     if !Task.isCancelled { isShareErrorPresented = true }

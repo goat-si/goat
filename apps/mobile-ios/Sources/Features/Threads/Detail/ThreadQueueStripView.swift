@@ -136,7 +136,8 @@ struct ThreadQueueStripView: View {
         )
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedMessage(locale) : ThreadUserMessageText.plain(input.text))
+                if let quote = input.quotedText.quote { GoatQueuedQuoteView(quote: quote) }
+                Text(input.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedMessage(locale) : ThreadUserMessageText.plain(input.quotedText.body))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
@@ -151,7 +152,7 @@ struct ThreadQueueStripView: View {
 
             HStack(spacing: 2) {
                 if controls.canPromoteToSteer {
-                    iconButton("arrow.turn.left.up", label: GoatL10n.sourceText("Steer now"), disabled: false) {
+                    iconButton("arrow.turn.left.up", label: GoatL10n.sourceText("Steer now", locale: locale), disabled: false) {
                         Task { _ = await viewModel.promoteQueuedMessageToSteer(id: input.inputID) }
                     }
                 }
@@ -190,7 +191,8 @@ struct ThreadQueueStripView: View {
         }()
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedAttachment(locale) : ThreadUserMessageText.plain(entry.text))
+                if let quote = entry.quotedText.quote { GoatQueuedQuoteView(quote: quote) }
+                Text(entry.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedAttachment(locale) : ThreadUserMessageText.plain(entry.quotedText.body))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
@@ -259,6 +261,8 @@ struct ThreadQueueStripView: View {
 /// Held-turn notice with confirmation to call `stopHeldTurn` (`stop_held_turn`, S2-10).
 struct ThreadHeldTurnStopBannerView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Bindable var viewModel: ThreadDetailViewModel
     @State private var confirmStop = false
 
@@ -268,11 +272,11 @@ struct ThreadHeldTurnStopBannerView: View {
                 Image(systemName: "pause.circle")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.warning.color)
-                Text("Waiting on an active Codex turn")
+                Text(GoatL10n.sourceText("Waiting on an active Codex turn", locale: locale))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.foreground.color)
                 Spacer(minLength: 8)
-                Button("Stop that turn") {
+                Button(GoatL10n.sourceText("Stop that turn", locale: locale)) {
                     confirmStop = true
                 }
                 .font(.system(size: 13, weight: .semibold))
@@ -287,13 +291,13 @@ struct ThreadHeldTurnStopBannerView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
             .threadFeedTapExcluded()
-            .alert("Stop held Codex turn?", isPresented: $confirmStop) {
-                Button("Stop that turn", role: .destructive) {
+            .alert(GoatL10n.sourceText("Stop held Codex turn?", locale: locale), isPresented: $confirmStop) {
+                Button(GoatL10n.sourceText("Stop that turn", locale: locale), role: .destructive) {
                     Task { _ = await viewModel.stopHeldTurn(nativeTurnID: nativeTurnID) }
                 }
-                Button("Keep waiting", role: .cancel) {}
+                Button(GoatL10n.sourceText("Keep waiting", locale: locale), role: .cancel) {}
             } message: {
-                Text("Your queued message starts once the held turn ends.")
+                Text(GoatL10n.sourceText("Your queued message starts once the held turn ends.", locale: locale))
             }
         }
     }

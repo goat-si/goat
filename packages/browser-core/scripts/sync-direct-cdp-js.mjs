@@ -29,8 +29,12 @@ export const PAGE_SCRIPT_FILES = [
   "query_selector.js",
   "select_option_by_id.js",
   "select_text_by_id.js",
+  "sensitive_history.js",
+  "sensitive_history_read.js",
+  "sensitive_tracker.js",
   "sensitive_values.js",
   "set_value_by_id.js",
+  "site_probe.js",
   "tab_fetch.js",
 ];
 

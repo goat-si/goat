@@ -138,6 +138,7 @@ fn uncertain_accepted_and_pending_steers_share_one_hold() {
         sender_thread_id: None,
         creation_source: None,
         model_override: None,
+        quoted_message: None,
     };
     fold.steered_inputs.push(input("accepted"));
     fold.pending_steers.push(input("pending"));

@@ -1,12 +1,12 @@
 // The bot inspector, the right panel of a bot chat: centered hero face + name, a centered 3-way segmented pill
 // ([ Activity | Library | ⚙ ]), and clean grouped rounded cards. Activity stacks Tasks, Routines, Computers, and a
-// quiet bottom collapsible Suggested section (collapsed by default). Library lists the chat's files and mounts only
+// quiet bottom collapsible Suggested section (collapsed by default), with a footer for the primary computer and App Connections entry. Library lists the chat's files and mounts only
 // while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../../i18n/groups/botFace.ts";
 import "../../i18n/groups/bot.ts";
 import "../../i18n/groups/botChatTools.ts";
-import { lazy, Suspense, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import type { InspectorTab, TaskRowMenu } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
@@ -33,7 +33,7 @@ import { useWebT } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
-import { HostBotOverviewComputers } from "../../bot-home/BotOverviewComputers.tsx";
+import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
 const LazyHostPoolPrimaryCard = lazy(() => import("./PoolPrimaryCard.tsx"));
 const LazyProactiveInspectorSection = lazy(() => import("./ProactiveInspectorSection.tsx"));
 const LazyHostActiveWaitsPanel = lazy(() => import("./ActiveWaitsPanel.tsx"));
@@ -41,7 +41,7 @@ import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { useBoardHandoffs } from "./boardHandoffs.ts";
 import { suggestions, type SuggestionId } from "./botSuggestions.ts";
-import { useChannelsHubState, useSlackHubState } from "../../bot-home/connectStatus.ts";
+import { useChannelsHubState, useSlackHubState } from "./connectStatus.ts";
 import { displayBotPurpose, fillCopy } from "../../bot-home/copy.ts";
 import { Face } from "../../bot-home/Face.tsx";
 import { BotFacePicker } from "../../bot-home/BotFacePicker.tsx";
@@ -77,6 +77,7 @@ export interface BotInspectorProps {
   readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
   readonly onOpenMediaStudio?: (() => void) | undefined;
+  readonly appConnections?: ReactNode | undefined;
   readonly activeTab?: InspectorTab | undefined;
   readonly onTabChange?: ((tab: InspectorTab) => void) | undefined;
   readonly activeBucket?: BotActivityBucket | null | undefined;
@@ -161,6 +162,7 @@ export function BotInspector({
   onOpenRoutines,
   onOpenChannels,
   onOpenMediaStudio,
+  appConnections,
   activeTab,
   onTabChange,
   activeBucket = null,
@@ -499,12 +501,14 @@ export function BotInspector({
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
               </div>
-              {/* W2-Pool Step 3: the primary computer (only with host_status.poolBrain). */}
-              {bot.role === "main" ? (
-                <Suspense fallback={null}>
-                  <LazyHostPoolPrimaryCard onOpenMachines={onOpenMachines} />
-                </Suspense>
-              ) : null}
+              <div className="bh-inspector-connections-footer" data-inspector-connections-footer="">
+                {bot.role === "main" ? (
+                  <Suspense fallback={<div className="bh-inspector-pool-loading" data-pool-primary-loading="" aria-hidden="true" />}>
+                    <LazyHostPoolPrimaryCard onOpenMachines={onOpenMachines} />
+                  </Suspense>
+                ) : null}
+                {appConnections ?? null}
+              </div>
               {suggested.length > 0 ? (
                 <section aria-labelledby={ids + "suggested-title"} data-inspector-section="suggested" className="bh-inspector-section">
                   <div className="bh-section-header">

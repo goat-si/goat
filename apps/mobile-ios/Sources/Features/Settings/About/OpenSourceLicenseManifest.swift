@@ -84,6 +84,20 @@ public struct OpenSourceLicenseManifest: Equatable, Sendable {
         return bundles.map { labels[$0] ?? $0 }.joined(separator: ", ")
     }
 
+    static func formatBundles(_ bundles: [String], locale: Locale) -> String {
+        bundles.map { bundle in
+            switch bundle {
+            case "assets": return GoatL10n.sourceText("Assets", locale: locale)
+            case "desktop": return GoatL10n.sourceText("Desktop", locale: locale)
+            case "device-tools": return GoatL10n.sourceText("Device tools", locale: locale)
+            case "mobile": return GoatL10n.sourceText("Mobile", locale: locale)
+            case "server": return GoatL10n.sourceText("Server", locale: locale)
+            case "web": return GoatL10n.sourceText("Web", locale: locale)
+            default: return formatBundles([bundle])
+            }
+        }.joined(separator: ", ")
+    }
+
     public static func find(_ entries: [OpenSourceLicenseEntry], key: String) -> OpenSourceLicenseEntry? {
         entries.first { $0.key == key }
     }

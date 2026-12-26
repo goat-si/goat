@@ -2,6 +2,7 @@ import SwiftUI
 
 /// RN `GoatImageViewerController.swift:10-12,122-181,525-535`: zoom, pan and swipe to close.
 struct FullScreenFileImage: View {
+    @Environment(\.locale) private var locale
     let state: FileScreenViewModel.State
     let close: () -> Void
     let retry: () -> Void
@@ -15,20 +16,20 @@ struct FullScreenFileImage: View {
             Color.black.ignoresSafeArea()
             Group {
                 switch state {
-                case .loading: ProgressView("Preparing image preview…").tint(.white)
+                case .loading: ProgressView(GoatL10n.sourceText("Preparing image preview…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).tint(.white)
                 case .image(let data): image(data)
-                case .failed(let message): failure(message)
-                default: failure("The image could not be rendered.")
+                case .failed(let message): failure(FilePreviewFailureView.localizedMessage(message, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                default: failure(GoatL10n.sourceText("The image could not be rendered.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 }
             }.foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
             Button(action: close) { Image(systemName: "xmark.circle.fill").font(.title).padding() }
-                .foregroundStyle(.white).accessibilityLabel("Close preview")
+                .foregroundStyle(.white).accessibilityLabel(GoatL10n.sourceText("Close preview", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
     }
 
     /// Every pixel is kept, because the picture can be zoomed to five times its size.
     private func image(_ data: Data) -> some View {
-        GoatOffMainImage(data: data, size: .full) { zoomable($0) } failed: { failure("The image could not be rendered.") }
+        GoatOffMainImage(data: data, size: .full) { zoomable($0) } failed: { failure(GoatL10n.sourceText("The image could not be rendered.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) }
             .tint(.white)
     }
 
@@ -56,9 +57,9 @@ struct FullScreenFileImage: View {
 
     private func failure(_ message: String) -> some View {
         VStack(spacing: 12) {
-            Text("Image unavailable").font(.headline)
+            Text(GoatL10n.sourceText("Image unavailable", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.headline)
             Text(message)
-            Button("Retry image", action: retry)
+            Button(GoatL10n.sourceText("Retry image", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: retry)
         }.padding()
     }
 }

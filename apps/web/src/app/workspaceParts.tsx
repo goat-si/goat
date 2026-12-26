@@ -1,6 +1,6 @@
 // Small workspace pieces that subscribe to the host on their own so the workspace does not re-render with the cards.
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { bootRetry, shallowEqual, useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { bootRetry, shallowEqual, useCardsSelector, useClient } from "../host/HostProvider.tsx";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { type BotRowData, type HostState } from "../host/store.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
@@ -26,8 +26,8 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
   useReadBaselines(ui, setUi);
   useRemoteReadSync(ui.readPositions);
   const tracksPower = Boolean(readGoat2DesktopBridge()?.setPowerSaveBlock);
-  const hasRunningLocal = useHostSelector((s) => tracksPower && hasActiveLocalRunningThread(s.state.cards), Object.is);
-  const cardsCaughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
+  const hasRunningLocal = useCardsSelector((s) => tracksPower && hasActiveLocalRunningThread(s.state.cards), Object.is);
+  const cardsCaughtUp = useCardsSelector((s) => s.state.cardsCaughtUp, Object.is);
   const keepAwakeWhileAgentsWork = useLocalKeepAwakeSetting(client, tracksPower);
   useDesktopBridges({
     readCards: () => client.getSnapshot().state.cards,
@@ -38,7 +38,7 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
   });
   // Perf-R1: view changes and stream state for the desktop app's idle memory reclaim; P14-6: and for the page's own
   // (lib/idleMemoryReclaim.ts), which keeps highlighters while a turn streams, in every browser.
-  const streaming = useHostSelector((s) => hasRunningThread(s.state.cards), Object.is);
+  const streaming = useCardsSelector((s) => hasRunningThread(s.state.cards), Object.is);
   useDesktopIdleReclaimSignals(idleReclaimViewOf(ui, streaming));
   return null;
 }
@@ -56,7 +56,7 @@ export function DockedSidebar({ size, children }: { readonly size: ReturnType<ty
 /** The cards map for a screen that lists cards (usage, settings, the split pane and its picker): it re-renders with the
  * cards, the workspace around it does not. */
 export function WithHostCards({ render }: { render: (cards: HostState["cards"]) => ReactNode }) {
-  const cards = useHostSelector((s) => s.state.cards, Object.is);
+  const cards = useCardsSelector((s) => s.state.cards, Object.is);
   return <>{render(cards)}</>;
 }
 
@@ -101,11 +101,11 @@ export function WorkspaceStatusBannerFallback() {
   const client = useClient();
   const locale = useWebLocale();
   const navigate = useNavigate();
-  const connection = useHostSelector((s) => s.connection, Object.is);
-  const everConnected = useHostSelector((s) => s.everConnected, Object.is);
-  const disconnectCount = useHostSelector((s) => s.disconnectCount, Object.is);
-  const intentionallyClosed = useHostSelector((s) => s.intentionallyClosed, Object.is);
-  const demo = useHostSelector((s) => s.demo, Object.is);
+  const connection = useCardsSelector((s) => s.connection, Object.is);
+  const everConnected = useCardsSelector((s) => s.everConnected, Object.is);
+  const disconnectCount = useCardsSelector((s) => s.disconnectCount, Object.is);
+  const intentionallyClosed = useCardsSelector((s) => s.intentionallyClosed, Object.is);
+  const demo = useCardsSelector((s) => s.demo, Object.is);
   const diskFull = useHostDiskCritical(client);
   const input = { everConnected, disconnectCount, intentionallyClosed, demo, diskFull, locale };
   const items = deriveStatusBanners({ ...input, connection });
@@ -134,7 +134,7 @@ export function WorkspaceStatusBannerFallback() {
 function RefusedDevice() {
   const webT = useWebT();
   const client = useClient();
-  const trying = useHostSelector((s) => s.connection === "connecting", Object.is);
+  const trying = useCardsSelector((s) => s.connection === "connecting", Object.is);
   return (
     <div data-device-refused="" style={{ alignItems: "center", display: "flex", flexDirection: "column", gap: 12, maxWidth: 420, textAlign: "center" }}>
       <div role="alert" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -148,9 +148,9 @@ function RefusedDevice() {
 
 export function Disconnected() {
   const webT = useWebT();
-  const connection = useHostSelector((s) => s.connection, Object.is);
+  const connection = useCardsSelector((s) => s.connection, Object.is);
   // P1-01.5: a host that refused this device shows nothing it sent and says why (v1 availability.ts:89).
-  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
+  const refused = useCardsSelector((s) => Boolean(s.accessRefused), Object.is);
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, textAlign: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
       {refused ? <RefusedDevice /> : <div>{connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}</div>}
@@ -167,7 +167,7 @@ export function Disconnected() {
 export function BootDisconnected() {
   const webT = useWebT();
   const client = useClient();
-  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
+  const refused = useCardsSelector((s) => Boolean(s.accessRefused), Object.is);
   const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
   const hostDown = useSyncExternalStore(subscribeDesktopDownReason, readDesktopHostDown, () => false);
   if (refused) {
@@ -191,8 +191,8 @@ export function BootDisconnected() {
  * the retry names a control the platform has (#5725, #5906: Windows and Linux hide the File menu). */
 function HostDownDiagnostic() {
   const webT = useWebT();
-  const connection = useHostSelector((s) => s.connection, Object.is);
-  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
+  const connection = useCardsSelector((s) => s.connection, Object.is);
+  const refused = useCardsSelector((s) => Boolean(s.accessRefused), Object.is);
   const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
   const busyPort = useSyncExternalStore(subscribeDesktopDownReason, readDesktopBusyPort, () => null);
   if (refused || connection === "open" || downReason === null) return null;
@@ -224,8 +224,8 @@ function HostDownDiagnostic() {
 /** #5906: a workspace that already has a bot or threads shows its chat while the host is down, which only said
  * "offline" and hid the cause the desktop had classified. This strip carries the same diagnostic above it. */
 export function DesktopHostDownBanner() {
-  const connection = useHostSelector((s) => s.connection, Object.is);
-  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
+  const connection = useCardsSelector((s) => s.connection, Object.is);
+  const refused = useCardsSelector((s) => Boolean(s.accessRefused), Object.is);
   const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
   if (refused || connection === "open" || downReason === null) return null;
   return (

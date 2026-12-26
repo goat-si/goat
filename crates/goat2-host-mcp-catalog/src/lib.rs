@@ -106,7 +106,10 @@ interface TargetBase { kind: "app" | "tab"; identity: string; environment: strin
   verify(c: Condition): Promise<{ met: boolean }> }
 // Tab Condition: { text } (visible, not title) | { url } (substring or * glob) | { load: "load" | "domContentLoaded" | "networkIdle" } | { target } | { role, name? } (with enabled?, value?, checked?, selected?, state?: "attached"|"detached"|"visible"|"hidden").
 // After goto/back/forward/reload the tab acts on the new page. Never click a file input: upload(). Custom dropdown: click, observe(), click option. Verify typed CJK/autocomplete before Enter. Canvas/map: click [x, y] from screenshot (stale_reference after other input). Unmatched selector 2s after load throws target_missing unsent (use waitFor({ target })).
-interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<object>; keep(reason?: string): Promise<object>;
+interface Tab extends TargetBase {
+  screenshot(o: { path: string; fullPage?: boolean; includeImage: false }): Promise<{ path: string; width: number; height: number; bytes: number }>;
+  screenshot(o?: ShotOptions & { fullPage?: boolean; path?: string; includeImage?: true }): Promise<Shot>;
+  status(): Promise<object>; claim(): Promise<object>; keep(reason?: string): Promise<object>;
   hover(t: Target, o?: { timeoutMs?: number }): Promise<Done>;
   goto(url: string): Promise<Done>; back(): Promise<Done>; forward(): Promise<Done>; reload(): Promise<Done>; close(): Promise<Done>;
   select(t: Target, v: string | string[] | { value?: string; label?: string; values?: string[] }): Promise<Done>;
@@ -118,7 +121,7 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   dialog(action: "accept" | "dismiss", promptText?: string): Promise<object>;
   evaluate(expression: string): Promise<unknown>;
   logs(o?: { since?: string }): Promise<object>; // inclusive ISO 8601
-  emulate(o: { viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean }; colorScheme?: "light" | "dark" | "no-preference"; reducedMotion?: "reduce" | "no-preference"; offline?: boolean; latencyMs?: number; reset?: true }): Promise<object>;
+  emulate(o: { viewport?: { width: number; height: number; deviceScaleFactor?: number; isMobile?: boolean; hasTouch?: boolean }; colorScheme?: "light" | "dark" | "no-preference"; reducedMotion?: "reduce" | "no-preference"; javaScriptEnabled?: boolean; offline?: boolean; latencyMs?: number; reset?: true }): Promise<object>;
   network(o?: { url?: string; method?: string; status?: number; resourceType?: string; failedOnly?: boolean; limit?: number }): Promise<object>;
   wsFrames(o?: { url?: string; direction?: "sent" | "received"; limit?: number }): Promise<object>;
   analyze(): Promise<object>;
@@ -228,12 +231,13 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // Dialogs never block: observe() returns { dialog: { seq, type, message }, recentAlerts? }; answer via tab.dialog("accept" | "dismiss", promptText?), never by re-clicking.
 // Tab.evaluate(expr): read-only; JS errors are evaluation_failed (not unknown_outcome); document.cookie / cookieStore refused unrun (redaction_refused, nothingSent: true).
 // Tab.drag(from, to, { steps? }): elements or points ([x, y] screenshot or { x, y } CSS), or { from, to, path?, steps? }.
+// tab.screenshot({ fullPage?, path?, includeImage? }) saves a new masked workspace/scratch PNG with path. includeImage:false returns only {path,width,height,bytes}. Full pages require scroll origin and have no clickable pixels. Emulated previews default to 2048.
 // Tab.screenshot({ scale?, crop?: { x, y, width, height } (CSS), detail?: "high", format?, quality?, dedupe? }) or observe({ screenshot }): long edge 1280; [x, y] = delivered pixels (never convert). screen.contactSheet({ label: shot }).
 // Verify typed CJK/autocomplete with observe({ screenshot: true }) before Enter. Canvas/map: click [x, y] from screenshot (later input retires them: stale_reference).
 // Unmatched selector 2s after load throws target_missing unsent (use waitFor({ target })). click: count 1-3, timeoutMs (5s), checked toggles only when differing.
 // Tab.read({ format?, offset?, maxChars?, scope? }): page/PDF text. Tab.fetch runs in page (CORS/CSP; detail cors/csp/dns/network).
 // Tab.fillSecret(target | { selector }, secretRef): observed elements/names first, else CSS. Tab.logs({ since }): inclusive ISO 8601. Tab.close(): agent-opened tabs.
-// Tab.emulate({ viewport?: { width, height (100..4096), deviceScaleFactor? (0.5..4), isMobile?, hasTouch? }, colorScheme?, reducedMotion?, offline?, latencyMs? (0..10000) } | { reset: true }): per-cell; emulate, act & screenshot in one cell.
+// Tab.emulate({ viewport?: { width, height (100..4096), deviceScaleFactor? (0.5..4), isMobile?, hasTouch? }, colorScheme?, reducedMotion?, javaScriptEnabled?, offline?, latencyMs? (0..10000) } | { reset: true }): per-cell; emulate, act & screenshot in one cell.
 // Tab.network({ url?, method?, status?, resourceType?, failedOnly?, limit? (1..200) }) / Tab.wsFrames({ url?, direction?, limit? }): newest last, redacted/masked. Tab.analyze(): { page, timing, endpoints, failures, consoleErrors, dom, storageKeys, emulation }. Both refused (redaction_refused) after secret fill.
 // waitForFunction(expr) read-only; annotatedScreenshot() marks [n]; pdf() -> { path } (refused on secret/cross-site frame); exportHar() redacted; route(pattern, spec) / unroute() per-cell, never sign-in/payment hosts. More: browser skill references/sites.md."#;
 
@@ -492,28 +496,60 @@ mod inline_tests {
     }
 }
 
-pub fn entry(name: &str) -> Option<&'static Value> {
-    registry().iter().find(|e| {
-        e["path"] == name
-            || e["name"] == name
-            || e["path"]
-                .as_str()
-                .is_some_and(|p| format!("goat_{}", p.replace('.', "_")) == name)
-            || e["aliases"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == name))
+struct CatalogIndex {
+    by_name: std::collections::HashMap<String, &'static Value>,
+    paths: std::collections::HashSet<&'static str>,
+    resources: std::collections::HashSet<&'static str>,
+}
+
+fn catalog_index() -> &'static CatalogIndex {
+    static INDEX: OnceLock<CatalogIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let entries = registry();
+        let mut by_name = std::collections::HashMap::with_capacity(entries.len() * 3);
+        let mut paths = std::collections::HashSet::with_capacity(entries.len());
+        let mut resources = std::collections::HashSet::new();
+        for e in entries {
+            if let Some(p) = e["path"].as_str() {
+                paths.insert(p);
+                if let Some(res) = p.split('.').next() {
+                    resources.insert(res);
+                }
+                by_name.entry(p.to_owned()).or_insert(e);
+                by_name
+                    .entry(format!("goat_{}", p.replace('.', "_")))
+                    .or_insert(e);
+            }
+            if let Some(n) = e["name"].as_str() {
+                by_name.entry(n.to_owned()).or_insert(e);
+            }
+            if let Some(aliases) = e["aliases"].as_array() {
+                for alias in aliases.iter().filter_map(Value::as_str) {
+                    by_name.entry(alias.to_owned()).or_insert(e);
+                }
+            }
+        }
+        CatalogIndex {
+            by_name,
+            paths,
+            resources,
+        }
     })
+}
+
+pub fn entry(name: &str) -> Option<&'static Value> {
+    catalog_index().by_name.get(name).copied()
 }
 /// Whether this host's agent surface lists `path` (registry and catalog; core::instructions).
 pub fn listed(path: &str) -> bool {
-    registry().iter().any(|e| e["path"] == path)
+    catalog_index().paths.contains(path)
 }
 pub fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
 /// Whether `name` is a resource: the part before the first dot of some path.
 pub fn is_resource(name: &str) -> bool {
-    (registry().iter()).any(|e| e["path"].as_str().and_then(|p| p.split('.').next()) == Some(name))
+    catalog_index().resources.contains(name)
 }
 /// goat_describe's refusal of `query` with a `path` that is not a resource (GOAT 1 describe.ts:184).
 pub fn not_a_resource(name: &str) -> String {
@@ -549,6 +585,57 @@ mod tests {
     /// 4,000 B, and Antigravity's 8 KiB tool-result cap (goat_describe detail:"full") is held by
     /// goat2-host-mcp's describe tests, so every listed tool stays under the tighter one.
     const LISTED_TOOL_MAX_BYTES: usize = 4_000;
+
+    #[test]
+    fn indexed_lookup_matches_linear_scan_for_every_entry_and_unknown() {
+        let linear = |name: &str| {
+            registry().iter().find(|e| {
+                e["path"] == name
+                    || e["name"] == name
+                    || e["path"]
+                        .as_str()
+                        .is_some_and(|p| format!("goat_{}", p.replace('.', "_")) == name)
+                    || e["aliases"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == name))
+            })
+        };
+        let mut keys = vec![
+            "".into(),
+            "unknown.path".into(),
+            "goat_no_such_tool".into(),
+            "none".into(),
+        ];
+        for e in registry() {
+            if let Some(p) = e["path"].as_str() {
+                keys.push(p.to_owned());
+                keys.push(format!("goat_{}", p.replace('.', "_")));
+                if let Some(res) = p.split('.').next() {
+                    assert!(is_resource(res), "resource {res}");
+                }
+            }
+            if let Some(n) = e["name"].as_str() {
+                keys.push(n.to_owned());
+            }
+            if let Some(aliases) = e["aliases"].as_array() {
+                keys.extend(aliases.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        assert!(!is_resource("unknown_res") && !is_resource(""));
+        for key in &keys {
+            let expected = linear(key);
+            let actual = entry(key);
+            assert_eq!(actual.is_some(), expected.is_some(), "presence for {key}");
+            if let (Some(a), Some(b)) = (actual, expected) {
+                assert!(std::ptr::eq(a, b), "entry({key}) ptr mismatch");
+            }
+            assert_eq!(
+                listed(key),
+                registry().iter().any(|e| e["path"] == *key),
+                "listed({key})"
+            );
+        }
+    }
 
     #[test]
     fn pull_request_create_is_a_keyed_local_thread_write() {
@@ -589,6 +676,32 @@ mod tests {
         assert!(
             over.is_empty(),
             "listed tools over {LISTED_TOOL_MAX_BYTES} B: {over:?}"
+        );
+    }
+
+    #[test]
+    fn origin_report_catalog_advertises_4000_utf16_summary_limit() {
+        let tool = entry("origin.report").expect("origin.report is listed");
+        let desc = tool["description"].as_str().expect("description");
+        assert!(
+            desc.contains("4000") && desc.contains("UTF-16"),
+            "origin.report description must advertise the 4000 UTF-16 char limit: {desc}"
+        );
+        let summary = &tool["inputSchema"]["properties"]["summary"];
+        assert_eq!(summary["type"], "string");
+        assert_eq!(summary["minLength"], 1);
+        assert_eq!(summary["maxLength"], 4000);
+        let summary_desc = summary["description"]
+            .as_str()
+            .expect("summary description");
+        assert!(
+            summary_desc.contains("4000") && summary_desc.contains("UTF-16"),
+            "origin.report summary schema description must advertise 4000 UTF-16 limit: {summary_desc}"
+        );
+        let guide = tool["guide"].as_str().expect("guide");
+        assert!(
+            guide.contains("4000") && guide.contains("UTF-16"),
+            "origin.report guide must advertise 4000 UTF-16 limit: {guide}"
         );
     }
 

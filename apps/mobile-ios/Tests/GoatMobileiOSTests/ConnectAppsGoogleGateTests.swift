@@ -66,15 +66,19 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
 
     // MARK: What the list shows
 
-    func testAClosedGoogleAppIsNotAvailableYet() throws {
+    func testAClosedGoogleAppIsListedOnlyToDisconnectIt() throws {
         for (what, catalog) in closed {
             for id in googleIDs {
+                for connector in [nil, fresh(id), F.connector(id, state: "pending_approval"), F.connector(id, state: "disabled", enabled: false)] {
+                    let list = ConnectAppsProjection.make(ConnectAppsInput(connectors: [connector].compactMap(\.self), catalog: catalog))
+                    XCTAssertFalse(list.apps.contains { $0.brandID == id }, "\(what), \(id): nothing to sign out of")
+                }
                 let states = [
-                    nil, fresh(id), F.connector(id, accounts: [F.account(needsSignIn: true)]), F.connector(id, health: "unreachable"),
+                    F.connector(id, accounts: [F.account(needsSignIn: true)]), F.connector(id, health: "unreachable"),
                     F.connector(id, enabled: false), F.connector(id, state: "needs_reconsent"),
                 ]
                 for connector in states {
-                    let list = ConnectAppsProjection.make(ConnectAppsInput(connectors: [connector].compactMap(\.self), catalog: catalog, activity: [id: .failed]))
+                    let list = ConnectAppsProjection.make(ConnectAppsInput(connectors: [connector], catalog: catalog, activity: [id: .failed]))
                     let app = try XCTUnwrap(list.apps.first { $0.brandID == id })
                     XCTAssertTrue(app.isUnavailable, "\(what), \(id)")
                     XCTAssertEqual(app.action, .details, "\(what), \(id)")
@@ -85,9 +89,9 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
             }
         }
         let older = ConnectAppsProjection.make(ConnectAppsInput(connectors: [fresh("gmail")]))
-        XCTAssertEqual(older.apps.first?.isUnavailable, true, "a computer without a catalog")
+        XCTAssertEqual(older.apps, [], "a computer without a catalog")
         let copy = ConnectAppsProjection.make(ConnectAppsInput(connectors: [F.connector("work", state: "needs_auth", health: "needs_auth", preset: "gmail")], catalog: closed[0].1))
-        XCTAssertEqual(copy.apps.first { $0.id == "work" }?.isUnavailable, true, "a further copy under another name")
+        XCTAssertFalse(copy.apps.contains { $0.id == "work" }, "a further copy under another name")
     }
 
     func testAnOpenGoogleAppWorksAsBefore() {
@@ -254,11 +258,14 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
         XCTAssertEqual(catalog.aiTransfer?.fingerprint, "fp")
         XCTAssertFalse(catalog.offersGoogleApps)
         for id in googleIDs {
-            for connectors in [[], [fresh(id)], [F.connector(id, accounts: [F.account(needsSignIn: true)])]] {
-                let app = ConnectAppsProjection.make(ConnectAppsInput(connectors: connectors, catalog: catalog)).apps.first { $0.brandID == id }
-                XCTAssertEqual(app?.isUnavailable, true, id)
-                XCTAssertEqual(app?.action, .details, id)
+            func shown(_ connectors: [SettingsBotConnector]) -> ConnectApp? {
+                ConnectAppsProjection.make(ConnectAppsInput(connectors: connectors, catalog: catalog)).apps.first { $0.brandID == id }
             }
+            XCTAssertNil(shown([]), id)
+            XCTAssertNil(shown([fresh(id)]), id)
+            let signedOut = shown([F.connector(id, accounts: [F.account(needsSignIn: true)])])
+            XCTAssertEqual(signedOut?.isUnavailable, true, id)
+            XCTAssertEqual(signedOut?.action, .details, id)
             let computer = Computer([fresh(id)], catalog), model = await page(computer)
             XCTAssertFalse(model.canSignIn(id), id)
             let went = await model.signIn(to: id)

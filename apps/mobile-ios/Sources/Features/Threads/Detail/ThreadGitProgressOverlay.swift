@@ -28,18 +28,18 @@ public struct ThreadGitProgressPresentation: Equatable, Sendable {
         case .success(let title, let description, let prUrl):
             return Self(tone: .success, label: title, description: description, prUrl: prUrl)
         case .failure(let message):
-            return Self(tone: .failure, label: message.title, description: message.description, prUrl: nil)
+            return Self(tone: .failure, label: message.title, description: message.description.map { GitL10n.displayedMessage($0, locale: GoatL10n.activeLocale) }, prUrl: nil)
         }
     }
 
     init(tone: Tone, label: String, description: String?, prUrl: String?) {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let message = trimmed.isEmpty ? "Source control" : trimmed
+        let message = trimmed.isEmpty ? GoatL10n.sourceText("Source control") : GitL10n.displayedNotice(trimmed, locale: GoatL10n.activeLocale)
         self.tone = tone
         self.label = message
         if let description, !description.isEmpty { line = "\(message): \(description)" } else { line = message }
         self.prUrl = prUrl
-        openLabel = prUrl.map { "Open \(Self.terminology(forChangeRequestURL: $0).shortLabel)" }
+        openLabel = prUrl.map { GoatL10n.sourceText("Open \(Self.terminology(forChangeRequestURL: $0).shortLabel)") }
         showsDismiss = tone == .failure
         escapeDismisses = tone != .running
     }
@@ -66,7 +66,7 @@ public struct ThreadGitProgressPresentation: Equatable, Sendable {
     static func open(_ url: String, with opener: (String) -> Bool, store: ThreadGitActionFeedbackStore, thread: GoatThreadRef) {
         guard !opener(url) else { return }
         let terms = terminology(forChangeRequestURL: url)
-        store.recordFailure(title: "Unable to open \(terms.shortLabel)", description: nil, for: thread)
+        store.recordFailure(title: GoatL10n.sourceText("Unable to open \(terms.shortLabel)"), description: nil, for: thread)
     }
 
     /// RN `openPullRequest ? openPullRequest(url) : tryOpenExternalUrl(url)` (`GitActionProgressOverlay.tsx:43-50`),
@@ -140,6 +140,7 @@ private struct ThreadGitProgressToast: View {
     let openChangeRequest: ((String) -> Bool)?
     let onDismiss: () -> Void
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
 
     private static let radius: CGFloat = 31
@@ -174,7 +175,7 @@ private struct ThreadGitProgressToast: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss message")
+                .accessibilityLabel(GoatL10n.sourceText("Dismiss message", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
         }
         .padding(12)

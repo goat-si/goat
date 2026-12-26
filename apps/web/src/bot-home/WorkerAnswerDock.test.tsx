@@ -51,8 +51,8 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-/** The client wakes its listeners on a timer. */
-const settle = (ms = 40) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+/** The client wakes its listeners on a timer (CARD_PUBLISH_MS = 150ms). */
+const settle = (ms = 200) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
 function open(client: HostClient, key: string, onOpen = vi.fn()) {
   const mounted = mountWithHost(client, <WorkerPanel threadId={key} onBack={vi.fn()} onOpen={onOpen} />);
@@ -163,6 +163,7 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     const { client, transport } = connectedClient(asking("t-same", "approval", "Local ask"));
     const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
     transport.emit({ type: "card_changed", subId: cards.subId, card: asking("t-same", "approval", "Remote ask", { title: "Remote twin", machine: STUDIO }) });
+    await settle();
     const host = open(client, threadKey("t-same", STUDIO));
     act(() => askApproval(feed(transport, "t-same", STUDIO), "t-same"));
     await settle();
@@ -231,6 +232,7 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     const { client, transport } = connectedClient(asking("t-k2", "question", "Where should it go?"));
     const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
     transport.emit({ type: "card_changed", subId: cards.subId, card: makeBotCard("t-main", { status: "needs_you" }) });
+    await settle();
     function Chat() {
       const thread = useThread("t-main");
       return <div data-chat="">{useComposerDock({ threadId: "t-main", openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: false, draft: "", setDraft: () => {} }).drawer}</div>;
@@ -311,6 +313,7 @@ describe("WorkerPanel answers a worker on another machine with the special cards
     // The remote bot's own thread names the bot; this machine's roster must not.
     const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
     transport.emit({ type: "card_changed", subId: cards.subId, card: makeBotCard("t-main", { title: "Studio Bot", machine: STUDIO }) });
+    await settle();
     const host = open(client, threadKey(id, STUDIO));
     const f = feed(transport, id, STUDIO);
     act(() => { f.event(1, { type: "request.opened", requestId: "req-1", runId: null, itemId: null, kind, summary, ...request } as never); f.caughtUp(1); });

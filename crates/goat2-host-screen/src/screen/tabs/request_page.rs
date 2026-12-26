@@ -22,7 +22,15 @@ pub(super) fn page_request(
             ScreenTabRequest::Screenshot {
                 tab_ref: tab_ref.clone(),
                 region: shot.region,
-                format: shot.format,
+                full_page: args.get("fullPage").and_then(Value::as_bool),
+                native_pixels: (args.get("path").is_some()
+                    || shot.detail == crate::screen::image_ingest::ImageDetail::High)
+                    .then_some(true),
+                format: if args.get("path").is_some() {
+                    Some(goat2_contracts::screen_relay::ScreenTabImageFormat::Png)
+                } else {
+                    shot.format
+                },
                 quality: shot.quality,
             }
         }
@@ -337,18 +345,7 @@ pub(super) fn page_request(
             }
         }
         TabMethod::Emulate => match emulate_request(args, tab_ref) {
-            Ok(request) => {
-                match &request {
-                    ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
-                        note_reset(tabs, tab_ref)
-                    }
-                    ScreenTabRequest::Emulate { emulation, .. } => {
-                        note_emulated(tabs, tab_ref, emulation)
-                    }
-                    _ => {}
-                }
-                request
-            }
+            Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
         },
         TabMethod::ClearStorage => match clear_storage_request(args, tab_ref) {
@@ -499,6 +496,21 @@ pub(super) fn page_request(
                     ctx.upload_roots,
                 ) {
                     Ok(staged) => staged,
+                    Err(_)
+                        if super::super::upload_guard::is_outside_upload_folders(
+                            raw_path,
+                            ctx.upload_roots,
+                        ) =>
+                    {
+                        return Err((
+                            refused(
+                                "upload_path_not_allowed",
+                                "This file is outside the folders this thread may upload from: its project folder, its scratch folder and its agent download folder. The home folder itself and personal folders such as Downloads, Desktop and Documents never count as a project folder, even when the thread was opened there. Nothing was sent.",
+                                "If the file is in one of these folders and its path goes through a link (such as /tmp on macOS), pass its real path. Otherwise ask the person to open the thread on the project folder that holds the file, or to upload the file themselves.",
+                            ),
+                            false,
+                        ));
+                    }
                     Err(_) => {
                         return Err((
                             invalid_arg(

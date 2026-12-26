@@ -54,6 +54,8 @@ class WebGLRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly atlas: GlyphAtlas;
   private readonly viewport: WebGLUniformLocation;
+  private readonly buffer: WebGLBuffer;
+  private readonly texture: WebGLTexture;
   private readonly instances = new Float32Array(6 * 8192);
   private count = 0;
   private previous: Paint | null = null;
@@ -75,14 +77,20 @@ class WebGLRenderer {
     const viewport = gl.getUniformLocation(program, "viewport");
     if (!viewport) throw new Error("Terminal viewport unavailable");
     this.viewport = viewport;
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    const buffer = gl.createBuffer();
+    if (!buffer) throw new Error("Terminal vertex buffer unavailable");
+    this.buffer = buffer;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.instances.byteLength, gl.DYNAMIC_DRAW);
     for (let i = 0; i < 2; i++) {
       gl.enableVertexAttribArray(i);
       gl.vertexAttribPointer(i, i === 0 ? 4 : 2, gl.FLOAT, false, 24, i * 16);
       gl.vertexAttribDivisor(i, 1);
     }
-    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    const texture = gl.createTexture();
+    if (!texture) throw new Error("Terminal atlas texture unavailable");
+    this.texture = texture;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, ATLAS_SIZE, ATLAS_SIZE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -91,6 +99,20 @@ class WebGLRenderer {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     if (gl.getError() !== gl.NO_ERROR) throw new Error("Terminal atlas unavailable");
     this.atlas = new GlyphAtlas(gl, this.flush);
+  }
+
+  dispose(): void {
+    this.atlas.clear();
+    this.rows = [];
+    this.hashes = new Int32Array(0);
+    this.previous = null;
+    this.count = 0;
+    if (!this.gl.isContextLost()) {
+      this.gl.bindTexture(this.gl.TEXTURE_2D, null);
+      this.gl.deleteTexture(this.texture);
+      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
+      this.gl.deleteBuffer(this.buffer);
+    }
   }
 
   private readonly emit = (
@@ -187,6 +209,13 @@ class WebGLRenderer {
   }
 }
 
+const renderersByMount = new WeakMap<HTMLElement, TerminalRenderer>();
+
+/** Releases the WebGL2 context and 2048x2048 glyph atlas texture for a hidden terminal mount (Audit #4 P1). */
+export function releaseTerminalWebGL(mount: HTMLElement | null): void {
+  if (mount) renderersByMount.get(mount)?.releaseGpu();
+}
+
 /** The Canvas target keeps pointer capture, metrics and textarea geometry for
  * both backends. Reveal GL only after the complete first draw. */
 export class TerminalRenderer {
@@ -196,6 +225,8 @@ export class TerminalRenderer {
   private gl: WebGL2RenderingContext | null = null;
   private last: Paint | null = null;
   private attempted = false;
+  private unsupported = false;
+  private disposed = false;
   private readonly mount: HTMLElement;
   private readonly repaint: () => void;
   private readonly visible: () => boolean;
@@ -204,11 +235,18 @@ export class TerminalRenderer {
     this.mount = mount;
     this.repaint = repaint;
     this.visible = visible;
+    renderersByMount.set(mount, this);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
+    }
   }
 
   private init(target: HTMLCanvasElement): void {
     this.attempted = true;
-    if (typeof WebGL2RenderingContext === "undefined") return;
+    if (this.unsupported || typeof WebGL2RenderingContext === "undefined") {
+      this.unsupported = true;
+      return;
+    }
     const gpu = document.createElement("canvas");
     const gl = gpu.getContext("webgl2", {
       alpha: true,
@@ -218,10 +256,14 @@ export class TerminalRenderer {
       preserveDrawingBuffer: true,
       failIfMajorPerformanceCaveat: true,
     });
-    if (!gl) return;
+    if (!gl) {
+      this.unsupported = true;
+      return;
+    }
     this.gl = gl;
     if (!supported(gl)) {
-      this.dispose();
+      this.unsupported = true;
+      this.releaseGpu();
       return;
     }
     this.renderer = new WebGLRenderer(gl);
@@ -234,8 +276,11 @@ export class TerminalRenderer {
 
   draw(paint: Paint): void {
     this.last = paint;
+    const wasGpu = paint.context.canvas.style.opacity === "0";
     try {
-      if (!this.attempted) this.init(paint.context.canvas);
+      if (!this.attempted && !this.disposed && !this.unsupported && this.visible()) {
+        this.init(paint.context.canvas);
+      }
       if (this.renderer && this.gpu && this.layer && !this.gl?.isContextLost()) {
         this.renderer.draw(this.gpu, paint);
         this.layer.hidden = false;
@@ -244,13 +289,25 @@ export class TerminalRenderer {
       }
     } catch {
       // A driver can reject a program, allocation or a particular backing size.
-      this.dispose();
+      this.unsupported = true;
+      this.releaseGpu();
     }
-    const switching = paint.context.canvas.style.opacity === "0";
+    const switching = wasGpu || paint.context.canvas.style.opacity === "0";
     if (this.layer) this.layer.hidden = true;
     if (switching) paint.context.canvas.style.opacity = "";
     renderGhosttySnapshot(switching ? { ...paint, forceFull: true } : paint);
   }
+
+  private readonly onVisibilityChange = () => {
+    if (this.disposed) return;
+    if (document.hidden) {
+      this.releaseGpu();
+      return;
+    }
+    if (this.last && this.visible() && !this.renderer && !this.unsupported) {
+      this.repaint();
+    }
+  };
 
   private readonly lost = (event: Event) => {
     event.preventDefault();
@@ -260,24 +317,52 @@ export class TerminalRenderer {
   };
 
   private readonly restored = () => {
-    if (!this.gl) return;
+    if (!this.gl || this.disposed) return;
     try {
       if (supported(this.gl)) this.renderer = new WebGLRenderer(this.gl);
-      else this.dispose();
+      else {
+        this.unsupported = true;
+        this.releaseGpu();
+      }
     } catch {
-      this.dispose();
+      this.unsupported = true;
+      this.releaseGpu();
     }
     this.repaint();
   };
 
-  dispose(): void {
+  /** Releases GPU textures, buffers, canvas backing store, and WebGL context while allowing lazy re-init when visible again. */
+  releaseGpu(): void {
     this.gpu?.removeEventListener("webglcontextlost", this.lost);
     this.gpu?.removeEventListener("webglcontextrestored", this.restored);
+    this.renderer?.dispose();
+    this.renderer = null;
     this.layer?.remove();
     this.layer = null;
+    if (this.gpu) {
+      this.gpu.width = 0;
+      this.gpu.height = 0;
+    }
     this.gl?.getExtension("WEBGL_lose_context")?.loseContext();
     this.gl = null;
-    this.renderer = null;
     this.gpu = null;
+    if (this.last && this.last.context.canvas.style.opacity === "0") {
+      this.last.context.canvas.style.opacity = "";
+    }
+    if (!this.disposed && !this.unsupported) {
+      this.attempted = false;
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
+    if (renderersByMount.get(this.mount) === this) {
+      renderersByMount.delete(this.mount);
+    }
+    this.releaseGpu();
+    this.last = null;
   }
 }

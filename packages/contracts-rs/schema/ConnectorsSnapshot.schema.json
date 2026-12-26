@@ -108,6 +108,7 @@
           "type": "boolean"
         },
         "label": {
+          "description": "The person's own name for the slot, or the account the app named at sign-in. Equal to `id` when\nneither is known.",
           "type": "string"
         },
         "needsSignIn": {
@@ -784,6 +785,37 @@
       ],
       "type": "object"
     },
+    "ConnectorTopic": {
+      "anyOf": [
+        {
+          "enum": [
+            "productivity",
+            "communication",
+            "developer",
+            "design",
+            "device"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ConnectorUnavailableReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "needs_provider_approval",
+            "not_released"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "DeclarativeRecipeKind": {
       "description": "Non-Turing Phase 2 declarative recipe classification (D2=A metadata hook).",
       "enum": [
@@ -1000,6 +1032,10 @@
         "displayName": {
           "type": "string"
         },
+        "featured": {
+          "description": "The host's short list of entries to introduce first.",
+          "type": "boolean"
+        },
         "guidanceNote": {
           "type": [
             "string",
@@ -1011,6 +1047,10 @@
         },
         "macosOnly": {
           "default": false,
+          "type": "boolean"
+        },
+        "managedOauthClient": {
+          "description": "This host signs in with GOAT's own approved OAuth client, so the person needs none even when\n`requires_app_registration` is set. Absent means no.",
           "type": "boolean"
         },
         "oauthSupported": {
@@ -1038,8 +1078,30 @@
         "tier": {
           "$ref": "#/$defs/ConnectorTier"
         },
+        "topic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectorTopic"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent from a host before this field. Clients then list the entry under All only."
+        },
         "transport": {
           "type": "string"
+        },
+        "unavailableReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectorUnavailableReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the entry cannot be connected yet. The host refuses to install it."
         }
       },
       "required": [
@@ -1227,12 +1289,46 @@
       },
       "type": "array"
     },
+    "ownClientIds": {
+      "description": "Catalog ids with `requiresAppRegistration` whose OAuth client is already saved on this host,\nso sign-in can start without the setup form.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "pendingApprovals": {
       "default": [],
       "items": {
         "$ref": "#/$defs/ConnectorApprovalPreview"
       },
       "type": "array"
+    },
+    "recommendedIds": {
+      "description": "Catalog ids suggested from what this host already has connected, best first. Never an entry\nthat is installed or connected. Empty when nothing relevant is connected.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reviewToolDetails": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/ConnectorToolSummary"
+        },
+        "type": "array"
+      },
+      "description": "The same tools with the host's own classification of each.",
+      "type": "object"
+    },
+    "reviewTools": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "description": "The names of the tools each connector in `needs_reconsent` asks to use, so the person sees them\nbefore allowing it. Keyed by connector id. An id is missing when the host has not read the list\nsince it started.",
+      "type": "object"
     },
     "standingGrants": {
       "default": [],

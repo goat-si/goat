@@ -156,6 +156,7 @@ public struct LiveVoiceV2OverlayView: View {
     public let onOpenSystemSettings: (() -> Void)?
     /// Opens a work card's thread and keeps the call. Nil hides the button.
     public let onOpenThread: ((String) -> Void)?
+    private let onAskAgain: (() -> Void)?
 
     @State private var showByokSettings = false
 
@@ -169,7 +170,8 @@ public struct LiveVoiceV2OverlayView: View {
         onDismiss: @escaping () -> Void,
         onEnd: (() -> Void)? = nil,
         onOpenSystemSettings: (() -> Void)? = nil,
-        onOpenThread: ((String) -> Void)? = nil
+        onOpenThread: ((String) -> Void)? = nil,
+        onAskAgain: (() -> Void)? = nil
     ) {
         self.controller = controller
         self.byokViewModel = byokViewModel
@@ -181,6 +183,13 @@ public struct LiveVoiceV2OverlayView: View {
         self.onEnd = onEnd
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onOpenThread = onOpenThread
+        self.onAskAgain = onAskAgain
+    }
+
+    /// A provider that was set up since the notice has not been named yet, so the notice comes first.
+    private func tryAgain() {
+        if let onAskAgain { return onAskAgain() }
+        Task { await controller.retryLastSession(fallbackTarget: target) }
     }
 
     private var t: LiveVoiceL10n { LiveVoiceL10n(locale) }
@@ -245,7 +254,7 @@ public struct LiveVoiceV2OverlayView: View {
     private var headerBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(target.title)
+                Text(target.shownTitle(locale))
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
@@ -388,11 +397,7 @@ public struct LiveVoiceV2OverlayView: View {
             HStack(spacing: 10) {
                 switch cause.recoveryAction {
                 case .retry, .reconnect:
-                    Button(t(cause.recoveryAction == .reconnect ? "Reconnect" : "Try Again")) {
-                        Task {
-                            await controller.retryLastSession(fallbackTarget: target)
-                        }
-                    }
+                    Button(t(cause.recoveryAction == .reconnect ? "Reconnect" : "Try Again")) { tryAgain() }
                     .font(GoatTokens.Typography.pill)
                     .foregroundStyle(palette.primaryForeground.color)
                     .padding(.horizontal, 16)
@@ -426,9 +431,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .buttonStyle(.plain)
 
                     // The computer is asked again, so a key added a moment ago counts.
-                    Button(t("Try Again")) {
-                        Task { await controller.retryLastSession(fallbackTarget: target) }
-                    }
+                    Button(t("Try Again")) { tryAgain() }
                     .font(GoatTokens.Typography.pill)
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 16)
@@ -471,6 +474,9 @@ public struct LiveVoiceV2OverlayView: View {
                         Task { await controller.decideWork(requestID: requestID, approve: approve) }
                     }
                 )
+                if work.state == .needsConfirmation, let id = work.requestID, controller.unsentDecisionIDs.contains(id) {
+                    LiveVoiceUnsentDecisionNote()
+                }
             }
         }
     }

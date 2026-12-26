@@ -16,6 +16,7 @@ import { createHostSecretsStore } from "./secrets/hostAdapter.ts";
 import { OnePasswordAccounts } from "./secrets/OnePasswordAccounts.tsx";
 import { SecretCreatePanel } from "./secrets/SecretCreatePanel.tsx";
 import { SecretRowCard } from "./secrets/SecretRowCard.tsx";
+import { useVaultFenceIsOn, VaultFenceCard } from "./secrets/VaultFenceCard.tsx";
 import { SETTINGS_SECRETS_PATH } from "./SettingsMode.tsx";
 import { PasskeysStatusRow } from "./PasskeysStatusRow.tsx";
 import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
@@ -131,6 +132,7 @@ export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainPro
   const locale = useWebLocale();
   const webT = useWebT();
   const copy = getSecretsCopy(locale);
+  const isFenced = useVaultFenceIsOn() && !remoteVault;
   const hostClient = useOptionalHostClient();
   const searchId = useId();
 
@@ -292,9 +294,9 @@ export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainPro
             <span style={text(13, INK, 600)}>{copy.safetyTitle}</span>
             <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.safetyBody}</p>
           </div>
-          {/* The host vault is storage only: no agent turn, routine or integration reads a saved value yet. */}
+          {/* Agents reach a saved value only through secret.fetch, which the host sends itself. */}
           <div
-            data-secrets-agent-access="unavailable"
+            data-secrets-agent-access="through-goat"
             style={{
               display: "flex",
               flexDirection: "column",
@@ -305,10 +307,11 @@ export function SecretsSettingsMain({ store, machineId }: SecretsSettingsMainPro
             }}
           >
             <StatusPill dot tone="muted" label={copy.agentAccessTitle} />
-            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.agentAccessBody}</p>
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{isFenced ? webT("settings.vaultFence.secretUse") : copy.agentAccessBody}</p>
           </div>
         </section>
 
+        {remoteVault ? null : <VaultFenceCard />}
         {remoteVault ? null : <PasskeysStatusRow />}
         <OnePasswordAccounts />
 

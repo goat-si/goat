@@ -10,6 +10,7 @@
 //! lock, held-input journal); this module wires them to the host and never re-implements them.
 
 pub mod action_outcome;
+pub mod app_names;
 pub mod approvals;
 pub mod audit_lock;
 pub mod audit_log;

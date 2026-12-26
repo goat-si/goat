@@ -15,7 +15,8 @@
 // question / decision accepts cancel (P2-E). Feedback on decline does not reach engines yet: supportsFeedback false.
 // The waiting item is the request's own (a runless engine ask carries it on request.opened) or the item.completed line
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
-// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
+// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item. An approval whose text
+// may not be whole (approvalText.ts) can only be declined.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat2/contracts";
 import { isKnownTurnItem, type CodeCellApprovalMeta, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
 import type {
@@ -26,6 +27,7 @@ import type {
 import { webT } from "../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
+import { askText, textEndsInEngine, textWasCut } from "./approvalText.ts";
 
 export type Goat2OpenRequest = RequestOpened & {
   readonly at?: string;
@@ -160,6 +162,8 @@ const CUA_PERMISSION_TEXT_PATTERN =
 const CUA_HUMAN_PAUSE_PATTERN =
   /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
 const CUA_SUMMARY_APP_PATTERN = /^allow\s+computer\s+use\s+for\s+([^:\n]+?)(?::|\s*$)/i;
+// The title the host writes on its own app card (goat2-host-core cua/desk/approval.rs): it holds the app's name.
+const CUA_HOST_APP_TITLE_PATTERN = /^Allow GOAT to use ([^\n]+)\?$/;
 const CUA_CONTEXT_APP_PATTERN =
   /requested\s+(?:additional\s+)?computer\s+use(?:\s+access)?\s+for\s+apps:\s*([^\n.]+)/i;
 const CUA_APPROVAL_TEXT_PATTERN = /^(?:allow|request(?:ed)?)\s+computer\s+use\b/i;
@@ -167,8 +171,28 @@ const BRING_TO_FRONT_PATTERN = /bring\s+.*to\s+(?:the\s+)?front|bring[_\s-]+to[_
 const SENSITIVE_VERB_PATTERN = /\b(send|buy|purchase|pay|checkout|delete|remove|submit)\b/i;
 const SITE_TARGET_PATTERN = /^https?:\/\/|^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i;
 
+// The description of the same card, from the desk or from computer_use.request, which adds the agent's purpose. A card
+// that says more (an expiry, a single call) does not match and stays as the host wrote it.
+const CUA_HOST_APP_DETAIL_PATTERN =
+  /^GOAT's computer use wants to read and control ([^\n]+) for this conversation\.(?:\nPurpose: ([^\n]+)\n| )Approve: this run only\. Always allow this session: [^\n]+$/;
+
+/** The host's own description in the interface language, with the agent's purpose as it wrote it. */
+function computerUseAppDetail(reason: string): string {
+  const [, app, purpose] = CUA_HOST_APP_DETAIL_PATTERN.exec(reason) ?? [];
+  if (!app) return reason;
+  const detail = webT("cua.approvalDock.appDetail", { app });
+  return purpose ? detail + "\n" + purpose : detail;
+}
+
+/** The app's name on a card: "Finder" from the host's title, else the id the request names. */
+function computerUseAppName(r: Goat2OpenRequest): string {
+  const app = r.computerUseApp?.app?.trim() ?? "";
+  if (!app || !r.requestId.startsWith("cua_")) return app;
+  return CUA_HOST_APP_TITLE_PATTERN.exec(r.summary.trim())?.[1]?.trim() || app;
+}
+
 function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: string; readonly isAppTarget: boolean } | null {
-  const structured = r.computerUseApp?.app?.trim();
+  const structured = computerUseAppName(r);
   if (structured) return { target: structured, isAppTarget: true };
   const fromSummary = CUA_SUMMARY_APP_PATTERN.exec(r.summary.trim())?.[1]?.trim();
   if (fromSummary) return { target: fromSummary, isAppTarget: true };
@@ -184,7 +208,7 @@ function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: strin
   return null;
 }
 
-function knownOptions(
+export function knownOptions(
   options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
   allowed: ReadonlySet<string> = KNOWN_APPROVAL_DECISIONS,
 ): ReadonlyArray<ProviderApprovalOption> {
@@ -266,7 +290,7 @@ function buildComputerUseApprovalMeta(
   },
   inferredTarget?: { readonly target: string; readonly isAppTarget: boolean } | null,
 ): ComputerUseApprovalMeta | null {
-  const appName = r.computerUseApp?.app?.trim() ?? "";
+  const appName = computerUseAppName(r);
   const isCuaKind = CUA_APPROVAL_KINDS.has(a.requestKind);
   const resolvedInferred = inferredTarget === undefined ? extractComputerUseTarget(r) : inferredTarget;
   if (!appName && !isCuaKind && !resolvedInferred) return null;
@@ -306,7 +330,9 @@ function buildComputerUseApprovalMeta(
 
   const detail =
     a.reason && a.reason.trim().length > 0 && a.reason.trim() !== target
-      ? a.reason.trim()
+      ? r.computerUseApp && r.requestId.startsWith("cua_")
+        ? computerUseAppDetail(a.reason.trim())
+        : a.reason.trim()
       : null;
 
   const rawInputMode = (r as { readonly inputMode?: unknown }).inputMode;
@@ -413,6 +439,14 @@ export function dockRequests(
   const handoffRequests = new Map<string, Goat2DockHandoffEntry>();
   const summaryQuestions = new Set<string>();
   const unloaded = new Set<string>();
+
+  // Shown and declinable, never approved: the end of a command can be what matters.
+  const incompleteApproval = (request: Omit<ThreadPendingApproval, "responseCapability" | "options">): ThreadPendingApproval => ({
+    ...request,
+    options: [{ decision: "decline", label: webT("dock.approval.option.decline") }],
+    responseCapability: "live",
+    supportsFeedback: false,
+  });
 
   const notLoaded = (requestId: RuntimeRequestId, createdAt: string, header: string, summary: string) => {
     unloaded.add(requestId);
@@ -525,19 +559,22 @@ export function dockRequests(
               computerUseApprovals.set(r.requestId, cuaMeta);
             }
           }
+          const asked = computerUseApprovals.has(r.requestId) ? { text: r.summary, note: r.context, cut: false } : askText(r.summary, r.context);
+          const shown = { requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: asked.text, ...(asked.note ? { reason: asked.note } : {}) };
+          if (asked.cut) {
+            approvals.push(incompleteApproval({ ...shown, incomplete: "cut" }));
+            continue;
+          }
           approvals.push({
-            requestId,
-            requestKind: "permission" as ProviderRequestKind,
-            createdAt,
-            detail: r.summary,
-            ...(r.context ? { reason: r.context } : {}),
+            ...shown,
             options: codeCellMeta ? defaultSingleCallApprovalOptions() : defaultApprovalOptions(),
             responseCapability: "live",
             supportsFeedback: false,
           });
           continue;
         }
-        notLoaded(requestId, createdAt, webT("dock.approval.header"), r.summary);
+        unloaded.add(r.requestId);
+        approvals.push(incompleteApproval({ requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: r.summary, ...(r.context ? { reason: r.context } : {}), incomplete: "loadable" }));
         continue;
       }
       const permCombined = `${r.summary} ${a.prompt ?? ""} ${a.reason ?? ""}`;
@@ -564,6 +601,16 @@ export function dockRequests(
       if (cuaMeta) {
         computerUseApprovals.set(r.requestId, cuaMeta);
       }
+      // Without a prompt the summary is all that says what is asked. Codex names only the kind there, as the card does.
+      const asked = cuaMeta || a.prompt?.trim() ? null : askText(r.summary, r.context);
+      const askedText = asked ? (asked.text.trim() === a.requestKind ? "" : asked.text.trim()) : a.prompt;
+      const reason = a.reason || asked?.note;
+      const isItemCut = !cuaMeta && [a.prompt, a.reason].some(textWasCut);
+      if (isItemCut || asked?.cut) {
+        const canLoad = isItemCut && r.itemId && ![a.prompt, a.reason].some(textEndsInEngine);
+        approvals.push(incompleteApproval({ requestId, requestKind: a.requestKind as ProviderRequestKind, createdAt, detail: askedText ?? "", ...(reason ? { reason } : {}), incomplete: canLoad ? "loadable" : "cut" }));
+        continue;
+      }
       const codeCellMeta = r.codeCellApproval;
       if (codeCellMeta) {
         codeCellApprovals.set(r.requestId, codeCellMeta);
@@ -578,8 +625,8 @@ export function dockRequests(
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
         createdAt,
-        ...(a.prompt !== undefined ? { detail: a.prompt } : {}),
-        ...(a.reason ? { reason: a.reason } : {}),
+        ...(askedText ? { detail: askedText } : {}),
+        ...(reason ? { reason } : {}),
         // Only decisions this client knows are offered: a newer one is never sent. If the engine offered only newer
         // ones, the person can still dismiss (cancel), never approve something the engine did not offer.
         // Code Mode (`goat_run`) approvals strip session/always decisions so approval applies to 1 call only.

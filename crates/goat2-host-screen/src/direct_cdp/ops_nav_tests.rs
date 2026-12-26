@@ -42,6 +42,28 @@ async fn status(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) -
         .unwrap()
 }
 
+/// A page nobody serves is a failed open, and its tab does not stay behind.
+#[tokio::test]
+async fn opening_a_closed_port_fails_and_leaves_no_tab() {
+    let Some(port) = port_or_skip() else { return };
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let opened = send(
+        &port,
+        json!({"op": "open", "url": format!("http://{closed}/")}),
+    )
+    .await;
+    assert_eq!(
+        serde_json::to_value(&opened).unwrap(),
+        json!({"kind": "unknown", "reason": "navigation_failed"})
+    );
+    let (_, listed) = ok_parts(send(&port, json!({"op": "list_tabs"})).await);
+    assert_eq!(listed.unwrap()["tabs"], json!([]));
+    port.shutdown().await;
+}
+
 /// A slow single-page app commits its document but never fires load: the navigation landed, so it answers ok by
 /// its deadline, and the next navigation runs without an observe first.
 #[tokio::test]

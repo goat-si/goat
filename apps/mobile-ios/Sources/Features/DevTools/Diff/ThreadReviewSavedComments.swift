@@ -54,6 +54,18 @@ enum ThreadReviewSavedComments {
     }
 }
 
+/// The lines a comment is about. The label goes to the agent in English, so it is translated only where it is drawn.
+enum ReviewRangeText {
+    static func shown(_ label: String, locale: Locale = GoatL10n.activeLocale) -> String {
+        if label == "line" { return GoatL10n.sourceText("line", locale: locale) }
+        if let match = label.wholeMatch(of: /(\d+) lines/) { return GoatL10n.sourceText("\(match.1) lines", locale: locale) }
+        if let match = label.wholeMatch(of: /(\S+) to (\S+)/) {
+            return GoatL10n.sourceTextInContext("line range", "\(match.1) to \(match.2)", locale: locale)
+        }
+        return label
+    }
+}
+
 struct ReviewSavedCommentCard: View {
     @Environment(\.goatPalette) private var palette
     let comment: ReviewInlineComment
@@ -71,7 +83,7 @@ struct ReviewSavedCommentCard: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(ThreadReviewSectionL10n.savedComment(comment.rangeLabel, locale: locale))
+            Text(ThreadReviewSectionL10n.savedComment(ReviewRangeText.shown(comment.rangeLabel, locale: locale), locale: locale))
                 .font(GoatTokens.Typography.badge)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .goatTabularDigits()

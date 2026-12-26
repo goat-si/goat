@@ -739,6 +739,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -822,6 +823,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1639,6 +1641,7 @@ async fn queue_promote_to_steer_promotes_pending_input_and_rejects_unknown_id() 
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1969,6 +1972,7 @@ async fn project_delete_requires_single_call_human_confirmation_refuses_bot_thre
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2049,6 +2053,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2118,6 +2123,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2588,6 +2594,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

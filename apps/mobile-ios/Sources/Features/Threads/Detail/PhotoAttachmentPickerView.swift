@@ -12,6 +12,7 @@ import AppKit
 
 /// Horizontal bounded draft strip displaying photo thumbnails, tabular sizes, and unclipped `>= 44pt` remove buttons.
 public struct PhotoAttachmentDraftStripView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     public let state: PhotoAttachmentStripState
     public let onRemove: (String) -> Void
@@ -29,7 +30,7 @@ public struct PhotoAttachmentDraftStripView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let errorMessage = state.lastError?.errorDescription {
+            if let errorMessage = state.lastError?.localizedDescription(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "exclamationmark.circle")
                         .font(.system(size: 13, weight: .medium))
@@ -67,7 +68,7 @@ public struct PhotoAttachmentDraftStripView: View {
                     .buttonStyle(.plain)
                     .padding(.top, 10)
                     .padding(.trailing, 10)
-                    .accessibilityLabel("Preview \(draft.fileName)")
+                    .accessibilityLabel(GoatL10n.sourceText("Preview \(draft.fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 } else {
                     thumbnailFrame(draft)
                         .padding(.top, 10)
@@ -86,7 +87,7 @@ public struct PhotoAttachmentDraftStripView: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(draft.fileName)")
+                .accessibilityLabel(GoatL10n.sourceText("Remove \(draft.fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
 
             Text(draft.sizeLabel)
@@ -161,6 +162,7 @@ private struct PhotoDraftCachedThumbnailView: View {
 
 /// Native `PhotosUI` `PhotosPicker` + camera trigger sheet + bounded draft strip (`PHIL-01..07`).
 public struct PhotoAttachmentPickerView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
@@ -266,7 +268,7 @@ public struct PhotoAttachmentPickerView: View {
             if isProcessing {
                 HStack(spacing: 8) {
                     ProgressView().tint(palette.primary.color)
-                    Text(allowsVideos ? "Preparing media..." : "Optimizing photo...")
+                    Text(allowsVideos ? GoatL10n.sourceText("Preparing media...", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Optimizing photo...", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -322,7 +324,7 @@ public struct PhotoAttachmentPickerView: View {
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            Text(allowsVideos ? "Attach media" : "Attach photos")
+            Text(allowsVideos ? GoatL10n.sourceText("Attach media", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Attach photos", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(GoatTokens.Typography.headerTitle)
                 .foregroundStyle(palette.foreground.color)
 
@@ -344,7 +346,7 @@ public struct PhotoAttachmentPickerView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close photo picker")
+            .accessibilityLabel(GoatL10n.sourceText("Close photo picker", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
     }
 
@@ -353,14 +355,15 @@ public struct PhotoAttachmentPickerView: View {
         let isAtCap = remaining == 0
         let busy = isProcessing
         let librarySubtitle = isAtCap
-            ? "Maximum \(limits.maxAttachments) attachments reached"
-            : "Select up to \(remaining) more"
+            ? GoatL10n.sourceText("Maximum \(limits.maxAttachments) attachments reached", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+            : GoatL10n.sourceText("Select up to \(remaining) more", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         let libraryEnabled = !isAtCap && !busy
         let cameraEnabled = isCameraHardwareAvailable && !isAtCap && !busy
         #if canImport(PhotosUI)
         let pickerFilter: PHPickerFilter = allowsVideos ? .any(of: [.images, .videos]) : .images
         #endif
 
+        let libraryTitle = GoatL10n.sourceText("Photo Library", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         return VStack(spacing: 0) {
             #if canImport(PhotosUI)
             PhotosPicker(
@@ -371,7 +374,7 @@ public struct PhotoAttachmentPickerView: View {
             ) {
                 PhotoAttachmentSourceRowView(
                     symbol: "photo.on.rectangle",
-                    title: "Photo Library",
+                    title: libraryTitle,
                     subtitle: librarySubtitle,
                     isEnabled: libraryEnabled
                 )
@@ -389,8 +392,8 @@ public struct PhotoAttachmentPickerView: View {
             #else
             PhotoAttachmentSourceRowView(
                 symbol: "photo.on.rectangle",
-                title: "Photo Library",
-                subtitle: "Unavailable on this platform",
+                title: libraryTitle,
+                subtitle: GoatL10n.sourceText("Unavailable on this platform", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                 isEnabled: false
             )
             #endif
@@ -403,10 +406,10 @@ public struct PhotoAttachmentPickerView: View {
             } label: {
                 PhotoAttachmentSourceRowView(
                     symbol: "camera",
-                    title: "Take Photo",
+                    title: GoatL10n.sourceText("Take Photo", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                     subtitle: isCameraHardwareAvailable
-                        ? "Capture a new image with the camera"
-                        : "Camera unavailable on this device",
+                        ? GoatL10n.sourceText("Capture a new image with the camera", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                        : GoatL10n.sourceText("Camera unavailable on this device", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                     isEnabled: cameraEnabled
                 )
             }
@@ -419,12 +422,12 @@ public struct PhotoAttachmentPickerView: View {
     private var commitButtonTitle: String {
         let count = totalStagedCount
         if count == 0 {
-            return allowsVideos ? "Attach media" : "Attach photos"
+            return allowsVideos ? GoatL10n.sourceText("Attach media", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Attach photos", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         }
         if !stagedVideos.isEmpty {
-            return count == 1 ? "Attach 1 item" : "Attach \(count) items"
+            return count == 1 ? GoatL10n.sourceText("Attach 1 item", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Attach \(count) items", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         }
-        return count == 1 ? "Attach 1 photo" : "Attach \(count) photos"
+        return count == 1 ? GoatL10n.sourceText("Attach 1 photo", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Attach \(count) photos", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     private func removeVideo(id: String) {

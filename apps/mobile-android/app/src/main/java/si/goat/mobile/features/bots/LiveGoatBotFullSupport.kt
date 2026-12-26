@@ -1,7 +1,13 @@
 package si.goat.mobile.features.bots
 
+import si.goat.mobile.features.threads.RequestResponseCapability
+import si.goat.mobile.features.threads.shownAnswer
+import si.goat.mobile.features.threads.optionAt
+import si.goat.mobile.features.threads.answerValue
+import si.goat.mobile.features.threads.asRequest
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.features.bots.chat.GoatBotActiveWorkItem
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
@@ -77,6 +83,7 @@ internal data class OptimisticBotMessage(
     val text: String,
     val createdAtMs: Long,
     val attachments: List<GoatBotUserAttachment> = emptyList(),
+    val quote: QuotedMessage? = null,
 )
 
 /**
@@ -270,6 +277,8 @@ internal object LiveGoatBotFullSupport {
                                 delivery = if (readAtMs != null) GoatBotDelivery.READ else GoatBotDelivery.SENT,
                                 readTimeLabel = readAtMs?.let { formatBotMessageClock(it) }?.takeIf { it.isNotBlank() },
                                 attachments = userAtts,
+                                quote = item.quote,
+                                hostMessageId = item.hostMessageId,
                             ),
                         )
                     }
@@ -280,7 +289,7 @@ internal object LiveGoatBotFullSupport {
                         projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
                     } else if (isForPerson(item, rawTid)) {
                         GoatBotReplyText.shown(item.body)?.let { shown ->
-                            projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive"))
+                            projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive", hostMessageId = item.hostMessageId))
                         }
                     }
                     for (art in item.artifacts) {
@@ -301,10 +310,9 @@ internal object LiveGoatBotFullSupport {
                     val ask = item.ask
                     val text = ask?.question?.ifBlank { item.body } ?: item.body
                     val options = ask?.options.orEmpty()
-                    val answerIndex = ask?.selectedAnswer?.let { selected ->
-                        options.indexOfFirst { it.equals(selected, ignoreCase = true) }.takeIf { it >= 0 }
-                    }
-                    val answeredText = ask?.selectedAnswer?.takeIf { answerIndex == null && it.isNotBlank() }
+                    val request = ask?.asRequest()
+                    val form = request?.takeIf { it.questions.size > 1 || it.questions.first().run { options.isEmpty() || multiSelect } }
+                    val answer = ask?.shownAnswer()
                     if (text.isNotBlank() || options.isNotEmpty()) {
                         projected.add(
                             GoatBotEntry.Bot(
@@ -313,10 +321,18 @@ internal object LiveGoatBotFullSupport {
                                 createdAtMillis = ts,
                                 tone = GoatBotBotTone.QUESTION,
                                 options = options,
-                                answerIndex = answerIndex,
+                                optionValues = options.indices.map { ask?.optionAt(it)?.answerValue() ?: options[it] },
+                                form = form,
+                                answerIndex = answer?.row,
                                 askId = ask?.askId,
                                 questionId = ask?.questionId,
-                                answeredText = answeredText,
+                                answeredText = answer?.text?.takeIf { answer.row == null },
+                                isOwnAnswer = answer?.isOwnWords != false,
+                                isWithdrawn = ask?.isWithdrawn == true,
+                                allowsOwnAnswer = request?.questions?.first()?.allowCustomAnswer != false,
+                                isAwaited = request?.responseCapability != RequestResponseCapability.NOT_RESUMABLE,
+                                isRequestHere = request?.isItemOnly != true,
+                                questionKey = ask?.takeIf { it.isItemOnly || it.itemOnlyId != null }?.itemId?.let { itemId -> item.runId?.let { "question:$it:$itemId" } },
                             ),
                         )
                     }
@@ -733,6 +749,8 @@ internal object LiveGoatBotFullSupport {
                             createdAtMillis = opt.createdAtMs,
                             delivery = GoatBotDelivery.SENT,
                             attachments = opt.attachments,
+                            quote = opt.quote,
+                            hostMessageId = opt.serverInputId ?: opt.clientRequestId,
                         ),
                     )
                 }

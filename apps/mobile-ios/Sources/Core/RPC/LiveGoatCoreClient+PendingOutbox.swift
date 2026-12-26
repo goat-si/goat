@@ -371,8 +371,9 @@ extension LiveGoatCoreClient {
                 } else {
                     dispatchPayload = rec.payloadJSON
                 }
-
-                let rpcJSON = rec.kind == .offlineApproval
+                let rpcJSON = method == "send_input"
+                    ? try await sendInput(dispatchPayload, requestID: rec.clientRequestID, environmentID: envID)
+                    : rec.kind == .offlineApproval
                     ? try await performCanonicalRPCWithStructuredError(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
                     : try await performCanonicalRPC(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
                 do { try bridge.ackOutboxDelivered(clientRequestID: rec.clientRequestID) } catch { _ = try? bridge.cancelOutbox(entryID: rec.entryID) }
@@ -396,7 +397,8 @@ extension LiveGoatCoreClient {
                 requeueAborted(rec, dispatchGeneration: dispatchGeneration, reason: "Outbox dispatch cancelled before delivery ack")
                 return false
             } catch {
-                let errorMessage = GoatCoreError.userFacingMessage(for: error)
+                // The outbox keeps this text, so it is saved in English and translated where it is shown.
+                let errorMessage = GoatCoreError.userFacingMessage(for: error, locale: Locale(identifier: "en"))
                 let permanent = rec.kind == .offlineApproval ? Self.isApprovalRefusal(error) : Self.isPermanentOutboxDrainError(error)
                 GoatCoreLog.warning("drainPendingOutbox entry=\(rec.entryID) failed permanent=\(permanent) env=\(envID): \(error)")
                 if let failureBridge {
@@ -589,16 +591,18 @@ extension NativeOutboxEntryRecord {
         case "Attachment upload failed. Retry to send this message.": return .uploadRetryExhausted
         case "socket reconnected before delivery ack", "in-flight delivery lease expired before ack",
              "Environment disconnected before delivery ack": return .deliveryUncertain
-        default: return .serverReason(r)
+        default: return .serverReason(GoatCoreErrorText.shown(r))
         }
     }
     fileprivate func pendingCreation(messageID: String, projects: [LiveProjectDetail]) throws -> NewTaskPendingCreation {
-        guard let p = LiveGoatCoreClientProjections.parseJSONObject(payloadJSON), !scopeID.isEmpty else { throw GoatCoreError.rpcFailure(message: "Could not read a pending new thread.") }
+        guard let p = LiveGoatCoreClientProjections.parseJSONObject(payloadJSON), !scopeID.isEmpty else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not read a pending new thread.")) }
         let delivery: OutboxEntryStatus = switch status {
-        case "queued", "retry_scheduled": .queued; case "sending", "in_flight": .sending; case "failed", "failed_permanent": .failed(lastError ?? "")
+        case "queued", "retry_scheduled": .queued; case "sending", "in_flight": .sending; case "failed", "failed_permanent": .failed(GoatCoreErrorText.shown(lastError ?? ""))
         default: throw GoatCoreError.rpcFailure(message: "Unknown pending thread delivery state.")
         }
-        let ws = p["workspaceStrategy"] as? [String: Any], pid = p["projectId"] as? String ?? newTaskNoProjectStartLocationID
+        let ws = p["workspaceStrategy"] as? [String: Any]
+        // A task in a folder is queued with the folder alone.
+        let pid = p["projectId"] as? String ?? (p["cwd"] as? String).map(newTaskFolderStartLocationID(path:)) ?? newTaskNoProjectStartLocationID
         return NewTaskPendingCreation(
             messageId: messageID, outboxEntryID: entryID, threadRef: GoatThreadRef(environmentId: environmentID, threadId: scopeID),
             environmentId: environmentID, projectId: pid, projectTitle: projects.first { $0.id == pid }?.title, cwd: p["cwd"] as? String,

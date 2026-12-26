@@ -141,7 +141,7 @@ public final class VoiceInputViewModel {
                 clearSessionCallbacks()
                 state = VoiceInputState(
                     phase: .error,
-                    errorMessage: "This draft is no longer available.",
+                    errorMessage: GoatL10n.sourceText("This draft is no longer available."),
                     errorAction: .retry
                 )
                 return
@@ -177,7 +177,7 @@ public final class VoiceInputViewModel {
             capturedDraft = nil
             state = VoiceInputState(
                 phase: .permissionDenied,
-                errorMessage: permission.reason ?? "Microphone access is required for voice input.",
+                errorMessage: permission.reason ?? GoatL10n.sourceText("Microphone access is required for voice input."),
                 errorAction: permission.canAskAgain ? .retry : .openSettings
             )
             return
@@ -211,7 +211,7 @@ public final class VoiceInputViewModel {
                     capturedDraft = nil
                     state = VoiceInputState(
                         phase: .error,
-                        errorMessage: "This draft is no longer available.",
+                        errorMessage: GoatL10n.sourceText("This draft is no longer available."),
                         errorAction: .retry
                     )
                     return
@@ -260,7 +260,7 @@ public final class VoiceInputViewModel {
             activeRecordingSessionID = nil
             state = VoiceInputState(
                 phase: .error,
-                errorMessage: "Could not start voice recording.",
+                errorMessage: GoatL10n.sourceText("Could not start voice recording."),
                 errorAction: .retry
             )
         }
@@ -297,7 +297,7 @@ public final class VoiceInputViewModel {
             return nil
         }
         guard let audioURL else {
-            await handleRecordingInterruption(sessionID: sessionID, message: "Voice recording was interrupted.")
+            await handleRecordingInterruption(sessionID: sessionID)
             return nil
         }
         return await finishRecording(
@@ -316,7 +316,7 @@ public final class VoiceInputViewModel {
             if successfully {
                 _ = await handleRecorderDidFinish(audioURL: audioURL, sessionID: sessionID)
             } else {
-                await handleRecordingInterruption(sessionID: sessionID, message: "Voice recording was interrupted.")
+                await handleRecordingInterruption(sessionID: sessionID)
             }
         case .encodeError(let sessionID, let message):
             guard sessionID == activeRecordingSessionID else { return }
@@ -327,9 +327,10 @@ public final class VoiceInputViewModel {
     /// Handles an audio session interruption while recording.
     public func handleRecordingInterruption(
         sessionID: UUID? = nil,
-        message: String = "Voice recording was interrupted."
+        message: String? = nil
     ) async {
         guard state.phase == .recording else { return }
+        let message = message ?? GoatL10n.sourceText("Voice recording was interrupted.")
         if let sessionID, sessionID != activeRecordingSessionID {
             return
         }
@@ -421,12 +422,12 @@ public final class VoiceInputViewModel {
             resetMetering()
             state = VoiceInputState(
                 phase: .error,
-                errorMessage: "Voice input stopped when the app moved to the background.",
+                errorMessage: GoatL10n.sourceText("Voice input stopped when the app moved to the background."),
                 errorAction: .retry
             )
             await releaseOwnedRecorderIfStillOwner(previousToken)
         case .recording:
-            await handleRecordingInterruption(message: "Voice recording was interrupted.")
+            await handleRecordingInterruption()
         case .idle, .transcribing, .cancelled, .permissionDenied, .error:
             break
         }
@@ -517,7 +518,7 @@ public final class VoiceInputViewModel {
                 capturedDraft = nil
                 state = VoiceInputState(
                     phase: .error,
-                    errorMessage: "Could not finish voice recording.",
+                    errorMessage: GoatL10n.sourceText("Could not finish voice recording."),
                     errorAction: .retry
                 )
                 return nil
@@ -555,14 +556,14 @@ public final class VoiceInputViewModel {
                 case .stale:
                     state = VoiceInputState(
                         phase: .error,
-                        errorMessage: "The draft changed while voice input was running. The transcript was not added.",
+                        errorMessage: GoatL10n.sourceText("The draft changed while voice input was running. The transcript was not added."),
                         errorAction: .retry
                     )
                     return nil
                 case .empty:
                     state = VoiceInputState(
                         phase: .error,
-                        errorMessage: "No speech was detected.",
+                        errorMessage: GoatL10n.sourceText("No speech was detected."),
                         errorAction: .retry
                     )
                     return nil
@@ -581,7 +582,7 @@ public final class VoiceInputViewModel {
             guard !trimmedTranscript.isEmpty else {
                 state = VoiceInputState(
                     phase: .error,
-                    errorMessage: "No speech was detected.",
+                    errorMessage: GoatL10n.sourceText("No speech was detected."),
                     errorAction: .retry
                 )
                 return nil
@@ -615,7 +616,7 @@ public final class VoiceInputViewModel {
             capturedDraft = nil
             state = VoiceInputState(
                 phase: .error,
-                errorMessage: "Could not transcribe this recording.",
+                errorMessage: GoatL10n.sourceText("Could not transcribe this recording."),
                 errorAction: .retry
             )
             return nil

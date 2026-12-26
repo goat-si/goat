@@ -4303,6 +4303,22 @@
         {
           "properties": {
             "action": {
+              "const": "list_bot_rooms",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/BotRooms"
+            }
+          },
+          "required": [
+            "action",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
               "const": "join_thread",
               "type": "string"
             },
@@ -5290,6 +5306,56 @@
         "member"
       ],
       "type": "string"
+    },
+    "BotRoom": {
+      "description": "One conversation several bots share, as `list_bot_rooms` returns it. It holds no title, preview or\nread state: the owner thread`s card already carries them (`title`, `latestAnswerExcerpt`,\n`updatedAt`, `unread`).",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "botIds": {
+          "description": "Two or more different bots with an active membership. The owner thread`s bot comes first\nwhen it has one, then the others in the order they joined.",
+          "items": {
+            "$ref": "#/$defs/BotId"
+          },
+          "type": "array"
+        },
+        "lastEventAt": {
+          "description": "RFC 3339 time of the board`s last event.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownerThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "boardId",
+        "ownerThreadId",
+        "botIds"
+      ],
+      "type": "object"
+    },
+    "BotRooms": {
+      "description": "Answer to `list_bot_rooms`: the most recently active conversation first.",
+      "properties": {
+        "rooms": {
+          "items": {
+            "$ref": "#/$defs/BotRoom"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "More than [super::BOT_ROOMS_LIST_MAX] conversations matched and the oldest were left out.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rooms"
+      ],
+      "type": "object"
     },
     "BotSessionCapabilities": {
       "description": "Personal resources available within a bot session.",
@@ -18249,6 +18315,17 @@
           ],
           "description": "`send_input.modelOverride`: this input's reply runs on that model, alone in its run."
         },
+        "quotedMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotedMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message this input quotes. The host gives the model its whole text at delivery; `text` stays what the\nperson wrote. Absent on inputs without a quote."
+        },
         "requestHash": {
           "description": "Keyed digest of canonical source, target and requested run arguments.",
           "pattern": "^[0-9a-f]{64}$",
@@ -31181,6 +31258,17 @@
           ],
           "description": "Copied from `input.accepted.modelOverride` and kept with the entry like the sender note."
         },
+        "quotedMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotedMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message this input quotes. The host gives the model its whole text at delivery; `text` stays what the\nperson wrote. Absent on inputs without a quote."
+        },
         "senderThreadId": {
           "$ref": "#/$defs/ThreadId"
         },
@@ -31225,6 +31313,89 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "QuoteAuthorKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "bot",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "QuotedMessage": {
+      "description": "A quoted message. Text limits count Unicode scalar values.",
+      "properties": {
+        "authorBotId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAuthorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authorLabel": {
+          "description": "The author's name when the message was quoted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "excerpt": {
+          "description": "Plain text for the quote block, at most [QUOTE_EXCERPT_MAX_CHARS].",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "The host's own id of the original: an `inputId`, an assistant `messageId` or item `id`, or\n`notify:<seq>` for a `user.notified` line. Absent when the original can no longer be named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectedText": {
+          "description": "The part the person selected, when they quoted a part. At most [QUOTE_SELECTION_MAX_CHARS].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMachineId": {
+          "description": "The machine [QuotedMessage::source_thread_id] is on, when it is not the receiving host. Thread\nids are unique per machine only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread the original is in, when it is not the thread this input goes to."
+        }
+      },
+      "required": [
+        "excerpt"
+      ],
       "type": "object"
     },
     "ReadMarkFailure": {
@@ -33499,6 +33670,11 @@
         },
         "title": {
           "type": "string"
+        },
+        "waitedMs": {
+          "description": "The part of duration_ms the cell spent waiting for other cells.",
+          "format": "double",
+          "type": "number"
         }
       },
       "type": "object"
@@ -33644,6 +33820,9 @@
         "colorScheme": {
           "$ref": "#/$defs/ScreenTabColorScheme"
         },
+        "javaScriptEnabled": {
+          "type": "boolean"
+        },
         "latencyMs": {
           "format": "uint32",
           "maximum": 10000,
@@ -33669,6 +33848,7 @@
         "colorScheme",
         "reducedMotion",
         "offline",
+        "javaScriptEnabled",
         "latencyMs",
         "reset"
       ],
@@ -34444,6 +34624,12 @@
           "properties": {
             "format": {
               "$ref": "#/$defs/ScreenTabImageFormat"
+            },
+            "fullPage": {
+              "type": "boolean"
+            },
+            "nativePixels": {
+              "type": "boolean"
             },
             "op": {
               "const": "screenshot",
@@ -44457,6 +44643,53 @@
       ],
       "type": "object"
     },
+    "VaultFenceGap": {
+      "additionalProperties": false,
+      "description": "A session whose fence does not hold in full.",
+      "properties": {
+        "message": {
+          "description": "Why, for a person.",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "message"
+      ],
+      "type": "object"
+    },
+    "VaultFenceHostStatus": {
+      "additionalProperties": false,
+      "description": "Sent only by a host on which the fence can be turned on.",
+      "properties": {
+        "enforced": {
+          "description": "Running sessions whose fence holds in full now. Always 0 while the setting is off.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notEnforced": {
+          "description": "Other sessions that run while the setting is on, at most 32.",
+          "items": {
+            "$ref": "#/$defs/VaultFenceGap"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "enforced"
+      ],
+      "type": "object"
+    },
     "VaultSkipReason": {
       "anyOf": [
         {
@@ -46733,6 +46966,10 @@
           "description": "The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.",
           "type": "boolean"
         },
+        "quotedReply": {
+          "description": "This host takes `send_input.quotedMessage` and `rewind_branch.editedInputId`\n([crate::QUOTED_REPLY_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
+        },
         "readAttended": {
           "description": "This host takes `attended` on mark_read and mark_read_many. A client leaves the member out for a host\nwithout this field. Omitted when false.",
           "type": "boolean"
@@ -46969,6 +47206,10 @@
         "type": {
           "const": "host_status",
           "type": "string"
+        },
+        "vaultFence": {
+          "$ref": "#/$defs/VaultFenceHostStatus",
+          "description": "The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on."
         },
         "vcsLiveStatus": {
           "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",

@@ -47,7 +47,7 @@ extension GoatBotFullViewModel {
         chats = target.chats
         chatID = target.chats.first?.id
         machineLabel = target.machineName
-        if composerText.isEmpty { showStoredDraft() }
+        if composerText.isEmpty, composerQuote == nil { showStoredDraft() }
     }
 
     /// Cancels active start, load, stream, home, and sync-retry tasks (wired to `GoatBotChatView.onDisappear`).
@@ -62,6 +62,7 @@ extension GoatBotFullViewModel {
         syncObserverTask?.cancel()
         syncTimeoutTask?.cancel()
         visitTask?.cancel()
+        connectionTask?.cancel()
         startTask = nil
         loadTask = nil
         streamTask = nil
@@ -69,6 +70,7 @@ extension GoatBotFullViewModel {
         syncObserverTask = nil
         syncTimeoutTask = nil
         visitTask = nil
+        connectionTask = nil
         if loadPhase == .loading && rows.isEmpty {
             awaitingSync = false
             loadPhase = .idle
@@ -476,7 +478,7 @@ extension GoatBotFullViewModel {
                 GoatBotHomeWorkItem.ActivityEntry(
                     id: child.id,
                     text: BotL10n.threadTitle(child.title, GoatL10n.activeLocale),
-                    actorLabel: child.machineName.isEmpty ? "Bot" : child.machineName,
+                    actorLabel: child.machineName.isEmpty ? GoatL10n.sourceText("Bot") : child.machineName,
                     at: child.updatedAt
                 )
             }

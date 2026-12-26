@@ -1,0 +1,19 @@
+{
+  "settings.vaultFence.change.claude": "Claude ignore les hooks et les serveurs MCP d’un projet.",
+  "settings.vaultFence.change.files": "Ils ne peuvent pas modifier les fichiers de démarrage du shell, les programmes que GOAT exécute, ni les scripts nommés dans les réglages de Claude et de Codex. Sous Linux, ils peuvent encore créer un fichier manquant.",
+  "settings.vaultFence.change.mcp": "Les serveurs MCP des réglages de GOAT s’exécutent toujours derrière la barrière, même dans les sessions qui n’y sont pas.",
+  "settings.vaultFence.change.restart": "Après l’activation ou la désactivation, une session en cours redémarre avant son prochain tour.",
+  "settings.vaultFence.change.scripts": "Quand un script nommé dans les réglages de Claude ou de Codex est nouveau ou déplacé, ces sessions ne démarrent plus tant que vous n’avez pas désactivé puis réactivé la barrière.",
+  "settings.vaultFence.change.signIns": "Ils ne peuvent pas utiliser les connexions du trousseau du système, par exemple celles de git et gh.",
+  "settings.vaultFence.change.tools": "Les agents derrière la barrière ne peuvent pas contrôler des apps ou des téléphones, ouvrir les terminaux de GOAT, utiliser Docker ni travailler sur d’autres machines.",
+  "settings.vaultFence.change.unfenced": "Les autres fournisseurs et les autres modes d’accès s’exécutent sans la barrière.",
+  "settings.vaultFence.change.updates": "GOAT ne met pas à jour les outils installés avec Homebrew ou bun, ni la plupart de ceux qui se mettent à jour eux-mêmes. Mettez-les à jour dans un terminal.",
+  "settings.vaultFence.changes": "Ce qui change quand elle est activée",
+  "settings.vaultFence.description": "Les sessions Codex en accès complet ne peuvent pas lire le dossier de données de GOAT. Quand la barrière tient entièrement, elles utilisent les secrets enregistrés sans vous demander à chaque fois.",
+  "settings.vaultFence.enforced": "Sessions dont la barrière tient entièrement : {count}",
+  "settings.vaultFence.gaps": "GOAT demande avant que ces sessions utilisent un secret",
+  "settings.vaultFence.limit": "Les sessions sans la barrière, comme Claude sur macOS, peuvent toujours lire vos secrets enregistrés. Si l’une d’elles exécute un fichier modifié par un agent derrière la barrière, par exemple dans un projet, ce fichier peut aussi les lire.",
+  "settings.vaultFence.saveFailed": "La barrière Vault n’a pas été modifiée. Réessayez.",
+  "settings.vaultFence.secretUse": "Un agent peut demander à GOAT d’utiliser un secret dans une requête web. GOAT ne montre pas la valeur à l’agent et vous demande d’abord, sauf si la barrière de la session tient entièrement.",
+  "settings.vaultFence.title": "Barrière Vault"
+}

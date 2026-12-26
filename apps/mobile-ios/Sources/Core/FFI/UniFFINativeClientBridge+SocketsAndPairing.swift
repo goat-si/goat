@@ -201,7 +201,9 @@ extension UniFFINativeClientBridge {
     private static func mapNativeClientError(_ error: any Error) -> any Error {
         if error is GoatCoreError || error is CancellationError { return error }
         if GoatCoreError.isTransportBackpressure(error) { return GoatCoreError.transportBackpressure }
-        return GoatCoreError.rpcFailure(message: GoatCoreError.userFacingMessage(for: error))
+        // English, because other code sorts these errors by its words. Korean was always made here.
+        let locale = GoatL10n.isKoreanLocale() ? GoatL10n.activeLocale : Locale(identifier: "en")
+        return GoatCoreError.rpcFailure(message: GoatCoreError.userFacingMessage(for: error, locale: locale))
     }
 
     /// Delegates through R-18A `NativeClientHandle::send_text` for transparent auto-GSB1 S0 framing.

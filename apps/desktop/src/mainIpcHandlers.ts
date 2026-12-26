@@ -11,7 +11,6 @@ import {
   validateOpenFilePath,
   type DesktopRendererDeepLink,
 } from "./app/deepLinks.ts";
-import { createAuthFlowActivationTracker, evaluateAuthCallbackGate } from "./app/oauthCallbackGate.ts";
 import { setDesktopUiStrings } from "./i18n/desktopText.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import type { NotificationIpcMain } from "./notifications/desktopNotificationIpc.ts";
@@ -310,11 +309,15 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     return b.externalLauncher().getAvailableEditors();
   };
 
-  const authFlowActivation = createAuthFlowActivationTracker();
+  let authFlowActivation: ReturnType<Subsystems["createAuthFlowActivationTracker"]> | undefined;
   const openExternalIpc = async (event: Electron.IpcMainInvokeEvent, url: unknown): Promise<boolean> => {
     if (!b.trustedInvoke(event)) return false;
+    const senderFrameUrl = event.senderFrame?.url;
     const opened = await b.openExternalIfSafe(url);
-    if (opened) authFlowActivation.markActivated();
+    if (opened && b.subsystemsInstalled() && b.lazy().isVerifiedOAuthStartUrl(url)) {
+      authFlowActivation ??= b.lazy().createAuthFlowActivationTracker();
+      authFlowActivation.markActivated(senderFrameUrl);
+    }
     return opened;
   };
 
@@ -524,19 +527,22 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       return true;
     }
     if (classified.kind === "oauth_callback") {
+      const act = authFlowActivation?.consumeActivation();
+      if (!act?.active || !b.subsystemsInstalled()) { b.log("oauth refused: missing_user_activation"); return false; }
       const win = b.mainWindow();
-      const gate = evaluateAuthCallbackGate({
+      const live = win !== undefined && !win.isDestroyed() && !win.webContents.isDestroyed() && b.windowLoader().isLoaded(win);
+      const gate = b.lazy().evaluateAuthCallbackGate({
         callbackUrl: classified.url,
         applicationUrl: b.applicationUrl,
-        senderFrameUrl: (win && !win.isDestroyed() ? win.webContents.mainFrame.url : "") || b.applicationUrl,
+        senderFrameUrl: live ? win.webContents.mainFrame?.url : act.armedSenderUrl,
         isMainFrame: true,
-        hasUserActivation: authFlowActivation.consumeIfActive() || win === undefined || !b.windowLoader().isLoaded(win),
+        hasUserActivation: act.active,
       });
       if (!gate.allowed) { b.log(`oauth refused: ${gate.reason}`); return false; }
       const targetUrl = buildOAuthCallbackAppUrl(classified, b.applicationUrl);
       return targetUrl !== null && openAppLink(targetUrl);
     }
-    return openAppLink(classified.url);
+    return false;
   }
 
   /**

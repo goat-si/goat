@@ -1,7 +1,10 @@
 //! `goat_describe` (`surface.describe`) discovery, TF-IDF ranking, Levenshtein suggestions,
 //! caller availability, coverage metadata, and host-bound pagination cursors.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -90,7 +93,7 @@ impl Switches {
         host: &dyn crate::api::McpHost,
         caller: Option<&api::Caller>,
     ) -> Self {
-        let media = super::media_gen::MediaToolGate::resolve_for_host(host).await;
+        let media = resolve_media_gate_cached(host).await;
         Self::with_media(host, caller, media).await
     }
 
@@ -122,6 +125,198 @@ impl Switches {
             screen_tools: host.screen_tools_enabled().await,
         }
     }
+}
+
+/// Short TTL for `Switches::resolve`'s per-`data_dir` media gate cache (`LiveProbeCache` already
+/// absorbs slow CLI probes for 15s, so 3s avoids per-`goat_describe` vault/prefs/probe churn
+/// while keeping CLI auth state fresh).
+const MEDIA_GATE_CACHE_TTL: Duration = Duration::from_secs(3);
+const MAX_MEDIA_GATE_CACHE_DIRS: usize = 16;
+
+const MEDIA_ALLOWLISTED_ENV_VARS: [&str; 6] = [
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "XAI_API_KEY",
+    "VERTEX_AI_ACCESS_TOKEN",
+    "VERTEX_AI_PROJECT",
+    "VERTEX_AI_LOCATION",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        ino: std::os::unix::fs::MetadataExt::ino(&meta),
+    })
+}
+
+fn collect_dir_stamps(
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    exclude_name: Option<&str>,
+    out: &mut Vec<(String, Option<FileStamp>)>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if exclude_name.is_some_and(|skip| skip == name) {
+            continue;
+        }
+        let path = entry.path();
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if let Ok(ft) = entry.file_type()
+            && ft.is_dir()
+            && depth > 0
+        {
+            collect_dir_stamps(&path, &rel, depth - 1, None, out);
+        } else {
+            out.push((rel, file_stamp(&path)));
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MediaGateFingerprint {
+    env_present: [bool; 6],
+    prefs: Option<FileStamp>,
+    secrets: Vec<(String, Option<FileStamp>)>,
+    auth: Vec<(String, Option<FileStamp>)>,
+}
+
+fn media_gate_fingerprint(data_dir: &Path) -> MediaGateFingerprint {
+    let env_present = MEDIA_ALLOWLISTED_ENV_VARS.map(|name| {
+        std::env::var(name)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    });
+    let prefs = file_stamp(&data_dir.join("media-gen").join("provider-prefs.json"));
+    let mut secrets = Vec::new();
+    collect_dir_stamps(
+        &data_dir.join("secrets"),
+        "",
+        0,
+        Some("vault.lock"),
+        &mut secrets,
+    );
+    secrets.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut auth = Vec::new();
+    collect_dir_stamps(&data_dir.join("auth"), "", 2, None, &mut auth);
+    auth.sort_by(|a, b| a.0.cmp(&b.0));
+    MediaGateFingerprint {
+        env_present,
+        prefs,
+        secrets,
+        auth,
+    }
+}
+
+struct CachedMediaGate {
+    fingerprint: MediaGateFingerprint,
+    fetched_at: Instant,
+    gate: super::media_gen::MediaToolGate,
+}
+
+#[derive(Default)]
+struct MediaGateSlot {
+    gate_lock: tokio::sync::Mutex<()>,
+    cached: Mutex<Option<CachedMediaGate>>,
+}
+
+static MEDIA_GATE_CACHE: LazyLock<Mutex<HashMap<PathBuf, Arc<MediaGateSlot>>>> =
+    LazyLock::new(Mutex::default);
+
+#[cfg(test)]
+fn clear_media_gate_cache_for_dir(dir: &Path) {
+    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    MEDIA_GATE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&key);
+}
+
+fn media_gate_slot(key: &Path) -> Arc<MediaGateSlot> {
+    let mut cache = MEDIA_GATE_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = cache.get(key) {
+        return Arc::clone(slot);
+    }
+    if cache.len() >= MAX_MEDIA_GATE_CACHE_DIRS {
+        cache.retain(|_, slot| {
+            Arc::strong_count(slot) > 1
+                || slot
+                    .cached
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|c| c.fetched_at.elapsed() < MEDIA_GATE_CACHE_TTL)
+        });
+        if cache.len() >= MAX_MEDIA_GATE_CACHE_DIRS {
+            cache.clear();
+        }
+    }
+    Arc::clone(cache.entry(key.to_owned()).or_default())
+}
+
+async fn resolve_media_gate_cached(
+    host: &dyn crate::api::McpHost,
+) -> super::media_gen::MediaToolGate {
+    let (Some(assets), Some(data_dir)) = (host.asset_service(), host.data_dir()) else {
+        return super::media_gen::MediaToolGate::empty();
+    };
+    let key = std::fs::canonicalize(&data_dir).unwrap_or_else(|_| data_dir.clone());
+    let fp = media_gate_fingerprint(&key);
+    let slot = media_gate_slot(&key);
+    if let Some(hit) = slot
+        .cached
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|c| c.fingerprint == fp && c.fetched_at.elapsed() < MEDIA_GATE_CACHE_TTL)
+    {
+        return hit.gate.clone();
+    }
+    let _guard = slot.gate_lock.lock().await;
+    let fp = media_gate_fingerprint(&key);
+    if let Some(hit) = slot
+        .cached
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|c| c.fingerprint == fp && c.fetched_at.elapsed() < MEDIA_GATE_CACHE_TTL)
+    {
+        return hit.gate.clone();
+    }
+    let caps = goat2_host_media_gen::MediaGenService::new(assets, data_dir)
+        .capabilities_live()
+        .await;
+    let gate = super::media_gen::MediaToolGate::from_capabilities(&caps);
+    *slot
+        .cached
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedMediaGate {
+        fingerprint: fp,
+        fetched_at: Instant::now(),
+        gate: gate.clone(),
+    });
+    gate
 }
 
 mod discovery;

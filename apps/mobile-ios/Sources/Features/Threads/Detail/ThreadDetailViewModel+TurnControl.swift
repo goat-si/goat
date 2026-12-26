@@ -135,12 +135,12 @@ extension ThreadDetailViewModel {
     public func refreshFromPull() async {
         let request = opening.beginRequest(announcesSync: true)
         defer { opening.endRequest(request) }
-        syncSocketStatus()
+        syncSocketStatus(readsAgain: false)
         if let live = Self.readyLiveClient(client) {
             if live.threadSocketStatus(threadID: threadID, machineID: machineID) == .down { opening.setReconnecting(true) }
             await live.recoverThreadConnection(threadID: threadID, machineID: machineID)
             opening.setReconnecting(false)
-            syncSocketStatus()
+            syncSocketStatus(readsAgain: false)
         }
         if isDetailLoaded { await refreshInPlace(afterSave: false, isAsked: true) } else { await load() }
     }

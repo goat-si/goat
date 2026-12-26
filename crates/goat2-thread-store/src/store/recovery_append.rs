@@ -8,28 +8,53 @@ impl Store {
     /// syncs every batch before anything is published or the call returns. `item.completed` must
     /// carry a finished item (terminal status, not streaming).
     pub fn append(&self, id: &ThreadId, mut events: Vec<LogEvent>) -> Result<Appended> {
-        let entry = self
-            .slot(id)
-            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        // Tool output is read through the redaction rules before the thread's lock is taken.
-        blob::seal_tool_outputs(&mut events);
-        let mut slot = lock(&entry);
-        self.ensure_ready(&mut slot)?;
-        for event in &events {
-            if matches!(event, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)) {
-                return Err(StoreError::InvalidEvent(format!(
-                    "{} lines are written by the store",
-                    event.type_tag()
-                )));
+        crate::off_async_workers(|| {
+            let entry = self
+                .slot(id)
+                .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+            // Tool output is read through the redaction rules before the thread's lock is taken.
+            blob::seal_tool_outputs(&mut events);
+            let mut slot = lock(&entry);
+            self.ensure_ready(&mut slot)?;
+            for event in &events {
+                if matches!(event, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)) {
+                    return Err(StoreError::InvalidEvent(format!(
+                        "{} lines are written by the store",
+                        event.type_tag()
+                    )));
+                }
             }
-        }
-        let out = self.append_locked(&mut slot, events)?;
-        let plan = self.compaction_plan(&mut slot);
-        drop(slot);
-        if let Some(plan) = plan {
-            self.schedule_compaction(id, &entry, plan);
-        }
-        Ok(out)
+            let out = self.append_locked(&mut slot, events)?;
+            let plan = self.compaction_plan(&mut slot);
+            drop(slot);
+            if let Some(plan) = plan {
+                self.schedule_compaction(id, &entry, plan);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Async counterpart to [Self::append] that runs tool-output sealing, slot locking, disk/SQLite
+    /// writes, and `fsync` on `tokio::task::spawn_blocking` so Tokio async workers are never
+    /// blocked (including on `current_thread` runtimes).
+    ///
+    /// Concurrency contract: concurrent calls serialize per thread on the store's slot mutex
+    /// (preserving seq monotonicity and atomicity), without an async FIFO queue ahead of
+    /// `spawn_blocking`. Callers that require strict async FIFO publication ordering across
+    /// concurrent tasks should use `Host::append_async`.
+    pub async fn append_async(
+        self: &Arc<Self>,
+        id: ThreadId,
+        events: Vec<LogEvent>,
+    ) -> Result<Appended> {
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || store.append(&id, events))
+            .await
+            .map_err(|err| {
+                StoreError::Io(std::io::Error::other(format!(
+                    "store append blocking task failed: {err}"
+                )))
+            })?
     }
 
     /// [Store::append] for history recorded elsewhere (the GOAT 1 importer, #5518): every line of
@@ -42,36 +67,38 @@ impl Store {
         mut events: Vec<LogEvent>,
         at: &str,
     ) -> Result<Appended> {
-        let (at, instant) = line_time(at)?;
-        let entry = self
-            .slot(id)
-            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        blob::seal_tool_outputs(&mut events);
-        let mut slot = lock(&entry);
-        self.ensure_ready(&mut slot)?;
-        for event in &events {
-            if matches!(event, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)) {
+        crate::off_async_workers(|| {
+            let (at, instant) = line_time(at)?;
+            let entry = self
+                .slot(id)
+                .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+            blob::seal_tool_outputs(&mut events);
+            let mut slot = lock(&entry);
+            self.ensure_ready(&mut slot)?;
+            for event in &events {
+                if matches!(event, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)) {
+                    return Err(StoreError::InvalidEvent(format!(
+                        "{} lines are written by the store",
+                        event.type_tag()
+                    )));
+                }
+            }
+            if let Ok((_, last)) = line_time(&slot.card.updated_at)
+                && instant < last
+            {
                 return Err(StoreError::InvalidEvent(format!(
-                    "{} lines are written by the store",
-                    event.type_tag()
+                    "line time {at} is before the thread's last line ({})",
+                    slot.card.updated_at
                 )));
             }
-        }
-        if let Ok((_, last)) = line_time(&slot.card.updated_at)
-            && instant < last
-        {
-            return Err(StoreError::InvalidEvent(format!(
-                "line time {at} is before the thread's last line ({})",
-                slot.card.updated_at
-            )));
-        }
-        let out = self.append_locked_at(&mut slot, events, Some(at))?;
-        let plan = self.compaction_plan(&mut slot);
-        drop(slot);
-        if let Some(plan) = plan {
-            self.schedule_compaction(id, &entry, plan);
-        }
-        Ok(out)
+            let out = self.append_locked_at(&mut slot, events, Some(at))?;
+            let plan = self.compaction_plan(&mut slot);
+            drop(slot);
+            if let Some(plan) = plan {
+                self.schedule_compaction(id, &entry, plan);
+            }
+            Ok(out)
+        })
     }
 
     /// Verify a bounded `(lower, upper]` history window as a single snapshot, spanning sealed
@@ -127,9 +154,11 @@ impl Store {
         boundary: &ThreadCursor,
         mut events: Vec<LogEvent>,
     ) -> Result<Appended> {
-        blob::seal_tool_outputs(&mut events);
-        self.append_recovery_decided(id, boundary, |_| events)?
-            .ok_or_else(|| StoreError::InvalidEvent("invalid checked append batch".into()))
+        crate::off_async_workers(|| {
+            blob::seal_tool_outputs(&mut events);
+            self.append_recovery_decided(id, boundary, |_| events)?
+                .ok_or_else(|| StoreError::InvalidEvent("invalid checked append batch".into()))
+        })
     }
 
     /// Decide from the current card and append under the same checked slot lock.
@@ -141,42 +170,44 @@ impl Store {
         boundary: &ThreadCursor,
         build: impl FnOnce(&ThreadCard) -> Vec<LogEvent>,
     ) -> Result<Option<Appended>> {
-        let entry = self
-            .slot(id)
-            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        let mut slot = lock(&entry);
-        self.ensure_ready(&mut slot)?;
-        self.take_back_queued_compaction(&mut slot);
-        // Compaction swaps the hot file under this lock and clears its writer.
-        self.writer(&mut slot)?;
-        self.check_fresh_boundary(&slot)?;
-        if boundary.epoch != slot.card.epoch
-            || boundary.seq == 0
-            || boundary.seq > slot.card.applied_seq
-        {
-            return Err(StoreError::InvalidCursor(
-                "unverified recovery boundary".into(),
-            ));
-        }
-        let events = build(&slot.card);
-        if events.is_empty() {
-            return Ok(None);
-        }
-        if events
-            .iter()
-            .any(|e| matches!(e, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)))
-        {
-            return Err(StoreError::InvalidEvent(
-                "invalid checked append batch".into(),
-            ));
-        }
-        let out = self.append_locked(&mut slot, events)?;
-        let plan = self.compaction_plan(&mut slot);
-        drop(slot);
-        if let Some(plan) = plan {
-            self.schedule_compaction(id, &entry, plan);
-        }
-        Ok(Some(out))
+        crate::off_async_workers(|| {
+            let entry = self
+                .slot(id)
+                .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+            let mut slot = lock(&entry);
+            self.ensure_ready(&mut slot)?;
+            self.take_back_queued_compaction(&mut slot);
+            // Compaction swaps the hot file under this lock and clears its writer.
+            self.writer(&mut slot)?;
+            self.check_fresh_boundary(&slot)?;
+            if boundary.epoch != slot.card.epoch
+                || boundary.seq == 0
+                || boundary.seq > slot.card.applied_seq
+            {
+                return Err(StoreError::InvalidCursor(
+                    "unverified recovery boundary".into(),
+                ));
+            }
+            let events = build(&slot.card);
+            if events.is_empty() {
+                return Ok(None);
+            }
+            if events
+                .iter()
+                .any(|e| matches!(e, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)))
+            {
+                return Err(StoreError::InvalidEvent(
+                    "invalid checked append batch".into(),
+                ));
+            }
+            let out = self.append_locked(&mut slot, events)?;
+            let plan = self.compaction_plan(&mut slot);
+            drop(slot);
+            if let Some(plan) = plan {
+                self.schedule_compaction(id, &entry, plan);
+            }
+            Ok(Some(out))
+        })
     }
 
     // Preserve the stronger validation previously provided for small, uncompacted logs.

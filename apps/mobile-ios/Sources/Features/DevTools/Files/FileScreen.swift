@@ -144,7 +144,7 @@ struct FileScreen: View {
                 }
                 if let media = viewModel.mediaActions {
                     ForEach(media.actions) { action in
-                        Button(action.title, systemImage: action.systemImage) { media.start(action) }
+                        Button(FileMediaActionsMenu.title(for: action, model: media, locale: locale), systemImage: action.systemImage) { media.start(action) }
                             .disabled(action.isDisabled)
                     }
                 } else {
@@ -227,11 +227,11 @@ struct FileScreen: View {
         case .directory: EmptyView()
         case .failed(let message):
             if let failure = viewModel.assetFailure {
-                FilePreviewFailureView(failure: failure, environmentLabel: viewModel.environmentLabel) {
+                FilePreviewFailureView(failure: failure, environmentLabel: viewModel.environmentLabel, hasExplicitEnvironmentLabel: viewModel.hasExplicitEnvironmentLabel) {
                     Task { if failure == .disconnected { await viewModel.retryConnection() } else { await viewModel.retryPreview() } }
                 }
             } else {
-                GoatErrorStateView(title: GoatL10n.sourceText("File unavailable"), message: message, onRetry: { Task { await viewModel.load() } })
+                GoatErrorStateView(title: GoatL10n.sourceText("File unavailable"), message: FilePreviewFailureView.localizedMessage(message, locale: locale), onRetry: { Task { await viewModel.load() } })
             }
         case .image(let data):
             imageContent(data)
@@ -391,6 +391,7 @@ struct FileScreen: View {
 }
 
 private struct FileCachedImageView<Failure: View>: View {
+    @Environment(\.locale) private var locale
     let data: Data
     let fileName: String
     let mediaActions: FileMediaActionsModel?
@@ -415,7 +416,7 @@ private struct FileCachedImageView<Failure: View>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(GoatL10n.sourceText("Open full-screen preview of \(fileName)"))
-                .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: mediaActions) ?? "")
+                .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: mediaActions, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) ?? "")
                 .fileMediaActionsMenu(mediaActions)
             } else if failedKey == key || !GoatImageCache.hasValidImageHeader(in: data) {
                 failureView()

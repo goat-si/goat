@@ -433,7 +433,7 @@ enum LiveGoatCoreClientProjections {
             case "sending", "in_flight":
                 status = .sending
             case "failed", "failed_permanent":
-                status = .failed(rec.lastError ?? "Delivery failed")
+                status = .failed(rec.lastError.map { GoatCoreErrorText.shown($0) } ?? GoatL10n.sourceText("Delivery failed"))
             case "delivered":
                 return nil
             default:
@@ -449,7 +449,8 @@ enum LiveGoatCoreClientProjections {
                 attachments: decodeOutboxAttachments(payload?["attachments"]),
                 createdAt: createdAt,
                 waitReason: rec.waitReason,
-                status: status
+                status: status,
+                quote: GoatQuotedMessage(wire: payload?["quotedMessage"])
             )
         }
     }

@@ -98,6 +98,7 @@ async fn the_policy_is_advertised_only_when_it_is_on_and_an_off_host_refuses_ove
             machine: None,
             context_records: None,
             req_id: "r".into(),
+            quoted_message: None,
             client_request_id: "ov".into(),
             thread_id: thread.clone(),
             text: "hello".into(),

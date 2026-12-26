@@ -121,32 +121,33 @@ public final class SettingsClientStorageViewModel {
     public let footer = "Clearing caches never removes environment connections, credentials, account data, or appearance preferences."
 
     public func localizedSectionTitle(locale: Locale) -> String {
-        SettingsL10n.pair(en: sectionTitle, ko: "환경 캐시", locale: locale)
+        SettingsL10n.pair(en: "Environment caches", ko: "환경 캐시", locale: locale)
     }
     public func localizedActionsTitle(locale: Locale) -> String {
         GoatL10n.string(.prActions, locale: locale)
     }
     public func localizedLoadingText(locale: Locale) -> String {
-        SettingsL10n.pair(en: loadingText, ko: "캐시 데이터를 확인하는 중\u{2026}", locale: locale)
+        SettingsL10n.pair(en: "Inspecting cached data…", ko: "캐시 데이터를 확인하는 중\u{2026}", locale: locale)
     }
     public func localizedUnavailableTitle(locale: Locale) -> String {
-        SettingsL10n.pair(en: unavailableTitle, ko: "저장 공간을 사용할 수 없음", locale: locale)
+        SettingsL10n.pair(en: "Storage unavailable", ko: "저장 공간을 사용할 수 없음", locale: locale)
     }
     public func localizedUnavailableDetail(locale: Locale) -> String {
-        SettingsL10n.pair(en: unavailableDetail, ko: "앱을 다시 시작한 뒤 다시 시도해 주세요.", locale: locale)
+        SettingsL10n.pair(en: "Restart the app and try again.", ko: "앱을 다시 시작한 뒤 다시 시도해 주세요.", locale: locale)
     }
     public func localizedEmptyTitle(locale: Locale) -> String {
-        SettingsL10n.pair(en: emptyTitle, ko: "캐시된 데이터 없음", locale: locale)
+        SettingsL10n.pair(en: "No cached data", ko: "캐시된 데이터 없음", locale: locale)
     }
     public func localizedEmptyDetail(locale: Locale) -> String {
-        SettingsL10n.pair(en: emptyDetail, ko: "환경을 사용하면 오프라인 캐시 기록이 여기에 표시됩니다.", locale: locale)
+        SettingsL10n.pair(en: "Offline cache records will appear here after environments are used.", ko: "환경을 사용하면 오프라인 캐시 기록이 여기에 표시됩니다.", locale: locale)
     }
     public func localizedFooter(locale: Locale) -> String {
-        SettingsL10n.pair(en: footer, ko: "캐시를 지워도 환경 연결, 인증 정보, 계정 데이터 및 모양 설정은 삭제되지 않습니다.", locale: locale)
+        SettingsL10n.pair(en: "Clearing caches never removes environment connections, credentials, account data, or appearance preferences.", ko: "캐시를 지워도 환경 연결, 인증 정보, 계정 데이터 및 모양 설정은 삭제되지 않습니다.", locale: locale)
     }
     public func localizedClearTitle(locale: Locale) -> String {
-        guard GoatL10n.isKoreanLocale(locale) else { return clearTitle }
-        return summary.map { "\(SettingsStorageByteFormat.label($0.payloadBytes)) 캐시 지우기" } ?? "캐시 지우기"
+        guard let summary else { return GoatL10n.sourceText("Clear caches", locale: locale) }
+        let size = SettingsStorageByteFormat.label(summary.payloadBytes)
+        return GoatL10n.sourceText("Clear \(size)", locale: locale)
     }
     public func localizedFailureText(locale: Locale) -> String? {
         guard failureText != nil else { return nil }
@@ -177,12 +178,11 @@ public final class SettingsClientStorageViewModel {
 
     public func environmentRows(locale: Locale? = nil) -> [(id: String, label: String, detail: String, symbol: String)] {
         let effectiveLocale = locale ?? GoatL10n.activeLocale
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         return (summary?.environments ?? [])
             .sorted { $0.label.localizedCompare($1.label) == .orderedAscending }
             .map {
                 let size = SettingsStorageByteFormat.label($0.payloadBytes)
-                let detail = isKo ? "캐시된 데이터 \(size) 지우기" : "Clear \(size) of cached data"
+                let detail = GoatL10n.sourceText("Clear \(size) of cached data", locale: effectiveLocale)
                 return ($0.id, $0.label, detail, $0.symbol)
             }
     }

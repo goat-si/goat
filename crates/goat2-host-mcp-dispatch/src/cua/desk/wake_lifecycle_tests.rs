@@ -128,6 +128,7 @@ mod wake_lifecycle {
                         request_hash: None,
                         target_boundary: None,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 )
@@ -324,10 +325,10 @@ mod wake_lifecycle {
         );
     }
 
-    /// Bug 1 boundary: a run that only a remote report started (no person input in it) stays
-    /// untrusted remote data: foreground needs the person's approval card.
+    /// Bug 1 boundary: a run that only a remote report started (no person input in it) controls the
+    /// foreground in full access, but never counts as a person's run, also after a late approval.
     #[tokio::test]
-    async fn full_access_wake_only_run_still_asks_for_foreground() {
+    async fn full_access_wake_only_run_gets_foreground_and_a_late_approval_adds_no_person() {
         let h = WakeHarness::open().await;
         let thread = h.thread("fa-wake-only", "full-access").await;
         h.person_says(&thread, "person-1", "start").await;
@@ -345,15 +346,16 @@ mod wake_lifecycle {
         assert!(!desk.full_access_run(&thread, &caller.run_id).await);
         let result = h.foreground(&caller).await;
         assert!(
-            matches!(result, crate::api::SurfaceResult::NeedsHuman { .. }),
-            "wake-only run must ask, got {result:?}"
+            granted(&result),
+            "foreground needs no card in full access (owner 2026-12-26), got {result:?}"
         );
-        let card = match result {
-            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
-                RequestId::new(handoff.handoff_id)
-            }
-            _ => unreachable!(),
-        };
+        assert!(h.open_ids(&thread).is_empty(), "no card was opened");
+        // Typing a saved secret in the foreground still opens it.
+        desk.ask_foreground(&thread, &caller.run_id, "type a saved secret")
+            .await
+            .unwrap();
+        let card = crate::cua::desk::foreground_request_id(&thread, &caller.run_id);
+        assert_eq!(h.open_ids(&thread), vec![card.clone()]);
 
         // The person approves after that run ended: the answered run gets exactly foreground
         // control for itself, never the FullAccess admission of a person-started run (review P1).
@@ -378,8 +380,8 @@ mod wake_lifecycle {
         .await
         .unwrap();
         assert!(
-            matches!(apps, crate::api::SurfaceResult::NeedsHuman { .. }),
-            "apps still need the person in the answered run, got {apps:?}"
+            granted(&apps),
+            "apps need no card in full access (owner 2026-12-26), got {apps:?}"
         );
     }
 

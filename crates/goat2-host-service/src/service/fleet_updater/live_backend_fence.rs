@@ -123,7 +123,7 @@ const BUN: &str = "bun starts programs from folders that agents behind the Vault
 fn is_bun(install: &RuntimeInstall) -> bool {
     match &install.kind {
         InstallKind::BunGlobal { .. } => true,
-        InstallKind::OpenCodexPackage { npm_prefix, .. } => npm_prefix.is_none(),
+        InstallKind::OpenCodexPackage { installer, .. } => matches!(*installer, "bun" | "pnpm"),
         _ => false,
     }
 }
@@ -185,6 +185,10 @@ fn programs_of(install: &RuntimeInstall) -> Vec<String> {
             npm_prefix: Some(prefix),
             ..
         } => programs.push(format!("{prefix}/bin/npm")),
+        InstallKind::OpenCodexPackage {
+            installer: "native",
+            ..
+        } => {}
         InstallKind::OpenCodexPackage { installer, .. } => programs.push((*installer).to_owned()),
         _ => {}
     }
@@ -337,5 +341,27 @@ mod tests {
         };
         let error = begin("claude", bun, "/elsewhere").unwrap_err();
         assert!(error.contains("bun starts programs"), "{error}");
+    }
+
+    #[test]
+    fn native_opencodex_is_not_treated_as_bun_while_the_fence_is_on() {
+        let native_ocx = InstallKind::OpenCodexPackage {
+            installer: "native",
+            npm_prefix: None,
+        };
+        let install = RuntimeInstall {
+            row: "opencodex".into(),
+            runtime: "opencodex".into(),
+            command: "/usr/local/bin/ocx".into(),
+            real: "/usr/local/bin/ocx".into(),
+            version_text: "opencodex 2.100.27".into(),
+            empty_version_exit_zero: false,
+            kind: native_ocx.clone(),
+            shadowed: Vec::new(),
+            first_on_path: true,
+        };
+        assert_eq!(programs_of(&install), vec!["/usr/local/bin/ocx".to_owned()]);
+        assert!(begin("opencodex", native_ocx.clone(), "/home/me/.opencodex").is_err());
+        assert_eq!(begin("opencodex", native_ocx, "/elsewhere"), Ok(()));
     }
 }

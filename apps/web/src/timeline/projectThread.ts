@@ -14,7 +14,8 @@
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
 import { workspacePreparationLog } from "@goat2/client/runtime/state/turnItemPresentation";
-import type { ChatAttachment } from "@goat2/contracts-rs";
+import type { ChatAttachment, QuotedMessage } from "@goat2/contracts-rs";
+import { withQuote } from "../quote/quotedMessage.ts";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
 import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
@@ -50,6 +51,7 @@ import {
 // The timeline draws and finds in the host's folded turns from Goat2ThreadInput.foldedTurns and foldPages (Perf-R6a).
 export { hostFoldedTurnsByRunId, threadFindHistory } from "./messages-timeline/turnFolds.ts";
 import { decodeInto, type DecodeCache } from "./projectThreadDecode.ts";
+import { unloadedQuestionNotice } from "./unloadedQuestionNotice.ts";
 export { createDecodeCache, type DecodeCache } from "./projectThreadDecode.ts";
 
 export interface Goat2ThreadInput {
@@ -179,16 +181,16 @@ function withAgentSender(
   return item;
 }
 
-function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Encoded {
+function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null, quote?: QuotedMessage): Encoded {
   if (item.type === "command_execution" && Array.isArray(item.commandActions)) {
     return { ...item, commandActions: commandActionsForV1(item.commandActions), nodeId: null } as unknown as Encoded;
   }
   if (item.type === "user_message") {
-    return withExtractedCapabilityContext({
+    return withExtractedCapabilityContext(withQuote({
       ...item,
       attachments: attachmentMetadata(item.attachments),
       nodeId: null,
-    } as Record<string, unknown>) as unknown as Encoded;
+    } as Record<string, unknown>, quote)) as unknown as Encoded;
   }
   if (item.type === "assistant_message" && Array.isArray(item.attachments) && item.attachments.length > 0) {
     return {
@@ -287,6 +289,7 @@ function keyed(enc: Encoded, owners: ItemIdOwners, runId: string | null, key: st
   if (key === enc.id) return enc;
   const e = { ...enc } as Record<string, unknown>;
   e["id"] = key;
+  if (typeof e["messageId"] === "string") e["hostMessageId"] ??= e["messageId"];
   if (typeof e["messageId"] === "string") e["messageId"] = e["messageId"] === enc.id ? key : String(e["messageId"]) + key.slice(String(enc.id).length);
   if (typeof e["parentItemId"] === "string") e["parentItemId"] = owners.key(e["parentItemId"], runId);
   return e as unknown as Encoded;
@@ -363,7 +366,7 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
         id,
         runId: item.runId === null ? null : qualify(item.runId),
         parentItemId: parent === null ? null : qualifyHistoryItemId(source.threadId, parent.itemId, parent.runId),
-        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId) } : {}),
+        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId), hostMessageId: item.hostMessageId ?? original.messageId ?? item.messageId } : {}),
       };
       visibleTurnItems.push({ ...row, position: visibleTurnItems.length, visibility: source.inherited ? "inherited" : row.visibility, sourceItemId: id, item: qualified } as OrchestrationV2ProjectedTurnItem);
     }
@@ -399,6 +402,7 @@ export function projectGoat2Lines(
       creationSource?: string | undefined;
       childThreadId?: string | undefined;
       attachments?: readonly ChatAttachment[] | undefined;
+      quotedMessage?: QuotedMessage | undefined;
     }
   >();
   const shown = new Set<string>();
@@ -487,7 +491,9 @@ export function projectGoat2Lines(
     if (!resolved) return webT(approval ? "ux.runtime.approvalWaiting" : "ux.runtime.askWaiting", { question });
     return webT(approval ? "ux.runtime.approvalResolved" : "ux.runtime.askResolved", { question, answer: localizeAskAnswer(askAnswer(r, resolved)) });
   };
-  const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
+  const asks = new Map<string, { opened: RequestOpened; entry: Encoded; endedUnanswered?: boolean }>();
+  // How requests ended whose request.opened is not loaded.
+  const endedUnloaded = new Map<string, string>();
   // Same open set as deriveThread: a checkpoint adds its fold, request.opened adds, request.resolved removes.
   // A later checkpoint does not clear the set. Fold-only resend requests have no line here and are omitted.
   const openByRequestId = new Map<string, { itemId: string | null; runId: string | null }>();
@@ -541,8 +547,10 @@ export function projectGoat2Lines(
     inputId: string, runId: string | null, at: string, input: Parameters<typeof botInputNotice>[0],
     clientRequestId?: string,
   ) => {
-    const notice = botInputNotice(input);
-    if (!notice) return false;
+    const told = botInputNotice(input);
+    if (!told) return false;
+    const requestId = clientRequestId?.startsWith("answer:") ? clientRequestId.slice("answer:".length) : null;
+    const notice = requestId === null || asks.has(requestId) ? told : unloadedQuestionNotice(told, endedUnloaded.get(requestId));
     if (notice.kind === "hidden") return true;
     // Another thread's own words keep their sender: the row shows who wrote them (CrossThreadRow.tsx), and the bot chat
     // keeps only the ones from another bot (botChatRows.ts).
@@ -552,13 +560,15 @@ export function projectGoat2Lines(
       update: webT("botChat.threadUpdate"),
       closed: webT("botChat.questionClosed"),
     });
-    const prior = notice.kind !== "update" && clientRequestId?.startsWith("answer:")
-      ? asks.get(clientRequestId.slice("answer:".length)) : undefined;
+    const prior = notice.kind !== "update" && requestId !== null ? asks.get(requestId) : undefined;
+    // A question that ended without an answer says how already. What the bot is told says less, or calls it an answer.
+    if (prior?.endedUnanswered) return true;
     if (prior) {
       prior.entry["message"] = message;
       prior.entry["updatedAt"] = at;
     } else {
-      const noticeId = notice.kind === "answer" ? `decision-answer:${inputId}` : `input:${inputId}`;
+      // The bot chat keeps what became of a question by this name (botChatRows.ts).
+      const noticeId = notice.kind !== "update" ? `decision-answer:${inputId}` : `input:${inputId}`;
       place({ ...base(threadId, noticeId, runId, at, "completed", ordinal++), type: "system_notice", message, severity: "info" } as Encoded);
     }
     return true;
@@ -612,7 +622,7 @@ export function projectGoat2Lines(
     }
     if (botThread && a.from === "child" && showBotNotice(inputId, runId, a.at, a)) return;
     order.push(
-      withExtractedCapabilityContext({
+      withExtractedCapabilityContext(withQuote({
         ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
         type: "user_message",
         // Another agent's message is never drawn as the person's own, also before (or without) the engine's echo.
@@ -620,10 +630,11 @@ export function projectGoat2Lines(
         creationSource: a.from !== "child" && a.createdBy === "agent" ? a.creationSource ?? "mcp" : "web",
         ...(a.senderThreadId ? { senderThreadId: a.senderThreadId } : {}),
         messageId: a.clientRequestId ? userMessageIdForRequest(a.clientRequestId) : inputId,
+        hostMessageId: inputId,
         inputIntent: intent,
         text: a.text,
         attachments: attachmentMetadata(a.attachments ?? []),
-      }) as unknown as Encoded,
+      }, a.quotedMessage)) as unknown as Encoded,
     );
   };
 
@@ -657,6 +668,7 @@ export function projectGoat2Lines(
               creationSource: q.creationSource,
               childThreadId: q.source.kind === "child" ? q.source.threadId : undefined,
               attachments: q.attachments,
+              quotedMessage: q.quotedMessage,
             });
           }
         }
@@ -683,6 +695,7 @@ export function projectGoat2Lines(
           clientRequestId: line.clientRequestId || undefined,
           childThreadId: line.from.kind === "child" ? line.from.threadId : undefined,
           attachments: line.attachments,
+          quotedMessage: line.quotedMessage,
         });
         break;
       case "input.changed":
@@ -764,16 +777,16 @@ export function projectGoat2Lines(
           const echo = acceptedInput?.createdBy !== "agent" && acceptedInput?.from === "system"
             ? { ...item, createdBy: "system" as const } : withAgentSender(item, acceptedInput);
           if (acceptedInput?.from === "system" && !acceptedInput.clientRequestId) {
-            place(keyed(fromTurnItem(echo), owners, line.runId, owners.claim(item.id, line.runId)));
+            place(keyed(fromTurnItem(echo, null, acceptedInput?.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
           if (acceptedInput?.clientRequestId) {
-            const rewritten = { ...echo, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
-            place(keyed(fromTurnItem(rewritten), owners, line.runId, owners.claim(item.id, line.runId)));
+            const rewritten = { ...echo, hostMessageId: item.messageId, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
+            place(keyed(fromTurnItem(rewritten, null, acceptedInput.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
           if (echo !== item) {
-            place(keyed(fromTurnItem(echo), owners, line.runId, owners.claim(item.id, line.runId)));
+            place(keyed(fromTurnItem(echo, null, acceptedInput?.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }
         }
@@ -887,8 +900,9 @@ export function projectGoat2Lines(
         const a = asks.get(line.requestId);
         if (a) {
           a.entry["message"] = formatAskNotice(a.opened, line);
+          a.endedUnanswered = line.outcome !== "answered" && line.outcome !== "decided";
           a.entry["updatedAt"] = line.at;
-        }
+        } else endedUnloaded.set(line.requestId, line.outcome);
         break;
       }
       case "thread.changed": {

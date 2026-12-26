@@ -1,53 +1,69 @@
 (function (sweep, fromStart) {
   // Every value a sensitive field of this document held, for masking what the page logged before the
   // console was on. Runs in the isolated world, so the page cannot see or change it.
-  var KEY = "__goat2_sensitive_history__";
-  if (globalThis[KEY]) return;
+  var KEY = "__goat2_sensitive_history__", STORE = "__goat2_sensitive_store__";
+  // Elements and frames of the page can have these names too, but are never the window's own properties.
+  function has(win, name) { return Object.prototype.hasOwnProperty.call(win, name); }
+  if (has(globalThis, KEY)) return;
   var MAX_VALUES = 1024, MAX_CHARS = 1048576, MAX_FIELDS = 500;
   var LOOK_MS = 100, FULL_MS = 1000, FULL_COST_FACTOR = 50, MAX_GAPS = 64;
-  var values = new Set(), chars = 0, complete = true;
   // Full reads take from an allowance that grows with this share of the time, up to this much. A
   // change is read while any is left.
   var BURST_MS = 50, CHANGE_SHARE = 0.1;
   var last = new WeakMap(), fullAt = -Infinity, cost = 0, allowance = BURST_MS, countedAt = performance.now();
-  var missed = false, coveredFrom = fromStart ? 0 : Date.now();
+  var missed = false;
   var getters = ["HTMLInputElement", "HTMLTextAreaElement"].map(function (name) {
     var proto = globalThis[name] && globalThis[name].prototype;
     var found = proto && Object.getOwnPropertyDescriptor(proto, "value");
     return found && found.get;
   });
   // The document being watched, when it was last seen to be the current one, and the times nobody watched.
-  var watched = null, watchedAt = 0, lists = [], gaps = [];
+  var watched = null, watchedAt = 0, lists = [];
 
-  function add(value) {
-    if (values.has(value)) return;
-    if (values.size >= MAX_VALUES || chars + value.length > MAX_CHARS) { complete = false; return; }
-    values.add(value);
-    chars += value.length;
-  }
-  // A frame that is removed takes its history along, so the readable page around it keeps a copy of
-  // everything: the values, the times that are not covered, and that a read was not complete.
-  function above(tell) {
+  // What is known about a window: the values, the times [from, to) that are not covered, the time before
+  // which nothing is, and whether that is everything. It lives in the window, not in a history: Chrome
+  // starts this script in a document only when a script first needs one, which can be after a frame in it
+  // held a value and is gone. Null when the window cannot be read.
+  function storeOf(win) {
     try {
-      var up = window.parent !== window && window.parent[KEY];
-      if (up) tell(up);
-    } catch (_) {}
+      void win.document.nodeType;
+      if (!has(win, STORE)) {
+        var empty = { values: new Set(), chars: 0, gaps: [], since: 0, complete: true };
+        Object.defineProperty(win, STORE, { value: empty });
+      }
+      return win[STORE];
+    } catch (_) { return null; }
+  }
+  var own = storeOf(window);
+  // A frame that goes takes its own store along, so all windows around it that can be read get everything
+  // too. One of another origin cannot, but the ones around that may.
+  function tell(change) {
+    change(own);
+    for (var at = window; at && at.parent !== at;) {
+      at = at.parent;
+      var store = storeOf(at);
+      if (store) change(store);
+    }
   }
   function share(value) {
-    add(value);
-    above(function (up) { up.share(value); });
+    tell(function (store) {
+      if (store.values.has(value)) return;
+      if (store.values.size >= MAX_VALUES || store.chars + value.length > MAX_CHARS) { store.complete = false; return; }
+      store.values.add(value);
+      store.chars += value.length;
+    });
   }
   function fail() {
-    complete = false;
-    above(function (up) { up.fail(); });
+    tell(function (store) { store.complete = false; });
   }
   // What was logged in [from, to) may hold a value nobody saw. From 0, and when there are too many gaps
   // to keep, that is everything before to. When the clock was set back, no time can be told.
   function skip(from, to) {
     if (from >= to) { fail(); return; }
-    if (from > 0 && gaps.length < MAX_GAPS) gaps.push([from, to]);
-    else { gaps = []; coveredFrom = Math.max(coveredFrom, to); }
-    above(function (up) { up.skip(from, to); });
+    tell(function (store) {
+      if (from > 0 && store.gaps.length < MAX_GAPS) store.gaps.push([from, to]);
+      else { store.gaps = []; store.since = Math.max(store.since, to); }
+    });
   }
   function watch() {
     watched = document;
@@ -155,11 +171,14 @@
   watch();
   watchedAt = Date.now();
   lookOften();
-  globalThis[KEY] = {
-    share: share,
-    skip: skip,
-    fail: fail,
-    read: function () { follow(); readAll(); return { values: Array.from(values), complete: complete, at: coveredFrom, gaps: gaps }; }
-  };
+  // Nobody watched this document before. Only the reader of this window asks for a late start.
+  if (!fromStart) own.since = Math.max(own.since, Date.now());
+  Object.defineProperty(globalThis, KEY, { configurable: true, value: {
+    read: function () {
+      follow();
+      readAll();
+      return { values: Array.from(own.values), complete: own.complete, at: own.since, gaps: own.gaps };
+    }
+  } });
   look();
 })

@@ -17,6 +17,7 @@ import {
   SECRET_QUESTION_ID,
   SIGNIN_QUESTION_ID,
 } from "./requests.ts";
+import { webT } from "../i18n/index.ts";
 
 const T = "2026-11-28T01:00:00.000Z";
 const approvalItem = item("t", "r1", "it-a", T, {
@@ -352,7 +353,7 @@ describe("dockRequests", () => {
     expect(d.unloaded.size).toBe(0);
   });
 
-  it("fails closed when a request's item is not loaded: shown, dismissible, never answered", () => {
+  it("fails closed when a request's item is not loaded: shown, declinable or dismissible, never answered", () => {
     const d = dockRequests(
       [
         { requestId: "req-x", runId: "r1", itemId: "it-x", kind: "approval", summary: "Run it?", at: T },
@@ -360,13 +361,11 @@ describe("dockRequests", () => {
       ],
       {},
     );
-    expect(d.approvals).toEqual([]);
+    expect(d.approvals.map((a) => [a.requestId, a.detail, a.incomplete, a.options?.map((o) => o.decision)])).toEqual([["req-x", "Run it?", "loadable", ["decline"]]]);
     expect(
       d.userInputs.map((u) => [u.requestId, u.responseCapability, u.dismissible, u.questions[0]!.question]),
-    ).toEqual([
-      ["req-x", "not_resumable", true, "Run it?"],
-      ["req-y", "not_resumable", true, "Which one?"],
-    ]);
+    ).toEqual([["req-y", "not_resumable", true, "Which one?"]]);
+    expect([...d.unloaded]).toEqual(["req-x", "req-y"]);
     expect(resolveBody("req-y", { anything: "x" }, d)).toBeNull();
   });
 
@@ -631,6 +630,39 @@ describe("dockRequests", () => {
       missingPermissions: "Accessibility and Screen Recording",
       helperUnreachable: false,
     });
+  });
+
+  it("shows the app name of the host's title and keeps the bundle id in the detail", () => {
+    const card = (requestId: string, summary: string) => ({
+      requestId,
+      runId: "r1",
+      itemId: null,
+      kind: "approval" as const,
+      summary,
+      context: "GOAT's computer use wants to read and control Finder (com.apple.finder) for this conversation.",
+      computerUseApp: { app: "com.apple.finder" },
+      at: T,
+    });
+    const d = dockRequests(
+      [card("cua_new_host", "Allow GOAT to use Finder?"), card("req_not_the_host", "Allow GOAT to use Notes?")],
+      {},
+    );
+    expect(d.computerUseApprovals.get("cua_new_host")).toMatchObject({ category: "app", target: "Finder" });
+    expect(d.computerUseApprovals.get("cua_new_host")?.detail).toContain("com.apple.finder");
+    // Both texts the host writes are shown in the interface language; one that says more stays whole.
+    const wants = "GOAT's computer use wants to read and control Finder (com.apple.finder) for this conversation.";
+    const scope =
+      "Approve: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.";
+    const detail = (context: string) =>
+      dockRequests([{ ...card("cua_text", "Allow GOAT to use Finder?"), context }], {}).computerUseApprovals.get("cua_text")
+        ?.detail;
+    const translated = webT("cua.approvalDock.appDetail", { app: "Finder (com.apple.finder)" });
+    expect(detail(wants + " " + scope + " Nothing is sent to Finder until you answer.")).toBe(translated);
+    expect(detail(wants + "\nPurpose: tidy the desktop\n" + scope)).toBe(translated + "\ntidy the desktop");
+    const expiring = wants + "\nPurpose: tidy\nThis approval request expires in 5 minute(s).\n" + scope;
+    expect(detail(expiring)).toBe(expiring);
+    // Only the host's own card may name the app: any other request shows the id it asks for.
+    expect(d.computerUseApprovals.get("req_not_the_host")).toMatchObject({ target: "com.apple.finder" });
   });
 
   it("extracts Windows/Linux permission requirements and forwards inputMode on CUA approvals", () => {

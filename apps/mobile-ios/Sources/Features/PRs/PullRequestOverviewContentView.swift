@@ -351,7 +351,7 @@ public struct PullRequestOverviewContentView: View {
                     Menu {
                         ForEach(detail.capabilities.allowedMergeMethods) { option in
                             Button { viewModel.selectMergeMethod(option) } label: {
-                                Label(option.rawValue, systemImage: option == method ? "checkmark" : "arrow.triangle.merge")
+                                Label(option.title(locale), systemImage: option == method ? "checkmark" : "arrow.triangle.merge")
                             }
                         }
                         if detail.capabilities.autoMerge && viewModel.canWrite {

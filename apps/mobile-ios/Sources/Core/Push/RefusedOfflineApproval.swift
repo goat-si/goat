@@ -41,16 +41,27 @@ public struct RefusedOfflineApproval: Codable, Sendable, Equatable, Identifiable
     public var threadRef: GoatThreadRef { GoatThreadRef(environmentId: environmentID, threadId: threadID) }
 
     public func title(korean: Bool) -> String {
-        korean ? "답변이 전달되지 않았습니다" : "Your answer was not delivered"
+        title(locale: Locale(identifier: korean ? "ko" : "en"))
+    }
+
+    public func title(locale: Locale) -> String {
+        GoatL10n.sourceText("Your answer was not delivered", locale: locale)
     }
 
     public func message(korean: Bool) -> String {
+        message(locale: Locale(identifier: korean ? "ko" : "en"))
+    }
+
+    public func message(locale: Locale) -> String {
         let machine = GoatMachineNameDirectory.shared.name(for: machineID)
-        let lead = korean
-            ? "오프라인일 때 보낸 승인 답변을 \(machine.map { "\($0) 기기가" } ?? "기기가") 받지 않았습니다."
-            : "\(machine ?? "The machine") did not take the answer you gave while it was offline."
-        let next = korean ? "이 스레드에서 기다리던 메시지는 이어서 전송됩니다." : "Messages waiting in this thread are sent next."
-        let detail = reason?.trimmedNonEmpty.map { ".!?。".contains($0.last ?? ".") ? $0 : $0 + "." }
+        let lead: String
+        if let machine {
+            lead = GoatL10n.sourceText("\(machine) did not take the answer you gave while it was offline.", locale: locale)
+        } else {
+            lead = GoatL10n.sourceText("The machine did not take the answer you gave while it was offline.", locale: locale)
+        }
+        let next = GoatL10n.sourceText("Messages waiting in this thread are sent next.", locale: locale)
+        let detail = reason?.trimmedNonEmpty.map { GoatCoreErrorText.shown($0, locale: locale) }.map { ".!?。".contains($0.last ?? ".") ? $0 : $0 + "." }
         return [lead, detail, next].compactMap { $0 }.joined(separator: " ")
     }
 }

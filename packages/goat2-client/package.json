@@ -392,6 +392,10 @@
       "types": "./src/shared/inlineMarkText.ts",
       "import": "./src/shared/inlineMarkText.ts"
     },
+    "./quoted-reply": {
+      "types": "./src/quotedReply.ts",
+      "import": "./src/quotedReply.ts"
+    },
     "./leaf-directives": {
       "types": "./src/leafDirectives.ts",
       "import": "./src/leafDirectives.ts"

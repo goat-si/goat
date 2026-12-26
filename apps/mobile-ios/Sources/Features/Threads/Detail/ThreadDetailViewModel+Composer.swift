@@ -33,7 +33,7 @@ extension ThreadDetailViewModel {
 
     public var trailingControlInput: ComposerTrailingControlInput {
         ComposerTrailingControlInput(
-            draftIsEmpty: draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && stagedAttachments.isEmpty && composerSecretChips.isEmpty,
+            draftIsEmpty: draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachmentSlotsInUse == 0 && composerSecretChips.isEmpty,
             isStopping: isStoppingRun,
             run: runState,
             followUp: effectiveFollowUp,
@@ -78,7 +78,7 @@ extension ThreadDetailViewModel {
             let detail = try await client.resumeThread(threadID: actionThreadID)
             applyLoadedDetail(detail, requestedAt: requested)
         } catch {
-            resumeFailureTitle = "Could not resume thread"
+            resumeFailureTitle = GoatL10n.sourceText("Could not resume thread")
             sendErrorMessage = error.localizedDescription
         }
     }
@@ -146,7 +146,7 @@ extension ThreadDetailViewModel {
             }
             return 0
         }
-        let remaining = ComposerAttachmentMenuModel.remainingSlots(staged: stagedAttachments.count)
+        let remaining = ComposerAttachmentMenuModel.remainingSlots(staged: attachmentSlotsInUse)
         guard remaining > 0 else {
             sendErrorMessage = ComposerAttachmentMenuModel.attachmentLimitMessage()
             return 0
@@ -157,7 +157,7 @@ extension ThreadDetailViewModel {
         do {
             try fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
         } catch {
-            sendErrorMessage = "Could not prepare attachment staging folder: \(error.localizedDescription)"
+            sendErrorMessage = GoatL10n.sourceText("Could not prepare attachment staging folder: \(error.localizedDescription)")
             return 0
         }
 
@@ -182,7 +182,7 @@ extension ThreadDetailViewModel {
                 addStagedAttachment(item)
                 stagedCount += 1
             } catch {
-                sendErrorMessage = "Could not stage pasted image: \(error.localizedDescription)"
+                sendErrorMessage = GoatL10n.sourceText("Could not stage pasted image: \(error.localizedDescription)")
             }
         }
         if oversizedCount > 0 {
@@ -217,14 +217,9 @@ public enum ComposerClipboardPastePolicy {
     }
 
     public static func oversizedErrorMessage(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        if GoatL10n.isKoreanLocale(locale) {
-            return count > 1
-                ? "붙여넣은 이미지 \(count)장이 20 MB 제한을 초과하여 건너뛰었습니다."
-                : "붙여넣은 이미지가 20 MB 제한을 초과했습니다."
-        }
-        return count > 1
-            ? "\(count) pasted images exceeded the 20 MB limit and were skipped."
-            : "Pasted image exceeds the 20 MB limit."
+        count > 1
+            ? GoatL10n.sourceText("\(count) pasted images exceeded the 20 MB limit and were skipped.", locale: locale)
+            : GoatL10n.sourceText("Pasted image exceeds the 20 MB limit.", locale: locale)
     }
 }
 

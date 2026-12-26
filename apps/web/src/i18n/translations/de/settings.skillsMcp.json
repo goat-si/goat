@@ -85,6 +85,7 @@
   "settings.skillsMcp.oauth.error.tooMany": "Zu viele Anmeldungen warten auf den Browser. Schließe eine ab oder warte ein paar Minuten und versuche es dann erneut.",
   "settings.skillsMcp.oauth.error.unsafe": "Die Anmeldung dieses Servers verweist auf eine Adresse, die GOAT nicht aufruft.",
   "settings.skillsMcp.oauth.error.unsupported": "Dieser Server bietet keine Anmeldung an.",
+  "settings.skillsMcp.oauth.googleElsewhere": "Verbinde Google-Apps auf jenem Computer unter „App-Verbindungen“.",
   "settings.skillsMcp.oauth.needsSignIn": "Die Anmeldung ist abgelaufen und konnte nicht erneuert werden. Melde dich erneut an.",
   "settings.skillsMcp.oauth.openPage": "Anmeldeseite öffnen",
   "settings.skillsMcp.oauth.pending": "Schließe die Anmeldung im Browser ab.",

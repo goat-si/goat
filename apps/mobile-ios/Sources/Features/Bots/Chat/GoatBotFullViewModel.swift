@@ -55,13 +55,18 @@ public final class GoatBotFullViewModel {
             if composerText != oldValue { saveDraft() }
         }
     }
+    /// The message the next one quotes. It is part of the draft.
+    public internal(set) var composerQuote: GoatQuotedMessage? {
+        didSet { if composerQuote != oldValue { saveDraft() } }
+    }
+    let quoteReveal = GoatQuoteReveal()
     @ObservationIgnored let draftState = GoatBotDraftState()
     public internal(set) var presentedArtifact: GoatBotArtifactRef?
     public internal(set) var pendingCloseChatID: String?
-    public internal(set) var attachments: [ComposerAttachmentItem] = []
-    /// Photos being made small enough to send. They are part of the draft.
-    var attachmentsBeingFitted = 0
-    public internal(set) var attachmentAlert: GoatBotAlertMessage?
+    /// The files of unsent messages. The route hands over the app's store, which outlives the screen.
+    @ObservationIgnored var unsentFiles = GoatBotUnsentFiles()
+    /// The chat that was open in each earlier generation.
+    @ObservationIgnored var attachmentHomes: [Int: GoatBotAttachmentHome] = [:]
     public internal(set) var alert: GoatBotAlertMessage?
     public internal(set) var pendingMemoryReset = false
     public internal(set) var resetBusy = false
@@ -141,6 +146,8 @@ public final class GoatBotFullViewModel {
 
     public internal(set) var liveVoicePresentation: GoatBotLiveVoicePresentation?
     public var liveVoiceClient: (any GoatCoreLiveVoiceProviding)?
+    /// Demo Mode has no computer, no voice provider and no models. Calls, dictation and the model picker are not offered then.
+    var isDemo = false
     public var onPresentLiveVoice: (@MainActor (LiveVoiceV2Target) -> Void)?
 
     // MARK: Proactive briefing
@@ -194,6 +201,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var oldestSeq: UInt64?
     /// The last line of the log that the messages on screen reach without a hole.
     var newestSeq: UInt64?
+    /// The newest read on screen (`GoatBotChatSnapshot.readOrder`).
+    @ObservationIgnored var shownReadOrder: UInt64 = 0
     /// The chat opened before the list of bots came, so its name and tabs are only what the link knew.
     var isRosterMissing = false
     public internal(set) var isLoadingOlderHistory = false
@@ -228,6 +237,9 @@ public final class GoatBotFullViewModel {
     var syncObserverTask: Task<Void, Never>? { didSet { taskBox.set("syncObserver", syncObserverTask) } }
     var syncTimeoutTask: Task<Void, Never>? { didSet { taskBox.set("syncTimeout", syncTimeoutTask) } }
     var visitTask: Task<Void, Never>? { didSet { taskBox.set("visit", visitTask) } }
+    @ObservationIgnored var connectionTask: Task<Void, Never>? { didSet { taskBox.set("connection", connectionTask) } }
+    /// The connection the chat's pictures are read on. It stays while the computer is away, so a new value means a new connection.
+    public internal(set) var attachmentConnection: String?
     var isScreenFocused = false
     var isScreenReading = false
     var serverLastVisitedAt: Date?
@@ -362,6 +374,7 @@ public final class GoatBotFullViewModel {
                     bots = seededBot.map { [$0] } ?? listed
                     return followRoster(changes)
                 }
+                rememberAttachmentHome()
                 bot = nil
                 chats = []
                 chatID = nil
@@ -425,6 +438,7 @@ public final class GoatBotFullViewModel {
 
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).
     func open(bot target: GoatBotFullBot) {
+        rememberAttachmentHome()
         bot = target
         chats = target.chats
         activeModelState = target.modelState
@@ -469,6 +483,7 @@ public final class GoatBotFullViewModel {
     }
 
     func switchChat(to id: String?, clearRows: Bool) {
+        rememberAttachmentHome()
         generation += 1
         recovery.reset()
         loadTask?.cancel()
@@ -525,15 +540,13 @@ public final class GoatBotFullViewModel {
         snoozeOpenKey = nil
         briefingShowsAllItems = false
         pendingCloseChatID = nil
-        // Every chat has its own draft. Staged copies go with the chat (RN useGoatBotDraftOwner.ts:40-66).
+        // Every chat has its own words, and its own files (GoatBotUnsentFiles).
         showStoredDraft()
+        quoteReveal.reset()
         takeDictatedDraft()
-        discardStagedAttachments()
-        attachmentsBeingFitted = 0
         sentAttachmentsByKey = [:]
         optimisticBaselineUserCountByKey = [:]
         optimisticNewestSeqByKey = [:]
-        attachmentAlert = nil
         alert = nil
         pendingMemoryReset = false
         isModelPickerPresented = false

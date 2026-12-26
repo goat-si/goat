@@ -64,6 +64,12 @@ public protocol GoatThreadBranchClientProtocol: Sendable {
         clientRequestID: String
     ) async throws -> ThreadBranchSwitchResult
 
+    /// `editedInputID` names the message whose text is replaced, because one run can carry several.
+    func rewindThreadBranch(
+        threadID: String, targetRunID: String, newText: String?, restoreCheckpointTurn: Int?, expectedPlanHash: String?,
+        clientRequestID: String, editedInputID: String?
+    ) async throws -> ThreadBranchSwitchResult
+
     func switchThreadBranch(
         threadID: String,
         targetRunID: String
@@ -78,6 +84,16 @@ extension GoatThreadBranchClientProtocol {
         try await rewindThreadBranch(
             threadID: threadID, targetRunID: targetRunID, newText: newText, restoreCheckpointTurn: restoreCheckpointTurn,
             expectedPlanHash: expectedPlanHash
+        )
+    }
+
+    public func rewindThreadBranch(
+        threadID: String, targetRunID: String, newText: String?, restoreCheckpointTurn: Int?, expectedPlanHash: String?,
+        clientRequestID: String, editedInputID _: String?
+    ) async throws -> ThreadBranchSwitchResult {
+        try await rewindThreadBranch(
+            threadID: threadID, targetRunID: targetRunID, newText: newText, restoreCheckpointTurn: restoreCheckpointTurn,
+            expectedPlanHash: expectedPlanHash, clientRequestID: clientRequestID
         )
     }
 }
@@ -102,6 +118,16 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         threadID: String, targetRunID: String, newText: String?, restoreCheckpointTurn: Int?, expectedPlanHash: String?,
         clientRequestID: String
     ) async throws -> ThreadBranchSwitchResult {
+        try await rewindThreadBranch(
+            threadID: threadID, targetRunID: targetRunID, newText: newText, restoreCheckpointTurn: restoreCheckpointTurn,
+            expectedPlanHash: expectedPlanHash, clientRequestID: clientRequestID, editedInputID: nil
+        )
+    }
+
+    public func rewindThreadBranch(
+        threadID: String, targetRunID: String, newText: String?, restoreCheckpointTurn: Int?, expectedPlanHash: String?,
+        clientRequestID: String, editedInputID: String?
+    ) async throws -> ThreadBranchSwitchResult {
         let cleanRunID = targetRunID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanRunID.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Target run ID is required to rewind.")
@@ -113,6 +139,11 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         if let restoreCheckpointTurn {
             fields["restoreCheckpointTurn"] = restoreCheckpointTurn
             if let expectedPlanHash { fields["expectedPlanHash"] = expectedPlanHash }
+        }
+        // An older host refuses a frame with a field it does not know. Every try of one rewind is the same frame.
+        if let editedInputID, fields["newText"] != nil, let target = try? resolveReadPageTarget(threadID: threadID, machineID: nil),
+           await quotedSendForm(requestID: clientRequestID, environmentID: target.transportEnvironmentID) == .field {
+            fields["editedInputId"] = editedInputID
         }
         return try await sendBranchFrame(
             "rewind_branch", threadID: threadID, fields: fields, clientRequestID: clientRequestID,
@@ -158,7 +189,7 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         guard !HostScopedThreadID.rawThreadID(from: threadID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Thread identifier is required.")
         }
-        let unavailable = GoatCoreError.rpcFailure(message: "Branch rewind and switching are not available on this thread's machine.")
+        let unavailable = GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Branch rewind and switching are not available on this thread's machine."))
         guard !threadID.contains("goat2-fleet-remote:") else { throw unavailable }
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         var params = fields
@@ -169,7 +200,7 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         }
         let isAttached = lock.withLock { socketIDByEnv[target.transportEnvironmentID] != nil }
         guard isAttached else {
-            throw GoatCoreError.rpcFailure(message: "Branch rewind and switching need a connection to this thread's machine.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Branch rewind and switching need a connection to this thread's machine."))
         }
         return (target.transportEnvironmentID, target.wireThreadID, LiveGoatCoreClientProjections.encodeJSON(params))
     }
@@ -267,6 +298,16 @@ extension MobileThreadBranchForwarding {
             expectedPlanHash: expectedPlanHash, clientRequestID: clientRequestID
         )
     }
+
+    public func rewindThreadBranch(
+        threadID: String, targetRunID: String, newText: String?, restoreCheckpointTurn: Int?, expectedPlanHash: String?,
+        clientRequestID: String, editedInputID: String?
+    ) async throws -> ThreadBranchSwitchResult {
+        try await mobileLiveClient(self).rewindThreadBranch(
+            threadID: threadID, targetRunID: targetRunID, newText: newText, restoreCheckpointTurn: restoreCheckpointTurn,
+            expectedPlanHash: expectedPlanHash, clientRequestID: clientRequestID, editedInputID: editedInputID
+        )
+    }
 }
 
 // MARK: - ThreadDetailViewModel Branch Controller & Extension
@@ -279,6 +320,10 @@ public final class ThreadBranchState {
     public internal(set) var lastBranchError: String?
     public var pendingRewindRunID: String?
     public var rewindEditedText: String = ""
+    /// The message as it was sent. Its quote is not part of what can be edited.
+    var rewindQuoted: GoatQuotedText?
+    /// The host's ID of the message being edited.
+    var rewindInputID: String?
     @ObservationIgnored var composerMentions = ComposerMentionText()
     var projection = ThreadBranchProjection.empty
     /// The paired host relays this thread from a peer. Nil until the owner is known.
@@ -437,7 +482,7 @@ extension ThreadDetailViewModel {
 
     /// Forks the conversation before the message into a new thread with the message as its draft.
     @discardableResult
-    func forkBeforeMessage(id: String, text: String, worktree: ThreadForkWorktreeOptions? = nil) async -> ThreadSummary? {
+    func forkBeforeMessage(id: String, text: String, quote: GoatQuotedMessage? = nil, worktree: ThreadForkWorktreeOptions? = nil) async -> ThreadSummary? {
         let state = branchState
         guard forkingRunID == nil, state.forkingMessageID == nil else { return nil }
         state.forkingMessageID = id
@@ -456,20 +501,20 @@ extension ThreadDetailViewModel {
             return nil
         }
         guard let forked = await forkThread(runID: runID, worktree: worktree) else { return nil }
-        saveForkDraft(ThreadUserMessageText.draft(text), for: forked)
+        saveForkDraft(ThreadUserMessageText.draft(text), quote: quote, for: forked)
         return forked
     }
 
     /// Saved under the id the thread opens with. The composer reads it when the new thread's screen is built.
-    private func saveForkDraft(_ text: String, for forked: ThreadSummary) {
-        guard let draftStore, !text.isEmpty else { return }
+    private func saveForkDraft(_ text: String, quote: GoatQuotedMessage?, for forked: ThreadSummary) {
+        guard let draftStore, !text.isEmpty || quote != nil else { return }
         var ref = GoatThreadRef(
             environmentId: forked.machineID.isEmpty ? resolvedComposerEnvironmentID : forked.machineID, threadId: forked.id
         )
         if case .resolved(let opened)? = resolveLinkedThread?(forked.id, ref.environmentId, threadID) { ref = opened }
         let key = ComposerDraftStore.key(environmentID: ref.environmentId, threadID: ref.threadId)
         guard draftStore.draft(for: key) == nil else { return }
-        draftStore.setDraft(text, attachments: [], for: key, pruneUnlisted: false)
+        draftStore.setDraft(text, attachments: [], quote: .some(quote), for: key, pruneUnlisted: false)
         draftStore.postDraftChange(for: key, hydrated: true)
     }
 
@@ -478,7 +523,10 @@ extension ThreadDetailViewModel {
         branchState.lastBranchError = nil
         branchState.fileRestore = ThreadBranchFileRestore()
         branchState.pendingRewindRunID = targetRunID
-        branchState.rewindEditedText = ThreadUserMessageText.draft(originalText)
+        let quoted = GoatQuotedText.read(originalText, quote: nil, hasAttachments: false)
+        branchState.rewindEditedText = ThreadUserMessageText.draft(quoted.body)
+        branchState.rewindQuoted = quoted
+        branchState.rewindInputID = nil
     }
 
     public func cancelRewindEdit() {
@@ -497,11 +545,13 @@ extension ThreadDetailViewModel {
         await rewindBranch(targetRunID: targetRunID, newText: newText, restoring: nil)
     }
 
-    func rewindBranch(targetRunID: String, newText: String?, restoring plan: ThreadBranchRestorePlan?) async -> ThreadBranchSwitchResult? {
+    func rewindBranch(
+        targetRunID: String, newText: String?, restoring plan: ThreadBranchRestorePlan?, editing inputID: String? = nil
+    ) async -> ThreadBranchSwitchResult? {
         let state = branchState
         guard !state.isBranchMutating, !isRevertingCheckpoint, !isStreamingActive else { return nil }
         guard let branchClient = client as? any GoatThreadBranchClientProtocol else {
-            let msg = "Branch rewind is unavailable on this host."
+            let msg = GoatL10n.sourceText("Branch rewind is unavailable on this host.")
             state.lastBranchError = msg
             sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale), message: msg)
             return nil
@@ -512,7 +562,8 @@ extension ThreadDetailViewModel {
         defer { state.isBranchMutating = false }
         let edit = ThreadBranchResend.Edit(
             threadID: inlineDiffScopedThreadID, runID: targetRunID,
-            text: newText.map { ComposerContextSerializer.prepareForSend(text: $0).text }, turn: plan?.turn, planHash: plan?.hash
+            text: newText.map { ComposerContextSerializer.prepareForSend(text: $0).text }, turn: plan?.turn, planHash: plan?.hash,
+            inputID: inputID
         )
         if await isAnsweredByEarlierTry(edit) {
             state.lastBranchError = ThreadDetailCopy.resendReplaced()
@@ -526,7 +577,8 @@ extension ThreadDetailViewModel {
                 newText: edit.text,
                 restoreCheckpointTurn: edit.turn,
                 expectedPlanHash: edit.planHash,
-                clientRequestID: requestID
+                clientRequestID: requestID,
+                editedInputID: edit.inputID
             )
             ThreadBranchResend.shared.settle(edit)
             state.lastBranchResult = result
@@ -558,7 +610,7 @@ extension ThreadDetailViewModel {
         let state = branchState
         guard !state.isBranchMutating, !isRevertingCheckpoint, !isStreamingActive else { return nil }
         guard let branchClient = client as? any GoatThreadBranchClientProtocol else {
-            let msg = "Branch switching is unavailable on this host."
+            let msg = GoatL10n.sourceText("Branch switching is unavailable on this host.")
             state.lastBranchError = msg
             sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.switchFailed(GoatL10n.activeLocale), message: msg)
             return nil
@@ -615,7 +667,6 @@ public struct ThreadBranchSwitcherPillView: View {
 
     public var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         if siblings.count > 1, siblings.indices.contains(currentIndex) {
             HStack(spacing: 4) {
                 Button {
@@ -629,7 +680,7 @@ public struct ThreadBranchSwitcherPillView: View {
                         .contentShape(Rectangle().inset(by: -11))
                 }
                 .disabled(isBusy || currentIndex <= 0)
-                .accessibilityLabel(isKo ? "이전 분기" : "Previous branch")
+                .accessibilityLabel(GoatL10n.sourceText("Previous branch", locale: effectiveLocale))
 
                 Text("\(currentIndex + 1) / \(siblings.count)")
                     .font(.caption2.weight(.medium).monospacedDigit())
@@ -646,7 +697,7 @@ public struct ThreadBranchSwitcherPillView: View {
                         .contentShape(Rectangle().inset(by: -11))
                 }
                 .disabled(isBusy || currentIndex + 1 >= siblings.count)
-                .accessibilityLabel(isKo ? "다음 분기" : "Next branch")
+                .accessibilityLabel(GoatL10n.sourceText("Next branch", locale: effectiveLocale))
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 2)

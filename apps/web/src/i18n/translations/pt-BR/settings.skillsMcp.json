@@ -85,6 +85,7 @@
   "settings.skillsMcp.oauth.error.tooMany": "Há logins demais aguardando o navegador. Conclua um ou espere alguns minutos e tente de novo.",
   "settings.skillsMcp.oauth.error.unsafe": "O login deste servidor aponta para um endereço que o GOAT não acessa.",
   "settings.skillsMcp.oauth.error.unsupported": "Este servidor não oferece login.",
+  "settings.skillsMcp.oauth.googleElsewhere": "Conecte os apps do Google em Conexões de apps nesse computador.",
   "settings.skillsMcp.oauth.needsSignIn": "O login expirou e não pôde ser renovado. Entre de novo.",
   "settings.skillsMcp.oauth.openPage": "Abrir página de login",
   "settings.skillsMcp.oauth.pending": "Conclua o login no navegador.",

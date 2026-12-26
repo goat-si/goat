@@ -22,6 +22,7 @@ final class SettingsBotProfileModel {
     private(set) var error: String?
     private(set) var busy = false
     private(set) var feedback: String?
+    let aiDataScope = "bot-picture:\(UUID().uuidString)"
     var profileVisible: Bool { snapshot?.supportsProfileEditing == true }
     init(load: @escaping @MainActor () async throws -> SettingsBotProfileSnapshot,
          rename: @escaping @MainActor (String, String, String) async throws -> Void,
@@ -165,7 +166,13 @@ final class SettingsBotProfileModel {
     }
     func generateAvatar(prompt: String, model: String?) async -> SettingsBotAvatarCandidate? {
         guard let snapshot, snapshot.supportsProfileEditing, snapshot.connected, snapshot.writable, !busy, !snapshot.imageModels.isEmpty,
-              model.map({ snapshot.imageModels.contains($0) }) ?? true else { return nil }
+              model.map({ snapshot.imageModels.contains($0) }) ?? true,
+              await AIDataConsentGate.shared.confirm(
+                  AIDataRecipient(
+                      imageModel: model, among: snapshot.imageModels, computerID: snapshot.environmentID,
+                      computerName: GoatMachineNameDirectory.shared.name(for: snapshot.environmentID)
+                  ), in: aiDataScope
+              ), !busy else { return nil }
         busy = true; error = nil
         defer { busy = false }
         do { return try await generate(snapshot.environmentID, prompt, model) }

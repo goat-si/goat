@@ -660,7 +660,7 @@ describe("InboxBridge fallback watches on a host without subscribe_inbox", () =>
           }),
         });
       }
-      vi.advanceTimersByTime(50);
+      vi.advanceTimersByTime(200);
     });
 
     expect(watchSpy).toHaveBeenCalledTimes(61);

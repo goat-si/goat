@@ -179,8 +179,8 @@ final class S8cNewTaskPickerProjectTests: XCTestCase {
             activeEnvironmentId: nil, defaultMachine: false, searchText: "", hasAddProjectHandler: true
         )
         XCTAssertEqual(noConnections.emptyState, NewTaskProjectEmptyState(
-            title: "Connect your hub",
-            detail: "Connect your hub before creating a task.",
+            title: "Pair your computer",
+            detail: "Pair your computer before creating a task.",
             isLoading: false
         ))
 

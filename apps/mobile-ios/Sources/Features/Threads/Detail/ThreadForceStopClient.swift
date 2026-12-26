@@ -39,7 +39,7 @@ extension LiveGoatCoreClient: ThreadForceStopClient {
     public func forceStopThread(threadID: String, runID: String?) async throws -> ThreadForceStopResponse {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         guard target.remoteMachineWire == nil else {
-            throw GoatCoreError.rpcFailure(message: "Force stop is only supported on the local paired host.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Force stop is only supported on the local paired host."))
         }
         let envID = target.transportEnvironmentID
         var inputPayload: [String: Any] = ["threadId": target.wireThreadID]

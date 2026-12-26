@@ -64,7 +64,7 @@ extension LiveGoatCoreClient {
         case "run_scheduled_task" where input.count == 1,
              "update_scheduled_task" where Set(input.keys) == ["scheduledTaskId", "enabled"]:
             guard grant.scopes?.contains("orchestration:operate") == true else {
-                throw GoatCoreError.rpcFailure(message: "Permission required to operate routines.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Permission required to operate routines."))
             }
         default:
             guard grant.canManageRoutines else {
@@ -80,7 +80,7 @@ extension LiveGoatCoreClient {
         guard try requireAttachedSocket(for: env) == socket,
               let raw,
               let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
-            throw GoatCoreError.rpcFailure(message: "Could not confirm the routine on this computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not confirm the routine on this computer."))
         }
         return (root, raw)
     }
@@ -170,7 +170,7 @@ extension LiveGoatCoreClient {
     }
 
     private static var unconfirmed: GoatCoreError {
-        .rpcFailure(message: "The computer did not confirm the routine change.")
+        .rpcFailure(message: GoatL10n.sourceText("The computer did not confirm the routine change."))
     }
 
     func saveRoutine(environmentID: String, input: MobileRoutineEdit, baseline: MobileRoutineEdit?) async throws -> GoatScheduledTask {
@@ -262,7 +262,7 @@ struct MobileRoutineEdit: Sendable, Equatable {
 
     func fields(changedFrom previous: Self?) throws -> [String: Any] {
         guard previous?.id == id, previous == nil || (previous?.project == project && previous?.thread == thread) else {
-            throw GoatCoreError.rpcFailure(message: "Open this routine on its original computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Open this routine on its original computer."))
         }
         var fields: [String: Any] = [:]
         if let id { fields["scheduledTaskId"] = id }
@@ -279,7 +279,7 @@ struct MobileRoutineEdit: Sendable, Equatable {
                 var value: [String: Any] = ["type": "fixed_time", "timeOfDay": time]
                 value["weekdays"] = days
                 fields["schedule"] = value
-            case .webhook: throw GoatCoreError.rpcFailure(message: "Set up webhooks on the desktop.")
+            case .webhook: throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Set up webhooks on the desktop."))
             }
         }
         return fields

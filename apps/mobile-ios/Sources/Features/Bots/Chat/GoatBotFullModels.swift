@@ -149,6 +149,10 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     /// The host wrote this line for work whose report is not known yet.
     let isHostLine: Bool
     var origin = GoatBotRowOrigin()
+    /// The host's own ID of this message, read from its log line. A quote names the message by it.
+    var hostMessageID: String?
+    /// The message the person quoted with this one.
+    var quote: GoatQuotedMessage?
 
     public init(
         id: String,
@@ -191,19 +195,6 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     }
 
     var isPersonSide: Bool { kind == .user }
-}
-
-public enum GoatBotGroupPosition: Sendable, Equatable, Hashable {
-    case single
-    case first
-    case middle
-    case last
-
-    /// RN goatBotRowGap (GoatBotMessageParts.tsx:32-33).
-    public var rowGap: CGFloat { self == .single || self == .first ? 16 : 4 }
-
-    /// Time captions sit under the last or single message of a group (GoatBotMessageParts.tsx:214-216).
-    public var showsTime: Bool { self == .single || self == .last }
 }
 
 public enum GoatBotFeedItem: Identifiable, Sendable, Equatable {
@@ -497,8 +488,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     var newestSeq: UInt64?
     /// Lines are missing between this window and what was read before it, and they are on their way.
     var isGapClosing = false
-    /// The computer has lines and could not decode any of this page. That says nothing about the rows on screen.
-    var hasNoLines: Bool { isWindow && rows.isEmpty && oldestSeq == nil && hasMoreHistory }
+    /// Grows with every newest page read (`GoatBotReadOrder`). Nil for older pages and saved messages.
+    var readOrder: UInt64?
     /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
     public let activeWork: [GoatBotActiveWorkItem]
     /// Last-visited timestamp known before this visit began (for placing the `"New"` unread divider).

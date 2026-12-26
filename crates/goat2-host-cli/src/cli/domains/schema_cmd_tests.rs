@@ -1,4 +1,5 @@
 use super::*;
+use goat2_contracts::codegen::{render_json_schemas, render_typescript};
 use std::path::Path;
 
 fn args(names: &[&str], format: SchemaFormat) -> SchemaArgs {
@@ -14,6 +15,22 @@ fn committed(path: String) -> String {
         .join("../..")
         .join(path);
     std::fs::read_to_string(root).unwrap()
+}
+
+/// The generator is linked into this test only, never into goat2.
+#[test]
+fn the_packed_files_are_what_the_generator_renders() {
+    for (packed, rendered) in [
+        (unpack(SCHEMAS).unwrap(), render_json_schemas()),
+        (unpack(TYPES).unwrap(), render_typescript().unwrap()),
+    ] {
+        assert!(!rendered.is_empty());
+        let paths = |files: &BTreeMap<String, String>| files.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(paths(&packed), paths(&rendered));
+        for (path, text) in &rendered {
+            assert!(packed[path] == *text, "{path} differs");
+        }
+    }
 }
 
 #[test]

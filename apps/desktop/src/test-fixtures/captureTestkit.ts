@@ -60,6 +60,7 @@ export const makeFakeCdp = (page: {
   /** Report each child session once, as Chromium does while auto-attach stays on (default: on every enable). */
   readonly attachOnce?: boolean;
   /** Optional base64 PNG answer (or thunk) for Page.captureScreenshot fallback tests. */
+  readonly layoutMetrics?: Record<string, unknown>;
   readonly captureScreenshot?: () => Promise<{ readonly data?: string }> | { readonly data?: string };
 }) => {
   const listeners = new Set<MessageListener>();
@@ -223,6 +224,7 @@ export const makeFakeCdp = (page: {
         if (frame?.ownerBackendNodeId === undefined) throw new Error("no owner");
         return { backendNodeId: frame.ownerBackendNodeId };
       }
+      case "Page.getLayoutMetrics": return page.layoutMetrics ?? {};
       case "Page.captureScreenshot": {
         if (page.captureScreenshot) return await page.captureScreenshot();
         return {};

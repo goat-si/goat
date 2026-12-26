@@ -96,6 +96,8 @@ pub const BOARD_READ_COMPACT_MAX_BYTES: usize = 6 * 1024;
 pub const BOARD_WS_MAX_SUBSCRIPTIONS: usize = 32;
 /// Most boards `list_for_thread` returns.
 pub const BOARD_WS_LIST_MAX: usize = 64;
+/// Most conversations `list_bot_rooms` returns, the most recently active first.
+pub const BOT_ROOMS_LIST_MAX: usize = 64;
 
 impl BoardId {
     /// The board owned by `owner`.

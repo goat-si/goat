@@ -41,7 +41,7 @@ struct ComposerAddSecretSheet: View {
                 .goatScaledFont(size: 20, weight: .semibold)
                 .foregroundStyle(palette.foreground.color)
                 .accessibilityAddTraits(.isHeader)
-            Picker(SecretVaultL10n.pick("종류", "Source"), selection: $source) {
+            Picker(SecretVaultL10n.pick("종류", "Source", context: "secret"), selection: $source) {
                 Text(SecretVaultL10n.pick("값", "Value")).tag(Source.value)
                 Text("1Password").tag(Source.onePassword)
             }

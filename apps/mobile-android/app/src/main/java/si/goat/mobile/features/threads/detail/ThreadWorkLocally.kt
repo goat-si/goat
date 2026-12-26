@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.features.threads.newtask.NewTaskSentStart
 import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
 import kotlinx.coroutines.NonCancellable
@@ -78,8 +79,9 @@ internal class ThreadWorkLocally(
         val queued = ServerQueueAndHoldStore.serverQueuedFor(threadKey).filterNot { it.isInternalDelivery }
         val queuedIds = queued.mapTo(HashSet()) { it.id }
         val sent = snapshot.items.asReversed().filter { it.kind == ThreadMessageKind.USER && it.id !in queuedIds }
-        val texts = sent.map { it.body } + queued.map { it.text }
-        val text = texts.map { ComposerContextDisplay.forDraft(StandingInstructionsParser.split(it).text).trim() }
+        val texts = sent.map { it.body to it.quote } + queued.map { it.text to it.quote }
+        // They become one message, and a message has room for one quote, so each quote goes above its own words.
+        val text = texts.map { (words, quote) -> QuotedReplies.written(quote, ComposerContextDisplay.forDraft(StandingInstructionsParser.split(words).text).trim()) }
             .filter { it.isNotEmpty() }.joinToString("\n\n")
         val attachments = (sent.flatMap { it.attachments } + queued.flatMap { it.attachments }).distinctBy { it.id }
         if (text.isEmpty() && attachments.isEmpty()) return null

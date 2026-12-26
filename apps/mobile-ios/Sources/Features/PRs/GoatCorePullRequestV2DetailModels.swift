@@ -29,14 +29,14 @@ public enum PullRequestReactionKind: String, CaseIterable, Identifiable, Sendabl
 
     public var accessibilityLabel: String {
         switch self {
-        case .thumbsUp: return "Thumbs up"
-        case .thumbsDown: return "Thumbs down"
-        case .laugh: return "Laugh"
-        case .hooray: return "Hooray"
-        case .confused: return "Confused"
-        case .heart: return "Heart"
-        case .rocket: return "Rocket"
-        case .eyes: return "Eyes"
+        case .thumbsUp: return GoatL10n.sourceTextInContext("reaction", "Thumbs up")
+        case .thumbsDown: return GoatL10n.sourceTextInContext("reaction", "Thumbs down")
+        case .laugh: return GoatL10n.sourceTextInContext("reaction", "Laugh")
+        case .hooray: return GoatL10n.sourceTextInContext("reaction", "Hooray")
+        case .confused: return GoatL10n.sourceTextInContext("reaction", "Confused")
+        case .heart: return GoatL10n.sourceTextInContext("reaction", "Heart")
+        case .rocket: return GoatL10n.sourceTextInContext("reaction", "Rocket")
+        case .eyes: return GoatL10n.sourceTextInContext("reaction", "Eyes")
         }
     }
 }

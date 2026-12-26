@@ -263,7 +263,10 @@ fn is_sha256_hex(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn parse_child_wake_run_id(client_request_id: &str, child_thread_id: &ThreadId) -> Option<RunId> {
+pub(super) fn parse_child_wake_run_id(
+    client_request_id: &str,
+    child_thread_id: &ThreadId,
+) -> Option<RunId> {
     let prefix = format!("child:{}:", child_thread_id.as_str());
     if let Some(run_id) = client_request_id.strip_prefix(&prefix) {
         if run_id.is_empty() || run_id == "restart" {
@@ -784,6 +787,17 @@ pub enum RequestState {
     Closed,
     /// The latest attempt (n) closed without a decision (or was invalidated by a revoke).
     ClosedAt(u32),
+}
+
+impl RequestState {
+    /// The attempt to open now. `None`: one is open or decided already.
+    pub fn next_attempt(&self) -> Option<u32> {
+        match self {
+            Self::Open | Self::Decided(_) => None,
+            Self::None | Self::Closed => Some(0),
+            Self::ClosedAt(n) => Some(n + 1),
+        }
+    }
 }
 
 #[cfg(test)]

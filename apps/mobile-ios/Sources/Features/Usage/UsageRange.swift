@@ -12,9 +12,19 @@ public enum UsageRange: String, Sendable, Equatable, Hashable, CaseIterable, Ide
     /// `UsageRouteScreen.tsx:351-356`.
     public var shortLabel: String {
         switch self {
-        case .oneDay: return "1D"
-        case .sevenDays: return "7D"
-        case .thirtyDays: return "30D"
+        case .oneDay: return GoatL10n.sourceText("\(1)D")
+        case .sevenDays: return GoatL10n.sourceText("\(7)D")
+        case .thirtyDays: return GoatL10n.sourceText("\(30)D")
+        case .all: return GoatL10n.sourceText("All")
+        }
+    }
+
+    /// The range beside a model's name.
+    var periodLabel: String {
+        switch self {
+        case .oneDay: return GoatL10n.sourceText("\(1)d")
+        case .sevenDays: return GoatL10n.sourceText("\(7)d")
+        case .thirtyDays: return GoatL10n.sourceText("\(30)d")
         case .all: return GoatL10n.sourceText("All")
         }
     }

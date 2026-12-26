@@ -268,7 +268,7 @@ private final class Build21MockCoreClient: GoatCoreClientProtocol, @unchecked Se
 }
 
 /// Red-first and regression verification suite for Build 21 Lane `iOS-21-20E`:
-/// - `U-P0-1`: `NSSupportsLiveActivities`, dynamic Share/Widget App Group & URL scheme resolution,
+/// - `U-P0-1`: no `NSSupportsLiveActivities` until the widget extension is embedded, dynamic Share/Widget App Group & URL scheme resolution,
 ///   `share-handoff` deep link, and `IncomingShareInboxViewModel` + `.incomingShareImportAlerts` root wiring.
 /// - `U-P0-2`: Interactive `UNNotificationCategory` / `UNTextInputNotificationAction` (Quick Reply) +
 ///   Approve / Deny notification actions with EN/KO localization.
@@ -301,9 +301,10 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
 
     // MARK: - U-P0-1: Info.plist Live Activities, Dynamic Share Group, & Incoming Share Wiring
 
-    func testInfoPlistDeclaresLiveActivitiesAndBackgroundRefreshTaskIdentifiers() throws {
+    func testInfoPlistDeclaresBackgroundRefreshAndNoLiveActivities() throws {
         let info = try loadPlist(relativePath: "SupportingFiles/Info.plist")
-        XCTAssertEqual(info["NSSupportsLiveActivities"] as? Bool, true)
+        // Build 33: the widget extension that draws Live Activities is not in the app, so the app does not claim them.
+        XCTAssertNil(info["NSSupportsLiveActivities"])
         let bgModes = try XCTUnwrap(info["UIBackgroundModes"] as? [String])
         XCTAssertTrue(bgModes.contains("audio"))
         XCTAssertTrue(bgModes.contains("remote-notification"))

@@ -18,34 +18,34 @@ public struct SettingsMemorySyncPresentation: Equatable, Sendable {
     ) -> Self {
         let activeDiagnostics = hubDiagnosticsCapable ? diagnostics : nil
         let statusLabels: [String: String] = [
-            "disabled": "Memory sharing off",
-            "bootstrapping": "Receiving initial memories",
-            "online": "Hub connected",
-            "offline": "Hub disconnected",
-            "error": "Memory sync error",
+            "disabled": GoatL10n.sourceText("Memory sharing off"),
+            "bootstrapping": GoatL10n.sourceText("Receiving initial memories"),
+            "online": GoatL10n.sourceText("Hub connected"),
+            "offline": GoatL10n.sourceText("Hub disconnected"),
+            "error": GoatL10n.sourceText("Memory sync error"),
         ]
         let label: String
         if let d = activeDiagnostics {
             switch d.readiness {
             case "disabled": label = statusLabels["disabled"]!
-            case "unbound": label = "Connect a memory space"
+            case "unbound": label = GoatL10n.sourceText("Connect a memory space")
             case "staging": label = statusLabels["bootstrapping"]!
             default:
                 if d.connection == "connected" { label = statusLabels["online"]! }
                 else if d.connection == "unreachable" { label = statusLabels["offline"]! }
-                else { label = "Hub connection not confirmed" }
+                else { label = GoatL10n.sourceText("Hub connection not confirmed") }
             }
         } else if status.state != "disabled" && status.memorySpaceId == nil {
-            label = "Connect a memory space"
+            label = GoatL10n.sourceText("Connect a memory space")
         } else {
-            label = statusLabels[status.state] ?? "Memory sync error"
+            label = statusLabels[status.state] ?? GoatL10n.sourceText("Memory sync error")
         }
 
         let publicationLabel: String?
         if let pub = activeDiagnostics?.publication {
             switch pub.state {
-            case "unavailable": publicationLabel = "Sync diagnostics unavailable"
-            case "last_valid": publicationLabel = "Showing last valid sync state"
+            case "unavailable": publicationLabel = GoatL10n.sourceText("Sync diagnostics unavailable")
+            case "last_valid": publicationLabel = GoatL10n.sourceText("Showing last valid sync state")
             default: publicationLabel = nil
             }
         } else {
@@ -123,7 +123,7 @@ public final class SettingsMemorySyncDiagnosticsViewModel {
         } catch {
             guard token == generation, allowed else { return }
             diagnostics = nil
-            notice = "Could not load sync diagnostics. Try again."
+            notice = GoatL10n.sourceText("Could not load sync diagnostics. Try again.")
         }
     }
 
@@ -138,10 +138,10 @@ public final class SettingsMemorySyncDiagnosticsViewModel {
                 input: .init(memorySpaceId: memorySpaceID, environmentId: environmentID, expectedVersion: diagnostics.version)
             )
             guard token == generation else { return }
-            notice = "Sync retry accepted. Synchronization may still be pending."
+            notice = GoatL10n.sourceText("Sync retry accepted. Synchronization may still be pending.")
         } catch {
             guard token == generation else { return }
-            notice = "Could not reconcile. Refresh diagnostics before trying again."
+            notice = GoatL10n.sourceText("Could not reconcile. Refresh diagnostics before trying again.")
         }
         await onRefresh()
         await load()
@@ -155,34 +155,34 @@ public struct SettingsMemorySyncDiagnosticsView: View {
 
     public var body: some View {
         if let view = model.presentation {
-            Section("Memory sync") {
+            Section(GoatL10n.sourceText("Memory sync")) {
                 SettingsMemoryInlineCopy(view.label)
                 if let pub = view.publicationLabel { SettingsMemoryInlineCopy(pub) }
                 ForEach(view.recoverableHolds, id: \.self) { hold in
                     SettingsMemoryInlineCopy(hold == "protocol"
-                        ? "Sync can resume after a protocol check."
-                        : "Sync can resume when memories are available.")
+                        ? GoatL10n.sourceText("Sync can resume after a protocol check.")
+                        : GoatL10n.sourceText("Sync can resume when memories are available."))
                 }
                 ForEach(view.permanentHolds, id: \.self) { hold in
                     SettingsMemoryInlineCopy(hold == "identity"
-                        ? "Reconnect the correct memory space to resolve the identity hold."
-                        : "Restore authorization to resolve the access hold.")
+                        ? GoatL10n.sourceText("Reconnect the correct memory space to resolve the identity hold.")
+                        : GoatL10n.sourceText("Restore authorization to resolve the access hold."))
                 }
                 if model.capable && model.allowed {
-                    SettingsMemoryActionRow(label: "Refresh sync diagnostics", symbol: "arrow.clockwise") {
+                    SettingsMemoryActionRow(label: GoatL10n.sourceText("Refresh sync diagnostics"), symbol: "arrow.clockwise") {
                         Task { await model.load() }
                     }
                 }
                 if let diagnostics = model.diagnostics, model.allowed {
-                    SettingsMemoryActionRow(label: model.showDetails ? "Hide sync details" : "Show sync details", symbol: "info.circle") {
+                    SettingsMemoryActionRow(label: model.showDetails ? GoatL10n.sourceText("Hide sync details") : GoatL10n.sourceText("Show sync details"), symbol: "info.circle") {
                         model.showDetails.toggle()
                     }
                     if model.showDetails {
-                        SettingsMemoryInlineCopy("Settings version: \(diagnostics.version)")
+                        SettingsMemoryInlineCopy(GoatL10n.sourceText("Settings version: \(diagnostics.version)"))
                     }
                 }
                 if model.canReconcile {
-                    SettingsMemoryActionRow(label: "Reconcile", symbol: "arrow.triangle.branch", disabled: model.busy) {
+                    SettingsMemoryActionRow(label: GoatL10n.sourceText("Reconcile"), symbol: "arrow.triangle.branch", disabled: model.busy) {
                         Task { await model.reconcile() }
                     }
                 }

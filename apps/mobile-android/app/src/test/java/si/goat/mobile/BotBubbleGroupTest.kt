@@ -23,6 +23,7 @@ import si.goat.mobile.features.bots.chat.GoatBotFullUiState
 import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
 import si.goat.mobile.features.bots.chat.GoatBotLoadState
 import si.goat.mobile.features.bots.chat.GoatBotStepsOpenState
+import si.goat.mobile.features.bots.chat.GoatBotQuoteActions
 import si.goat.mobile.features.bots.chat.GoatBotTimeline
 import si.goat.mobile.features.bots.chat.GoatBotTranscript
 import si.goat.mobile.features.bots.chat.GoatBotTranscriptState
@@ -36,6 +37,7 @@ class BotBubbleGroupTest {
     private var transcript by mutableStateOf(GoatBotTranscriptState())
     private val stream = MutableStateFlow<GoatBotEntry.Bot?>(null)
     private val quoted = mutableListOf<String>()
+    private val quotes = GoatBotQuoteActions(onQuote = { entry, selected -> quoted += selected ?: (entry as GoatBotEntry.Bot).text }, onOpen = {})
 
     private fun bot(id: String, atSeconds: Int, text: String = "Alpha $id") = GoatBotEntry.Bot(id, text, atSeconds * 1_000L)
 
@@ -51,8 +53,8 @@ class BotBubbleGroupTest {
         val screen = Beta33TouchScreen {
             GoatBotTranscript(
                 transcript = transcript, streamingFlow = stream, botName = "GOAT", focusedEntryId = null, onLoadOlderHistory = {},
-                loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> }, onRespond = { _, _ -> },
-                onResolve = { _, _ -> }, onRetryMessage = {}, onEditMessage = {}, onDiscardMessage = {}, onQuoteMessage = { quoted += it },
+                loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> }, onAnswerForm = { _, _ -> }, onRespond = { _, _ -> },
+                onResolve = { _, _ -> }, onRetryMessage = {}, onEditMessage = {}, onDiscardMessage = {}, quotes = quotes,
                 onCopyFeedback = {}, onActionError = {}, onRecordVisit = {}, stepsOpenState = GoatBotStepsOpenState(), conversationKey = "c",
             )
         }

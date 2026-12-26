@@ -483,11 +483,10 @@ internal class LiveGoatCoreClientThreadFrames(
         val isDone = !isWorking || live.text.isFinished(scopedId, itemObj.optNonNullString("id").trim(), runId)
         if (isDone && itemObj.optNonNullString("type") != "subagent") return
         val tsMs = LiveGoatCoreClientFeedParser.extractTimestampMs(itemObj) ?: clockMs()
-        val startedObj = JSONObject(itemObj.toString()).apply { if (!has("status") || isNull("status")) put("status", "running") }
-        ThreadLogFactsStore.noteShown(rawThreadId, itemObj.optNonNullString("id").trim(), itemObj.optNonNullString("startedAt"), latestSeqByThread[scopedId] ?: 0L)
+        val startedObj = JSONObject(itemObj.toString()).put("id", ThreadItemIds.rowId(rawThreadId, itemObj, runId)).apply { if (!has("status") || isNull("status")) put("status", "running") }
+        ThreadLogFactsStore.noteShown(rawThreadId, startedObj.getString("id"), itemObj.optNonNullString("startedAt"), latestSeqByThread[scopedId] ?: 0L)
         val parsed = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-            item = startedObj, seq = 0L, index = 0, timestampLabel = "now", runId = runId, tsMs = tsMs,
-            hostRequestIdByItemId = emptyMap(), runStartMsById = emptyMap(),
+            item = startedObj, seq = 0L, index = 0, timestampLabel = "now", runId = runId, tsMs = tsMs, hostRequestIdByItemId = emptyMap(), runStartMsById = emptyMap(),
         ) ?: return
         val runningItem = parsed.copy(
             isStreaming = parsed.kind == ThreadMessageKind.ASSISTANT,
@@ -514,7 +513,7 @@ internal class LiveGoatCoreClientThreadFrames(
         streamScopeByTransportThread["$transportEnvId::$rawThreadId"] = scopedEnv
         val itemId = root.optNonNullString("itemId").trim()
         val streamKind = root.optNonNullString("streamKind").trim().ifEmpty { null }
-        if (itemId.isNotEmpty()) ThreadLogFactsStore.noteShown(rawThreadId, itemId, startedAt = null, latestSeqByThread[scopedId] ?: 0L)
+        if (itemId.isNotEmpty()) ThreadLogFactsStore.noteShown(rawThreadId, live.rowId(scopedId, itemId), startedAt = null, latestSeqByThread[scopedId] ?: 0L)
         // Too late: the log has the whole item, or the end of its turn.
         val isLate = itemId.isNotEmpty() && (live.isFinished(scopedId, itemId) || threadFlows[scopedId]?.value?.let { it.forLiveItem() == null } == true)
         if (!MobileWireFfi.isAssistantMarkdownStream(streamKind)) {
@@ -570,7 +569,7 @@ internal class LiveGoatCoreClientThreadFrames(
         scopedId: String,
         environmentId: String,
         rawThreadId: String,
-        lines: List<JSONObject>,
+        incoming: List<JSONObject>,
         replace: Boolean,
         transportEnvId: String,
     ) {
@@ -584,6 +583,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val inputHumanMap = liveInputHumanByThread.computeIfAbsent(scopedId) { ConcurrentHashMap() }
         val readAtMsByInputId = liveReadAtMsByThread.computeIfAbsent(scopedId) { ConcurrentHashMap() }
         if (replace) { readAtMsByInputId.clear(); ThreadLogFactsStore.remove(rawThreadId); ThreadLogNotes.forget(rawThreadId) }
+        val lines = incoming.map { ThreadItemIds.withRowId(rawThreadId, it) }
         ThreadLogNotes.record(rawThreadId, lines)
         val deliveries = ThreadLogFactsStore.record(rawThreadId, lines)
         var sawSteering = false
@@ -660,7 +660,7 @@ internal class LiveGoatCoreClientThreadFrames(
             val seq = line.optLong("seq", 0L)
             val lineTag = line.optNonNullString("type").lowercase()
             if (seq > maxSeq) {
-                threadModels.line(scopedId, line)
+                threadModels.line(scopedId, incoming[index])
                 maxSeq = seq
             } else if (ServerQueueAndHoldStore.isQueueLifecycleTag(lineTag) && ServerQueueAndHoldStore.applyLiveLine(scopedId, line)) {
                 val serverQueued = ServerQueueAndHoldStore.serverQueuedFor(scopedId)
@@ -711,7 +711,7 @@ internal class LiveGoatCoreClientThreadFrames(
         }
         val hasRunBoundaryUpdates = runStartMsById.isNotEmpty() || runFinishMsById.isNotEmpty() || sawAnonymousRunFinish
         val hasCompletedAssistant = parsedItems.any { it.kind == ThreadMessageKind.ASSISTANT && !it.isStreaming && !it.isNotificationAck }
-        val finished = live.end(scopedId, lines, runStartMsById, runFinishMsById, sawAnonymousRunFinish, hasCompletedAssistant) { clearRawStreamBuffer(scopedId) }
+        val finished = live.end(scopedId, incoming, runStartMsById, runFinishMsById, sawAnonymousRunFinish, hasCompletedAssistant) { clearRawStreamBuffer(scopedId) }
         // A finished item takes the place of its live row. Only one that shows nothing leaves none behind.
         val writtenRows = finished - parsedItems.mapTo(HashSet()) { it.id }
         if (parsedItems.isEmpty() && resolutionObjects.isEmpty() && newlySuppressedIds.isEmpty() && writtenRows.isEmpty() &&

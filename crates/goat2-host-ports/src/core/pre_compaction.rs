@@ -237,7 +237,8 @@ pub fn build_structured_checkpoint_summary(
 
     let mut edits: HashMap<InputId, String> = HashMap::new();
     let mut cancelled_inputs: HashSet<InputId> = HashSet::new();
-    let mut accepted_users: Vec<(InputId, String)> = Vec::new();
+    type Accepted<'a> = (InputId, String, Option<&'a goat2_contracts::QuotedMessage>);
+    let mut accepted_users: Vec<Accepted<'_>> = Vec::new();
     let mut delivered_inputs: HashSet<InputId> = HashSet::new();
 
     let mut concepts = Vec::new();
@@ -281,7 +282,8 @@ pub fn build_structured_checkpoint_summary(
     for line in lines {
         match &line.event {
             LogEvent::InputAccepted(input) if input.from == InputSource::User => {
-                accepted_users.push((input.input_id.clone(), input.text.clone()));
+                let quote = input.quoted_message.as_deref();
+                accepted_users.push((input.input_id.clone(), input.text.clone(), quote));
             }
             LogEvent::InputChanged(change) => {
                 if change.cancelled == Some(true) {
@@ -417,12 +419,13 @@ pub fn build_structured_checkpoint_summary(
 
     // Backfill user messages from delivered `input.accepted` (+ edits) when provider does not emit
     // `TurnItemBody::UserMessage`.
-    for (id, original) in accepted_users {
+    for (id, original, quote) in accepted_users {
         if cancelled_inputs.contains(&id) {
             continue;
         }
         if delivered_inputs.is_empty() || delivered_inputs.contains(&id) {
-            let text = edits.get(&id).cloned().unwrap_or(original);
+            let text = edits.get(&id).unwrap_or(&original);
+            let text = goat2_contracts::transcript_text(quote, text);
             push_unique(
                 &mut user_messages,
                 &mut user_seen,
@@ -442,7 +445,13 @@ pub fn build_structured_checkpoint_summary(
                 &mut pending_tasks,
                 &mut pending_seen,
                 scrub(
-                    &format!("Queued follow-up: {}", queued.text),
+                    &format!(
+                        "Queued follow-up: {}",
+                        goat2_contracts::transcript_text(
+                            queued.quoted_message.as_deref(),
+                            &queued.text
+                        )
+                    ),
                     approval_values,
                     &sorted,
                 ),

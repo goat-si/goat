@@ -568,6 +568,7 @@ enum GoatBotPageProjection {
             rows: &rows
         )
         for (index, row) in rows.enumerated() where row.attachments.isEmpty { rows[index].attachments = queuedAttachmentsByID[row.id] ?? [] }
+        markQuotes(in: &rows, from: rawEntries)
 
         // RN `rows.ts:1011-1033` backward-pass read-receipt correlation.
         correlateUserReadReceipts(
