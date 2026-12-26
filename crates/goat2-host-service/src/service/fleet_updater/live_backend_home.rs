@@ -32,7 +32,7 @@ impl LiveFleetBackend {
             .map(|i| (i.command, login_path)))
     }
 
-    async fn run_local_ocx(
+    async fn run_local_ocx_read(
         &self,
         command: &str,
         path: Option<&str>,
@@ -40,7 +40,11 @@ impl LiveFleetBackend {
     ) -> Option<ScriptOutput> {
         let mut cmd =
             crate::service::runtime_install_windows::native_command(std::path::Path::new(command));
-        cmd.args(args).kill_on_drop(true);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         if let Some(path) = path {
             cmd.env("PATH", path);
         }
@@ -49,7 +53,7 @@ impl LiveFleetBackend {
         }
         let output = tokio::time::timeout(
             self.command_timeout,
-            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
+            goat2_host_kit::fenced_start::output_behind_fence(&mut cmd),
         )
         .await
         .ok()?
@@ -64,7 +68,7 @@ impl LiveFleetBackend {
             Err(()) => return HomeLinksRead::Unreadable,
         };
         match self
-            .run_local_ocx(&command, path.as_deref(), &["link", "status", "--json"])
+            .run_local_ocx_read(&command, path.as_deref(), &["link", "status", "--json"])
             .await
         {
             Some(out) if out.code == Some(0) => HomeLinksRead::Links(out.stdout),
@@ -79,13 +83,19 @@ impl LiveFleetBackend {
         let Ok(Some((command, path))) = self.local_ocx().await else {
             return false;
         };
-        self.run_local_ocx(
-            &command,
-            path.as_deref(),
-            &["link", "revoke", "--link-id", link_id, "--json"],
+        let Ok(mut cmd) = self.unfenced_ocx_command(&command, path.as_deref()).await else {
+            return false;
+        };
+        cmd.args(["link", "revoke", "--link-id", link_id, "--json"]);
+        let output = tokio::time::timeout(
+            self.command_timeout,
+            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
         )
         .await
-        .is_some_and(|out| out.code == Some(0) && revoke_answered(&out.stdout, link_id))
+        .ok()
+        .and_then(Result::ok)
+        .map(ScriptOutput::from);
+        output.is_some_and(|out| out.code == Some(0) && revoke_answered(&out.stdout, link_id))
     }
 }
 

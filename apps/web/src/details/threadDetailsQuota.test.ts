@@ -27,6 +27,7 @@ function makeEntry(input: {
   readonly status?: "stale" | "unavailable";
   readonly usageInstanceId?: string;
   readonly omitUsage?: boolean;
+  readonly windows?: NonNullable<ServerProviderEntry["usage"]>["windows"];
 }): ServerProviderEntry {
   const base = demoProviderEntries("2026-12-13T12:00:00.000Z").find((item) => item.instanceId === "codex")!;
   const { usage: _ignoredUsage, displayName: _ignoredDisplayName, ...baseWithoutOptionals } = base;
@@ -50,7 +51,7 @@ function makeEntry(input: {
             checkedAt: "2026-12-13T12:00:00.000Z",
             ...(input.accountLabel ? { accountLabel: input.accountLabel } : {}),
             ...(input.status ? { status: input.status } : {}),
-            windows: [
+            windows: input.windows ?? [
               {
                 id: "gemini-weekly",
                 kind: "weekly",
@@ -83,6 +84,49 @@ function makeCard(input: {
 }
 
 describe("resolveThreadDetailsQuota", () => {
+  // What `agy /usage` reports: the Claude and GPT pool is nearly used up, the Gemini week is not (owner, 2026-12-26).
+  const FOUR_WINDOWS: NonNullable<ServerProviderEntry["usage"]>["windows"] = [
+    { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 14 },
+    { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 57 },
+    { id: "3p-weekly", kind: "weekly", label: "Claude and GPT models · Weekly", usedPercent: 96 },
+    { id: "3p-5h", kind: "session", label: "Claude and GPT models · 5-hour", usedPercent: 98 },
+  ];
+  const STUDIO = { nodeId: "node-studio", name: "Mac Studio" };
+  function resolveOn(place: "local" | "remote", windows: typeof FOUR_WINDOWS, driver = "antigravity") {
+    const entry = makeEntry({ instanceId: driver, driver, windows });
+    if (place === "local") {
+      return resolveThreadDetailsQuota({ card: makeCard({ providerInstanceId: driver }), entries: [entry], feed: LIVE_FEED, fleetUsage: EMPTY_FLEET, now: NOW });
+    }
+    const row: FleetMachineUsage = {
+      machine: STUDIO, state: "online", lastSeenAt: "2026-12-13T12:00:00.000Z",
+      providers: [{ instanceId: driver, driver, usage: entry.usage! }],
+    };
+    return resolveThreadDetailsQuota({
+      card: makeCard({ providerInstanceId: driver, machine: STUDIO }), entries: [], feed: LIVE_FEED,
+      fleetUsage: { supported: true, live: true, machines: [row], refusal: null }, now: NOW,
+    });
+  }
+
+  it.each(["local", "remote"] as const)("lists only the Gemini windows of a %s Antigravity thread and sums up the Gemini week", (place) => {
+    const quota = resolveOn(place, FOUR_WINDOWS);
+    expect(quota.windows.map((w) => [w.id, w.remaining])).toEqual([["gemini-weekly", 86], ["gemini-5h", 43]]);
+    expect(quota.summary).toMatchObject({ id: "gemini-weekly", remaining: 86, shortLabel: "7d" });
+  });
+
+  it.each(["local", "remote"] as const)("never falls back to the Claude and GPT windows on a %s Antigravity thread", (place) => {
+    const withoutWeek = resolveOn(place, FOUR_WINDOWS.filter((w) => w.id !== "gemini-weekly"));
+    expect(withoutWeek.windows.map((w) => w.id)).toEqual(["gemini-5h"]);
+    expect(withoutWeek.summary).toMatchObject({ id: "gemini-5h", remaining: 43 });
+    const claudeOnly = resolveOn(place, FOUR_WINDOWS.filter((w) => w.id.startsWith("3p-")));
+    expect(claudeOnly).toEqual({ windows: [], summary: null, accountLabel: null });
+  });
+
+  it.each(["local", "remote"] as const)("keeps every window and the tightest summary of another provider on a %s thread", (place) => {
+    const quota = resolveOn(place, FOUR_WINDOWS, "codex");
+    expect(quota.windows.map((w) => w.id)).toEqual(["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"]);
+    expect(quota.summary).toMatchObject({ id: "3p-5h", remaining: 2 });
+  });
+
   it("resolves a single local primary account cleanly without redundant accountLabel", () => {
     const primary = makeEntry({ instanceId: "antigravity", usedPercent: 24 });
     const result = resolveThreadDetailsQuota({

@@ -2,6 +2,7 @@
 
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::pipeline::types::ParsedPipelineFrame;
+use goat2_client_core::rpc::MAX_RPC_FRAME_BYTES;
 
 use crate::thread_session_ffi::{FfiActivityBucket, FfiNeedsYouReason};
 
@@ -90,6 +91,16 @@ impl MegazordInner {
         raw_json: String,
         now_ms: u64,
     ) -> Result<IngestFrameReport, FfiNativeClientError> {
+        // P1-6: Reject oversized frames BEFORE `peek_frame_envelope` parses or allocates.
+        if raw_json.len() > MAX_RPC_FRAME_BYTES {
+            return Err(FfiNativeClientError::InvalidInput {
+                field: "raw_json".into(),
+                reason: format!(
+                    "frame payload of {} bytes exceeds limit of {MAX_RPC_FRAME_BYTES} bytes",
+                    raw_json.len()
+                ),
+            });
+        }
         let peek = peek_frame_envelope(&raw_json);
         self.ingest_raw_frame_with_peek(
             environment_id,
@@ -110,14 +121,17 @@ impl MegazordInner {
         peek: &PeekResult<'_>,
         now_ms: u64,
     ) -> Result<IngestFrameReport, FfiNativeClientError> {
-        self.metrics.inc_rust_internal_event();
+        if raw_json.len() > MAX_RPC_FRAME_BYTES {
+            return Err(FfiNativeClientError::InvalidInput {
+                field: "raw_json".into(),
+                reason: format!(
+                    "frame payload of {} bytes exceeds limit of {MAX_RPC_FRAME_BYTES} bytes",
+                    raw_json.len()
+                ),
+            });
+        }
 
-        // Step 2: Supervisor activity heartbeat (no lock nested).
-        let _ = self.supervisor.on_socket_activity(
-            environment_id.to_owned(),
-            socket_id.to_owned(),
-            now_ms,
-        );
+        self.metrics.inc_rust_internal_event();
 
         let peeked_kind = match &peek.envelope {
             Some(env) => env.kind_str().into_owned(),
@@ -132,6 +146,13 @@ impl MegazordInner {
             raw_json,
             peek,
         )? {
+            if !stale_socket {
+                let _ = self.supervisor.on_socket_activity(
+                    environment_id.to_owned(),
+                    socket_id.to_owned(),
+                    now_ms,
+                );
+            }
             return Ok(IngestFrameReport {
                 outcome: early,
                 frame_type: peeked_kind,
@@ -139,6 +160,13 @@ impl MegazordInner {
                 stale_socket,
             });
         }
+
+        // Step 2 (post-fence): Supervisor activity heartbeat (no lock nested).
+        let _ = self.supervisor.on_socket_activity(
+            environment_id.to_owned(),
+            socket_id.to_owned(),
+            now_ms,
+        );
 
         // Step 4: Feed legacy/routed stream engine (resync detection & backward compat).
         // Skip cloning `raw_json` on the hot path when no legacy routes are registered.

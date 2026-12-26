@@ -113,7 +113,7 @@ it.each(["light", "dark"])("shows the tool audit and confirms a workspace-only r
     await userEvent.keyboard("{Enter}");
     await page.getByRole("button", { name: "Resend", exact: true }).click();
     await vi.waitFor(() => expect(rewind).toHaveBeenCalledWith({
-      threadId, targetRunId: "r2", newText: "Use the field ID when a name is missing.",
+      threadId, targetRunId: "r2", newText: "Use the field ID when a name is missing.", editedInputId: "u2",
     }, expect.any(String)));
   } finally {
     root.unmount();

@@ -61,6 +61,7 @@ func item(_ id: String, _ phase: AgentActivityPhase, title: String = "Title", to
         phase: phase,
         status: LocalAgentActivity.statusLabel(phase),
         approvalID: token == nil ? nil : "req-\(id)",
-        actionToken: token
+        actionToken: token,
+        approvalText: token == nil ? nil : "Run a command · make"
     )
 }

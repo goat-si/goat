@@ -439,36 +439,44 @@ impl LiveFleetBackend {
         Ok(())
     }
 
+    fn build_fleet_ssh_command(host: &str, remote_cmd: &str) -> Result<Command, String> {
+        if !is_valid_ssh_host_alias(host) {
+            return Err(format!("invalid SSH host alias: {host}"));
+        }
+        crate::ssh::pin::secure_all_in(None)?;
+        let ssh = crate::ssh::host_key::openssh_program("ssh").map_err(|e| e.to_string())?;
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        let mut cmd = Command::new(ssh);
+        cmd.no_console_window();
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+        cmd.env("SSH_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .args(crate::ssh::host_key::PROBE_FLOOR)
+            .args([
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "PasswordAuthentication=no",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+                "--",
+                host,
+                remote_cmd,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(cmd)
+    }
+
     pub(super) async fn run_ssh_command(
         &self,
         host: &str,
         remote_cmd: &str,
         timeout: Duration,
     ) -> Result<(bool, String, String), String> {
-        if !is_valid_ssh_host_alias(host) {
-            return Err(format!("invalid SSH host alias: {host}"));
-        }
-        crate::ssh::pin::secure_all_in(None)?;
-        use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        let mut cmd = Command::new(system_program("ssh")?);
-        cmd.no_console_window();
-        cmd.args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "PasswordAuthentication=no",
-            "-o",
-            "KbdInteractiveAuthentication=no",
-            "-o",
-            "ConnectTimeout=45",
-            "--",
-            host,
-            remote_cmd,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        let mut cmd = Self::build_fleet_ssh_command(host, remote_cmd)?;
+        cmd.kill_on_drop(true);
         let output = tokio::time::timeout(
             timeout,
             goat2_host_kit::fenced_start::output_behind_fence(&mut cmd),
@@ -511,29 +519,9 @@ impl LiveFleetBackend {
             if target.platform.starts_with("windows") {
                 return Err(REMOTE_WINDOWS.to_owned());
             }
-            if !is_valid_ssh_host_alias(&target.host) {
-                return Err(format!("invalid SSH host alias: {}", target.host));
-            }
-            crate::ssh::pin::secure_all_in(None)?;
             // The remote login shell runs `sh -c '<script>'`, whatever shell it is.
             let remote = format!("sh -c {}", runtime_install::sh_quote(script));
-            use goat2_engine_api::spawn_guard::NoConsoleWindow;
-            let mut cmd = Command::new(system_program("ssh")?);
-            cmd.no_console_window();
-            cmd.args([
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "PasswordAuthentication=no",
-                "-o",
-                "KbdInteractiveAuthentication=no",
-                "-o",
-                "ConnectTimeout=45",
-                "--",
-                &target.host,
-                &remote,
-            ]);
-            cmd
+            Self::build_fleet_ssh_command(&target.host, &remote)?
         };
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -35,6 +35,7 @@ const NIGHTLY: RawBinding = {
   dryRun: "true", parentRunId: "4242", requestId: "4242-2",
 };
 const STABLE: RawBinding = { ...NIGHTLY, tag: "goat2-v0.2.0", version: "0.2.0", channel: "stable", dryRun: "false" };
+const STABLE_PROMOTED: RawBinding = { ...STABLE, promotedNightlyTag: "goat2-v0.1.0-nightly.20261211.4" };
 
 function io(env: Record<string, string>): { env: Record<string, string>; write: (text: string) => void; lines: string[] } {
   const lines: string[] = [];
@@ -93,6 +94,7 @@ describe("checkRequest", () => {
     assert.equal(checkRequest(ok).request?.parentRunAttempt, "2");
     assert.deepEqual(checkRequest({ ...ok, githubRef: "refs/tags/" + NIGHTLY.tag }).problems, []);
     assert.deepEqual(checkRequest({ ...ok, raw: STABLE, githubRef: "refs/tags/goat2-v0.2.0" }).problems, []);
+    assert.deepEqual(checkRequest({ ...ok, raw: STABLE_PROMOTED, githubRef: "refs/tags/goat2-v0.2.0" }).problems, []);
   });
   it("refuses another commit, event or ref, and inconsistent release inputs", () => {
     const cases: Array<[string, Partial<typeof ok> & { raw?: RawBinding }]> = [
@@ -164,6 +166,10 @@ describe("request record and the parent's windows_signpath job", () => {
     const record = buildRequest(NIGHTLY).request;
     assert.equal(record?.schema, REQUEST_SCHEMA);
     assert.deepEqual(checkRequestRecord(record, NIGHTLY), []);
+    const promotedRecord = buildRequest(STABLE_PROMOTED).request;
+    assert.equal(promotedRecord?.promotedNightlyTag, STABLE_PROMOTED.promotedNightlyTag);
+    assert.deepEqual(checkRequestRecord(promotedRecord, STABLE_PROMOTED), []);
+    assert.ok(checkRequestRecord(promotedRecord, { ...STABLE_PROMOTED, promotedNightlyTag: "goat2-v0.1.0-nightly.20261211.5" }).length > 0);
   });
   it("refuses a hand-made dispatch whose tag, dry run, version, channel, commit or request differ from the record", () => {
     const record = buildRequest(NIGHTLY).request;

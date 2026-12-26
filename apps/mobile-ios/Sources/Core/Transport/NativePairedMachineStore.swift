@@ -246,6 +246,7 @@ public final class NativePairedMachineStore: @unchecked Sendable {
     private static let nativeActiveMachineKey = "goat.native.ios.active-machine-id.v1"
 
     private let backend: any KeychainStorageBackend
+    private let accessibilityMigrator = KeychainAccessibilityMigrator()
     private let accessGroup: String?
     private let service: String
     public let overridesSource: MachineDeviceOverridesSource
@@ -360,14 +361,16 @@ public final class NativePairedMachineStore: @unchecked Sendable {
 
     private func copyMatchingWithEntitlementFallback(forKey key: String) -> KeychainLookupOutcome {
         let initialGroup = preferredGroup()
-        let first = backend.copyMatching(
-            LegacyKeychainLookupQuery(service: service, logicalKey: key, accessGroup: initialGroup)
+        let first = accessibilityMigrator.readAndUpgradeIfNeeded(
+            backend: backend,
+            query: LegacyKeychainLookupQuery(service: service, logicalKey: key, accessGroup: initialGroup)
         )
         if case .osError(errSecMissingEntitlement) = first, initialGroup != nil {
             markDefaultGroupFallback()
             GoatCoreLog.warning("NativePairedMachineStore read fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
-            return backend.copyMatching(
-                LegacyKeychainLookupQuery(service: service, logicalKey: key, accessGroup: nil)
+            return accessibilityMigrator.readAndUpgradeIfNeeded(
+                backend: backend,
+                query: LegacyKeychainLookupQuery(service: service, logicalKey: key, accessGroup: nil)
             )
         }
         return first
@@ -379,8 +382,9 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         accessibility: KeychainAccessibility
     ) -> OSStatus {
         let initialGroup = preferredGroup()
-        var status = backend.upsert(
-            NativeKeychainWriteItem(
+        var status = accessibilityMigrator.upsertPreservingStrongestAccessibility(
+            backend: backend,
+            item: NativeKeychainWriteItem(
                 service: service,
                 logicalKey: key,
                 valueData: valueData,
@@ -391,8 +395,9 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         if status == errSecMissingEntitlement, initialGroup != nil {
             markDefaultGroupFallback()
             GoatCoreLog.warning("NativePairedMachineStore write fell back to default access group after OSStatus=\(errSecMissingEntitlement)")
-            status = backend.upsert(
-                NativeKeychainWriteItem(
+            status = accessibilityMigrator.upsertPreservingStrongestAccessibility(
+                backend: backend,
+                item: NativeKeychainWriteItem(
                     service: service,
                     logicalKey: key,
                     valueData: valueData,
@@ -490,8 +495,9 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         let trimmedRef = keyRef.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRef.isEmpty else { return false }
         if let group = accessGroup {
-            let explicitStatus = backend.delete(
-                LegacyKeychainLookupQuery(service: service, logicalKey: trimmedRef, accessGroup: group)
+            let explicitStatus = accessibilityMigrator.delete(
+                backend: backend,
+                query: LegacyKeychainLookupQuery(service: service, logicalKey: trimmedRef, accessGroup: group)
             )
             if explicitStatus == errSecMissingEntitlement {
                 markDefaultGroupFallback()
@@ -500,8 +506,9 @@ public final class NativePairedMachineStore: @unchecked Sendable {
                 return false
             }
         }
-        let defaultStatus = backend.delete(
-            LegacyKeychainLookupQuery(service: service, logicalKey: trimmedRef, accessGroup: nil)
+        let defaultStatus = accessibilityMigrator.delete(
+            backend: backend,
+            query: LegacyKeychainLookupQuery(service: service, logicalKey: trimmedRef, accessGroup: nil)
         )
         guard defaultStatus == errSecSuccess || defaultStatus == errSecItemNotFound else {
             GoatCoreLog.warning("Keychain default-group delete for \(trimmedRef) failed closed with OSStatus=\(defaultStatus)")
@@ -666,7 +673,7 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         let status = upsertWithEntitlementFallback(
             forKey: key,
             valueData: Data(value.utf8),
-            accessibility: .afterFirstUnlock
+            accessibility: .afterFirstUnlockThisDeviceOnly
         )
         if status == errSecSuccess {
             cacheLock.withLock { memoryCache[key] = value }
@@ -687,7 +694,7 @@ public final class NativePairedMachineStore: @unchecked Sendable {
         let status = addIfAbsentWithEntitlementFallback(
             forKey: key,
             valueData: Data(value.utf8),
-            accessibility: .afterFirstUnlock
+            accessibility: .afterFirstUnlockThisDeviceOnly
         )
         if status == errSecSuccess {
             cacheLock.withLock { memoryCache[key] = value }

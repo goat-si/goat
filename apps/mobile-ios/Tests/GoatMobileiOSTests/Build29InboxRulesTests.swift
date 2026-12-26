@@ -182,10 +182,26 @@ final class Build29InboxRulesTests: XCTestCase {
         } catch {}
         XCTAssertEqual(pair.sent().count, 0)
         for (env, thread) in [(Self.ownerEnv, "thr-owner"), (Host.hubEnv, "thr-hub")] {
+            let provenance = NotificationApprovalProvenance.verified(ApprovalAlertReceipt(
+                receiptID: "rcpt-\(env)-same",
+                source: .sealedPush,
+                notificationIdentifier: "notif-\(env)-same",
+                eventID: "ev-\(env)-same",
+                environmentID: env,
+                threadID: thread,
+                requestID: "same",
+                categoryIdentifier: InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier,
+                shownTitle: "Run a command",
+                shownSubtitle: "Approval needed",
+                shownBody: "make",
+                issuedAtMs: 1_800_000_000_000,
+                expiresAtMs: 1_800_000_600_000
+            ))
             let outcome = await InteractiveNotificationActionCoordinator.handleAction(
                 actionIdentifier: InteractiveNotificationActionCoordinator.approveActionIdentifier, userText: nil,
                 payload: InteractiveNotificationPayload(environmentID: env, threadID: thread, requestID: "same", alertKind: "needs_you"),
-                client: pair.client
+                client: pair.client,
+                provenance: provenance
             )
             XCTAssertEqual(outcome, .accepted)
             XCTAssertEqual(pair.sent().last?.environmentID, env)
@@ -195,10 +211,26 @@ final class Build29InboxRulesTests: XCTestCase {
 
     func testANotificationThatComesBeforeTheListIsAnswered() async throws {
         let pair = try await pair()
+        let provenance = NotificationApprovalProvenance.verified(ApprovalAlertReceipt(
+            receiptID: "rcpt-prelist-a1",
+            source: .sealedPush,
+            notificationIdentifier: "notif-prelist-a1",
+            eventID: "ev-prelist-a1",
+            environmentID: Self.ownerEnv,
+            threadID: Host.thread,
+            requestID: "a1",
+            categoryIdentifier: InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier,
+            shownTitle: "Run a command",
+            shownSubtitle: "Approval needed",
+            shownBody: "make",
+            issuedAtMs: 1_800_000_000_000,
+            expiresAtMs: 1_800_000_600_000
+        ))
         let outcome = await InteractiveNotificationActionCoordinator.handleAction(
             actionIdentifier: InteractiveNotificationActionCoordinator.denyActionIdentifier, userText: nil,
             payload: InteractiveNotificationPayload(environmentID: Self.ownerEnv, threadID: Host.thread, requestID: "a1", alertKind: "needs_you"),
-            client: pair.client
+            client: pair.client,
+            provenance: provenance
         )
         XCTAssertEqual(outcome, .accepted)
         XCTAssertEqual(pair.sent().last?.environmentID, Self.ownerEnv)
@@ -217,10 +249,26 @@ final class Build29InboxRulesTests: XCTestCase {
         let host = try await Host()
         _ = try await host.list(namedSummary("a1"))
         func approve() async -> InteractiveNotificationActionOutcome {
-            await InteractiveNotificationActionCoordinator.handleAction(
+            let provenance = NotificationApprovalProvenance.verified(ApprovalAlertReceipt(
+                receiptID: "rcpt-summary-a1",
+                source: .sealedPush,
+                notificationIdentifier: "notif-summary-a1",
+                eventID: "ev-summary-a1",
+                environmentID: Host.hubEnv,
+                threadID: Host.thread,
+                requestID: "a1",
+                categoryIdentifier: InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier,
+                shownTitle: "Run a command",
+                shownSubtitle: "Approval needed",
+                shownBody: "make",
+                issuedAtMs: 1_800_000_000_000,
+                expiresAtMs: 1_800_000_600_000
+            ))
+            return await InteractiveNotificationActionCoordinator.handleAction(
                 actionIdentifier: InteractiveNotificationActionCoordinator.approveActionIdentifier, userText: nil,
                 payload: InteractiveNotificationPayload(environmentID: Host.hubEnv, threadID: Host.thread, requestID: "a1", alertKind: "needs_you"),
-                client: host.client
+                client: host.client,
+                provenance: provenance
             )
         }
         host.server.lines = [approval("a2")]

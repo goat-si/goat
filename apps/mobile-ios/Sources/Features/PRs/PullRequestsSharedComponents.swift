@@ -10,12 +10,7 @@ import AppKit
 
 public enum PullRequestClipboardHelper {
     public static func copy(_ text: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        _ = NSPasteboard.general.setString(text, forType: .string)
-        #endif
+        GoatSecurePasteboard.copy(text, sensitivity: .auto())
     }
 }
 

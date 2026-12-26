@@ -36,7 +36,7 @@ public final class WatchApprovalReplyMailbox {
     public func receiveUserInfo(_ payload: [String: Any]) {
         guard !replies.isDestroyed else { return }
         if let listener {
-            listener(WatchIncomingReply(payload: payload))
+            listener(WatchIncomingReply(payload: payload, transport: .backgroundUserInfo))
             return
         }
         if buffered.count >= Self.maxBufferedUserInfoReplies {
@@ -55,7 +55,7 @@ public final class WatchApprovalReplyMailbox {
         let queued = buffered
         buffered.removeAll()
         for payload in queued {
-            listener(WatchIncomingReply(payload: payload))
+            listener(WatchIncomingReply(payload: payload, transport: .backgroundUserInfo))
         }
     }
 
@@ -92,7 +92,7 @@ public final class WatchApprovalReplyMailbox {
         arm(timeout)
         var enriched = payload
         enriched["replyId"] = replyID
-        listener?(WatchIncomingReply(payload: enriched))
+        listener?(WatchIncomingReply(payload: enriched, transport: .interactiveMessage))
     }
 
     @discardableResult

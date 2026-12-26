@@ -144,28 +144,30 @@ public struct LocalActivityThread: Hashable, Sendable {
 }
 
 public struct LocalApprovalRef: Hashable, Sendable {
-    public var environmentID: String
-    public var threadID: String
-    public var requestID: String
+    public var environmentID: String, threadID: String, requestID: String
+    /// Full canonical redacted approval text shown to the user; `nil` means blind/ineligible.
+    public var shownText: String?
+    public var requiresBiometricApproval: Bool, isTruncated: Bool
 
-    public init(environmentID: String, threadID: String, requestID: String) {
-        self.environmentID = environmentID
-        self.threadID = threadID
-        self.requestID = requestID
+    public init(
+        environmentID: String, threadID: String, requestID: String,
+        shownText: String? = nil, requiresBiometricApproval: Bool = false, isTruncated: Bool = false
+    ) {
+        self.environmentID = environmentID; self.threadID = threadID; self.requestID = requestID
+        self.shownText = shownText; self.requiresBiometricApproval = requiresBiometricApproval; self.isTruncated = isTruncated
     }
 }
 
 public struct LocalApprovalAction: Hashable, Sendable {
-    public var environmentID: String
-    public var threadID: String
-    public var requestID: String
-    public var actionToken: String
+    public var environmentID: String, threadID: String, requestID: String, actionToken: String
+    public var shownText: String, shownTextHash: String
 
-    public init(environmentID: String, threadID: String, requestID: String, actionToken: String) {
-        self.environmentID = environmentID
-        self.threadID = threadID
-        self.requestID = requestID
-        self.actionToken = actionToken
+    public init(
+        environmentID: String, threadID: String, requestID: String, actionToken: String,
+        shownText: String = "", shownTextHash: String = ""
+    ) {
+        self.environmentID = environmentID; self.threadID = threadID; self.requestID = requestID
+        self.actionToken = actionToken; self.shownText = shownText; self.shownTextHash = shownTextHash
     }
 }
 
@@ -378,12 +380,17 @@ public enum LocalAgentActivity {
             guard row.phase == .waitingForApproval else { return base }
             guard let approval = approvals.first(where: {
                 $0.environmentID == row.environmentID && $0.threadID == row.threadID
-            }) else {
-                return base
+            }), !approval.shownText.isEmpty else {
+                var handoff = base
+                handoff.requiresPhoneAuth = true
+                return handoff
             }
             var stamped = base
             stamped.approvalID = approval.requestID
             stamped.actionToken = approval.actionToken
+            stamped.approvalText = approval.shownText
+            stamped.approvalTruncated = false
+            stamped.requiresPhoneAuth = false
             return stamped
         }
         return WatchSnapshotInput(

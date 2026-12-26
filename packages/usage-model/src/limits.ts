@@ -5,6 +5,7 @@ import {
   paceOf,
   paceRemainingPercent,
   remainingPercent,
+  shownQuotaWindows,
   type LimitPace,
 } from "@goat2/shared/usageLimits";
 import { freshWindows } from "@goat2/shared/quotaVerdict";
@@ -14,7 +15,7 @@ import {
   LIMIT_REPORTING_DRIVERS,
   providerOrderRank,
 } from "./drivers.ts";
-import { mapProviderUsageWindowToV1 } from "./v1Bridge.ts";
+import { mapUsageWindowsToV1 } from "./v1Bridge.ts";
 
 const LABEL_SEPARATOR = " \u00b7 ";
 
@@ -154,7 +155,6 @@ function orderWindowsForDriver(
   if (driver === "antigravity") {
     return [...windows].sort(
       (left, right) =>
-        Number(!left.id.startsWith("gemini-")) - Number(!right.id.startsWith("gemini-")) ||
         left.id
           .replace(/-(5h|weekly|quota)$/, "")
           .localeCompare(right.id.replace(/-(5h|weekly|quota)$/, "")) ||
@@ -275,17 +275,7 @@ export function buildQuotaView(
         : undefined;
     const checkedAt = validIso(usage?.checkedAt) ?? null;
 
-    const mappedWindows: ServerProviderUsageWindow[] = [];
-    const seenIds = new Set<string>();
-    if (usage !== undefined && Array.isArray(usage.windows)) {
-      for (const raw of usage.windows) {
-        const mapped = mapProviderUsageWindowToV1(raw);
-        if (mapped !== null && !seenIds.has(mapped.id)) {
-          seenIds.add(mapped.id);
-          mappedWindows.push(mapped);
-        }
-      }
-    }
+    const mappedWindows = shownQuotaWindows(entry.driver, mapUsageWindowsToV1(usage?.windows));
 
     if (mappedWindows.length > 0) {
       const ordered = orderWindowsForDriver(entry.driver, mappedWindows);

@@ -4,6 +4,7 @@
   "botChat.cancelEditing": "Cancel editing",
   "botChat.questionClosed": "Question closed",
   "botChat.readFailed": "This chat could not be loaded. {reason}",
+  "botChat.requestClosed": "Request closed",
   "botChat.stopTurnFailed": "Could not stop the Codex turn.",
   "botChat.threadUpdate": "Update from another thread",
   "botChat.turnLostThread": "That Codex turn no longer holds this thread.",

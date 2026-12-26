@@ -914,3 +914,122 @@ fn p0_10_and_p0_11_thread_caught_up_and_inherited_history_pagination() {
     assert!(!exhausted.has_more);
     assert_eq!(exhausted.next_action, PaginationNextAction::Exhausted);
 }
+
+#[test]
+fn p1_3_approval_request_exact_survives_projection_and_legacy_omitted_fails_closed() {
+    let item_line = |exact_field: Option<serde_json::Value>| {
+        let mut item = json!({
+            "id": "it-appr",
+            "type": "approval_request",
+            "requestId": "req-appr",
+            "requestKind": "command",
+            "prompt": "cargo test",
+            "reason": "run suite",
+            "options": [{ "decision": "accept", "label": "Allow" }]
+        });
+        if let Some(val) = exact_field {
+            item.as_object_mut().unwrap().insert("exact".into(), val);
+        }
+        json!({
+            "seq": 10,
+            "type": "item.completed",
+            "runId": "run-1",
+            "item": item
+        })
+        .to_string()
+    };
+
+    for (exact_field, want) in [
+        (Some(json!(true)), true),
+        (Some(json!(false)), false),
+        (None, false),
+    ] {
+        let projected = classify_log_line(&item_line(exact_field), None).unwrap();
+        let val = serde_json::to_value(&projected).unwrap();
+        assert_eq!(
+            val["event"]["item"]["exact"],
+            json!(want),
+            "item.completed approval_request exact mismatch: {val}"
+        );
+    }
+
+    // request.opened with inline approval item: exact: true vs exact: false vs legacy omitted
+    for (exact_field, want) in [
+        (Some(json!(true)), true),
+        (Some(json!(false)), false),
+        (None, false),
+    ] {
+        let mut item = json!({
+            "id": "it-inline",
+            "type": "approval_request",
+            "requestId": "req-inline",
+            "requestKind": "command",
+            "prompt": "echo hi"
+        });
+        if let Some(val) = exact_field {
+            item.as_object_mut().unwrap().insert("exact".into(), val);
+        }
+        let opened = json!({
+            "seq": 11,
+            "type": "request.opened",
+            "requestId": "req-inline",
+            "kind": "approval",
+            "summary": "echo hi",
+            "item": item
+        })
+        .to_string();
+        let projected = classify_log_line(&opened, None).unwrap();
+        let val = serde_json::to_value(&projected).unwrap();
+        assert_eq!(
+            val["event"]["request"]["exact"],
+            json!(want),
+            "request.opened approval exact mismatch: {val}"
+        );
+    }
+
+    // project_inbox_item: pending.item.exact true/false, omitted, and conflicting sources
+    let exact_inbox = project_inbox_item(
+        &json!({
+            "id": "pending:thr-1:req-1",
+            "source": "pending_request",
+            "kind": "approval",
+            "status": "open",
+            "title": "cargo test",
+            "pending": {
+                "threadId": "thr-1",
+                "requestId": "req-1",
+                "approval": { "kind": "command", "prompt": "cargo test" },
+                "item": { "type": "approval_request", "exact": true }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&exact_inbox).unwrap()["exact"],
+        json!(true)
+    );
+
+    let conflict_inbox = project_inbox_item(
+        &json!({
+            "id": "pending:thr-1:req-2",
+            "source": "pending_request",
+            "kind": "approval",
+            "status": "open",
+            "title": "cargo test",
+            "pending": {
+                "threadId": "thr-1",
+                "requestId": "req-2",
+                "approval": { "kind": "command", "prompt": "cargo test", "exact": true },
+                "item": { "type": "approval_request" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&conflict_inbox).unwrap()["exact"],
+        json!(false),
+        "omitted exact on present authoritative pending.item must fail closed over pending.approval.exact=true"
+    );
+}

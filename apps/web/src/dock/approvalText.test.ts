@@ -165,6 +165,9 @@ describe("an approval without all of its text", () => {
     expect(textWasCut("… [70000 bytes left out] …\necho end")).toBe(true);
     expect(textWasCut("echo start\n… [70000 bytes left out] …")).toBe(true);
     expect(textWasCut("… [70000 bytes left out] …")).toBe(true);
+    // The host writes a line break on both sides. Nothing has trimmed the text here.
+    expect(textWasCut("\n… [70000 bytes left out] …\necho end")).toBe(true);
+    expect(textWasCut("echo start\n… [70000 bytes left out] …\n")).toBe(true);
     expect(textWasCut("echo '… [70000 bytes left out] …'")).toBe(false);
     const cut = item("t", "r1", "it-1", T, { type: "approval_request", requestId: "req", requestKind: "command", prompt });
     expect(decisions({ itemId: "it-1" }, { req: cut })).toEqual([["loadable", ["decline"]]]);

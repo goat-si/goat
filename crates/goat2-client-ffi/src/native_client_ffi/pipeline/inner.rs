@@ -478,11 +478,6 @@ impl MegazordInner {
         let managed_info = build_managed_info(outcome.attachment_epoch);
         let wake = {
             let mut guard = self.lock_runtime()?;
-            guard.record_active_attachment(
-                environment_id.to_owned(),
-                socket_id.to_owned(),
-                outcome.attachment_epoch,
-            );
             guard.upsert_managed_socket_info(managed_info);
             guard.runtime.push_socket_state(
                 environment_id.to_owned(),
@@ -518,11 +513,6 @@ impl MegazordInner {
         self.reconcile_outbox(environment_id, &outcome, now_ms);
         let wake = {
             let mut guard = self.lock_runtime()?;
-            guard.record_active_attachment(
-                environment_id.to_owned(),
-                socket_id.to_owned(),
-                outcome.attachment_epoch,
-            );
             guard.runtime.push_socket_state(
                 environment_id.to_owned(),
                 socket_id.to_owned(),
@@ -597,7 +587,6 @@ impl MegazordInner {
         let fence = self.next_stream_epoch();
         {
             let mut guard = self.lock_runtime()?;
-            guard.clear_active_attachment(environment_id, socket_id, attachment_epoch);
             guard.advance_env_epoch(environment_id, fence);
             guard.runtime.clear_environment_run_state(environment_id);
         }

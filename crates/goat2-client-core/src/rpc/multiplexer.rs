@@ -604,7 +604,7 @@ impl RpcMultiplexer {
         }
     }
 
-    pub(crate) fn is_attachment_active(
+    pub fn is_attachment_active(
         &self,
         environment_id: &str,
         socket_id: &str,

@@ -526,12 +526,31 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
     func testInteractiveNotificationActionDispatchCoversApproveDenyReplyOfflineFallbackAndTimeout() async {
         let client = Build21MockCoreClient()
 
+        func verified(_ reqID: String) -> NotificationApprovalProvenance {
+            .verified(ApprovalAlertReceipt(
+                receiptID: "rcpt-\(reqID)",
+                source: .sealedPush,
+                notificationIdentifier: "notif-\(reqID)",
+                eventID: "ev-\(reqID)",
+                environmentID: "env-1",
+                threadID: "thr-1",
+                requestID: reqID,
+                categoryIdentifier: InteractiveNotificationActionCoordinator.needsYouApprovalCategoryIdentifier,
+                shownTitle: "Run a command",
+                shownSubtitle: "Approval needed",
+                shownBody: "make",
+                issuedAtMs: 1_800_000_000_000,
+                expiresAtMs: 1_800_000_600_000
+            ))
+        }
+
         // Approve & Deny dispatch resolveDecision.
         let approved = await InteractiveNotificationActionCoordinator.handleAction(
             actionIdentifier: InteractiveNotificationActionCoordinator.approveActionIdentifier,
             userText: nil,
             userInfo: ["environmentId": "env-1", "threadId": "thr-1", "requestId": "req-42", "kind": "needs_you"],
-            client: client
+            client: client,
+            provenance: verified("req-42")
         )
         XCTAssertEqual(approved, .accepted)
         XCTAssertEqual(client.resolvedDecisions.first?.id, "req-42")
@@ -541,7 +560,8 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
             actionIdentifier: InteractiveNotificationActionCoordinator.denyActionIdentifier,
             userText: nil,
             userInfo: ["data": ["environment_id": "env-1", "thread_id": "thr-1", "request_id": "req-43"]],
-            client: client
+            client: client,
+            provenance: verified("req-43")
         )
         XCTAssertEqual(denied, .accepted)
         XCTAssertEqual(client.resolvedDecisions.last?.id, "req-43")
@@ -608,7 +628,8 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
             actionIdentifier: InteractiveNotificationActionCoordinator.approveActionIdentifier,
             userText: nil,
             userInfo: ["requestId": "req-offline"],
-            client: client
+            client: client,
+            provenance: verified("req-offline")
         )
         if case .failed = offlineApprove {} else { XCTFail("Expected .failed on thrown environmentOffline, got \(offlineApprove)") }
         client.resolveDecisionError = nil
@@ -620,6 +641,7 @@ final class Build21ExtensionsPushLinksBgSyncTests: XCTestCase {
             userText: nil,
             userInfo: ["requestId": "req-slow"],
             client: client,
+            provenance: verified("req-slow"),
             timeoutSeconds: 0.08
         )
         XCTAssertEqual(timedOut, .timedOut)

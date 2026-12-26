@@ -837,3 +837,233 @@ fn p1_7_same_item_id_with_mismatched_stream_kind_never_coalesces_into_markdown()
         "command_output with colliding item_id must NEVER leak into active_markdown: {joined}"
     );
 }
+
+#[test]
+fn p1_6_fencing_fails_closed_on_empty_ids_detached_direct_rpc_and_poisoned_rpc() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    // 1. Empty environment_id or socket_id MUST fail closed (suppressed, zero card/SQLite mutation).
+    for (env_id, sock_id) in [
+        ("", "sock-1"),
+        ("env-1", ""),
+        ("   ", "sock-1"),
+        ("env-1", "  "),
+    ] {
+        let outcome = handle
+            .ingest_raw_frame(
+                env_id.into(),
+                sock_id.into(),
+                epoch,
+                json!({
+                    "type": "card_changed",
+                    "card": {"id": "empty-bypass", "title": "Bypass", "status": "idle", "updatedAtMs": 1_000}
+                })
+                .to_string(),
+                150,
+            )
+            .expect("empty id suppressed");
+        assert!(
+            outcome.suppressed_offscreen,
+            "empty env/socket ({env_id:?}, {sock_id:?}) must fail closed as suppressed"
+        );
+    }
+    assert_eq!(handle.shell_cards_summary().expect("summary").total, 0);
+
+    // 2. Direct `handle.rpc().on_socket_closed(...)` (bypassing `handle.on_socket_closed`) MUST
+    //    immediately invalidate fencing for Skip, CursorOnly, and invalid frames.
+    handle
+        .rpc()
+        .on_socket_closed("env-1".into(), "sock-1".into(), epoch, None)
+        .expect("direct rpc close");
+    for frame in [
+        json!({
+            "type": "card_changed",
+            "card": {"id": "stale-skip", "title": "Stale Skip", "status": "idle", "updatedAtMs": 2_000}
+        })
+        .to_string(),
+        json!({
+            "type": "card_changed",
+            "subId": "s1",
+            "cursor": "c1",
+            "card": {"id": "stale-cursor", "title": "Stale Cursor", "status": "idle", "updatedAtMs": 2_001}
+        })
+        .to_string(),
+        "not-json".to_owned(),
+    ] {
+        let outcome = handle
+            .ingest_raw_frame("env-1".into(), "sock-1".into(), epoch, frame, 200)
+            .expect("detached frame suppressed");
+        assert!(
+            outcome.suppressed_offscreen,
+            "frame after direct rpc().on_socket_closed must fail closed"
+        );
+    }
+    assert_eq!(handle.shell_cards_summary().expect("summary").total, 0);
+
+    // 3. Reattach via handle, then poison `handle.rpc()` so `snapshot()` returns Err(Poisoned).
+    //    Fencing MUST fail closed (NOT return true on Err)!
+    let epoch2 = handle
+        .attach_socket("env-1".into(), "sock-2".into(), 250)
+        .expect("reattach")
+        .attachment_epoch;
+    handle.rpc().poison_for_test();
+    assert!(
+        handle.rpc().snapshot().is_err(),
+        "rpc snapshot must be Err after poison"
+    );
+    let poisoned_outcome = handle
+        .ingest_raw_frame(
+            "env-1".into(),
+            "sock-2".into(),
+            epoch2,
+            json!({
+                "type": "card_changed",
+                "card": {"id": "poison-bypass", "title": "Poison Bypass", "status": "idle", "updatedAtMs": 3_000}
+            })
+            .to_string(),
+            300,
+        )
+        .expect("poisoned fencing suppressed");
+    assert!(
+        poisoned_outcome.suppressed_offscreen,
+        "poisoned RPC handle must fail closed as suppressed"
+    );
+    assert_eq!(
+        handle.shell_cards_summary().expect("summary").total,
+        0,
+        "zero cards may persist when RPC fencing fails closed"
+    );
+}
+
+#[test]
+fn p1_6_rpc_ingress_error_propagates_without_mutating_state_or_sqlite() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    // Malformed `reqId` (integer instead of string) routes to `RpcPeekRoute::FullFrame` and fails
+    // `rpc.handle_ingress_frame` with `MalformedFrame`, while ALSO embedding a valid `card_changed`
+    // payload that would mutate CardIndexes + SQLite if the error were swallowed into `Ok(None)`.
+    let malformed_full = json!({
+        "type": "card_changed",
+        "reqId": 12345,
+        "card": {"id": "smuggled-card", "title": "Smuggled", "status": "needs_you", "openAsks": 1, "updatedAtMs": 5_000}
+    })
+    .to_string();
+    let err = handle
+        .ingest_raw_frame("env-1".into(), "sock-1".into(), epoch, malformed_full, 200)
+        .expect_err(
+            "malformed RPC ingress frame must propagate error, never swallow into Ok(None)",
+        );
+    assert!(
+        err.to_string().contains("rpc") || err.to_string().contains("malformed"),
+        "unexpected error: {err}"
+    );
+
+    // Malformed `cursor` (integer instead of string/object) on `CursorOnly` route MUST ALSO propagate!
+    let malformed_cursor = json!({
+        "type": "card_changed",
+        "subId": "s1",
+        "cursor": 99999,
+        "card": {"id": "smuggled-cursor-card", "title": "Smuggled Cursor", "status": "idle", "updatedAtMs": 5_001}
+    })
+    .to_string();
+    assert!(
+        handle
+            .ingest_raw_frame(
+                "env-1".into(),
+                "sock-1".into(),
+                epoch,
+                malformed_cursor,
+                210
+            )
+            .is_err(),
+        "malformed CursorOnly frame must propagate error"
+    );
+
+    // Zero runtime changes, zero CardIndexes entries, zero SQLite rows!
+    let summary = handle.shell_cards_summary().expect("summary");
+    assert_eq!(
+        summary.total, 0,
+        "smuggled cards must not enter CardIndexes"
+    );
+    let conv_gen = handle.conversation_cache().generation();
+    let rows = handle
+        .conversation_cache()
+        .get_shell_cards(
+            conv_gen,
+            CacheReadClass::Required,
+            vec![
+                crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-1".into(),
+                    thread_id: "smuggled-card".into(),
+                },
+                crate::shell_store_ffi::FfiCacheShellCardKey {
+                    machine_id: "env-1".into(),
+                    thread_id: "smuggled-cursor-card".into(),
+                },
+            ],
+        )
+        .expect("get_shell_cards");
+    assert!(rows.is_empty(), "smuggled cards must not enter SQLite");
+    assert!(
+        handle.drain_changes(0).expect("drain").changes.is_empty(),
+        "errored RPC ingress must emit zero runtime changes"
+    );
+}
+
+#[test]
+fn p1_6_oversized_skip_and_cursor_only_frames_rejected_pre_peek_without_mutation() {
+    use goat2_client_core::rpc::MAX_RPC_FRAME_BYTES;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = test_handle(&dir);
+    let epoch = handle
+        .attach_socket("env-1".into(), "sock-1".into(), 100)
+        .expect("attach")
+        .attachment_epoch;
+    let _ = handle.drain_changes(0).expect("drain setup");
+    handle.reset_ffi_metrics();
+
+    let pad = "x".repeat(MAX_RPC_FRAME_BYTES + 128);
+    let oversized_skip = format!(
+        r#"{{"type":"card_changed","card":{{"id":"big-skip","title":"Big","status":"idle","updatedAtMs":1000}},"pad":"{pad}"}}"#
+    );
+    let oversized_cursor = format!(
+        r#"{{"type":"card_changed","subId":"s1","cursor":"c1","card":{{"id":"big-cursor","title":"BigC","status":"idle","updatedAtMs":1001}},"pad":"{pad}"}}"#
+    );
+
+    for (label, frame) in [("Skip", oversized_skip), ("CursorOnly", oversized_cursor)] {
+        let err = handle
+            .ingest_raw_frame("env-1".into(), "sock-1".into(), epoch, frame, 200)
+            .expect_err(&format!(
+                "oversized {label} frame must be rejected pre-peek"
+            ));
+        assert!(
+            matches!(
+                err,
+                crate::native_client_ffi::FfiNativeClientError::InvalidInput { ref field, .. }
+                    if field == "raw_json"
+            ),
+            "expected InvalidInput(raw_json) for oversized {label}, got {err:?}"
+        );
+    }
+
+    assert_eq!(
+        handle.ffi_metrics().rust_internal_events_total,
+        0,
+        "oversized frames must be rejected BEFORE peek / internal event processing"
+    );
+    assert_eq!(handle.shell_cards_summary().expect("summary").total, 0);
+    assert!(handle.drain_changes(0).expect("drain").changes.is_empty());
+}
