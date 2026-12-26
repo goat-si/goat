@@ -4,6 +4,21 @@
 // start, both before ready (Electron's order).
 import { join } from "node:path";
 
+/** Default Chromium HTTP disk cache cap (256 MiB) applied before app.whenReady(). */
+export const DESKTOP_DISK_CACHE_SIZE_BYTES = 256 * 1024 * 1024;
+
+export interface DesktopDiskCacheCommandLine {
+  hasSwitch(switchName: string): boolean;
+  appendSwitch(switchName: string, value?: string): void;
+}
+
+/** Caps Chromium's disk cache unless an explicit --disk-cache-size switch was already provided. */
+export function applyDesktopDiskCacheCap(commandLine: DesktopDiskCacheCommandLine): void {
+  if (!commandLine.hasSwitch("disk-cache-size")) {
+    commandLine.appendSwitch("disk-cache-size", String(DESKTOP_DISK_CACHE_SIZE_BYTES));
+  }
+}
+
 export interface LocalCrashDumpsDeps {
   mkdir(path: string): void;
   setCrashDumpsPath(path: string): void;

@@ -234,6 +234,8 @@ impl FleetBackend for LiveFleetBackend {
             (None, None) => RoleRead::Unknown("no OpenCodex command to ask".into()),
         };
         let mut snapshots = Vec::new();
+        let diagnostic_deadline =
+            tokio::time::Instant::now() + Duration::from_secs(8).min(self.command_timeout);
         for install in &installs {
             let current = (!install.version_text.is_empty())
                 .then(|| extract_version_token(&install.version_text))
@@ -245,28 +247,19 @@ impl FleetBackend for LiveFleetBackend {
                     (target.id.clone(), install.row.clone()),
                     (current.clone(), install.identity()),
                 );
-            let latest = match desktop_latest.get(&install.row) {
-                Some(latest) => Ok(latest.clone()),
-                // Its version is a link protocol, which no release feed publishes.
-                None if matches!(
-                    install.kind,
-                    runtime_install::InstallKind::OpenCodexLinkChild(_)
-                ) =>
-                {
-                    Err(crate::service::fleet_latest::LatestVersionMiss::NoFeed)
-                }
-                None => {
-                    self.fetch_latest_runtime_version(&install.runtime, platform)
-                        .await
-                }
-            };
-            snapshots.push(install_snapshot(
-                install,
-                current,
-                latest,
-                login_path.is_some(),
-                &role,
-            ));
+            snapshots.push(
+                self.build_probed_runtime_snapshot(
+                    target,
+                    install,
+                    current,
+                    platform,
+                    login_path.as_deref(),
+                    &desktop_latest,
+                    &role,
+                    diagnostic_deadline,
+                )
+                .await,
+            );
         }
         Ok(snapshots)
     }

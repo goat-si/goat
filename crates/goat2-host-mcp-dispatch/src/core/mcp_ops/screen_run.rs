@@ -896,3 +896,86 @@ pub(super) fn image_size(
         std::num::NonZeroU32::new(height)?,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn keep_screen_thumbnails_persists_real_image_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
+        let thread_id = ThreadId::new("thr-screen-thumb-ext");
+        let engine: goat2_contracts::EngineConfig = serde_json::from_value(json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": "/tmp"
+        }))
+        .unwrap();
+        store
+            .create(
+                &thread_id,
+                goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "thumb".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
+                    google_workspace_connectors: None,
+                },
+            )
+            .unwrap();
+
+        let threads_dir = dir.path().join("threads");
+        let assets =
+            crate::assets::AssetService::new(threads_dir.clone(), store, Some(dir.path().into()));
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&32u32.to_be_bytes());
+        png.extend_from_slice(&24u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let jpeg = vec![
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x18, 0x00, 0x20, 0x03, 0x01, 0x11,
+            0x00, 0xFF, 0xD9,
+        ];
+        let images = vec![
+            crate::screen::app_port::AppImage {
+                image_ref: "img-0".into(),
+                mime_type: "image/png",
+                bytes: png,
+            },
+            crate::screen::app_port::AppImage {
+                image_ref: "img-1".into(),
+                mime_type: "image/jpeg",
+                bytes: jpeg,
+            },
+        ];
+        let kept = keep_screen_thumbnails(&assets, &thread_id, "cell_abc", &images);
+        assert_eq!(kept.len(), 2);
+        let blobs_dir = threads_dir.join(thread_id.as_str()).join("blobs");
+        let mut names: Vec<String> = std::fs::read_dir(&blobs_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.iter().any(|n| n.ends_with(".png")), "{names:?}");
+        assert!(names.iter().any(|n| n.ends_with(".jpg")), "{names:?}");
+        assert!(names.iter().all(|n| !n.ends_with(".txt")), "{names:?}");
+    }
+}
