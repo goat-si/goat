@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     common::{
+        approval_text::{Ask, describe, options},
         items::item,
         screen_approval::{
             detect_goat_screen_call, format_goat_screen_approval, is_non_cacheable_goat_approval,
@@ -33,10 +34,13 @@ pub(super) struct Approval {
     pub reason: Option<String>,
     pub is_screen: bool,
     pub non_cacheable: bool,
+    /// Prompt and reason are the whole command or target.
+    pub exact: bool,
 }
 
 /// `session.ts:44-72` `formatOpenCodeApproval`: fixed screen-tool copy for GOAT's screen runners,
-/// else `OpenCode <permission> approval` with the tool and call id (sanitized, never the input).
+/// else the command, file or resource it is about ([describe]) with the tool and call id. A GOAT tool, and a request
+/// that names nothing, keeps `OpenCode <permission> approval`.
 pub(super) fn format_approval(request: &Value, tracked: Option<&Value>) -> Approval {
     let empty = Map::new();
     let metadata = request
@@ -79,27 +83,51 @@ pub(super) fn format_approval(request: &Value, tracked: Option<&Value>) -> Appro
             reason: text(&copy, "reason").map(str::to_owned),
             is_screen: true,
             non_cacheable: true,
+            exact: false,
         };
     }
-    let prompt = format!("OpenCode {} approval", permission.to_lowercase());
+    let non_cacheable = is_non_cacheable_goat_approval(&candidates, None);
+    let described = (!non_cacheable)
+        .then(|| {
+            describe(&Ask {
+                permission,
+                tool: tracked_tool.or(meta_tool),
+                inputs: &inputs,
+                patterns: &patterns,
+            })
+        })
+        .flatten();
     let clean_tool = tracked_tool
         .or(meta_tool)
         .map(sanitize_approval_part)
         .unwrap_or_default();
     let clean_call = sanitize_approval_part(call_id);
-    let reason = (!clean_tool.is_empty()).then(|| {
+    let asker = (!clean_tool.is_empty()).then(|| {
         if clean_call.is_empty() {
             format!("Tool: {clean_tool}")
         } else {
             format!("Tool: {clean_tool}; call {clean_call}")
         }
     });
+    let (prompt, detail, exact) = match described {
+        Some(described) => (described.prompt, described.detail, described.exact),
+        None => (
+            format!(
+                "OpenCode {} approval",
+                sanitize_approval_part(&permission.to_lowercase())
+            ),
+            None,
+            false,
+        ),
+    };
+    let reason: Vec<String> = asker.into_iter().chain(detail).collect();
     Approval {
         summary: prompt.clone(),
         prompt,
-        reason,
+        reason: (!reason.is_empty()).then(|| reason.join("; ")),
         is_screen: false,
-        non_cacheable: is_non_cacheable_goat_approval(&candidates, None),
+        non_cacheable,
+        exact,
     }
 }
 
@@ -158,7 +186,7 @@ fn questions(request: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// The approval item body (`requestId`, `requestKind`, `prompt`, `reason`).
+/// The approval item body (`requestId`, `requestKind`, `prompt`, `reason`, `options`, `exact`).
 fn approval_body(key: &str, request: &Value, approval: &Approval) -> Map<String, Value> {
     let mut body = Map::new();
     body.insert("requestId".into(), json!(key));
@@ -169,6 +197,10 @@ fn approval_body(key: &str, request: &Value, approval: &Approval) -> Map<String,
     body.insert("prompt".into(), json!(approval.prompt));
     if let Some(reason) = &approval.reason {
         body.insert("reason".into(), json!(reason));
+    }
+    body.insert("options".into(), json!(options(approval.non_cacheable)));
+    if approval.exact {
+        body.insert("exact".into(), json!(true));
     }
     body
 }

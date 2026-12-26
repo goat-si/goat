@@ -36,6 +36,7 @@
   "botHome.liveWorking": "Работает",
   "botHome.liveWrappingUp": "Завершает",
   "botHome.mainBotPurpose": "Ваш главный бот",
+  "botHome.messageActions": "Действия с сообщением",
   "botHome.modelDock.action.botSettings": "Настройки бота",
   "botHome.modelDock.action.checkAgain": "Проверить снова",
   "botHome.modelDock.action.chooseChatModel": "Выбрать модель для чата",

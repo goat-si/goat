@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./automation/testing/headlessChrome.test.harness.ts";
 import { prepareCaptureRedaction, type CaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { changesAreHarmless } from "./captureRedactionDecide.ts";
+import { captureExemption, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
 import { decodePngRgba } from "./pngRedaction.ts";
 
@@ -20,6 +21,8 @@ interface Case {
   /** What the page does after the first check. Each entry is painted before the next one runs. */
   readonly change: ReadonlyArray<string>;
   readonly filledSecrets?: ReadonlyArray<string>;
+  /** The person's setting shows this page as it is. */
+  readonly exemption?: CaptureExemption;
   /** Runs while the capture is being set up, just before an iframe is shown: the first freeze is about to end. */
   readonly beforeFrame?: string;
   /** Runs after the page was read and before main's decision about it arrives. */
@@ -54,7 +57,12 @@ const SCALED: ReadonlyArray<{ readonly name: string; readonly html: () => string
   { name: "zoom", html: () => frameOf("zoom:.8", BLUE_FIELD) },
 ];
 
+/** Every frame is shown as it is, but still read: GOAT filled these values somewhere. */
+const shownAsItIs = (...values: ReadonlyArray<string>): CaptureExemption =>
+  ({ ...captureExemption(() => ({ tab: false, origins: new Set(), values, forgot: false }), () => "off"), everything: () => false });
+
 const PUBLIC: ReadonlyArray<Case> = [
+  { name: "a page the setting shows as it is, with a key that comes before the decision and a field", html: "<input type=password value=hunter2hunter2><p id=t>1</p>", exemption: shownAsItIs("correct-horse-battery"), beforeRead: "t.textContent = '2'", beforeDecision: "t.textContent = '" + KEY + "'", change: ["t.textContent = '3'"], inspect: (redaction) => assert.equal(redaction.hasRects(), false) },
   { name: "text that ticks", html: "<p id=t>1 agent</p>", change: ["t.textContent = '2 agents'", "t.firstChild.data = '3 agents'"] },
   {
     name: "a waitlist form with an email field, a mailto link and a counter",
@@ -108,6 +116,7 @@ const TICKING = "<output id=clock>0</output><script>(() => { const at = clock; l
 const frameOf = (style: string, inside: string): string => "<iframe id=f style='border:7px solid red;padding:5px;width:600px;height:200px;transform-origin:0 0;" + style + "' srcdoc='" + inside + "'></iframe>";
 
 const SECRET: ReadonlyArray<Case> = [
+  { name: "a value GOAT filled shows up before the decision on a page the setting shows as it is", html: "<p id=t>1</p>", exemption: shownAsItIs("correct-horse-battery"), beforeDecision: "t.textContent = 'you typed correct-horse-battery'", change: ["void 0"], secretAt: "t" },
   { name: "a password field beside text that ticks at every frame", html: TICKING + "<input type=password value=hunter2hunter2>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0"] },
   { name: "a password field in an iframe beside text that ticks at every frame", html: TICKING + "<iframe srcdoc='<input type=password value=hunter2hunter2>'></iframe>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0"] },
   { name: "a key that shows up in a scaled iframe that ticks", html: SCALED_CANVASES, beforeRead: "void 0", change: ["const p = document.createElement('p'); p.textContent = '" + KEY + "'; document.querySelector('iframe').contentDocument.body.append(p)"] },
@@ -305,6 +314,7 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
         debuggee, tabId: "t", webContentsId: 1, log: () => undefined,
         ...(item.keepFramesHidden ? { keepHiddenFrameIds: await childFrameIds() } : {}),
         ...(item.filledSecrets ? { filledSecrets: item.filledSecrets } : {}),
+        ...(item.exemption ? { exemption: item.exemption } : {}),
       });
       await redaction.verify();
       assert.equal(hooks.size, 0, "the page changed while the capture was set up");

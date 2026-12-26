@@ -36,6 +36,7 @@
   "botHome.liveWorking": "处理中",
   "botHome.liveWrappingUp": "收尾中",
   "botHome.mainBotPurpose": "你的主机器人",
+  "botHome.messageActions": "消息操作",
   "botHome.modelDock.action.botSettings": "机器人设置",
   "botHome.modelDock.action.checkAgain": "重新检查",
   "botHome.modelDock.action.chooseChatModel": "选择聊天模型",

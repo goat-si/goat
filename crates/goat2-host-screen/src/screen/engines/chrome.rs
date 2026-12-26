@@ -106,6 +106,7 @@ impl ChromeExtensionEngine {
                 generation: 0,
                 agent_access: true,
                 blocked_browser_hosts: Vec::new(),
+                capture_redaction: None,
             })),
             runtimes: AsyncMutex::new(HashMap::new()),
             tab_profiles: StdMutex::new(HashMap::new()),
@@ -239,6 +240,7 @@ impl ChromeExtensionEngine {
             AgentPolicy {
                 agent_access: p.agent_access,
                 blocked_hosts: p.blocked_browser_hosts.clone(),
+                capture_redaction: p.capture_redaction,
             }
         });
         let browser = Browser::from_external_transport(

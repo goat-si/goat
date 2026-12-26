@@ -132,11 +132,11 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         display_name: "OmO",
         binary: "omo",
         aliases: &[],
-        method: WindowsMethod::Npm {
-            package: "omo-ai",
-            extra_args: &[],
+        method: WindowsMethod::VendorPowerShell {
+            url: "https://get.omo.dev/install.ps1",
+            allowed_hosts: &["get.omo.dev"],
         },
-        self_updating: false,
+        self_updating: true,
     },
     WindowsRecipe {
         driver: "muse",
@@ -291,10 +291,13 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
     out
 }
 
-/// Static PowerShell 5.1+ uninstall script for an npm-managed Windows recipe.
+/// Static PowerShell 5.1+ uninstall script for a CLI that npm installs, or installed before.
 pub fn ps1_remove_script(recipe: &WindowsRecipe) -> Option<String> {
-    let WindowsMethod::Npm { package, .. } = &recipe.method else {
-        return None;
+    let package = match &recipe.method {
+        WindowsMethod::Npm { package, .. } => package,
+        WindowsMethod::VendorPowerShell { .. } => {
+            super::support::earlier_npm_package(recipe.driver)?
+        }
     };
     Some(format!(
         "param([string]$Prefix)\n\
@@ -748,13 +751,18 @@ mod tests {
                     assert!(text.contains("was empty"), "{driver}: exit 1 says why");
                     assert!(text.contains("$current.Scheme -ne 'https'"), "{driver}");
                     assert!(text.contains("$allowedHosts -contains"), "{driver}");
-                    assert!(ps1_remove_script(r).is_none(), "{driver}");
+                    // npm still removes an OmO it installed before.
+                    let remove = ps1_remove_script(r);
+                    assert_eq!(remove.is_some(), driver == "omo", "{driver}");
                 }
             }
         }
         assert!(windows_recipe_for("fx").is_none());
         assert!(windows_recipe_for("acpRegistry").is_none());
         assert!(windows_recipe_for("antigravity").unwrap().self_updating);
+        let omo = windows_recipe_for("omo").unwrap();
+        assert!(omo.self_updating);
+        assert!(ps1_script(omo).contains("'https://get.omo.dev/install.ps1'"));
     }
 
     #[test]

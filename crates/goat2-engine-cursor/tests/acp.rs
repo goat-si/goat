@@ -208,7 +208,10 @@ async fn streams_text_reasoning_and_tools_then_finishes() {
     assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(item.body, TurnItemBody::AssistantMessage { .. }))));
     let lines = logged(&run);
     let launch = lines.first().cloned().unwrap_or(Value::Null);
-    assert_eq!(launch["argv"], json!(["--disable-auto-update", "acp"]));
+    assert_eq!(
+        launch["argv"],
+        json!(["--disable-auto-update", "--trust", "acp"])
+    );
     assert_eq!(
         launch["configDir"],
         Value::Null,

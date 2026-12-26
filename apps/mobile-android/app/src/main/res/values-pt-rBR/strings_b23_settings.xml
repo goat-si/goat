@@ -715,6 +715,9 @@
     <string name="b23_srv_screen_code_detail">Integrada. Ensina os agentes a executar células de tela delimitadas nos alvos conectados.</string>
     <string name="b23_srv_blocked_hosts">Hosts bloqueados no navegador</string>
     <string name="b23_srv_no_blocked_hosts">Nenhum host bloqueado.</string>
+    <string name="b23_srv_capture_redaction">Ocultar senhas e segredos nas capturas</string>
+    <string name="b23_srv_capture_all">Em todos os sites</string>
+    <string name="b23_srv_capture_skip_localhost">Em todos os sites, exceto localhost</string>
     <string name="b23_srv_inherit">Herdar</string>
     <string name="b23_srv_inherit_detail">Usa o goat.json do repositório ou inicializa recursivamente.</string>
     <string name="b23_srv_recursive">Recursivo</string>

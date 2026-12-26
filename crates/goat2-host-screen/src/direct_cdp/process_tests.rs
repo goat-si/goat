@@ -41,6 +41,92 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
     assert!(strings(&unsandboxed).iter().any(|a| a == "--no-sandbox"));
 }
 
+#[test]
+fn headless_pages_get_a_webgl_backend_and_a_desktop_window() {
+    for (os, angle) in [
+        ("macos", "--use-angle=metal"),
+        ("linux", "--use-angle=swiftshader"),
+        ("windows", "--use-angle=swiftshader"),
+    ] {
+        let args = webgl_args(os);
+        for wanted in ["--use-gl=angle", angle, "--enable-unsafe-swiftshader"] {
+            assert!(args.contains(&wanted), "{os}: {wanted}");
+        }
+    }
+    let args = launch_args(&spec("chrome".into()), Path::new("/p"));
+    let has = |wanted: &str| args.iter().any(|a| a == wanted);
+    assert!(!has("--disable-gpu"));
+    assert!(has("--hide-scrollbars"));
+    assert!(has("--window-size=1440,900"));
+    for wanted in webgl_args(std::env::consts::OS) {
+        assert!(has(wanted), "{wanted}");
+    }
+}
+
+/// Clears a canvas to orange through each WebGL version and reads one pixel back.
+const DRAW_WEBGL: &str = "JSON.stringify(['webgl', 'webgl2'].map((kind) => { \
+    const gl = document.createElement('canvas').getContext(kind); \
+    if (!gl) return null; \
+    gl.clearColor(1, 0.5, 0, 1); \
+    gl.clear(gl.COLOR_BUFFER_BIT); \
+    const pixel = new Uint8Array(4); \
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); \
+    return [...pixel]; }))";
+
+#[tokio::test]
+async fn a_real_headless_page_draws_webgl_and_webgl2() {
+    let Some(executable) = resolve_browser(None, None) else {
+        eprintln!("NOT RUN: no Chromium on this machine");
+        return;
+    };
+    let spec = LaunchSpec {
+        sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
+        ..spec(executable)
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
+    let (process, connection, _events) = launched.await.unwrap();
+    let call = |session: Option<String>, method: &'static str, params: serde_json::Value| {
+        let connection = &connection;
+        async move {
+            connection
+                .call(session.as_deref(), method, params, deadline)
+                .await
+        }
+    };
+    let targets = call(None, "Target.getTargets", serde_json::json!({}))
+        .await
+        .unwrap();
+    let page = targets["targetInfos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["type"] == "page")
+        .unwrap();
+    let attach = serde_json::json!({"targetId": page["targetId"], "flatten": true});
+    let attached = call(None, "Target.attachToTarget", attach).await.unwrap();
+    let session = attached["sessionId"].as_str().map(str::to_owned);
+    let draw = serde_json::json!({"expression": DRAW_WEBGL});
+    let drawn = call(session, "Runtime.evaluate", draw).await.unwrap();
+    let pixels: serde_json::Value =
+        serde_json::from_str(drawn["result"]["value"].as_str().unwrap()).unwrap();
+    for (kind, pixel) in ["webgl", "webgl2"].iter().zip(pixels.as_array().unwrap()) {
+        let pixel: Vec<i64> = pixel
+            .as_array()
+            .unwrap_or_else(|| panic!("no {kind} context"))
+            .iter()
+            .filter_map(|c| c.as_i64())
+            .collect();
+        assert_eq!(
+            (pixel[0], pixel[2], pixel[3]),
+            (255, 0, 255),
+            "{kind}: {pixel:?}"
+        );
+        assert!((127..=128).contains(&pixel[1]), "{kind}: {pixel:?}");
+    }
+    process.shutdown().await;
+}
+
 /// An agent behind the Vault fence can connect to every port of this computer but GOAT's own.
 #[cfg(unix)]
 mod with_a_fence {

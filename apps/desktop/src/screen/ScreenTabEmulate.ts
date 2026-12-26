@@ -151,6 +151,9 @@ export function emulationPlan(
               height: after.viewport.height,
               deviceScaleFactor: after.viewport.deviceScaleFactor ?? 0,
               mobile: after.viewport.isMobile === true,
+              // Else the page reads the machine's own screen size and lays itself out for it.
+              screenWidth: after.viewport.width,
+              screenHeight: after.viewport.height,
             },
           }
         : { method: "Emulation.clearDeviceMetricsOverride", params: {} },

@@ -25,6 +25,8 @@ pub trait AndroidTools: Send + Sync {
     async fn list_avds(&self) -> Result<Vec<String>, (Option<i32>, String)>;
     /// The AVD a running emulator serial belongs to; `None` when its console does not say.
     async fn avd_name(&self, serial: &str) -> Option<String>;
+    /// The apps on the screen of a phone; `None` when the phone does not say.
+    async fn apps_on_screen(&self, serial: &str) -> Option<Vec<String>>;
 }
 
 /// The real tools of this machine.
@@ -50,6 +52,10 @@ impl AndroidTools for SystemAndroidTools {
 
     async fn avd_name(&self, serial: &str) -> Option<String> {
         android_adb::avd_name(serial).await
+    }
+
+    async fn apps_on_screen(&self, serial: &str) -> Option<Vec<String>> {
+        super::actions_android::apps_on_screen(serial).await
     }
 }
 

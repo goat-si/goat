@@ -1,5 +1,7 @@
 //! Permission rule ordering for OpenCode 2 sessions.
 
+use std::path::{Component, Path, PathBuf};
+
 use goat2_contracts::{RequestOutcome, RuntimeMode};
 use serde_json::{Value, json};
 
@@ -26,6 +28,43 @@ fn rule(action: &str, effect: &str) -> Rule {
         resource: "*".into(),
         effect: effect.into(),
     }
+}
+
+/// Allow rules for the extra folders the person gave a thread: each folder and what is in it. A folder that a
+/// pattern could widen (relative, a whole drive, with ".." or a wildcard in its name) gets no rule, so OpenCode asks.
+#[allow(
+    dead_code,
+    reason = "the session start parameters do not carry the folders yet"
+)]
+pub(super) fn external_directory_rules(additional_workspace_roots: &[PathBuf]) -> Vec<Rule> {
+    let mut rules: Vec<Rule> = Vec::new();
+    for root in additional_workspace_roots {
+        let Some(root) = scoped_root(root) else {
+            continue;
+        };
+        for resource in [root.clone(), format!("{root}/**")] {
+            let rule = Rule {
+                action: "external_directory".into(),
+                resource,
+                effect: "allow".into(),
+            };
+            if !rules.contains(&rule) {
+                rules.push(rule);
+            }
+        }
+    }
+    rules
+}
+
+fn scoped_root(root: &Path) -> Option<String> {
+    let plain = root.is_absolute()
+        && root.parent().is_some()
+        && !root.components().any(|part| part == Component::ParentDir);
+    // Collecting the components drops a trailing separator.
+    let root: PathBuf = root.components().collect();
+    root.to_str()
+        .filter(|root| plain && !root.contains(['*', '?']))
+        .map(|root| root.replace(std::path::MAIN_SEPARATOR, "/"))
 }
 
 /// Port of `apps/engine-helper/src/engines/opencode2/permissions.ts:10-16`.
@@ -65,7 +104,7 @@ pub(super) fn session_rules(
             rule("shell", "ask"),
             rule(
                 "edit",
-                if mode == RuntimeMode::AutoAcceptEdits {
+                if matches!(mode, RuntimeMode::AutoAcceptEdits | RuntimeMode::Auto) {
                     "allow"
                 } else {
                     "ask"

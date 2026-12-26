@@ -1,9 +1,10 @@
 // Settings > Computer use > Agent browser (Track 6A-2): whether agents may use browser tabs on this machine
-// (enableAgentBrowserAccess) and which hosts they may never reach (blockedBrowserHosts). Both are person-only host
-// settings; the host pushes every change to the desktop and headless browsers at once, so open agent tabs follow it.
+// (enableAgentBrowserAccess), which hosts they may never reach (blockedBrowserHosts) and where captures hide secrets
+// (browserCaptureRedaction). All are person-only host settings; the host pushes every change to the desktop and headless browsers at once, so open agent tabs follow it.
 import { useState } from "react";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { addBlockedBrowserHost, removeBlockedBrowserHost } from "./blockedBrowserHosts.ts";
+import { CaptureRedactionSetting } from "./CaptureRedactionSetting.tsx";
 import { HostErrorText } from "../i18n/HostErrorText";
 import { useWebT } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, Toggle, text } from "../providers/ui.tsx";
@@ -33,7 +34,7 @@ export interface AgentBrowserCardProps {
   readonly onSaved: (apply: (current: HostSettings) => HostSettings) => void;
 }
 
-type BrowserPatch = Pick<HostSettingsUpdatePatch, "enableAgentBrowserAccess" | "blockedBrowserHosts">;
+type BrowserPatch = Pick<HostSettingsUpdatePatch, "enableAgentBrowserAccess" | "blockedBrowserHosts" | "browserCaptureRedaction">;
 
 export function AgentBrowserCard({
   hostSettings,
@@ -162,6 +163,15 @@ export function AgentBrowserCard({
           </button>
         </form>
       </div>
+      <CaptureRedactionSetting
+        mode={pending?.browserCaptureRedaction ?? hostSettings?.browserCaptureRedaction ?? null}
+        unsupported={live && hostSettings?.browserCaptureRedaction === undefined}
+        disabled={disabled}
+        onChange={(mode) => {
+          // The confirmation can outlive the machine it was asked for.
+          if (currentScopeGeneration() === scopeGeneration) save({ browserCaptureRedaction: mode });
+        }}
+      />
       {notice ? <p style={{ ...text(12, FAINT), margin: 0 }}>{notice}</p> : null}
       {error ? (
         <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>

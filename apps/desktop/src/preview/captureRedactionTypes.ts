@@ -38,6 +38,8 @@ export interface CollectedFrame {
   readonly used: number;
   /** The text budget ran out: every text-bearing element must be masked. */
   readonly overflow: boolean;
+  /** window.origin of the document this was read from. */
+  readonly origin?: string;
 }
 
 export interface FrameDecision {

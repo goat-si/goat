@@ -13,6 +13,8 @@
   "settings.search.browserAgentAccess.title": "Agent browser access",
   "settings.search.browserBlockedHosts.description": "Websites and subdomains that agents are never allowed to open.",
   "settings.search.browserBlockedHosts.title": "Blocked browser sites",
+  "settings.search.browserCapture.description": "Choose where screenshots, recordings, and PDFs hide passwords and secrets.",
+  "settings.search.browserCapture.title": "Hide secrets in browser captures",
   "settings.search.browserChromeExtension.description": "Connect your external Chrome or Chromium browser via local Native Messaging.",
   "settings.search.browserChromeExtension.title": "Chrome extension bridge",
   "settings.search.browserDefaultAppearance.description": "Preferred light or dark color scheme requested by new built-in browser tabs.",

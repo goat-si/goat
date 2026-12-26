@@ -10,6 +10,7 @@ import { createAnnotationCapture } from "./AnnotationCapture.ts";
 import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
+import { createAgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers, type SessionLookup } from "./automation/AutomationDomHelpers.ts";
 import { createInPageRunner } from "./automation/AutomationPageWitness.ts";
@@ -26,6 +27,7 @@ import {
   type FlattenedDebugger,
 } from "./automation/OopifRouting.ts";
 import { createManagedPopupRegistry } from "./PopupLifecycle.ts";
+import { captureExemption, onScreeningChanged } from "./captureRedactionPolicy.ts";
 import { isSensitiveSubframeUrl } from "./CaptureRedaction.ts";
 import { hasCompleteMetadataSources, readObservationCookies } from "./automation/ObservationMetadata.ts";
 import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "./automation/ObservationDraftBuilder.ts";
@@ -129,6 +131,7 @@ export const createPreviewManager = (
   const handleAgentActivityChange = (tabId: string, active: boolean): void => {
     idleThrottle.activity(tabId, active);
     if (active) {
+      keyboardShield.agentActed(tabId);
       const pendingTimer = agentRenderingGraceTimers.get(tabId);
       if (pendingTimer !== undefined) {
         port.clearTimeout(pendingTimer);
@@ -166,9 +169,10 @@ export const createPreviewManager = (
     automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
   const control = createControlSessions({ port, store, mustStayAwake });
   let recording: Recording | undefined;
+  const keyboardShield = createAgentKeyboardShield({ store, now: port.now, isHeldByAgent: (id) => automation.agentHoldsTab(id), isTakenOver: (id) => input.isExplicitHumanTakeover(id), isPersonActive: (id) => input.isHumanControlling(id) });
   const input = createGuestInput({
     port,
-    store,
+    store, keyboardShield,
     onRecordingInput: (tabId, wc, raw) => recording?.handleGuestInput(tabId, wc, raw),
     resolvePopup: (tabId) => tabs.getPopup(tabId),
     wakeForAgentInput: async (_tabId, wc) => {
@@ -177,7 +181,9 @@ export const createPreviewManager = (
       await control.wake(wc);
     },
   });
+  const exemptCapture = (tabId: string) => captureExemption(() => automation.captureTaint(tabId));
   const screencast = createScreencast({
+    captureExemption: exemptCapture,
     port,
     store,
     control,
@@ -241,6 +247,7 @@ export const createPreviewManager = (
     ...(options?.onGuestPromptReset ? { onGuestPromptReset: options.onGuestPromptReset } : {}),
   });
   const annotation = createAnnotationCapture({
+    captureExemption: exemptCapture,
     port,
     store,
     control,
@@ -376,7 +383,7 @@ export const createPreviewManager = (
   const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const automation = createAutomationPorts({
     egress,
-    onAgentActivityChange: handleAgentActivityChange, onAgentTouch: idleThrottle.touch,
+    onAgentActivityChange: handleAgentActivityChange, onAgentHoldChange: keyboardShield.sync, onRemotePersonActs: keyboardShield.agentActed, onAgentTouch: idleThrottle.touch,
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);
@@ -741,6 +748,7 @@ export const createPreviewManager = (
     },
   });
   recording = createRecording({
+    captureExemption: exemptCapture,
     port,
     store,
     control,
@@ -750,7 +758,7 @@ export const createPreviewManager = (
     isClosing: (tabId) => tabs.isClosing(tabId),
     withTabLifecycleLock: tabs.withTabLifecycleLock,
     getFilledSecrets: (tabId) => automation.posterSecretGuard(tabId).filledSecrets,
-    subscribeFilledSecrets: (listener) => automation.onFilledSecretsChanged(listener),
+    subscribeFilledSecrets: onScreeningChanged(automation.onFilledSecretsChanged),
   });
   const recordings = recording;
 
@@ -954,7 +962,7 @@ export const createPreviewManager = (
         findResultListeners.delete(listener);
       };
     },
-    subscribeStateChanges: (listener: StateListener): (() => void) => store.subscribe(listener),
+    subscribeStateChanges: (listener: StateListener): (() => void) => keyboardShield.subscribeStates(listener),
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => tabs.subscribeOpenLinks(listener),
     /** Agent tab open/close requests for the renderer (ipc.ts forwards them on PREVIEW_AGENT_TAB_CHANNEL). */
     subscribeAgentTabRequests: (listener: (request: DesktopPreviewAgentTabRequest) => void): (() => void) => {

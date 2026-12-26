@@ -14,7 +14,7 @@ export interface FileChooserSession {
   readonly letGo?: { readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>; readonly sendMain: (method: string, params?: Record<string, unknown>) => Promise<unknown> };
   readonly onMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
   readonly offMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
-  readonly runAsAgentInput?: <T>(opts: { readonly kind: "pointer" | "key" }, fn: () => Promise<T>) => Promise<T>;
+  readonly runAsAgentInput?: <T>(opts: { readonly kind: "pointer" | "key"; readonly presses?: boolean }, fn: () => Promise<T>) => Promise<T>;
 }
 
 export type EditableInputKind = "specialized" | "rich_editor" | "native_textarea" | "native_input";
@@ -295,7 +295,7 @@ export async function uploadViaFileChooserIntercept(
         });
       };
       if (session.runAsAgentInput) {
-        await session.runAsAgentInput({ kind: "pointer" }, doClick);
+        await session.runAsAgentInput({ kind: "pointer", presses: true }, doClick);
       } else {
         await doClick();
       }

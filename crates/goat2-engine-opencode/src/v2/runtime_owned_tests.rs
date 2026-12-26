@@ -222,7 +222,7 @@ async fn skill_folders_reach_the_child_as_a_v2_skills_array() {
     let config: serde_json::Value = serde_json::from_str(&child.read("config")).unwrap();
     assert_eq!(
         config,
-        json!({"skills": ["/user/skills", "/opt/builtin-skills/screen-code"]})
+        json!({"skills": ["/user/skills", "/opt/builtin-skills/screen-code"], "compaction": {"background": false}})
     );
     runtime.close().await;
 }

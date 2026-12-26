@@ -264,7 +264,8 @@ test("emulate applies through the tab's session, composes with the preview theme
     "Emulation.setEmulatedMedia",
     "Network.emulateNetworkConditions",
   ]);
-  assert.deepEqual(h.sent[0]?.params, { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  // The page reads its screen as the emulated device's, never the machine's.
+  assert.deepEqual(h.sent[0]?.params, { width: 390, height: 844, deviceScaleFactor: 3, mobile: true, screenWidth: 390, screenHeight: 844 });
   // The preview pane re-sending its theme keeps the agent's media while it lasts.
   assert.deepEqual(mediaFeaturesFor(91, "light"), [
     { name: "prefers-color-scheme", value: "dark" },

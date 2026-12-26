@@ -85,7 +85,7 @@ fn plan_requires_explicit_approval_and_cancels_invalid_answers() {
     for (input, outcome) in [
         (json!({"plan-approval":"reject"}), "rejected"),
         (json!({}), "cancelled"),
-        (json!({"plan-approval":"anything"}), "cancelled"),
+        (json!({"plan-approval":[]}), "cancelled"),
     ] {
         let ExtRequest::ReviewPlan { answer, .. } = request("cursor/create_plan", &params) else {
             panic!("not a question")
@@ -99,6 +99,104 @@ fn plan_requires_explicit_approval_and_cancels_invalid_answers() {
         panic!("not a question")
     };
     assert_eq!(answer(None), json!({"outcome":{"outcome":"cancelled"}}));
+}
+
+/// Text typed into the review is what to change: it never accepts the plan.
+#[test]
+fn typed_text_rejects_the_plan_with_that_reason() {
+    for (input, expected) in [
+        (
+            json!("Split step 2"),
+            json!({"outcome":"rejected","reason":"Split step 2"}),
+        ),
+        (
+            json!(["Reject", " Split step 2 "]),
+            json!({"outcome":"rejected","reason":"Split step 2"}),
+        ),
+        (json!(["accept", "reject"]), json!({"outcome":"rejected"})),
+        (json!(["Accept"]), json!({"outcome":"accepted"})),
+    ] {
+        let answers = json!({ "plan-approval": input });
+        assert_eq!(plan_outcome(answers.as_object())["outcome"], expected);
+    }
+}
+
+#[test]
+fn a_plan_with_nothing_but_a_name_keeps_the_fallback() {
+    assert_eq!(plan_markdown(&json!({"name":"Ship", "plan":" "})), None);
+    assert_eq!(
+        plan_markdown(&json!({"plan":"# Do", "overview":"Short"})).as_deref(),
+        Some("# Do")
+    );
+}
+
+#[test]
+fn a_permission_question_answers_with_an_offered_option_only() {
+    let request = json!({"options":[
+        {"optionId":"a","name":"b"},{"optionId":"b","name":"Bee"},
+        {"optionId":SKIP_OPTION,"name":"Skip"}],"toolCall":{"title":"Pick"}});
+    let answered = |answers: Option<Value>| {
+        let Some(ExtRequest::AskUser { answer, .. }) = permission_question(&request) else {
+            panic!("a question")
+        };
+        answer(answers.as_ref().and_then(Value::as_object))["outcome"].clone()
+    };
+    let picked = |id: &str| json!({"outcome":"selected","optionId":id});
+    assert_eq!(
+        answered(Some(json!({"permission-question":"b"}))),
+        picked("b")
+    );
+    assert_eq!(
+        answered(Some(json!({"permission-question":["Bee"]}))),
+        picked("b")
+    );
+    assert_eq!(answered(Some(json!({}))), picked(SKIP_OPTION));
+    let cancelled = json!({"outcome":"cancelled"});
+    assert_eq!(
+        answered(Some(json!({"permission-question":"c"}))),
+        cancelled
+    );
+    assert_eq!(answered(None), cancelled);
+    // Without a choice there is nothing to ask, and a real permission is none of this.
+    let only_skip = json!({"options":[{"optionId":SKIP_OPTION}]});
+    assert!(matches!(
+        permission_question(&only_skip),
+        Some(ExtRequest::Respond(_))
+    ));
+    let permission = json!({"options":[{"optionId":"allow-once","kind":"allow_once"}]});
+    assert!(permission_question(&permission).is_none());
+}
+
+/// An image call ends with its file's path, once, and other calls are not touched.
+#[test]
+fn an_image_call_completes_with_the_path_that_follows_it() {
+    let (images, todos) = (Images::default(), Todos::default());
+    let frame = |call: &str, status: &str, tool: &str| {
+        let mut params = json!({"sessionId":"s","update":{"sessionUpdate":"tool_call",
+            "toolCallId":call,"status":status,"rawInput":{"_toolName":tool}}});
+        todos.observe(&params);
+        images.hold(&mut params);
+        params["update"]["status"].clone()
+    };
+    assert_eq!(frame("i", "completed", "generateImage"), "in_progress");
+    assert_eq!(frame("o", "completed", "task"), "completed");
+    assert_eq!(frame("f", "failed", "generateImage"), "failed");
+    let events = |call: &str| {
+        let params = json!({"toolCallId":call,"filePath":"/w/a.png"});
+        match images.request(&params, &todos) {
+            ExtRequest::RespondWithEvents { events, .. } => events,
+            _ => panic!("answered with events"),
+        }
+    };
+    assert_eq!(
+        events("i"),
+        [FlavorEvent::SessionUpdate(
+            json!({"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"i",
+                "status":"completed","rawOutput":{"filePath":"/w/a.png"}}})
+        )]
+    );
+    assert!(events("i").is_empty());
+    assert!(events("o").is_empty());
 }
 
 #[test]

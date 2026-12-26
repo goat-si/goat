@@ -73,6 +73,7 @@ impl DirectCdpTabPort {
                     generation: 0,
                     agent_access: true,
                     blocked_browser_hosts: Vec::new(),
+                    capture_redaction: None,
                 })),
                 browser: tokio::sync::Mutex::new(None),
                 closed: AtomicBool::new(false),

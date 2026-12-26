@@ -715,6 +715,9 @@
     <string name="b23_srv_screen_code_detail">Integriert. Bringt Agenten bei, begrenzte Bildschirm-Codezellen auf verbundenen Zielen auszuführen.</string>
     <string name="b23_srv_blocked_hosts">Im Browser blockierte Hosts</string>
     <string name="b23_srv_no_blocked_hosts">Keine blockierten Hosts konfiguriert.</string>
+    <string name="b23_srv_capture_redaction">Passwörter und Geheimnisse in Aufnahmen verbergen</string>
+    <string name="b23_srv_capture_all">Auf allen Websites</string>
+    <string name="b23_srv_capture_skip_localhost">Auf allen Websites außer localhost</string>
     <string name="b23_srv_inherit">Übernehmen</string>
     <string name="b23_srv_inherit_detail">goat.json des Repositorys verwenden oder rekursiv initialisieren.</string>
     <string name="b23_srv_recursive">Rekursiv</string>

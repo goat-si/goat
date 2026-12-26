@@ -180,13 +180,8 @@ async fn mhc_launch_carries_goat_mcp_in_a_private_file_and_never_the_extension()
         json!("https://docs.example/mcp")
     );
     assert!(!argv.iter().any(|arg| arg.contains(TOKEN)));
-    assert_eq!(
-        recorded_env_names(&path),
-        strings(&[
-            "SENPI_RPC_HOST_EMPTY_EXIT_MS",
-            "SENPI_RPC_HOST_IDLE_EXIT_MS"
-        ])
-    );
+    // A session keeps the engine's own exit limits; only one-shot runs shorten them.
+    assert_eq!(recorded_env_names(&path), strings(&[]));
     assert!(!path.root.join("marker").exists(), "GOAT token in mhc env");
 
     handle.session.shutdown().await;
@@ -518,7 +513,7 @@ fn external_servers_join_goat_in_the_mcp_config_except_reserved_and_repeated_nam
 }
 
 #[tokio::test]
-async fn pi_and_omo_launches_are_unchanged() {
+async fn pi_and_omo_launches_load_goats_extension() {
     let goat_env = [
         "GOAT_MCP_BEARER_TOKEN",
         "GOAT_MCP_URL",
@@ -528,13 +523,14 @@ async fn pi_and_omo_launches_are_unchanged() {
         "GOAT_PI_RUNTIME_MODE",
         "GOAT_SUBAGENT_GATE",
     ];
-    for (profile, senpi_env) in [
+    for (profile, computer_args) in [
         (PiProfile::Pi, &[][..]),
         (
             PiProfile::Omo,
             &[
-                "SENPI_RPC_HOST_EMPTY_EXIT_MS",
-                "SENPI_RPC_HOST_IDLE_EXIT_MS",
+                "--omo-senpi-computer-use-disabled",
+                "--exclude-tools",
+                "computer,computer_actions",
             ][..],
         ),
     ] {
@@ -542,22 +538,16 @@ async fn pi_and_omo_launches_are_unchanged() {
         let handle = start(&path, profile, |_| {}).await.unwrap();
         let extension = path.root.join("cache/pi-goat-mcp-extension.ts");
 
-        assert_eq!(
-            recorded_argv(&path),
-            strings(&[
-                "--mode",
-                "rpc",
-                "--append-system-prompt",
-                "fixture-instructions",
-                "--extension",
-                extension.to_str().unwrap(),
-            ]),
-            "{profile:?}"
-        );
-        let mut expected_env = strings(&goat_env);
-        expected_env.extend(strings(senpi_env));
-        expected_env.sort();
-        assert_eq!(recorded_env_names(&path), expected_env, "{profile:?}");
+        let mut expected_argv = strings(&["--mode", "rpc"]);
+        expected_argv.extend(strings(computer_args));
+        expected_argv.extend(strings(&[
+            "--append-system-prompt",
+            "fixture-instructions",
+            "--extension",
+            extension.to_str().unwrap(),
+        ]));
+        assert_eq!(recorded_argv(&path), expected_argv, "{profile:?}");
+        assert_eq!(recorded_env_names(&path), strings(&goat_env), "{profile:?}");
         handle.session.shutdown().await;
     }
 }

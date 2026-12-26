@@ -25,6 +25,7 @@ impl BrowserPolicySource for BlockedHostPolicy {
             agent_access: true,
             skill_disabled: false,
             blocked_hosts: self.0.clone(),
+            capture_redaction: Default::default(),
         }
     }
 }

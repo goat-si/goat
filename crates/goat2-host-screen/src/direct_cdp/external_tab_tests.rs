@@ -149,6 +149,7 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
             generation: 1,
             agent_access: true,
             blocked_browser_hosts: Vec::new(),
+            capture_redaction: None,
         },
     )
     .await;

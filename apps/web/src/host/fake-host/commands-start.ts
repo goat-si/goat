@@ -423,6 +423,12 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
             };
           }
         }
+        if (frame.enableAgentBrowserAccess !== undefined) {
+          this.settings = { ...this.settings, enableAgentBrowserAccess: frame.enableAgentBrowserAccess };
+        }
+        if (frame.browserCaptureRedaction !== undefined) {
+          this.settings = { ...this.settings, browserCaptureRedaction: frame.browserCaptureRedaction };
+        }
         if (frame.showAgentCursor !== undefined) {
           this.settings = { ...this.settings, showAgentCursor: frame.showAgentCursor };
         }

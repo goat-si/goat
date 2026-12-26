@@ -10,8 +10,8 @@
       "name": "config-cold-open",
       "bucket": "B1",
       "ring": "B",
-      "ceilingWire": 1520,
-      "ceilingDecoded": 3296,
+      "ceilingWire": 1536,
+      "ceilingDecoded": 3312,
       "floorRatio": 0.233,
       "targetWire": 1504
     },
@@ -20,8 +20,8 @@
       "name": "config-warm-304",
       "bucket": "B1",
       "ring": "B",
-      "ceilingWire": 1520,
-      "ceilingDecoded": 3296,
+      "ceilingWire": 1536,
+      "ceilingDecoded": 3312,
       "floorRatio": 0.233,
       "targetWire": 1504
     },
@@ -50,8 +50,8 @@
       "name": "mcp-catalog-boot",
       "bucket": "B1",
       "ring": "B",
-      "ceilingWire": 1648,
-      "ceilingDecoded": 5104,
+      "ceilingWire": 1680,
+      "ceilingDecoded": 5136,
       "floorRatio": 0.16,
       "targetWire": 1632
     },

@@ -29,7 +29,7 @@
   "streaming": {
     "streamsAssistantText": true,
     "streamsReasoning": true,
-    "streamsToolOutput": true,
+    "streamsToolOutput": false,
     "streamsPlanText": false,
     "emitsMessageCompleted": true
   },

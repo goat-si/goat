@@ -94,8 +94,8 @@ private final class Build19SpyWatchDriver: WatchSessionDriving {
         invalidateCount += 1
     }
 
-    func simulateIncomingReply(_ payload: [String: Any]) {
-        replyListener?(WatchIncomingReply(payload: payload))
+    func simulateIncomingReply(_ payload: [String: Any], transport: WatchReplyTransport = .interactiveMessage) {
+        replyListener?(WatchIncomingReply(payload: payload, transport: transport))
     }
 }
 
@@ -122,7 +122,7 @@ private final class Build19ManualTimerScheduler: GoatTimerScheduling {
     }
 }
 
-private final class Build19ApprovalSpyClient: GoatCoreClientForwarding, @unchecked Sendable {
+private final class Build19ApprovalSpyClient: GoatCoreClientForwarding, LiveActivityActionServing, @unchecked Sendable {
     private let lock = NSLock()
     private let fallback = UnconfiguredGoatCoreClient()
     private var _snapshot: WorkspaceSnapshot
@@ -157,6 +157,20 @@ private final class Build19ApprovalSpyClient: GoatCoreClientForwarding, @uncheck
 
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
         lock.withLock { _resolvedDecisions.append((decisionID, action)) }
+    }
+
+    func liveActivityRunID(environmentID: String, threadID: String) -> String? { nil }
+    func hidesInboxRequests(environmentID: String) -> Bool { false }
+    func isAttached(environmentID: String) -> Bool { true }
+
+    func performLiveActivityAction(_ action: LiveActivityAction, willSend: @Sendable () throws -> Void) async throws {
+        switch action {
+        case .answer(_, _, let shown, let approve):
+            try willSend()
+            try await resolveDecision(decisionID: shown.itemID, action: approve ? .approve : .deny)
+        case .stop:
+            try willSend()
+        }
     }
 }
 
@@ -646,7 +660,8 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
             title: "Approve shell command",
             summary: "deploy.sh",
             requiresBiometricApproval: false,
-            machineID: "env-1"
+            machineID: "env-1",
+            approval: InboxApprovalRequest(detail: "deploy.sh")
         )
         let snapshot = WorkspaceSnapshot(
             accountInitials: "JU",
@@ -685,6 +700,8 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
             liveActivitiesEnabledProvider: { true },
             clientProvider: { spyClient }
         )
+        runtime.actionServiceProvider = { spyClient }
+        runtime.isDeviceUnlockedProvider = { true }
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("b19-drivers-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -747,7 +764,31 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
         XCTAssertEqual(liveDriver.updatedContents.count, 1, "Background lifecycle must flush pending Live Activity update")
         XCTAssertEqual(liveDriver.updatedContents.first?.content.activities.last?.threadTitle, "Build release step 2")
 
-        // Incoming Watch approval reply routes to GoatCoreClientProtocol.resolveDecision(.approve) and acks Watch.
+        let expectedShownTextHash = WatchApprovalSecurityPolicy.shownTextHash("Approve shell command · deploy.sh")
+
+        // Queued transferUserInfo (.backgroundUserInfo) approve MUST fail closed (VULN-7 P0-2).
+        watchDriver.simulateIncomingReply([
+            "v": 1,
+            "replyId": "reply-queued",
+            "approvalId": "req-approve-1",
+            "actionToken": "watch-tok-1",
+            "decision": "approve",
+            "environmentId": "env-1",
+            "threadId": "thr-app",
+            "nonce": "nonce-queued",
+            "issuedAtMs": Int64(fixedNow.timeIntervalSince1970 * 1000),
+            "shownTextHash": expectedShownTextHash,
+        ], transport: .backgroundUserInfo)
+        for _ in 0..<20 where watchDriver.acknowledgements.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(spyClient.resolvedDecisions.count, 0)
+        XCTAssertEqual(watchDriver.acknowledgements.first?.replyID, "reply-queued")
+        XCTAssertEqual(watchDriver.acknowledgements.first?.accepted, false)
+        XCTAssertEqual(watchDriver.acknowledgements.first?.status, "rejected_invalid")
+
+        // Live interactive Watch approval reply with matching shownTextHash routes through
+        // LiveActivityActionServing -> resolveDecision(.approve) and acks Watch.
         watchDriver.simulateIncomingReply([
             "v": 1,
             "replyId": "reply-1",
@@ -758,16 +799,17 @@ final class Build19HapticsOverridesDriversTests: XCTestCase {
             "threadId": "thr-app",
             "nonce": "nonce-1",
             "issuedAtMs": Int64(fixedNow.timeIntervalSince1970 * 1000),
-        ])
-        for _ in 0..<20 where spyClient.resolvedDecisions.isEmpty || watchDriver.acknowledgements.isEmpty {
+            "shownTextHash": expectedShownTextHash,
+        ], transport: .interactiveMessage)
+        for _ in 0..<20 where spyClient.resolvedDecisions.isEmpty || watchDriver.acknowledgements.count < 2 {
             await Task.yield()
         }
         XCTAssertEqual(spyClient.resolvedDecisions.count, 1)
         XCTAssertEqual(spyClient.resolvedDecisions.first?.decisionID, "req-approve-1")
         XCTAssertEqual(spyClient.resolvedDecisions.first?.action, .approve)
-        XCTAssertEqual(watchDriver.acknowledgements.first?.replyID, "reply-1")
-        XCTAssertEqual(watchDriver.acknowledgements.first?.accepted, true)
-        XCTAssertEqual(watchDriver.acknowledgements.first?.status, "applied")
+        XCTAssertEqual(watchDriver.acknowledgements.last?.replyID, "reply-1")
+        XCTAssertEqual(watchDriver.acknowledgements.last?.accepted, true)
+        XCTAssertEqual(watchDriver.acknowledgements.last?.status, "applied")
 
         // Foreground resume refreshes & deinit tears down MainActor bridges and invalidates Watch driver (C-Gate P1-2).
         await runtime.handleSceneDidBecomeActiveAsync()

@@ -65,17 +65,17 @@ impl EngineSession for PiSession {
             let state = self.shared.lock().await;
             if state.exited {
                 return TurnStartResult::Declined {
-                    reason: "Pi exited; the session is over".into(),
+                    reason: self.says("exited; the session is over"),
                 };
             }
             if state.unowned && state.wake.is_none() {
                 return TurnStartResult::RefusedUnowned {
-                    reason: "Pi has unowned native activity".into(),
+                    reason: self.says("has unowned native activity"),
                 };
             }
             if state.turn.is_some() {
                 return TurnStartResult::Declined {
-                    reason: "Pi turn already active".into(),
+                    reason: self.says("turn already active"),
                 };
             }
         }
@@ -116,12 +116,12 @@ impl EngineSession for PiSession {
         {
             if state.exited {
                 return TurnStartResult::Declined {
-                    reason: "Pi exited; the session is over".into(),
+                    reason: self.says("exited; the session is over"),
                 };
             }
             if state.unowned && state.wake.is_none() {
                 return TurnStartResult::RefusedUnowned {
-                    reason: "Pi has unowned native activity".into(),
+                    reason: self.says("has unowned native activity"),
                 };
             }
             state.translator.start_turn();
@@ -292,7 +292,7 @@ impl EngineSession for PiSession {
             || state.deferred_failure.is_some()
         {
             return SteerResult::Declined {
-                reason: "Pi turn is not active".into(),
+                reason: self.says("turn is not active"),
             };
         }
         let id = self.client.next_id();
@@ -347,7 +347,7 @@ impl EngineSession for PiSession {
         let abort_gen = {
             let mut state = self.shared.lock().await;
             if state.turn.as_deref() != Some(turn_id) {
-                return Err(EngineError::Transport("Pi turn is not active".into()));
+                return Err(EngineError::Transport(self.says("turn is not active")));
             }
             state.translator.interrupt();
             if state.compacting
@@ -367,7 +367,7 @@ impl EngineSession for PiSession {
                 for event in events {
                     let _ = self.events.send(event);
                 }
-                let process = state.exit("Pi stopped during compaction", &self.events);
+                let process = state.exit_saying("stopped during compaction", &self.events);
                 drop(state);
                 if let Some(process) = process {
                     process.lock().await.kill_group();
@@ -442,13 +442,13 @@ impl EngineSession for PiSession {
             self.finish_abort(turn_id, matches!(error, CallError::Remote(_)))
                 .await;
             abort_guard.disarmed = true;
-            return Err(err(error));
+            return Err(self.err(error));
         }
         let cleared = self
             .client
             .call(json!({"type":"clear_queue"}))
             .await
-            .map_err(err);
+            .map_err(|error| self.err(error));
         self.finish_abort(turn_id, false).await;
         abort_guard.disarmed = true;
         cleared.map(|_| ())
@@ -457,23 +457,28 @@ impl EngineSession for PiSession {
         let mut shared = self.shared.lock().await;
         if shared.exited {
             return Err(EngineError::Transport(
-                "Pi exited; the session is over".into(),
+                self.says("exited; the session is over"),
             ));
         }
-        let request = shared
-            .requests
-            .get(key)
-            .ok_or_else(|| EngineError::Transport("unknown Pi UI request".into()))?;
+        let request = shared.requests.get(key).ok_or_else(|| {
+            EngineError::Transport(format!("unknown {} UI request", self.profile.name()))
+        })?;
         if request
             .deadline
             .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
         {
-            return Err(EngineError::Transport("expired Pi UI request".into()));
+            return Err(EngineError::Transport(format!(
+                "expired {} UI request",
+                self.profile.name()
+            )));
         }
         let method = request.method.clone();
-        let permission = request.permission;
         let approval_key = request.approval_key.clone();
+        let mut cacheable = !is_non_cacheable_approval(&approval_key.0, &approval_key.1);
+        let mut approved_call = None;
+        let mut refuses_others = false;
         let route = request.route.clone();
+        let approval = method == "confirm" || matches!(request.form, Some(Form::Permission(_)));
         let mut body = json!({"type":"extension_ui_response","id":key});
         if method == "confirm" {
             match answer.outcome {
@@ -483,15 +488,27 @@ impl EngineSession for PiSession {
                 RequestOutcome::Decline => body["confirmed"] = json!(false),
                 _ => body["cancelled"] = json!(true),
             }
-        } else if permission {
-            // mhc's "Allow always" is stored on disk for the project, so a session-only approval
-            // answers "Allow once" and GOAT remembers it below.
+        } else if let Some(Form::Permission(prompt)) = &request.form {
+            // The engine's "Allow always" is stored on disk for the project, so a session-only
+            // approval answers "Allow once" and GOAT remembers it below.
+            cacheable = prompt.cacheable;
             match answer.outcome {
                 RequestOutcome::Accept | RequestOutcome::AcceptForSession => {
-                    body["value"] = json!(MHC_ALLOW_ONCE)
+                    body["value"] = json!(prompt.allow);
+                    approved_call = prompt.call.clone();
                 }
-                RequestOutcome::Decline => body["value"] = json!(MHC_DENY),
+                RequestOutcome::Decline => {
+                    body["value"] = json!(prompt.deny);
+                    refuses_others = prompt.deny_refuses_others;
+                }
                 _ => body["cancelled"] = json!(true),
+            }
+        } else if let Some(Form::Questions(asked)) = &request.form {
+            if let (Some(body), Value::Object(fields)) = (
+                body.as_object_mut(),
+                crate::pi::events::question_reply(asked, &answer),
+            ) {
+                body.extend(fields);
             }
         } else if let Some(value) = answer.text.or_else(|| {
             answer
@@ -520,7 +537,10 @@ impl EngineSession for PiSession {
                     })
                     .is_err()
             {
-                return Err(EngineError::Transport("Too many Pi custom answers".into()));
+                return Err(EngineError::Transport(format!(
+                    "Too many {} custom answers",
+                    self.profile.name()
+                )));
             }
             queued = Some((route.prefix, value.to_owned()));
             body["value"] = json!(route.sentinel);
@@ -529,7 +549,7 @@ impl EngineSession for PiSession {
             if queued.is_some() {
                 CUSTOM_TOTAL.fetch_sub(1, Ordering::Relaxed);
             }
-            return Err(err(error));
+            return Err(self.err(error));
         }
         if let Some((prefix, value)) = queued {
             shared
@@ -541,10 +561,11 @@ impl EngineSession for PiSession {
             shared.custom.total += 1;
         }
         shared.requests.remove(key);
-        if (method == "confirm" || permission)
-            && matches!(answer.outcome, RequestOutcome::AcceptForSession)
-            && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
-        {
+        shared.approve_call(approved_call);
+        if refuses_others {
+            shared.denied.insert(key.to_owned());
+        }
+        if approval && cacheable && matches!(answer.outcome, RequestOutcome::AcceptForSession) {
             shared.approvals.insert(approval_key);
         }
         if let Some(event) = shared.translator.close_request(key) {
@@ -622,7 +643,10 @@ pub(super) async fn wait_steer(
         _ => {
             finish_uncertain_steer(shared, client, tx, id).await;
             SteerResult::Unknown {
-                reason: "Pi did not acknowledge the steer".into(),
+                reason: format!(
+                    "{} did not acknowledge the steer",
+                    shared.lock().await.translator.name()
+                ),
             }
         }
     }

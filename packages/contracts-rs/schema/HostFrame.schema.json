@@ -5850,6 +5850,26 @@
       ],
       "type": "object"
     },
+    "BrowserCaptureRedaction": {
+      "description": "Which pages a browser capture is screened on.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every site, local ones included.",
+          "type": "string"
+        },
+        {
+          "const": "skip-localhost",
+          "description": "Every site except the ones this computer serves to itself ([is_loopback_origin]).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No site.",
+          "type": "string"
+        }
+      ]
+    },
     "BrowserEngine": {
       "anyOf": [
         {
@@ -17318,6 +17338,11 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "browserCaptureRedaction": {
+          "$ref": "#/$defs/BrowserCaptureRedaction",
+          "default": "skip-localhost",
+          "description": "Where browser captures hide passwords, secrets and other sensitive content (default: everywhere except pages this\ncomputer serves to itself). A person's setting. A secret GOAT filled and the blocked hosts stay guarded in every\nmode. A value from a newer build screens every site."
         },
         "claudeOAuthUsageChecks": {
           "description": "Let GOAT read Claude usage with the account's own sign-in when a person asks for it. Default false.",
@@ -33426,6 +33451,17 @@
           },
           "maxItems": 272,
           "type": "array"
+        },
+        "captureRedaction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserCaptureRedaction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where this browser screens its captures. Absent screens every site: the host leaves it out for a desktop that\ndid not list \"browser_capture_redaction\", which would refuse the whole policy over a key it does not know."
         },
         "generation": {
           "description": "Grows by one with each change within one host start; a browser ignores a policy older than the one it holds\n(the floor resets when the desktop attaches or the headless backend starts).",

@@ -715,6 +715,9 @@
     <string name="b23_srv_screen_code_detail">기본 제공 스킬입니다. 에이전트가 연결된 대상에서 범위가 제한된 화면 코드 셀을 실행하도록 알려줍니다.</string>
     <string name="b23_srv_blocked_hosts">브라우저 차단 호스트</string>
     <string name="b23_srv_no_blocked_hosts">차단된 호스트가 없습니다.</string>
+    <string name="b23_srv_capture_redaction">캡처에서 비밀번호와 민감 정보 가리기</string>
+    <string name="b23_srv_capture_all">모든 사이트에서</string>
+    <string name="b23_srv_capture_skip_localhost">localhost를 뺀 모든 사이트에서</string>
     <string name="b23_srv_inherit">상속</string>
     <string name="b23_srv_inherit_detail">저장소의 goat.json을 사용하거나 재귀적으로 초기화합니다.</string>
     <string name="b23_srv_recursive">재귀</string>

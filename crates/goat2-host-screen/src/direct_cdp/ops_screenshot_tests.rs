@@ -259,3 +259,210 @@ fn a_refusal_names_what_kind_of_thing_was_hidden_and_none_of_it() {
     let clean = unredactable("image_masking", "mask", Some(&collection(json!([]))));
     assert_eq!(clean["diagnostic"]["category"], "none");
 }
+
+#[test]
+fn the_setting_and_the_parsed_host_decide_what_a_capture_hides() {
+    use BrowserCaptureRedaction::{All, Off, SkipLocalhost};
+    let local = [
+        "http://localhost:3000/login",
+        "http://127.0.0.1:5173",
+        "http://[::1]:8080/",
+        "https://app.localhost/",
+    ];
+    let other = [
+        "https://localhost.evil.com/",
+        "https://127.0.0.1.evil.com/",
+        "https://example.com/?next=http://localhost",
+        "https://localhost@example.com/",
+        "null",
+        "",
+    ];
+    for page in local {
+        assert!(Screening::for_page(Some(SkipLocalhost), page) == Screening::ForeignFrames);
+    }
+    for page in other {
+        assert!(
+            Screening::for_page(Some(SkipLocalhost), page) == Screening::Full,
+            "{page}"
+        );
+    }
+    for page in local.into_iter().chain(other) {
+        assert!(Screening::for_page(Some(All), page) == Screening::Full);
+        assert!(
+            Screening::for_page(None, page) == Screening::Full,
+            "no policy yet"
+        );
+        assert!(Screening::for_page(Some(Off), page) == Screening::Off);
+    }
+}
+
+#[test]
+fn a_frame_of_another_process_is_not_read() {
+    let page = |frame: Value| json!({"nodeType": 9, "children": [{"nodeType": 1, "nodeName": "HTML", "frameId": "top", "children": [frame]}]});
+    let mut frame = json!({"nodeType": 1, "nodeName": "IFRAME", "frameId": "child"});
+    assert!(has_unread_frame(&page(frame.clone())));
+    frame["contentDocument"] = json!({"nodeType": 9});
+    assert!(!has_unread_frame(&page(frame)));
+    assert!(!has_unread_frame(&page(
+        json!({"nodeType": 1, "nodeName": "P"})
+    )));
+}
+
+/// A red password field, a red box with a token in a closed shadow root and a blue frame of another origin.
+const SCREENED_PAGE: &str = r#"<html><body style="margin:0;background:#00ff00">
+<input type="password" value="hunter2-field" style="position:absolute;left:100px;top:100px;width:200px;height:60px;box-sizing:border-box;border:0;background:#ff0000">
+<div id="host" style="position:absolute;left:100px;top:200px;width:200px;height:60px"></div>
+<iframe sandbox src="/frame" style="position:absolute;left:100px;top:300px;width:200px;height:60px;border:0"></iframe>
+<script>document.getElementById("host").attachShadow({mode:"closed"}).innerHTML='<div style="height:60px;background:#ff0000"></div>';</script>
+</body></html>"#;
+
+async fn set_capture_redaction(
+    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    mode: BrowserCaptureRedaction,
+) {
+    let mut policy = port.browser_policy();
+    policy.generation += 1;
+    policy.capture_redaction = Some(mode);
+    port.set_browser_policy(policy).await;
+}
+
+#[tokio::test]
+async fn the_setting_decides_what_real_captures_hide() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(std::sync::Arc::new(|path: &str| {
+        let sandboxed = vec![(
+            "Content-Security-Policy".to_owned(),
+            "sandbox allow-scripts".to_owned(),
+        )];
+        match path {
+            "/frame" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                "<html><body style=\"margin:0;background:#0000ff\">framed-90ce31</body></html>".to_owned(),
+            ),
+            "/generated" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                "<html><head><link rel=stylesheet href=/s.css></head><body><p>Plain</p></body></html>"
+                    .to_owned(),
+            ),
+            "/s.css" => (
+                "text/css".to_owned(),
+                Vec::new(),
+                "p::before { content: 'generated-77ab10' }".to_owned(),
+            ),
+            "/contents" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                "<style>p::after { display: contents; content: 'generated-77ab10' }</style><p>Plain</p>"
+                    .to_owned(),
+            ),
+            "/icons" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                "<style>i::before { content: 'x' }</style>".to_owned() + &"<i>a</i>".repeat(3000),
+            ),
+            "/live" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                SCREENED_PAGE.replace(
+                    "<script>",
+                    "<p style=\"margin-top:500px\"><b>handed-</b><i>over-51f0c2</i></p><script>",
+                ),
+            ),
+            "/sandboxed" => ("text/html".to_owned(), sandboxed, SCREENED_PAGE.to_owned()),
+            _ => ("text/html".to_owned(), Vec::new(), SCREENED_PAGE.to_owned()),
+        }
+    }))
+    .await;
+    let local = open(&port, &server.url("/")).await;
+    let sandboxed = open(&port, &server.url("/sandboxed")).await;
+    // The field, the closed shadow root and the frame, as far as they show.
+    let capture = |tab: Value, covered: bool| {
+        let port = &port;
+        async move {
+            let request = json!({"op": "screenshot", "tabRef": tab, "region": {"x": 0, "y": 0, "width": 400, "height": 400}});
+            let value = ok_parts(send(port, request).await).1.unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(value["base64"].as_str().unwrap())
+                .unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+            let plain = near(image.get_pixel(10, 10), [0, 255, 0]);
+            assert_eq!(plain, !covered, "the page itself shows");
+            (
+                near(image.get_pixel(280, 150), [255, 0, 0]),
+                near(image.get_pixel(280, 250), [255, 0, 0]),
+                near(image.get_pixel(280, 350), [0, 0, 255]),
+            )
+        }
+    };
+    let shown = |tab: Value| capture(tab, false);
+    use BrowserCaptureRedaction::{All, Off, SkipLocalhost};
+    let hidden = (false, false, false);
+    assert_eq!(shown(local.clone()).await, hidden, "no policy yet");
+    set_capture_redaction(&port, All).await;
+    assert_eq!(shown(local.clone()).await, hidden);
+    set_capture_redaction(&port, SkipLocalhost).await;
+    assert_eq!(
+        shown(local.clone()).await,
+        (true, true, false),
+        "a frame that is not local stays covered in a local page"
+    );
+    assert_eq!(
+        shown(sandboxed.clone()).await,
+        hidden,
+        "a document without the local origin is screened"
+    );
+    set_capture_redaction(&port, Off).await;
+    assert_eq!(shown(local.clone()).await, (true, true, true));
+    assert_eq!(shown(sandboxed).await, (true, true, true));
+    // A secret GOAT has in use is hidden in every mode. Here it is split over two elements, which covers the picture.
+    let live = open(&port, &server.url("/live")).await;
+    for mode in [Off, SkipLocalhost] {
+        set_capture_redaction(&port, mode).await;
+        assert!(shown(live.clone()).await.0, "nothing is in use yet");
+        let held =
+            crate::secrets::redact::register_live_secret_variants("handed-over-51f0c2").unwrap();
+        assert_eq!(capture(live.clone(), true).await, hidden);
+        assert!(shown(local.clone()).await.0, "other pages are not");
+        drop(held);
+    }
+    // Text that only a stylesheet adds has no box to cover, so there is no picture.
+    let shoot = |tab: &Value| send(&port, json!({"op": "screenshot", "tabRef": tab.clone()}));
+    for path in ["/generated", "/contents"] {
+        let generated = open(&port, &server.url(path)).await;
+        for mode in [Off, SkipLocalhost, All] {
+            set_capture_redaction(&port, mode).await;
+            ok_parts(shoot(&generated).await);
+            let held =
+                crate::secrets::redact::register_live_secret_variants("generated-77ab10").unwrap();
+            assert_eq!(
+                refusal(shoot(&generated).await),
+                "redaction_refused",
+                "{path} {mode:?}"
+            );
+            drop(held);
+        }
+    }
+    // A page full of generated icons is still captured, and a secret in a frame of another origin is found.
+    let icons = open(&port, &server.url("/icons")).await;
+    let held = crate::secrets::redact::register_live_secret_variants("framed-90ce31").unwrap();
+    for mode in [Off, SkipLocalhost, All] {
+        set_capture_redaction(&port, mode).await;
+        ok_parts(shoot(&icons).await);
+        assert_eq!(shown(local.clone()).await, hidden, "{mode:?}");
+    }
+    drop(held);
+    set_capture_redaction(&port, All).await;
+    assert_eq!(shown(local).await, hidden, "and back");
+
+    // The blocked hosts hold in every mode.
+    let mut policy = port.browser_policy();
+    policy.generation += 1;
+    policy.capture_redaction = Some(Off);
+    policy.blocked_browser_hosts = vec!["127.0.0.1".to_owned()];
+    port.set_browser_policy(policy).await;
+    let blocked = send(&port, json!({"op": "open", "url": server.url("/")})).await;
+    assert_eq!(refusal(blocked), "blocked_host");
+    port.shutdown().await;
+}

@@ -58,7 +58,14 @@ pub(crate) const MAX_CLOSED_NODES: usize = 2_000;
 /// Backend ids of every node that can paint for a closed shadow root: each host, and every element
 /// and text node inside a closed root (nested roots and frames included). None past
 /// [MAX_CLOSED_NODES] or when the tree is too deep.
-pub(crate) fn closed_root_nodes(root: &Value) -> Option<Vec<u64>> {
+pub(crate) fn closed_root_nodes(root: &Value, frames_only: bool) -> Option<Vec<u64>> {
+    let wanted = |node: &Value| {
+        !frames_only
+            || matches!(
+                node["nodeName"].as_str(),
+                Some("IFRAME" | "FRAME" | "EMBED" | "OBJECT")
+            )
+    };
     let mut ids = Vec::new();
     let mut ok = true;
     let complete = walk(root, 0, &mut |node| {
@@ -66,9 +73,9 @@ pub(crate) fn closed_root_nodes(root: &Value) -> Option<Vec<u64>> {
             if shadow["shadowRootType"] != "closed" {
                 continue;
             }
-            ids.extend(node["backendNodeId"].as_u64());
+            ids.extend(node["backendNodeId"].as_u64().filter(|_| wanted(node)));
             ok &= walk(shadow, 0, &mut |inner| {
-                if matches!(inner["nodeType"].as_u64(), Some(1 | 3)) {
+                if matches!(inner["nodeType"].as_u64(), Some(1 | 3)) && wanted(inner) {
                     ids.extend(inner["backendNodeId"].as_u64());
                 }
                 ids.len() <= MAX_CLOSED_NODES
@@ -1125,11 +1132,14 @@ fn quad_rect(quad: &[f64]) -> Option<RedactionRect> {
 /// Opaque masks over everything a closed shadow root paints: the content quads of its host and of
 /// every element and text node inside it, wherever they overflow to. A node without layout paints
 /// nothing (the browser has no quads for it); None when the document or a node cannot be read, or
-/// the roots hold too many nodes to mask (callers refuse).
-pub(crate) async fn closed_root_masks(handle: &TabHandle) -> Option<Vec<RedactionOpaque>> {
+/// the roots hold too many nodes to mask (callers refuse). frames_only covers just the frames in them.
+pub(crate) async fn closed_root_masks(
+    handle: &TabHandle,
+    frames_only: bool,
+) -> Option<Vec<RedactionOpaque>> {
     let root = document(handle).await.ok()?;
     let mut masks = Vec::new();
-    for id in closed_root_nodes(&root)? {
+    for id in closed_root_nodes(&root, frames_only)? {
         if tokio::time::Instant::now() >= handle.deadline {
             return None;
         }
@@ -1165,6 +1175,14 @@ pub(crate) fn strings_and_pseudos(
     root: &Value,
     limit: usize,
 ) -> Option<(String, String, Vec<i64>)> {
+    collect_strings(root, limit, MAX_PSEUDO)
+}
+
+fn collect_strings(
+    root: &Value,
+    limit: usize,
+    max_pseudos: usize,
+) -> Option<(String, String, Vec<i64>)> {
     let mut out = String::new();
     let mut attrs = String::new();
     let mut pseudos = Vec::new();
@@ -1191,9 +1209,14 @@ pub(crate) fn strings_and_pseudos(
         {
             pseudos.push(id);
         }
-        out.len() + attrs.len() <= limit && pseudos.len() <= MAX_PSEUDO
+        out.len() + attrs.len() <= limit && pseudos.len() <= max_pseudos
     });
     complete.then_some((out, attrs, pseudos))
+}
+
+/// [strings_and_pseudos] without the pseudo-elements, however many there are.
+pub(crate) fn strings(root: &Value, limit: usize) -> Option<(String, String)> {
+    collect_strings(root, limit, usize::MAX).map(|(text, attrs, _)| (text, attrs))
 }
 
 /// The computed `content` of each pseudo-element (under the media emulated now), appended to

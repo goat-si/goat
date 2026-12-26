@@ -333,6 +333,9 @@ public struct ServerControlsSettings: Equatable, Sendable {
     /// Strictly read-only on mobile (PR #6859 / #6753). `nil` when the host has not reported it
     /// (prevents fabricating `"Off"`). Never included in `ServerControlsPatch`.
     public var cuaStrictInputGuards: Bool?
+    /// Where browser captures hide secrets: "all", "skip-localhost" or "off". Read-only here, since the computer takes
+    /// this change only from its own app (phone_policy.rs). nil when the computer has not reported it.
+    public var browserCaptureRedaction: String?
     public var cuaAllowedApps: [String]
     public var agentToolListing: ServerAgentToolListing
     public var standingInstructions: String
@@ -366,6 +369,7 @@ public struct ServerControlsSettings: Equatable, Sendable {
         blockedBrowserHosts: [String] = [],
         enableCua: Bool = true,
         cuaStrictInputGuards: Bool? = nil,
+        browserCaptureRedaction: String? = nil,
         cuaAllowedApps: [String] = [],
         agentToolListing: ServerAgentToolListing = .core,
         standingInstructions: String = "",
@@ -397,6 +401,7 @@ public struct ServerControlsSettings: Equatable, Sendable {
         self.blockedBrowserHosts = blockedBrowserHosts
         self.enableCua = enableCua
         self.cuaStrictInputGuards = cuaStrictInputGuards
+        self.browserCaptureRedaction = browserCaptureRedaction
         self.cuaAllowedApps = cuaAllowedApps
         self.agentToolListing = agentToolListing
         self.standingInstructions = standingInstructions
@@ -665,6 +670,7 @@ public enum ServerControlsWireCodec {
         if let arr = obj["blockedBrowserHosts"] as? [String] { out.blockedBrowserHosts = arr }
         if let v = (obj["computerUseEnabled"] as? Bool) ?? (obj["enableCua"] as? Bool) { out.enableCua = v }
         if let v = obj["cuaStrictInputGuards"] as? Bool { out.cuaStrictInputGuards = v }
+        if let v = obj["browserCaptureRedaction"] as? String { out.browserCaptureRedaction = v }
         if let arr = obj["cuaAllowedApps"] as? [String] { out.cuaAllowedApps = arr }
         if let raw = obj["agentToolListing"] as? String, let v = ServerAgentToolListing(rawValue: raw) { out.agentToolListing = v }
         if let v = obj["standingInstructions"] as? String { out.standingInstructions = v }

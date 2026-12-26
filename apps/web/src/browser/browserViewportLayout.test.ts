@@ -72,6 +72,19 @@ describe("resolveBrowserViewportLayout", () => {
     ).toEqual({ width: 1280, height: 800 });
   });
 
+  it("keeps a hidden fixed viewport at its own size while the window reports no size", () => {
+    const setting = { _tag: "freeform", width: 1240, height: 780 } as const;
+    const hidden = resolveHiddenBrowserViewportSize({
+      setting,
+      zoomFactor: 1,
+      content: null,
+      lastRect: null,
+      windowSize: { width: 0, height: 0 },
+    });
+    expect(hidden).toEqual({ width: 1240, height: 780 });
+    expect(resolveBrowserViewportLayout(hidden, setting).viewportScale).toBe(1);
+  });
+
   it.each([
     { hidden: { width: 1440, height: 900 }, window: { width: 1840, height: 1016 }, scale: 1 },
     { hidden: { width: 3440, height: 1440 }, window: { width: 1720, height: 1016 }, scale: 0.5 },

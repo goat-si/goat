@@ -109,14 +109,7 @@ async fn a_busy_native_session_goat_does_not_own_refuses_the_turn() {
 #[tokio::test]
 async fn invalid_starts_are_declined_before_any_request() {
     let h = start().await;
-    let mode = settings_for("test/model", RuntimeMode::ApprovalRequired);
-    assert_eq!(
-        h.session.start_turn(input("x"), mode).await,
-        TurnStartResult::Declined {
-            reason: "OpenCode cannot switch runtime mode in a session".into()
-        }
-    );
-    let bad_model = settings_for("model-without-provider", RuntimeMode::FullAccess);
+    let bad_model = settings_for("model-without-provider", RuntimeMode::ApprovalRequired);
     assert_eq!(
         h.session.start_turn(input("x"), bad_model).await,
         TurnStartResult::Declined {
@@ -130,6 +123,8 @@ async fn invalid_starts_are_declined_before_any_request() {
         }
     );
     assert_eq!(h.fake.count("prompt"), 0);
+    // Nor does a start that sends no prompt change the native policy.
+    assert_eq!(h.fake.count("update"), 0);
     let turn = h.turn("hold").await;
     assert_eq!(
         h.start_turn("again").await,

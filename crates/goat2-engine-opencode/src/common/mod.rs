@@ -1,4 +1,5 @@
 //! Shared OpenCode helper behavior.
+pub(crate) mod approval_text;
 pub(crate) mod billing_retry;
 pub(crate) mod catalog;
 pub(crate) mod failures;

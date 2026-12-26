@@ -113,15 +113,26 @@ pub(super) fn is_plan_engine_config(engine: &goat2_contracts::EngineConfig) -> b
     })
 }
 
-pub(in crate::pi) fn base_launch(binary: PathBuf, profile: PiProfile) -> Launch {
-    let mut launch = Launch::new(binary).without_host_identity();
+pub(in crate::pi) fn base_launch(binary: PathBuf) -> Launch {
+    Launch::new(binary).without_host_identity()
+}
+
+/// Make a one-shot process (probe, text generation, fork) leave as soon as it is idle, whatever
+/// the instance's environment says. A session keeps the engine's own limits: cut to 1 ms, its
+/// settle hooks and graceful shutdown would not finish.
+pub(in crate::pi) fn exit_when_idle(launch: &mut Launch, profile: PiProfile) {
+    const LIMITS: [&str; 2] = [
+        "SENPI_RPC_HOST_IDLE_EXIT_MS",
+        "SENPI_RPC_HOST_EMPTY_EXIT_MS",
+    ];
     if matches!(profile, PiProfile::Omo | PiProfile::Mhc) {
-        launch.env_set.extend([
-            ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
-            ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
-        ]);
+        launch
+            .env_set
+            .retain(|(name, _)| !LIMITS.iter().any(|limit| name == limit));
+        launch
+            .env_set
+            .extend(LIMITS.map(|limit| (limit.into(), "1".into())));
     }
-    launch
 }
 #[async_trait]
 impl EngineFactory for PiFactory {
@@ -140,14 +151,16 @@ impl EngineFactory for PiFactory {
     /// returns `EngineError::Unsupported` so portable fork fallback remains safe.
     async fn fork(&self, spec: goat2_engine_api::NativeForkSpec) -> Result<EngineRef, EngineError> {
         if spec.source.driver != self.profile.driver() || spec.source.id.trim().is_empty() {
-            return Err(EngineError::Unsupported(
-                "fork: the source is not a session of this Pi profile".into(),
-            ));
+            return Err(EngineError::Unsupported(format!(
+                "fork: the source is not a session of {}",
+                self.profile.name()
+            )));
         }
         if spec.source_turn.is_some() {
-            return Err(EngineError::Unsupported(
-                "fork: Pi native fork supports whole sessions only".into(),
-            ));
+            return Err(EngineError::Unsupported(format!(
+                "fork: {} native fork supports whole sessions only",
+                self.profile.name()
+            )));
         }
         let raw_args = spec
             .target_instance
@@ -167,22 +180,14 @@ impl EngineFactory for PiFactory {
             .as_ref()
             .and_then(|l| l.binary.clone())
             .unwrap_or_else(|| self.binary.clone());
-        let mut launch = base_launch(binary, self.profile);
+        let mut launch = base_launch(binary);
         launch.cwd = Some(PathBuf::from(&spec.target_engine.cwd));
         if let Some(config) = spec.target_instance.launch.as_ref() {
             launch
                 .env_set
                 .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
         }
-        if matches!(self.profile, PiProfile::Omo | PiProfile::Mhc) {
-            launch.env_set.retain(|(name, _)| {
-                name != "SENPI_RPC_HOST_IDLE_EXIT_MS" && name != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
-            });
-            launch.env_set.extend([
-                ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
-                ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
-            ]);
-        }
+        exit_when_idle(&mut launch, self.profile);
         launch.env_set.retain(|(k, _)| {
             let name = k.to_string_lossy();
             !name.starts_with("GOAT_")
@@ -218,8 +223,9 @@ impl EngineFactory for PiFactory {
         process.shutdown().await;
         drop(inbound);
 
-        let state =
-            state.map_err(|e| EngineError::Transport(format!("fork: {}", call_reason(&e))))?;
+        let state = state.map_err(|e| {
+            EngineError::Transport(format!("fork: {}", call_reason(self.profile.name(), &e)))
+        })?;
         let forked_file = state
             .get("sessionFile")
             .and_then(Value::as_str)
@@ -229,9 +235,10 @@ impl EngineFactory for PiFactory {
                 EngineError::Transport("fork: get_state returned no persisted sessionFile".into())
             })?;
         if forked_file == spec.source.id.trim() {
-            return Err(EngineError::Unsupported(
-                "fork: Pi did not create a distinct forked session file".into(),
-            ));
+            return Err(EngineError::Unsupported(format!(
+                "fork: {} did not create a distinct forked session file",
+                self.profile.name()
+            )));
         }
         Ok(EngineRef {
             driver: self.profile.driver(),
@@ -265,6 +272,8 @@ impl EngineFactory for PiFactory {
             let (args, excluded) =
                 crate::pi::mhc::merge_exclude_tools(args, spec.native_subagent_limit);
             (args, Some(excluded))
+        } else if self.profile == PiProfile::Omo {
+            (omo::launch_args(args), None)
         } else {
             (args, None)
         };
@@ -272,21 +281,12 @@ impl EngineFactory for PiFactory {
             .launch()
             .and_then(|l| l.binary.clone())
             .unwrap_or_else(|| self.binary.clone());
-        let mut launch = base_launch(binary, self.profile);
+        let mut launch = base_launch(binary);
         launch.cwd = Some(PathBuf::from(&spec.engine.cwd));
         if let Some(config) = spec.launch() {
             launch
                 .env_set
                 .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
-        }
-        if matches!(self.profile, PiProfile::Omo | PiProfile::Mhc) {
-            launch.env_set.retain(|(name, _)| {
-                name != "SENPI_RPC_HOST_IDLE_EXIT_MS" && name != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
-            });
-            launch.env_set.extend([
-                ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
-                ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
-            ]);
         }
         // A caller-provided environment cannot replace this thread's MCP credentials or its
         // turn gates (v1 mcpInjection.ts:30-44 deletes inherited GOAT_* names, the subagent gate
@@ -301,7 +301,9 @@ impl EngineFactory for PiFactory {
         let cache_dir = match &self.cache_dir {
             Some(path) => path.clone(),
             None => PathBuf::from(std::env::var_os("HOME").ok_or_else(|| {
-                EngineError::StartFailed("HOME is not set; cannot locate Pi extension cache".into())
+                EngineError::StartFailed(
+                    "HOME is not set; cannot locate the extension cache".into(),
+                )
             })?)
             .join(".goat2/cache/pi"),
         };
@@ -324,15 +326,24 @@ impl EngineFactory for PiFactory {
             goat_args.extend(["--exclude-tools".into(), excluded.into()]);
             (None, None, Some(file))
         } else {
-            let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir)
-                .map_err(|e| EngineError::StartFailed(format!("Pi extension: {e}")))?;
+            let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir).map_err(|e| {
+                EngineError::StartFailed(format!("{} extension: {e}", self.profile.name()))
+            })?;
             let subagent_gate =
                 extension::SubagentGate::create(&cache_dir, spec.native_subagent_limit != Some(0))
-                    .map_err(|e| EngineError::StartFailed(format!("Pi subagent gate: {e}")))?;
+                    .map_err(|e| {
+                        EngineError::StartFailed(format!(
+                            "{} subagent gate: {e}",
+                            self.profile.name()
+                        ))
+                    })?;
             let external_mcp_config =
                 extension::ExternalMcpConfigFile::create(&cache_dir, &spec.external_mcp_servers)
                     .map_err(|e| {
-                        EngineError::StartFailed(format!("Pi external MCP config: {e}"))
+                        EngineError::StartFailed(format!(
+                            "{} external MCP config: {e}",
+                            self.profile.name()
+                        ))
                     })?;
             goat_args.extend(["--extension".into(), ext.as_os_str().into()]);
             (Some(ext), Some(subagent_gate), external_mcp_config)
@@ -345,9 +356,10 @@ impl EngineFactory for PiFactory {
         launch.args.extend(["--mode".into(), "rpc".into()]);
         if let Some(reference) = &spec.resume {
             if reference.driver != self.profile.driver() {
-                return Err(EngineError::StartFailed(
-                    "resume driver does not match Pi profile".into(),
-                ));
+                return Err(EngineError::StartFailed(format!(
+                    "resume driver does not match {}",
+                    self.profile.name()
+                )));
             }
             launch
                 .args
@@ -385,6 +397,7 @@ impl EngineFactory for PiFactory {
         );
         if let (Some(ext), Some(subagent_gate)) = (ext, subagent_gate.as_ref()) {
             let mode = match spec.engine.runtime_mode {
+                RuntimeMode::Auto if self.profile == PiProfile::Omo => "auto",
                 RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
                     "approval-required"
                 }
@@ -431,19 +444,28 @@ impl EngineFactory for PiFactory {
         let spawned = spawn(&launch);
         drop(permit);
         let (mut process, client, mut inbound) = spawned?;
-        if self.profile == PiProfile::Omo
-            && let Err(error) = client
-                .call(json!({"type":"prompt","message":"/computer off"}))
-                .await
-        {
-            process.shutdown().await;
-            return Err(EngineError::StartFailed(call_reason(&error)));
+        let mut host_capabilities = HashSet::new();
+        if self.profile == PiProfile::Omo {
+            let plan = is_plan_engine_config(&spec.engine);
+            match omo::handshake(&client, &spec.engine.runtime_mode, plan).await {
+                Ok(capabilities) => host_capabilities = capabilities,
+                Err(error) => {
+                    process.shutdown().await;
+                    return Err(EngineError::StartFailed(call_reason(
+                        self.profile.name(),
+                        &error,
+                    )));
+                }
+            }
         }
         let state = match client.call(json!({"type":"get_state"})).await {
             Ok(v) => v,
             Err(e) => {
                 process.shutdown().await;
-                return Err(EngineError::StartFailed(call_reason(&e)));
+                return Err(EngineError::StartFailed(call_reason(
+                    self.profile.name(),
+                    &e,
+                )));
             }
         };
         let engine_ref = match state.get("sessionFile").and_then(Value::as_str) {
@@ -459,9 +481,10 @@ impl EngineFactory for PiFactory {
             && reference.id != engine_ref
         {
             process.shutdown().await;
-            return Err(EngineError::StartFailed(
-                "Pi resumed a different session file".into(),
-            ));
+            return Err(EngineError::StartFailed(format!(
+                "{} resumed a different session file",
+                self.profile.name()
+            )));
         }
         let mut startup = VecDeque::new();
         while let Ok(event) = inbound.try_recv() {
@@ -516,6 +539,9 @@ impl EngineFactory for PiFactory {
             abort_pending: false,
             abort_generation: 0,
             barriers: HashMap::new(),
+            goat_gate: false,
+            approved_calls: HashSet::new(),
+            denied: HashSet::new(),
             translator: Translator::new(
                 spec.thread_id.clone(),
                 engine_ref.clone(),
@@ -550,7 +576,9 @@ impl EngineFactory for PiFactory {
             command_lock: Mutex::new(()),
             baseline_model,
             baseline_thinking,
-            service_tier: Mutex::new(None),
+            service_tier: Mutex::default(),
+            profile: self.profile,
+            host_capabilities,
             thread_id: spec.thread_id,
             provider_instance_id,
             pre_compaction: Arc::clone(&self.pre_compaction),
@@ -575,18 +603,33 @@ impl EngineFactory for PiFactory {
             },
         })
     }
-    /// `pi --session <file>` for Pi on full access only (crate::terminal); OmO's interactive CLI
-    /// is not checked.
+    /// `pi --session <file>` or `omo --session <file>`, on full access only (crate::terminal):
+    /// the terminal UI runs without GOAT's approval gate.
     fn terminal_resume(
         &self,
         target: &ProviderTarget,
         session: &EngineRef,
         engine: &goat2_contracts::EngineConfig,
     ) -> Result<goat2_engine_api::TerminalLaunch, EngineError> {
-        if self.profile != PiProfile::Pi {
-            return Err(EngineError::Unsupported("terminal_resume".into()));
+        let unsupported = || EngineError::Unsupported("terminal_resume".into());
+        if self.profile == PiProfile::Pi {
+            return crate::terminal::pi_launch(&self.binary, target, session, engine);
         }
-        crate::terminal::pi_launch(&self.binary, target, session, engine)
+        if self.profile != PiProfile::Omo
+            || session.driver != EngineDriver::Omo
+            || engine.runtime_mode != RuntimeMode::FullAccess
+        {
+            return Err(unsupported());
+        }
+        let args = target.launch.as_ref().map(|launch| launch.args.as_slice());
+        resolve_launch_args(args.unwrap_or(&[]), self.profile.name())
+            .map_err(EngineError::StartFailed)?;
+        // OmO reopens a session file with the same command line as Pi.
+        let session = EngineRef {
+            driver: EngineDriver::Pi,
+            id: session.id.clone(),
+        };
+        crate::terminal::pi_launch(&self.binary, target, &session, engine)
     }
     fn capabilities(&self) -> ProviderCapabilities {
         crate::capabilities::for_driver(&self.profile.driver()).expect("Pi capabilities")

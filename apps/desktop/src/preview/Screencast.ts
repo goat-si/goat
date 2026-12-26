@@ -15,11 +15,12 @@
 // right before capturePage; captures of one tab run one at a time. v1's SynchronizedRef over the session map is
 // one AsyncLock here.
 import * as path from "node:path";
-import { screenshotClip, type CaptureClip } from "./screenshotClip.ts";
+import { screenshotClip, surfaceCssSize, surfaceMissesViewport, type CaptureClip } from "./screenshotClip.ts";
 import type { EmulatedViewport } from "../screen/ScreenTabEmulate.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import { artifactSiteSlug } from "./artifactSiteSlug.ts";
+import type { CaptureExemption } from "./captureRedactionPolicy.ts";
 import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
 import type { ControlSessions } from "./ControlSession.ts";
@@ -158,11 +159,10 @@ export const createScreencast = (deps: {
   readonly backgroundThrottling?: BackgroundThrottlingController;
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly isClosing: (tabId: string) => boolean;
-  readonly resolvePopup?: (
-    tabId: string,
-  ) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
+  readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
   /** A tab that must keep running while hidden: ending a capture leaves its guest unthrottled. */
   readonly mustStayAwake?: (tabId: string) => boolean;
+  readonly captureExemption?: (tabId: string) => CaptureExemption;
 }) => {
   const { port, store } = deps;
   const throttling =
@@ -578,6 +578,8 @@ export const createScreencast = (deps: {
           tabId,
           webContentsId: wc.id,
           log: port.log,
+          // A stored poster is skipped for a sensitive page whatever the setting says.
+          exemption: options?.idlePoster ? undefined : deps.captureExemption?.(tabId),
           ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
           ...(keepHiddenFrameIds && keepHiddenFrameIds.length > 0 ? { keepHiddenFrameIds } : {}),
         });
@@ -645,6 +647,9 @@ export const createScreencast = (deps: {
                   cause: new Error("capturePage returned empty PNG bytes"),
                 });
               }
+              const surface = attemptImage;
+              const misses = await surfaceMissesViewport(control.debugger, port, surface.getSize?.(1), () => readPngDimensions(surface.toPNG()));
+              if (misses ?? redaction.hasRects()) attemptImage = await captureViaCdp();
             } catch (capturePageError) {
               if (!isPreviewOperationError(capturePageError)) throw capturePageError;
               // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
@@ -671,9 +676,9 @@ export const createScreencast = (deps: {
               readonly cssVisualViewport?: { readonly offsetX?: number; readonly offsetY?: number; readonly clientWidth?: number; readonly clientHeight?: number; readonly scale?: number };
               readonly visualViewport?: { readonly offsetX?: number; readonly offsetY?: number; readonly clientWidth?: number; readonly clientHeight?: number; readonly scale?: number };
             } | null;
-            const viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
-            if (typeof viewport?.clientWidth === "number" && viewport.clientWidth > 0) attemptCssWidth = viewport.clientWidth;
-            if (typeof viewport?.clientHeight === "number" && viewport.clientHeight > 0) attemptCssHeight = viewport.clientHeight;
+            const layout = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
+            const shown = await surfaceCssSize(control.debugger, port, layout, redaction.hasRects());
+            [attemptCssWidth, attemptCssHeight] = [shown.width, shown.height];
             const vv = metrics?.cssVisualViewport ?? metrics?.visualViewport;
             if (vv && typeof vv.scale === "number" && Number.isFinite(vv.scale) && vv.scale > 0) {
               attemptPageScaleFactor = vv.scale;
@@ -770,10 +775,7 @@ export const createScreencast = (deps: {
    * JPEG only: one capture, then one encode per box of IDLE_POSTER_BOXES until a JPEG fits IDLE_POSTER_MAX_BYTES; an
    * image that cannot be resized or encoded as JPEG, or that stays over the cap in the smallest box, is null.
    */
-  const captureIdlePoster = (
-    tabId: string,
-    filledSecrets: ReadonlyArray<string> = [],
-  ): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
+  const captureIdlePoster = (tabId: string, filledSecrets: ReadonlyArray<string> = []): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
     withCaptureLock(tabId, async () => {
       // Secrets filled by agents are matched too: an echo of one is sensitive, so the poster is skipped, not masked.
       const { image, sensitive } = await captureRedactedUnlocked(tabId, {
@@ -813,19 +815,15 @@ export const createScreencast = (deps: {
         ...(options?.fullPage ? { fullPage: true } : {}),
         ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
-      const rawBacking = image.getSize?.(1) ?? image.getSize?.();
       const native = options?.nativePixels || options?.viewport || options?.fullPage;
-      const rawDpr = options?.viewport?.deviceScaleFactor ?? (rawBacking && rawBacking.width > 0 && metricsCssWidth !== undefined && metricsCssWidth > 0 ? Math.round((rawBacking.width / metricsCssWidth) * 1000) / 1000 : undefined);
       let workingImage = image;
-      let cssWidth = metricsCssWidth ?? 0;
-      let cssHeight = metricsCssHeight ?? 0;
+      let [cssWidth, cssHeight] = [metricsCssWidth ?? 0, metricsCssHeight ?? 0];
       const cropped = options?.region ? cropToRegion(workingImage, options.region, { width: cssWidth, height: cssHeight }, visualViewport) : undefined;
       if (cropped) ({ image: workingImage, cssWidth, cssHeight } = cropped);
       // Byte-budget downscaling below restarts from this (possibly cropped) frame each step.
       const croppedImage = workingImage;
       const dipSize = workingImage.getSize?.();
-      let fallbackPng: Uint8Array | undefined;
-      if (!dipSize) fallbackPng = workingImage.toPNG();
+      let fallbackPng = dipSize ? undefined : workingImage.toPNG();
       let size = workingImage.getSize?.(1) ?? (fallbackPng && readPngDimensions(fallbackPng)) ?? { width: 0, height: 0 };
       if (cssWidth <= 0) cssWidth = dipSize && dipSize.width > 0 ? dipSize.width : size.width;
       if (cssHeight <= 0) cssHeight = dipSize && dipSize.height > 0 ? dipSize.height : size.height;
@@ -888,13 +886,14 @@ export const createScreencast = (deps: {
         }
       }
       const source = cropped?.source(size);
+      const { width: wholeWidth, cssWidth: wholeCssWidth } = source ?? { width: size.width, cssWidth };
       return {
         png,
         width: size.width,
         height: size.height,
         ...(cssWidth > 0 ? { cssWidth } : {}),
         ...(cssHeight > 0 ? { cssHeight } : {}),
-        ...(rawDpr !== undefined ? { dpr: rawDpr } : {}),
+        ...(wholeWidth > 0 && wholeCssWidth > 0 ? { dpr: Math.round((wholeWidth / wholeCssWidth) * 1000) / 1000 } : {}),
         ...(pageScaleFactor !== undefined ? { pageScaleFactor } : {}),
         ...(visualViewport !== undefined ? { visualViewport } : {}),
         ...(source !== undefined ? { source } : {}),

@@ -84,7 +84,10 @@ fn commands_subagents_searches_and_generic_tools_map_like_the_helper() {
         "inst",
     );
     assert_eq!(task["type"], "subagent");
-    assert_eq!(task["subagentId"], "child-1");
+    // The part is there from the first snapshot on, the child session only later: the id is the
+    // part's, so every report of one subagent names the same one.
+    assert_eq!(task["subagentId"], "part-1");
+    assert_eq!(task["result"], "boom");
     assert_eq!(task["status"], "failed");
     assert_eq!(task["prompt"], "research");
     assert_eq!(task["providerInstanceId"], "inst");
@@ -100,6 +103,7 @@ fn commands_subagents_searches_and_generic_tools_map_like_the_helper() {
     );
     assert_eq!(search["type"], "web_search");
     assert_eq!(search["patterns"], json!(["rust"]));
+    assert!(search.get("results").is_none());
 
     // MCP tools are generic even when their name mentions a shell; their input is never kept.
     let mcp = project_tool(
@@ -115,6 +119,107 @@ fn commands_subagents_searches_and_generic_tools_map_like_the_helper() {
     assert_eq!(mcp["input"], Value::Null);
     assert_eq!(mcp["output"], "ok");
     assert_eq!(mcp["toolSummary"], "Ran");
+}
+
+fn finished(name: &str, state: Value) -> Value {
+    project_tool(&tool(name, state), "turn", "now", "opencode")
+}
+
+fn task_result(output: &str) -> Value {
+    finished(
+        "task",
+        json!({"status": "completed", "input": {"description": "Look", "prompt": "p"}, "output": output, "metadata": {"sessionId": "child-1"}}),
+    )["result"]
+        .clone()
+}
+
+#[test]
+fn a_task_result_is_taken_out_of_its_envelope() {
+    assert_eq!(
+        task_result(
+            "<task id=\"ses_1\" state=\"completed\">\n<task_result>\nfirst\n\n<b>second</b>\n</task_result>\n</task>"
+        ),
+        "first\n\n<b>second</b>"
+    );
+    assert_eq!(
+        task_result(
+            "<task id=\"ses_1\" state=\"completed\">\n<summary>Done: Look</summary>\n<task_result>\nanswer\n</task_result>\n</task>\n"
+        ),
+        "answer"
+    );
+    // The child's own text may quote the envelope.
+    assert_eq!(
+        task_result(
+            "<task id=\"ses_1\" state=\"completed\">\n<task_result>\na\n</task_result>\nb\n</task_result>\n</task>"
+        ),
+        "a\n</task_result>\nb"
+    );
+    for plain in [
+        "plain answer",
+        "<task_result>\nunfinished",
+        "<tasks>x</tasks>",
+    ] {
+        assert_eq!(task_result(plain), plain);
+    }
+    assert_eq!(
+        task_result(
+            "<task id=\"s\" state=\"completed\">\n<task_result>\n\n</task_result>\n</task>"
+        ),
+        Value::Null
+    );
+    // The launch notice of a background task tells the model to wait: nobody's result.
+    assert_eq!(
+        task_result(
+            "<task id=\"ses_1\" state=\"running\">\n<summary>Background task started</summary>\n<task_result>\nThe task is working in the background.\n</task_result>\n</task>"
+        ),
+        Value::Null
+    );
+}
+
+#[test]
+fn a_command_carries_its_exit_code() {
+    for (metadata, code) in [
+        (json!({"exit": 0}), json!(0)),
+        (json!({"exit": 127, "output": "x"}), json!(127)),
+        (json!({"exitCode": 2}), json!(2)),
+    ] {
+        let command = finished(
+            "bash",
+            json!({"status": "completed", "input": {"command": "x"}, "output": "", "metadata": metadata}),
+        );
+        assert_eq!(command["exitCode"], code);
+    }
+    // Killed by its timeout: no code.
+    for metadata in [
+        json!({"exit": null}),
+        json!({"exit": 1u64 << 40}),
+        json!({}),
+    ] {
+        let command = finished(
+            "bash",
+            json!({"status": "completed", "input": {"command": "x"}, "output": "", "metadata": metadata}),
+        );
+        assert!(command.get("exitCode").is_none(), "{command}");
+    }
+}
+
+#[test]
+fn web_tools_carry_the_address_and_a_bounded_snippet() {
+    let fetched = finished(
+        "webfetch",
+        json!({"status": "completed", "input": {"url": " https://example.test/a "}, "output": "\u{1f600}".repeat(5000)}),
+    );
+    assert_eq!(fetched["type"], "web_search");
+    assert_eq!(fetched["results"][0]["url"], "https://example.test/a");
+    let snippet = fetched["results"][0]["snippet"].as_str().unwrap_or("");
+    assert_eq!(snippet.encode_utf16().count(), 8000);
+    assert_eq!(fetched["patterns"], json!(["https://example.test/a"]));
+    let searched = finished(
+        "websearch",
+        json!({"status": "completed", "input": {"query": "rust"}, "output": "three hits"}),
+    );
+    assert_eq!(searched["patterns"], json!(["rust"]));
+    assert_eq!(searched["results"], json!([{"snippet": "three hits"}]));
 }
 
 #[test]

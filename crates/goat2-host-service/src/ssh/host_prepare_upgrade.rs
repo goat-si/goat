@@ -107,7 +107,9 @@ write_code() {
 cleanup() {
  [ "$cleaned" -eq 1 ] && return
  cleaned=1
- trap - EXIT TERM INT USR1
+ # The watchdog repeats USR1 until it is stopped below; the default action would end this shell first.
+ trap '' USR1
+ trap - EXIT TERM INT
  stop_watchdog
  if [ "$work_done" -eq 0 ]; then
   terminate_work

@@ -53,6 +53,6 @@
   "providers.auth.terminalPlaceholder": "Введите текст и нажмите «Отправить»",
   "providers.auth.tryAgain": "Попробовать снова",
   "providers.auth.tryAlternative": "Или попробуйте другой способ входа",
-  "providers.auth.usesOwn": "Использует собственный вход",
-  "providers.auth.usesPi": "Использует ваш вход в Pi"
+  "providers.auth.usesOmo": "Использует ваш вход в OmO",
+  "providers.auth.usesOwn": "Использует собственный вход"
 }

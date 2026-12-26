@@ -92,7 +92,7 @@ test("a reconnected desktop lists every open agent tab, then says the list is do
   const h = relayWith(t, fake.automation);
   for (const round of ["first attach", "after a lost connection"]) {
     const socket = h.attaching();
-    assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "tab_list"], round);
+    assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "tab_list"], round);
     h.accept(socket);
     const listed = socket.sent.slice(2);
     assert.deepEqual(
@@ -100,7 +100,7 @@ test("a reconnected desktop lists every open agent tab, then says the list is do
       [
         ["env:a", "tab-1", "state", "agent"],
         ["env:b", "tab-2", "state", "agent"],
-        ["blocked_browser_hosts", "tab_list", "tabs_listed"],
+        ["blocked_browser_hosts", "browser_capture_redaction", "tab_list", "tabs_listed"],
       ],
       round,
     );
@@ -126,13 +126,13 @@ test("a desktop with no open tab still ends its list", (t) => {
   const h = relayWith(t, fakeAutomation([]).automation);
   const socket = h.attaching();
   h.accept(socket);
-  assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "tab_list", "tabs_listed"]);
+  assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "tab_list", "tabs_listed"]);
 });
 
 test("a host from before in-place capability updates gets no list", (t) => {
   const h = relayWith(t, fakeAutomation([{ threadKey: "env:a", event: stateEvent("env:a", "tab-1") }]).automation);
   const socket = h.attaching(false);
-  assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts"]);
+  assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction"]);
   h.accept(socket);
   assert.equal(socket.sent.length, 2, "status subscription and one attach");
 });

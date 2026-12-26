@@ -32,6 +32,8 @@ Baseline: `goat2` @ `9ec4b97e2f`, 2026-12-26. Observed in real Chrome unless mar
   the text passes the same check as later changes. A secret field that is not displayed, such as the password of a closed
   sign-in dialog or a form token, is enough to mask them: its value can be set, copied and cleared in one step, which
   leaves no trace. Otherwise they are masked as before.
+- **With the `browserCaptureRedaction` setting** (merge of #7495). A frame the setting shows as it is may change to anything
+  before the decision too, except to a value GOAT filled. Frames beside it that are screened keep the rules above.
 - **What stays strict** (lane): a page that changes while it shows or hides a secret, a page with an iframe of another site
   that changes before it is read, and a closed shadow root found after a change.
 - **Only a plain scale is mapped** (lane). Rotated, skewed, mirrored and 3D iframes stay hidden whole in headless. On the

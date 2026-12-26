@@ -359,8 +359,8 @@ mod tests {
     #[tokio::test]
     async fn an_agent_gets_no_picture_of_an_android_phone_that_does_not_name_its_app() {
         use super::super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-        // Not "goat-dev": that becomes emulator-5554, which adb reaches where an emulator runs.
-        let phone = FakeHubDevice::android("no-such-phone", "no-such-phone");
+        // The fake hub answers a boot of "goat-dev" with a serial, so nothing asks the real adb for one.
+        let phone = FakeHubDevice::android("goat-dev", "goat-dev");
         let fake = FakeDeviceHost::with_android(vec![phone]);
         let tmp = tempfile::tempdir().unwrap();
         let svc =
@@ -369,13 +369,13 @@ mod tests {
         svc.open(DeviceOpenInput {
             thread_id: "t-guard".to_owned(),
             host_id: None,
-            device_id: "no-such-phone".to_owned(),
+            device_id: "goat-dev".to_owned(),
             platform: DevicePlatform::Android,
             boot: Some(true),
         })
         .await
         .unwrap();
-        let shot = svc.screenshot_for_agent(None, "no-such-phone").await;
+        let shot = svc.screenshot_for_agent(None, "goat-dev").await;
         assert!(shot.is_ok(), "no rules, no check");
         svc.configure(DeviceConfigureInput {
             protected_apps: Some(apps(&["com.example.diary"], &[])),
@@ -383,14 +383,14 @@ mod tests {
         })
         .await
         .unwrap();
-        // The fake phone is not on adb, so nothing says what it shows.
-        let refused = svc.screenshot_for_agent(None, "no-such-phone").await;
+        // The fake Android tools never say what a phone shows.
+        let refused = svc.screenshot_for_agent(None, "goat-dev").await;
         let refused = refused.unwrap_err();
         assert!(
             format!("{refused:?}").contains("foreground_unknown"),
             "{refused:?}"
         );
-        svc.screenshot(None, "no-such-phone").await.unwrap();
+        svc.screenshot(None, "goat-dev").await.unwrap();
         assert!(svc.phone_guards.denies("com.example.diary"));
         assert!(!svc.phone_guards.denies("com.kakaobank.channel"));
         svc.set_block_sensitive_apps(true);

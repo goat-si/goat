@@ -86,14 +86,7 @@ impl Inner {
                 non_cacheable: formatted.non_cacheable,
             },
         );
-        let mut body = Map::from_iter([
-            ("requestId".to_owned(), json!(id)),
-            ("requestKind".to_owned(), json!(request_kind)),
-            ("prompt".to_owned(), json!(formatted.prompt)),
-        ]);
-        if let Some(reason) = &formatted.reason {
-            body.insert("reason".into(), json!(reason));
-        }
+        let body = formatted.body(&id, request_kind);
         let now = self.now();
         match turn_id {
             None => {

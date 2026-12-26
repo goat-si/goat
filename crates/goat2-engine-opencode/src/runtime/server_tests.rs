@@ -112,6 +112,119 @@ exec sleep 30
         );
     }
 
+    /// Ignores TERM, as does its child, so only KILL ends the group. Announces last: once the
+    /// server is up, both traps are set.
+    const STUBBORN: &str = r#"
+trap '' TERM
+for a in "$@"; do case "$a" in --port=*) port="$(printf '%s' "$a" | cut -d= -f2)";; esac; done
+sleep 300 &
+echo "opencode server listening on http://127.0.0.1:$port"
+while :; do sleep 300; done
+"#;
+
+    #[tokio::test]
+    async fn a_forced_close_kills_a_group_that_ignores_term_without_the_grace() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = script(dir.path(), "opencode", STUBBORN);
+        let server = launch_owned(options(dir.path(), binary)).await.unwrap();
+        let pgid = server.process_group_id().unwrap() as u32;
+        let started = std::time::Instant::now();
+        server.force_close();
+        server.force_close();
+        server.close().await;
+        assert!(!goat2_engine_sdk::process::group_exists(pgid));
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "waited out the grace: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), server.exited())
+                .await
+                .is_err(),
+            "a forced close is not an exit of its own"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forced_close_cuts_a_graceful_close_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = script(dir.path(), "opencode", STUBBORN);
+        let server = Arc::new(launch_owned(options(dir.path(), binary)).await.unwrap());
+        let pgid = server.process_group_id().unwrap() as u32;
+        let started = std::time::Instant::now();
+        let mut closing = {
+            let server = Arc::clone(&server);
+            tokio::spawn(async move { server.close().await })
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut closing)
+                .await
+                .is_err(),
+            "the graceful close gives the group its grace"
+        );
+        server.force_close();
+        closing.await.unwrap();
+        assert!(!goat2_engine_sdk::process::group_exists(pgid));
+        assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    #[tokio::test]
+    async fn the_running_program_is_current_until_its_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let versions = dir.path().join("versions");
+        std::fs::create_dir(&versions).unwrap();
+        let body = format!("if [ \"$1\" = --version ]; then echo 1.17.0; exit 0; fi\n{ANNOUNCER}");
+        let real = script(&versions, "one", &body);
+        let link = dir.path().join("opencode");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut options = options(dir.path(), link.clone());
+        crate::select::local(&mut options.launch, None)
+            .await
+            .unwrap();
+        let server = launch_owned(options).await.unwrap();
+        assert_eq!(
+            server.running_program(),
+            Some(RunningProgram {
+                path: link.to_string_lossy().into_owned(),
+                version: Some("1.17.0".into()),
+            })
+        );
+        assert_eq!(server.program_status(), ProgramStatus::Current);
+        // An installer that points the same name at another version.
+        let next = script(&versions, "two", &body);
+        std::fs::remove_file(&link).unwrap();
+        assert_eq!(server.program_status(), ProgramStatus::Unknown);
+        std::os::unix::fs::symlink(&next, &link).unwrap();
+        assert_eq!(server.program_status(), ProgramStatus::Stale);
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(server.program_status(), ProgramStatus::Current);
+        // And one that writes the new version into the same file.
+        std::fs::write(&real, format!("#!/bin/sh\n{body}\n# newer\n")).unwrap();
+        assert_eq!(server.program_status(), ProgramStatus::Stale);
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_direct_launch_names_its_program_without_probing_a_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = script(
+            dir.path(),
+            "opencode",
+            &format!("echo run >> \"$PWD/runs\"\n{ANNOUNCER}"),
+        );
+        let server = launch_owned(options(dir.path(), binary.clone()))
+            .await
+            .unwrap();
+        let program = server.running_program().expect("a program");
+        assert_eq!(program.path, binary.to_string_lossy());
+        assert_eq!(program.version, None);
+        server.close().await;
+        let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
+        assert_eq!(runs.lines().count(), 1);
+    }
+
     #[tokio::test]
     async fn lenient_launch_takes_the_announced_url() {
         let dir = tempfile::tempdir().unwrap();
@@ -351,6 +464,9 @@ async fn external_servers_are_never_closed_or_exited() {
     let debug = format!("{external:?}");
     assert!(!debug.contains("hunter2"), "{debug}");
     external.close().await;
+    external.force_close();
+    assert_eq!(external.running_program(), None);
+    assert_eq!(external.program_status(), ProgramStatus::Unknown);
     assert!(
         tokio::time::timeout(Duration::from_millis(50), external.exited())
             .await

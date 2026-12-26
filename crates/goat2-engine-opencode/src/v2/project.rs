@@ -5,12 +5,16 @@
 
 use std::sync::OnceLock;
 
+use goat2_contracts::{IsoDateTime, SubagentActivity, SubagentStep, SubagentStepKind};
+use goat2_engine_api::SubagentDetail;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::common::items::{
     ItemBase, TOOL_OUTPUT_READ_MAX_BYTES, item, tool_output_fields, tool_value_fields,
 };
+use crate::seam::utf16_prefix;
+use crate::sink::iso_from_ms;
 
 /// The subagent identities the caller owns (`project.ts:23`).
 #[derive(Debug, Clone)]
@@ -272,18 +276,6 @@ fn file_change_diff_fields(diff: Option<&str>) -> Map<String, Value> {
     fields
 }
 
-/// The first `limit` UTF-16 units (JavaScript's `slice(0, limit)` on a string).
-fn utf16_prefix(text: &str, limit: usize) -> &str {
-    let mut units = 0;
-    for (index, ch) in text.char_indices() {
-        units += ch.len_utf16();
-        if units > limit {
-            return &text[..index];
-        }
-    }
-    text
-}
-
 /// A finite number as JSON prints it from JavaScript (integers without a fraction).
 fn js_number(value: f64) -> Value {
     if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0 {
@@ -302,6 +294,115 @@ fn subagent_result(output: &str) -> String {
         .and_then(|pattern| pattern.captures(output.trim()))
         .and_then(|found| found.get(1))
         .map_or_else(|| output.to_owned(), |inner| inner.as_str().to_owned())
+}
+
+/// The item kind a tool's name maps to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolKind {
+    Subagent,
+    Command,
+    FileChange,
+    Web,
+    Dynamic,
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    let normalized = name.to_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| normalized.contains(part));
+    // A Google Workspace tool stays a tool row whatever its name contains, so the store can tell
+    // that its output must not be kept.
+    let mcp = name.starts_with("mcp__")
+        || name.starts_with("goat_")
+        || goat2_contracts::google_connector_of_tool_name(name).is_some();
+    match name {
+        "subagent" => ToolKind::Subagent,
+        _ if mcp => ToolKind::Dynamic,
+        _ if has(&["bash", "shell"]) => ToolKind::Command,
+        _ if normalized != "todowrite" && has(&["edit", "write", "patch"]) => ToolKind::FileChange,
+        _ if has(&["web"]) || matches!(normalized.as_str(), "codesearch" | "code_search") => {
+            ToolKind::Web
+        }
+        _ => ToolKind::Dynamic,
+    }
+}
+
+/// The command a shell tool runs, or its whole input when it names none.
+fn command_shown(input: &Value) -> String {
+    string(input, &["command", "cmd"])
+        .map(str::to_owned)
+        .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default())
+}
+
+/// A generic tool's input without the values of credential-named fields.
+fn safe_input(input: &Value) -> Value {
+    let mut input = input.clone();
+    goat2_secret_redaction::redact_json_credentials(&mut input);
+    input
+}
+
+fn subagent_body(sub: &SubagentIds, prompt: &str, result: Option<&str>) -> Map<String, Value> {
+    Map::from_iter([
+        ("subagentId".to_owned(), json!(sub.id)),
+        ("origin".to_owned(), json!("provider_native")),
+        ("driver".to_owned(), json!("opencode")),
+        ("providerInstanceId".to_owned(), json!(sub.instance_id)),
+        ("childThreadId".to_owned(), json!(sub.child_thread_id)),
+        ("prompt".to_owned(), json!(prompt)),
+        ("result".to_owned(), json!(result)),
+    ])
+}
+
+/// The live row of a tool that was called and still runs. `progress`: the metadata of its latest
+/// progress event, which may name a subagent's title and progress.
+pub(super) fn project_tool_start(context: &ToolContext, progress: Option<&Value>) -> Option<Value> {
+    let input = &context.input;
+    if !input.is_object() {
+        return None;
+    }
+    let mut title = context.title.as_deref();
+    let (kind, body) = match tool_kind(&context.name) {
+        ToolKind::Subagent => {
+            let sub = context.subagent.as_ref()?;
+            let progress = progress.unwrap_or(&Value::Null);
+            title = string(progress, &["title"])
+                .or(string(input, &["description"]))
+                .or(title);
+            let prompt = string(input, &["prompt"]).unwrap_or_default();
+            let mut body = subagent_body(sub, prompt, None);
+            if let Some(progress) = string(progress, &["progress"]) {
+                body.insert("progress".into(), json!(progress));
+            }
+            ("subagent", body)
+        }
+        ToolKind::Command => (
+            "command_execution",
+            Map::from_iter([("input".to_owned(), json!(command_shown(input)))]),
+        ),
+        ToolKind::FileChange => {
+            let file = string(input, &["filePath", "path", "file"]).unwrap_or(&context.name);
+            (
+                "file_change",
+                Map::from_iter([("fileName".to_owned(), json!(file))]),
+            )
+        }
+        ToolKind::Web => {
+            let pattern = string(input, &["query", "url", "pattern"]);
+            let patterns = pattern.map(|pattern| ("patterns".to_owned(), json!([pattern])));
+            ("web_search", Map::from_iter(patterns))
+        }
+        ToolKind::Dynamic => (
+            "dynamic_tool",
+            Map::from_iter([
+                ("toolName".to_owned(), json!(context.name)),
+                ("input".to_owned(), safe_input(input)),
+            ]),
+        ),
+    };
+    let mut row = item(&base(context, "running", title), kind, body);
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("completedAt".into(), Value::Null);
+    }
+    Some(row)
 }
 
 /// `project.ts:103-142` `projectToolCompletion`.
@@ -343,14 +444,8 @@ pub(super) fn project_tool_completion(
     }
     let input = &context.input;
     let name = context.name.as_str();
-    let normalized = name.to_lowercase();
-    // A Google Workspace tool stays a tool row whatever its name contains, so the store can tell
-    // that its output must not be kept.
-    let mcp = name.starts_with("mcp__")
-        || name.starts_with("goat_")
-        || goat2_contracts::google_connector_of_tool_name(name).is_some();
-    let command = !mcp && (normalized.contains("bash") || normalized.contains("shell"));
-    let exit = if success && command {
+    let tool = tool_kind(name);
+    let exit = if success && tool == ToolKind::Command {
         number(metadata, &["exit", "exitCode"])
     } else {
         None
@@ -371,7 +466,7 @@ pub(super) fn project_tool_completion(
         "completed"
     };
     let title = context.title.as_deref();
-    let projected = if name == "subagent" {
+    let projected = if tool == ToolKind::Subagent {
         let sub = context
             .subagent
             .as_ref()
@@ -394,15 +489,7 @@ pub(super) fn project_tool_completion(
         } else {
             output.clone()
         };
-        let body = Map::from_iter([
-            ("subagentId".to_owned(), json!(sub.id)),
-            ("origin".to_owned(), json!("provider_native")),
-            ("driver".to_owned(), json!("opencode")),
-            ("providerInstanceId".to_owned(), json!(sub.instance_id)),
-            ("childThreadId".to_owned(), json!(sub.child_thread_id)),
-            ("prompt".to_owned(), json!(prompt)),
-            ("result".to_owned(), json!(result)),
-        ]);
+        let body = subagent_body(sub, prompt, Some(&result));
         item(&base(context, status, described), "subagent", body)
     } else {
         let todo = if name == "todowrite" && success {
@@ -412,11 +499,8 @@ pub(super) fn project_tool_completion(
         };
         if let Some(todo) = todo {
             todo
-        } else if command {
-            let shown = string(input, &["command", "cmd"])
-                .map(str::to_owned)
-                .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default());
-            let mut body = Map::from_iter([("input".to_owned(), json!(shown))]);
+        } else if tool == ToolKind::Command {
+            let mut body = Map::from_iter([("input".to_owned(), json!(command_shown(input)))]);
             body.extend(tool_output_fields(
                 Some(&output),
                 TOOL_OUTPUT_READ_MAX_BYTES,
@@ -425,12 +509,7 @@ pub(super) fn project_tool_completion(
                 body.insert("exitCode".into(), js_number(exit));
             }
             item(&base(context, status, title), "command_execution", body)
-        } else if !mcp
-            && normalized != "todowrite"
-            && (normalized.contains("edit")
-                || normalized.contains("write")
-                || normalized.contains("patch"))
-        {
+        } else if tool == ToolKind::FileChange {
             let diff = if success {
                 string(metadata.unwrap_or(&Value::Null), &["diff", "patch"])
             } else {
@@ -445,11 +524,7 @@ pub(super) fn project_tool_completion(
             )]);
             body.extend(file_change_diff_fields(diff));
             item(&base(context, status, title), "file_change", body)
-        } else if !mcp
-            && (normalized.contains("web")
-                || normalized == "codesearch"
-                || normalized == "code_search")
-        {
+        } else if tool == ToolKind::Web {
             let mut body = Map::new();
             if let Some(pattern) = string(input, &["query", "url", "pattern"]) {
                 body.insert("patterns".into(), json!([pattern]));
@@ -471,7 +546,7 @@ pub(super) fn project_tool_completion(
             };
             let mut body = Map::from_iter([
                 ("toolName".to_owned(), json!(name)),
-                ("input".to_owned(), input.clone()),
+                ("input".to_owned(), safe_input(input)),
             ]);
             body.extend(tool_value_fields(
                 Some(dynamic_output(&shown, content)),
@@ -481,6 +556,159 @@ pub(super) fn project_tool_completion(
         }
     };
     Some(vec![Projected::Item(projected)])
+}
+
+/// Lay the text a child streamed over its message history (oldest first): a text the history does
+/// not have yet, or has less of, is taken from the stream. `texts`: by
+/// `<assistantMessageID>:<ordinal>`, in arrival order.
+fn with_live_texts(messages: &mut Vec<Value>, texts: &[(String, String)]) {
+    for (key, live) in texts {
+        let Some((id, ordinal)) = key.rsplit_once(':') else {
+            continue;
+        };
+        let ordinal: usize = ordinal.parse().unwrap_or(0);
+        let known = messages
+            .iter()
+            .position(|message| message.get("id").and_then(Value::as_str) == Some(id));
+        let index = known.unwrap_or_else(|| {
+            messages.push(json!({"id": id, "type": "assistant", "content": []}));
+            messages.len() - 1
+        });
+        let Some(content) = messages[index]
+            .get_mut("content")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let part = content
+            .iter_mut()
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+            .nth(ordinal);
+        match part {
+            Some(part) => {
+                let stored = part.get("text").and_then(Value::as_str).map_or(0, str::len);
+                if stored < live.len() {
+                    part["text"] = json!(live);
+                }
+            }
+            None => content.push(json!({"type": "text", "text": live})),
+        }
+    }
+}
+
+/// A child session's message history (oldest first) and the text it streamed since as a transcript,
+/// raw: the core scrubs and cuts it. System messages, reasoning and tool arguments stay out, as does
+/// what a Google Workspace tool read. `truncated`: the history goes back further.
+pub(super) fn subagent_detail(
+    mut messages: Vec<Value>,
+    texts: &[(String, String)],
+    truncated: bool,
+) -> SubagentDetail {
+    with_live_texts(&mut messages, texts);
+    let time = |value: &Value, key: &str| value.get("time")?.get(key)?.as_i64();
+    let mut steps = Vec::new();
+    let mut times = Vec::new();
+    let mut model = None;
+    let mut result = None;
+    for message in &messages {
+        let step = |kind, text| SubagentStep {
+            kind,
+            at: None,
+            model: None,
+            text,
+            tools: None,
+            error: None,
+        };
+        let mut push = |step: SubagentStep, at: Option<i64>| {
+            times.extend(at);
+            steps.push(SubagentStep {
+                at: at.and_then(iso_from_ms).map(IsoDateTime),
+                ..step
+            });
+        };
+        let created = time(message, "created");
+        match message.get("type").and_then(Value::as_str) {
+            Some("assistant") => {}
+            Some("user") => {
+                result = None;
+                if let Some(text) = string(message, &["text"]) {
+                    let asked = step(SubagentStepKind::Input, Some(text.to_owned()));
+                    push(asked, created);
+                }
+                continue;
+            }
+            _ => continue,
+        }
+        let content = message
+            .get("content")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let of = |kind: &'static str| {
+            content
+                .iter()
+                .filter(move |part| part.get("type").and_then(Value::as_str) == Some(kind))
+        };
+        let texts: Vec<&str> = of("text")
+            .filter_map(|part| string(part, &["text"]))
+            .collect();
+        let text = (!texts.is_empty()).then(|| texts.join("\n\n"));
+        let names: Vec<String> = of("tool")
+            .filter_map(|part| string(part, &["name"]).map(str::to_owned))
+            .collect();
+        let failed = message.get("error").is_some_and(|error| !error.is_null());
+        let own_model = message
+            .get("model")
+            .and_then(|model| string(model, &["id"]))
+            .map(str::to_owned);
+        model = own_model.clone().or(model);
+        let completed = time(message, "completed");
+        let asks_tools = message.get("finish").and_then(Value::as_str) == Some("tool-calls");
+        result = text
+            .clone()
+            .filter(|_| completed.is_some() && !failed && !asks_tools);
+        if text.is_some() || !names.is_empty() || failed {
+            let said = SubagentStep {
+                model: own_model,
+                tools: (!names.is_empty()).then_some(names),
+                error: failed.then_some(true),
+                ..step(SubagentStepKind::Model, text)
+            };
+            push(said, created);
+        }
+        for part in of("tool") {
+            let state = part.get("state").unwrap_or(&Value::Null);
+            let error = match state.get("status").and_then(Value::as_str) {
+                Some("completed") => false,
+                Some("error") => true,
+                _ => continue,
+            };
+            let output = if error {
+                state
+                    .get("error")
+                    .and_then(|error| string(error, &["message"]).map(str::to_owned))
+            } else {
+                text_of(state.get("content")).filter(|text| !text.is_empty())
+            };
+            let name = string(part, &["name"]).unwrap_or_default();
+            let private = goat2_contracts::google_connector_of_tool_name(name).is_some();
+            let answered = SubagentStep {
+                tools: Some(vec![name.to_owned()]),
+                error: error.then_some(true),
+                ..step(SubagentStepKind::ToolOutput, output.filter(|_| !private))
+            };
+            push(answered, time(part, "completed"));
+        }
+        times.extend(completed);
+    }
+    let span = times.iter().max().zip(times.iter().min());
+    SubagentDetail {
+        activity: SubagentActivity { steps, truncated },
+        result,
+        model,
+        duration_ms: span
+            .and_then(|(last, first)| u64::try_from(last - first).ok())
+            .filter(|ms| *ms > 0),
+    }
 }
 
 #[cfg(test)]

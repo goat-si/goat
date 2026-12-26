@@ -715,6 +715,9 @@
     <string name="b23_srv_screen_code_detail">内置技能。教智能体在已连接的目标上运行有界的屏幕代码单元。</string>
     <string name="b23_srv_blocked_hosts">浏览器屏蔽的主机</string>
     <string name="b23_srv_no_blocked_hosts">未配置屏蔽的主机。</string>
+    <string name="b23_srv_capture_redaction">在截取内容中隐藏密码和机密信息</string>
+    <string name="b23_srv_capture_all">所有网站</string>
+    <string name="b23_srv_capture_skip_localhost">除 localhost 外的所有网站</string>
     <string name="b23_srv_inherit">继承</string>
     <string name="b23_srv_inherit_detail">使用仓库的 goat.json，否则递归初始化。</string>
     <string name="b23_srv_recursive">递归</string>

@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use super::{
     Inner,
     state::{
-        Background, Detached, EarlyDelta, OrderedUsage, Pending, State, is_task_tool, json_bytes,
-        kind, props, task_child, text,
+        Background, Detached, EarlyDelta, OrderedUsage, Pending, Shared, State, is_task_tool,
+        json_bytes, kind, props, task_child, text, truthy,
     },
     turns::Signal,
 };
@@ -265,7 +265,7 @@ impl Inner {
         }
         if event_kind == "session.deleted" {
             if let Some(id) = text(info, "id") {
-                self.settle_child(&mut st.s, id, TurnItemStatus::Interrupted);
+                self.settle_session(&mut st.s, id, &TurnItemStatus::Interrupted);
             }
         } else if let Some(sid) = sid
             && (event_kind == "session.idle"
@@ -277,7 +277,19 @@ impl Inner {
             } else {
                 TurnItemStatus::Completed
             };
-            self.settle_child(&mut st.s, sid, status);
+            self.settle_session(&mut st.s, sid, &status);
+        }
+    }
+
+    /// Session `child` ended: every background task it ran for settles, and a call that still runs
+    /// remembers it ([super::state::Task::child_end]).
+    fn settle_session(&self, s: &mut Shared, child: &str, status: &TurnItemStatus) {
+        for part in s.detached_parts(child) {
+            self.settle_child(s, &part, status.clone());
+            s.tasks.entry(part).or_default().ended = true;
+        }
+        for task in s.running_tasks(child) {
+            task.child_end.get_or_insert_with(|| status.clone());
         }
     }
 
@@ -303,7 +315,7 @@ impl Inner {
         let info = properties.get("info").unwrap_or(&Value::Null);
         if event_kind == "session.deleted" {
             if let Some(id) = text(info, "id") {
-                self.settle_child(&mut st.s, id, TurnItemStatus::Interrupted);
+                self.settle_session(&mut st.s, id, &TurnItemStatus::Interrupted);
             }
             return;
         }
@@ -334,17 +346,23 @@ impl Inner {
             if !st.s.child_sessions.contains(sid) {
                 return;
             }
-            if st.s.detached_children.contains(sid)
-                && (event_kind == "session.idle"
-                    || (event_kind == "session.status" && status_type(properties) == Some("idle"))
-                    || event_kind == "session.error")
+            if event_kind == "session.idle"
+                || (event_kind == "session.status" && status_type(properties) == Some("idle"))
+                || event_kind == "session.error"
             {
                 let status = if event_kind == "session.error" {
                     TurnItemStatus::Failed
                 } else {
                     TurnItemStatus::Completed
                 };
-                self.settle_child(&mut st.s, sid, status);
+                self.settle_session(&mut st.s, sid, &status);
+                return;
+            }
+            if event_kind == "session.status" {
+                // It works again.
+                for task in st.s.running_tasks(sid) {
+                    task.child_end = None;
+                }
                 return;
             }
             match event_kind {
@@ -568,26 +586,36 @@ impl Inner {
             );
             return;
         }
+        if is_task_tool(&part) {
+            let time = part.get("state").and_then(|state| state.get("time"));
+            let compacted = truthy(time.and_then(|time| time.get("compacted")));
+            if compacted || s.tasks.get(&id).is_some_and(|task| task.ended) {
+                return;
+            }
+        }
         turn.parts.insert(id.clone(), part.clone());
         if matches!(part_kind.as_str(), "text" | "reasoning") {
             self.emit_text(turn, &part);
         }
+        let mut early_end = None;
         if is_task_tool(&part) {
             let state = part.get("state").unwrap_or(&Value::Null);
-            let child = task_child(&part).unwrap_or(&id).to_owned();
-            if child != id {
-                s.child_sessions.insert(child.clone());
+            let task = s.tasks.entry(id.clone()).or_default();
+            if let Some(child) = task_child(&part).filter(|child| !child.is_empty()) {
+                task.child = Some(child.to_owned());
+                s.child_sessions.insert(child.to_owned());
             }
             let status = text(state, "status").unwrap_or("");
-            let detached = child != id
+            let detached = task.child.is_some()
                 && status == "completed"
                 && state
                     .get("metadata")
                     .and_then(|metadata| metadata.get("background"))
                     == Some(&Value::Bool(true));
             if detached {
+                early_end = task.child.clone().zip(task.child_end.take());
                 s.detached_children.insert(
-                    child.clone(),
+                    id.clone(),
                     Detached {
                         part: part.clone(),
                         turn_id: turn.id.clone(),
@@ -595,6 +623,8 @@ impl Inner {
                         emitted: turn.emitted.clone(),
                     },
                 );
+            } else {
+                task.ended = matches!(status, "completed" | "error");
             }
             let update = if detached {
                 TurnItemStatus::Running
@@ -606,12 +636,16 @@ impl Inner {
                 }
             };
             self.sink
-                .subagent_update(Some(&turn.id), &child, update, text(state, "title"), None);
+                .subagent_update(Some(&turn.id), &id, update, text(state, "title"), None);
         }
         if part_kind == "tool"
             && text(&part, "tool").is_some_and(|tool| tool.to_lowercase() != "question")
         {
             self.finish_part(turn, &s.detached_children, &part);
+            self.start_part(turn, &s.detached_children, &part);
+        }
+        if let Some((child, status)) = early_end {
+            self.settle_session(s, &child, &status);
         }
         let _ = serial;
     }

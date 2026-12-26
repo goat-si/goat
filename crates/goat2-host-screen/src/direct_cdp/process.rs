@@ -141,6 +141,24 @@ fn browser_command(spec: &LaunchSpec) -> Command {
     command
 }
 
+/// The GPU arguments that give headless pages WebGL: Metal on macOS, SwiftShader (on the CPU) elsewhere, where a host
+/// may have no GPU. Chromium only draws WebGL without one, also as the way out when Metal does not start, when
+/// `--enable-unsafe-swiftshader` allows it.
+fn webgl_args(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &[
+            "--use-gl=angle",
+            "--use-angle=metal",
+            "--enable-unsafe-swiftshader",
+        ],
+        _ => &[
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-unsafe-swiftshader",
+        ],
+    }
+}
+
 /// The browser arguments for a launch (without the executable).
 pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi::OsString> {
     let mut user_data_dir = std::ffi::OsString::from("--user-data-dir=");
@@ -179,8 +197,8 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--use-mock-keychain".into(),
         "--mute-audio".into(),
         "--hide-scrollbars".into(),
+        "--window-size=1440,900".into(),
         "--disable-dev-shm-usage".into(),
-        "--disable-gpu".into(),
         // Full Chrome blocks scripted popups by default. Each target attaches paused
         // for guard installation and tab-limit enforcement before it runs (popup.rs).
         "--disable-popup-blocking".into(),
@@ -189,6 +207,7 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".into(),
     ]);
+    args.extend(webgl_args(std::env::consts::OS).iter().map(Into::into));
     if !spec.sandbox {
         args.push("--no-sandbox".into());
     }

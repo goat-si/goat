@@ -470,11 +470,222 @@ async fn a_detached_child_stays_running_until_its_session_ends() {
         .events()
         .into_iter()
         .filter_map(|event| match event {
-            Ev::Subagent { id, status, .. } if id == "child-1" => Some(status),
+            Ev::Subagent { id, status, .. } if id == "task-1" => Some(status),
             _ => None,
         })
         .collect();
     assert_eq!(states, [TurnItemStatus::Running, TurnItemStatus::Completed]);
+    h.shutdown().await;
+}
+
+impl Harness {
+    /// A foreground `task` part in `status`, naming its child once it has one.
+    async fn foreground(&self, id: &str, status: &str, child: Option<&str>) {
+        let session = self.engine_ref();
+        let mut state = json!({"status": status, "input": {"description": "Look", "prompt": "research"}, "time": {"start": 1}});
+        if let Some(child) = child {
+            state["metadata"] = json!({"sessionId": child});
+        }
+        match status {
+            "completed" => {
+                state["output"] = json!(
+                    "<task id=\"c\" state=\"completed\">\n<task_result>\nfound it\n</task_result>\n</task>"
+                );
+            }
+            "error" => state["error"] = json!("Task cancelled"),
+            _ => {}
+        }
+        self.send("message.part.updated", json!({"sessionID": session, "part": {"id": id, "sessionID": session, "messageID": "assistant", "type": "tool", "tool": "task", "callID": format!("{id}-call"), "state": state}})).await;
+    }
+
+    /// Every subagent report as `(id, status)`.
+    fn subagents(&self) -> Vec<(String, TurnItemStatus)> {
+        self.sink
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Ev::Subagent { id, status, .. } => Some((id, status)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// End the turn the prompt "hold" keeps open.
+    async fn end_turn(&self) {
+        self.fake.set_status(&self.engine_ref(), "idle");
+        self.idle().await;
+        self.eventually(|h| h.sink.count(is_finished) == 1).await;
+    }
+
+    fn pending(&self) -> bool {
+        self.session.has_pending_background_work()
+    }
+}
+
+/// The host counts a subagent as live from its first running report until a terminal report or
+/// item with the same id. The child session is named only after the first report, so an id
+/// taken from it would leave the first one running for good.
+#[tokio::test]
+async fn a_task_keeps_one_subagent_id_from_pending_to_its_end() {
+    for (end, status) in [
+        ("completed", TurnItemStatus::Completed),
+        ("error", TurnItemStatus::Failed),
+    ] {
+        let h = start().await;
+        let turn = h.turn("hold").await;
+        h.settle().await;
+        h.foreground("task-1", "pending", None).await;
+        h.foreground("task-1", "running", None).await;
+        h.child_created("child-1").await;
+        h.foreground("task-1", "running", Some("child-1")).await;
+        h.foreground("task-1", end, Some("child-1")).await;
+        let reports = h.subagents();
+        assert!(reports.iter().all(|(id, _)| id == "task-1"), "{reports:?}");
+        assert_eq!(reports.last().map(|(_, last)| last), Some(&status));
+        let items = h.task_item(&turn, "task-1");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["subagentId"], "task-1");
+        let result = if end == "error" {
+            "Task cancelled"
+        } else {
+            "found it"
+        };
+        assert_eq!(items[0]["result"], result);
+        assert!(!h.pending());
+        h.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn two_background_tasks_of_one_child_both_settle_when_it_ends() {
+    let h = start().await;
+    let turn = h.turn("hold").await;
+    h.settle().await;
+    h.child_created("child-1").await;
+    h.task("task-1", "child-1", "").await;
+    h.task("task-2", "child-1", "").await;
+    h.end_turn().await;
+    assert!(h.pending());
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    for id in ["task-1", "task-2"] {
+        let items = h.task_item(&turn, id);
+        assert_eq!(items.len(), 1, "{id}");
+        assert_eq!(items[0]["subagentId"], id);
+    }
+    assert!(!h.pending());
+    h.shutdown().await;
+}
+
+/// A task moved to the background as its child finishes: the child's end comes before the part
+/// that says so, and no second end follows.
+#[tokio::test]
+async fn a_child_that_ends_before_its_task_is_known_to_be_in_the_background_settles_it() {
+    let h = start().await;
+    let turn = h.turn("hold").await;
+    h.settle().await;
+    h.child_created("child-1").await;
+    h.foreground("task-1", "running", Some("child-1")).await;
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    // The part may be written again in between.
+    h.foreground("task-1", "running", Some("child-1")).await;
+    h.task("task-1", "child-1", "").await;
+    let items = h.task_item(&turn, "task-1");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["status"], "completed");
+    assert_eq!(
+        h.subagents().last(),
+        Some(&("task-1".to_owned(), TurnItemStatus::Completed))
+    );
+    assert!(!h.pending());
+    // A second call to the same child: its earlier end says nothing about this run, nor does an end
+    // it worked on after.
+    h.foreground("task-2", "running", Some("child-1")).await;
+    h.task("task-2", "child-1", "").await;
+    assert!(h.pending());
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    h.foreground("task-3", "running", Some("child-1")).await;
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    h.send(
+        "session.status",
+        json!({"sessionID": "child-1", "status": {"type": "busy"}}),
+    )
+    .await;
+    h.task("task-3", "child-1", "").await;
+    h.end_turn().await;
+    assert!(h.pending(), "the child works again");
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    for id in ["task-2", "task-3"] {
+        let items = h.task_item(&turn, id);
+        assert_eq!(items.len(), 1, "{id}");
+    }
+    assert!(!h.pending());
+    h.shutdown().await;
+}
+
+/// OpenCode writes old parts again (it marks their output compacted). That must not start a
+/// settled background task over: its child never ends a second time.
+#[tokio::test]
+async fn an_old_background_task_written_again_does_not_run_again() {
+    let h = start().await;
+    h.turn("hold").await;
+    h.settle().await;
+    h.child_created("child-1").await;
+    h.task("task-1", "child-1", "").await;
+    h.end_turn().await;
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    assert!(!h.pending());
+    h.turn("hold").await;
+    h.settle().await;
+    let before = h.subagents();
+    h.task("task-1", "child-1", "").await;
+    // A task of an earlier GOAT process, which this session never saw run.
+    let session = h.engine_ref();
+    h.send("message.part.updated", json!({"sessionID": session, "part": {"id": "older", "sessionID": session, "messageID": "old", "type": "tool", "tool": "task", "callID": "c", "state": {"status": "completed", "input": {}, "output": "", "title": "Old", "metadata": {"sessionId": "child-0", "background": true}, "time": {"start": 1, "end": 2, "compacted": 3}}}})).await;
+    assert_eq!(h.subagents(), before);
+    assert!(!h.pending());
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn held_work_open_requests_and_running_children_keep_the_server_alive() {
+    let h = start().await;
+    assert!(!h.pending());
+    // A detached child.
+    h.turn("hold").await;
+    h.settle().await;
+    h.child_created("child-1").await;
+    h.task("task-1", "child-1", "").await;
+    h.end_turn().await;
+    assert!(h.pending());
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    assert!(!h.pending());
+    // A request outside a turn.
+    h.send("permission.asked", json!({"id": "ask", "sessionID": h.engine_ref(), "permission": "bash", "patterns": ["*"], "metadata": {}, "always": []})).await;
+    assert!(h.pending());
+    h.send(
+        "permission.replied",
+        json!({"sessionID": h.engine_ref(), "requestID": "ask", "reply": "once"}),
+    )
+    .await;
+    assert!(!h.pending());
+    // A held wake.
+    let key = h.offer("background").await;
+    assert!(h.pending());
+    h.idle().await;
+    assert!(h.pending());
+    assert!(matches!(
+        h.continuation(&key).await,
+        TurnStartResult::Accepted { .. }
+    ));
+    h.eventually(|h| h.sink.count(is_finished) == 2).await;
+    assert!(!h.pending());
     h.shutdown().await;
 }
 
