@@ -54,7 +54,7 @@ function botManagementReady(bot: BotRowData, machine: MachineRef | null): boolea
 }
 
 function botRosterSettled(bot: BotRowData, client: ReturnType<typeof useClient>): boolean {
-  if (!bot.avatarMachineId || !bot.poolKey) return true;
+  if (!bot.poolKey) return true;
   const reader = poolMainReaderFor(client);
   const pool = reader.snapshot();
   if (reader.refreshing() || pool === "waiting" || !pool || pool.key !== bot.poolKey) return false;
@@ -78,7 +78,7 @@ function botIsBusy(bot: BotRowData, client: ReturnType<typeof useClient>): boole
     candidate.activeRunId != null || (candidate.children.running ?? 0) > 0 || (candidate.openAsks ?? 0) > 0
   ))) return true;
   let profile = bot.poolProfile ?? snapshot.bots[bot.botId];
-  if (bot.avatarMachineId && bot.poolKey) {
+  if (bot.poolKey) {
     const poolReader = poolMainReaderFor(client);
     const pool = poolReader.snapshot();
     if (poolReader.refreshing() || pool === "waiting" || !pool || pool.key !== bot.poolKey) return true;
