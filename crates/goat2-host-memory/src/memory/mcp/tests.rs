@@ -919,3 +919,84 @@ async fn v3_external_folder_joins_search_read_and_forget_without_touching_files(
         "# Travel\n\nPassport renewal needs two photos.\n"
     );
 }
+
+#[test]
+fn derive_project_key_disambiguates_colliding_cwd_basenames() {
+    let tid = ThreadId::new("thr-proj-key");
+
+    // Distinct directories whose basenames normalize identically MUST NOT collide.
+    let key_a = derive_project_key(None, Some("/repos/team-a/foo bar"), &tid);
+    let key_b = derive_project_key(None, Some("/repos/team-b/foo-bar"), &tid);
+    assert_ne!(
+        key_a, key_b,
+        "distinct workspaces with colliding basenames must produce distinct project keys"
+    );
+    assert!(key_a.starts_with("local-foo-bar-"), "got {key_a}");
+    assert!(key_b.starts_with("local-foo-bar-"), "got {key_b}");
+
+    // Deterministic across trailing slashes and dot/dotdot segments.
+    let base = derive_project_key(None, Some("/repos/team-a/app"), &tid);
+    assert_eq!(
+        base,
+        derive_project_key(None, Some("/repos/team-a/app/"), &tid)
+    );
+    assert_eq!(
+        base,
+        derive_project_key(None, Some("/repos/team-a/./app/sub/.."), &tid)
+    );
+    assert!(base.starts_with("local-app-"), "got {base}");
+
+    // Real directories with identical basenames and symlink canonicalization.
+    let dir = tempfile::tempdir().unwrap();
+    let dir_a = dir.path().join("team-a").join("shared-repo");
+    let dir_b = dir.path().join("team-b").join("shared-repo");
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+    let real_a = derive_project_key(None, Some(dir_a.to_str().unwrap()), &tid);
+    let real_b = derive_project_key(None, Some(dir_b.to_str().unwrap()), &tid);
+    assert_ne!(real_a, real_b);
+    assert!(real_a.starts_with("local-shared-repo-"), "got {real_a}");
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias-link");
+        std::os::unix::fs::symlink(&dir_a, &alias).unwrap();
+        let real_alias = derive_project_key(None, Some(alias.to_str().unwrap()), &tid);
+        assert_eq!(real_a, real_alias, "symlink must resolve to same key");
+    }
+
+    // Explicit project_id remains backward-compatible.
+    assert_eq!(
+        derive_project_key(Some("My_Project-1"), Some("/repos/team-a/foo"), &tid),
+        "my_project-1"
+    );
+
+    // Very long basename stays within sanitize_slug's 128-byte cap without truncating the hash.
+    let long_name = "a".repeat(120);
+    let long_a = derive_project_key(None, Some(&format!("/repos/one/{long_name}")), &tid);
+    let long_b = derive_project_key(None, Some(&format!("/repos/two/{long_name}")), &tid);
+    assert_ne!(long_a, long_b);
+    assert!(long_a.len() <= 128);
+    assert_eq!(goat2_memory::paths::sanitize_slug(&long_a), long_a);
+    assert_ne!(
+        goat2_memory::paths::sanitize_slug(&long_a),
+        goat2_memory::paths::sanitize_slug(&long_b)
+    );
+
+    // Windows verbatim UNC/drive lexical normalization stays consistent and preserves drive roots.
+    assert_eq!(
+        derive_project_key(None, Some(r"\\?\C:\Repos\Team-A\App\"), &tid),
+        derive_project_key(None, Some("c:/Repos/Team-A/App"), &tid)
+    );
+    assert_eq!(
+        derive_project_key(None, Some(r"\\?\UNC\server\share\App"), &tid),
+        derive_project_key(None, Some("//server/share/App/"), &tid)
+    );
+    let root_key = derive_project_key(None, Some("/"), &tid);
+    assert!(root_key.starts_with("local-workspace-"), "got {root_key}");
+    let drive_root_key = derive_project_key(None, Some(r"C:\"), &tid);
+    assert!(
+        drive_root_key.starts_with("local-workspace-"),
+        "got {drive_root_key}"
+    );
+    assert_ne!(root_key, drive_root_key);
+}

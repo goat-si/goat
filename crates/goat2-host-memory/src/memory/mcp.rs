@@ -8,6 +8,7 @@ use goat2_host_kit::inline_marks::strip_inline_marks;
 use goat2_memory::search::HybridSearchV2Request;
 use goat2_memory::{EditRequest, ForgetRequest, MemoryError, RememberRequest};
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
 use crate::api::{
     Caller, ErrorCode, MemoryEditArgs, MemoryForgetArgs, MemoryReadArgs, MemoryRememberArgs,
@@ -679,7 +680,15 @@ pub async fn handle_status_with_scope(
     }
 }
 
-/// Derives a portable `projectKey` slug from a thread's project id or normalized folder name.
+/// Maximum length of the human-readable basename slug in `local-<slug>-<hash16>` so the complete
+/// key (`<= 71` bytes) stays well below `goat2_memory::paths::sanitize_slug`'s 128-byte cap.
+const LOCAL_CWD_SLUG_MAX_LEN: usize = 48;
+
+/// Derives a portable `projectKey` slug from a thread's project id or normalized workspace path.
+///
+/// When `project_id` is absent and `cwd` is provided, appends a 16-hex-char SHA-256 prefix of the
+/// canonicalized/normalized full path (`local-<slug>-<hash16>`) so distinct directories sharing a
+/// basename (e.g. `/repos/team-a/foo bar` vs `/repos/team-b/foo-bar`) never collide.
 pub fn derive_project_key(
     project_id: Option<&str>,
     cwd: Option<&str>,
@@ -688,14 +697,115 @@ pub fn derive_project_key(
     if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
         return sanitize_key(pid);
     }
-    if let Some(dir) = cwd.filter(|s| !s.trim().is_empty()) {
-        let name = std::path::Path::new(dir)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("workspace");
-        return format!("local-{}", sanitize_key(name));
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized = normalize_cwd_for_project_key(dir);
+        let basename = basename_from_normalized_cwd(&normalized);
+        let slug_raw = sanitize_key(basename);
+        let slug: String = slug_raw.chars().take(LOCAL_CWD_SLUG_MAX_LEN).collect();
+        let slug = slug.trim_end_matches('-');
+        let slug = if slug.is_empty() { "workspace" } else { slug };
+        let digest = sha2::Sha256::digest(normalized.as_bytes());
+        let mut hash16 = String::with_capacity(16);
+        for byte in &digest[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hash16, "{byte:02x}");
+        }
+        return format!("local-{slug}-{hash16}");
     }
     format!("local-{}", sanitize_key(thread_id.as_str()))
+}
+
+fn normalize_cwd_for_project_key(trimmed: &str) -> String {
+    let candidate = match std::fs::canonicalize(trimmed) {
+        Ok(canon) => canon.to_string_lossy().into_owned(),
+        Err(_) => trimmed.to_owned(),
+    };
+    normalize_path_lexically(&candidate)
+}
+
+fn normalize_path_lexically(raw: &str) -> String {
+    // Strip Windows verbatim prefixes (`\\?\UNC\server\share` -> `//server/share`, `\\?\C:\...` -> `C:\...`).
+    let stripped: std::borrow::Cow<'_, str> = if let Some(rest) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        std::borrow::Cow::Owned(format!("//{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    let unified = stripped.replace('\\', "/");
+
+    let (prefix, rest, rooted) = if let Some(unc) = unified.strip_prefix("//") {
+        ("//".to_owned(), unc, true)
+    } else if unified.len() >= 2
+        && unified.as_bytes()[0].is_ascii_alphabetic()
+        && unified.as_bytes()[1] == b':'
+    {
+        let drive = format!("{}:", unified.as_bytes()[0].to_ascii_uppercase() as char);
+        let after = &unified[2..];
+        if let Some(rooted_rest) = after.strip_prefix('/') {
+            (format!("{drive}/"), rooted_rest, true)
+        } else {
+            (drive, after, false)
+        }
+    } else if let Some(abs) = unified.strip_prefix('/') {
+        ("/".to_owned(), abs, true)
+    } else {
+        (String::new(), unified.as_str(), false)
+    };
+
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if let Some(&last) = stack.last() {
+                    if last != ".." {
+                        stack.pop();
+                    } else if !rooted {
+                        stack.push("..");
+                    }
+                } else if !rooted {
+                    stack.push("..");
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+
+    if stack.is_empty() {
+        if prefix.is_empty() {
+            ".".to_owned()
+        } else {
+            prefix
+        }
+    } else {
+        let joined = stack.join("/");
+        if prefix.is_empty() {
+            joined
+        } else if prefix.ends_with('/') {
+            format!("{prefix}{joined}")
+        } else {
+            format!("{prefix}/{joined}")
+        }
+    }
+}
+
+fn basename_from_normalized_cwd(normalized: &str) -> &str {
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "workspace";
+    }
+    let last = trimmed.rsplit('/').next().unwrap_or("");
+    let is_drive_only =
+        last.len() == 2 && last.as_bytes()[0].is_ascii_alphabetic() && last.as_bytes()[1] == b':';
+    if last.is_empty() || last == "." || last == ".." || is_drive_only {
+        "workspace"
+    } else {
+        last
+    }
 }
 
 fn caller_turn_id(caller: &Caller) -> Option<&str> {
