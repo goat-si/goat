@@ -130,10 +130,16 @@ internal object LiveGoatBotOutbox {
 
     /** Messages the host holds until the turn ends, then those this phone could not deliver yet. */
     fun waiting(scopedThreadId: String, thread: ThreadDetailSnapshot?): List<OutboxMessageItem> = ServerQueueAndHoldStore.mergeOutbox(
-        // A child report or a board wake also waits for the turn, but the person did not write it.
+        // A child report or a board wake also waits for the turn, but the person did not write it. The computer's queue never
+        // holds an "outbox-" id (ThreadControlCoordinator.isServerQueuedInputId), so no local entry, nor its files, is dropped.
         ServerQueueAndHoldStore.serverQueuedFor(scopedThreadId).filterNot { it.isInternalDelivery },
         thread?.outbox.orEmpty().filter { it.id.startsWith(ENTRY_PREFIX) },
     )
+
+    /** The phone's address of a file: by id, else by position when both lists hold the same files. */
+    private fun localCopyFor(id: String, index: Int, localFiles: List<ComposerAttachment>, sameFiles: Boolean): String? =
+        (localFiles.firstOrNull { it.id == id } ?: localFiles.getOrNull(index)?.takeIf { sameFiles })
+            ?.uriString?.takeIf(String::isNotBlank)
 
     /** Marks the transcript rows of waiting messages, and adds a row for one the transcript does not have yet. */
     fun project(entries: MutableList<GoatBotEntry>, waiting: List<OutboxMessageItem>, nowMs: Long) {
@@ -179,8 +185,7 @@ internal object LiveGoatBotOutbox {
         val sameFiles = rowFiles.size == waitingFiles.size
         return rowFiles.mapIndexed { index, file ->
             if (file.localUri != null) return@mapIndexed file
-            val local = waitingFiles.firstOrNull { it.id == file.id } ?: waitingFiles.getOrNull(index)?.takeIf { sameFiles }
-            local?.uriString?.takeIf(String::isNotBlank)?.let { file.copy(localUri = it) } ?: file
+            localCopyFor(file.id, index, waitingFiles, sameFiles)?.let { file.copy(localUri = it) } ?: file
         }
     }
 }

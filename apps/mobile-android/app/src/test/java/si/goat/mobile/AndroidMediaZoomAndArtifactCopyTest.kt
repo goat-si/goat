@@ -62,6 +62,9 @@ import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.features.threads.ServerQueueAndHoldStore
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import org.json.JSONObject
 
 /** The pieces P0-09, P0-10, P0-11, P0-12 and P1-08 added: transform ownership, local attachment addresses, the zoomable preview, machine names. */
 @RunWith(RobolectricTestRunner::class)
@@ -140,6 +143,39 @@ class AndroidMediaZoomAndArtifactCopyTest {
         LiveGoatBotOutbox.project(entries, listOf(waiting.copy(attachments = listOf(photo.copy(uriString = null)))), nowMs = 10L)
         assertNull((entries.single() as GoatBotEntry.User).attachments.single().localUri)
     }
+
+    @Test
+    fun aWaitingMessageKeepsThePhonesFilesThroughTheMergedQueue() {
+        val key = "env-bot::thr-bot-queue"
+        ServerQueueAndHoldStore.clearAllForTests()
+        try {
+            // The computer queues its own input ids. A line naming the phone's entry id never enters its queue...
+            ServerQueueAndHoldStore.applyLiveLine(key, acceptedLine(seq = 9, inputId = "outbox-cid-7"))
+            assertTrue(ServerQueueAndHoldStore.serverQueuedFor(key).none { it.id == "outbox-cid-7" })
+            // ...while one of its own does, next to the phone's waiting entry.
+            ServerQueueAndHoldStore.applyLiveLine(key, acceptedLine(seq = 10, inputId = "inp_host_3"))
+            assertEquals(listOf("inp_host_3"), ServerQueueAndHoldStore.serverQueuedFor(key).map { it.id })
+
+            val local = OutboxMessageItem(id = "outbox-cid-7", threadId = "thr-bot-queue", text = "look", attachments = listOf(photo), status = OutboxStatus.QUEUED)
+            val thread = ThreadDetailSnapshot(threadId = "thr-bot-queue", title = "Bot", environmentName = "Mac", modelLabel = "", isStreaming = true, items = emptyList(), outbox = listOf(local))
+            val waiting = LiveGoatBotOutbox.waiting(key, thread)
+            assertEquals(setOf("inp_host_3", "outbox-cid-7"), waiting.map { it.id }.toSet())
+
+            val entries = mutableListOf<GoatBotEntry>()
+            LiveGoatBotOutbox.project(entries, waiting, nowMs = 10L)
+            val mine = entries.filterIsInstance<GoatBotEntry.User>().single { it.id == "outbox-cid-7" }
+            assertEquals(photo.uriString, goatBotAttachmentRefs(mine.attachments).single().localUri)
+            val theirs = entries.filterIsInstance<GoatBotEntry.User>().single { it.id == "inp_host_3" }
+            assertTrue("the computer's files are read from the computer", goatBotAttachmentRefs(theirs.attachments).all { it.localUri == null })
+        } finally {
+            ServerQueueAndHoldStore.clearAllForTests()
+        }
+    }
+
+    private fun acceptedLine(seq: Int, inputId: String) = JSONObject(
+        """{"seq":$seq,"type":"input.accepted","inputId":"$inputId","mode":"followup","from":{"kind":"user"},"text":"look",""" +
+            """"attachments":[{"id":"att_host_1","name":"photo.jpg","mimeType":"image/jpeg","type":"image"}]}""",
+    )
 
     // ---- P0-12 ----
 

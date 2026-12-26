@@ -47,3 +47,27 @@ Baseline `9ec4b97e2f` (`origin/goat2`), 2026-12-26, Linux, Robolectric (SDK 34).
   `ArtifactViewerCopyTest` (3), `ArtifactsModelTest`, `ArtifactLinkTest`. The pinch test passed before and after.
 - `node scripts/check-native-mobile-ratchets.ts --android`: exit 0.
 - NOT RUN: a live check on the `goat-dev` emulator. No Android emulator exists on this Linux lane machine.
+
+## Review
+Codex `gpt-6.1-terra` (high), two rounds.
+- Round 1, P1: a waiting message that already had a chat row only updated its delivery, so its files kept no phone
+  address. Fixed with `LiveGoatBotOutbox.withLocalCopies` (by id, else by position). Its regression test
+  `aWaitingRowTheComputerQueuedAlreadyStillReadsThePhonesCopy` failed with the fix removed (`expected content://... but
+  was null`).
+- Round 1, P2 (BotLibrary decode message in English): refuted by round 2 itself. `message` holds the lookup key and is
+  drawn through `libraryText`.
+- Round 2, P1 (the merged queue keeps the computer's row of a shared id and drops the phone's files): not reachable.
+  `ThreadControlCoordinator.isServerQueuedInputId` (`features/threads/detail/ThreadControlActions.kt:222-227`) keeps every
+  `outbox-` id out of the computer's queue, and `waiting()` takes only `outbox-` entries from the phone, so no id is in
+  both lists. `aWaitingMessageKeepsThePhonesFilesThroughTheMergedQueue` proves it end to end through `waiting()` and
+  `project()`. A merge written for this case was removed again as dead code.
+- The three new Compose Robolectric classes failed only in the shared JVM of the full run. They joined
+  `isolatedComposeRobolectricPatterns` (one JVM per class), and the two tests that waited a fixed time for an
+  off-main decode now wait up to 10 s for it.
+
+## Final verification (head of this branch)
+- Targeted: 35 classes, 309 tests, 0 failures, 0 skipped (`:app:testPreviewDebugUnitTest` with the new and touched classes).
+- Full `:app:testPreviewDebugUnitTest` on `8de9aa1949`: 6007 tests, 1 failure, and the isolated Compose task 737 tests,
+  0 failures. The failure, `Wave12FGoatBotFullTest.b2_dayLabelUsesLocaleUsAndUtc`, expects a plain space before "AM"
+  where JDK 21 formats a narrow no-break space. `GoatBotTimeline` is not touched by this branch.
+- `node scripts/check-native-mobile-ratchets.ts --android`: exit 0.
