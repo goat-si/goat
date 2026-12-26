@@ -223,7 +223,13 @@ async fn admit(
         Ok(config) => config,
         Err(refused) => return refused,
     };
-    if let Err(error) = sync_model(inner, &settings.model_selection, &config).await {
+    let cancel = start_cancel(inner);
+    let synced = tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(MspError::Cancelled),
+        synced = sync_model(inner, &settings.model_selection, &config) => synced,
+    };
+    if let Err(error) = synced {
         return admission_failed(inner, &error, false);
     }
     let id = mint_command_id();

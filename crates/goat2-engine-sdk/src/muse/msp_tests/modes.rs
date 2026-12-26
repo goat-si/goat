@@ -364,6 +364,38 @@ async fn a_continuation_waiting_for_its_mode_can_be_stopped() {
     handle.session.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_start_waiting_for_its_model_can_be_stopped() {
+    let fixture = Fixture::new(json!({ "delayMs": { "session/setModel": 1500 } }));
+    let handle = fixture.start(RuntimeMode::FullAccess).await;
+    let mut other = settings(RuntimeMode::FullAccess);
+    other.model_selection = model("muse-b");
+    let began = std::time::Instant::now();
+    let (started, ()) = tokio::join!(handle.session.start_turn(input("go"), &other), async {
+        wait_for(&fixture, "session/setModel").await;
+        handle.session.interrupt("").await.unwrap();
+    });
+    assert!(
+        matches!(started, TurnStartResult::Declined { .. }),
+        "{started:?}"
+    );
+    assert!(
+        began.elapsed() < Duration::from_millis(1000),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(fixture.frames("turn/start").is_empty());
+    // Muse may have applied it late, so the next start names its own model again.
+    start_turn(&handle, "go", RuntimeMode::FullAccess).await;
+    let models: Vec<_> = fixture
+        .frames("session/setModel")
+        .iter()
+        .map(|params| params["model"]["modelId"].clone())
+        .collect();
+    assert_eq!(models, ["muse-b", "muse-a"]);
+    handle.session.shutdown().await;
+}
+
 async fn wait_for(fixture: &Fixture, method: &str) {
     let seen = async {
         while fixture.frames(method).is_empty() {
