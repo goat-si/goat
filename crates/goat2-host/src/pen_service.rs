@@ -38,10 +38,98 @@ use goat2_host_peer::pen_retry::{RETRY, RaftReconnectBackoff, Reopens, next_rest
 /// and sent nothing): past it the run ends and every stream closes, so a member removed meanwhile keeps no access.
 pub(crate) const SNAPSHOT_STALE_LIMIT: Duration = Duration::from_secs(15);
 
-/// Where this machine's phones send push requests: the relay from `push-relay.json` and the account of this node's
-/// entitlement. None until both exist.
+/// Derives the channel's primary dedicated Pen push relay URL (`pen/internal/relays/{release,dev}.txt`
+/// entry 0, approved by mobile `RelayCredentialPolicy`) when the node has not left its mesh, is not
+/// marked down, does not belong to another channel, and has not opted out of allowlisted relays.
+fn default_push_relay_url(data_dir: &Path) -> Option<String> {
+    let node = pen_node(data_dir);
+    if node.left_mesh() || node.dir.join("down").exists() {
+        return None;
+    }
+    if matches!(
+        node.check_channel(),
+        Err(goat2_mesh::pen::NodeError::OtherChannel { .. } | goat2_mesh::pen::NodeError::Read(..))
+    ) {
+        return None;
+    }
+    let allowed = goat2_host_mesh::phones::allowed_relays(node.channel);
+    if !goat2_host_core::push::config::pen_config_allows_default_relay(&node.dir, &allowed) {
+        return None;
+    }
+    allowed.into_iter().next()
+}
+
+/// Resolves this host's push relay configuration from `GOAT2_PUSH_RELAY_URL`, `push-relay.json`,
+/// or (when `allow_default` is true) the channel's primary dedicated Pen relay.
+pub fn push_relay_config(
+    data_dir: &Path,
+    allow_default: bool,
+) -> Option<goat2_host_core::push::config::PushRelayConfig> {
+    goat2_host_core::push::config::PushRelayConfig::load_with_default(data_dir, || {
+        allow_default
+            .then(|| default_push_relay_url(data_dir))
+            .flatten()
+    })
+}
+
+/// Re-validates push relay policy on every Doorbell delivery so runtime opt-outs, private-relay
+/// switches, `relaysOff`, `pen/down`, `pen/left`, or channel mismatches never leak credentials to
+/// a stale startup relay URL, while fresh-install sign-in works without restarting the host.
+struct GuardedPenCredentials {
+    data_dir: PathBuf,
+    pen_home: PathBuf,
+    allow_default: bool,
+    expected_base_url: String,
+    expected_account_override: Option<String>,
+}
+
+impl goat2_host_ports::push::doorbell::CredentialSource for GuardedPenCredentials {
+    fn load(
+        &self,
+    ) -> Result<
+        goat2_host_core::push::credentials::PushCredentials,
+        goat2_host_core::push::credentials::CredError,
+    > {
+        let Some(current) = push_relay_config(&self.data_dir, self.allow_default) else {
+            return Err(goat2_host_core::push::credentials::CredError::Read);
+        };
+        if current.base_url != self.expected_base_url
+            || current.account_override != self.expected_account_override
+        {
+            return Err(goat2_host_core::push::credentials::CredError::Read);
+        }
+        goat2_host_core::push::credentials::load(
+            &self.pen_home,
+            self.expected_account_override.as_deref(),
+        )
+    }
+}
+
+/// Builds the Doorbell's push relay route for `server.rs`. Real hosts (`allow_default == true`)
+/// arm the default relay with runtime policy re-validation; fake-engine test hosts stay isolated
+/// unless explicitly configured via `push-relay.json` or `GOAT2_PUSH_RELAY_URL`.
+pub fn push_relay_for_server(
+    data_dir: &Path,
+    allow_default: bool,
+) -> Option<goat2_host_ports::push::doorbell::Relay> {
+    let cfg = push_relay_config(data_dir, allow_default)?;
+    let creds = GuardedPenCredentials {
+        data_dir: data_dir.to_path_buf(),
+        pen_home: pen_node(data_dir).dir,
+        allow_default,
+        expected_base_url: cfg.base_url.clone(),
+        expected_account_override: cfg.account_override.clone(),
+    };
+    Some(goat2_host_ports::push::doorbell::Relay {
+        cfg,
+        creds: Arc::new(creds),
+    })
+}
+
+/// Where this machine's phones send push requests: the resolved push relay (explicit override or
+/// channel default) and the account of this node's entitlement. None until both exist.
 pub fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
-    let cfg = goat2_host_core::push::config::PushRelayConfig::load(data_dir)?;
+    let cfg = push_relay_config(data_dir, true)?;
     let credentials = goat2_host_core::push::credentials::load(
         &pen_node(data_dir).dir,
         cfg.account_override.as_deref(),

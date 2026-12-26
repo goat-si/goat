@@ -379,6 +379,40 @@
             "PhoneHello.push must advertise default relay when signed in without push-relay.json"
         );
 
+        // Opting out via push-relay.json suppresses PhoneHello.push on subsequent connections.
+        std::fs::write(data_dir.join("push-relay.json"), r#"{"enabled":false}"#).unwrap();
+        let (client_io_off, server_io_off) = tokio::io::duplex(1 << 16);
+        stream_tx
+            .send((
+                peer_io(Vec::new(), server_io_off),
+                ServiceClient {
+                    id: phone_id.into(),
+                    noise_pub: phone_key.into(),
+                    account_verified: false,
+                },
+            ))
+            .await
+            .unwrap();
+        let (mut ws_off, _) =
+            tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io_off)
+                .await
+                .expect("native phone reconnects after opt-out");
+        let second = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), ws_off.next())
+                .await
+                .expect("frame timeout")
+                .expect("stream open")
+                .expect("valid ws frame");
+            if let WsMsg::Text(text) = msg {
+                break serde_json::from_str::<serde_json::Value>(&text).unwrap();
+            }
+        };
+        assert_eq!(second["type"], "phone_hello");
+        assert!(
+            second.get("push").is_none() || second["push"].is_null(),
+            "opted-out host must omit PhoneHello.push: {second}"
+        );
+
         gate.close_all();
         server.abort();
     }
