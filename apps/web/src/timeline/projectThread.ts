@@ -51,6 +51,7 @@ import {
 // The timeline draws and finds in the host's folded turns from Goat2ThreadInput.foldedTurns and foldPages (Perf-R6a).
 export { hostFoldedTurnsByRunId, threadFindHistory } from "./messages-timeline/turnFolds.ts";
 import { decodeInto, type DecodeCache } from "./projectThreadDecode.ts";
+import { unloadedQuestionNotice } from "./unloadedQuestionNotice.ts";
 export { createDecodeCache, type DecodeCache } from "./projectThreadDecode.ts";
 
 export interface Goat2ThreadInput {
@@ -114,9 +115,6 @@ function attachmentMetadata(attachments: readonly ChatAttachment[]) {
 }
 
 type Encoded = EncodedTurnItem;
-
-/** Outcomes that stay an answer in the bot chat when their request is not loaded. */
-const TOLD_AS_ANSWER: ReadonlySet<string> = new Set(["answered", "decided", "accept", "acceptForSession", "acceptAlways"]);
 
 function base(threadId: string, id: string, runId: string | null, at: string, status: string, ordinal: number) {
   return {
@@ -549,15 +547,10 @@ export function projectGoat2Lines(
     inputId: string, runId: string | null, at: string, input: Parameters<typeof botInputNotice>[0],
     clientRequestId?: string,
   ) => {
-    let notice = botInputNotice(input);
-    if (!notice) return false;
+    const told = botInputNotice(input);
+    if (!told) return false;
     const requestId = clientRequestId?.startsWith("answer:") ? clientRequestId.slice("answer:".length) : null;
-    // The bot is told a declined question as an answer. Without the question no line says how it ended, so this one does.
-    // The host writes how it ended just before. When that is not loaded either, only its own word for it is left.
-    if (notice.kind === "answer" && requestId !== null && !asks.has(requestId)) {
-      const outcome = endedUnloaded.get(requestId);
-      if (outcome === undefined ? notice.summary === "decline" : !TOLD_AS_ANSWER.has(outcome)) notice = { kind: "closed" };
-    }
+    const notice = requestId === null || asks.has(requestId) ? told : unloadedQuestionNotice(told, endedUnloaded.get(requestId));
     if (notice.kind === "hidden") return true;
     // Another thread's own words keep their sender: the row shows who wrote them (CrossThreadRow.tsx), and the bot chat
     // keeps only the ones from another bot (botChatRows.ts).
@@ -909,9 +902,7 @@ export function projectGoat2Lines(
           a.entry["message"] = formatAskNotice(a.opened, line);
           a.endedUnanswered = line.outcome !== "answered" && line.outcome !== "decided";
           a.entry["updatedAt"] = line.at;
-        } else {
-          endedUnloaded.set(line.requestId, line.outcome);
-        }
+        } else endedUnloaded.set(line.requestId, line.outcome);
         break;
       }
       case "thread.changed": {

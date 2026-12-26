@@ -383,6 +383,19 @@ it.each([["accept", "Approved"], ["acceptForSession", "Approved for this session
   expect(text).not.toContain("Answered");
 });
 
+it("keeps an answer that is the word decline, in Bot chat", async () => {
+  const text = await botChatOf([
+    makeLine(1, at(1), { type: "request.opened", requestId: "ask_4", runId: null, itemId: null, kind: "question", origin: "agent", summary: "Accept or decline the offer?" } as never),
+    makeLine(2, at(2), { type: "request.resolved", requestId: "ask_4", outcome: "answered", text: "decline" } as never),
+    told(3, "ask_4", "Accept or decline the offer?", "decline"),
+    started(4, "r1", ["told-ask_4"]),
+    answer(5, "r1", "a1", "I go on."),
+    finished(6, "r1"),
+  ]);
+  expect(text).toContain("Answered · decline");
+  expect(text).not.toContain("Question closed");
+});
+
 // The page starts after the question. The host writes how it ended and what the bot is told together.
 it.each([
   ["declined", { outcome: "decline" }, "decline", "Question closed"],
