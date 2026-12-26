@@ -965,6 +965,7 @@ impl LiveFleetBackend {
 
     /// Resolves one probed runtime install's latest version and optional broken-shim diagnostic,
     /// then turns it into a [`RuntimeProbeSnapshot`].
+    // discipline-allow: suppression-reason internal helper bundles per-runtime probe inputs from probe_runtimes
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn build_probed_runtime_snapshot(
         &self,
