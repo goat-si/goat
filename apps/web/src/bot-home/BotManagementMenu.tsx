@@ -132,6 +132,7 @@ export function useBotManagementController({
   const connected = useHostSelector((state) => state.connection === "open", Object.is);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleteArchiveTarget, setDeleteArchiveTarget] = useState<DeleteTarget | null>(null);
+  const [deleteNeedsArchiveConfirmation, setDeleteNeedsArchiveConfirmation] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<ArchiveTarget | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -251,6 +252,7 @@ export function useBotManagementController({
       }
       setDeleteTarget(null);
       setDeleteArchiveTarget(null);
+      setDeleteNeedsArchiveConfirmation(false);
       setDeleteBusy(false);
       onDeleted(target.bot.botId, target.machine);
     } catch (error) {
@@ -283,6 +285,7 @@ export function useBotManagementController({
         onArchived?.(activeTarget.bot.botId, activeTarget.machine);
       }
       setDeleteArchiveTarget(null);
+      setDeleteNeedsArchiveConfirmation(false);
       setDeleteTarget({ ...activeTarget, archived: true });
       await finishDelete(activeTarget, !activeTarget.archived);
     } catch (error) {
@@ -305,17 +308,20 @@ export function useBotManagementController({
     const currentArchived = archiveState(current, client);
     if (current.name !== target.bot.name || currentArchived !== target.archived) {
       setDeleteTarget({ bot: current, machine: currentMachine, archived: currentArchived });
+      setDeleteNeedsArchiveConfirmation(target.archived && !currentArchived);
       setDeleteError(t("settings.bot.lifecycle.deleteFailed"));
       setDeleteBusy(false);
       return;
     }
     const activeTarget: DeleteTarget = { bot: current, machine: currentMachine, archived: currentArchived };
-    if (!activeTarget.archived && botIsBusy(current, client)) {
+    if (deleteNeedsArchiveConfirmation && !activeTarget.archived && botIsBusy(current, client)) {
+      setDeleteNeedsArchiveConfirmation(false);
       setDeleteTarget(null);
       setDeleteArchiveTarget(activeTarget);
       setDeleteBusy(false);
       return;
     }
+    setDeleteNeedsArchiveConfirmation(false);
     try {
       onArchiveStarted?.(activeTarget.bot.botId, activeTarget.machine);
       if (!activeTarget.archived) {
@@ -369,6 +375,7 @@ export function useBotManagementController({
         try {
           await ensureBotCatalog();
           setDeleteError(null);
+          setDeleteNeedsArchiveConfirmation(false);
           setDeleteTarget({ bot: target, machine, archived: archiveState(target, client) });
         } catch (error) {
           showFailure(copy.deleteFailed, error);
@@ -440,7 +447,7 @@ export function useBotManagementController({
       botName={deleteArchiveTarget.bot.name}
       busy={deleteBusy}
       error={deleteError}
-      onCancel={() => { if (!deleteBusy) { setDeleteArchiveTarget(null); setDeleteError(null); } }}
+      onCancel={() => { if (!deleteBusy) { setDeleteArchiveTarget(null); setDeleteNeedsArchiveConfirmation(false); setDeleteError(null); } }}
       onArchive={() => void archiveAndDelete(deleteArchiveTarget)}
     />
   ) : archiveTarget ? (
@@ -459,7 +466,7 @@ export function useBotManagementController({
       disabled={!connected || deleteBusy}
       error={deleteError}
       onTyping={() => setDeleteError(null)}
-      onCancel={() => { if (!deleteBusy) setDeleteTarget(null); }}
+      onCancel={() => { if (!deleteBusy) { setDeleteTarget(null); setDeleteNeedsArchiveConfirmation(false); } }}
       onDelete={() => void deleteBot(deleteTarget)}
     />
   ) : null;
