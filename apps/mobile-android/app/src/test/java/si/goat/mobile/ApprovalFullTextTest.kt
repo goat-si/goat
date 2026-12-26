@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +27,7 @@ import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.ThreadPageMerge
+import si.goat.mobile.core.rpc.ThreadPageState
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
@@ -39,6 +41,7 @@ import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.contextHasAll
 import si.goat.mobile.features.threads.hasLogGap
@@ -90,6 +93,8 @@ class ApprovalFullTextTest {
 
     private fun page(vararg lines: JSONObject, hasMore: Boolean = false) { pages.addLast(JSONArray(lines.toList()) to hasMore) }
     private var turnItem: JSONObject? = null
+    private fun parsed(vararg lines: JSONObject) =
+        LiveGoatCoreClientFeedParser.parseThreadPage(JSONObject().put("threadId", "thr-1").put("lines", JSONArray(lines.toList())).put("hasMore", true).toString())
 
     private fun client(): LiveGoatCoreClient {
         bridge.rpcResponder = { rpc ->
@@ -239,7 +244,6 @@ class ApprovalFullTextTest {
     /** The thread is read again, and the fresh page begins between the item and its request. */
     @Test
     fun aFreshPageKeepsTheTextThatWasShown() {
-        fun parsed(vararg lines: JSONObject) = LiveGoatCoreClientFeedParser.parseThreadPage(JSONObject().put("threadId", "thr-1").put("lines", JSONArray(lines.toList())).put("hasMore", true).toString())
         val shown = parsed(item(4), request(5)).items
         val fresh = parsed(request(5))
         val merged = ThreadPageMerge.items(fresh, shown, fresh.items.mapTo(HashSet()) { it.id }, "thr-1") { false }
@@ -742,9 +746,34 @@ class ApprovalFullTextTest {
         card(client) { assertOnlyTheNewer() }
     }
 
+    /** The page was written before the newer request, which came live while the page was on its way. Both rows have the id of the request. */
+    @Test
+    fun aLatePageDoesNotBringBackAnOlderRequestWithTheSameId() {
+        for (before in listOf(older, older + olderAnswer)) for (keepsOlder in listOf(false, true)) {
+            ThreadLogFactsStore.clearAllForTests()
+            val shown = parsed(item(6, run = "run-2"), request(7, run = "run-2")).items
+            val base = ThreadDetailSnapshot(threadId = thread, title = "", environmentName = "", modelLabel = "", isStreaming = false, items = shown)
+            val late = ThreadPageState.Arrival(isSaved = false, isStale = true, keepsOlder = keepsOlder, knownBefore = 3, isCardRunning = false, nowMs = 0)
+            val rows = ThreadPageState.of(parsed(*before), base, late, "thr-1").items.mapNotNull { it.approval }
+            assertEquals("answered: ${before.size > 2}, older rows stay: $keepsOlder", listOf(command to true), rows.map { it.request?.detail to it.isOpen })
+        }
+    }
+
+    /** Only the list of a checkpoint names the newer request, as when its own line is too large for a page. */
+    @Test
+    fun anOlderPageDoesNotBringBackAnOlderRequestWithTheSameId() {
+        val open = request(7, run = "run-2").put("item", item(6, run = "run-2").getJSONObject("item"))
+        page(line(9, "checkpoint").put("fold", JSONObject().put("openRequests", JSONArray().put(open))), hasMore = true)
+        page(*older)
+        val client = client()
+        scope.launch { client.loadOlderThreadHistory(thread) }
+        idle()
+        assertTrue("the older page was read", bridge.sentRpcs.count { it.method == "read_page" } > 1)
+        card(client) { assertOnlyTheNewer() }
+    }
+
     @Test
     fun aFreshPageTakesNoTextFromAnOlderRequestWithTheSameId() {
-        fun parsed(vararg lines: JSONObject) = LiveGoatCoreClientFeedParser.parseThreadPage(JSONObject().put("threadId", "thr-1").put("lines", JSONArray(lines.toList())).put("hasMore", true).toString())
         val shown = parsed(*older).items
         val fresh = parsed(request(7, run = "run-2"))
         val approval = ThreadPageMerge.items(fresh, shown, fresh.items.mapTo(HashSet()) { it.id }, "thr-1") { false }.mapNotNull { it.approval }.single()

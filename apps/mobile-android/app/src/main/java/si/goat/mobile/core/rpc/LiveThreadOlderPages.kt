@@ -195,7 +195,8 @@ internal class LiveThreadOlderPages(
         hasMore[key] = more
         threadFlows.getOrPut(key) { MutableStateFlow(defaultThreadSnapshot(key)) }.update { current ->
             val base = current ?: defaultThreadSnapshot(key)
-            val rows = ThreadPageMerge.withKnownAnswers(joined(base.items, items, newest), HostScopedThreadId.parse(key).threadId)
+            val threadId = HostScopedThreadId.parse(key).threadId
+            val rows = ThreadPageMerge.withKnownAnswers(joined(base.items, items, newest).withoutAskedAnew(threadId), threadId)
             base.copy(items = rows, runBoundaries = joinedRuns(base.runBoundaries, runs), hasMoreHistory = more, oldestSeq = oldest, gaps = base.gaps.without(oldest, before - 1))
         }
         true

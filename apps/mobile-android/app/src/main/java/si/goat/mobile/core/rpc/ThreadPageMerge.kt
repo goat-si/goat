@@ -28,6 +28,16 @@ internal object ThreadPageMerge {
         return rows
     }
 
+    /**
+     * The page without a request whose id a newer one has. The newer one is in the log, or its row in [shown] came live after the page was
+     * written. An answered request goes too: its row would take the place of the newer one.
+     */
+    fun withoutOlderRequests(page: ParsedThreadPage, shown: List<ThreadFeedItem>, threadId: String): ParsedThreadPage {
+        val live = shown.filter { (it.approval != null || it.ask != null) && (it.seq ?: 0L) > page.maxSeq }.associateBy { it.id }
+        val rows = page.items.withoutAskedAnew(threadId).filterNot { row -> live[row.id]?.isAnotherRequestThan(row) == true }
+        return if (rows.size == page.items.size) page else page.copy(items = rows)
+    }
+
     /** A page can begin between the item of an approval and its request. The text that a row showed already stays. */
     private fun withKnownText(page: List<ThreadFeedItem>, shown: List<ThreadFeedItem>): List<ThreadFeedItem> {
         if (page.none { it.approval?.request?.canLoadWhole == true }) return page
