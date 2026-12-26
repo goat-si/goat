@@ -101,7 +101,7 @@ struct GoatBotChatFeedItem: View {
             VStack(alignment: .leading, spacing: 6) {
                 GoatBotArtifactCard(artifact: artifact, viewModel: viewModel)
                 if position.showsTime {
-                    GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
+                    GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock).padding(.leading, 8)
                 }
             }
         case .htmlRender(let page):
