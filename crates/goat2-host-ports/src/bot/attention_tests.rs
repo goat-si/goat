@@ -201,6 +201,7 @@ fn serve_and_snapshot_use_thread_marks_without_scanning_disk() {
             .append(
                 &tid,
                 vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
+                    work: None,
                     stall: None,
                     run_id: None,
                     kind: goat2_contracts::NotifyKind::Result,

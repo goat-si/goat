@@ -421,6 +421,7 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
             .append(
                 &session_tid,
                 vec![LogEvent::UserNotified(UserNotified {
+                    work: None,
                     run_id: None,
                     kind: NotifyKind::Result,
                     text: format!("chunk-{i}-{big_text}"),
@@ -500,6 +501,7 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
         .append(
             &session_tid,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 run_id: None,
                 kind: NotifyKind::Result,
                 text: format!("legacy-extra-{big_text}"),
