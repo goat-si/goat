@@ -398,26 +398,62 @@ class Beta26LiveViewTest {
     }
 
     @Test
-    fun theThreadsCardClosesItsPageAndSaysWhenItCannot() {
-        var closes = 0
-        var refuse = true
+    fun theThreadsCardsCrossOnlyHidesItAndNeverClosesThePage() {
+        var hides = 0
         var opened = 0
         val card = Wave11FBrowserFloatCardModel("one", null, GoatRoute.ThreadBrowserPreview(GoatThreadRef("a", "t"), "one"))
         val live = RemoteBrowserUiState(RemoteBrowserControlState("t", RemoteBrowserSurface.BROWSER, "one"))
         val screen = Beta22TestScreen {
-            GoatNativeTheme { Wave11FBrowserFloatCard(card, live, onOpen = { opened++ }, onClose = { closes++; if (refuse) error("no") }) }
+            GoatNativeTheme { Wave11FBrowserFloatCard(card, live, onOpen = { opened++ }, onHide = { hides++ }) }
         }
         try {
             screen.settle()
-            assertEquals(48f to 48f, screen.sizesOf("browser-float-close").single())
-            screen.clickTag("browser-float-close")
-            assertTrue(screen.has(context.getString(R.string.b21_a14_close_tab_failed)))
-            refuse = false
-            screen.clickTag("browser-float-close")
-            assertFalse(screen.has(context.getString(R.string.b21_a14_close_tab_failed)))
-            assertEquals(2 to 0, closes to opened)
+            assertEquals(48f to 48f, screen.sizesOf("browser-float-hide").single())
+            assertTrue("it says it hides", screen.has(context.getString(R.string.hb_browser_hide_preview)))
+            assertFalse("it does not offer to close the tab", screen.has(context.getString(R.string.b21_a14_close_tab)))
+            screen.clickTag("browser-float-hide")
+            assertEquals(1 to 0, hides to opened)
         } finally {
             screen.close()
         }
+    }
+
+    @Test
+    fun liveViewAsksBeforeItClosesATabOnTheComputer() {
+        val page = Page()
+        val vm = RemoteBrowserViewModel(page, RemoteBrowserControlState("t", RemoteBrowserSurface.BROWSER, "one"))
+        vm.setCapabilities(phoneMayOperate = true, hostAdvertisesControl = true, hostAdvertisesStop = true)
+        vm.setLiveAccess(RemoteBrowserLiveAccess.CONTROL)
+        vm.onTabs(tabs("one", "two"), ownersReady = true)
+        vm.onFrame(picture())
+        val screen = Beta22TestScreen { GoatNativeTheme { RemoteBrowserScreen(vm) } }
+        try {
+            screen.settle()
+            val close = context.getString(R.string.b21_a14_close_tab)
+            val ask = context.getString(R.string.hb_browser_close_tab_title)
+            screen.click(context.getString(R.string.w11f_remote_tabs))
+            screen.click(close)
+            assertTrue("${screen.texts()}", screen.has(ask))
+            assertTrue("the menu alone closes nothing", page.closed.isEmpty())
+            screen.click(context.getString(R.string.action_cancel))
+            assertFalse(screen.has(ask))
+            assertTrue(page.closed.isEmpty())
+            screen.click(context.getString(R.string.w11f_remote_tabs))
+            screen.click(close)
+            screen.click(close)
+            screen.settleUntil { page.closed.isNotEmpty() }
+            assertEquals(listOf("one"), page.closed)
+        } finally {
+            screen.close()
+        }
+    }
+
+    @Test
+    fun liveViewWithoutControlAccessOffersNoClose() {
+        val vm = RemoteBrowserViewModel(Page(), RemoteBrowserControlState("t", RemoteBrowserSurface.BROWSER, "one"))
+        vm.setCapabilities(phoneMayOperate = true, hostAdvertisesControl = true, hostAdvertisesStop = true)
+        vm.setLiveAccess(RemoteBrowserLiveAccess.VIEW)
+        vm.onTabs(tabs("one"), ownersReady = true)
+        assertFalse(vm.uiState.value.canCloseTab)
     }
 }

@@ -60,6 +60,7 @@ import si.goat.mobile.features.threads.ThreadChildKindBadge
 import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.components.GoatSwipeActionRow
@@ -327,6 +328,8 @@ internal fun ThreadListV2PendingRow(
     val colors = GoatTheme.colors
     val draft = entry.draft
     var menuExpanded by remember(entry.key) { mutableStateOf(false) }
+    // A full swipe would throw the words away in one fling, so it asks first. The revealed button is already a second tap.
+    var confirmingDiscard by remember(entry.key) { mutableStateOf(false) }
     val deleteLabel = if (draft.isDraft) tr("Discard") else tr("Delete")
     val deleteSwipe = remember(onDiscardDraft, deleteLabel, draft.title) {
         onDiscardDraft?.let { discard ->
@@ -342,9 +345,22 @@ internal fun ThreadListV2PendingRow(
     }
     val onFullSwipeCommit = remember(onDiscardDraft) {
         {
-            onDiscardDraft?.invoke()
+            if (onDiscardDraft != null) confirmingDiscard = true
             Unit
         }
+    }
+    if (confirmingDiscard && onDiscardDraft != null) {
+        GoatConfirmDialog(
+            title = stringResource(if (draft.isDraft) R.string.hb_swipe_discard_draft_title else R.string.hb_swipe_delete_unsent_title),
+            message = stringResource(R.string.hb_swipe_discard_message),
+            confirmLabel = stringResource(if (draft.isDraft) R.string.hb_swipe_discard else R.string.hb_swipe_delete),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                confirmingDiscard = false
+                onDiscardDraft()
+            },
+            onDismiss = { confirmingDiscard = false },
+        )
     }
     val onRowClick = remember(swipeRevealed, onSwipeRevealedChange, onSelectDraft) {
         { if (swipeRevealed) onSwipeRevealedChange(false) else onSelectDraft() }

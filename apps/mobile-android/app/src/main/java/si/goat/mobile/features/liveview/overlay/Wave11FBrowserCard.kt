@@ -36,11 +36,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -59,10 +57,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -77,6 +77,24 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 /** Holds the card's own view model, so its picture feed ends with the card and never outlives a closed tab. */
 private class BrowserCardOwner : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
+}
+
+/**
+ * The browser cards a person hid with the card's ×, for as long as the app runs. Hiding is local: the tab stays open on its
+ * computer, the thread's browser chip still opens Live View, and closing the real tab is only offered there, behind a
+ * confirmation and live control access.
+ */
+internal object BrowserFloatHiddenCards {
+    private val hidden = MutableStateFlow<Set<String>>(emptySet())
+    val keys: StateFlow<Set<String>> = hidden.asStateFlow()
+
+    private fun key(threadKey: String, tabId: String) = "$threadKey\u0000$tabId"
+
+    fun hide(threadKey: String, tabId: String) = hidden.update { it + key(threadKey, tabId) }
+
+    fun isHidden(keys: Set<String>, threadKey: String, tabId: String): Boolean = key(threadKey, tabId) in keys
+
+    internal fun resetForTest() = hidden.update { emptySet() }
 }
 
 /**
@@ -115,7 +133,8 @@ internal fun watchBrowserTab(surfaces: Wave11FThreadSurfaces, tabId: String): Re
 
 /**
  * The thread's browser card (RN Goat2FloatCard, ThreadBrowserFloat.tsx:102-140): the tab's live picture over a label with the
- * machine; a tap opens the full view. The host never sends page titles or addresses (preview_frames.rs:10), so none show.
+ * machine; a tap opens the full view. The host never sends page titles or addresses (preview_frames.rs:10), so none show. Its ×
+ * only hides the card on this phone ([onHide]); it never closes the page on the computer, where an agent may still use it.
  */
 @Composable
 internal fun Wave11FBrowserFloatCard(
@@ -123,12 +142,9 @@ internal fun Wave11FBrowserFloatCard(
     live: RemoteBrowserUiState?,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Closes the page on its computer, and throws what the computer says when it refuses. */
-    onClose: (suspend () -> Unit)? = null,
+    /** Hides this card for the session. The tab on the computer is left alone. */
+    onHide: (() -> Unit)? = null,
 ) {
-    val scope = rememberCoroutineScope()
-    var closing by remember(card.tabId) { mutableStateOf(false) }
-    var closeFailed by remember(card.tabId) { mutableStateOf(false) }
     val colors = GoatTheme.colors
     val openLabel = stringResource(R.string.w11f_mount_open_live_view)
     val subtitle = formatBrowserFloatSubtitle(stringResource(R.string.w11f_mount_in_goat_browser), card.machine)
@@ -143,7 +159,6 @@ internal fun Wave11FBrowserFloatCard(
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = modifier
             .width(BROWSER_FLOAT_WIDTH_DP.dp)
-            .alpha(if (closing) 0.5f else 1f)
             .semantics {
                 contentDescription = openLabel
                 stateDescription = status
@@ -158,7 +173,7 @@ internal fun Wave11FBrowserFloatCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = GoatTokens.MinTouchTarget)
-                    .padding(start = 12.dp, end = if (onClose == null) 12.dp else 0.dp),
+                    .padding(start = 12.dp, end = if (onHide == null) 12.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -178,37 +193,22 @@ internal fun Wave11FBrowserFloatCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (closeFailed) stringResource(R.string.b21_a14_close_tab_failed) else subtitle,
+                        text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (closeFailed) colors.danger else colors.foregroundMuted,
+                        color = colors.foregroundMuted,
                         // RN wraps the machine name (flex-wrap) instead of cutting it.
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (onClose != null) {
+                if (onHide != null) {
                     IconButton(
-                        enabled = !closing,
-                        onClick = {
-                            closing = true
-                            closeFailed = false
-                            scope.launch {
-                                try {
-                                    onClose()
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    closeFailed = true
-                                } finally {
-                                    closing = false
-                                }
-                            }
-                        },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget).testTag("browser-float-close"),
+                        onClick = onHide,
+                        modifier = Modifier.size(GoatTokens.MinTouchTarget).testTag("browser-float-hide"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.b21_a14_close_tab),
+                            contentDescription = stringResource(R.string.hb_browser_hide_preview),
                             tint = colors.foregroundMuted,
                             modifier = Modifier.size(18.dp),
                         )

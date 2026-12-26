@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -29,6 +31,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -45,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -74,6 +78,11 @@ internal fun edgePillBottomOffset(navigationBarInset: Dp, fabSize: Dp = EdgePill
 private val EdgePillCompactWaveformWidth = 34.dp
 private const val EdgePillCompactWaveformBars = 8
 private val EdgePillShape = RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp)
+
+/** Added on both sides of the hairline between the expanded pill's × and its "Recording" collapse target. */
+private val EdgePillCancelGap = 4.dp
+internal const val EDGE_PILL_CANCEL_TAG = "edge-dictation-cancel"
+internal const val EDGE_PILL_COLLAPSE_TAG = "edge-dictation-collapse"
 
 val LocalGlobalVoiceInputRegistry = staticCompositionLocalOf { GlobalVoiceInputRegistry.Default }
 
@@ -337,11 +346,22 @@ private fun ExpandedEdgeDictationContent(
             variant = VoiceButtonVariant.PLAIN,
             visualSize = 30.dp,
             iconSizeOverride = 16.dp,
+            modifier = Modifier.testTag(EDGE_PILL_CANCEL_TAG),
         )
+        // The × throws the dictation away and its 48dp target reaches past the drawn glyph, so a hairline marks where it
+        // ends and a gap keeps a tap meant for "Recording" (collapse) from landing on it.
+        Spacer(Modifier.width(EdgePillCancelGap))
+        VerticalDivider(
+            thickness = GoatTokens.BorderWidth,
+            color = colors.border,
+            modifier = Modifier.height(20.dp),
+        )
+        Spacer(Modifier.width(EdgePillCancelGap))
         Row(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = GoatTokens.MinTouchTarget)
+                .testTag(EDGE_PILL_COLLAPSE_TAG)
                 .semantics(mergeDescendants = true) {
                     contentDescription = expandedLabel
                     if (state.phase != VoicePhase.RECORDING) {

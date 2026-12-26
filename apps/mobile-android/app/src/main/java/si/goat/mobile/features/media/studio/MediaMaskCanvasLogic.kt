@@ -50,10 +50,18 @@ data class MediaMaskCanvasState(
     val activeStroke: MediaMaskStroke? = null,
     val tool: MediaMaskTool = MediaMaskTool.BRUSH,
     val brush: MediaMaskBrushSize = MediaMaskBrushSize.MEDIUM,
+    /**
+     * The stroke lists Clear removed, newest last. Everything painted after a Clear is newer than it, so Undo takes those
+     * strokes back first and then brings the cleared ones back: Clear is one more step Undo can reverse.
+     */
+    val clearedStrokes: List<List<MediaMaskStroke>> = emptyList(),
 ) {
-    val canUndo: Boolean get() = strokes.isNotEmpty()
+    val canUndo: Boolean get() = strokes.isNotEmpty() || clearedStrokes.isNotEmpty()
     val canClear: Boolean get() = strokes.isNotEmpty() || activeStroke != null
     val hasEffectiveMask: Boolean get() = strokes.any { it.tool == MediaMaskTool.BRUSH && it.points.isNotEmpty() }
+
+    /** True while closing would lose work: painted strokes, one being painted, or a Clear that Undo could still reverse. */
+    val hasUnsavedStrokes: Boolean get() = strokes.isNotEmpty() || activeStroke != null || clearedStrokes.isNotEmpty()
 
     val allVisibleStrokes: List<MediaMaskStroke>
         get() = if (activeStroke != null) strokes + activeStroke else strokes
@@ -84,11 +92,22 @@ data class MediaMaskCanvasState(
     fun cancelActiveStroke(): MediaMaskCanvasState =
         if (activeStroke == null) this else copy(activeStroke = null)
 
-    fun undo(): MediaMaskCanvasState =
-        if (strokes.isEmpty()) this else copy(strokes = strokes.dropLast(1), activeStroke = null)
+    fun undo(): MediaMaskCanvasState = when {
+        strokes.isNotEmpty() -> copy(strokes = strokes.dropLast(1), activeStroke = null)
+        clearedStrokes.isNotEmpty() -> copy(strokes = clearedStrokes.last(), clearedStrokes = clearedStrokes.dropLast(1), activeStroke = null)
+        else -> this
+    }
 
     fun clear(): MediaMaskCanvasState =
-        if (!canClear) this else copy(strokes = emptyList(), activeStroke = null)
+        if (!canClear) {
+            this
+        } else {
+            copy(
+                strokes = emptyList(),
+                activeStroke = null,
+                clearedStrokes = if (strokes.isEmpty()) clearedStrokes else clearedStrokes + listOf(strokes),
+            )
+        }
 
     private fun clampPoint(x: Float, y: Float): MediaMaskPoint =
         MediaMaskPoint(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
@@ -220,4 +239,16 @@ internal object MediaMaskStrings {
 
     fun uploadFailed(locale: Locale = Locale.getDefault()): String =
         if (isKo(locale)) "마스크를 업로드하지 못했습니다. 다시 시도하세요." else "Could not upload mask. Please try again."
+
+    fun discardTitle(locale: Locale = Locale.getDefault()): String =
+        if (isKo(locale)) "마스크를 버릴까요?" else "Discard this mask?"
+
+    fun discardMessage(locale: Locale = Locale.getDefault()): String =
+        if (isKo(locale)) "칠한 영역은 저장되지 않았으며 사라집니다." else "What you painted is not saved and will be lost."
+
+    fun discard(locale: Locale = Locale.getDefault()): String =
+        if (isKo(locale)) "버리기" else "Discard"
+
+    fun keepEditing(locale: Locale = Locale.getDefault()): String =
+        if (isKo(locale)) "계속 편집" else "Keep editing"
 }
