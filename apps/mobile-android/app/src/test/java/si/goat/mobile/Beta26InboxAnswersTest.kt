@@ -343,6 +343,14 @@ class Beta26InboxAnswersTest {
         assertTrue("Now it can be read", canAllow() && !pc.item().isTextCut)
     }
 
+    /** Also when the thread was read: the summary and the explanation are whole, and the command is not. */
+    @Test
+    fun a3_aCommandWithoutItsMiddleCannotBeAllowed() = runTest {
+        val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "tar cf a\n… [70000 bytes left out] …\nrm -r build").put("context", "The build folder is stale."))
+        assertEquals("req-1" to true, pc.item().requestId to pc.item().isTextCut)
+        assertEquals(listOf("decline"), pc.item().approvalOptions?.map { it.decision })
+    }
+
     @Test
     fun a3_afterAnAnswerTheNextRequestDoesNotSlideUnderTheFinger() = runTest {
         val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "ls", seq = 5), approval("req-2", "Run a command", "rm -r build", seq = 6))

@@ -166,6 +166,26 @@ class ApprovalFullTextSurfacesTest {
         workerCard(now()) { assertTrue("${texts()}", has(CUT) && has("Decline") && texts().none { it.startsWith("Allow") }) }
     }
 
+    /** Title and explanation are whole, so only the command itself can say that a part is missing. */
+    @Test
+    fun aCutCommandUnderAWholeTitleOffersNothingToAllow() = runTest {
+        val why = "The disk is full."
+        val atTheLimit = "echo ".repeat(900).take(4_000).trimEnd().padEnd(4_000, 'x')
+        val start = command.take(200).trimEnd().padEnd(200, 'x')
+        val cut = listOf(
+            "its middle was left out" to listed(command.take(60) + "\n… [70000 bytes left out] …\n" + command.takeLast(60), title = "Run a command", context = why),
+            "the list ends at 4,000 characters" to listed(atTheLimit, title = "Run a command", context = why),
+            "the command is only the title" to listed(start, title = start, context = why),
+        )
+        for ((reason, row) in cut) {
+            assertNull(reason, row.second.notificationRequestKind())
+            assertEquals(reason, listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(row.second))
+            card(row.first, focus = true) { assertTrue("$reason: ${texts()}", has(CUT) && has("Decline") && texts().none { it.startsWith("Allow") }) }
+        }
+        val whole = listed(atTheLimit.dropLast(1), title = "Run a command", context = why).second
+        assertEquals("one character less is whole", NotificationRequestKind.APPROVAL, whole.notificationRequestKind())
+    }
+
     /** On the real card in the parent thread. No computer sends whether a request can still be answered, so the text alone has to decide. */
     @Test
     fun theCardOfAWorkerOffersNothingToAllowForACutText() = runTest {

@@ -392,11 +392,9 @@ internal class LiveGoatCoreClientThreadFrames(
                     if (items === current.items && current.pendingResends == foldProj.pendingResends &&
                         current.pendingApprovals == foldProj.pendingApprovals &&
                         current.pendingUserInputs == foldProj.pendingUserInputs &&
-                        current.outbox == mergedOutbox &&
-                        current.hasMoreHistory == nextHasMore
+                        current.outbox == mergedOutbox && current.hasMoreHistory == nextHasMore
                     ) current else current.copy(
-                        items = items,
-                        pendingResends = foldProj.pendingResends,
+                        items = items, pendingResends = foldProj.pendingResends,
                         pendingApprovals = foldProj.pendingApprovals,
                         pendingUserInputs = foldProj.pendingUserInputs,
                         outbox = mergedOutbox,

@@ -37,6 +37,8 @@ import si.goat.mobile.features.bots.work.ChatApprovalAnswer
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.settings.M4CBiometricAuthorizer
+import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.contextHasAll
 import si.goat.mobile.features.threads.detail.ThreadFeedController
@@ -512,10 +514,13 @@ class ApprovalFullTextTest {
         val shown = client.observeThread(thread).value!!.openApprovals().single()
         assertEquals(TypedApprovalAnswer.NeedsTap, runBlocking { ThreadTypedApproval.answer(client, thread, "yes", shown) { true } })
         val card = LiveGoatBotFullSupport.findOpenApproval(thread, "req-1", client.runtime)!!
-        val sender = BotTypedChatApprovalSender(client as LiveViewHostRpc, client as ThreadExtendedActionsClient, "env-1", null)
+        var checks = 0
+        // It agrees to everything, so only the cut text can refuse.
+        val sender = BotTypedChatApprovalSender(client as LiveViewHostRpc, client as ThreadExtendedActionsClient, "env-1", M4CBiometricAuthorizer { checks++; M4CBiometricOutcome.Authorized })
         var said = ""
         assertEquals(ChatApprovalAnswer.REFUSED, runBlocking { sender.answer("thr-1", "yes", card, { true }) { said = it } })
         assertEquals("Tap the card to answer it.", said)
+        assertEquals(0, checks)
         assertTrue(bridge.sentRpcs.none { it.method == "send_chat_approval" })
         // The composer does not even ask when it cannot reach the computer of the bot, as with one behind another machine.
         for (one in listOf(sender, null)) for (word in listOf("yes", "승인", "Yes.")) {
@@ -529,6 +534,30 @@ class ApprovalFullTextTest {
             assertEquals(CUT, viewModel.uiState.value.actionErrorMessage)
         }
         assertTrue(bridge.sentRpcs.none { it.method in setOf("send_chat_approval", "resolve_request", "send_input") })
+    }
+
+    /** The same way with the whole command, so the test above refuses for no other reason. */
+    @Test
+    fun aTypedYesAllowsWhatIsWhole() {
+        page(item(1), request(2))
+        val client = client()
+        val card = LiveGoatBotFullSupport.findOpenApproval(thread, "req-1", client.runtime)!!
+        val sender = BotTypedChatApprovalSender(client as LiveViewHostRpc, client as ThreadExtendedActionsClient, "env-1", M4CBiometricAuthorizer { M4CBiometricOutcome.Authorized })
+        assertEquals(ChatApprovalAnswer.SENT, runBlocking { sender.answer("thr-1", "yes", card, { true }) {} })
+        assertEquals(1, bridge.sentRpcs.count { it.method == "send_chat_approval" })
+    }
+
+    /** The item is logged in front of its request. Its id is the engine's own, and the computer takes no answer for that. */
+    @Test
+    fun anItemAloneIsNoOpenRequest() {
+        page(item(1))
+        val client = client()
+        assertEquals(emptyList<String>(), client.observeThread(thread).value!!.openApprovals().map { it.requestId })
+        assertEquals(null, LiveGoatBotFullSupport.findOpenApproval(thread, "codex:3:1", client.runtime))
+        card(client) { assertFalse("${texts()}", has("Yes, run it") || has("No")) }
+        live(request(2))
+        assertEquals(listOf("req-1"), client.observeThread(thread).value!!.openApprovals().map { it.requestId })
+        card(client) { assertWhole() }
     }
 
     private fun botChat(verify: Beta25TestScreen.() -> Unit) {
