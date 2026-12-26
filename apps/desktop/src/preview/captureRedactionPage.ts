@@ -387,7 +387,7 @@ export function captureRedactionPage(
   };
   const observer = new MutationObserver(onMutations);
   const observed: MutationObserverInit = {
-    subtree: true, childList: true, characterData: true, attributes: true,
+    subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: !isLive,
     attributeFilter: ["value", "type", "autocomplete", "name", "id", "aria-label", "placeholder", "title", "multiple", "size", "style", "class", "hidden", "open", "popover", "contenteditable"],
   };
   const onInput = (event: Event) => {

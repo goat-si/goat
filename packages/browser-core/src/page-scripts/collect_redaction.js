@@ -74,7 +74,7 @@
       const sx = r.width / fullWidth, sy = r.height / fullHeight;
       if (!(sx > 0) || !(sy > 0) || !Number.isFinite(sx) || !Number.isFinite(sy)) return null;
       // A closed shadow root or an SVG may draw the frame through elements not seen here, which may also turn it.
-      if (Math.abs(sx / knownX - 1) > 0.02 || Math.abs(sy / knownY - 1) > 0.02) return null;
+      if (Math.abs(r.width - fullWidth * knownX) >= 1 || Math.abs(r.height - fullHeight * knownY) >= 1) return null;
       const inside = frame.contentWindow;
       if ((Math.abs(sx - 1) > 1e-3 || Math.abs(sy - 1) > 1e-3) && (Math.abs(inside.innerWidth - width) > 1 || Math.abs(inside.innerHeight - height) > 1)) return null;
       return {left:r.left + edges.left * sx, top:r.top + edges.top * sy, width:width * sx, height:height * sy, sx, sy};

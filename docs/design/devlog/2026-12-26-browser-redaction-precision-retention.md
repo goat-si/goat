@@ -53,9 +53,10 @@ Linux, real Chrome.
 - An independent review of the first commit found two leaks that the baseline did not have. A password that was set, copied
   and cleared in one step before the decision was shown, and headless showed filled "private comment" fields. Four new
   desktop cases fail on that commit and pass now. The two Korean words are secret labels again.
-- A second review found that a copied form token was shown, and that headless put masks in the wrong place for an iframe
-  that hangs out of a rotated closed component. Both are fixed: headless now masks a frame whole when its measured scale is not
-  the one its ancestors explain.
+- A second and a third review found four more, all fixed with a test that fails without the fix: a copied form token, a
+  password copied to a second place just after the decision, text drawn as dots for one step, and in headless an iframe
+  that hangs out of a closed component which turns it. Headless now masks a frame whole when its size is not the one its
+  ancestors explain, to the pixel.
 - Desktop: password fields in scaled, zoomed and nested scaled iframes are covered to the last pixel. Rotated and mirrored
   ones are refused. On the baseline a part of the field showed in the five scaled cases, and the other two were accepted.
 - Headless: the same scaled cases, five other transforms that stay hidden whole, and clean canvas pages without any mask.
@@ -68,9 +69,12 @@ The pull request lists the results on its final commit.
 - A page with a closed sign-in dialog that changes at every frame is still refused on the desktop, as on the baseline.
 - A value that is set, copied to visible text and cleared in one step leaves no trace. After the decision the baseline
   accepts such a copy from any field that is not drawn, a password field too (observed on the baseline), and so does this
-  change. Before the decision the baseline masked every change. This change still does so beside a secret field. A copy
-  from a field that is not a secret one, or of text drawn as dots only within that step, is now judged by its own text, as
-  it is after the decision. Next step: note values as they are set, which needs a hook in the page.
+  change. Before the decision the baseline masked every change. This change still does so beside a secret field that is not
+  drawn, and where a style or a stylesheet may have drawn text as dots. A copy from a field that no rule calls secret is
+  judged by its own text, as it is after the decision. A rule that a script adds to a stylesheet and removes in the same
+  step is not seen. Next step: note values as they are set, which needs a hook in the page.
+- A page with a stylesheet of another site that cannot be read, and that changes a class and a text in one step at every
+  frame, is still refused, as on the baseline.
 - A same-site iframe that hangs out of a closed component which turns it without changing its size is not noticed in
   headless, as on the baseline.
 - A page with an iframe of another site that changes text before it is read is still masked and then refused if it keeps

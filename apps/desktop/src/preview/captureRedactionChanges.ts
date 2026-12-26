@@ -102,6 +102,8 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const MAX_EARLY = 20_000, MAX_TAKEN_OUT = 2_048, MAX_LOOKED_AT = 20_000;
   /** Changes from before the decision: held until main decides, then kept while they count as harmless. */
   let held: MutationRecord[] = [], kept: MutationRecord[] | null = null, keptTexts = 0, deciding = true;
+  /** A change since the decision showed a text that is only noted with the kept ones. */
+  let repeated = false, reading = false;
   const keptOut = new Set<Element>();
   /** Fields of other frames that held a value: their own helper may come too late to see it go. */
   const elsewhere = new Set<Element>();
@@ -114,7 +116,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const valueIsNoted = (el: Element): boolean =>
     el instanceof HTMLInputElement && ["range", "radio", "checkbox", "color", "submit", "button", "reset"].includes(el.type);
   const noteOnce = (key: string): boolean => {
-    if (seen.has(key)) return false;
+    if (seen.has(key)) { if (kept !== null && !reading) repeated = true; return false; }
     used += key.length;
     if (used > MAX_CHANGED_CHARS) { judged = false; return false; }
     seen.add(key);
@@ -268,6 +270,25 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const lookForDots = (): void => {
     try { disguised ||= [document, ...knownRoots].some((root) => (root === document || (root as ShadowRoot).host.isConnected) && drawnAsDots(root)); } catch { disguised = true; }
   };
+  /** Whether a stylesheet draws text as dots: "maybe" when one cannot be read. */
+  const sheetsDrawDots = (): "no" | "maybe" | "yes" => {
+    let answer: "no" | "maybe" = "no";
+    const look = (sheet: CSSStyleSheet | null): boolean => {
+      try {
+        if (!sheet) throw new Error("not loaded");
+        return [...sheet.cssRules].some((rule) => (rule instanceof CSSImportRule ? look(rule.styleSheet) : rule.cssText.includes("text-security")));
+      } catch { answer = "maybe"; return false; }
+    };
+    const found = [document, ...knownRoots].some((root) => [...root.styleSheets, ...root.adoptedStyleSheets].some(look));
+    return found ? "yes" : answer;
+  };
+  /** Text that was drawn as dots only within one step: its style is plain again when the change is noted. */
+  const mayHaveDrawnDots = (records: ReadonlyArray<MutationRecord>, matter: ReadonlyArray<MutationRecord>): boolean => {
+    if (matter.every((record) => record.type === "attributes")) return false;
+    if (records.some((record) => record.attributeName === "style" && (record.oldValue ?? "").includes("text-security"))) return true;
+    const drawn = sheetsDrawDots();
+    return drawn === "yes" || (drawn === "maybe" && records.some((record) => record.type === "attributes" && record.attributeName !== "style"));
+  };
   const couldTakeSecret = (): boolean => page.allFields().some((el) => page.hiddenEmptyShown.has(el) || (!shownElements.has(el) && !holdsNoText(el)));
   const seeFields = (root: Document | ShadowRoot): void => {
     for (const el of root.querySelectorAll(page.FIELDS)) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el);
@@ -308,6 +329,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     return judged;
   };
   const readAgain = (): void => {
+    reading = true;
     try {
       judged = true;
       const blocks = new Set<Node>();
@@ -315,6 +337,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
       for (const [el, before] of described) if (shownElements.has(el) && describe(el) !== before) noteField(el);
       if (!judged) hidden = true;
     } catch { hidden = true; }
+    reading = false;
   };
   const hides = (): boolean => (hidden ||=
     page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 || page.allFields().some((el) => !shownElements.has(el) && !drawsNothing(el) && !holdsNoText(el)));
@@ -353,6 +376,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
       if (reading) lookElsewhere(false);
       // An element that came and went in one step: how it was drawn is not known.
       if (matter.some(({ addedNodes }) => [...addedNodes].some((node) => node.nodeType === Node.ELEMENT_NODE && !node.isConnected))) return giveUp();
+      try { if (mayHaveDrawnDots(records, matter)) return giveUp(); } catch { return giveUp(); }
       if (held.length > MAX_EARLY || disguised || (reading && unread)) return giveUp();
       const before = changed.texts.length;
       if (!note(matter) || changed.texts.slice(before).some((text) => text.maskedByCss === true)) return giveUp();
@@ -377,7 +401,8 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     dropEarly: () => {
       const records = kept ?? [];
       kept = null; hidden = true;
-      changed.texts.splice(0, keptTexts);
+      // The masks cover only the early changes. What a later one repeated stays noted, so the capture is refused.
+      if (!repeated) changed.texts.splice(0, keptTexts);
       keptOut.clear();
       return records;
     },
