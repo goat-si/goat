@@ -852,13 +852,22 @@ export function createLiveReleaseGatePorts(input: {
   readonly releasesRepo: string;
   readonly cwd?: string;
   readonly trustedPublicKeyFile?: string;
+  readonly trustedMldsa65PublicKeyFile?: string;
 }): ReleaseGatePorts {
   const cwd = input.cwd ?? NodeProcess.cwd();
   const trustedPublicKeyFile = input.trustedPublicKeyFile ?? NodePath.join(cwd, "apps/desktop/resources/release-public-key.pem");
-  let trustedPublicKeyPem: string | undefined;
+  let trustedPublicKeyPem: string | undefined = NodeProcess.env.GOAT2_RELEASE_PUBLIC_KEY?.trim() || undefined;
   const loadTrustedPublicKey = (): string => {
     trustedPublicKeyPem ??= NodeFS.readFileSync(trustedPublicKeyFile, "utf8");
     return trustedPublicKeyPem;
+  };
+  const trustedMldsa65PublicKeyFile = input.trustedMldsa65PublicKeyFile ?? NodePath.join(cwd, "crates/goat2-host-service/src/update/release-mldsa65-public-key.pem");
+  let trustedMldsa65PublicKeyPem: string | undefined;
+  const loadTrustedMldsa65PublicKey = (): string | undefined => {
+    if (trustedMldsa65PublicKeyPem !== undefined) return trustedMldsa65PublicKeyPem;
+    if (!NodeFS.existsSync(trustedMldsa65PublicKeyFile)) return undefined;
+    trustedMldsa65PublicKeyPem = NodeFS.readFileSync(trustedMldsa65PublicKeyFile, "utf8");
+    return trustedMldsa65PublicKeyPem;
   };
   return {
     resolveCommit: async (ref: string) => {
@@ -931,10 +940,12 @@ export function createLiveReleaseGatePorts(input: {
     },
     verifyPromotedNightly: async (tag: string) => {
       const raw = ghApiJson(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`, cwd);
-      const release = mapGitHubPromotedNightlyRelease(raw);
+      const release = mapGitHubPromotedNightlyRelease(raw, input.releasesRepo);
       return verifyPromotedNightly({
         release,
         trustedPublicKeyPem: loadTrustedPublicKey(),
+        trustedMldsa65PublicKeyPem: loadTrustedMldsa65PublicKey(),
+        requireMldsa65: loadTrustedMldsa65PublicKey() !== undefined,
         downloadAsset: async (asset) => {
           const response = await fetch(asset.browserDownloadUrl, {
             headers: { Accept: "application/octet-stream", "User-Agent": "goat2-release-nightly-verifier" },

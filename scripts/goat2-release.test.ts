@@ -80,7 +80,7 @@ function makePassingPorts(overrides: Partial<ReleaseGatePorts> = {}): {
         prerelease: true,
         assets: [],
       },
-      verified: {} as VerifiedPromotedNightly["verified"],
+      verifiedAssetDigests: new Map(),
       files: new Map(),
     }),
     listExistingTags: async () => ["goat2-v0.1.0-nightly.20261203.1"],
@@ -368,6 +368,23 @@ NodeTest.test("validateReleaseGates and planReleaseCut enforce all stable promot
   await NodeAssert.rejects(
     () => planReleaseCut(makeInput({ channel: "stable" }), unverifiedAutoNightly.ports),
     /requires a release verifier that checks the Nightly manifest and signed SHA256SUMS/,
+  );
+
+  const mismatchedVerifiedNightly = makePassingPorts({
+    verifyPromotedNightly: async (tag) => ({
+      tagName: tag,
+      baseVersion: "0.1.0",
+      shortSha: SHORT_SHA,
+      commit: "f".repeat(40),
+      manifestName: "fixture.json",
+      release: {} as VerifiedPromotedNightly["release"],
+      verifiedAssetDigests: new Map(),
+      files: new Map(),
+    }),
+  });
+  await NodeAssert.rejects(
+    () => planReleaseCut(makeInput({ channel: "stable" }), mismatchedVerifiedNightly.ports),
+    /binds to .* expected Stable commit/,
   );
 });
 

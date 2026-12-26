@@ -94,12 +94,11 @@ NodeTest.test("promoted Nightly verification rejects a tampered signature or che
   );
 
   const tamperedAsset = new Map(fixture.files);
-  const desktopAsset = [...tamperedAsset.keys()].find((name) => name.endsWith("darwin-arm64.dmg"));
-  NodeAssert.ok(desktopAsset);
-  const originalDesktop = tamperedAsset.get(desktopAsset) as Uint8Array;
-  const forgedDesktop = new Uint8Array(originalDesktop);
-  forgedDesktop[0] = forgedDesktop[0] === 0 ? 1 : 0;
-  tamperedAsset.set(desktopAsset, forgedDesktop);
+  const webAsset = `goat2-web-dist-${TEST_SHA.slice(0, 12)}.tar.gz`;
+  const originalWeb = tamperedAsset.get(webAsset) as Uint8Array;
+  const forgedWeb = new Uint8Array(originalWeb);
+  forgedWeb[0] = forgedWeb[0] === 0 ? 1 : 0;
+  tamperedAsset.set(webAsset, forgedWeb);
   await NodeAssert.rejects(
     () => verifyPromotedNightly({
       release: fixture.release,
@@ -107,6 +106,30 @@ NodeTest.test("promoted Nightly verification rejects a tampered signature or che
       downloadAsset: async (asset) => tamperedAsset.get(asset.name) ?? new Uint8Array(),
     }),
     /SHA-256 mismatch/,
+  );
+});
+
+NodeTest.test("promoted Nightly metadata rejects manifest and release-key tampering", async () => {
+  const fixture = await makeVerifiedFixture();
+  const shortSha = TEST_SHA.slice(0, 12);
+  const manifestName = `goat2-release-manifest-nightly-0.1.0-nightly.20261226.1-${shortSha}.json`;
+  const metadata = {
+    manifest: fixture.files.get(manifestName) as Uint8Array,
+    sums: fixture.files.get("SHA256SUMS") as Uint8Array,
+    signature: fixture.files.get("SHA256SUMS.sig") as Uint8Array,
+    releasePublicKey: fixture.files.get("release-public-key.pem") as Uint8Array,
+  };
+  const forgedManifestValue = JSON.parse(Buffer.from(metadata.manifest).toString("utf8")) as Record<string, unknown>;
+  forgedManifestValue.commit = "f".repeat(40);
+  const forgedManifest = Buffer.from(`${JSON.stringify(forgedManifestValue, null, 2)}\n`, "utf8");
+  await NodeAssert.throws(
+    () => resolvePromotedNightlyMetadata(fixture.release, fixture.keys.ed25519PublicPem, { ...metadata, manifest: forgedManifest }),
+    /does not match its SHA256SUMS digest/,
+  );
+  const otherKeys = generateReleaseKeypairs();
+  await NodeAssert.throws(
+    () => resolvePromotedNightlyMetadata(fixture.release, otherKeys.ed25519PublicPem, metadata),
+    /SHA256SUMS\.sig failed|release-public-key\.pem differs/,
   );
 });
 
@@ -124,5 +147,34 @@ NodeTest.test("verified channel-safe web dist is reusable, while an older Nightl
 
   const withoutWeb = await makeVerifiedFixture(false);
   NodeAssert.equal(withoutWeb.verified.webDistAssetName, undefined);
+});
+
+NodeTest.test("ML-DSA-65 signatures verify when the trusted key is present and are required when policy enables them", async () => {
+  const keys = generateReleaseKeypairs();
+  const bundle = buildMockReleaseBundle({
+    tag: TEST_TAG,
+    version: "0.1.0-nightly.20261226.1",
+    channel: "nightly",
+    sha: TEST_SHA,
+    builtAt: "2026-12-26T00:00:00.000Z",
+    serial: 101,
+    keys,
+    includeMldsa65: true,
+    includeChannelSafeWebDist: true,
+  });
+  const release = makeRelease(bundle);
+  const files = copyFiles(bundle);
+  const base = {
+    release,
+    trustedPublicKeyPem: keys.ed25519PublicPem,
+    trustedMldsa65PublicKeyPem: keys.mldsa65PublicPem,
+    requireMldsa65: true,
+    downloadAsset: async (asset: { readonly name: string }) => files.get(asset.name) as Uint8Array,
+  };
+  await NodeAssert.doesNotReject(() => verifyPromotedNightly(base));
+  await NodeAssert.rejects(
+    () => verifyPromotedNightly({ ...base, trustedMldsa65PublicKeyPem: undefined }),
+    /ML-DSA-65 key|ML-DSA-65 verification/,
+  );
 });
 
