@@ -732,3 +732,241 @@ fn blocks_security_review_r1_archive_and_binary_bypass_vectors() {
     );
     assert!(!err.message.contains(secret));
 }
+
+fn build_gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(data).unwrap();
+    enc.finish().unwrap()
+}
+
+fn build_ustar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in entries {
+        let mut header = [0u8; 512];
+        let name_bytes = name.as_bytes();
+        assert!(name_bytes.len() <= 100);
+        header[..name_bytes.len()].copy_from_slice(name_bytes);
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size_oct = format!("{:011o}\0", data.len());
+        header[124..136].copy_from_slice(size_oct.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let chksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        let chksum_str = format!("{chksum:06o}\0 ");
+        header[148..156].copy_from_slice(chksum_str.as_bytes());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            out.extend_from_slice(&vec![0u8; 512 - rem]);
+        }
+    }
+    out.extend_from_slice(&[0u8; 1024]);
+    out
+}
+
+#[test]
+fn blocks_pen_identity_mesh_provider_homes_and_goat_auth_stores() {
+    for bad in [
+        "/home/alice/.goat2/pen/identity.json",
+        "/home/alice/.goat2-dev/pen/identity.json",
+        "/home/alice/.goat2-release/pen/entitlement.token",
+        "/home/alice/.goat2/mesh/phones.json",
+        "/home/alice/.goat2/mesh/offline-trust.sqlite",
+        "/home/alice/.goat2/mesh/custom-state.json",
+        "/home/alice/.goat2/provider-homes/codex-1/auth.json",
+        "/home/alice/.goat2/provider-homes/claude-2/settings.json",
+        "/home/alice/.goat2/claude-home/.credentials.json",
+        "/home/alice/.goat2/forge-credentials/github.json",
+        "/home/alice/.goat2/mcp-keys/agent-surface-operation-key",
+        "/home/alice/.goat2/client-tokens.json",
+        "/home/alice/.goat2/provider-secrets.json",
+        "/home/alice/.goat2/cache/mcp-lazy/key",
+        "/home/alice/.goat2/x/../pen/identity.json",
+        "/srv/custom-data/pen/identity.json",
+        "/srv/custom-data/mesh/phones.json",
+        "/srv/custom-data/provider-homes/codex-2/auth.json",
+        "/srv/custom-data/client-tokens.json",
+        r"C:\Users\alice\.goat2\pen\identity.json",
+        r"C:\Users\alice\.goat2\client-tokens.json",
+        r"C:.env",
+    ] {
+        let err = check_outbound_upload_path(Path::new(bad))
+            .expect_err(&format!("sensitive GOAT path must be blocked: {bad}"));
+        assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+        assert_eq!(err.kind, OutboundUploadFindingKind::SensitivePath);
+    }
+
+    // Benign project paths (crate names like goat2-pen-store) and GOAT managed worktrees remain allowed.
+    for ok in [
+        "/work/goat/crates/goat2-pen-store/src/identity.rs",
+        "/work/goat/crates/goat2-mesh/src/lib.rs",
+        "/home/alice/.goat2/worktrees/goat/branch-1/pen/internal/state.go",
+        "/home/alice/.goat2/worktrees/goat/branch-1/src/mesh/mod.rs",
+        "/home/alice/.goat2/worktrees/goat/branch-1/docs/provider-homes/readme.md",
+        "/home/alice/.goat2/worktrees/goat/branch-1/fixtures/pen/identity.json",
+    ] {
+        assert!(
+            check_outbound_upload_path(Path::new(ok)).is_ok(),
+            "benign path should pass: {ok}"
+        );
+    }
+
+    // Custom on-disk GOAT data_dir (identified by store.lock + generation markers) blocks pen/ & mesh/
+    // while keeping worktrees/ allowed.
+    let custom_data = tempfile::tempdir().unwrap();
+    std::fs::write(custom_data.path().join("store.lock"), b"").unwrap();
+    std::fs::write(custom_data.path().join("generation"), b"1").unwrap();
+    std::fs::create_dir_all(custom_data.path().join("pen")).unwrap();
+    std::fs::create_dir_all(custom_data.path().join("mesh")).unwrap();
+    std::fs::create_dir_all(custom_data.path().join("worktrees/proj/wt/fixtures/pen")).unwrap();
+    let custom_pen = custom_data.path().join("pen/custom-state.json");
+    let custom_mesh = custom_data.path().join("mesh/custom-peer.json");
+    let custom_wt = custom_data
+        .path()
+        .join("worktrees/proj/wt/fixtures/pen/identity.json");
+    std::fs::write(&custom_pen, b"{}").unwrap();
+    std::fs::write(&custom_mesh, b"{}").unwrap();
+    std::fs::write(&custom_wt, b"{}").unwrap();
+    assert!(
+        check_outbound_upload_path(&custom_pen).is_err(),
+        "custom data_dir pen/ must be blocked"
+    );
+    assert!(
+        check_outbound_upload_path(&custom_mesh).is_err(),
+        "custom data_dir mesh/ must be blocked"
+    );
+    assert!(
+        check_outbound_upload_path(&custom_wt).is_ok(),
+        "custom data_dir worktrees/ must remain allowed"
+    );
+}
+
+#[test]
+fn blocks_pen_identity_sign_seed_and_noise_priv_content_without_code_false_positives() {
+    let seed = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let noise = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    let identity_json = format!(r#"{{"signSeed":"{seed}","noisePriv":"{noise}"}}"#);
+
+    let err = check_outbound_upload_bytes(Some("renamed.txt"), identity_json.as_bytes())
+        .expect_err("Pen identity JSON content must be blocked even when renamed");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+    assert_eq!(err.kind, OutboundUploadFindingKind::PrivateKeyMaterial);
+    assert!(!err.message.contains(seed));
+    assert!(!err.message.contains(noise));
+
+    // Case-insensitive and JSON-escaped line-wrapped base64 (`\n` inside JSON string) must also be caught.
+    let wrapped = format!(r#"{{"SIGNSEED":"{}\n{}"}}"#, &seed[..20], &seed[20..]);
+    let err = check_outbound_upload_bytes(Some("dump.txt"), wrapped.as_bytes())
+        .expect_err("line-wrapped signSeed must be blocked");
+    assert_eq!(err.kind, OutboundUploadFindingKind::PrivateKeyMaterial);
+
+    // Individual noisePriv YAML/env assignment must be caught.
+    let yaml = format!("noisePriv: {noise}\n");
+    let err = check_outbound_upload_bytes(Some("config.yaml"), yaml.as_bytes())
+        .expect_err("YAML noisePriv must be blocked");
+    assert_eq!(err.kind, OutboundUploadFindingKind::PrivateKeyMaterial);
+
+    // Benign Rust/TS code and patches referencing signSeed/noisePriv or variable assignments must pass.
+    let benign_code = br#"
+const NAMES: &[&str] = &["signSeed", "noisePriv"];
+out.sign_seed = g("signSeed")?;
+let cfg = {
+    signSeed: encodeBase64UrlNoPad(seed),
+    noisePriv: deriveNoisePrivateKey(raw),
+};
+let signSeed = existingSignSeedFromDisk;
+"#;
+    check_outbound_upload_bytes(Some("identity.patch"), benign_code)
+        .expect("benign code/patch mentioning signSeed/noisePriv must pass");
+}
+
+#[test]
+fn blocks_non_zip_compressed_secret_uploads_and_allows_clean_gzip_and_targz() {
+    let secret = "sk-proj-99887766554433221100aabbccddeeff";
+    let secret_payload = format!("OPENAI_API_KEY={secret}\n");
+
+    // 1. GZIP payload with secret (compressible body so raw compressed bytes do not contain the
+    //    literal secret, proving real decompression occurs even with misleading .txt filename).
+    let compressible_secret = format!("{}{secret_payload}", "repetitive-log-prefix-".repeat(200));
+    let gz_secret = build_gzip(compressible_secret.as_bytes());
+    assert!(
+        !gz_secret
+            .windows(secret.len())
+            .any(|w| w == secret.as_bytes()),
+        "test fixture must actually compress the secret"
+    );
+    let err = check_outbound_upload_bytes(Some("report.txt"), &gz_secret)
+        .expect_err("gzip-compressed secret must be blocked by magic bytes");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+    assert!(!err.message.contains(secret));
+
+    // Also verify on-disk file path blocks gzip-compressed secret.
+    let dir = tempfile::tempdir().unwrap();
+    let gz_path = dir.path().join("report.txt");
+    std::fs::write(&gz_path, &gz_secret).unwrap();
+    let err = check_outbound_upload_file(&gz_path)
+        .expect_err("on-disk gzip-compressed secret must be blocked");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+    assert!(!err.message.contains(secret));
+
+    // 2. Multi-member GZIP splitting a secret across two concatenated members.
+    let mut split_gz = build_gzip(b"OPENAI_API_KEY=sk-proj-99887766");
+    split_gz.extend_from_slice(&build_gzip(b"554433221100aabbccddeeff\n"));
+    let err = check_outbound_upload_bytes(Some("split.gz"), &split_gz)
+        .expect_err("multi-member gzip splitting a secret must be blocked");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+
+    // 3. .tar.gz payload with secret inside an archive entry.
+    let tar_secret = build_ustar(&[("logs/app.env", secret_payload.as_bytes())]);
+    let targz_secret = build_gzip(&tar_secret);
+    let err = check_outbound_upload_bytes(Some("bundle.bin"), &targz_secret)
+        .expect_err("tar.gz containing secret must be blocked by magic bytes");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+    assert!(!err.message.contains(secret));
+
+    // 4. Uninspectable compressed formats (zstd, 7z, bzip2, xz) fail closed by magic bytes
+    //    even with benign .txt filename AND by extension.
+    let mut zst_magic = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x58, 0x00, 0x00];
+    zst_magic.extend_from_slice(b"compressed-secret-bytes");
+    let err = check_outbound_upload_bytes(Some("notes.txt"), &zst_magic)
+        .expect_err("zstd magic bytes must fail closed");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+
+    let mut sevenz_magic = vec![0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04];
+    sevenz_magic.extend_from_slice(b"compressed-secret-bytes");
+    let err = check_outbound_upload_bytes(Some("notes.txt"), &sevenz_magic)
+        .expect_err("7z magic bytes must fail closed");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+
+    let bz2_magic = b"BZh9\x31\x41\x59\x26\x53\x59rest";
+    let err = check_outbound_upload_bytes(Some("notes.txt"), bz2_magic)
+        .expect_err("bzip2 magic bytes must fail closed");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+
+    let xz_magic = b"\xFD7zXZ\x00rest";
+    let err = check_outbound_upload_bytes(Some("notes.txt"), xz_magic)
+        .expect_err("xz magic bytes must fail closed");
+    assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED);
+
+    for ext_name in ["dump.zst", "dump.7z", "dump.bz2", "dump.tar.xz"] {
+        assert!(
+            check_outbound_upload_filename(ext_name).is_err(),
+            "uninspectable compressed extension must be blocked: {ext_name}"
+        );
+    }
+
+    // 5. Clean .gz and .tar.gz payloads must still pass.
+    let clean_gz = build_gzip(b"hello clean log line\n");
+    check_outbound_upload_bytes(Some("app.log.gz"), &clean_gz).expect("clean gzip log must pass");
+    let clean_tar = build_ustar(&[("logs/app.log", b"all systems nominal\n")]);
+    let clean_targz = build_gzip(&clean_tar);
+    check_outbound_upload_bytes(Some("diag.tar.gz"), &clean_targz)
+        .expect("clean tar.gz bundle must pass");
+}

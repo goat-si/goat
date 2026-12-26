@@ -19,16 +19,21 @@
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use goat2_secret_redaction::SecretMatchScope;
 use regex::Regex;
 
 use crate::outbound_upload_archive::{
-    MAX_ARCHIVE_MEMBER_BYTES, inspect_payload_bytes, try_inspect_zip,
+    MAX_ARCHIVE_MEMBER_BYTES, archive_violation, inspect_payload_bytes, try_inspect_zip,
 };
 use crate::outbound_upload_binary::{has_compiled_binary_magic, has_zip_magic};
+use crate::outbound_upload_compressed::{
+    detect_uninspectable_compressed_magic, has_gzip_magic, has_tar_header,
+    unsupported_compressed_magic_violation,
+};
+pub use crate::outbound_upload_path::{check_outbound_upload_filename, check_outbound_upload_path};
 use crate::outbound_upload_zip_meta::tail_has_eocd;
 
 /// Stable non-retryable error code emitted when an outbound upload is blocked for secret content.
@@ -108,71 +113,22 @@ const PRIVATE_KEY_MARKERS: &[(&str, &[u8])] = &[
     ("age_secret_key", b"AGE-SECRET-KEY-1"),
 ];
 
-const SENSITIVE_DIRS: &[&str] = &[
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".kube",
-    ".docker",
-    ".azure",
-    ".password-store",
-    ".1password",
-    "keychains",
-    "keyrings",
-    ".vault-token",
-];
-
-const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
-    "gh", "gcloud", "op", "stripe", "hub", "netlify", "vercel", "sops", "age",
-];
-
-const SENSITIVE_EXACT_FILENAMES: &[&str] = &[
-    ".netrc",
-    "_netrc",
-    ".git-credentials",
-    ".npmrc",
-    ".pypirc",
-    ".vault-token",
-    "credentials",
-    "credentials.toml",
-    "mcp-oauth.sealed",
-    "mcp-oauth-seal-key.bin",
-    "mcp-oauth-index.bin",
-    "cookies",
-    "login data",
-    "login data for account",
-    "local state",
-    "logins.json",
-    "key4.db",
-    "key3.db",
-    "cookies.sqlite",
-];
-
-const SENSITIVE_EXTENSIONS: &[&str] = &[
-    "pem",
-    "key",
-    "p12",
-    "pfx",
-    "jks",
-    "keystore",
-    "kdbx",
-    "ppk",
-    "keychain",
-    "keychain-db",
-    "agekey",
-    "sealed",
-];
-
-const SENSITIVE_PREFIXES: &[&str] = &[
-    "id_rsa",
-    "id_dsa",
-    "id_ecdsa",
-    "id_ed25519",
-    "id_xmss",
-    "mcp-oauth-record-",
-];
-
-const ENV_TEMPLATE_ALLOWLIST: &[&str] = &[".env.example", ".env.sample", ".env.template"];
+/// Pen 2 node identity private-key material (`signSeed` / `noisePriv` in `pen/identity.json`).
+///
+/// Matches:
+/// - Quoted JSON / TOML / JS / JSON-escaped (`\"`) key-value pairs whose value is either a compact
+///   `>= 16`-char base64/base64url/hex key or a `>= 32`-char line-wrapped base64 key (including
+///   JSON-escaped `\n`/`\r`).
+/// - Unquoted YAML / `.env` assignments whose value is a `>= 32`-char base64/base64url/hex key
+///   followed by whitespace, `#`, or end-of-line/input (never `(`, `.`, `;`, `,`, `}` so benign
+///   Rust/TS code like `signSeed: encodeBase64UrlNoPad(seed)` or `let signSeed = someIdentifier;`
+///   never false-positives).
+static PEN_IDENTITY_KEY_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(?:(?:\\?"|')?(?:signSeed|noisePriv)(?:\\?"|')?[ \t\r\n]*[:=][ \t\r\n]*(?:"(?:[A-Za-z0-9+/_-]{16,}={0,2}|(?:[A-Za-z0-9+/_-](?:[ \t\r\n]|\\[rn])*){32,}={0,2})"|\\"(?:[A-Za-z0-9+/_-]{16,}={0,2}|(?:[A-Za-z0-9+/_-](?:[ \t\r\n]|\\[rn])*){32,}={0,2})\\"|'(?:[A-Za-z0-9+/_-]{16,}={0,2}|(?:[A-Za-z0-9+/_-](?:[ \t\r\n]|\\[rn])*){32,}={0,2})')|(?:^|[^A-Za-z0-9_-])(?:signSeed|noisePriv)[ \t]*[:=][ \t]*[A-Za-z0-9+/_-]{32,}={0,2}(?:[ \t\r\n#]|$))"#,
+    )
+    .ok()
+});
 
 /// Benign numeric-only JSON metadata fields whose keys contain `token`/`auth`/`session`/`cookie`
 /// (e.g. `{"tokenCount": 42, "maxTokens": 8192, "usedTokens": 1234, "sessionId": 99}`) that would
@@ -184,159 +140,6 @@ static BENIGN_NUMERIC_JSON_METADATA: LazyLock<Option<Regex>> = LazyLock::new(|| 
     )
     .ok()
 });
-
-fn normalize_segment(raw: &str) -> String {
-    let without_stream = raw.split(':').next().unwrap_or("");
-    without_stream
-        .trim_end_matches(['.', ' '])
-        .to_ascii_lowercase()
-}
-
-pub(crate) fn normalized_segments(path: &Path) -> Vec<String> {
-    let raw = path.to_string_lossy();
-    let mut out = Vec::new();
-    for part in raw.split(['/', '\\']) {
-        if part.is_empty() || part == "." || part == ".." {
-            continue;
-        }
-        // Skip Windows drive prefix like `C:`.
-        let bytes = part.as_bytes();
-        if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            continue;
-        }
-        let norm = normalize_segment(part);
-        if !norm.is_empty() {
-            out.push(norm);
-        }
-    }
-    if out.is_empty() {
-        for c in path.components() {
-            if let Component::Normal(s) = c {
-                let norm = normalize_segment(&s.to_string_lossy());
-                if !norm.is_empty() {
-                    out.push(norm);
-                }
-            }
-        }
-    }
-    out
-}
-
-pub(crate) fn is_sensitive_segments(segments: &[String]) -> bool {
-    if segments.is_empty() {
-        return false;
-    }
-
-    // Check directory segments.
-    for seg in segments {
-        if SENSITIVE_DIRS.contains(&seg.as_str()) {
-            return true;
-        }
-    }
-
-    // `.config/<tool>` or `appdata/.../<tool>`
-    for pair in segments.windows(2) {
-        if matches!(pair[0].as_str(), ".config" | "roaming" | "local")
-            && SENSITIVE_CONFIG_SUBDIRS.contains(&pair[1].as_str())
-        {
-            return true;
-        }
-        // GOAT data folder secrets (`<dataDir>/secrets/*`, `secret-files/*` or `.goat2*/host.json`).
-        if matches!(pair[0].as_str(), ".goat2" | ".goat2-dev" | ".goat2-release")
-            && matches!(
-                pair[1].as_str(),
-                "secrets" | "secret-files" | "host.json" | "auth" | "tokens" | "keys"
-            )
-        {
-            return true;
-        }
-        // Coding CLI credential files.
-        if (pair[0] == ".codex" && pair[1] == "auth.json")
-            || (pair[0] == ".claude" && pair[1] == ".credentials.json")
-            || (pair[0] == ".gemini" && pair[1] == "oauth_creds.json")
-            || (pair[0] == "opencode" && pair[1] == "auth.json")
-            || (pair[0] == "secrets" && pair[1].ends_with(".bin"))
-        {
-            return true;
-        }
-    }
-
-    let Some(filename) = segments.last() else {
-        return false;
-    };
-
-    if ENV_TEMPLATE_ALLOWLIST.contains(&filename.as_str()) {
-        return false;
-    }
-    if filename == ".env" || filename.starts_with(".env.") {
-        return true;
-    }
-    if SENSITIVE_EXACT_FILENAMES.contains(&filename.as_str()) {
-        return true;
-    }
-    if SENSITIVE_PREFIXES
-        .iter()
-        .any(|prefix| filename.starts_with(prefix))
-    {
-        return true;
-    }
-    if let Some((_, ext)) = filename.rsplit_once('.')
-        && SENSITIVE_EXTENSIONS.contains(&ext)
-    {
-        return true;
-    }
-
-    false
-}
-
-/// Check whether `path` (lexically and, when existing, after symlink canonicalization) names a
-/// sensitive credential or key file that must never be uploaded outbound.
-pub fn check_outbound_upload_path(path: &Path) -> Result<(), OutboundUploadViolation> {
-    let lex_segments = normalized_segments(path);
-    if is_sensitive_segments(&lex_segments) {
-        return Err(OutboundUploadViolation {
-            code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
-            kind: OutboundUploadFindingKind::SensitivePath,
-            pattern: Some("sensitive_path".to_owned()),
-            location: None,
-            message:
-                "Outbound upload blocked: file path matches a protected secret or credential location (`sensitive_path`)."
-                    .to_owned(),
-        });
-    }
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        let canon_segments = normalized_segments(&canonical);
-        if is_sensitive_segments(&canon_segments) {
-            return Err(OutboundUploadViolation {
-                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
-                kind: OutboundUploadFindingKind::SensitivePath,
-                pattern: Some("sensitive_path".to_owned()),
-                location: None,
-                message:
-                    "Outbound upload blocked: resolved file target matches a protected secret or credential location (`sensitive_path`)."
-                        .to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Check an outbound filename (without filesystem lookup) against the sensitive-path denylist.
-pub fn check_outbound_upload_filename(filename: &str) -> Result<(), OutboundUploadViolation> {
-    let segments = normalized_segments(Path::new(filename));
-    if is_sensitive_segments(&segments) {
-        return Err(OutboundUploadViolation {
-            code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
-            kind: OutboundUploadFindingKind::SensitivePath,
-            pattern: Some("sensitive_path".to_owned()),
-            location: None,
-            message:
-                "Outbound upload blocked: filename matches a protected secret or credential file (`sensitive_path`)."
-                    .to_owned(),
-        });
-    }
-    Ok(())
-}
 
 fn find_subslice_offset(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
@@ -472,6 +275,21 @@ fn scan_chunk_in_scope(
     //    any match offset back to the exact raw byte offset.
     let lossy = String::from_utf8_lossy(chunk);
 
+    // 3b. Pen 2 identity private key material (`signSeed` / `noisePriv`), enforced across both
+    //     text and binary scopes so renamed or embedded `identity.json` payloads never leak.
+    if let Some(re) = PEN_IDENTITY_KEY_RE.as_ref()
+        && let Some(hit) = re.find(&lossy)
+    {
+        let raw_off = lossy_offset_to_raw_offset(chunk, hit.start());
+        return Err(build_content_violation(
+            OutboundUploadFindingKind::PrivateKeyMaterial,
+            "pen_identity_key",
+            archive_member,
+            chunk_base_offset + raw_off as u64,
+            make_line(raw_off),
+        ));
+    }
+
     // 4. Shared secret-redaction ruleset (base rules only — never `redact_diagnostic`, and
     //    neutralizing benign numeric JSON metadata counters like `{"tokenCount":42}` without
     //    shifting byte offsets or line numbers).
@@ -579,19 +397,24 @@ pub fn check_outbound_upload_file(path: &Path) -> Result<(), OutboundUploadViola
         return Ok(());
     }
 
-    let mut prefix = [0u8; 8];
-    let prefix_len = match file.read(&mut prefix) {
-        Ok(n) => n,
-        Err(_) => {
-            return Err(OutboundUploadViolation {
-                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
-                kind: OutboundUploadFindingKind::SensitivePath,
-                pattern: Some("unreadable_file".to_owned()),
-                location: None,
-                message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
-            });
+    let mut prefix = [0u8; 512];
+    let mut prefix_len = 0usize;
+    while prefix_len < prefix.len() {
+        match file.read(&mut prefix[prefix_len..]) {
+            Ok(0) => break,
+            Ok(n) => prefix_len += n,
+            Err(_) => {
+                return Err(OutboundUploadViolation {
+                    code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                    kind: OutboundUploadFindingKind::SensitivePath,
+                    pattern: Some("unreadable_file".to_owned()),
+                    location: None,
+                    message: "Outbound upload blocked: file could not be scanned safely."
+                        .to_owned(),
+                });
+            }
         }
-    };
+    }
     let head = &prefix[..prefix_len];
 
     // 1. Valid ZIP containers (APK, JAR, AAB, IPA, ZIP) — including prepended-prefix or
@@ -603,9 +426,59 @@ pub fn check_outbound_upload_file(path: &Path) -> Result<(), OutboundUploadViola
         }
     }
 
-    // 2. Standalone compiled binaries (ELF, DEX, Mach-O, PE, Wasm, Android AXML/ARSC) within safe
-    //    in-memory bounds are structurally validated so trailing bytes still get full-text scanned.
-    if has_compiled_binary_magic(head) && file_len <= MAX_ARCHIVE_MEMBER_BYTES {
+    // 2. Uninspectable compressed archive formats (bzip2, xz, zstd, 7z, lz4, rar, lzip) fail
+    //    closed immediately on magic bytes regardless of filename.
+    if let Some(format) = detect_uninspectable_compressed_magic(head) {
+        return Err(unsupported_compressed_magic_violation(format, None));
+    }
+
+    // 3. Inspectable non-ZIP archives/compressed streams (GZIP, TAR, TAR.GZ) must never fall
+    //    through to raw-byte scanning when oversized; fail closed above MAX_ARCHIVE_MEMBER_BYTES.
+    if has_gzip_magic(head) || (prefix_len == 512 && has_tar_header(head)) {
+        if file_len > MAX_ARCHIVE_MEMBER_BYTES {
+            return Err(archive_violation(
+                OutboundUploadFindingKind::SensitivePath,
+                "archive_limit_exceeded",
+                None,
+                "compressed archive exceeds safe scan limit",
+            ));
+        }
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return Err(OutboundUploadViolation {
+                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("unreadable_file".to_owned()),
+                location: None,
+                message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
+            });
+        }
+        let mut bytes = Vec::with_capacity(file_len as usize);
+        if file.read_to_end(&mut bytes).is_err() {
+            return Err(OutboundUploadViolation {
+                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("unreadable_file".to_owned()),
+                location: None,
+                message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
+            });
+        }
+        let mut total_decompressed = 0u64;
+        return inspect_payload_bytes(&bytes, None, 0, &mut total_decompressed);
+    }
+
+    // 4. Standalone compiled binaries (ELF, DEX, Mach-O, PE, Wasm, Android AXML/ARSC) are
+    //    structurally validated so trailing bytes (including appended gzip/zstd polyglots) still
+    //    undergo full inspection; fail closed above MAX_ARCHIVE_MEMBER_BYTES so oversized
+    //    binary+compressed polyglots never degrade to raw-text chunk scanning.
+    if has_compiled_binary_magic(head) {
+        if file_len > MAX_ARCHIVE_MEMBER_BYTES {
+            return Err(archive_violation(
+                OutboundUploadFindingKind::SensitivePath,
+                "archive_limit_exceeded",
+                None,
+                "compiled binary exceeds safe scan limit",
+            ));
+        }
         if file.seek(SeekFrom::Start(0)).is_err() {
             return Err(OutboundUploadViolation {
                 code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
