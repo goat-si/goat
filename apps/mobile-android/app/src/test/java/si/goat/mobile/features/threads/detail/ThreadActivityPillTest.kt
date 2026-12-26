@@ -4,6 +4,9 @@ import java.io.File
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
@@ -161,8 +164,9 @@ class ThreadActivityPillTest {
         val thread = LiveThread()
         val surfaces = Wave11FThreadSurfaces(Wave11FServices(thread = thread), "env-1", "thr-1")
         val problems = mutableListOf<String>()
+        var state by mutableStateOf(ThreadUiState(isStreaming = true))
         shown({
-            val live = rememberThreadLiveActivity(surfaces, PreviewGoatCoreClient(), "env-1::thr-1", ThreadUiState(), onForceStop = {}, onProblem = { problems += it })
+            val live = rememberThreadLiveActivity(surfaces, PreviewGoatCoreClient(), "env-1::thr-1", state, onForceStop = {}, onProblem = { problems += it })
             ThreadStatusLine(
                 ThreadStatusLineState(null, false, ThreadRunningWork()), false, canStop = true, onOpen = {}, onStop = {},
                 activity = live.activity, onEmergencyStop = live.onEmergencyStop,
@@ -177,8 +181,31 @@ class ThreadActivityPillTest {
             assertEquals(listOf("env-1: Emergency stop requested from mobile"), thread.stops)
             assertTrue("The pill says computer use is stopped: " + screen.texts(), screen.texts().any { it.contains(stopped) })
             assertFalse("Nothing left to stop", screen.hasTag("thread_status_line_emergency_stop"))
+
+            // A computer reached through a hub never says it resumed: the end of the run ends the notice, and computer use in
+            // the next run offers Emergency stop again.
+            state = ThreadUiState(isStreaming = false)
+            screen.settle()
+            assertFalse("The run ended: " + screen.texts(), screen.texts().any { it.contains(stopped) })
+            state = ThreadUiState(isStreaming = true)
+            screen.settle()
+            assertTrue("The next run can be stopped again", screen.hasTag("thread_status_line_emergency_stop"))
+            screen.clickTag("thread_status_line_emergency_stop")
+            screen.settleUntil { thread.stops.size == 2 }
+            assertEquals(2, thread.stops.size)
             assertEquals(emptyList<String>(), problems)
         }
+    }
+
+    @Test
+    fun aStopHoldsUntilTheRunEndsAnotherCallRunsOrTheComputerResumes() {
+        val mark = ComputerUseStopMark(runId = "run-1", newestUse = "use-1")
+        assertTrue(mark.stillHolds(isRunning = true, runId = "run-1", newestUse = "use-1", hostStopped = null))
+        assertTrue(mark.stillHolds(isRunning = true, runId = "run-1", newestUse = "use-1", hostStopped = true))
+        assertFalse("The run ended", mark.stillHolds(isRunning = false, runId = "run-1", newestUse = "use-1", hostStopped = null))
+        assertFalse("Another run", mark.stillHolds(isRunning = true, runId = "run-2", newestUse = "use-1", hostStopped = null))
+        assertFalse("A later call runs", mark.stillHolds(isRunning = true, runId = "run-1", newestUse = "use-2", hostStopped = null))
+        assertFalse("Resumed on the computer", mark.stillHolds(isRunning = true, runId = "run-1", newestUse = "use-1", hostStopped = false))
     }
 
     /** The other stop controls are gone, so the pill is the only one. */

@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,6 +106,16 @@ internal fun threadPillTexts(line: ThreadStatusLineState, activity: ThreadLiveAc
     return lineForms.map { (first + listOfNotNull(it) + last).joinToString(" · ") }.distinct()
 }
 
+/**
+ * This phone stopped computer use during run [runId], while [newestUse] was the newest computer use call (iOS
+ * ThreadComputerUseStopModel). The notice holds until the run ends or another starts, a later call runs, or the computer says
+ * computer use runs again there. A computer reached through a hub never says so, so the run and the calls decide.
+ */
+internal data class ComputerUseStopMark(val runId: String?, val newestUse: String?) {
+    fun stillHolds(isRunning: Boolean, runId: String?, newestUse: String?, hostStopped: Boolean?): Boolean =
+        isRunning && runId == this.runId && newestUse == this.newestUse && hostStopped != false
+}
+
 /** The pill's activity with what its buttons and its sheet do. */
 internal class ThreadLiveActivityControls(
     val activity: ThreadLiveActivity,
@@ -147,21 +158,31 @@ internal fun rememberThreadLiveActivity(
     val stripState = stripViewModel?.state?.collectAsStateWithLifecycle()?.value
     val remote = automationRemoteMachine(null, surfaces.threadId)
     val scope = AutomationScope(surfaces.environmentId, surfaces.threadId, remote?.nodeId)
-    var stoppedHere by remember(threadKey) { mutableStateOf(false) }
+    val runId = state.runBoundaries.lastOrNull()?.runId
+    val newestUse = remember(state.items) { newestComputerUse(state.items) }
+    var stopMark by remember(threadKey) { mutableStateOf<ComputerUseStopMark?>(null) }
     var stoppingHere by remember(threadKey) { mutableStateOf(false) }
-    val wasStopped = stripState?.stoppedScope == scope || stoppedHere
-    // A resume on the computer ends the notice here.
-    val stopped = wasStopped && granted.hostStopped != false
+    val currentRunId by rememberUpdatedState(runId)
+    val currentUse by rememberUpdatedState(newestUse)
+    // What the computer said before this phone stopped computer use is old news, and nothing is allowed until it lists apps again.
+    fun markStopped() {
+        granted.forgetHostState()
+        granted.clear()
+        stopMark = ComputerUseStopMark(currentRunId, currentUse)
+    }
+    // Only a stop seen here counts: the view model outlives a rotation, and its old stop may belong to an earlier call.
+    var seenStatus by remember(threadKey) { mutableStateOf(stripState?.status) }
+    LaunchedEffect(stripState?.status, stripState?.stoppedScope) {
+        val status = stripState?.status
+        if (status == AutomationStopStatus.STOPPED && seenStatus != AutomationStopStatus.STOPPED && stripState?.stoppedScope == scope) markStopped()
+        seenStatus = status
+    }
+    val stopped = stopMark?.stillHolds(state.isStreaming, runId, newestUse, granted.hostStopped) == true
+    // Once it no longer holds, a later stop starts over.
+    LaunchedEffect(stopped) { if (!stopped) stopMark = null }
     val stopping = (stripState?.status == AutomationStopStatus.STOPPING && stripState.scope == scope) || stoppingHere
     val failure = stripState?.takeIf { it.status == AutomationStopStatus.ERROR && it.scope == scope }?.error?.resolve()
     LaunchedEffect(failure) { failure?.let(onProblem) }
-    // What the computer said before this phone stopped computer use is old news.
-    LaunchedEffect(wasStopped) {
-        if (wasStopped) {
-            granted.forgetHostState()
-            granted.clear()
-        }
-    }
     val uiScope = rememberCoroutineScope()
     val closeFailed = stringResource(R.string.b21_a14_close_tab_failed)
     val computerUse = when {
@@ -184,7 +205,7 @@ internal fun rememberThreadLiveActivity(
                 stoppingHere = true
                 uiScope.launch {
                     when (val result = callThreadHost(coreClient, threadKey, "stop_computer_use", JSONObject(), namesThread = false)) {
-                        is CoreValueResult.Success -> stoppedHere = true
+                        is CoreValueResult.Success -> markStopped()
                         is CoreValueResult.Failure -> onProblem(result.message)
                     }
                     stoppingHere = false
