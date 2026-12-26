@@ -344,5 +344,5 @@ fn main() {
             export.shutdown().await;
         }
     });
-    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    runtime.shutdown_timeout(std::time::Duration::from_millis(500));
 }
