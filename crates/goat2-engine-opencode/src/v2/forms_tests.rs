@@ -125,6 +125,7 @@ fn an_answer_of_the_wrong_type_is_refused() {
         json!({"count":true}),
         json!({"port":"80.5"}),
         json!({"port":"1e300"}),
+        json!({"port":"9007199254740993"}),
     ] {
         assert!(answered(wrong.clone()).is_err(), "{wrong}");
     }

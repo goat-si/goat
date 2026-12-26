@@ -199,12 +199,10 @@ fn number_answer(answer: &Value) -> Result<Value, String> {
 fn integer_answer(answer: &Value) -> Result<Value, String> {
     const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
     let number = number_answer(answer)?;
-    if number.is_i64() || number.is_u64() {
-        return Ok(number);
-    }
-    number
+    let whole = number
         .as_f64()
-        .filter(|number| number.fract() == 0.0 && number.abs() <= MAX_SAFE)
+        .filter(|number| number.fract() == 0.0 && number.abs() <= MAX_SAFE);
+    whole
         .map(|number| json!(number as i64))
         .ok_or_else(|| "an answer that is not a whole number".to_owned())
 }

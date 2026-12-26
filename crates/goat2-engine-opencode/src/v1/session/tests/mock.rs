@@ -99,6 +99,8 @@ struct FakeState {
     mcp_gate: Option<Gate>,
     /// Policy updates of a session answer this HTTP status instead of success.
     update_failures: HashMap<String, u16>,
+    /// Holds the first policy update of this session.
+    update_gate: Option<(String, Gate)>,
     history: Vec<Value>,
     model_limits: Option<Value>,
     active: bool,
@@ -230,6 +232,13 @@ impl Fake {
     pub(super) fn hold_external_mcp(&self) -> Gate {
         let gate = Gate::new();
         self.with(|state| state.mcp_gate = Some(gate.clone()));
+        gate
+    }
+
+    /// Hold the next policy update of a session before the server takes it.
+    pub(super) fn hold_update(&self, id: &str) -> Gate {
+        let gate = Gate::new();
+        self.with(|state| state.update_gate = Some((id.to_owned(), gate.clone())));
         gate
     }
 
@@ -507,6 +516,13 @@ async fn status(State(shared): App) -> Json<Value> {
 
 async fn update(State(shared): App, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
     record(&shared, "update", with_session(&id, body.clone()));
+    let gate = {
+        let mut state = shared.state.lock().unwrap();
+        state.update_gate.take_if(|(held, _)| *held == id)
+    };
+    if let Some((_, gate)) = gate {
+        gate.pass().await;
+    }
     let failure = shared
         .state
         .lock()

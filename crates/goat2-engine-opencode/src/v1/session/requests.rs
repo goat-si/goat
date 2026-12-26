@@ -112,7 +112,10 @@ pub(super) fn format_approval(request: &Value, tracked: Option<&Value>) -> Appro
     let (prompt, detail, exact) = match described {
         Some(described) => (described.prompt, described.detail, described.exact),
         None => (
-            format!("OpenCode {} approval", permission.to_lowercase()),
+            format!(
+                "OpenCode {} approval",
+                sanitize_approval_part(&permission.to_lowercase())
+            ),
             None,
             false,
         ),

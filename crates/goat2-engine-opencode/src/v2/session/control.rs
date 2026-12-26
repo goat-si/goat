@@ -195,7 +195,7 @@ impl Inner {
 
     /// `session.ts:707-765` `ensureMcp`: register external MCP servers (owned servers only) and,
     /// last so it always wins and stays fatal on failure, GOAT's own.
-    pub(super) async fn ensure_mcp(&self) -> Result<(), ApiError> {
+    pub(super) async fn ensure_mcp(self: &Arc<Self>) -> Result<(), ApiError> {
         if self.st().mcp_added {
             return Ok(());
         }
@@ -275,7 +275,7 @@ impl Inner {
     /// has it, so shutdown removes it. Returns what went wrong, in the order of the servers: a failed one never
     /// fails the turn.
     async fn register_external(
-        &self,
+        self: &Arc<Self>,
         servers: &[&ResolvedExternalMcpServer],
         added_any: &mut bool,
     ) -> Vec<String> {
@@ -286,25 +286,22 @@ impl Inner {
             while running.len() < MCP_CONCURRENCY
                 && let Some((index, ext)) = waiting.next()
             {
-                let (api, shutdown) = (self.api.clone(), self.shutdown.clone());
+                let inner = Arc::clone(self);
                 let (name, cwd) = (ext.provider_name.clone(), self.cfg.cwd.clone());
                 let config = mcp::external_config(ext);
                 running.spawn(async move {
-                    let added = bounded(10 * SECOND, Some(&shutdown), |_| {
-                        api.mcp_add(&name, &cwd, config)
-                    })
-                    .await
-                    .unwrap_or_else(|cancelled| Err(cancelled.into()));
+                    let added = inner
+                        .call(10 * SECOND, inner.api.mcp_add(&name, &cwd, config))
+                        .await;
+                    if added.is_ok() {
+                        inner.st().external_mcp_owned.push(name);
+                    }
                     (index, added)
                 });
             }
             match running.join_next().await {
                 None => break,
-                Some(Ok((index, Ok(())))) => {
-                    let name = servers[index].provider_name.clone();
-                    self.st().external_mcp_owned.push(name);
-                    *added_any = true;
-                }
+                Some(Ok((_, Ok(())))) => *added_any = true,
                 Some(Ok((index, Err(error)))) => problems.push((
                     index,
                     format!(

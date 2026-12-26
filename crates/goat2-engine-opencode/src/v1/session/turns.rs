@@ -4,7 +4,7 @@
 //! `apps/engine-helper/src/engines/opencode/session.ts:373-394,625-803`. Each TS `setImmediate` is a
 //! spawned task that first yields, so a start or steer answer is returned before what follows it.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use goat2_contracts::{ProviderInteractionMode, ProviderOptionSelectionValue};
 use goat2_engine_api::{SteerResult, TurnOutcome, TurnStartResult};
@@ -26,8 +26,9 @@ use crate::{
     v1::{
         attachments::prompt_parts,
         permissions::{
-            Parent, child_policy, owns_plan_deny, parent_permission_bases, parse_rules,
-            permission_update_needed, rules_json, session_policy,
+            Parent, Rule, child_policy, has_written_policy, owns_plan_deny,
+            parent_permission_bases, parse_rules, permission_update_needed, rules_json,
+            session_policy,
         },
     },
 };
@@ -39,6 +40,9 @@ const CONTINUATION_MODE: &str = "OpenCode continuation settings differ from the 
 const POLICY_UNREADABLE: &str = "OpenCode session policy could not be read";
 const POLICY_REFUSED: &str = "OpenCode declined the session policy of this mode";
 const POLICY_UNCERTAIN: &str = "OpenCode session policy could not be confirmed";
+/// How often a child is read again while its first policy is on its way.
+const POLICY_POLL: Duration = Duration::from_millis(25);
+const MAX_DESCENDANTS: usize = 1024;
 const STEER_UNCONFIRMED: &str = "OpenCode steering admission could not be confirmed";
 
 /// What an admission learned (`session.ts:373` `signal`).
@@ -73,6 +77,10 @@ fn is_compact(inputs: &[Input]) -> bool {
             .join("\n")
             .trim()
             == "/compact"
+}
+
+fn metadata_of(session: &Value) -> Option<Map<String, Value>> {
+    session.get("metadata").and_then(Value::as_object).cloned()
 }
 
 /// Resolves once `cancel` is set; never when its turn is gone (a dropped turn was not aborted).
@@ -334,18 +342,16 @@ impl Inner {
         self.start_owned_turn(prior, inputs, settings).await
     }
 
-    /// Make the native root session and its tracked children follow the modes of `settings` before a prompt runs
-    /// under them. What the server holds decides whether anything is written: the session's recorded settings
-    /// can change without it (`set_config`).
+    /// Make the native root session and its descendants follow the modes of `settings` before a prompt runs under
+    /// them. What the server holds decides whether anything is written: the session's recorded settings can change
+    /// without it (`set_config`).
     ///
-    /// Fail-closed: everything is read before the first write, a refused first write changed nothing and declines the
-    /// turn, and any other failed write ends the session, whose next start writes every policy again.
+    /// Fail-closed: a root policy that cannot be read or is refused declines the turn with nothing changed. Any
+    /// later failure ends the session, whose next start writes every policy again.
     async fn apply_policy(self: &Arc<Self>, settings: &Settings) -> Result<(), TurnStartResult> {
         let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
         let unreadable = || declined(POLICY_UNREADABLE);
         let plan = settings.interaction_mode == ProviderInteractionMode::Plan;
-        let metadata_of =
-            |session: &Value| session.get("metadata").and_then(Value::as_object).cloned();
         let root = within(deadline, self.api.session_get(&self.engine_ref))
             .await
             .map_err(|_| unreadable())?;
@@ -353,26 +359,37 @@ impl Inner {
         let metadata = metadata_of(&root);
         let policy = session_policy(&settings.runtime_mode, plan, &native, metadata.as_ref());
         let root_changes = permission_update_needed(&native, &policy.permission);
-        let (children, held) = {
+        let held = {
             let st = self.lock();
             let same = st.s.config.runtime_mode == settings.runtime_mode
                 && st.s.config.interaction_mode == settings.interaction_mode;
             if same && !root_changes {
                 return Ok(());
             }
-            let mut children: Vec<String> = st.s.child_sessions.iter().cloned().collect();
-            children.sort();
-            let held = st.s.background.as_ref().is_some_and(|held| !held.settled);
-            (children, held)
+            st.s.background.as_ref().is_some_and(|held| !held.settled)
         };
-        let parent = Parent {
-            mode: &settings.runtime_mode,
-            plan,
-            was_plan: owns_plan_deny(metadata.as_ref()),
-            subagents_denied: self.subagents_denied,
+        // Work GOAT does not own keeps the policy it runs under; held background work is this session's own.
+        if !held {
+            let statuses = within(deadline, self.api.status())
+                .await
+                .map_err(|_| unknown("OpenCode session status could not be checked"))?;
+            if self.unowned_active(&statuses) {
+                return Err(TurnStartResult::RefusedUnowned {
+                    reason: UNOWNED.into(),
+                });
+            }
+        }
+        // From here on a child whose creation is routed gets the new mode.
+        let (before, known) = {
+            let mut st = self.lock();
+            let before = (
+                st.s.config.runtime_mode.clone(),
+                st.s.config.interaction_mode.clone(),
+            );
+            st.s.config.runtime_mode = settings.runtime_mode.clone();
+            st.s.config.interaction_mode = settings.interaction_mode.clone();
+            (before, st.s.child_policies.len())
         };
-        let bases = parent_permission_bases(&native, metadata.as_ref());
-        let mut updates = Vec::new();
         if root_changes {
             if policy.dropped_unverified_allows {
                 self.sink.log(
@@ -383,52 +400,105 @@ impl Inner {
                     ),
                 );
             }
-            updates.push((self.engine_ref.clone(), policy.permission, policy.metadata));
-        }
-        for id in children {
-            let child = match within(deadline, self.api.session_get(&id)).await {
-                Ok(child) => child,
-                // A deleted child has nothing left to restrict.
-                Err(HttpError::Status { status: 404, .. }) => continue,
-                Err(_) => return Err(unreadable()),
-            };
-            let native = parse_rules(child.get("permission")).map_err(|()| unreadable())?;
-            let (permission, metadata) =
-                child_policy(&parent, &native, &bases, metadata_of(&child).as_ref());
-            if permission_update_needed(&native, &permission) {
-                updates.push((id, permission, metadata));
-            }
-        }
-        // Work GOAT does not own keeps the policy it runs under; held background work is this session's own.
-        if !updates.is_empty() && !held {
-            let statuses = within(deadline, self.api.status())
-                .await
-                .map_err(|_| unknown("OpenCode session status could not be checked"))?;
-            if self.unowned_active(&statuses) {
-                return Err(TurnStartResult::RefusedUnowned {
-                    reason: UNOWNED.into(),
-                });
-            }
-        }
-        for (index, (id, permission, metadata)) in updates.into_iter().enumerate() {
-            let update = self
-                .api
-                .update(&id, rules_json(&permission), Value::Object(metadata));
-            match within(deadline, update).await {
-                Ok(_) => {}
-                Err(HttpError::Status { status, .. }) if index == 0 && status < 500 => {
+            let update = self.api.update(
+                &self.engine_ref,
+                rules_json(&policy.permission),
+                Value::Object(policy.metadata),
+            );
+            if let Err(error) = within(deadline, update).await {
+                let mut guard = self.lock();
+                let st = &mut *guard;
+                let refused = matches!(error, HttpError::Status { status, .. } if status < 500);
+                if refused && st.s.child_policies.len() == known {
+                    (st.s.config.runtime_mode, st.s.config.interaction_mode) = before;
                     return Err(declined(POLICY_REFUSED));
                 }
-                Err(_) => {
-                    self.broken(POLICY_UNCERTAIN);
-                    return Err(declined(POLICY_UNCERTAIN));
+                self.broken_locked(st, POLICY_UNCERTAIN);
+                return Err(declined(POLICY_UNCERTAIN));
+            }
+        }
+        let parent = Parent {
+            mode: &settings.runtime_mode,
+            plan,
+            was_plan: owns_plan_deny(metadata.as_ref()),
+            subagents_denied: self.subagents_denied,
+        };
+        let bases = parent_permission_bases(&native, metadata.as_ref());
+        if self
+            .apply_child_policies(&parent, &bases, deadline)
+            .await
+            .is_err()
+        {
+            self.broken(POLICY_UNCERTAIN);
+            return Err(declined(POLICY_UNCERTAIN));
+        }
+        Ok(())
+    }
+
+    /// Give every descendant the root's new policy. The server is asked for them after the root was written: an
+    /// earlier child is in its answer, and a later one inherits the new rules.
+    async fn apply_child_policies(
+        &self,
+        parent: &Parent<'_>,
+        bases: &[Vec<Rule>],
+        deadline: tokio::time::Instant,
+    ) -> Result<(), ()> {
+        let mut pending: Vec<String> = vec![self.engine_ref.clone()];
+        pending.extend(self.lock().s.child_sessions.iter().cloned());
+        let mut found: BTreeSet<String> = pending.iter().cloned().collect();
+        while let Some(id) = pending.pop() {
+            let listed = match within(deadline, self.api.children(&id)).await {
+                Ok(listed) => listed,
+                Err(HttpError::Status { status: 404, .. }) => continue,
+                Err(_) => return Err(()),
+            };
+            for child in listed.as_array().ok_or(())? {
+                let child = text(child, "id").ok_or(())?;
+                if found.insert(child.to_owned()) {
+                    if found.len() > MAX_DESCENDANTS {
+                        return Err(());
+                    }
+                    pending.push(child.to_owned());
                 }
             }
         }
-        // A child created from now on gets the new policy, also before the prompt is accepted.
-        let mut st = self.lock();
-        st.s.config.runtime_mode = settings.runtime_mode.clone();
-        st.s.config.interaction_mode = settings.interaction_mode.clone();
+        found.remove(&self.engine_ref);
+        for id in found {
+            // A child whose creation was not routed yet gets its policy here, and only here.
+            let routed = {
+                let mut st = self.lock();
+                st.s.child_sessions.insert(id.clone());
+                !st.s.child_policies.insert(id.clone())
+            };
+            let child = loop {
+                let child = match within(deadline, self.api.session_get(&id)).await {
+                    Ok(child) => child,
+                    // A deleted child has nothing left to restrict.
+                    Err(HttpError::Status { status: 404, .. }) => break None,
+                    Err(_) => return Err(()),
+                };
+                let native = parse_rules(child.get("permission"))?;
+                let metadata = metadata_of(&child);
+                if !routed || has_written_policy(&native, metadata.as_ref()) {
+                    break Some((native, metadata));
+                }
+                // The first policy of a routed child, with the mode before, is still on its way.
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(());
+                }
+                tokio::time::sleep(POLICY_POLL).await;
+            };
+            let Some((native, metadata)) = child else {
+                continue;
+            };
+            let (permission, metadata) = child_policy(parent, &native, bases, metadata.as_ref());
+            if permission_update_needed(&native, &permission) {
+                let update = self
+                    .api
+                    .update(&id, rules_json(&permission), Value::Object(metadata));
+                within(deadline, update).await.map_err(|_| ())?;
+            }
+        }
         Ok(())
     }
 

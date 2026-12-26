@@ -110,3 +110,14 @@ fn goat_tools_never_show_their_input_nor_offer_a_session_grant() {
         assert_eq!(decisions(&body), ["accept", "decline"]);
     }
 }
+
+#[test]
+fn an_unknown_permission_name_is_cleaned_before_it_is_shown() {
+    let name = format!("x\u{1b}[2K\n{}", "long ".repeat(500));
+    let body = body(json!({"id": "per_7", "permission": name}), None);
+    let prompt = body["prompt"].as_str().unwrap();
+    assert!(
+        !prompt.contains(['\u{1b}', '\n']) && prompt.len() < 200,
+        "{prompt:?}"
+    );
+}

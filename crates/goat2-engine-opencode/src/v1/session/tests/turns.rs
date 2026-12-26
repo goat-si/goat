@@ -638,6 +638,11 @@ impl Harness {
         .await;
     }
 
+    /// Give spawned work time to reach the held update.
+    async fn settle_spawned(&self) {
+        tokio::time::sleep(Duration::from_millis(60)).await; // discipline-allow: test-fixed-sleep only lets the turn start run into the held update; the result is asserted after its release
+    }
+
     /// What OpenCode now does for permission in session id.
     fn allowed(&self, id: &str, permission: &str) -> String {
         effective(
@@ -705,6 +710,59 @@ async fn children_after_a_mode_switch_get_the_new_mode_and_nothing_piles_up() {
         last["permission"].as_array().map(Vec::len),
         sizes.last().copied()
     );
+    h.shutdown().await;
+}
+
+/// The first policy of a new child is still on its way, with the old mode, when the mode changes.
+#[tokio::test]
+async fn a_child_whose_first_policy_is_in_flight_ends_with_the_new_mode() {
+    let h = start().await;
+    let gate = h.fake.hold_update("child-1");
+    h.fake.push(
+        "session.created",
+        json!({"info": {"id": "child-1", "parentID": "session-fake"}}),
+    );
+    gate.reached().await;
+    let session = Arc::clone(&h.session);
+    let starting = tokio::spawn(async move {
+        let strict = in_mode(
+            RuntimeMode::ApprovalRequired,
+            ProviderInteractionMode::Default,
+        );
+        session.start_turn(input("hello"), strict).await
+    });
+    h.eventually(|h| !h.fake.updates_of("session-fake").is_empty())
+        .await;
+    h.settle_spawned().await;
+    gate.release();
+    let started = tokio::time::timeout(WAIT, starting).await.unwrap().unwrap();
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    h.routed().await;
+    assert_eq!(h.allowed("child-1", "bash"), "ask");
+    assert_eq!(h.allowed("child-1", "edit"), "ask");
+    h.shutdown().await;
+}
+
+/// The server has a child whose event GOAT did not see yet.
+#[tokio::test]
+async fn a_child_only_the_server_knows_follows_plan_mode_and_its_late_event_changes_nothing() {
+    let h = start().await;
+    h.fake.set_children("session-fake", &["child-1"]);
+    h.whole_turn(in_mode(
+        RuntimeMode::FullAccess,
+        ProviderInteractionMode::Plan,
+    ))
+    .await;
+    assert_eq!(h.allowed("child-1", "edit"), "deny");
+    h.send(
+        "session.created",
+        json!({"info": {"id": "child-1", "parentID": "session-fake", "permission": []}}),
+    )
+    .await;
+    assert_eq!(h.allowed("child-1", "edit"), "deny");
     h.shutdown().await;
 }
 

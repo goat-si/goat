@@ -151,12 +151,13 @@ pub(super) fn format(
         }
     });
     let Some(described) = described else {
+        let action = sanitize_approval_part(action);
         return Formatted {
             summary: format!("OpenCode {action} approval"),
             prompt: format!(
                 "OpenCode {} approval",
                 if clean_verified.is_empty() {
-                    action
+                    &action
                 } else {
                     &clean_verified
                 }
@@ -205,6 +206,18 @@ mod tests {
             (bare.prompt.as_str(), bare.reason),
             ("OpenCode edit approval", None)
         );
+    }
+
+    #[test]
+    fn an_unknown_action_name_is_cleaned_before_it_is_shown() {
+        let action = format!("x\u{1b}[2K\n{}", "long ".repeat(500));
+        let shown = format(&json!({"id": "p", "action": action}), None, None);
+        for text in [&shown.summary, &shown.prompt] {
+            assert!(
+                !text.contains(['\u{1b}', '\n']) && text.len() < 200,
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

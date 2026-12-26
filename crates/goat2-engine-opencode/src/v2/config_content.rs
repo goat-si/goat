@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 /// Port of `apps/engine-helper/src/engines/opencode2/configContent.ts:3-38`.
-/// Invalid or incompatible user configuration is preserved verbatim.
+/// A configuration that is no JSON object is preserved verbatim, and so is a field GOAT cannot add to.
 pub(super) fn resolve(base: &str, skill_dirs: &[String]) -> String {
     crate::common::thinking_titles::with_beta(without_background_compaction(with_skills(
         base, skill_dirs,

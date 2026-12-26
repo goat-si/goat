@@ -273,6 +273,16 @@ pub(super) fn child_permission_rules(
     rules
 }
 
+/// Whether GOAT wrote this session's policy: it recorded its base, or the rules hold a whole one. What a child
+/// inherits never does, because OpenCode leaves the base's allow and ask rules out.
+pub(super) fn has_written_policy(native: &[Rule], metadata: Option<&Map<String, Value>>) -> bool {
+    metadata
+        .and_then(|m| m.get("goatPermissionBase"))
+        .and_then(parse_base)
+        .is_some()
+        || last_base(native, &known_bases()).is_some()
+}
+
 /// Whether the rules after a session's base hold a [plan_deny] that GOAT appended.
 pub(super) fn owns_plan_deny(metadata: Option<&Map<String, Value>>) -> bool {
     metadata.and_then(|m| m.get(PLAN_DENY_KEY)) == Some(&Value::Bool(true))
