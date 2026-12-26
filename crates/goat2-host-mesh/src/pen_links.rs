@@ -83,8 +83,19 @@ pub use peers::PenHubState;
 use tasks::*;
 pub use transport::*;
 
-/// A refused node is tried again this much later (it stays refused until its binding is forgotten).
+/// Initial retry delay for a refused node; doubles per consecutive refusal up to [REFUSED_RETRY_MAX]
+/// (wakes immediately if a relevant binding changes).
 const REFUSED_RETRY: Duration = Duration::from_secs(60);
+
+/// Cap on the exponential backoff between retries of a permanently refused hello (Audit #9 P0-1).
+const REFUSED_RETRY_MAX: Duration = Duration::from_secs(60 * 60);
+
+pub(super) fn refused_retry_delay(consecutive_refusals: u32) -> Duration {
+    let shift = consecutive_refusals.saturating_sub(1).min(16);
+    REFUSED_RETRY
+        .saturating_mul(1u32 << shift)
+        .min(REFUSED_RETRY_MAX)
+}
 
 /// Bounded wait for `open_machine` to establish an authenticated Pen 2 link to a remote peer.
 const OPEN_MACHINE_TIMEOUT: Duration = Duration::from_secs(10);

@@ -219,7 +219,7 @@ struct Account {
     programs: Vec<(PathBuf, String)>,
     arguments: Vec<(PathBuf, String)>,
     homes: Vec<(PathBuf, String)>,
-    /// Settings in those of [Self::fenced_homes].
+    /// Settings in those of [Self::fenced_homes], and scripts that settings name.
     settings: Vec<PathBuf>,
     /// The homes that it writes to behind the fence. Empty when it does not run there.
     fenced_homes: Vec<PathBuf>,
@@ -280,6 +280,8 @@ impl Account {
             }
             Ok(files) => {
                 account.needs_system_store = instance.driver == EngineDriver::Codex.driver_kind();
+                account.settings = files.settings;
+                account.refused.extend(files.settings_unknown);
                 let is_new =
                     |path: &PathBuf| named.iter().all(|(home, _)| home.as_ref() != Some(path));
                 let read = files.paths.into_iter().filter(is_new);
@@ -419,7 +421,7 @@ impl Account {
         chosen.programs.extend(choices(programs));
         chosen.arguments.extend(choices(arguments));
         chosen.homes.extend(choices(homes));
-        let words = "the settings in the home folder".to_owned();
+        let words = "the settings in the home folder, or a script that they name,".to_owned();
         let settings: Vec<_> = settings
             .into_iter()
             .filter(|path| !chosen.settings.iter().any(|known| known.path == *path))

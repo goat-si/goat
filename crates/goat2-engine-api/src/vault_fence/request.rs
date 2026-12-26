@@ -155,6 +155,40 @@ impl FenceRequest {
         }
     }
 
+    /// A program and the arguments that come before those of any other, for somebody else who starts programs behind this fence, as
+    /// often as they like. The policy is written to `folder`, which no agent sees.
+    ///
+    /// Nobody confirms such a start: the launcher runs the program behind the fence or not at all. As long as this request is
+    /// held and not used, the host counts it as running.
+    #[cfg(unix)]
+    pub fn for_another_starter(&self, folder: &Path) -> std::io::Result<(String, Vec<String>)> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        /// The launcher takes the policy from an open file, and most programs that start others cannot give it one.
+        const OPEN_AND_START: &str = "exec 3<\"$1\" || exit 126; shift; exec \"$@\"";
+        let policy = folder.join("policy.json");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&policy)?;
+        file.write_all(&self.policy)?;
+        let text = |path: &Path| {
+            let text = path.to_str().map(str::to_owned);
+            text.ok_or_else(|| std::io::Error::other("the path is not text"))
+        };
+        let (policy, launcher) = (text(&policy)?, text(&self.launcher)?);
+        let fixed = ["--vault-fence", "--policy-fd", "3", "--"].map(str::to_owned);
+        let mut arguments = vec![
+            "-c".to_owned(),
+            OPEN_AND_START.to_owned(),
+            "goat2".to_owned(),
+        ];
+        arguments.extend([policy, launcher]);
+        arguments.extend(fixed);
+        Ok(("/bin/sh".to_owned(), arguments))
+    }
+
     pub(super) fn launcher(&self) -> &Path {
         &self.launcher
     }

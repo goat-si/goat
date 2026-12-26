@@ -275,10 +275,20 @@ pub trait ApprovalDesk: Send + Sync {
         self.full_access(thread).await && self.person_started(thread, run).await
     }
     /// Whether `thread`'s `run` may use `app` without the per-app card (owner 2026-12-26: always in full
-    /// access, whoever started the run). Only the per-app card asks this; foreground control and
-    /// everything else full access lifts stays with [Self::full_access_run].
+    /// access, whoever started the run). Only the per-app card asks this.
     async fn full_access_app_run(&self, thread: &ThreadId, run: &RunId, _app: &str) -> bool {
         self.full_access_run(thread, run).await
+    }
+    /// Whether `thread`'s `run` may control the foreground without the card (owner 2026-12-26: always
+    /// in full access, whoever started the run). Typing a saved secret in the foreground does not ask
+    /// this: it stays with [Self::full_access_run].
+    async fn full_access_foreground_run(&self, thread: &ThreadId, run: &RunId) -> bool {
+        self.full_access_run(thread, run).await
+    }
+    /// Open the foreground card for `thread`'s `run`, once. For a run that needs the person's answer
+    /// although `computer_use.request` grants it the foreground (a saved secret).
+    async fn ask_foreground(&self, _: &ThreadId, _: &RunId, _purpose: &str) -> Result<(), ()> {
+        Err(())
     }
     /// Live [Self::full_access_app_run] for `thread`'s currently active run and the app a live preview
     /// or live control shows. `None` as in [Self::active_run_full_access].
@@ -519,6 +529,10 @@ struct Inner {
     /// Runs that explicitly called `end_foreground` to relinquish an explicit (non-full-access)
     /// foreground approval.
     foreground_ended: HashSet<(ThreadId, RunId)>,
+    /// Processes whose windows a run raised, or tried to, with nobody's approval but full access. The
+    /// window may stay in front after the lease, so a saved secret typed there needs the person
+    /// whatever delivery the fill names, in every run.
+    raised_unattended: HashSet<u64>,
     /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
     /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,

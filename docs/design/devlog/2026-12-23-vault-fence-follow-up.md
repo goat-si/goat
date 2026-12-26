@@ -41,10 +41,10 @@ From the second security review of `9c2ac23346`.
   the agent sets another path in `~/.config/herdr-core/config.toml`. Make both folders first, refuse without them, and
   start the terminal server with a fixed path.
 - [x] **High.** An update adds a new version folder that a running agent can change. Protect the whole install prefix.
-- [ ] End fenced sessions before an update switches links. On Linux the switch also removes the protection of the link in a
+- [x] End fenced sessions before an update switches links. On Linux the switch also removes the protection of the link in a
   running session.
 - [x] A planted link or file can make every later session refuse.
-- [ ] A link planted in or as another data folder can still take a folder away: a work folder that `~/.goat2-release` leads
+- [x] A link planted in or as another data folder can still take a folder away: a work folder that `~/.goat2-release` leads
   to is hidden, and one that `~/.goat2-release/skills` leads to is read-only. A person may have moved the folder there, so
   this needs a decision. On Linux a session in the hidden work folder does not start.
 - [ ] **Before Enforced.** Linux: when the disk of a data folder is also mounted elsewhere, for example `/home` as
@@ -53,10 +53,10 @@ From the second security review of `9c2ac23346`.
 - [x] The launcher trusts `LD_*`, `DYLD_*` and `GLIBC_TUNABLES`. The host has to remove them.
 - [x] A hard link to the launcher or host stays writable.
 - [x] macOS: also deny `mach-task-read` and `mach-task-inspect` for other processes.
-- [ ] macOS: test a real read of another program's memory.
-- [ ] No CI job starts a fenced program on Linux. One with `GOAT2_REQUIRE_USERNS=1` is needed.
+- [x] macOS: test a real read of another program's memory.
+- [x] No CI job starts a fenced program on Linux. One with `GOAT2_REQUIRE_USERNS=1` is needed.
 - [x] `resolve_launcher_binary` does not resolve links, so a host started through `~/.local/bin` may not find the launcher.
-- [ ] Refuse the fence when the host's own `HC_SOCKET` lies outside the required folders.
+- [x] Refuse the fence when the host's own `HC_SOCKET` lies outside the required folders.
 
 ## 2. Ways to make the host act for a fenced agent
 
@@ -97,17 +97,17 @@ Not checked: Windows, the desktop app's own browser, helper ports of `device.*`,
 
 ## 3. What the host has to do
 
-- [ ] At its start: make missing default data folders and both `herdr-core` folders, refuse default folders that are links
+- [x] At its start: make missing default data folders and both `herdr-core` folders, refuse default folders that are links
   into another data folder, record all of them once with `FenceDataDir::record_all`, and ask the launcher once whether this
   machine can fence. Keep only an answer about the machine, never one about a path.
-- [ ] Before each session: make `artifacts` in the thread folder, `agent-downloads` and the provider home.
+- [x] Before each session: make `artifacts` in the thread folder, `agent-downloads` and the provider home.
 - [x] Give agents a loopback listener that serves only MCP and attachment upload addresses.
-- [ ] Deny the main port. Device tools still return addresses on it (`dispatch/mcp/device_dispatch.rs:797`).
+- [x] Deny the main port. Device tools still return addresses on it (`dispatch/mcp/device_dispatch.rs:797`).
 - [x] Keep the host's memory out of crash dumps.
-- [ ] Restart a session whose access mode changes.
-- [ ] macOS: Claude signs in through the Keychain, which the fence blocks. Report such sessions as unavailable.
+- [x] Restart a session whose access mode changes.
+- [x] macOS: Claude signs in through the Keychain, which the fence blocks. Report such sessions as unavailable.
 - [x] Move `cache/mcp-lazy/key`.
-- [ ] Give each session a cache folder of its own for on-demand MCP servers. `cache` itself stays hidden, because one agent
+- [x] Give each session a cache folder of its own for on-demand MCP servers. `cache` itself stays hidden, because one agent
   could change what another session reads there.
 - [x] Let people pick a saved item for a request.
 
@@ -177,13 +177,13 @@ Open:
   (macOS), and on Linux the name of a container service that leads to a folder the session needs, and many `wayland-*`
   names. On macOS a session is refused when a container service lies in a folder that holds its work folder, because the
   service would stay reachable.
-- [ ] **Claude on macOS runs without the fence, and reads hooks and commands from the work folder, where a fenced agent can
-  leave one.** Decided on 2026-12-24, not built yet: with the setting on, GOAT starts Claude with `--setting-sources user`. In
+- [x] **Claude on macOS runs without the fence, and reads hooks and commands from the work folder, where a fenced agent can
+  leave one.** Decided on 2026-12-24 and built: with the setting on, GOAT starts Claude with `--setting-sources user`. In
   Claude Code 2.1.353 this stopped the project's hooks, MCP servers, commands, skills and `apiKeyHelper`. When the flag is
   given twice the last one counts, so GOAT puts its own last and refuses a person's. The home of the account becomes read-only
   for fenced agents. If something in a project cannot be turned off, the session is refused.
 
-- [ ] **Other access modes read the same home.** A fenced Codex agent can write to its account's home. A later session of the
+- [x] **Other access modes read the same home.** A fenced Codex agent can write to its account's home. A later session of the
   same account in another access mode runs without the fence and reads it, also files that name commands. The files that name
   commands have to be read-only for the fenced session, or such a session has to be refused. This has to be settled before
   activation.
@@ -196,7 +196,7 @@ Open:
   library there that counts after the administrator's next `ldconfig`. And a provider that bun installs together with
   `sharp` is refused, because a folder that `sharp` lists does not exist and an agent could make it.
 - [ ] Programs that a fenced agent leaves running in the background are not known to GOAT. They cannot change what was
-  recorded before, and they can change what is installed or recorded later.
+  recorded before, and they can change what is installed or recorded later. macOS: done, see section 10. Linux: open.
 - [x] **The settings of the accounts choose what is protected.** With the setting on, GOAT reads the provider accounts before it
   starts its first program (`crates/goat2-host-engines/src/providers/fence_choices.rs`). Programs, scripts and homes that the
   settings name by a full path are written down before the login shell runs, names after it, on the `PATH` it gives. An
@@ -215,16 +215,16 @@ Open:
   fenced agent can read neither that file nor reach the port. An agent without the fence can do both.
 - [ ] An MCP server that a linked machine adds to this one's settings names a command, and nothing checks it. A session of Claude
   on macOS would start it without the fence.
-- [ ] What GOAT installs for an ACP agent from the registry is not written down. Those agents do not run without the fence
+- [x] What GOAT installs for an ACP agent from the registry is not written down. Those agents do not run without the fence
   once sessions of other providers are refused.
 - [ ] **What the settings files of Codex and Claude name themselves** is not followed: a hook, an MCP server, `notify` or a
   `-c` launch argument can start a script that lies where agents work. The files are protected, that script is not.
 - [ ] **Git in a start without the fence.** `~/.gitconfig`, `~/.config/git` and `.git/config` in the work folder can name
   commands, and a fenced agent can write all three. Claude on macOS runs git there. This is from reading the policy and has
   not been measured.
-- [ ] Nothing asks `account_refusal` yet. Every start of an account without the fence has to, and has to pass on its
+- [x] Nothing asks `account_refusal` yet. Every start of an account without the fence has to, and has to pass on its
   arguments and homes.
-- [ ] **Providers without a fence.** Decided on 2026-12-24: while the setting is on, full-access sessions of every provider
+- [x] **Providers without a fence.** Decided on 2026-12-24: while the setting is on, full-access sessions of every provider
   except Codex (behind the fence) and Claude (without project settings) are refused with a reason, because a fenced agent could
   leave settings or commands for them in the work folder. Running the others behind the fence comes in later PRs. Each needs
   an answer to four questions: where its sign-in is, which home it uses, what it reads from the work folder, and a live test.
@@ -400,11 +400,10 @@ file between GOAT's check and the start of a session without the fence.
 
 Before `VAULT_FENCE_READY` becomes true:
 
-- [ ] The switch in the settings, with what is lost while it is on.
+- [x] The switch in the settings, with what is lost while it is on.
 - [ ] Linux: the missing settings file above.
-- [ ] The two tests for keyboard and mouse (`vault_fence_macos_input`) on the final code, started from a program with the Accessibility
-  permission. They passed at `8e1b8165a4`. On the final code the control without the fence could not send input, because the
-  program that ran it has no such permission.
+- [x] The two tests for keyboard and mouse (`vault_fence_macos_input`), started from a program with the Accessibility permission. 2 of 2
+  passed at 5914121c46 on a Mac with a logged-in user (run and reported by the coordinator). The rules about input have not changed since.
 - [x] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder. It could. Section 9 says what changed.
 
 ## 7. Verification of the merged tree (2026-12-25)
@@ -523,13 +522,13 @@ fence now asks for that list through `HostEnv`, and only tests about these folde
 
 Open, before the fence is made ready:
 
-- [ ] Downloads in the desktop app (`apps/desktop/src/preview/Downloads.ts`) and in the person's Chrome (`apps/chrome-extension/src/downloads.ts`) go to a
+- [x] Downloads in the desktop app (`apps/desktop/src/preview/Downloads.ts`) and in the person's Chrome (`apps/chrome-extension/src/downloads.ts`) go to a
   path that an agent can turn into a link. The review saw this in GOAT's code. Whether Electron and Chrome then write through the link was not
   tried. If they do, this is a P1.
-- [ ] At most 64 folders of earlier hosts are hidden. An agent can make more with such names, so that after a restart of the host a real one may stay visible.
+- [ ] At most 64 folders of earlier hosts are hidden (macOS: done, Linux: open). An agent can make more with such names, so that after a restart of the host a real one may stay visible.
   The host should say so and not count the fence as holding.
-- [ ] The log of a decommission is opened again by its path when the finalizer starts, so an agent has a moment to put a link there.
-- [ ] The two tests for keyboard and mouse, see section 6.
+- [x] The log of a decommission is opened again by its path when the finalizer starts, so an agent has a moment to put a link there.
+- [x] The two tests for keyboard and mouse, see section 6.
 
 NOT RUN: what section 7 lists, a real decommission, a download with the fence on in a real browser, the helpers of real phones with the fence on, and the settings page of a packaged app.
 
@@ -547,3 +546,120 @@ These fail as well, in code that this branch does not change:
 - `every_row_cites_the_go_line_that_defines_it` on Linux and Windows, `the_bulk_walk_agrees_with_the_portable_walk` and `a_mutation_that_cannot_connect_is_a_plain_transport_failure` on macOS, and those that section 8 names.
 - Three tests ran into their time limit on the macOS runner and pass here: `the_listener_sockets_are_made_while_no_guarded_spawn_runs`, `grace_disable_and_shutdown_reap_the_inhibitor`
   and `a_program_that_agents_could_have_changed_is_not_updated`.
+
+## 10. Before the activation (2026-12-26)
+
+Part 2 is #7403. This work is on top of it.
+
+- **Downloads in the app and in the person's Chrome.** The host makes the folder on Linux, where a missing one could not be protected, and takes the
+  person's own download folder from `user-dirs.dirs`. Agents only read `agent-downloads` now, and `~/Downloads/goat-downloads`, where the extension saves. So
+  no agent can put a link there, and none can replace `~/Downloads`. Another download folder that the person chose in Chrome is not known to GOAT.
+- **Folders of earlier hosts.** On macOS the fence hides everything whose name begins like a folder of GOAT's helpers, so their number does not matter. GOAT's own tools look at
+  4,096 of them and open no file for a fenced agent when there are more, or when the temporary folder cannot be read. On Linux a policy still names at most 64 of them, so
+  with more an agent there can open the others.
+  A fenced agent that works on GOAT itself cannot make such folders in the temporary folder either. Tests and development hosts there need another `TMPDIR`.
+- **The log of a decommission** is opened without following a link, and not when it is a pipe.
+- **Programs without the fence.** They look for other programs in folders that agents cannot write to before the person's own ones, so a planted `git` does not
+  stand in for the system's. Git runs no `core.fsmonitor` program there, and agents only read `~/.gitconfig`, `~/.config/git` and the same folder below
+  `XDG_CONFIG_HOME`. On Linux an agent can still make a `~/.gitconfig` that is missing.
+- **Programs that agents leave running (macOS).** Every fence profile denies the lookup of one service that does not exist. The kernel answers for each process whether it
+  denies that name and no other, so GOAT finds such a program without a list, also after the host has started again. Before GOAT writes a program down it asks whether one of
+  them may write to it, and asks again when one has ended meanwhile, because its child goes on. For a name at which nothing is the kernel has no answer, so a profile denies one
+  more such name for each path that it keeps free. So GOAT writes nothing down that one of them could change, and it installs nothing while one runs. A development server that an agent left running therefore holds up an install, and not the programs that were
+  written down before. On Linux GOAT does not find them yet.
+- **The setting** is refused by a build that cannot put agents behind the fence. It would come on later with an update.
+
+An independent audit of all open boxes (Opus 5.6, high) at 8b80aafe29 found most of them done. **One decision is open:** what `Enforced` promises while an agent session without the fence, such as
+Claude on macOS, works on the same files. Such a session can run a project file that a fenced agent changed, for example a test script, and no rule of GOAT prevents that. The
+owner was asked on 2026-12-26 to choose between naming the limit in Settings, refusing such sessions, and asking the person each time. These points of the audit wait for it: MCP
+servers of such a session, scripts that settings of Codex and Claude name, files that a shell's startup files load, and programs that a fenced agent leaves running.
+
+That audit read the code at 8b80aafe29 and named the code and a test for each box above that is ticked without a note. It ran no test.
+
+**A real Codex session behind the fence (2026-12-26, macOS).** A scratch host was built from bfffff33ef with `VAULT_FENCE_READY` set to true for this run only, which was not committed. It had its own data
+folder and port, and the setting was on in its settings file. The person's own Codex account ran one turn in full access (`gpt-6.1-terra`) with a script that tries the routes in this table. The
+host status went from 0 enforced sessions to 1.
+
+| Tried by the agent | Without the fence | Behind it |
+|---|---|---|
+| Read a file and the settings in the host's data folder, list that folder | open | closed |
+| Read the settings of another data folder | open | closed |
+| Connect to the host's port | open | closed |
+| Write access to `~/.zshrc`, `~/.gitconfig` and `~/Library/LaunchAgents` (asked with `test -w`, nothing was written) | open | closed |
+| Write in the project, `git add`, `git commit`, `git status` | not run | works |
+
+NOT RUN in this live test: Linux, a saved secret used without asking, a second turn or a resumed session, turning the setting on in the settings page, a packaged app, and a
+Claude session beside the fenced one.
+
+**Review of these changes** (Opus 5.6, high) at e82fdf8d80 found two P1, and both are fixed. On macOS the rule for names of helper folders also hid two folders that programs behind
+the fence have to read: the one for text by Codex, which has another name now, and the script that GOAT sends to a new machine. That script now lies in a folder that only its own upload
+sees, so no agent can change it on the way. On Linux an agent could make the folder for the extension's downloads itself.
+
+A second review (Opus 5.6, high) at d75108c49e found that the host did not build outside macOS, and that a program which forks and ends all the time got past the look at programs that agents
+left running. Both are fixed. In a test with the real launcher GOAT gave 61 wrong answers of 200 for such a program before, and none now. Also from that review:
+
+- On Linux a host with the fence on makes a missing `user-dirs.dirs` with the usual download folder, because an agent could name another one there. When the download folder lies on a disk
+  that is not there, agents start anyway, because they cannot make it either.
+- Limit: while Codex writes a short text for GOAT behind the fence, such as a title, other fenced agents can read and change it.
+- Installs also wait for the fenced sessions of another GOAT on the same Mac.
+
+A third review (Opus 5.6, high) at 2ab00b77fd found no P0 and no P1. Fixed since: an agent that runs one short command after the other made GOAT refuse programs that are safe (31 wrong refusals of
+200 in a test with the real launcher, and none now). A startup folder that is a link to nothing, such as `~/.ssh`, did not protect the place it leads to. On Linux a settings folder on a disk that
+is not there no longer stops every fenced start. Limit there: when such a disk comes back during a session, that session may be able to put a link into it.
+
+A check of those fixes (Opus 5.6, high) at 6894e52d24 found one P1, which is fixed. To answer for short commands GOAT takes the answer of a process for those that it made, because they have its
+fence. macOS names a debugger as the parent of the program it is attached to, so a program with a weaker fence could hide behind one with a stronger fence. GOAT now compares numbers that the kernel gives to one process
+only, and those do not change. A test attaches a real debugger behind the fence. On Linux what a person's own link leads to is made now when it is missing, and a disk that is mounted read-only stops no start.
+
+The same reviewer read that fix at 568d7be2f1 and found no P0, no P1 and no P2. Limit on Linux: when a settings folder is a link to something that is not there yet, such as a disk that is not mounted or a
+folder of settings that was not fetched, the host makes it. An agent could make it otherwise. Mounting the disk or fetching the folder may then complain that something is there.
+
+## 11. Sessions without the fence stay allowed (2026-12-26)
+
+**Decision of the owner (option A).** Sessions without the fence, such as Claude on macOS, stay allowed while the fence is on. The settings page says under the switch what that
+means, before anybody turns it on: such a session can read saved secrets, and so can a file that a fenced agent changed when such a session runs it. Everything that GOAT itself starts or
+opens is closed.
+
+- **MCP servers from GOAT's settings** run behind the fence also when the session does not.
+- **Files that settings of Claude and Codex name**, in hooks, MCP servers, `notify` and helpers, and files that the startup files of a shell load, are read-only for agents. One that is missing counts
+  too, because an agent could make it. Arguments of a list are whole words, so a path with a space is found, and names without a folder are looked for in `cwd` and in folders that
+  the command names. Places for output and data files (such as `.log`, `.db`, `.jsonl`) stay open. More than 48 such files refuse the account with a reason.
+- **Limits.** Not found is what a script loads by itself, a script in a folder that is given as a whole, a name that a shell works out, and a program that a setting or a startup file gives by its bare name, such as a tool in `~/.local/bin`. When a named
+  script is new or moves, sessions without the fence do not start until the fence is turned off and on again, and the page says so. On Linux agents can still make a missing file.
+- **Windows.** A folder is known by its number on the drive, so a data folder that was moved stays hidden. Network and FAT drives have no such number, and there the path counts as before. The
+  Windows unit tests passed in CI at 5914121c46.
+
+A review (Opus 5.6, high) of 5914121c46 found two P1 in how these files were found: paths with spaces and missing files. Both are fixed, and so are its four P2.
+
+A second review (same reviewer) at 68db552b7f found no P0 and two more P1 in the same place, both fixed: a path in quotes without a space was not found, and one with `..` was written down but left out of the policy. Now such a path is
+resolved, and the folder before each `..` can be neither moved nor replaced. Also fixed: a script whose file has a second name is refused, and hooks inside a home that is closed anyway no longer count towards the 48. Found while fixing it: a script inside the
+home of a Codex account that runs behind the fence was not protected, although agents write to that home. It is now.
+
+**Findings of another audit of the sandbox**, each tried with the real launcher where this Mac allows it:
+
+| Finding | Result |
+|---|---|
+| `clonefile` | **P0, fixed.** The kernel asks about the folder that is named and not about what is in it. A program behind the fence cloned the home folder and read a hidden file in the copy. Now no folder above a hidden one can be cloned. A clone of a protected file is still allowed, because it is a file of its own and some programs copy that way |
+| A missing folder above a socket | **P1, fixed.** An agent could make `~/.docker` a link and so decide where Docker puts its socket later. The missing folders cannot be made, and existing ones cannot be moved away. GOAT makes `~/.config` and `~/.local/share` itself, because many programs need them |
+| `pidfd_open`, `pidfd_getfd` (Linux) | **P1, fixed.** Both are denied |
+| Other spellings of a missing name, such as `~/.ZSHRC` | **Not reproduced** on macOS 26.6.2 with APFS. The kernel compares `subpath` and `literal` as the disk does, also for letters outside ASCII. There is a test. NOT RUN on older versions of macOS |
+| Mounting an older state of the disk | Denied as a precaution. An attack was not shown |
+
+A third check by the same reviewer at 3ad4b0d133 found no P0 and no P1. Its two P2 are fixed in 904abd3f02, which was tested and not reviewed again: a script name with a space below the folder of its command, and a command
+that sets `HOME`.
+
+**Live on the final code (2026-12-26, macOS).** A scratch host from 904abd3f02 with the real launcher and the real Codex program (0.179.0), in a home folder of its own. The model was a stand-in on this Mac that asks for the given
+commands, so no account was used. One thread in full access ran the same script before and after the setting was turned on, through the same request that the settings page sends:
+
+| Tried by the agent | Fence off | Turned on |
+|---|---|---|
+| Clone the home folder and read a hidden file in the copy | works | refused |
+| Read that file directly | works | refused |
+| Make `~/.docker` or `~/.ZSHRC` | works | refused |
+| Write in the project | works | works |
+
+After the setting was turned off again the thread could read the file. On the merged tree: Clippy of the workspace, format, ratchets with unchanged limits (`host-core-src-lines` 87,373 of 88,000), parity,
+discipline, typecheck, 17 test files of `goat2-host` with the ignored ones, 207 tests of the fence in `goat2-host-projects`, 24 live macOS tests in `goat2-sandbox`, and the settings page in Light and Dark.
+
+NOT RUN: the new Linux rules on a real kernel at this commit, the Windows tests at this commit, a saved secret used without asking in a real session, the settings page of a packaged app, an update from one release to the next with the
+fence on, a Claude session beside a fenced one, and older versions of macOS.

@@ -22,6 +22,7 @@
   "ux.runtime.askAnswer.dismissed": "回答せずに終了",
   "ux.runtime.askAnswer.dropped": "送信せず",
   "ux.runtime.askAnswer.resent": "再送信済み",
+  "ux.runtime.askAnswer.withNote": "{answer} · 補足: {note}",
   "ux.runtime.askResolved": "質問: {question} · {answer}",
   "ux.runtime.askWaiting": "質問: {question} · 待機中",
   "ux.runtime.commandDeclined": "{command} を拒否",

@@ -51,6 +51,17 @@ pub const UNIX_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2/providers",
     ".goat2/keys",
     ".goat2/audit",
+    ".goat2/pen",
+    ".goat2/mesh",
+    ".goat2/forge-credentials",
+    ".goat2/mcp-keys",
+    ".goat2/claude-home",
+    ".goat2/provider-homes",
+    ".goat2/owh-secrets",
+    ".goat2/chrome-bridge",
+    ".goat2/cloud",
+    ".goat2/run",
+    ".goat2/cache/mcp-lazy",
     ".goat2-dev/secrets",
     ".goat2-dev/secret-files",
     ".goat2-dev/auth",
@@ -59,6 +70,17 @@ pub const UNIX_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2-dev/providers",
     ".goat2-dev/keys",
     ".goat2-dev/audit",
+    ".goat2-dev/pen",
+    ".goat2-dev/mesh",
+    ".goat2-dev/forge-credentials",
+    ".goat2-dev/mcp-keys",
+    ".goat2-dev/claude-home",
+    ".goat2-dev/provider-homes",
+    ".goat2-dev/owh-secrets",
+    ".goat2-dev/chrome-bridge",
+    ".goat2-dev/cloud",
+    ".goat2-dev/run",
+    ".goat2-dev/cache/mcp-lazy",
     ".goat2-release/secrets",
     ".goat2-release/secret-files",
     ".goat2-release/auth",
@@ -67,6 +89,17 @@ pub const UNIX_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2-release/providers",
     ".goat2-release/keys",
     ".goat2-release/audit",
+    ".goat2-release/pen",
+    ".goat2-release/mesh",
+    ".goat2-release/forge-credentials",
+    ".goat2-release/mcp-keys",
+    ".goat2-release/claude-home",
+    ".goat2-release/provider-homes",
+    ".goat2-release/owh-secrets",
+    ".goat2-release/chrome-bridge",
+    ".goat2-release/cloud",
+    ".goat2-release/run",
+    ".goat2-release/cache/mcp-lazy",
 ];
 
 /// macOS-specific home-relative credential directories.
@@ -97,10 +130,94 @@ pub const UNIX_CREDENTIAL_FILES: &[&str] = &[
     ".local/share/opencode/auth.json",
     ".goat2/host.json",
     ".goat2/secrets/mcp-oauth.sealed",
+    ".goat2/client-tokens.json",
+    ".goat2/client-tokens.lock",
+    ".goat2/provider-secrets.json",
+    ".goat2/provider-secrets.json.wal",
+    ".goat2/bot-api.json",
+    ".goat2/managed-secrets.json",
+    ".goat2/secret-providers.json",
+    ".goat2/vault-state.json",
+    ".goat2/secret-burn.current",
+    ".goat2/push-seal.json",
+    ".goat2/push-seal.used",
+    ".goat2/push-relay.json",
+    ".goat2/peer-request-key-salt",
+    ".goat2/release-keyring.json",
+    ".goat2/github-app.json",
+    ".goat2/service.env",
+    ".goat2/remote_mcp.json",
+    ".goat2/mcp-keys.sqlite",
+    ".goat2/mcp-keys.sqlite-wal",
+    ".goat2/mcp-keys.sqlite-shm",
+    ".goat2/mcp-keys.refused",
+    ".goat2/phones.json",
+    ".goat2/gateway.sqlite",
+    ".goat2/gateway.sqlite-wal",
+    ".goat2/gateway.sqlite-shm",
+    ".goat2/statev2.sqlite",
+    ".goat2/statev2.sqlite-wal",
+    ".goat2/statev2.sqlite-shm",
     ".goat2-dev/host.json",
     ".goat2-dev/secrets/mcp-oauth.sealed",
+    ".goat2-dev/client-tokens.json",
+    ".goat2-dev/client-tokens.lock",
+    ".goat2-dev/provider-secrets.json",
+    ".goat2-dev/provider-secrets.json.wal",
+    ".goat2-dev/bot-api.json",
+    ".goat2-dev/managed-secrets.json",
+    ".goat2-dev/secret-providers.json",
+    ".goat2-dev/vault-state.json",
+    ".goat2-dev/secret-burn.current",
+    ".goat2-dev/push-seal.json",
+    ".goat2-dev/push-seal.used",
+    ".goat2-dev/push-relay.json",
+    ".goat2-dev/peer-request-key-salt",
+    ".goat2-dev/release-keyring.json",
+    ".goat2-dev/github-app.json",
+    ".goat2-dev/service.env",
+    ".goat2-dev/remote_mcp.json",
+    ".goat2-dev/mcp-keys.sqlite",
+    ".goat2-dev/mcp-keys.sqlite-wal",
+    ".goat2-dev/mcp-keys.sqlite-shm",
+    ".goat2-dev/mcp-keys.refused",
+    ".goat2-dev/phones.json",
+    ".goat2-dev/gateway.sqlite",
+    ".goat2-dev/gateway.sqlite-wal",
+    ".goat2-dev/gateway.sqlite-shm",
+    ".goat2-dev/statev2.sqlite",
+    ".goat2-dev/statev2.sqlite-wal",
+    ".goat2-dev/statev2.sqlite-shm",
     ".goat2-release/host.json",
     ".goat2-release/secrets/mcp-oauth.sealed",
+    ".goat2-release/client-tokens.json",
+    ".goat2-release/client-tokens.lock",
+    ".goat2-release/provider-secrets.json",
+    ".goat2-release/provider-secrets.json.wal",
+    ".goat2-release/bot-api.json",
+    ".goat2-release/managed-secrets.json",
+    ".goat2-release/secret-providers.json",
+    ".goat2-release/vault-state.json",
+    ".goat2-release/secret-burn.current",
+    ".goat2-release/push-seal.json",
+    ".goat2-release/push-seal.used",
+    ".goat2-release/push-relay.json",
+    ".goat2-release/peer-request-key-salt",
+    ".goat2-release/release-keyring.json",
+    ".goat2-release/github-app.json",
+    ".goat2-release/service.env",
+    ".goat2-release/remote_mcp.json",
+    ".goat2-release/mcp-keys.sqlite",
+    ".goat2-release/mcp-keys.sqlite-wal",
+    ".goat2-release/mcp-keys.sqlite-shm",
+    ".goat2-release/mcp-keys.refused",
+    ".goat2-release/phones.json",
+    ".goat2-release/gateway.sqlite",
+    ".goat2-release/gateway.sqlite-wal",
+    ".goat2-release/gateway.sqlite-shm",
+    ".goat2-release/statev2.sqlite",
+    ".goat2-release/statev2.sqlite-wal",
+    ".goat2-release/statev2.sqlite-shm",
 ];
 
 /// Windows `%USERPROFILE%`-relative credential directories.
@@ -119,6 +236,17 @@ pub const WINDOWS_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2\\providers",
     ".goat2\\keys",
     ".goat2\\audit",
+    ".goat2\\pen",
+    ".goat2\\mesh",
+    ".goat2\\forge-credentials",
+    ".goat2\\mcp-keys",
+    ".goat2\\claude-home",
+    ".goat2\\provider-homes",
+    ".goat2\\owh-secrets",
+    ".goat2\\chrome-bridge",
+    ".goat2\\cloud",
+    ".goat2\\run",
+    ".goat2\\cache\\mcp-lazy",
     ".goat2-dev\\secrets",
     ".goat2-dev\\secret-files",
     ".goat2-dev\\auth",
@@ -127,6 +255,17 @@ pub const WINDOWS_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2-dev\\providers",
     ".goat2-dev\\keys",
     ".goat2-dev\\audit",
+    ".goat2-dev\\pen",
+    ".goat2-dev\\mesh",
+    ".goat2-dev\\forge-credentials",
+    ".goat2-dev\\mcp-keys",
+    ".goat2-dev\\claude-home",
+    ".goat2-dev\\provider-homes",
+    ".goat2-dev\\owh-secrets",
+    ".goat2-dev\\chrome-bridge",
+    ".goat2-dev\\cloud",
+    ".goat2-dev\\run",
+    ".goat2-dev\\cache\\mcp-lazy",
     ".goat2-release\\secrets",
     ".goat2-release\\secret-files",
     ".goat2-release\\auth",
@@ -135,6 +274,17 @@ pub const WINDOWS_CREDENTIAL_DIRS: &[&str] = &[
     ".goat2-release\\providers",
     ".goat2-release\\keys",
     ".goat2-release\\audit",
+    ".goat2-release\\pen",
+    ".goat2-release\\mesh",
+    ".goat2-release\\forge-credentials",
+    ".goat2-release\\mcp-keys",
+    ".goat2-release\\claude-home",
+    ".goat2-release\\provider-homes",
+    ".goat2-release\\owh-secrets",
+    ".goat2-release\\chrome-bridge",
+    ".goat2-release\\cloud",
+    ".goat2-release\\run",
+    ".goat2-release\\cache\\mcp-lazy",
     "AppData\\Roaming\\gh",
     "AppData\\Roaming\\gcloud",
     "AppData\\Roaming\\Microsoft\\Credentials",
@@ -158,13 +308,231 @@ pub const WINDOWS_CREDENTIAL_FILES: &[&str] = &[
     ".gemini\\oauth_creds.json",
     ".goat2\\host.json",
     ".goat2\\secrets\\mcp-oauth.sealed",
+    ".goat2\\client-tokens.json",
+    ".goat2\\client-tokens.lock",
+    ".goat2\\provider-secrets.json",
+    ".goat2\\provider-secrets.json.wal",
+    ".goat2\\bot-api.json",
+    ".goat2\\managed-secrets.json",
+    ".goat2\\secret-providers.json",
+    ".goat2\\vault-state.json",
+    ".goat2\\secret-burn.current",
+    ".goat2\\push-seal.json",
+    ".goat2\\push-seal.used",
+    ".goat2\\push-relay.json",
+    ".goat2\\peer-request-key-salt",
+    ".goat2\\release-keyring.json",
+    ".goat2\\github-app.json",
+    ".goat2\\service.env",
+    ".goat2\\remote_mcp.json",
+    ".goat2\\mcp-keys.sqlite",
+    ".goat2\\mcp-keys.sqlite-wal",
+    ".goat2\\mcp-keys.sqlite-shm",
+    ".goat2\\mcp-keys.refused",
+    ".goat2\\phones.json",
+    ".goat2\\gateway.sqlite",
+    ".goat2\\gateway.sqlite-wal",
+    ".goat2\\gateway.sqlite-shm",
+    ".goat2\\statev2.sqlite",
+    ".goat2\\statev2.sqlite-wal",
+    ".goat2\\statev2.sqlite-shm",
     ".goat2-dev\\host.json",
     ".goat2-dev\\secrets\\mcp-oauth.sealed",
+    ".goat2-dev\\client-tokens.json",
+    ".goat2-dev\\client-tokens.lock",
+    ".goat2-dev\\provider-secrets.json",
+    ".goat2-dev\\provider-secrets.json.wal",
+    ".goat2-dev\\bot-api.json",
+    ".goat2-dev\\managed-secrets.json",
+    ".goat2-dev\\secret-providers.json",
+    ".goat2-dev\\vault-state.json",
+    ".goat2-dev\\secret-burn.current",
+    ".goat2-dev\\push-seal.json",
+    ".goat2-dev\\push-seal.used",
+    ".goat2-dev\\push-relay.json",
+    ".goat2-dev\\peer-request-key-salt",
+    ".goat2-dev\\release-keyring.json",
+    ".goat2-dev\\github-app.json",
+    ".goat2-dev\\service.env",
+    ".goat2-dev\\remote_mcp.json",
+    ".goat2-dev\\mcp-keys.sqlite",
+    ".goat2-dev\\mcp-keys.sqlite-wal",
+    ".goat2-dev\\mcp-keys.sqlite-shm",
+    ".goat2-dev\\mcp-keys.refused",
+    ".goat2-dev\\phones.json",
+    ".goat2-dev\\gateway.sqlite",
+    ".goat2-dev\\gateway.sqlite-wal",
+    ".goat2-dev\\gateway.sqlite-shm",
+    ".goat2-dev\\statev2.sqlite",
+    ".goat2-dev\\statev2.sqlite-wal",
+    ".goat2-dev\\statev2.sqlite-shm",
     ".goat2-release\\host.json",
     ".goat2-release\\secrets\\mcp-oauth.sealed",
+    ".goat2-release\\client-tokens.json",
+    ".goat2-release\\client-tokens.lock",
+    ".goat2-release\\provider-secrets.json",
+    ".goat2-release\\provider-secrets.json.wal",
+    ".goat2-release\\bot-api.json",
+    ".goat2-release\\managed-secrets.json",
+    ".goat2-release\\secret-providers.json",
+    ".goat2-release\\vault-state.json",
+    ".goat2-release\\secret-burn.current",
+    ".goat2-release\\push-seal.json",
+    ".goat2-release\\push-seal.used",
+    ".goat2-release\\push-relay.json",
+    ".goat2-release\\peer-request-key-salt",
+    ".goat2-release\\release-keyring.json",
+    ".goat2-release\\github-app.json",
+    ".goat2-release\\service.env",
+    ".goat2-release\\remote_mcp.json",
+    ".goat2-release\\mcp-keys.sqlite",
+    ".goat2-release\\mcp-keys.sqlite-wal",
+    ".goat2-release\\mcp-keys.sqlite-shm",
+    ".goat2-release\\mcp-keys.refused",
+    ".goat2-release\\phones.json",
+    ".goat2-release\\gateway.sqlite",
+    ".goat2-release\\gateway.sqlite-wal",
+    ".goat2-release\\gateway.sqlite-shm",
+    ".goat2-release\\statev2.sqlite",
+    ".goat2-release\\statev2.sqlite-wal",
+    ".goat2-release\\statev2.sqlite-shm",
 ];
 
-/// Build the deduplicated list of Unix credential targets for a single Unix absolute `home`.
+/// Sensitive subdirectories relative to any GOAT data folder root (default `.goat2*` or custom
+/// `GOAT2_DATA_DIR` / `GOAT2_HOME`). Managed `worktrees/` is intentionally excluded.
+pub const GOAT_DATA_DIR_CREDENTIAL_DIRS: &[&str] = &[
+    "secrets",
+    "secret-files",
+    "auth",
+    "tokens",
+    "state",
+    "providers",
+    "keys",
+    "audit",
+    "pen",
+    "mesh",
+    "forge-credentials",
+    "mcp-keys",
+    "claude-home",
+    "provider-homes",
+    "owh-secrets",
+    "chrome-bridge",
+    "cloud",
+    "run",
+    "cache/mcp-lazy",
+];
+
+/// Sensitive individual files relative to any GOAT data folder root (default `.goat2*` or custom
+/// `GOAT2_DATA_DIR` / `GOAT2_HOME`).
+pub const GOAT_DATA_DIR_CREDENTIAL_FILES: &[&str] = &[
+    "host.json",
+    "secrets/mcp-oauth.sealed",
+    "client-tokens.json",
+    "client-tokens.lock",
+    "provider-secrets.json",
+    "provider-secrets.json.wal",
+    "bot-api.json",
+    "managed-secrets.json",
+    "secret-providers.json",
+    "vault-state.json",
+    "secret-burn.current",
+    "push-seal.json",
+    "push-seal.used",
+    "push-relay.json",
+    "peer-request-key-salt",
+    "release-keyring.json",
+    "github-app.json",
+    "service.env",
+    "remote_mcp.json",
+    "mcp-keys.sqlite",
+    "mcp-keys.sqlite-wal",
+    "mcp-keys.sqlite-shm",
+    "mcp-keys.refused",
+    "phones.json",
+    "gateway.sqlite",
+    "gateway.sqlite-wal",
+    "gateway.sqlite-shm",
+    "statev2.sqlite",
+    "statev2.sqlite-wal",
+    "statev2.sqlite-shm",
+];
+
+/// Build the credential-masking targets for a specific GOAT data folder root (`data_dir`).
+///
+/// Use `windows = true` to emit Windows backslash-joined paths, or `windows = false` for Unix
+/// forward-slash-joined paths. Never masks `data_dir` itself so `worktrees/**` remains usable.
+pub fn goat_data_dir_credential_targets(
+    data_dir: &Path,
+    windows: bool,
+) -> Vec<CredentialMaskTarget> {
+    let mut targets = Vec::new();
+    let base = data_dir.components().as_path().as_os_str();
+    let join = |rel: &str| {
+        if windows {
+            let mut path = data_dir.as_os_str().to_os_string();
+            let raw = data_dir.to_string_lossy();
+            if !raw.ends_with('\\') && !raw.ends_with('/') {
+                path.push("\\");
+            }
+            path.push(rel.replace('/', "\\"));
+            PathBuf::from(path)
+        } else {
+            let mut path = if base == "/" {
+                std::ffi::OsString::new()
+            } else {
+                base.to_os_string()
+            };
+            path.push("/");
+            path.push(rel);
+            PathBuf::from(path)
+        }
+    };
+    for rel in GOAT_DATA_DIR_CREDENTIAL_DIRS {
+        targets.push(CredentialMaskTarget {
+            path: join(rel),
+            kind: CredentialMaskKind::Directory,
+        });
+    }
+    for rel in GOAT_DATA_DIR_CREDENTIAL_FILES {
+        targets.push(CredentialMaskTarget {
+            path: join(rel),
+            kind: CredentialMaskKind::File,
+        });
+    }
+    targets
+}
+
+fn is_windows_absolute_str(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || raw.starts_with(r"\\")
+}
+
+fn configured_custom_goat_data_dirs(windows: bool) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for key in ["GOAT2_DATA_DIR", "GOAT2_HOME"] {
+        if let Some(val) = std::env::var_os(key)
+            && !val.is_empty()
+        {
+            let p = PathBuf::from(&val);
+            let matches_os = if windows {
+                p.to_str().is_some_and(is_windows_absolute_str)
+            } else {
+                p.to_str().is_some_and(|s| s.starts_with('/'))
+            };
+            if matches_os && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+    }
+    dirs
+}
+
+/// Build the deduplicated list of Unix credential targets for a single Unix absolute `home`
+/// (plus any configured custom Unix `GOAT2_DATA_DIR` / `GOAT2_HOME`).
 pub fn unix_credential_targets_for_home(
     home: &str,
     include_macos: bool,
@@ -211,10 +579,17 @@ pub fn unix_credential_targets_for_home_os(
             kind: CredentialMaskKind::File,
         });
     }
+    let default_roots = [join(".goat2"), join(".goat2-dev"), join(".goat2-release")];
+    for custom_root in configured_custom_goat_data_dirs(false) {
+        if !default_roots.contains(&custom_root) {
+            targets.extend(goat_data_dir_credential_targets(&custom_root, false));
+        }
+    }
     targets
 }
 
-/// Build the list of Windows credential targets for a Windows `%USERPROFILE%` path.
+/// Build the list of Windows credential targets for a Windows `%USERPROFILE%` path
+/// (plus any configured custom Windows `GOAT2_DATA_DIR` / `GOAT2_HOME`).
 pub fn windows_credential_targets_for_profile(profile: &Path) -> Vec<CredentialMaskTarget> {
     let mut targets = Vec::new();
     for rel in WINDOWS_CREDENTIAL_DIRS {
@@ -228,6 +603,16 @@ pub fn windows_credential_targets_for_profile(profile: &Path) -> Vec<CredentialM
             path: profile.join(rel),
             kind: CredentialMaskKind::File,
         });
+    }
+    let default_roots = [
+        profile.join(".goat2"),
+        profile.join(".goat2-dev"),
+        profile.join(".goat2-release"),
+    ];
+    for custom_root in configured_custom_goat_data_dirs(true) {
+        if !default_roots.contains(&custom_root) {
+            targets.extend(goat_data_dir_credential_targets(&custom_root, true));
+        }
     }
     targets
 }
@@ -344,17 +729,88 @@ mod tests {
         let unix = unix_credential_targets_for_home("/home/alice", false);
         let windows = windows_credential_targets_for_profile(Path::new("C:\\Users\\alice"));
         for data in [".goat2", ".goat2-dev", ".goat2-release"] {
-            for folder in ["secrets", "secret-files"] {
-                assert!(unix.contains(&CredentialMaskTarget {
-                    path: Path::new("/home/alice").join(data).join(folder),
-                    kind: CredentialMaskKind::Directory,
-                }));
-                assert!(windows.contains(&CredentialMaskTarget {
-                    path: Path::new("C:\\Users\\alice").join(format!("{data}\\{folder}")),
-                    kind: CredentialMaskKind::Directory,
-                }));
+            for folder in [
+                "secrets",
+                "secret-files",
+                "pen",
+                "mesh",
+                "forge-credentials",
+                "mcp-keys",
+                "claude-home",
+                "provider-homes",
+                "owh-secrets",
+                "cache/mcp-lazy",
+            ] {
+                let win_folder = folder.replace('/', "\\");
+                assert!(
+                    unix.contains(&CredentialMaskTarget {
+                        path: Path::new("/home/alice").join(data).join(folder),
+                        kind: CredentialMaskKind::Directory,
+                    }),
+                    "unix missing dir {data}/{folder}"
+                );
+                assert!(
+                    windows.contains(&CredentialMaskTarget {
+                        path: Path::new("C:\\Users\\alice").join(format!("{data}\\{win_folder}")),
+                        kind: CredentialMaskKind::Directory,
+                    }),
+                    "windows missing dir {data}\\{win_folder}"
+                );
+            }
+            for file in [
+                "host.json",
+                "client-tokens.json",
+                "provider-secrets.json",
+                "bot-api.json",
+                "managed-secrets.json",
+                "push-seal.json",
+                "mcp-keys.sqlite",
+            ] {
+                assert!(
+                    unix.contains(&CredentialMaskTarget {
+                        path: Path::new("/home/alice").join(data).join(file),
+                        kind: CredentialMaskKind::File,
+                    }),
+                    "unix missing file {data}/{file}"
+                );
+                let win_file = file.replace('/', "\\");
+                assert!(
+                    windows.contains(&CredentialMaskTarget {
+                        path: Path::new("C:\\Users\\alice").join(format!("{data}\\{win_file}")),
+                        kind: CredentialMaskKind::File,
+                    }),
+                    "windows missing file {data}\\{win_file}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn custom_goat_data_dir_targets_protect_all_stores_without_masking_root() {
+        let unix = goat_data_dir_credential_targets(Path::new("/srv/custom-goat"), false);
+        let windows = goat_data_dir_credential_targets(Path::new(r"D:\goat-data"), true);
+        assert!(unix.contains(&CredentialMaskTarget {
+            path: PathBuf::from("/srv/custom-goat/pen"),
+            kind: CredentialMaskKind::Directory,
+        }));
+        assert!(unix.contains(&CredentialMaskTarget {
+            path: PathBuf::from("/srv/custom-goat/provider-homes"),
+            kind: CredentialMaskKind::Directory,
+        }));
+        assert!(unix.contains(&CredentialMaskTarget {
+            path: PathBuf::from("/srv/custom-goat/client-tokens.json"),
+            kind: CredentialMaskKind::File,
+        }));
+        assert!(!unix.iter().any(|t| t.path == Path::new("/srv/custom-goat")));
+        assert!(windows.contains(&CredentialMaskTarget {
+            path: PathBuf::from(r"D:\goat-data\pen"),
+            kind: CredentialMaskKind::Directory,
+        }));
+        assert!(windows.contains(&CredentialMaskTarget {
+            path: PathBuf::from(r"D:\goat-data\client-tokens.json"),
+            kind: CredentialMaskKind::File,
+        }));
+        assert!(!windows.iter().any(|t| t.path == Path::new(r"D:\goat-data")));
     }
 
     #[test]

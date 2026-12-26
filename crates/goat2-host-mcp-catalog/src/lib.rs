@@ -492,28 +492,60 @@ mod inline_tests {
     }
 }
 
-pub fn entry(name: &str) -> Option<&'static Value> {
-    registry().iter().find(|e| {
-        e["path"] == name
-            || e["name"] == name
-            || e["path"]
-                .as_str()
-                .is_some_and(|p| format!("goat_{}", p.replace('.', "_")) == name)
-            || e["aliases"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == name))
+struct CatalogIndex {
+    by_name: std::collections::HashMap<String, &'static Value>,
+    paths: std::collections::HashSet<&'static str>,
+    resources: std::collections::HashSet<&'static str>,
+}
+
+fn catalog_index() -> &'static CatalogIndex {
+    static INDEX: OnceLock<CatalogIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let entries = registry();
+        let mut by_name = std::collections::HashMap::with_capacity(entries.len() * 3);
+        let mut paths = std::collections::HashSet::with_capacity(entries.len());
+        let mut resources = std::collections::HashSet::new();
+        for e in entries {
+            if let Some(p) = e["path"].as_str() {
+                paths.insert(p);
+                if let Some(res) = p.split('.').next() {
+                    resources.insert(res);
+                }
+                by_name.entry(p.to_owned()).or_insert(e);
+                by_name
+                    .entry(format!("goat_{}", p.replace('.', "_")))
+                    .or_insert(e);
+            }
+            if let Some(n) = e["name"].as_str() {
+                by_name.entry(n.to_owned()).or_insert(e);
+            }
+            if let Some(aliases) = e["aliases"].as_array() {
+                for alias in aliases.iter().filter_map(Value::as_str) {
+                    by_name.entry(alias.to_owned()).or_insert(e);
+                }
+            }
+        }
+        CatalogIndex {
+            by_name,
+            paths,
+            resources,
+        }
     })
+}
+
+pub fn entry(name: &str) -> Option<&'static Value> {
+    catalog_index().by_name.get(name).copied()
 }
 /// Whether this host's agent surface lists `path` (registry and catalog; core::instructions).
 pub fn listed(path: &str) -> bool {
-    registry().iter().any(|e| e["path"] == path)
+    catalog_index().paths.contains(path)
 }
 pub fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
 /// Whether `name` is a resource: the part before the first dot of some path.
 pub fn is_resource(name: &str) -> bool {
-    (registry().iter()).any(|e| e["path"].as_str().and_then(|p| p.split('.').next()) == Some(name))
+    catalog_index().resources.contains(name)
 }
 /// goat_describe's refusal of `query` with a `path` that is not a resource (GOAT 1 describe.ts:184).
 pub fn not_a_resource(name: &str) -> String {
@@ -549,6 +581,57 @@ mod tests {
     /// 4,000 B, and Antigravity's 8 KiB tool-result cap (goat_describe detail:"full") is held by
     /// goat2-host-mcp's describe tests, so every listed tool stays under the tighter one.
     const LISTED_TOOL_MAX_BYTES: usize = 4_000;
+
+    #[test]
+    fn indexed_lookup_matches_linear_scan_for_every_entry_and_unknown() {
+        let linear = |name: &str| {
+            registry().iter().find(|e| {
+                e["path"] == name
+                    || e["name"] == name
+                    || e["path"]
+                        .as_str()
+                        .is_some_and(|p| format!("goat_{}", p.replace('.', "_")) == name)
+                    || e["aliases"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == name))
+            })
+        };
+        let mut keys = vec![
+            "".into(),
+            "unknown.path".into(),
+            "goat_no_such_tool".into(),
+            "none".into(),
+        ];
+        for e in registry() {
+            if let Some(p) = e["path"].as_str() {
+                keys.push(p.to_owned());
+                keys.push(format!("goat_{}", p.replace('.', "_")));
+                if let Some(res) = p.split('.').next() {
+                    assert!(is_resource(res), "resource {res}");
+                }
+            }
+            if let Some(n) = e["name"].as_str() {
+                keys.push(n.to_owned());
+            }
+            if let Some(aliases) = e["aliases"].as_array() {
+                keys.extend(aliases.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+        }
+        assert!(!is_resource("unknown_res") && !is_resource(""));
+        for key in &keys {
+            let expected = linear(key);
+            let actual = entry(key);
+            assert_eq!(actual.is_some(), expected.is_some(), "presence for {key}");
+            if let (Some(a), Some(b)) = (actual, expected) {
+                assert!(std::ptr::eq(a, b), "entry({key}) ptr mismatch");
+            }
+            assert_eq!(
+                listed(key),
+                registry().iter().any(|e| e["path"] == *key),
+                "listed({key})"
+            );
+        }
+    }
 
     #[test]
     fn pull_request_create_is_a_keyed_local_thread_write() {

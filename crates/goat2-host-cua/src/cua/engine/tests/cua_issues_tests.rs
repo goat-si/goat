@@ -96,7 +96,8 @@ async fn issue_4435_end_foreground_preserves_full_access_reentry_while_gating_no
         .expect_err("endForeground must still revoke explicit foreground grant in non-full-access");
     assert_eq!(non_fa_err.code(), "foreground_not_approved");
 
-    // 5. Full-access unattended (non-person-started) run MUST NOT gain implicit foreground.
+    // 5. A desk that does not answer `full_access_foreground_run` gives an unattended run no
+    //    foreground: the trait's default asks for a person's run.
     desk.full_access
         .store(true, std::sync::atomic::Ordering::SeqCst);
     desk.foreground_allowed
