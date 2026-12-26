@@ -56,7 +56,7 @@ Linux, real Chrome.
 - A second and a third review found four more, all fixed with a test that fails without the fix: a copied form token, a
   password copied to a second place just after the decision, text drawn as dots for one step, and in headless an iframe
   that hangs out of a closed component which turns it. Headless now masks a frame whole when its size is not the one its
-  ancestors explain, to the pixel.
+  ancestors explain, to a tenth of a pixel.
 - Desktop: password fields in scaled, zoomed and nested scaled iframes are covered to the last pixel. Rotated and mirrored
   ones are refused. On the baseline a part of the field showed in the five scaled cases, and the other two were accepted.
 - Headless: the same scaled cases, five other transforms that stay hidden whole, and clean canvas pages without any mask.

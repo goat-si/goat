@@ -207,7 +207,7 @@ async fn an_iframe_that_is_turned_mirrored_or_in_3d_stays_hidden_whole() {
     .map(framed)
     .into_iter()
     // Turned by a closed shadow root, and hanging out of the boxes that are masked for it.
-    .chain([("rotate(180deg) scale(1.2)", ""), ("rotate(1deg)", "height:600px")].map(|(turn, size)| format!(
+    .chain([("rotate(180deg) scale(1.2)", ""), ("rotate(1deg)", "height:600px"), ("rotate(.08deg)", "")].map(|(turn, size)| format!(
         "<div id=host><section style='width:0;height:0'>{}</section></div><script>host.attachShadow({{mode:'closed'}}).innerHTML = '<div style=\"margin:300px 0 0 800px;width:0;height:0;transform-origin:0 0;transform:{turn}\"><slot></slot></div>'</script>",
         framed(size)
     ))) {

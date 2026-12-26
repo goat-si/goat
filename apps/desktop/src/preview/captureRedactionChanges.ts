@@ -285,7 +285,8 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   /** Text that was drawn as dots only within one step: its style is plain again when the change is noted. */
   const mayHaveDrawnDots = (records: ReadonlyArray<MutationRecord>, matter: ReadonlyArray<MutationRecord>): boolean => {
     if (matter.every((record) => record.type === "attributes")) return false;
-    if (records.some((record) => record.attributeName === "style" && (record.oldValue ?? "").includes("text-security"))) return true;
+    // As the page wrote it: in any case, or with escapes.
+    if (records.some((record) => record.attributeName === "style" && /text-security|\\/i.test(record.oldValue ?? ""))) return true;
     const drawn = sheetsDrawDots();
     return drawn === "yes" || (drawn === "maybe" && records.some((record) => record.type === "attributes" && record.attributeName !== "style"));
   };
