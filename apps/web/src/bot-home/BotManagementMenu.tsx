@@ -1,0 +1,281 @@
+import { useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import type { ContextMenuItem } from "@goat2/contracts";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { contextMenuForEvent, openContextMenuFromKeyboard } from "../contextMenuSource.ts";
+import { showContextMenuFallback } from "../contextMenuFallback.ts";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import type { BotRowData } from "../host/store.ts";
+import { useWebT } from "../i18n/index.ts";
+import { toastManager } from "../components/ui/toast";
+import { DeleteBotDialog } from "../settings/bot/DeleteBotDialog.tsx";
+import { useBotSidebarCopy } from "./sidebarCopy.ts";
+
+type BotManagementAction = "pin" | "settings" | "archive" | "delete";
+
+type DeleteTarget = {
+  readonly bot: BotRowData;
+  readonly machine: MachineRef | null;
+  readonly archived: boolean;
+};
+
+export type BotManagementTrigger = {
+  readonly onContextMenu: (event: MouseEvent<HTMLElement>) => void;
+  readonly onKeyboardContextMenu: (event: KeyboardEvent<HTMLElement>) => void;
+  readonly moreButton: ReactNode;
+};
+
+export type BotManagementController = {
+  readonly triggerFor: (bot: BotRowData, pinned: boolean, onTogglePin: () => void, className?: string) => BotManagementTrigger;
+  readonly dialog: ReactNode;
+};
+
+function botMachine(bot: BotRowData): MachineRef | null {
+  if (bot.card?.machine) return bot.card.machine;
+  if (bot.avatarMachineId && bot.poolProfile) return { nodeId: bot.avatarMachineId, name: bot.avatarMachineId };
+  return null;
+}
+
+function isRemotePoolBot(bot: BotRowData): boolean {
+  // poolKey also identifies a local Hub roster. avatarMachineId is the verified
+  // remote marker assigned by poolMainRows when the roster belongs elsewhere.
+  return bot.avatarMachineId !== undefined;
+}
+
+function botManagementReady(bot: BotRowData, machine: MachineRef | null): boolean {
+  return !isRemotePoolBot(bot) || machine !== null;
+}
+
+function archiveState(bot: BotRowData, client: ReturnType<typeof useClient>): boolean {
+  if (bot.poolProfile) return Boolean(bot.poolProfile.archivedAt);
+  const live = client.getSnapshot().state.bots[bot.botId];
+  return Boolean(bot.card?.archivedAt || live?.archivedAt);
+}
+
+function MoreIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true" focusable="false">
+      <circle cx="5" cy="12" r="2" />
+      <circle cx="12" cy="12" r="2" />
+      <circle cx="19" cy="12" r="2" />
+    </svg>
+  );
+}
+
+function moreButtonClass(className: string | undefined): string {
+  return className ?? "bh-pin-action bh-more-action";
+}
+
+async function ensureBotCatalog(): Promise<void> {
+  await import("../i18n/groups/bot.ts");
+}
+
+export function useBotManagementController({
+  onOpenSettings,
+  onDeleted,
+}: {
+  readonly onOpenSettings: (bot: BotRowData) => void;
+  readonly onDeleted: (botId: string) => void;
+}): BotManagementController {
+  const client = useClient();
+  const t = useWebT();
+  const copy = useBotSidebarCopy();
+  const connected = useHostSelector((state) => state.connection === "open", Object.is);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const archiveToasts = useRef(new Map<string, string>());
+
+  const commandScope = (machine: MachineRef | null): { readonly machine?: MachineRef } => machine ? { machine } : {};
+  const archiveToastKey = (bot: BotRowData, machine: MachineRef | null) => `${machine?.nodeId ?? "local"}:${bot.botId}`;
+
+  const showFailure = (title: string, error: unknown) => {
+    toastManager.add({
+      type: "error",
+      title,
+      description: error instanceof Error && error.message.trim() ? error.message : undefined,
+    });
+  };
+
+  const restoreArchive = (bot: BotRowData, machine: MachineRef | null, toastId: string) => {
+    void client.command({ type: "restore_bot", botId: bot.botId, ...commandScope(machine) }).then((result) => {
+      if (result.ok) return;
+      toastManager.add({
+        type: "error",
+        title: t("settings.bot.archived.restoreFailed"),
+        description: result.error?.message,
+      });
+      toastManager.close(toastId);
+    }, (error: unknown) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings.bot.archived.restoreFailed"),
+        description: error instanceof Error ? error.message : undefined,
+      });
+      toastManager.close(toastId);
+    });
+  };
+
+  const showArchiveUndo = (bot: BotRowData, machine: MachineRef | null) => {
+    const key = archiveToastKey(bot, machine);
+    const previousToast = archiveToasts.current.get(key);
+    if (previousToast) toastManager.close(previousToast);
+    const toastId = toastManager.add({
+      type: "success",
+      title: t("settings.bot.archived.title", { name: bot.name }),
+      description: copy.archiveDetail,
+      timeout: 5_000,
+      actionProps: {
+        children: t("settings.bot.archived.restore"),
+        onClick: () => {
+          if (archiveToasts.current.get(key) !== toastId) return;
+          archiveToasts.current.delete(key);
+          toastManager.close(toastId);
+          restoreArchive(bot, machine, toastId);
+        },
+      },
+    });
+    archiveToasts.current.set(key, toastId);
+  };
+
+  const archive = async (bot: BotRowData, machine: MachineRef | null) => {
+    try {
+      await ensureBotCatalog();
+      const result = await client.command({ type: "archive_bot", botId: bot.botId, ...commandScope(machine) });
+      if (!result.ok) {
+        showFailure(t("settings.bot.lifecycle.archiveFailed"), result.error?.message);
+        return;
+      }
+      showArchiveUndo(bot, machine);
+    } catch (error) {
+      showFailure(t("settings.bot.lifecycle.archiveFailed"), error);
+    }
+  };
+
+  const deleteBot = async (target: DeleteTarget) => {
+    setDeleteBusy(true);
+    setDeleteError(null);
+    let archived = target.archived;
+    try {
+      if (!archived) {
+        const archivedResult = await client.command({ type: "archive_bot", botId: target.bot.botId, ...commandScope(target.machine) });
+        if (!archivedResult.ok) {
+          setDeleteError(archivedResult.error?.message ?? t("settings.bot.lifecycle.archiveBeforeDeleteFailed"));
+          setDeleteBusy(false);
+          return;
+        }
+        archived = true;
+        setDeleteTarget({ ...target, archived: true });
+      }
+      const result = await client.command({ type: "delete_bot", botId: target.bot.botId, ...commandScope(target.machine) });
+      if (!result.ok) {
+        setDeleteError(!target.archived
+          ? t("settings.bot.lifecycle.archivedNow", { name: target.bot.name, error: result.error?.message ?? t("settings.bot.lifecycle.deleteFailed") })
+          : result.error?.message ?? t("settings.bot.lifecycle.deleteFailed"));
+        setDeleteBusy(false);
+        return;
+      }
+      const key = archiveToastKey(target.bot, target.machine);
+      const toastId = archiveToasts.current.get(key);
+      if (toastId) {
+        toastManager.close(toastId);
+        archiveToasts.current.delete(key);
+      }
+      setDeleteTarget(null);
+      setDeleteBusy(false);
+      onDeleted(target.bot.botId);
+    } catch (error) {
+      setDeleteError(error instanceof Error && error.message.trim() ? error.message : t("settings.bot.lifecycle.deleteFailed"));
+      setDeleteBusy(false);
+    }
+  };
+
+  const execute = async (action: BotManagementAction, bot: BotRowData, pinned: boolean, onTogglePin: () => void) => {
+    const machine = botMachine(bot);
+    const ready = botManagementReady(bot, machine);
+    if (action === "pin") {
+      onTogglePin();
+    } else if (action === "settings") {
+      if (ready) onOpenSettings(bot);
+    } else if (action === "archive") {
+      if (ready && connected && bot.role !== "main") void archive(bot, machine);
+    } else if (action === "delete") {
+      if (ready && connected && bot.role !== "main") {
+        try {
+          await ensureBotCatalog();
+          setDeleteError(null);
+          setDeleteTarget({ bot, machine, archived: archiveState(bot, client) });
+        } catch (error) {
+          showFailure(copy.deleteFailed, error);
+        }
+      }
+    }
+  };
+
+  const itemsFor = (bot: BotRowData, pinned: boolean): ReadonlyArray<ContextMenuItem<BotManagementAction>> => {
+    const machine = botMachine(bot);
+    const ready = botManagementReady(bot, machine);
+    const blockedDetail = !ready ? t("appError.doneOnMachine", { machine: bot.avatarMachineId ?? bot.botId }) : undefined;
+    const items: ContextMenuItem<BotManagementAction>[] = [
+      { id: "pin", label: t(pinned ? "botSidebar.unpin" : "botSidebar.pin"), icon: pinned ? "pin-off" : "pin" },
+      { id: "settings", label: t("botSidebar.customizeAction"), icon: "settings", ...(blockedDetail ? { disabled: true, detail: blockedDetail } : {}) },
+    ];
+    if (bot.role !== "main") {
+      items.push(
+        { id: "archive", label: copy.archiveAction, icon: "archive", separatorBefore: true, disabled: !connected || !ready },
+        { id: "delete", label: copy.deleteAction, icon: "trash", separatorBefore: true, destructive: true, disabled: !connected || !ready },
+      );
+    }
+    return items;
+  };
+
+  const openAt = (bot: BotRowData, pinned: boolean, onTogglePin: () => void, event: MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    const show = contextMenuForEvent(event);
+    if (!show) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    void show(itemsFor(bot, pinned), { x: event.clientX || rect.right, y: event.clientY || rect.bottom }).then((action) => {
+      if (action) void execute(action, bot, pinned, onTogglePin);
+    });
+  };
+
+  const openFromButton = (bot: BotRowData, pinned: boolean, onTogglePin: () => void, event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = event.currentTarget.getBoundingClientRect();
+    void showContextMenuFallback(itemsFor(bot, pinned), { x: rect.right, y: rect.bottom }).then((action) => {
+      if (action) void execute(action, bot, pinned, onTogglePin);
+    });
+  };
+
+  const triggerFor = (bot: BotRowData, pinned: boolean, onTogglePin: () => void, className?: string): BotManagementTrigger => ({
+    onContextMenu: (event) => openAt(bot, pinned, onTogglePin, event),
+    onKeyboardContextMenu: (event) => openContextMenuFromKeyboard(event),
+    moreButton: (
+      <button
+        type="button"
+        className={moreButtonClass(className)}
+        data-bot-more={bot.botId}
+        {...(pinned ? { "data-unpin": bot.botId } : { "data-pin": bot.botId })}
+        aria-label={copy.moreActionsLabel.replace("{name}", bot.name)}
+        onClick={(event) => openFromButton(bot, pinned, onTogglePin, event)}
+      >
+        <MoreIcon />
+      </button>
+    ),
+  });
+
+  const dialog = deleteTarget ? (
+    <DeleteBotDialog
+      botName={deleteTarget.bot.name}
+      archived={deleteTarget.archived}
+      busy={deleteBusy}
+      disabled={!connected || deleteBusy}
+      error={deleteError}
+      onTyping={() => setDeleteError(null)}
+      onCancel={() => { if (!deleteBusy) setDeleteTarget(null); }}
+      onDelete={() => void deleteBot(deleteTarget)}
+    />
+  ) : null;
+
+  return { triggerFor, dialog };
+}

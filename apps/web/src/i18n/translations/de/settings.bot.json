@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "{name} archivieren",
   "settings.bot.lifecycle.archivedNow": "{error} {name} ist jetzt archiviert; du kannst ihn wiederherstellen oder erneut versuchen, ihn zu löschen.",
   "settings.bot.lifecycle.deleteConfirm": "{name} endgültig löschen? Dadurch werden die Unterhaltung mit {name}, die zugehörigen geplanten Aufgaben sowie das eigene Gedächtnis und die Notizen von diesem Host entfernt. Das lässt sich nicht rückgängig machen.",
-  "settings.bot.lifecycle.deleteConfirmActive": "{name} endgültig löschen? Dadurch werden die Unterhaltung mit {name}, die zugehörigen geplanten Aufgaben sowie das eigene Gedächtnis und die Notizen von diesem Host entfernt. Das lässt sich nicht rückgängig machen. {name} wird zuerst archiviert und dann gelöscht.",
+  "settings.bot.lifecycle.deleteConfirmActive": "{name} endgültig löschen? Dadurch werden die Unterhaltung mit {name}, die zugehörigen geplanten Aufgaben sowie das eigene Gedächtnis und die Notizen von diesem Host entfernt. Das lässt sich nicht rückgängig machen. {name} wird zuerst archiviert und dann gelöscht. Durch das Archivieren werden laufende Arbeiten beendet und ausstehende Nachrichten abgebrochen.",
   "settings.bot.lifecycle.deleteFailed": "Der Host hat den Bot nicht gelöscht.",
   "settings.bot.lifecycle.deleteName": "{name} löschen",
   "settings.bot.lifecycle.deletePermanently": "Endgültig löschen",

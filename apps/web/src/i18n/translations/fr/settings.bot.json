@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "Archiver {name}",
   "settings.bot.lifecycle.archivedNow": "{error} {name} est maintenant archivé ; vous pouvez le restaurer ou réessayer de le supprimer.",
   "settings.bot.lifecycle.deleteConfirm": "Supprimer {name} définitivement ? Cela retire de cet hôte la conversation de {name}, les tâches planifiées qui lui sont liées, ainsi que sa propre mémoire et ses notes. Cette action est irréversible.",
-  "settings.bot.lifecycle.deleteConfirmActive": "Supprimer {name} définitivement ? Cela retire de cet hôte la conversation de {name}, les tâches planifiées qui lui sont liées, ainsi que sa propre mémoire et ses notes. Cette action est irréversible. {name} est d’abord archivé, puis supprimé.",
+  "settings.bot.lifecycle.deleteConfirmActive": "Supprimer {name} définitivement ? Cela retire de cet hôte la conversation de {name}, les tâches planifiées qui lui sont liées, ainsi que sa propre mémoire et ses notes. Cette action est irréversible. {name} est d’abord archivé, puis supprimé. L’archivage arrête le travail en cours et annule les messages en attente.",
   "settings.bot.lifecycle.deleteFailed": "L’hôte n’a pas supprimé le bot.",
   "settings.bot.lifecycle.deleteName": "Supprimer {name}",
   "settings.bot.lifecycle.deletePermanently": "Supprimer définitivement",

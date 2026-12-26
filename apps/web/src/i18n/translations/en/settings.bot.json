@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "Archive {name}",
   "settings.bot.lifecycle.archivedNow": "{error} {name} is archived now; you can restore it or try deleting again.",
   "settings.bot.lifecycle.deleteConfirm": "Delete {name} permanently? This removes {name}'s conversation, the scheduled tasks bound to it, and its own memory and notes from this host. It can't be undone.",
-  "settings.bot.lifecycle.deleteConfirmActive": "Delete {name} permanently? This removes {name}'s conversation, the scheduled tasks bound to it, and its own memory and notes from this host. It can't be undone. {name} is archived first, then deleted.",
+  "settings.bot.lifecycle.deleteConfirmActive": "Delete {name} permanently? This removes {name}'s conversation, the scheduled tasks bound to it, and its own memory and notes from this host. It can't be undone. {name} is archived first, then deleted. Archiving stops current work and cancels queued messages.",
   "settings.bot.lifecycle.deleteFailed": "The host did not delete the bot.",
   "settings.bot.lifecycle.deleteName": "Delete {name}",
   "settings.bot.lifecycle.deletePermanently": "Delete permanently",

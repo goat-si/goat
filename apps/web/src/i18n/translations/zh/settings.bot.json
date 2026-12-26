@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "归档 {name}",
   "settings.bot.lifecycle.archivedNow": "{error} {name} 现已归档；你可以恢复它，或再次尝试删除。",
   "settings.bot.lifecycle.deleteConfirm": "要永久删除 {name} 吗？这会从此主机移除 {name} 的对话、与它绑定的例行任务，以及它自己的记忆和笔记。此操作无法撤销。",
-  "settings.bot.lifecycle.deleteConfirmActive": "要永久删除 {name} 吗？这会从此主机移除 {name} 的对话、与它绑定的例行任务，以及它自己的记忆和笔记。此操作无法撤销。{name} 会先被归档，然后删除。",
+  "settings.bot.lifecycle.deleteConfirmActive": "要永久删除 {name} 吗？这会从此主机移除 {name} 的对话、与它绑定的例行任务，以及它自己的记忆和笔记。此操作无法撤销。{name} 会先被归档，然后删除。 归档会停止当前工作并取消排队中的消息。",
   "settings.bot.lifecycle.deleteFailed": "主机未能删除此机器人。",
   "settings.bot.lifecycle.deleteName": "删除 {name}",
   "settings.bot.lifecycle.deletePermanently": "永久删除",

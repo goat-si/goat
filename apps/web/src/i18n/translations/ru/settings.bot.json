@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "Архивировать {name}",
   "settings.bot.lifecycle.archivedNow": "{error} {name} теперь в архиве. Можно восстановить его или повторить удаление.",
   "settings.bot.lifecycle.deleteConfirm": "Удалить {name} навсегда? С этого хоста будут удалены разговор {name}, привязанные к боту задачи по расписанию, его собственная память и заметки. Это нельзя отменить.",
-  "settings.bot.lifecycle.deleteConfirmActive": "Удалить {name} навсегда? С этого хоста будут удалены разговор {name}, привязанные к боту задачи по расписанию, его собственная память и заметки. Это нельзя отменить. Сначала {name} будет архивирован, затем удалён.",
+  "settings.bot.lifecycle.deleteConfirmActive": "Удалить {name} навсегда? С этого хоста будут удалены разговор {name}, привязанные к боту задачи по расписанию, его собственная память и заметки. Это нельзя отменить. Сначала {name} будет архивирован, затем удалён. Архивация останавливает текущую работу и отменяет сообщения в очереди.",
   "settings.bot.lifecycle.deleteFailed": "Хост не удалил бота.",
   "settings.bot.lifecycle.deleteName": "Удалить {name}",
   "settings.bot.lifecycle.deletePermanently": "Удалить навсегда",

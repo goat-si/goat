@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "Arquivar {name}",
   "settings.bot.lifecycle.archivedNow": "{error} {name} está arquivado agora; você pode restaurá-lo ou tentar excluir de novo.",
   "settings.bot.lifecycle.deleteConfirm": "Excluir {name} permanentemente? Isso remove deste host a conversa de {name}, as tarefas agendadas vinculadas a ele e a memória e as notas dele. Não é possível desfazer.",
-  "settings.bot.lifecycle.deleteConfirmActive": "Excluir {name} permanentemente? Isso remove deste host a conversa de {name}, as tarefas agendadas vinculadas a ele e a memória e as notas dele. Não é possível desfazer. {name} é arquivado primeiro e depois excluído.",
+  "settings.bot.lifecycle.deleteConfirmActive": "Excluir {name} permanentemente? Isso remove deste host a conversa de {name}, as tarefas agendadas vinculadas a ele e a memória e as notas dele. Não é possível desfazer. {name} é arquivado primeiro e depois excluído. Arquivar interrompe o trabalho atual e cancela as mensagens na fila.",
   "settings.bot.lifecycle.deleteFailed": "O host não excluiu o bot.",
   "settings.bot.lifecycle.deleteName": "Excluir {name}",
   "settings.bot.lifecycle.deletePermanently": "Excluir permanentemente",

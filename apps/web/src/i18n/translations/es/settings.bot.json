@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "Archivar {name}",
   "settings.bot.lifecycle.archivedNow": "{error} {name} ya está archivado; puedes restaurarlo o intentar eliminarlo de nuevo.",
   "settings.bot.lifecycle.deleteConfirm": "¿Eliminar {name} definitivamente? Se quitan de este host la conversación de {name}, las tareas programadas asociadas a él y su propia memoria y notas. No se puede deshacer.",
-  "settings.bot.lifecycle.deleteConfirmActive": "¿Eliminar {name} definitivamente? Se quitan de este host la conversación de {name}, las tareas programadas asociadas a él y su propia memoria y notas. No se puede deshacer. Primero se archiva {name} y después se elimina.",
+  "settings.bot.lifecycle.deleteConfirmActive": "¿Eliminar {name} definitivamente? Se quitan de este host la conversación de {name}, las tareas programadas asociadas a él y su propia memoria y notas. No se puede deshacer. Primero se archiva {name} y después se elimina. Archivar detiene el trabajo actual y cancela los mensajes en cola.",
   "settings.bot.lifecycle.deleteFailed": "El host no eliminó el bot.",
   "settings.bot.lifecycle.deleteName": "Eliminar {name}",
   "settings.bot.lifecycle.deletePermanently": "Eliminar definitivamente",

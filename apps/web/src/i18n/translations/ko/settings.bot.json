@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "{name} 보관",
   "settings.bot.lifecycle.archivedNow": "{error} {name}은(는) 이제 보관된 상태예요. 복원하거나 다시 삭제해 보세요.",
   "settings.bot.lifecycle.deleteConfirm": "{name}을(를) 영구 삭제할까요? 이 호스트에서 {name}의 대화, 연결된 예약 작업, 자체 메모리와 노트가 삭제돼요. 되돌릴 수 없어요.",
-  "settings.bot.lifecycle.deleteConfirmActive": "{name}을(를) 영구 삭제할까요? 이 호스트에서 {name}의 대화, 연결된 예약 작업, 자체 메모리와 노트가 삭제돼요. 되돌릴 수 없어요. {name}은(는) 먼저 보관한 뒤 삭제돼요.",
+  "settings.bot.lifecycle.deleteConfirmActive": "{name}을(를) 영구 삭제할까요? 이 호스트에서 {name}의 대화, 연결된 예약 작업, 자체 메모리와 노트가 삭제돼요. 되돌릴 수 없어요. {name}은(는) 먼저 보관한 뒤 삭제돼요. 보관하면 진행 중인 작업이 중지되고 대기 중인 메시지가 취소돼요.",
   "settings.bot.lifecycle.deleteFailed": "호스트가 봇을 삭제하지 않았어요.",
   "settings.bot.lifecycle.deleteName": "{name} 삭제",
   "settings.bot.lifecycle.deletePermanently": "영구 삭제",

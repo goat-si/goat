@@ -149,7 +149,7 @@
   "settings.bot.lifecycle.archiveName": "{name} をアーカイブ",
   "settings.bot.lifecycle.archivedNow": "{error} {name} はアーカイブ済みになりました。復元するか、もう一度削除を試してください。",
   "settings.bot.lifecycle.deleteConfirm": "{name} を完全に削除しますか？ このホストから、{name} のスレッド、紐づくスケジュール済みタスク、固有のメモリとメモが削除されます。元に戻せません。",
-  "settings.bot.lifecycle.deleteConfirmActive": "{name} を完全に削除しますか？ このホストから、{name} のスレッド、紐づくスケジュール済みタスク、固有のメモリとメモが削除されます。元に戻せません。{name} は先にアーカイブされてから削除されます。",
+  "settings.bot.lifecycle.deleteConfirmActive": "{name} を完全に削除しますか？ このホストから、{name} のスレッド、紐づくスケジュール済みタスク、固有のメモリとメモが削除されます。元に戻せません。{name} は先にアーカイブされてから削除されます。 アーカイブすると現在の作業を停止し、待機中のメッセージを取り消します。",
   "settings.bot.lifecycle.deleteFailed": "ホストがボットを削除できませんでした。",
   "settings.bot.lifecycle.deleteName": "{name} を削除",
   "settings.bot.lifecycle.deletePermanently": "完全に削除",
