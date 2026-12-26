@@ -451,6 +451,9 @@ pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8
         body_hash: hash(&body),
     };
     let meta = encode(&manifest)?;
+    gates
+        .sender_maybe_dirty
+        .store(true, std::sync::atomic::Ordering::Release);
     let bytes = spool(host, move |db| {
         db.save(OUT, &key, &meta, &body)?;
         Ok(body)
@@ -574,6 +577,7 @@ pub(super) async fn seal_once(
         }
         return replace_receivers(v, dirty, replicas).await;
     }
+    let sealed_key = v.stream()?;
     let (manifest, body, boards) = snapshot(host, v).await?;
     // OUT is immutable. New writes must commit a different revision, and
     // current() and the Clean CAS both reject receipts for this one then.
@@ -615,6 +619,10 @@ pub(super) async fn seal_once(
         .await
     };
     match result {
+        Ok(Reply::Ok {}) => {
+            clear_completed_sender(host, &sealed_key).await;
+            Ok(Reply::Ok {})
+        }
         Err(error) if local_owner(v) => {
             let (now, index) = confirmed_owner(host, v).await?;
             if let Some(clean) = &now.hub.clean {
@@ -629,6 +637,7 @@ pub(super) async fn seal_once(
                         }),
                     "unrelated Hub completion",
                 )?;
+                clear_completed_sender(host, &sealed_key).await;
                 return Ok(Reply::Ok {});
             }
             let pending = now.hub.dirty.ok_or("Hub revision changed")?;
@@ -651,6 +660,28 @@ pub(super) async fn seal_once(
             Ok(Reply::Ok {})
         }
         result => result,
+    }
+}
+
+/// Best-effort clear of the exact `OUT` sender slot just certified `Clean`.
+/// Only runs on confirmed-`Clean` paths while `copying` is held; `clear_if_op` ensures a newer
+/// revision's sender slot can never be touched.
+async fn clear_completed_sender(host: &Host, sealed_key: &str) {
+    if !Store::exists(&host.options().data_dir) {
+        return;
+    }
+    let key = sealed_key.to_owned();
+    match spool(host, move |db| db.clear_if_op(OUT, &key)).await {
+        Ok(store::ClearOutcome::Cleared | store::ClearOutcome::Absent) => {
+            if let Ok(g) = gates(host) {
+                g.sender_maybe_dirty
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        Ok(store::ClearOutcome::Kept) => {}
+        Err(error) => {
+            tracing::debug!(%error, "completed Hub sender spool cleanup deferred");
+        }
     }
 }
 
