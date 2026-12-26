@@ -46,3 +46,11 @@ NOT RUN: native Electron or device builds, the full workspace suite, and opt-in 
 `pnpm --filter @goat2/web typecheck` and `pnpm --filter @goat2/web check:entry-bundle` exited 0 on `212276a460`. The bots route used 7,142,281 bytes raw and 2,290,521 bytes gzip against ceilings of 8,450,000 and 2,593,000. The emitted import graph contained the launcher in the initial bots frame and a dynamic edge to the watcher. The watcher, store and dialog were absent from that frame.
 
 `pnpm check:ratchets` passed on the original stack and failed on `212276a460` only for `host-core-src-lines` (88,199 against 88,000). The base and candidate have the identical `crates/goat2-host-core/src` tree `6a65ff73da809a546b8d131aebdce89ce3c870f9`. The ratchet scripts and ceiling also match. Running `measurePartHotW4` on those inputs counted the same 88,199 production lines across 287 files. This web change leaves that pre-existing Rust overage unresolved.
+
+## December 26 design follow-up
+
+At `ceb20a0bee`, a 168 px sidebar left 28 px of editable width beside Clear. In the Chromium fixture, “검색어” needed 33.7 px and the last syllable was clipped. The revised minimum layout leaves 40 px, keeps all three touch targets 44 px tall and stays fixed as search gains focus. The computer mark sits 3 px closer to the icon on each axis. A leading neutral dot and 8 px of top padding distinguish the offline notice from the last partially visible row.
+
+The focused BotSidebar, AppConnectionsDialog and deferredSurface Vitest run passed 54 tests. The five browser suites above passed 34 tests, including the stronger minimum-width assertion. Five additional Chromium checks passed in English light and Korean dark and on touch. A simulated expired connector drove the real deferred watcher. The grid showed one 7 px attention dot, which disappeared when the connector recovered. Both “Revi” and “검색어” fit beside Clear without horizontal scrolling.
+
+NOT RUN: full repository checks and opt-in CI for this CSS and test follow-up.

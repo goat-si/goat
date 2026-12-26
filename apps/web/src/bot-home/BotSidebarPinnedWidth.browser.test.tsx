@@ -115,7 +115,8 @@ describe("the shelf in a narrow sidebar", () => {
       const clear = dock.querySelector<HTMLButtonElement>("[data-bot-sidebar-search-clear]")!;
       const bounds = dock.getBoundingClientRect();
       const boxes = [owner, input, clear, apps, add].map((control) => control.getBoundingClientRect());
-      expect(input.clientWidth).toBeGreaterThanOrEqual(24);
+      // A three-syllable Korean query must still fit beside Clear at the minimum width.
+      expect(input.clientWidth).toBeGreaterThanOrEqual(40);
       expect(getComputedStyle(input).textOverflow).toBe("ellipsis");
       let left = bounds.left;
       for (const box of boxes) {

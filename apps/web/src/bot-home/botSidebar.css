@@ -27,11 +27,11 @@
 .bh-owner-dot {
   background: var(--fg-faint);
   border-radius: 999px;
-  bottom: calc(50% - 0.75rem);
+  bottom: calc(50% - 0.5625rem);
   box-shadow: 0 0 0 2px var(--surface-sidebar);
   height: 7px;
   position: absolute;
-  right: calc(50% - 0.75rem);
+  right: calc(50% - 0.5625rem);
   width: 7px;
 }
 .bh-owner-dot[data-state="on"] { background: var(--signal-success); }
@@ -67,9 +67,19 @@
 .bh-computer-summary { overflow-wrap: anywhere; padding: 0.75rem 1rem 0; }
 .bh-offline {
   overflow: hidden;
-  padding: 0.375rem 0.25rem 0.125rem;
+  padding: 0.5rem 0.25rem 0.125rem;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.bh-offline::before {
+  background: var(--fg-faint);
+  border-radius: 50%;
+  content: "";
+  display: inline-block;
+  height: 0.4375rem;
+  margin-inline-end: 0.375rem;
+  vertical-align: middle;
+  width: 0.4375rem;
 }
 .bh-dock {
   align-items: center;
@@ -113,6 +123,11 @@
   .bh-dock .bh-icon-btn:not([data-small]) { width: 1.75rem; }
   .bh-search { gap: 0; padding-inline: 0.375rem 0.125rem; }
   .bh-search-icon { display: none; }
+}
+/* Keep room for a short Korean query beside Clear without shifting the buttons on focus. */
+@container (max-width: 10.5rem) {
+  .bh-dock .bh-icon-btn:not([data-small]) { width: 1.5rem; }
+  .bh-dock .ac-entry-dot { right: 0.125rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bh-icon-btn, .bh-more { transition: none; }
