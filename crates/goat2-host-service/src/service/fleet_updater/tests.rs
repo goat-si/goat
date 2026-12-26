@@ -3091,3 +3091,684 @@ async fn a_failed_runtime_update_is_written_to_the_host_log() {
         "{text}"
     );
 }
+
+#[cfg(unix)]
+fn write_executable_script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn grok_probe_reads_latest_version_from_cli_json_and_caches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let grok = home.join(".grok/bin/grok");
+    let hits = dir.path().join("hits");
+    write_executable_script(
+        &grok,
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo 'grok 2.0.21'; exit 0; fi\n\
+             if [ \"$1\" = update ] && [ \"$2\" = --check ] && [ \"$3\" = --json ]; then\n\
+               echo hit >> '{}'\n\
+               echo '{{\"currentVersion\":\"2.0.21\",\"installedVersion\":\"2.0.21\",\"latestVersion\":\"2.0.25\",\"updateAvailable\":true}}'\n\
+               exit 0\n\
+             fi\n\
+             exit 1\n",
+            hits.display()
+        ),
+    );
+    let login_path = format!("{}:/usr/bin:/bin", grok.parent().unwrap().display());
+    runtime_install::write_record(
+        &data,
+        &runtime_install::RuntimeLocations {
+            login_path,
+            binaries: Vec::new(),
+        },
+    )
+    .unwrap();
+    let live = LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(data))
+        .with_runtime_home(home)
+        .with_runtime_app_dirs(vec![])
+        .without_updater_fence();
+    let target = mk_target("local", "local", "local", true, &[]);
+
+    let rows = live.probe_runtimes(&target).await.unwrap();
+    let row = rows.iter().find(|r| r.runtime == "grok").unwrap();
+    assert_eq!(row.current_version.as_deref(), Some("2.0.21"));
+    assert_eq!(row.available_version.as_deref(), Some("2.0.25"));
+    assert!(row.selectable, "{row:?}");
+    assert_eq!(row.reason, None);
+
+    // Second probe hits version_cache and does not re-run `grok update --check --json`.
+    let rows2 = live.probe_runtimes(&target).await.unwrap();
+    let row2 = rows2.iter().find(|r| r.runtime == "grok").unwrap();
+    assert_eq!(row2.available_version.as_deref(), Some("2.0.25"));
+    let hit_lines = std::fs::read_to_string(&hits).unwrap().lines().count();
+    assert_eq!(hit_lines, 1, "expected cached grok version check");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_grok_cli_degrades_gracefully_instead_of_saying_no_feed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let grok = home.join(".grok/bin/grok");
+    write_executable_script(
+        &grok,
+        "#!/bin/sh\n\
+         if [ \"$1\" = --version ]; then echo '1.0.5'; exit 0; fi\n\
+         echo 'unknown option --check' >&2\n\
+         exit 2\n",
+    );
+    let login_path = format!("{}:/usr/bin:/bin", grok.parent().unwrap().display());
+    runtime_install::write_record(
+        &data,
+        &runtime_install::RuntimeLocations {
+            login_path,
+            binaries: Vec::new(),
+        },
+    )
+    .unwrap();
+    let live = LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(data))
+        .with_runtime_home(home)
+        .with_runtime_app_dirs(vec![])
+        .without_updater_fence();
+    let target = mk_target("local", "local", "local", true, &[]);
+
+    let rows = live.probe_runtimes(&target).await.unwrap();
+    let row = rows.iter().find(|r| r.runtime == "grok").unwrap();
+    assert_eq!(row.current_version.as_deref(), Some("1.0.5"));
+    assert_eq!(row.available_version, None);
+    assert!(!row.selectable);
+    let reason = row.reason.as_deref().unwrap_or("");
+    assert_ne!(reason, "latest_version_no_feed");
+    assert!(
+        reason.contains("grok update --check --json"),
+        "expected accurate legacy grok message, got: {reason}"
+    );
+}
+
+#[test]
+fn opencodex_role_reads_embedded_json_runtime_role_and_plain_text_fail_closed() {
+    // Embedded JSON after/before non-JSON log lines.
+    assert_eq!(
+        read_opencodex_role(
+            true,
+            "(node:99) ExperimentalWarning: feature\n{\"role\":\"child\",\"links\":[]}\n"
+        ),
+        RoleRead::Role(OpenCodexRole::Child)
+    );
+    assert_eq!(
+        read_opencodex_role(
+            true,
+            "notice: checking\n{\n  \"schemaVersion\": 1,\n  \"runtimeRole\": \"client\"\n}\ndone\n"
+        ),
+        RoleRead::Role(OpenCodexRole::Child)
+    );
+    assert_eq!(
+        read_opencodex_role(true, "{\"schemaVersion\":1,\"runtimeRole\":\"standalone\"}"),
+        RoleRead::Standalone
+    );
+    assert_eq!(
+        read_opencodex_role(true, "{\"link\":{\"role\":\"none\"}}"),
+        RoleRead::Standalone
+    );
+    // Plain-text ocx status child indicator.
+    assert_eq!(
+        read_opencodex_role(
+            true,
+            "Proxy: running (PID 1)\n   Remote Link Home: connected (Home box, lnk_1)\n"
+        ),
+        RoleRead::Role(OpenCodexRole::Child)
+    );
+    // Mixed prose containing stray `{}` must stay fail-closed Unknown (never Standalone!).
+    assert!(matches!(
+        read_opencodex_role(true, "Usage: ocx status\n{}\n"),
+        RoleRead::Unknown(_)
+    ));
+    // Conflicting role fields must fail closed.
+    assert!(matches!(
+        read_opencodex_role(true, "{\"role\":\"home\",\"runtimeRole\":\"client\"}"),
+        RoleRead::Unknown(_)
+    ));
+    // Error JSON with no role/link keys must fail closed.
+    assert!(matches!(
+        read_opencodex_role(true, "{\"error\":\"proxy unreachable\"}"),
+        RoleRead::Unknown(_)
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_opencodex_2_5_4_standalone_unblocks_while_linked_stays_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let prefix = home.join("npm");
+    let pkg = prefix.join("lib/node_modules/@bitkyc08/opencodex");
+    std::fs::create_dir_all(pkg.join("bin")).unwrap();
+    std::fs::create_dir_all(prefix.join("bin")).unwrap();
+    let ocx_entry = pkg.join("bin/ocx.mjs");
+    write_executable_script(
+        &ocx_entry,
+        "#!/bin/sh\n\
+         if [ \"$1\" = --version ]; then echo 'opencodex 2.5.4'; exit 0; fi\n\
+         if [ \"$1\" = link ]; then echo 'unknown command: link' >&2; exit 1; fi\n\
+         if [ \"$1\" = status ]; then echo 'Proxy: stopped'; exit 0; fi\n\
+         exit 1\n",
+    );
+    std::os::unix::fs::symlink(&ocx_entry, prefix.join("bin/ocx")).unwrap();
+    write_executable_script(
+        &prefix.join("bin/npm"),
+        "#!/bin/sh\nif [ \"$1\" = prefix ]; then echo '/other/prefix'; exit 0; fi\nexit 0\n",
+    );
+    let login_path = format!("{}:/usr/bin:/bin", prefix.join("bin").display());
+    runtime_install::write_record(
+        &data,
+        &runtime_install::RuntimeLocations {
+            login_path,
+            binaries: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let live = LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(data))
+        .with_runtime_home(home.clone())
+        .with_runtime_app_dirs(vec![])
+        .without_updater_fence();
+    let target = mk_target("local", "local", "local", true, &[]);
+
+    // Clean legacy 2.5.4 with no Remote Link artifacts resolves to Standalone (not blocked by role).
+    let rows = live.probe_runtimes(&target).await.unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.runtime == OPENCODEX_RUNTIME)
+        .unwrap();
+    assert_eq!(row.open_codex_role, None);
+    assert!(
+        !row.reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("OpenCodex role"),
+        "legacy standalone 2.5.4 should not be blocked by role check: {row:?}"
+    );
+
+    // If ~/.opencodex/config.json shows a Child link, it MUST be classified as Child, never Standalone!
+    std::fs::create_dir_all(home.join(".opencodex")).unwrap();
+    std::fs::write(
+        home.join(".opencodex/config.json"),
+        r#"{"runtimeRole":"client","client":{"link":{"id":"lnk_1"}}}"#,
+    )
+    .unwrap();
+    let rows_child = live.probe_runtimes(&target).await.unwrap();
+    let row_child = rows_child
+        .iter()
+        .find(|r| r.runtime == OPENCODEX_RUNTIME)
+        .unwrap();
+    assert_eq!(row_child.open_codex_role, Some(OpenCodexRole::Child));
+
+    // If ~/.opencodex/config.json is corrupt, fail closed (Unknown role).
+    std::fs::write(home.join(".opencodex/config.json"), "{broken json").unwrap();
+    let rows_corrupt = live.probe_runtimes(&target).await.unwrap();
+    let row_corrupt = rows_corrupt
+        .iter()
+        .find(|r| r.runtime == OPENCODEX_RUNTIME)
+        .unwrap();
+    assert_eq!(row_corrupt.open_codex_role, None);
+    assert!(
+        row_corrupt
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("OpenCodex role"),
+        "corrupt config must fail closed: {row_corrupt:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn broken_omo_shim_surfaces_sanitized_version_read_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let omo = home.join(".local/bin/omo");
+    let sample_pat = ["ghp_", "0123456789abcdefghijklmnopqrstuvwxyzAB"].concat();
+    write_executable_script(
+        &omo,
+        &format!(
+            "#!/bin/sh\n\
+             echo \"omo: runtime target missing at /u/.npm/_npx/pkg/dist/cli/index.js; token Bearer {sample_pat}; reinstall with: npx --yes omo-ai@latest install --no-tui\" >&2\n\
+             exit 1\n"
+        ),
+    );
+    let login_path = format!("{}:/usr/bin:/bin", omo.parent().unwrap().display());
+    runtime_install::write_record(
+        &data,
+        &runtime_install::RuntimeLocations {
+            login_path,
+            binaries: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let live = LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(data))
+        .with_runtime_home(home)
+        .with_runtime_app_dirs(vec![])
+        .without_updater_fence();
+    let target = mk_target("local", "local", "local", true, &[]);
+
+    let rows = live.probe_runtimes(&target).await.unwrap();
+    let row = rows.iter().find(|r| r.runtime == "omo").unwrap();
+    assert!(!row.selectable);
+    assert_eq!(row.current_version, None);
+    let reason = row.reason.as_deref().unwrap_or("");
+    assert!(
+        reason.contains("GOAT could not read the version of")
+            && reason.contains("omo: runtime target missing"),
+        "expected broken-shim diagnostic in reason, got: {reason}"
+    );
+    assert!(
+        !reason.contains(&sample_pat),
+        "diagnostic must redact secrets: {reason}"
+    );
+}
+
+#[test]
+fn grok_update_check_parser_validates_orderable_versions_and_update_available_flag() {
+    let parsed = parse_grok_update_check(
+        "{\"currentVersion\":\"2.0.21\",\"installedVersion\":\"2.0.21\",\"latestVersion\":\"2.0.25\",\"updateAvailable\":true}",
+    )
+    .unwrap();
+    assert_eq!(parsed.latest_version.as_deref(), Some("2.0.25"));
+    assert_eq!(parsed.current_version.as_deref(), Some("2.0.21"));
+    assert_eq!(parsed.update_available, Some(true));
+
+    // Embedded JSON with ANSI + prefix log lines.
+    let embedded = parse_grok_update_check(
+        "\x1b[33mchecking...\x1b[0m\n{\"latestVersion\":\"2.0.26\",\"updateAvailable\":true}\n",
+    )
+    .unwrap();
+    assert_eq!(embedded.latest_version.as_deref(), Some("2.0.26"));
+
+    // Non-orderable version strings must be rejected so they never mark the row up_to_date.
+    assert_eq!(
+        parse_grok_update_check(r#"{"latestVersion":"unknown"}"#),
+        None
+    );
+    assert_eq!(
+        parse_grok_update_check(r#"{"latestVersion":"latest"}"#),
+        None
+    );
+    assert_eq!(parse_grok_update_check("usage: grok update"), None);
+
+    // Explicit `updateAvailable: false` without `latestVersion` still parses as up-to-date.
+    let no_update = parse_grok_update_check(r#"{"updateAvailable":false}"#).unwrap();
+    assert_eq!(no_update.latest_version, None);
+    assert_eq!(no_update.update_available, Some(false));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn grok_update_available_false_reports_up_to_date_and_forget_clears_legacy_miss() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let grok = home.join(".grok/bin/grok");
+    let mode = dir.path().join("mode");
+    std::fs::write(&mode, "false").unwrap();
+    write_executable_script(
+        &grok,
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo 'grok 2.0.21'; exit 0; fi\n\
+             m=$(cat '{}')\n\
+             if [ \"$m\" = false ]; then\n\
+               echo '{{\"latestVersion\":\"2.0.25\",\"updateAvailable\":false}}'\n\
+               exit 0\n\
+             elif [ \"$m\" = legacy ]; then\n\
+               exit 2\n\
+             else\n\
+               echo '{{\"latestVersion\":\"2.0.25\",\"updateAvailable\":true}}'\n\
+               exit 0\n\
+             fi\n",
+            mode.display()
+        ),
+    );
+    let login_path = format!("{}:/usr/bin:/bin", grok.parent().unwrap().display());
+    runtime_install::write_record(
+        &data,
+        &runtime_install::RuntimeLocations {
+            login_path,
+            binaries: Vec::new(),
+        },
+    )
+    .unwrap();
+    let live = LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(data))
+        .with_runtime_home(home)
+        .with_runtime_app_dirs(vec![])
+        .without_updater_fence();
+    let target = mk_target("local", "local", "local", true, &[]);
+
+    // updateAvailable: false with newer latestVersion (staged rollout hold) stays up_to_date.
+    let rows = live.probe_runtimes(&target).await.unwrap();
+    let row = rows.iter().find(|r| r.runtime == "grok").unwrap();
+    assert_eq!(row.available_version.as_deref(), Some("2.0.21"));
+    assert!(!row.selectable);
+    assert_eq!(row.reason.as_deref(), Some("up_to_date"));
+
+    // Clear cache and simulate a legacy failure, then verify forget_failed_feeds() clears it.
+    live.version_cache.lock().unwrap().clear();
+    std::fs::write(&mode, "legacy").unwrap();
+    let rows_legacy = live.probe_runtimes(&target).await.unwrap();
+    let row_legacy = rows_legacy.iter().find(|r| r.runtime == "grok").unwrap();
+    assert_eq!(row_legacy.available_version, None);
+
+    std::fs::write(&mode, "ok").unwrap();
+    live.forget_failed_feeds();
+    let rows_ok = live.probe_runtimes(&target).await.unwrap();
+    let row_ok = rows_ok.iter().find(|r| r.runtime == "grok").unwrap();
+    assert_eq!(row_ok.available_version.as_deref(), Some("2.0.25"));
+    assert!(row_ok.selectable);
+}
+
+#[test]
+fn opencodex_disk_role_and_structural_rules_fail_closed() {
+    // Top-level local proxy listener.state must NOT be misclassified as Home,
+    // and empty child object must NOT be misclassified as Child.
+    assert_eq!(
+        read_opencodex_role(true, r#"{"listener":{"state":"running"},"child":{}}"#),
+        RoleRead::Standalone
+    );
+    // Remote-Link-scoped link.listener.state indicates Home.
+    assert_eq!(
+        read_opencodex_role(true, r#"{"link":{"listener":{"state":"listening"}}}"#),
+        RoleRead::Role(OpenCodexRole::Home)
+    );
+    // Conflicting plain-text indicators fail closed.
+    assert!(matches!(
+        read_opencodex_role(
+            true,
+            "Role: home\nRemote Link Home: connected (Home a, lnk_1)\n"
+        ),
+        RoleRead::Unknown(_)
+    ));
+
+    let clean_disk = DiskOpenCodexState {
+        dir_readable: true,
+        config: DiskConfigState::Absent,
+        child_links: DiskProbeState::Absent,
+        home_links: DiskProbeState::Absent,
+    };
+    // Legacy < 2.50.0 with clean disk -> Standalone; modern >= 2.50.0 -> None (Unknown).
+    assert_eq!(
+        read_opencodex_role_from_disk(&clean_disk, "opencodex 2.5.4"),
+        Some(RoleRead::Standalone)
+    );
+    assert_eq!(
+        read_opencodex_role_from_disk(&clean_disk, "opencodex 2.100.35"),
+        None
+    );
+
+    // Any Unreadable field short-circuits to None even on legacy 2.5.4.
+    for unreadable in [
+        DiskOpenCodexState {
+            dir_readable: false,
+            ..clean_disk.clone()
+        },
+        DiskOpenCodexState {
+            config: DiskConfigState::Unreadable,
+            ..clean_disk.clone()
+        },
+        DiskOpenCodexState {
+            child_links: DiskProbeState::Unreadable,
+            ..clean_disk.clone()
+        },
+        DiskOpenCodexState {
+            home_links: DiskProbeState::Unreadable,
+            ..clean_disk.clone()
+        },
+    ] {
+        assert_eq!(
+            read_opencodex_role_from_disk(&unreadable, "2.5.4"),
+            None,
+            "{unreadable:?}"
+        );
+    }
+
+    // Contradictory child + home or standalone + child links fail closed.
+    let both = DiskOpenCodexState {
+        child_links: DiskProbeState::Present,
+        home_links: DiskProbeState::Present,
+        ..clean_disk.clone()
+    };
+    assert_eq!(read_opencodex_role_from_disk(&both, "2.5.4"), None);
+
+    let standalone_with_child = DiskOpenCodexState {
+        config: DiskConfigState::Parsed(serde_json::json!({"runtimeRole": "standalone"})),
+        child_links: DiskProbeState::Present,
+        ..clean_disk.clone()
+    };
+    assert_eq!(
+        read_opencodex_role_from_disk(&standalone_with_child, "2.5.4"),
+        None
+    );
+
+    // Home links without contradictions resolve to Home.
+    let home_only = DiskOpenCodexState {
+        home_links: DiskProbeState::Present,
+        ..clean_disk
+    };
+    assert_eq!(
+        read_opencodex_role_from_disk(&home_only, "2.5.4"),
+        Some(RoleRead::Role(OpenCodexRole::Home))
+    );
+}
+
+#[test]
+fn version_read_diagnostic_prefers_actionable_node_error_and_windows_shim_refuses_shell() {
+    let node_err = "\x1b[31mnode:internal/modules/cjs/loader:1228\x1b[0m\n\
+                    (node:42) ExperimentalWarning: SQLite\n\
+                    Error: Cannot find module '/home/u/.npm/_npx/pkg/dist/cli/index.js'\n\
+                        at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15)\n";
+    let diag = version_read_diagnostic(node_err, "").unwrap();
+    assert!(
+        diag.starts_with("Error: Cannot find module"),
+        "expected Error line over node:internal header, got: {diag}"
+    );
+    assert!(diag.len() <= MAX_VERSION_DIAGNOSTIC_BYTES);
+
+    // Unresolvable Windows .cmd shim refuses without falling back to cmd.exe.
+    let dir = tempfile::tempdir().unwrap();
+    let broken_cmd = dir.path().join("omo.cmd");
+    std::fs::write(&broken_cmd, "@echo off\r\n\"%dp0%\\missing.js\" %*\r\n").unwrap();
+    let live = LiveFleetBackend::new("win", "0.0.0", None, Arc::new(Vec::new))
+        .with_windows_runtimes(dir.path().as_os_str().to_os_string(), None);
+    let target = mk_target("local", "local", "win", true, &[]);
+    let err = live
+        .resolve_local_executable(&target, &broken_cmd.to_string_lossy(), None)
+        .unwrap_err();
+    assert!(err.contains("without invoking a shell"), "{err}");
+}
+
+#[test]
+fn opencodex_c_gate_r1_regressions_stay_fail_closed() {
+    // P1-1: Pretty-printed outer JSON preceded by a warning line must NOT be overwritten by a
+    // nested object inside `links: [ { ... } ]`.
+    let home_with_child_link = "(node:42) ExperimentalWarning: test\n\
+{\n\
+  \"role\": \"home\",\n\
+  \"links\": [\n\
+    {\n\
+      \"id\": \"lnk_1\",\n\
+      \"role\": \"child\"\n\
+    }\n\
+  ]\n\
+}\n";
+    assert_eq!(
+        read_opencodex_role(true, home_with_child_link),
+        RoleRead::Role(OpenCodexRole::Home)
+    );
+    let child_with_none_nested = "notice: starting\n\
+{\n\
+  \"role\": \"child\",\n\
+  \"links\": [\n\
+    {\n\
+      \"id\": \"lnk_old\",\n\
+      \"role\": \"none\"\n\
+    }\n\
+  ]\n\
+}\n";
+    assert_eq!(
+        read_opencodex_role(true, child_with_none_nested),
+        RoleRead::Role(OpenCodexRole::Child)
+    );
+
+    // P1-2: `schemaVersion` + `error` must still fail closed (not Standalone), and explicit CLI
+    // refusals are never eligible for fallback.
+    let err_with_schema =
+        read_opencodex_role(true, r#"{"schemaVersion":1,"error":"proxy unreachable"}"#);
+    assert!(matches!(err_with_schema, RoleRead::Unknown(_)));
+    assert!(!is_role_fallback_eligible(&err_with_schema));
+    let conflict = read_opencodex_role(true, r#"{"role":"home","runtimeRole":"client"}"#);
+    assert!(!is_role_fallback_eligible(&conflict));
+    let unknown_role = read_opencodex_role(true, r#"{"role":"relay"}"#);
+    assert!(!is_role_fallback_eligible(&unknown_role));
+    assert!(is_role_fallback_eligible(&read_opencodex_role(
+        false,
+        "unknown command"
+    )));
+    assert!(is_role_fallback_eligible(&read_opencodex_role(
+        true,
+        "Proxy: stopped"
+    )));
+
+    // P1-3: `client.link: null` must not mask `client.serverUrl`, and empty `client.link` values
+    // (`{}`, `[]`, `false`) must not falsely trigger Child or conflict with `standalone`.
+    assert_eq!(
+        read_opencodex_role(
+            true,
+            r#"{"client":{"link":null,"serverUrl":"https://home.example"}}"#
+        ),
+        RoleRead::Role(OpenCodexRole::Child)
+    );
+    for empty_link in ["{}", "[]", "false", "\"\""] {
+        assert_eq!(
+            read_opencodex_role(
+                true,
+                &format!(r#"{{"runtimeRole":"standalone","client":{{"link":{empty_link}}}}}"#)
+            ),
+            RoleRead::Standalone,
+            "{empty_link}"
+        );
+    }
+
+    // P1-4: `hub-state.json` `role` field is inspected fail-closed.
+    assert_eq!(
+        parse_hub_state_home_links(&serde_json::json!({"role": "home"})),
+        DiskProbeState::Present
+    );
+    assert_eq!(
+        parse_hub_state_home_links(&serde_json::json!({"role": "hub"})),
+        DiskProbeState::Present
+    );
+    assert_eq!(
+        parse_hub_state_home_links(&serde_json::json!({"role": "child"})),
+        DiskProbeState::Unreadable
+    );
+    assert_eq!(
+        parse_hub_state_home_links(&serde_json::json!({"role": "mirror"})),
+        DiskProbeState::Unreadable
+    );
+    assert_eq!(
+        parse_hub_state_home_links(&serde_json::json!({"role": "standalone"})),
+        DiskProbeState::Absent
+    );
+    assert_eq!(
+        parse_hub_state_home_links(
+            &serde_json::json!({"role": "standalone", "links": [{"id": "l1"}]})
+        ),
+        DiskProbeState::Unreadable
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn explicit_cli_role_conflict_never_falls_back_to_status_or_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let prefix = home.join("npm");
+    let pkg = prefix.join("lib/node_modules/@bitkyc08/opencodex");
+    std::fs::create_dir_all(pkg.join("bin")).unwrap();
+    std::fs::create_dir_all(prefix.join("bin")).unwrap();
+    let ocx_entry = pkg.join("bin/ocx.mjs");
+    // Even on legacy 2.5.4 with clean disk, if `link status --json` explicitly returns a role
+    // conflict or unknown role, GOAT must NOT fall through to `status --json` or disk Standalone.
+    write_executable_script(
+        &ocx_entry,
+        "#!/bin/sh\n\
+         if [ \"$1\" = --version ]; then echo 'opencodex 2.5.4'; exit 0; fi\n\
+         if [ \"$1\" = link ]; then echo '{\"role\":\"home\",\"runtimeRole\":\"client\"}'; exit 0; fi\n\
+         if [ \"$1\" = status ]; then echo '{}'; exit 0; fi\n\
+         exit 1\n",
+    );
+    std::os::unix::fs::symlink(&ocx_entry, prefix.join("bin/ocx")).unwrap();
+    write_executable_script(
+        &prefix.join("bin/npm"),
+        "#!/bin/sh\nif [ \"$1\" = prefix ]; then echo '/other/prefix'; exit 0; fi\nexit 0\n",
+    );
+    let login_path = format!("{}:/usr/bin:/bin", prefix.join("bin").display());
+    runtime_install::write_record(
+        &data,
+        &runtime_install::RuntimeLocations {
+            login_path,
+            binaries: Vec::new(),
+        },
+    )
+    .unwrap();
+    let live = LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(data))
+        .with_runtime_home(home)
+        .with_runtime_app_dirs(vec![])
+        .without_updater_fence();
+    let target = mk_target("local", "local", "local", true, &[]);
+
+    let rows = live.probe_runtimes(&target).await.unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.runtime == OPENCODEX_RUNTIME)
+        .unwrap();
+    assert!(!row.selectable, "{row:?}");
+    assert!(
+        row.reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("conflicting roles"),
+        "expected fail-closed conflict refusal, got: {row:?}"
+    );
+}

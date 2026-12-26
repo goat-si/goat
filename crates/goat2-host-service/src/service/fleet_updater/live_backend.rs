@@ -181,6 +181,7 @@ impl LiveFleetBackend {
 
     pub(super) fn store_cached_version(&self, cache_key: String, value: Option<String>) {
         let mut guard = self.version_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, (ts, _)| ts.elapsed() < VERSION_CACHE_TTL);
         guard.insert(cache_key, (std::time::Instant::now(), value));
     }
 
@@ -752,6 +753,454 @@ impl LiveFleetBackend {
         Ok((facts, login_path))
     }
 
+    /// Resolves a local runtime command into `(program, lead_args)` without invoking a shell.
+    /// On Windows, `.cmd`/`.bat` shims must resolve through `windows_shim::resolve_on_host`
+    /// (never falling back to spawning `cmd.exe`), and `.ps1` scripts are refused.
+    pub(super) fn resolve_local_executable(
+        &self,
+        target: &FleetTarget,
+        command: &str,
+        login_path: Option<&str>,
+    ) -> Result<(PathBuf, Vec<std::ffi::OsString>), String> {
+        let cmd_path = std::path::Path::new(command);
+        if !self.windows_local(target) {
+            return Ok((cmd_path.to_path_buf(), Vec::new()));
+        }
+        let ext = cmd_path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        match ext.as_str() {
+            "cmd" | "bat" => {
+                let pathext = self
+                    .windows_path
+                    .as_ref()
+                    .and_then(|(_, pe)| pe.clone())
+                    .or_else(|| std::env::var_os("PATHEXT"));
+                goat2_engine_api::windows_shim::resolve_on_host(
+                    cmd_path,
+                    login_path.map(std::ffi::OsStr::new),
+                    pathext.as_deref(),
+                )
+                .map(|launch| launch.into_parts())
+                .ok_or_else(|| {
+                    "its Windows shim target is missing or could not be resolved without invoking a shell"
+                        .to_owned()
+                })
+            }
+            "ps1" => Err("GOAT does not invoke PowerShell scripts".to_owned()),
+            "exe" | "com" => Ok((cmd_path.to_path_buf(), Vec::new())),
+            _ if cfg!(windows) => Err(
+                "GOAT starts only native .exe/.com binaries or resolved .cmd shims on Windows"
+                    .to_owned(),
+            ),
+            _ => Ok((cmd_path.to_path_buf(), Vec::new())),
+        }
+    }
+
+    /// Runs a local runtime command directly with argv (no shell, host env scrubbed, null stdin,
+    /// no console window, behind the Vault fence when active), returning `Err((why, timed_out))`.
+    pub(super) async fn run_local_direct_command(
+        &self,
+        target: &FleetTarget,
+        command: &str,
+        args: &[&str],
+        login_path: Option<&str>,
+        timeout: Duration,
+    ) -> Result<ScriptOutput, (String, bool)> {
+        let (program, lead) = self
+            .resolve_local_executable(target, command, login_path)
+            .map_err(|e| (e, false))?;
+        let mut cmd = crate::service::runtime_install_windows::native_command(&program);
+        cmd.args(&lead).args(args).kill_on_drop(true);
+        if let Some(path) = login_path {
+            cmd.env("PATH", path);
+        }
+        if let Some(home) = &self.runtime_home {
+            cmd.env("HOME", home);
+            if self.windows_local(target) {
+                cmd.env("USERPROFILE", home);
+            }
+        }
+        let output = tokio::time::timeout(
+            timeout,
+            goat2_host_kit::fenced_start::output_behind_fence(&mut cmd),
+        )
+        .await
+        .map_err(|_| (format!("timed out after {}s", timeout.as_secs()), true))?
+        .map_err(|e| (format!("could not start command: {e}"), false))?;
+        Ok(ScriptOutput::from(output))
+    }
+
+    /// Queries an installed Grok CLI for its latest available version via
+    /// `grok update --check --json` (no shell locally, bounded timeout, cached in `version_cache`).
+    pub(super) async fn probe_grok_latest_version(
+        &self,
+        target: &FleetTarget,
+        install: &RuntimeInstall,
+        current: Option<&str>,
+        login_path: Option<&str>,
+    ) -> Result<String, String> {
+        let cache_key = format!(
+            "runtime:grok:{}:{}:{}",
+            target.id,
+            install.command,
+            current.unwrap_or("")
+        );
+        if let Some(hit) = self.cached_version(&cache_key) {
+            return hit.ok_or_else(|| GROK_CHECK_UNSUPPORTED_REASON.to_owned());
+        }
+        let timeout = Duration::from_secs(8).min(self.command_timeout);
+        let run = if target.is_local {
+            self.run_local_direct_command(
+                target,
+                &install.command,
+                &["update", "--check", "--json"],
+                login_path,
+                timeout,
+            )
+            .await
+        } else {
+            let command = runtime_install::sh_quote(&install.command);
+            let path = login_path
+                .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(p)))
+                .unwrap_or_default();
+            let script = format!("{path}{command} update --check --json </dev/null\n");
+            self.run_runtime_script(target, &script, timeout)
+                .await
+                .map_err(|e| {
+                    let timed_out = e.contains("timed out");
+                    (e, timed_out)
+                })
+        };
+        let out = match run {
+            Ok(out) => out,
+            Err((why, true)) => {
+                // Do not cache transient timeouts as unsupported legacy builds.
+                return Err(format!(
+                    "Could not check the latest Grok version (grok update --check --json {why}); check again."
+                ));
+            }
+            Err((why, false)) => {
+                let sanitized = crate::ssh::host_prepare::command_output_text(
+                    &why,
+                    None,
+                    MAX_VERSION_DIAGNOSTIC_BYTES,
+                );
+                return Err(format!(
+                    "Could not check the latest Grok version (grok update --check --json failed: {sanitized}); check again."
+                ));
+            }
+        };
+        let resolved = if out.code == Some(0) {
+            parse_grok_update_check(&out.stdout).and_then(|check| {
+                if check.update_available == Some(false) {
+                    current
+                        .map(str::to_owned)
+                        .or(check.current_version)
+                        .or(check.latest_version)
+                } else {
+                    check.latest_version
+                }
+            })
+        } else {
+            None
+        };
+        self.store_cached_version(cache_key, resolved.clone());
+        resolved.ok_or_else(|| GROK_CHECK_UNSUPPORTED_REASON.to_owned())
+    }
+
+    /// Runs a single bounded `--version` probe to capture a sanitized, length-bounded diagnostic
+    /// line when the main discovery probe could not read a runtime's version (e.g. broken npx shim).
+    pub(super) async fn probe_version_diagnostic(
+        &self,
+        target: &FleetTarget,
+        install: &RuntimeInstall,
+        login_path: Option<&str>,
+        timeout: Duration,
+    ) -> Option<String> {
+        let result = if target.is_local {
+            self.run_local_direct_command(
+                target,
+                &install.command,
+                &["--version"],
+                login_path,
+                timeout,
+            )
+            .await
+            .map_err(|(why, _)| why)
+        } else {
+            let login_path = login_path?;
+            let script = runtime_install::version_command(install, login_path);
+            self.run_runtime_script(target, &script, timeout).await
+        };
+        match result {
+            Ok(out) => {
+                let stderr = if target.is_local {
+                    out.stderr
+                } else {
+                    out.stderr
+                        .lines()
+                        .filter(|line| {
+                            let lower = line.trim().to_ascii_lowercase();
+                            !lower.starts_with("no such identity:")
+                                && !lower.starts_with("warning: permanently added ")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                version_read_diagnostic(&stderr, &out.stdout)
+            }
+            Err(err) => {
+                let sanitized = crate::ssh::host_prepare::command_output_text(
+                    &err,
+                    None,
+                    MAX_VERSION_DIAGNOSTIC_BYTES,
+                );
+                (!sanitized.is_empty()).then_some(sanitized)
+            }
+        }
+    }
+
+    /// Resolves one probed runtime install's latest version and optional broken-shim diagnostic,
+    /// then turns it into a [`RuntimeProbeSnapshot`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn build_probed_runtime_snapshot(
+        &self,
+        target: &FleetTarget,
+        install: &RuntimeInstall,
+        current: Option<String>,
+        platform: Option<RuntimePlatform>,
+        login_path: Option<&str>,
+        desktop_latest: &HashMap<String, String>,
+        role: &RoleRead,
+        diagnostic_deadline: tokio::time::Instant,
+    ) -> RuntimeProbeSnapshot {
+        let latest: Result<String, String> = match desktop_latest.get(&install.row) {
+            Some(latest) => Ok(latest.clone()),
+            // Its version is a link protocol, which no release feed publishes.
+            None if matches!(
+                install.kind,
+                runtime_install::InstallKind::OpenCodexLinkChild(_)
+            ) =>
+            {
+                Err(crate::service::fleet_latest::LatestVersionMiss::NoFeed
+                    .reason()
+                    .to_owned())
+            }
+            None if install.runtime == "grok"
+                && !matches!(install.kind, runtime_install::InstallKind::OtherProgram(_))
+                && current.is_some() =>
+            {
+                self.probe_grok_latest_version(target, install, current.as_deref(), login_path)
+                    .await
+            }
+            None => self
+                .fetch_latest_runtime_version(&install.runtime, platform)
+                .await
+                .map_err(|miss| miss.reason().to_owned()),
+        };
+        let version_diagnostic = if current.is_none()
+            && !install.empty_version_exit_zero
+            && install.version_text.is_empty()
+            && install.refusal().is_none()
+            && !matches!(
+                install.kind,
+                runtime_install::InstallKind::OtherProgram(_)
+                    | runtime_install::InstallKind::OpenCodexDesktop
+                    | runtime_install::InstallKind::OpenCodexLinkChild(_)
+            )
+            && login_path.is_some()
+        {
+            let remaining =
+                diagnostic_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining >= Duration::from_millis(200) {
+                self.probe_version_diagnostic(
+                    target,
+                    install,
+                    login_path,
+                    Duration::from_secs(4).min(remaining),
+                )
+                .await
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        install_snapshot_with_details(
+            install,
+            current,
+            latest,
+            login_path.is_some(),
+            role,
+            version_diagnostic.as_deref(),
+        )
+    }
+
+    /// Inspects local `~/.opencodex` metadata files fail-closed (never following symlinks,
+    /// enforcing bounded reads, and returning `Unreadable` on any non-`NotFound` I/O error).
+    fn inspect_local_opencodex_dir(&self) -> DiskOpenCodexState {
+        let dir = if let Some(home) = &self.runtime_home {
+            // Tests inject `runtime_home`; never leak the developer's real `OPENCODEX_HOME`.
+            home.join(".opencodex")
+        } else if let Some(env_dir) = std::env::var_os("OPENCODEX_HOME").filter(|v| !v.is_empty()) {
+            let path = PathBuf::from(env_dir);
+            if !path.is_absolute() {
+                return DiskOpenCodexState {
+                    dir_readable: false,
+                    config: DiskConfigState::Unreadable,
+                    child_links: DiskProbeState::Unreadable,
+                    home_links: DiskProbeState::Unreadable,
+                };
+            }
+            path
+        } else if let Some(home) = goat2_engine_api::install_lock::user_home() {
+            home.join(".opencodex")
+        } else {
+            return DiskOpenCodexState {
+                dir_readable: false,
+                config: DiskConfigState::Unreadable,
+                child_links: DiskProbeState::Unreadable,
+                home_links: DiskProbeState::Unreadable,
+            };
+        };
+
+        match std::fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return DiskOpenCodexState {
+                    dir_readable: true,
+                    config: DiskConfigState::Absent,
+                    child_links: DiskProbeState::Absent,
+                    home_links: DiskProbeState::Absent,
+                };
+            }
+            Err(_) => {
+                return DiskOpenCodexState {
+                    dir_readable: false,
+                    config: DiskConfigState::Unreadable,
+                    child_links: DiskProbeState::Unreadable,
+                    home_links: DiskProbeState::Unreadable,
+                };
+            }
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return DiskOpenCodexState {
+                    dir_readable: false,
+                    config: DiskConfigState::Unreadable,
+                    child_links: DiskProbeState::Unreadable,
+                    home_links: DiskProbeState::Unreadable,
+                };
+            }
+            Ok(_) => {}
+        }
+
+        let read_bounded_json = |path: &std::path::Path| -> DiskConfigState {
+            use std::io::Read;
+            match std::fs::symlink_metadata(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiskConfigState::Absent,
+                Err(_) => DiskConfigState::Unreadable,
+                Ok(meta)
+                    if meta.file_type().is_symlink()
+                        || !meta.is_file()
+                        || meta.len() > MAX_OPENCODEX_CONFIG_BYTES =>
+                {
+                    DiskConfigState::Unreadable
+                }
+                Ok(_) => match std::fs::File::open(path) {
+                    Ok(file) => {
+                        let mut bytes = Vec::new();
+                        if file
+                            .take(MAX_OPENCODEX_CONFIG_BYTES + 1)
+                            .read_to_end(&mut bytes)
+                            .is_err()
+                            || (bytes.len() as u64) > MAX_OPENCODEX_CONFIG_BYTES
+                        {
+                            return DiskConfigState::Unreadable;
+                        }
+                        match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                            Ok(val) if val.is_object() => DiskConfigState::Parsed(val),
+                            _ => DiskConfigState::Unreadable,
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiskConfigState::Absent,
+                    Err(_) => DiskConfigState::Unreadable,
+                },
+            }
+        };
+
+        let config = read_bounded_json(&dir.join("config.json"));
+
+        // Child link artifacts: any entry in `ocx-homes/` or any non-diagnostics file in `link/`.
+        let child_links = {
+            let mut state = DiskProbeState::Absent;
+            let ocx_homes = dir.join("ocx-homes");
+            match std::fs::symlink_metadata(&ocx_homes) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => state = DiskProbeState::Unreadable,
+                Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                    state = DiskProbeState::Unreadable;
+                }
+                Ok(_) => match std::fs::read_dir(&ocx_homes) {
+                    Ok(mut entries) => match entries.next() {
+                        Some(Ok(_)) => state = DiskProbeState::Present,
+                        Some(Err(_)) => state = DiskProbeState::Unreadable,
+                        None => {}
+                    },
+                    Err(_) => state = DiskProbeState::Unreadable,
+                },
+            }
+            if state != DiskProbeState::Unreadable {
+                let link_dir = dir.join("link");
+                match std::fs::symlink_metadata(&link_dir) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => state = DiskProbeState::Unreadable,
+                    Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                        state = DiskProbeState::Unreadable;
+                    }
+                    Ok(_) => match std::fs::read_dir(&link_dir) {
+                        Ok(entries) => {
+                            for entry in entries {
+                                match entry {
+                                    Ok(entry) => {
+                                        let name = entry.file_name();
+                                        let name = name.to_string_lossy();
+                                        if !name.starts_with("diagnostics")
+                                            && name != "apply-lock.sqlite"
+                                        {
+                                            state = DiskProbeState::Present;
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => {
+                                        state = DiskProbeState::Unreadable;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => state = DiskProbeState::Unreadable,
+                    },
+                }
+            }
+            state
+        };
+
+        // Home link artifacts: `hub-state.json` with active links, listener state, or role.
+        let home_links = match read_bounded_json(&dir.join("hub-state.json")) {
+            DiskConfigState::Absent => DiskProbeState::Absent,
+            DiskConfigState::Unreadable => DiskProbeState::Unreadable,
+            DiskConfigState::Parsed(val) => parse_hub_state_home_links(&val),
+        };
+
+        DiskOpenCodexState {
+            dir_readable: true,
+            config,
+            child_links,
+            home_links,
+        }
+    }
+
     /// The OpenCodex Home/Child role, read from the machine's OpenCodex command.
     pub(super) async fn opencodex_role(
         &self,
@@ -759,10 +1208,26 @@ impl LiveFleetBackend {
         install: &RuntimeInstall,
         login_path: Option<&str>,
     ) -> RoleRead {
-        if self.windows_local(target) {
-            return self.opencodex_role_windows(install, login_path).await;
+        let (read, timed_out) = if self.windows_local(target) {
+            let res = self.opencodex_role_windows(install, login_path).await;
+            let timed_out = matches!(&res, RoleRead::Unknown(why) if why.contains("in time"));
+            (res, timed_out)
+        } else {
+            self.opencodex_role_sh(target, install, login_path).await
+        };
+        if !matches!(read, RoleRead::Unknown(_)) || timed_out || !is_role_fallback_eligible(&read) {
+            return read;
         }
-        self.opencodex_role_sh(target, install, login_path).await
+        // Fail closed under Vault fence (agent-writable home) and over SSH (where daemon
+        // OPENCODEX_HOME may differ from login shell). On local unfenced hosts, check on-disk
+        // OpenCodex state to safely classify or unblock legacy pre-Remote-Link installs (e.g. 2.5.4).
+        if target.is_local && goat2_engine_api::vault_fence::active().is_none() {
+            let disk = self.inspect_local_opencodex_dir();
+            if let Some(resolved) = read_opencodex_role_from_disk(&disk, &install.version_text) {
+                return resolved;
+            }
+        }
+        read
     }
 
     /// This Windows machine's runtimes, found in-process (runtime_install_windows), and the PATH
@@ -795,21 +1260,29 @@ impl LiveFleetBackend {
         target: &FleetTarget,
         install: &RuntimeInstall,
         login_path: Option<&str>,
-    ) -> RoleRead {
+    ) -> (RoleRead, bool) {
         let command = runtime_install::sh_quote(&install.command);
         let path = login_path
             .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(p)))
             .unwrap_or_default();
-        let script = format!(
-            "{path}{command} link status --json </dev/null 2>/dev/null || {command} status --json </dev/null 2>/dev/null\n"
-        );
-        match self
-            .run_runtime_script(target, &script, self.command_timeout)
-            .await
-        {
-            Ok(out) => read_opencodex_role(out.code == Some(0), &out.stdout),
-            Err(err) => RoleRead::Unknown(err),
+        let step_timeout = Duration::from_secs(10).min(self.command_timeout);
+        let mut last = RoleRead::Unknown("no OpenCodex command to ask".into());
+        for subcmd in ["link status --json", "status --json"] {
+            let script = format!("{path}{command} {subcmd} </dev/null 2>/dev/null\n");
+            match self.run_runtime_script(target, &script, step_timeout).await {
+                Ok(out) => {
+                    last = read_opencodex_role(out.code == Some(0), &out.stdout);
+                    if !is_role_fallback_eligible(&last) {
+                        return (last, false);
+                    }
+                }
+                Err(err) => {
+                    let timed_out = err.contains("timed out");
+                    return (RoleRead::Unknown(err), timed_out);
+                }
+            }
         }
+        (last, false)
     }
 }
 
@@ -975,14 +1448,37 @@ pub(super) fn where_label(target: &FleetTarget) -> String {
     }
 }
 
+pub(super) const GROK_CHECK_UNSUPPORTED_REASON: &str = "Could not check the latest Grok version (this Grok CLI install did not return JSON from grok update --check --json; older Grok builds do not support it).";
+
 /// The row a probed install becomes: offered only when its kind has an update channel, the
 /// machine's login PATH is known, its version was read and a newer one is published.
+#[cfg(test)]
 pub(super) fn install_snapshot(
     install: &RuntimeInstall,
     current: Option<String>,
     latest: Result<String, LatestVersionMiss>,
     login_path_known: bool,
     role: &RoleRead,
+) -> RuntimeProbeSnapshot {
+    install_snapshot_with_details(
+        install,
+        current,
+        latest.map_err(|miss| miss.reason().to_owned()),
+        login_path_known,
+        role,
+        None,
+    )
+}
+
+/// [`install_snapshot`] with an arbitrary latest-version failure reason (such as Grok's CLI check
+/// degradation) and an optional sanitized broken-shim version-read diagnostic.
+pub(super) fn install_snapshot_with_details(
+    install: &RuntimeInstall,
+    current: Option<String>,
+    latest: Result<String, String>,
+    login_path_known: bool,
+    role: &RoleRead,
+    version_diagnostic: Option<&str>,
 ) -> RuntimeProbeSnapshot {
     let other_program = matches!(install.kind, runtime_install::InstallKind::OtherProgram(_));
     let current = if other_program { None } else { current };
@@ -1015,14 +1511,23 @@ pub(super) fn install_snapshot(
                     install.command
                 )
             } else {
-                format!(
-                    "GOAT could not read the version of {}, so it will not update it.",
-                    install.command
-                )
+                let diag = version_diagnostic
+                    .map(str::to_owned)
+                    .or_else(|| version_read_diagnostic("", &install.version_text));
+                match diag {
+                    Some(diag) => format!(
+                        "GOAT could not read the version of {}, so it will not update it ({diag}).",
+                        install.command
+                    ),
+                    None => format!(
+                        "GOAT could not read the version of {}, so it will not update it.",
+                        install.command
+                    ),
+                }
             }),
         )
     } else if let Err(miss) = latest {
-        (false, Some(miss.reason().to_owned()))
+        (false, Some(miss))
     } else {
         (true, None)
     };
