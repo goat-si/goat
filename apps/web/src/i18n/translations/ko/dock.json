@@ -1,6 +1,8 @@
 {
   "dock.approval.dismiss": "닫기",
   "dock.approval.header": "승인",
+  "dock.approval.incomplete": "내용이 일부만 보일 수 있어요. 요청 전체를 확인한 뒤에 승인할 수 있어요.",
+  "dock.approval.loadWhole": "요청 전체 불러오기",
   "dock.approval.option.accept": "승인",
   "dock.approval.option.acceptForSession": "이 세션에서 항상 허용",
   "dock.approval.option.cancel": "취소",

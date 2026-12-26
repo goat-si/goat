@@ -87,6 +87,8 @@ export async function answerFromChat(input: {
   readonly hasExtras: boolean;
   readonly openRequests: ReadonlyArray<RequestOpened>;
   readonly inFlight: { current: boolean };
+  /** The card shows all of this request's text: a word never approves a command whose end the person cannot see. */
+  readonly showsWhole: (requestId: string) => boolean;
   readonly confirm: () => boolean;
   readonly setError: (message: string | null) => void;
 }): Promise<ChatAnswer> {
@@ -95,6 +97,10 @@ export async function answerFromChat(input: {
       ? chatApprovalTarget(input.openRequests)
       : null;
   if (!request) return "fallback";
+  if (classifyChatApproval(input.text) === "accept" && !input.showsWhole(request.requestId)) {
+    input.setError(webT("dock.approval.incomplete"));
+    return "refused";
+  }
   input.inFlight.current = true;
   input.setError(null);
   const binding = await computeChatApprovalBinding(request).catch(() => null);

@@ -352,7 +352,7 @@ describe("dockRequests", () => {
     expect(d.unloaded.size).toBe(0);
   });
 
-  it("fails closed when a request's item is not loaded: shown, dismissible, never answered", () => {
+  it("fails closed when a request's item is not loaded: shown, declinable or dismissible, never answered", () => {
     const d = dockRequests(
       [
         { requestId: "req-x", runId: "r1", itemId: "it-x", kind: "approval", summary: "Run it?", at: T },
@@ -360,13 +360,11 @@ describe("dockRequests", () => {
       ],
       {},
     );
-    expect(d.approvals).toEqual([]);
+    expect(d.approvals.map((a) => [a.requestId, a.detail, a.incomplete, a.options?.map((o) => o.decision)])).toEqual([["req-x", "Run it?", "loadable", ["decline"]]]);
     expect(
       d.userInputs.map((u) => [u.requestId, u.responseCapability, u.dismissible, u.questions[0]!.question]),
-    ).toEqual([
-      ["req-x", "not_resumable", true, "Run it?"],
-      ["req-y", "not_resumable", true, "Which one?"],
-    ]);
+    ).toEqual([["req-y", "not_resumable", true, "Which one?"]]);
+    expect([...d.unloaded]).toEqual(["req-x", "req-y"]);
     expect(resolveBody("req-y", { anything: "x" }, d)).toBeNull();
   });
 

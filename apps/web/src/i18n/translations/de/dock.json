@@ -1,6 +1,8 @@
 {
   "dock.approval.dismiss": "Ausblenden",
   "dock.approval.header": "Genehmigung",
+  "dock.approval.incomplete": "Dieser Text ist möglicherweise unvollständig. Du kannst zustimmen, sobald die ganze Anfrage angezeigt wird.",
+  "dock.approval.loadWhole": "Ganze Anfrage laden",
   "dock.approval.option.accept": "Genehmigen",
   "dock.approval.option.acceptForSession": "In dieser Sitzung immer erlauben",
   "dock.approval.option.cancel": "Abbrechen",

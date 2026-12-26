@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+// The Inbox lists an approval by its title, which the host cuts at 200 characters without a mark. Approve is offered only
+// beside the whole command.
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { demoWorld } from "../host/demoWorld.ts";
+import { blankCard, FakeHost, item as makeItem, line as makeLine } from "../host/fakeHost.ts";
+import { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import { loadDeferredSurfaces } from "../surfaces.ts";
+import { InboxScreen } from "./InboxScreen.tsx";
+import { installGoat2InboxPort, setGoat2InboxSource, type Goat2InboxResolve } from "./source.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const AT = "2026-12-06T01:00:00Z";
+const COMMAND = "cd /srv/app && " + Array.from({ length: 12 }, (_, i) => `cp build/part-${i}.tar dist/part-${i}.tar`).join(" && ") + " && rm -rf /tmp/release";
+const SUMMARY = COMMAND.slice(0, 200);
+const INCOMPLETE = "This text may be incomplete. You can approve it once the whole request is shown.";
+
+let answers: Goat2InboxResolve[] = [];
+let cleanup: Array<() => void> = [];
+beforeAll(loadDeferredSurfaces);
+beforeEach(() => {
+  answers = [];
+  setWebLocaleForTest("en");
+  cleanup = [installGoat2InboxPort({ resolve: async (body) => { answers.push(body); return { ok: true }; } })];
+});
+afterEach(() => {
+  for (const end of cleanup.reverse()) end();
+  setGoat2InboxSource(null);
+  setWebLocaleForTest(null);
+  document.body.innerHTML = "";
+});
+
+const listed = (patch: object = {}, pending: object | null = {}) => ({
+  id: "pending:t-app:req-app", source: "pending_request", kind: "approval", counted: true, dock: { threadId: "t-app", requestId: "req-app" },
+  from: { threadId: "t-app", threadTitle: "Release" }, title: SUMMARY, context: COMMAND, options: [], recommended: null, expiresAt: null, status: "open",
+  answer: null, answeredBy: null, createdAt: AT, updatedAt: AT, humanRequired: true, routedTo: "person",
+  ...(pending === null ? {} : { pending: { threadId: "t-app", requestId: "req-app", questions: [], approval: { kind: "command", prompt: COMMAND }, ...pending } }),
+  ...patch,
+});
+
+/** The Inbox with one listed approval; `thread` is what the thread itself holds, once it is read. */
+async function open(item: object, thread?: { readonly withItem: boolean }) {
+  const world = demoWorld();
+  if (thread) {
+    const card = { ...blankCard("t-app", "thread", "Release", AT, { botId: null, parent: null, model: "m", cwd: "/srv/app" }), status: "needs_you", openAsks: 1, needsYou: { kind: "approval", summary: SUMMARY } };
+    const waiting = { ...makeItem("t-app", "r1", "it-1", AT, { type: "approval_request", requestId: "codex:3:1", requestKind: "command", prompt: COMMAND, options: [{ decision: "decline", label: "No" }, { decision: "accept", label: "Yes, run it" }] } as never), status: "waiting" };
+    world.threads["t-app"] = {
+      card, lines: [
+        makeLine(1, AT, { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null }),
+        ...(thread.withItem ? [makeLine(2, AT, { type: "item.completed", runId: "r1", engineLocator: null, item: waiting } as never)] : []),
+        makeLine(3, AT, { type: "request.opened", requestId: "req-app", runId: "r1", itemId: "it-1", kind: "approval", summary: SUMMARY } as never),
+      ],
+    } as never;
+  }
+  setGoat2InboxSource({ connected: true, waiting: [], cards: {}, threads: {}, inbox: { loaded: true, items: [item], unavailable: null } } as unknown as Parameters<typeof setGoat2InboxSource>[0]);
+  const client = new HostClient(new FakeHost(world), { outbox: memoryStorage(), cache: null, demo: null });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(createElement(HostProvider, { value: { client, desktop: false, build: null, now: () => new Date("2026-12-06T01:15:00Z") }, children: createElement(InboxScreen, { onOpenThread: () => {} }) })));
+  cleanup.push(() => { act(() => root.unmount()); client.close(); });
+  if (thread) await act(async () => { await new Promise((done) => setTimeout(done, 400)); });
+  return host;
+}
+
+const detail = (host: ParentNode) => host.querySelector("[data-inbox-approval-detail]")?.textContent;
+const action = (host: ParentNode, decision: string) => host.querySelector<HTMLButtonElement>(`[data-inbox-approval-action="${decision}"]`);
+
+describe("a long command in the Inbox", () => {
+  it("is shown whole before its thread is read", async () => {
+    const host = await open(listed());
+    expect(detail(host)).toBe(COMMAND);
+    await act(async () => { action(host, "accept")!.click(); });
+    expect(answers).toEqual([expect.objectContaining({ requestId: "req-app", outcome: "accept" })]);
+  });
+
+  it("is shown whole when the request brings a note of its own", async () => {
+    const host = await open(listed({ context: "Clears the old release" }));
+    expect(detail(host)).toBe(COMMAND);
+    expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain("Clears the old release");
+  });
+
+  it("offers only the answers the engine takes", async () => {
+    const host = await open(listed({}, { approval: { kind: "command", prompt: COMMAND, options: [{ decision: "decline", label: "No" }, { decision: "accept", label: "Yes, run it" }] } }));
+    expect([...host.querySelectorAll("[data-inbox-approval-action]")].map((b) => b.textContent)).toEqual(["No", "Yes, run it"]);
+  });
+
+  it("cannot be approved when the list has only the cut title", async () => {
+    const host = await open(listed({ context: "" }, { approval: undefined }));
+    expect(detail(host)).toBe(SUMMARY);
+    expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain(INCOMPLETE);
+    expect(action(host, "accept")).toBeNull();
+    expect(action(host, "acceptForSession")).toBeNull();
+    expect(host.querySelector("[data-inbox-open-thread]")).not.toBeNull();
+    await act(async () => { action(host, "decline")!.click(); });
+    expect(answers).toEqual([expect.objectContaining({ requestId: "req-app", outcome: "decline" })]);
+  });
+
+  it("stays whole when its thread is read without the request's item", async () => {
+    const host = await open(listed(), { withItem: false });
+    expect(detail(host)).toBe(COMMAND);
+    expect(action(host, "accept")?.disabled).toBe(false);
+  });
+
+  it("cannot be approved when neither the list nor its thread has the item", async () => {
+    const host = await open(listed({ title: "short", context: "" }, { approval: undefined }), { withItem: false });
+    expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain(INCOMPLETE);
+    expect(action(host, "accept")).toBeNull();
+  });
+
+  it("waits for the thread of another machine, then shows the whole command", async () => {
+    const remote = { machine: undefined, truncated: true, context: "" };
+    const before = await open(listed(remote, null));
+    expect(action(before, "accept")?.disabled).toBe(true);
+    expect(before.querySelector("[data-inbox-details-pending]")).not.toBeNull();
+    const after = await open(listed(remote, null), { withItem: true });
+    expect(detail(after)).toBe(COMMAND);
+    expect(action(after, "accept")?.disabled).toBe(false);
+  });
+});

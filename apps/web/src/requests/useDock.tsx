@@ -5,7 +5,10 @@ import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from ".
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
+import { dockRequests } from "../dock/requests.ts";
+import { LoadWholeRequestContext } from "./ApprovalIncompleteNote.tsx";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
+import { useWholeRequest } from "./useWholeRequest.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { newId } from "../host/client.ts";
 import { dockKeys, useDockLoading } from "../dock/keptDocks.ts";
@@ -26,6 +29,8 @@ export interface ComposerDock {
   readonly error: string | null;
   /** An open request's waiting item is in an older page: its card can only be dismissed until that page is here. */
   readonly missingItems: boolean;
+  /** The card shows all of this approval's text, so a typed "yes" may approve it. */
+  readonly showsWhole: (requestId: string) => boolean;
   /** Active Computer Use dock status derived from open permission / pause / approval requests. */
   readonly cuaState: ThreadComputerUseDockState;
   /** Resolves an active "Paused, you used the screen" prompt with accept (when one is open). */
@@ -78,6 +83,7 @@ export function useComposerDock(input: {
   // A verified desktop owner's answers go with the drafts through a host restart and an app quit; others end with the client.
   const kept = threadId === null ? null : dockKeys(client, [input.machine?.nodeId, input.draftScope ?? threadId]);
   const loading = useDockLoading(kept?.draftKey);
+  const { requestItems, load } = useWholeRequest({ client, threadId, machine: input.machine, scope: key, openRequests: input.openRequests, requestItems: input.requestItems });
   const dock = useV1RequestDock({
     threadId,
     ...(input.machine ? { machine: input.machine } : {}),
@@ -85,7 +91,7 @@ export function useComposerDock(input: {
     draftScope: kept?.key ?? null,
     keptDraftKey: kept?.draftKey ?? null,
     openRequests: live ? input.openRequests : [],
-    requestItems: live ? input.requestItems : {},
+    requestItems: live ? requestItems : {},
     draft: input.draft,
     setDraft: input.setDraft,
     disabled: !live,
@@ -128,7 +134,7 @@ export function useComposerDock(input: {
   const wrap = (node: ReactNode) => (node ? <V1Boundary style={{ display: "contents" }}>{node}</V1Boundary> : null);
   // The drawer fills the composer frame (board 2TLS-3), so v1's attachment inset is 0 (seam dock.css drops its tuck).
   const drawer = dock.drawer ? (
-    <V1Boundary data-goat2-dock="" style={{ display: "contents", ["--chat-composer-drawer-inset" as string]: "0px" }}>{dock.drawer}</V1Boundary>
+    <V1Boundary data-goat2-dock="" style={{ display: "contents", ["--chat-composer-drawer-inset" as string]: "0px" }}><LoadWholeRequestContext value={load}>{dock.drawer}</LoadWholeRequestContext></V1Boundary>
   ) : null;
   return {
     active: dock.active,
@@ -141,6 +147,7 @@ export function useComposerDock(input: {
     loading,
     error: dock.error,
     missingItems: dock.missingItems,
+    showsWhole: (requestId) => dockRequests(input.openRequests, requestItems).approvals.some((approval) => approval.requestId === requestId && !approval.incomplete),
     cuaState: dock.cuaState,
     ...(dock.resumeComputerUsePause ? { resumeComputerUsePause: dock.resumeComputerUsePause } : {}),
     onInput: dock.onInput,

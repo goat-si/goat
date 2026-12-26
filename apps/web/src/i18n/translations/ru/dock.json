@@ -1,6 +1,8 @@
 {
   "dock.approval.dismiss": "Скрыть",
   "dock.approval.header": "Одобрение",
+  "dock.approval.incomplete": "Возможно, текст показан не полностью. Одобрить можно будет, когда запрос отобразится целиком.",
+  "dock.approval.loadWhole": "Загрузить запрос целиком",
   "dock.approval.option.accept": "Одобрить",
   "dock.approval.option.acceptForSession": "Всегда разрешать в этой сессии",
   "dock.approval.option.cancel": "Отмена",

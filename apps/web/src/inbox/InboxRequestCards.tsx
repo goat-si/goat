@@ -25,6 +25,7 @@ import { derivePendingUserInputProgress } from "../pendingUserInput";
 import { markdownProseDirection, textDirection } from "../textDirection";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
+import { ApprovalIncompleteNote } from "../requests/ApprovalIncompleteNote.tsx";
 import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx";
 import { McpApprovalSummaryLine } from "../requests/McpApprovalSummaryLine.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -234,6 +235,7 @@ export function ApprovalCardBody({
       <pre data-inbox-approval-detail="" className="goat2-inbox-code-well">
         {liveApproval.detail || kindTitle}
       </pre>
+      <ApprovalIncompleteNote approval={liveApproval} />
 
       {detailsPending ? (
         <p data-inbox-details-pending="" data-goat-skeleton-delay="" className="m-0 text-xs text-muted-foreground">

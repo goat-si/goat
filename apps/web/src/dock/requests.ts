@@ -14,7 +14,8 @@
 // question / decision accepts cancel (P2-E). Feedback on decline does not reach engines yet: supportsFeedback false.
 // The waiting item is the request's own (a runless engine ask carries it on request.opened) or the item.completed line
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
-// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
+// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item. An approval whose text
+// may not be whole (approvalText.ts) can only be declined.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat2/contracts";
 import { isKnownTurnItem, type CodeCellApprovalMeta, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
 import type {
@@ -25,6 +26,7 @@ import type {
 import { webT } from "../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
+import { promptWasCut, summaryMayBeCut } from "./approvalText.ts";
 
 export type Goat2OpenRequest = RequestOpened & {
   readonly at?: string;
@@ -181,7 +183,7 @@ function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: strin
   return null;
 }
 
-function knownOptions(
+export function knownOptions(
   options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
   allowed: ReadonlySet<string> = KNOWN_APPROVAL_DECISIONS,
 ): ReadonlyArray<ProviderApprovalOption> {
@@ -403,6 +405,14 @@ export function dockRequests(
   const handoffRequests = new Map<string, Goat2DockHandoffEntry>();
   const unloaded = new Set<string>();
 
+  // Shown and declinable, never approved: the end of a command can be what matters.
+  const incompleteApproval = (request: Omit<ThreadPendingApproval, "responseCapability" | "options">): ThreadPendingApproval => ({
+    ...request,
+    options: [{ decision: "decline", label: webT("dock.approval.option.decline") }],
+    responseCapability: "live",
+    supportsFeedback: false,
+  });
+
   const notLoaded = (requestId: RuntimeRequestId, createdAt: string, header: string, summary: string) => {
     unloaded.add(requestId);
     userInputs.push({
@@ -514,19 +524,21 @@ export function dockRequests(
               computerUseApprovals.set(r.requestId, cuaMeta);
             }
           }
+          const shown = { requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: r.summary, ...(r.context ? { reason: r.context } : {}) };
+          if (!computerUseApprovals.has(r.requestId) && summaryMayBeCut(r.summary, r.context)) {
+            approvals.push(incompleteApproval({ ...shown, incomplete: "cut" }));
+            continue;
+          }
           approvals.push({
-            requestId,
-            requestKind: "permission" as ProviderRequestKind,
-            createdAt,
-            detail: r.summary,
-            ...(r.context ? { reason: r.context } : {}),
+            ...shown,
             options: codeCellMeta ? defaultSingleCallApprovalOptions() : defaultApprovalOptions(),
             responseCapability: "live",
             supportsFeedback: false,
           });
           continue;
         }
-        notLoaded(requestId, createdAt, webT("dock.approval.header"), r.summary);
+        unloaded.add(r.requestId);
+        approvals.push(incompleteApproval({ requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: r.summary, ...(r.context ? { reason: r.context } : {}), incomplete: "loadable" }));
         continue;
       }
       const permCombined = `${r.summary} ${a.prompt ?? ""} ${a.reason ?? ""}`;
@@ -552,6 +564,10 @@ export function dockRequests(
       const cuaMeta = buildComputerUseApprovalMeta(r, a);
       if (cuaMeta) {
         computerUseApprovals.set(r.requestId, cuaMeta);
+      }
+      if (!cuaMeta && promptWasCut(a.prompt)) {
+        approvals.push(incompleteApproval({ requestId, requestKind: a.requestKind as ProviderRequestKind, createdAt, detail: a.prompt ?? "", ...(a.reason ? { reason: a.reason } : {}), incomplete: r.itemId ? "loadable" : "cut" }));
+        continue;
       }
       const codeCellMeta = r.codeCellApproval;
       if (codeCellMeta) {

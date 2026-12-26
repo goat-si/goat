@@ -1,6 +1,8 @@
 {
   "dock.approval.dismiss": "Masquer",
   "dock.approval.header": "Approbation",
+  "dock.approval.incomplete": "Ce texte est peut-être incomplet. Vous pourrez approuver la demande une fois qu’elle sera affichée en entier.",
+  "dock.approval.loadWhole": "Charger la demande entière",
   "dock.approval.option.accept": "Approuver",
   "dock.approval.option.acceptForSession": "Toujours autoriser pour cette session",
   "dock.approval.option.cancel": "Annuler",

@@ -9,6 +9,7 @@ import { composerFloatingLayerProps } from "./composerEventScope";
 import { cn } from "~/lib/utils";
 import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { ApprovalIncompleteNote } from "../../requests/ApprovalIncompleteNote.tsx";
 import { McpApprovalSummaryLine } from "../../requests/McpApprovalSummaryLine.tsx";
 
 interface ComposerPendingApprovalPanelProps {
@@ -87,11 +88,12 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
             ? "max-h-20 whitespace-pre-wrap font-sans wrap-break-word"
             : "max-h-40 whitespace-pre-wrap font-mono wrap-anywhere",
         )}
-        data-approval-detail="complete"
+        data-approval-detail={approval.incomplete ? "incomplete" : "complete"}
         tabIndex={0}
       >
         {approval.detail || fallbackLabel}
       </Detail>
+      <ApprovalIncompleteNote key={approval.requestId} approval={approval} />
       {approval.reason ? (
         <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-break-word">
           {approval.reason}
