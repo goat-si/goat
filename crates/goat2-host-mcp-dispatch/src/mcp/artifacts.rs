@@ -323,24 +323,97 @@ async fn create(
     args: Value,
 ) -> Result<SurfaceResult, SurfaceResult> {
     let a: ArtifactCreateArgs = decode(args)?;
-    let (project_id, project_from_thread) =
-        project_or_thread_project(host, a.project_id, &caller.thread_id);
-    let req = CreateArtifact {
-        request: Some(request_key(store, caller, a.client_request_id)),
-        title: a.title,
-        kind: a.kind,
-        project_id,
-        project_from_thread,
-        thread_id: Some(caller.thread_id.clone()),
-        origin: ArtifactOrigin::Local,
-        capabilities: a.capabilities.unwrap_or_default(),
-        labels: thread_labels(host, Some(&caller.thread_id), a.purpose),
-        text: a.text,
-    };
-    let store = store.clone();
-    committed(host, move || store.create(req), announce_write)
-        .await
-        .map(|out| with_link(host, caller, written(out)))
+    match (&a.text, &a.path) {
+        (Some(text), None) => {
+            let (project_id, project_from_thread) =
+                project_or_thread_project(host, a.project_id, &caller.thread_id);
+            let req = CreateArtifact {
+                request: Some(request_key(store, caller, a.client_request_id)),
+                title: a.title,
+                kind: a.kind,
+                project_id,
+                project_from_thread,
+                thread_id: Some(caller.thread_id.clone()),
+                origin: ArtifactOrigin::Local,
+                capabilities: a.capabilities.unwrap_or_default(),
+                labels: thread_labels(host, Some(&caller.thread_id), a.purpose),
+                text: text.clone(),
+            };
+            let store = store.clone();
+            committed(host, move || store.create(req), announce_write)
+                .await
+                .map(|out| with_link(host, caller, written(out)))
+        }
+        (None, Some(path)) => {
+            let key = request_key(store, caller, a.client_request_id.clone());
+            let args_sha256 =
+                goat2_host_ports::mcp::artifact_answers::create_path_args_sha256(&a, path);
+            {
+                let (store, key, args_sha256) = (store.clone(), key.clone(), args_sha256.clone());
+                if let Some(outcome) = blocking(move || {
+                    store
+                        .create_path_replay(&key, &args_sha256)
+                        .map_err(store_refusal)
+                })
+                .await?
+                {
+                    return Ok(with_link(host, caller, written(outcome)));
+                }
+            }
+            let read = goat2_host_ports::mcp::agent_attachments::read_admitted_artifact_file(
+                host,
+                &caller.thread_id,
+                path,
+                true,
+            )
+            .await;
+            let (_, text) = match read {
+                Ok(read) => read,
+                Err(refused) => {
+                    let (store, key, args_sha256) =
+                        (store.clone(), key.clone(), args_sha256.clone());
+                    return match blocking(move || {
+                        store
+                            .create_path_replay(&key, &args_sha256)
+                            .map_err(store_refusal)
+                    })
+                    .await
+                    {
+                        Ok(Some(outcome)) => Ok(with_link(host, caller, written(outcome))),
+                        Err(SurfaceResult::Error { error })
+                            if error.reason == "idempotency_conflict" =>
+                        {
+                            Err(SurfaceResult::Error { error })
+                        }
+                        _ => Err(refused),
+                    };
+                }
+            };
+            let (project_id, project_from_thread) =
+                project_or_thread_project(host, a.project_id, &caller.thread_id);
+            let req = CreateArtifact {
+                request: Some(key),
+                title: a.title,
+                kind: a.kind,
+                project_id,
+                project_from_thread,
+                thread_id: Some(caller.thread_id.clone()),
+                origin: ArtifactOrigin::Local,
+                capabilities: a.capabilities.unwrap_or_default(),
+                labels: thread_labels(host, Some(&caller.thread_id), a.purpose),
+                text,
+            };
+            let store = store.clone();
+            committed(
+                host,
+                move || store.create_from_path(req, &args_sha256),
+                announce_write,
+            )
+            .await
+            .map(|out| with_link(host, caller, written(out)))
+        }
+        _ => Err(invalid("pass either text or path, not both")),
+    }
 }
 
 async fn update(
@@ -350,30 +423,123 @@ async fn update(
     args: Value,
 ) -> Result<SurfaceResult, SurfaceResult> {
     let a: ArtifactUpdateArgs = decode(args)?;
-    let edit = match (a.text, a.old_text, a.new_text) {
-        (Some(text), None, None) => ArtifactEdit::Replace { text },
-        (None, Some(old_text), Some(new_text)) => ArtifactEdit::Patch { old_text, new_text },
-        _ => return Err(invalid("pass either text, or oldText and newText")),
-    };
-    let req = UpdateArtifact {
-        request: Some(request_key(store, caller, a.client_request_id)),
-        artifact_id: artifact_id(&a.artifact_id)?,
-        expected_version: a.expected_version,
-        edit,
-    };
-    let mut reach = reach(host, store, caller, &req.artifact_id, true).await?;
-    if !reach.missing {
-        admit_words(host, store, caller, &req.artifact_id).await?;
+    let id = artifact_id(&a.artifact_id)?;
+    match (a.text, a.path, a.old_text, a.new_text) {
+        (None, Some(path), None, None) => {
+            let mut reach = reach(host, store, caller, &id, true).await?;
+            let key = request_key(store, caller, a.client_request_id);
+            let args_sha256 = goat2_host_ports::mcp::artifact_answers::update_path_args_sha256(
+                id.as_str(),
+                a.expected_version,
+                &path,
+            );
+            {
+                let (store, key, args_sha256) = (store.clone(), key.clone(), args_sha256.clone());
+                let replay = blocking(move || {
+                    store
+                        .update_path_replay(&key, &args_sha256)
+                        .map_err(store_refusal)
+                })
+                .await;
+                match replay {
+                    Ok(Some(outcome)) => return Ok(with_link(host, caller, written(outcome))),
+                    // Preserve cross-thread non-existence secrecy: when `reach.missing` is true,
+                    // never surface `idempotency_conflict` or touch disk.
+                    _ if reach.missing => return Err(out_of_reach()),
+                    Ok(None) => {}
+                    Err(refused) => return Err(refused),
+                }
+            }
+            admit_words(host, store, caller, &id).await?;
+            let read = goat2_host_ports::mcp::agent_attachments::read_admitted_artifact_file(
+                host,
+                &caller.thread_id,
+                &path,
+                true,
+            )
+            .await;
+            let (_, text) = match read {
+                Ok(read) => read,
+                Err(refused) => {
+                    let (store, key, args_sha256) =
+                        (store.clone(), key.clone(), args_sha256.clone());
+                    return match blocking(move || {
+                        store
+                            .update_path_replay(&key, &args_sha256)
+                            .map_err(store_refusal)
+                    })
+                    .await
+                    {
+                        Ok(Some(outcome)) => Ok(with_link(host, caller, written(outcome))),
+                        Err(SurfaceResult::Error { error })
+                            if error.reason == "idempotency_conflict" =>
+                        {
+                            Err(SurfaceResult::Error { error })
+                        }
+                        _ => Err(refused),
+                    };
+                }
+            };
+            let req = UpdateArtifact {
+                request: Some(key),
+                artifact_id: id,
+                expected_version: a.expected_version,
+                edit: ArtifactEdit::Replace { text },
+            };
+            let (store, fence) = (store.clone(), reach.fence.take());
+            let write = move || {
+                let _held = fence;
+                store.update_from_path(req, &args_sha256)
+            };
+            let updated = committed(host, write, announce_write).await;
+            reach
+                .answer(updated)
+                .map(|out| with_link(host, caller, written(out)))
+        }
+        (Some(text), None, None, None) => {
+            let req = UpdateArtifact {
+                request: Some(request_key(store, caller, a.client_request_id)),
+                artifact_id: id,
+                expected_version: a.expected_version,
+                edit: ArtifactEdit::Replace { text },
+            };
+            let mut reach = reach(host, store, caller, &req.artifact_id, true).await?;
+            if !reach.missing {
+                admit_words(host, store, caller, &req.artifact_id).await?;
+            }
+            let (store, fence) = (store.clone(), reach.fence.take());
+            let write = move || {
+                let _held = fence;
+                store.update(req)
+            };
+            let updated = committed(host, write, announce_write).await;
+            reach
+                .answer(updated)
+                .map(|out| with_link(host, caller, written(out)))
+        }
+        (None, None, Some(old_text), Some(new_text)) => {
+            let req = UpdateArtifact {
+                request: Some(request_key(store, caller, a.client_request_id)),
+                artifact_id: id,
+                expected_version: a.expected_version,
+                edit: ArtifactEdit::Patch { old_text, new_text },
+            };
+            let mut reach = reach(host, store, caller, &req.artifact_id, true).await?;
+            if !reach.missing {
+                admit_words(host, store, caller, &req.artifact_id).await?;
+            }
+            let (store, fence) = (store.clone(), reach.fence.take());
+            let write = move || {
+                let _held = fence;
+                store.update(req)
+            };
+            let updated = committed(host, write, announce_write).await;
+            reach
+                .answer(updated)
+                .map(|out| with_link(host, caller, written(out)))
+        }
+        _ => Err(invalid("pass either text, path, or oldText and newText")),
     }
-    let (store, fence) = (store.clone(), reach.fence.take());
-    let write = move || {
-        let _held = fence;
-        store.update(req)
-    };
-    let updated = committed(host, write, announce_write).await;
-    reach
-        .answer(updated)
-        .map(|out| with_link(host, caller, written(out)))
 }
 
 async fn list(

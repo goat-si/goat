@@ -869,6 +869,56 @@ fn the_artifacts_skill_materializes_only_with_the_store_listed_and_enabled() {
 }
 
 #[test]
+fn artifacts_skill_documents_path_and_gates_code_mode_guidance_without_race() {
+    let tmp = tempfile::tempdir().unwrap();
+    let off_caps = BuiltInSkillCapabilities {
+        artifacts_available: true,
+        code_mode_available: false,
+        ..Default::default()
+    };
+    let on_caps = BuiltInSkillCapabilities {
+        artifacts_available: true,
+        code_mode_available: true,
+        ..Default::default()
+    };
+
+    let off = build_session_skills(tmp.path(), &off_caps, &[], Vec::new(), |p| {
+        p == "artifact.create" || p == "code.run"
+    });
+    let on = build_session_skills(tmp.path(), &on_caps, &[], Vec::new(), |p| {
+        p == "artifact.create" || p == "code.run"
+    });
+
+    let off_path = off.artifacts_skill_path.expect("artifacts off materialized");
+    let on_path = on.artifacts_skill_path.expect("artifacts on materialized");
+    assert_ne!(
+        off_path, on_path,
+        "concurrent Code-Mode-on and Code-Mode-off sessions must not clobber the same SKILL.md"
+    );
+
+    let off_body = std::fs::read_to_string(&off_path).unwrap();
+    let on_body = std::fs::read_to_string(&on_path).unwrap();
+
+    for body in [&off_body, &on_body] {
+        assert!(body.contains("artifact.create"), "{body}");
+        assert!(body.contains("artifact.update"), "{body}");
+        assert!(body.contains("artifact.promote"), "{body}");
+        assert!(body.contains("path"), "{body}");
+        assert!(body.contains("capabilities"), "{body}");
+        assert!(body.contains("window.goat.storage"), "{body}");
+    }
+
+    assert!(
+        !off_body.contains("goat.call"),
+        "Code-Mode-off artifacts guide must not recommend goat.call: {off_body}"
+    );
+    assert!(
+        on_body.contains("goat.call") && on_body.contains("goat_run") && on_body.contains("goat_screen_run"),
+        "Code-Mode-on artifacts guide should mention goat.call in goat_run and warn against goat_screen_run: {on_body}"
+    );
+}
+
+#[test]
 fn b7_browser_and_screen_code_skills_match_live_b5_b7_capabilities() {
     let browser_md = browser_skill_md(|_| true);
     for stale in [

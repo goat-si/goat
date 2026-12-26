@@ -2,6 +2,32 @@
 use super::*;
 use crate::screen;
 
+const SCREEN_CELL_BRIDGE_NEXT_STEP: &str = "Do not retry in goat_screen_run. Call GOAT tools directly with goat_call (for large workspace files, pass path on artifact.create or artifact.update), or use code.run (goat_run) when Code Mode is enabled in this session.";
+
+fn missing_code_bridge_error(mode: screen::goat_port::CellMode, api: &str) -> Value {
+    if mode != screen::goat_port::CellMode::Code {
+        json!({
+            "code": "unsupported",
+            "reason": "code_mode_bridge_unsupported_in_screen_cell",
+            "message": format!("{api} is not supported inside goat_screen_run screen cells."),
+            "retryable": false,
+            "effectStarted": false,
+            "nothingSent": true,
+            "nextStep": SCREEN_CELL_BRIDGE_NEXT_STEP,
+        })
+    } else {
+        json!({
+            "code": "unavailable",
+            "reason": "code_mode_bridge_not_attached",
+            "message": "Code Mode host bridge is not attached.",
+            "retryable": false,
+            "effectStarted": false,
+            "nothingSent": true,
+            "nextStep": "Call GOAT tools directly with goat_call (for large workspace files, pass path on artifact.create or artifact.update), or use code.run (goat_run) when Code Mode is enabled in this session.",
+        })
+    }
+}
+
 impl CellState<'_> {
     /// `goat.store` / `goat.load` / `goat.delete`: journaled KV steps.
     pub(super) async fn on_kv_call(
@@ -37,7 +63,17 @@ impl CellState<'_> {
             .as_ref()
             .filter(|_| mode == screen::goat_port::CellMode::Code)
         else {
-            send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":id,"error":{"code":"unavailable","message":"Code Mode host bridge is not attached.","effectStarted":false}})).await?;
+            let api = if method_name.is_empty() {
+                "goat.store"
+            } else {
+                method_name
+            };
+            let err = missing_code_bridge_error(mode, api);
+            send_frame(
+                input,
+                &json!({"t":"reply","cellId":cell_id,"callId":id,"error":err}),
+            )
+            .await?;
             return Ok(Flow::Continue);
         };
         if frame["parallel"] == true && method_name != "goat.load" {
@@ -148,6 +184,7 @@ impl CellState<'_> {
         let CellEnv {
             thread,
             cell_id,
+            mode,
             code_ctx,
             landed,
             code_limits,
@@ -169,8 +206,23 @@ impl CellState<'_> {
         } = self;
         let input = &mut **input;
         let output = &mut **output;
-        let Some(ctx) = code_ctx.as_ref() else {
-            send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":id,"error":{"code":"unavailable","message":"Code Mode host bridge is not attached.","effectStarted":false}})).await?;
+        let Some(ctx) = code_ctx
+            .as_ref()
+            .filter(|_| mode == screen::goat_port::CellMode::Code)
+        else {
+            let api = if parsed.is_describe {
+                "goat.describe"
+            } else if parsed.is_task {
+                "goat.task"
+            } else {
+                "goat.call"
+            };
+            let err = missing_code_bridge_error(mode, api);
+            send_frame(
+                input,
+                &json!({"t":"reply","cellId":cell_id,"callId":id,"error":err}),
+            )
+            .await?;
             return Ok(Flow::Continue);
         };
         if parsed.path.is_empty() {
