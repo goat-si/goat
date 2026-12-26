@@ -11,7 +11,7 @@ an active chat to the main bot after successful deletion.
 ## Baseline & Audit Evidence
 
 - Original audit baseline was `178047d8e1`. The final implementation is rebased
-  onto merged `origin/goat2` at `a58ff678b5`, which includes #7433 and #7183.
+  onto merged `origin/goat2` at `a130c3a6b4`, which includes #7433, #7183 and #7435.
 - `apps/web/src/bot-home/BotHomeRows.tsx` now owns ShelfTile and HomeRow. The
   management menu is wired into shelf tiles, bot Home rows, search results and
   the open-bot header.
@@ -76,23 +76,23 @@ an active chat to the main bot after successful deletion.
 
 | Branch | Owner | Scope | Tip or landed SHA |
 |---|---|---|---|
-| `goat/c45c250b` | GOAT lane | Web bot management discoverability | `ef1b7038ad` final behavior fix on `a130c3a6b4`, PR #7443 |
+| `goat/c45c250b` | GOAT lane | Web bot management discoverability | `0febd30686` final lifecycle and compiler-safe fix on `a130c3a6b4`, PR #7443 |
 
 ## Verification Proofs
 
-- `pnpm -C apps/web exec vitest run --project unit --project unit-compiled src/bot-home/BotSidebar.test.tsx src/bot-home/BotManagementMenu.test.tsx src/bot-home/botHomeModel.test.ts src/bot-home/BotChat.test.tsx src/settings/bot/BotSettings.test.tsx` -> 5 files, 83 tests passed on the merged head.
-- `pnpm --filter @goat2/web typecheck` -> exit 0.
+- `pnpm -C apps/web exec vitest run --project unit src/bot-home/BotSidebar.test.tsx src/bot-home/BotManagementMenu.test.tsx src/bot-home/botHomeModel.test.ts src/bot-home/BotChat.test.tsx src/settings/bot/BotSettings.test.tsx` -> 5 files, 83 tests passed on `0febd30686`.
+- `pnpm --filter @goat2/web typecheck` -> exit 0 on `0febd30686`.
 - `pnpm check:i18n` -> 9 locales, 16836 keys, 0 missing keys, 0 problems after merging #7435 catalog entries.
-- `pnpm check:ratchets` -> exit 0. Changed-file ratchets pass, including file size and manual memo hooks.
+- `pnpm check:ratchets` -> exit 0. React Compiler bailouts are 0 / 0 on `0febd30686`.
 - `git diff --check` -> exit 0.
-- `pnpm -C apps/web test:browser src/bot-home/BotSidebarPinnedWidth.browser.test.tsx src/bot-home/BotSidebarSignals.browser.test.tsx` with `GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` -> 2 files, 23 tests passed.
-- `pnpm --filter @goat2/web build` -> production Vite build completed successfully after moving the lazy bot catalog import to the action boundary.
-- Real built-app Chromium smoke via `vite build` plus `vite preview` and the cached Chromium shell -> EN-light and KO-dark sidebar More and right-click menus, EN-light ShelfTile and HomeRow More and right-click menus, main-bot menu, multi-bot group row without lifecycle actions, delete confirmation, 168px-sidebar viewport evidence, and an actual inspector resize drag from 320px to 441px were captured. The main menu omits Archive/Delete, shared rows have no bot lifecycle menu, and the 168px sidebar menu remained inside the viewport.
-- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings on the merged head.
-- `scripts/pr-assets.ts upload ...` -> NOT RUN. The script is absent on this base. The repository's existing `scripts/pr-evidence-upload.sh` remains the available upload path if its contract applies.
-- Independent C-Gate first round found four P1 blockers. Fresh reviews found three additional P1 races, followed by remote Undo timing, resolver-null, delete cleanup and scoped navigation fixes. The final C-Gate review is running on `ef1b7038ad`.
+- `pnpm -C apps/web test:browser src/bot-home/BotSidebarPinnedWidth.browser.test.tsx src/bot-home/BotSidebarSignals.browser.test.tsx` with the installed Chromium 1255 shell -> 2 files, 23 tests passed.
+- `pnpm --filter @goat2/web build` -> production Vite build completed successfully, transforming 9256 modules.
+- Real built-app Chromium evidence from the same post-#7433/#7435 visual state covers EN-light and KO-dark sidebar More and right-click menus, ShelfTile and HomeRow More and right-click menus, the main-bot menu, the multi-bot group row without lifecycle actions, delete confirmation, the 168px-sidebar viewport, and an actual inspector resize drag to 441px. The final lifecycle fixes are command/roster timing changes with no visual surface changes. The current final Vite build passed separately.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings on `0febd30686`.
+- `scripts/pr-assets.ts upload ...` -> NOT RUN because the script is absent on this base. `scripts/pr-evidence-upload.sh` uploaded 14 images in evidence commit `195f358542883613627fa150a6848a5c70a232fb`; each raw URL returned HTTP 200.
+- Independent C-Gate first round found four P1 blockers. Fresh reviews found three additional P1 races, followed by remote Undo timing, resolver-null, delete cleanup and scoped navigation fixes. The final C-Gate review is pending on `0febd30686`.
 - The previous C-Gate PASS covered the pre-#7433 implementation. A fresh final C-Gate review is required for this rebased behavior fix.
-- PR #7443 remains Draft against `goat2` with no `ci:*` labels. Real-build evidence is ready for upload from the merged head.
+- PR #7443 remains Draft against `goat2` with no `ci:*` labels. Real-build evidence is uploaded and linked from the PR body.
 
 ## Open Gaps
 
