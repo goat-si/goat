@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -20,19 +21,30 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.ThreadPageMerge
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
 import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
+import si.goat.mobile.features.bots.work.BotTypedChatApprovalSender
+import si.goat.mobile.features.bots.work.ChatApprovalAnswer
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.threads.ThreadExtendedActionsClient
+import si.goat.mobile.features.threads.contextHasAll
 import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadPendingRequestSlot
+import si.goat.mobile.features.threads.detail.ThreadTypedApproval
+import si.goat.mobile.features.threads.detail.TypedApprovalAnswer
+import si.goat.mobile.features.threads.mayBeCutSummary
+import si.goat.mobile.features.threads.openApprovals
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -79,7 +91,8 @@ class ApprovalFullTextTest {
         bridge.rpcResponder = { rpc ->
             when (rpc.method) {
                 "read_page" -> (if (pages.size > 1) pages.removeFirst() else pages.first()).let { (lines, more) -> true to JSONObject().put("threadId", "thr-1").put("lines", lines).put("hasMore", more).toString() }
-                "get_turn_item" -> (turnItem != null) to JSONObject().put("item", turnItem ?: JSONObject()).toString()
+                // command_value_core.rs names it "turnItem".
+                "get_turn_item" -> (turnItem != null) to JSONObject().put("turnItem", turnItem ?: JSONObject()).toString()
                 else -> true to "{}"
             }
         }
@@ -119,10 +132,10 @@ class ApprovalFullTextTest {
         assertTrue("${texts()}", texts().containsAll(listOf("Run a command", "Needs to write outside the project", "Yes, run it", session, "No")))
         assertFalse("one request is one card", texts().any { it.endsWith("/ 2") })
     }
-    private fun Beta25TestScreen.assertNothingToAllow() {
-        assertTrue("${texts()}", texts().any { it == command.take(200) })
+    private fun Beta25TestScreen.assertNothingToAllow(shown: String = command.take(200)) {
+        assertTrue("${texts()}", texts().any { it == shown })
         assertTrue("${texts()}", texts().none { it.startsWith("Allow") || it.startsWith("Always") || it.startsWith("Yes") })
-        assertTrue("${texts()}", has("Decline") && has(CUT))
+        assertTrue("${texts()}", (has("Decline") || has("No")) && has(CUT))
     }
     private fun answers() = bridge.sentRpcs.filter { it.method == "resolve_request" }.map { JSONObject(it.paramsJson) }
 
@@ -256,6 +269,112 @@ class ApprovalFullTextTest {
         card(client()) { assertTrue("${texts()}", words in texts() && has("Allow once") && !has(CUT)) }
     }
 
+    /** A newer computer cuts at a space near the end and marks it (cut_with_ellipsis), so the summary has fewer than 200 characters. */
+    private val marked = command.take(165).trimEnd() + "…"
+    private fun agentAsks(summary: String, context: String? = null) =
+        line(5, "request.opened").put("requestId", "ask-1").put("origin", "agent").put("kind", "approval").put("summary", summary).putOpt("context", context)
+
+    @Test
+    fun aSummaryWithItsMarkCannotBeAllowed() {
+        page(request(5, prompt = command).put("summary", marked))
+        card(client()) { assertNothingToAllow(marked) }
+    }
+
+    @Test
+    fun aShortTextMayEndWithAnEllipsis() {
+        page(agentAsks("Continue with the release…"))
+        card(client()) { assertTrue("${texts()}", has("Allow once") && !has(CUT)) }
+    }
+
+    /** The context has all of it, in front of what the agent explains. The cut text above it would only say it twice. */
+    @Test
+    fun theWholeTextInTheContextCanBeAllowed() {
+        page(agentAsks(marked, "$command\n\nThe disk is full."))
+        card(client()) {
+            assertTrue("${texts()}", settleUntil { has("Allow once") })
+            assertFalse("${texts()}", has(CUT) || texts().any { marked in it })
+            assertTrue("${texts()}", texts().any { command in it && "The disk is full." in it })
+        }
+    }
+
+    @Test
+    fun aContextWithoutTheWholeTextDoesNotHelp() {
+        for (context in listOf(
+            "The disk is full.", command.take(165).trimEnd(), command + " ".repeat(2) + "x".repeat(4_000 - command.length - 2),
+            (command + " and more".repeat(400)).take(3_700).trimEnd() + "…", command.replace(" && ", "  &&  "),
+        )) {
+            ThreadLogFactsStore.clearAllForTests()
+            pages.clear()
+            page(agentAsks(marked, context))
+            card(client()) {
+                assertTrue("${texts()}", settleUntil { has(CUT) })
+                assertTrue("${texts()}", texts().none { it.startsWith("Allow") } && has("Decline"))
+            }
+        }
+    }
+
+    /** The log keeps the start and the end of a very long text and says how much it left out (goat2-thread-store blob/fit.rs). */
+    private val middleLeftOut = command.take(60) + "\n… [70000 bytes left out] …\n" + command.takeLast(60)
+
+    @Test
+    fun aCommandWithoutItsMiddleCannotBeAllowed() {
+        page(item(1, prompt = middleLeftOut), request(2))
+        turnItem = item(1, prompt = middleLeftOut).getJSONObject("item")
+        card(client()) {
+            assertNothingToAllow(middleLeftOut)
+            click(LOAD)
+            assertTrue("${texts()}", settleUntil { has("The whole request could not be loaded. Open it on your computer.") })
+            assertNothingToAllow(middleLeftOut)
+            turnItem = item(1).getJSONObject("item")
+            click(LOAD)
+            assertWhole()
+            click("Yes, run it")
+            assertEquals("req-1", answers().single().getString("requestId"))
+        }
+    }
+
+    /** What was loaded stays when the same page comes once more. */
+    @Test
+    fun aLoadedCommandStaysWhole() {
+        page(item(1, prompt = middleLeftOut), request(2))
+        turnItem = item(1).getJSONObject("item")
+        val client = client()
+        assertEquals(CoreActionResult.Accepted, runBlocking { client.loadWholeApproval(thread, "req-1") })
+        live(item(1, prompt = middleLeftOut), request(2))
+        card(client) { assertWhole() }
+    }
+
+    /** The computer counts characters and not UTF-16 units: a decomposed Korean syllable has three, an emoji has one. */
+    @Test
+    fun charactersAreCountedAsTheComputerDoes() {
+        val syllable = "\u1112\u1161\u11ab"
+        assertTrue(mayBeCutSummary(syllable.repeat(67)))
+        assertFalse(mayBeCutSummary(syllable.repeat(66)))
+        assertTrue(mayBeCutSummary(syllable.repeat(33) + "…"))
+        assertFalse(mayBeCutSummary(syllable.repeat(32) + "…"))
+        assertFalse("120 emoji have 240 units", mayBeCutSummary("🚢".repeat(120)))
+        assertTrue(mayBeCutSummary("🚢".repeat(200)))
+        assertTrue(mayBeCutSummary("🚢".repeat(99) + "…"))
+        assertFalse(mayBeCutSummary("🚢".repeat(98) + "…"))
+        val asked = (syllable.repeat(4) + " 🚢 ").repeat(20)
+        assertTrue(contextHasAll(asked.take(170).trimEnd() + "…", asked))
+        assertFalse("composed is another text", contextHasAll(asked.take(170).trimEnd() + "…", java.text.Normalizer.normalize(asked, java.text.Normalizer.Form.NFC)))
+    }
+
+    @Test
+    fun aTypedYesDoesNotAllowWhatIsCut() {
+        page(request(5, prompt = command).put("summary", marked))
+        val client = client()
+        val shown = client.observeThread(thread).value!!.openApprovals().single()
+        assertEquals(TypedApprovalAnswer.NeedsTap, runBlocking { ThreadTypedApproval.answer(client, thread, "yes", shown) { true } })
+        val card = LiveGoatBotFullSupport.findOpenApproval(thread, "req-1", client.runtime)!!
+        val sender = BotTypedChatApprovalSender(client as LiveViewHostRpc, client as ThreadExtendedActionsClient, "env-1", null)
+        var said = ""
+        assertEquals(ChatApprovalAnswer.REFUSED, runBlocking { sender.answer("thr-1", "yes", card, { true }) { said = it } })
+        assertEquals("Tap the card to answer it.", said)
+        assertTrue(bridge.sentRpcs.none { it.method == "send_chat_approval" })
+    }
+
     private fun botChat(verify: Beta25TestScreen.() -> Unit) {
         val live = client()
         val gated = CutoverGatedGoatCoreClient(
@@ -300,7 +419,7 @@ class ApprovalFullTextTest {
     }
 
     private companion object {
-        const val CUT = "This text may be cut off. You can allow it once the whole request is shown."
+        const val CUT = "This text may be incomplete. You can approve it once the whole request is shown."
         const val LOAD = "Load the whole request"
     }
 }

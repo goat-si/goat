@@ -62,7 +62,7 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
                 detail = body.detail, approvalReason = reason, approvalOptions = body.offered().answerable(facts),
                 approvalAppName = body.computerUseApp?.let { "Computer use: ${it}" } ?: body.appName?.ifBlank { null } ?: card.approvalAppName,
                 approvalRequestKind = InboxApprovalRequestKind.valueOf(body.kind.name),
-                isTextCut = prompt.isEmpty() && context.isEmpty() && mayBeCutSummary(line.optString("summary")),
+                isTextCut = isApprovalTextCut(line.raw("summary"), line.raw("context"), item?.raw("prompt").orEmpty()),
             )
         }
         InboxKind.QUESTION -> shown.copy(questions = questions(line))
@@ -144,5 +144,6 @@ private fun JSONObject.decisionOptions(): List<InboxDecisionOption> {
     }
 }
 
-private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key, "").trim()
+private fun JSONObject.raw(key: String): String = if (isNull(key)) "" else optString(key, "")
+private fun JSONObject.text(key: String): String = raw(key).trim()
 private val WHITESPACE = Regex("\\s+")

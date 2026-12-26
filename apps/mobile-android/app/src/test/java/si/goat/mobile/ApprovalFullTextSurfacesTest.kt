@@ -71,13 +71,13 @@ class ApprovalFullTextSurfacesTest {
     }
 
     /** One approval as the list of a computer has it. [prompt] is null when the computer did not find the item. */
-    private fun TestScope.listed(prompt: String?): Pair<Beta26Computer, InboxQueueItem> {
+    private fun TestScope.listed(prompt: String?, title: String = (prompt ?: command).take(200), context: String = prompt.orEmpty()): Pair<Beta26Computer, InboxQueueItem> {
         val pc = Beta26Computer.start(this)
         val pending = JSONObject().put("threadId", "thr-w").put("requestId", "req-1").put("questions", JSONArray())
         if (prompt != null) pending.put("approval", JSONObject().put("kind", "command").put("prompt", prompt))
         pc.inbox(
-            JSONObject().put("id", "pending:thr-w:req-1").put("kind", "approval").put("source", "pending_request").put("title", (prompt ?: command).take(200))
-                .put("context", prompt.orEmpty()).put("from", JSONObject().put("threadId", "thr-w").put("threadTitle", "Builder")).put("status", "open")
+            JSONObject().put("id", "pending:thr-w:req-1").put("kind", "approval").put("source", "pending_request").put("title", title)
+                .put("context", context).put("from", JSONObject().put("threadId", "thr-w").put("threadTitle", "Builder")).put("status", "open")
                 .put("createdAt", Beta26Computer.AT).put("updatedAt", Beta26Computer.AT).put("options", JSONArray())
                 .put("dock", JSONObject().put("threadId", "thr-w").put("requestId", "req-1")).put("pending", pending),
         )
@@ -123,6 +123,29 @@ class ApprovalFullTextSurfacesTest {
         }
     }
 
+    /** Marked by a newer computer, or without its middle. */
+    @Test
+    fun aMarkedTextInTheListOffersNothingToAllow() = runTest {
+        val marked = command.take(165).trimEnd() + "…"
+        val middleLeftOut = command.take(60) + "\n… [70000 bytes left out] …\n" + command.takeLast(60)
+        for (item in listOf(listed(null, title = marked).second, listed(null, title = marked, context = "The disk is full.").second, listed(middleLeftOut).second)) {
+            assertNull(item.notificationRequestKind())
+            assertEquals(listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
+        }
+    }
+
+    @Test
+    fun aWholeContextInTheListCanBeAllowed() = runTest {
+        val marked = command.take(165).trimEnd() + "…"
+        val (pc, item) = listed(null, title = marked, context = "$command\n\nThe disk is full.")
+        assertEquals(NotificationRequestKind.APPROVAL, item.notificationRequestKind())
+        assertTrue(ProviderApprovalDecision.ACCEPT in answersInTheParent(item))
+        for (focus in listOf(true, false)) card(pc, focus) {
+            assertTrue("${texts()}", texts().any { command in it } && has("Allow once") && !has(CUT))
+            assertFalse("${texts()}", texts().any { marked in it })
+        }
+    }
+
     /** The list ends a text at 4,000 characters. */
     @Test
     fun aTextAtTheLimitOfTheListOffersNothingToAllow() = runTest {
@@ -148,9 +171,10 @@ class ApprovalFullTextSurfacesTest {
         assertEquals("a short one can be allowed", listOf("Approve", "Deny"), buttons("a", "ls", isCut = false))
         assertEquals("the summary of an older computer", emptyList<String>(), buttons("b", command.take(200), isCut = false))
         assertEquals("a newer one says so", emptyList<String>(), buttons("c", "ls", isCut = true))
+        assertEquals("a marked summary", emptyList<String>(), buttons("d", command.take(165).trimEnd() + "…", isCut = false))
     }
 
     private companion object {
-        const val CUT = "This text may be cut off. You can allow it once the whole request is shown."
+        const val CUT = "This text may be incomplete. You can approve it once the whole request is shown."
     }
 }

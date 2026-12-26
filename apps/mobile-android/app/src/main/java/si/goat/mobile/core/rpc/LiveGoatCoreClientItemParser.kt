@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
 import si.goat.mobile.features.threads.detail.parseWireInputIntent
+import si.goat.mobile.features.threads.hasLeftOutText
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
 
@@ -203,7 +204,8 @@ internal object LiveGoatCoreClientItemParser {
                         approval = InlineApprovalPayload(
                             approvalId = reqId, title = "Approval requested", command = prompt,
                             riskLabel = item.optNonNullString("requestKind").ifBlank { "Review required" },
-                            decisionState = InlineDecisionState.PENDING, request = item.approvalDetails(reqId, prompt),
+                            decisionState = InlineDecisionState.PENDING,
+                            request = item.approvalDetails(reqId, prompt).let { if (hasLeftOutText(prompt)) it.copy(isItemShortened = true, isTextCut = true) else it },
                             itemId = id, isItemOnly = id !in hostRequestIdByItemId,
                         ),
                         runId = runId, createdAtEpochMs = tsMs,

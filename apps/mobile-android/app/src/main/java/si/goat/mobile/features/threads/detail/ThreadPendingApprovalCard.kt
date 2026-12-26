@@ -163,7 +163,7 @@ internal fun ThreadPendingApprovalCard(
                 }
                 warning?.let { Text(it, style = PendingNoteStyle, color = colors.warning) }
             }
-            if (approval.isTextCut && !closed) CutApprovalNote(approval.requestId, onLoadWhole.takeIf { approval.isItemMissing })
+            if (approval.isTextCut && !closed) CutApprovalNote(approval.requestId, onLoadWhole.takeIf { approval.canLoadWhole })
             if (closed) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(4.dp),

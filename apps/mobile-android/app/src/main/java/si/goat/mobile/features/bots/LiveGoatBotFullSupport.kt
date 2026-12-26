@@ -168,7 +168,7 @@ internal object LiveGoatBotFullSupport {
             options = approvalChoices(request?.let(::offeredOptions), request?.isTextCut == true),
             requiresBiometric = true,
             isTextCut = request?.isTextCut == true,
-            canLoadWhole = request?.isItemMissing == true,
+            canLoadWhole = request?.canLoadWhole == true,
         )
     }
 
@@ -214,7 +214,7 @@ internal object LiveGoatBotFullSupport {
             options = approvalChoices(offeredOptions(pending), pending.isTextCut),
             requiresBiometric = true,
             isTextCut = pending.isTextCut,
-            canLoadWhole = pending.isItemMissing,
+            canLoadWhole = pending.canLoadWhole,
         )
     }
 

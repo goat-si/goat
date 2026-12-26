@@ -10,6 +10,7 @@ import android.util.TypedValue
 import java.text.BreakIterator
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.features.threads.hasLeftOutText
 import si.goat.mobile.features.threads.mayBeCutSummary
 
 /**
@@ -73,7 +74,8 @@ internal data class PhoneAlertPresentation(
             }
             // Only a request that is on screen as a whole can be answered from the alert.
             // An older computer sends the summary of a request, which can be cut without a word about it.
-            val whole = isRequest && facts.hasRequest && text != null && !facts.bodyCut && !shortened && !mayBeCutSummary(facts.body.orEmpty())
+            val isBodyCut = facts.bodyCut || mayBeCutSummary(facts.body.orEmpty()) || hasLeftOutText(facts.body.orEmpty())
+            val whole = isRequest && facts.hasRequest && text != null && !isBodyCut && !shortened
             val actions = when {
                 whole && detail == "approval" -> listOf(PhoneAlertAction.APPROVE, PhoneAlertAction.DENY)
                 whole && detail == "question" -> listOf(PhoneAlertAction.REPLY)

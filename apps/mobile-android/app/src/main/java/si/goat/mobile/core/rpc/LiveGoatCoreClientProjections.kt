@@ -35,6 +35,7 @@ import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.isApprovalTextCut
 import si.goat.mobile.features.threads.mayBeCutSummary
 
 internal data class ParsedThreadPage(
@@ -346,9 +347,11 @@ internal object LiveGoatCoreClientProjections {
 
     /** A computer that does not find the item lists only the summary. A longer text ends at the limit of the list (DECISION_PROMPT_MAX_CHARS). */
     private fun isListedTextCut(obj: JSONObject, approval: JSONObject?): Boolean {
-        val text = obj.trimmed("context") ?: approval?.trimmed("prompt")
-        val title = if (obj.isNull("title")) "" else obj.optString("title", "")
-        return if (text == null || text == title.trim()) mayBeCutSummary(title) else text.codePointCount(0, text.length) >= 4_000
+        fun JSONObject.raw(key: String) = if (isNull(key)) "" else optString(key, "")
+        val title = obj.raw("title")
+        val prompt = approval?.raw("prompt").orEmpty()
+        return isApprovalTextCut(title, obj.raw("context"), prompt) || prompt.codePointCount(0, prompt.length) >= 4_000 ||
+            prompt.isNotBlank() && prompt.trim() == title.trim() && mayBeCutSummary(title)
     }
 
     private fun parseInboxQuestions(arr: JSONArray?): List<InboxQuestion> = arr.mapObjectsNotNullIndexed { i, q ->

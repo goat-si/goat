@@ -2,17 +2,52 @@ package si.goat.mobile.features.threads
 
 import org.json.JSONObject
 
-/** The computer cuts a request's summary at this length and sets no mark (goat2-contracts limits.rs, NEEDS_YOU_SUMMARY_MAX_CHARS). */
+/** The computer cuts a request's summary at this length (goat2-contracts limits.rs, NEEDS_YOU_SUMMARY_MAX_CHARS). An older one sets no mark. */
 private const val SUMMARY_MAX_CHARS = 200
+
+/** A newer one cuts at a space near the end and sets an ellipsis, so what is left can be shorter (attachments_requests.rs, cut_with_ellipsis). */
+private const val MARKED_SUMMARY_MIN_CHARS = 100
+
+/** The same for a context (REQUEST_CONTEXT_MAX_CHARS) and for a text in the list of the Inbox (DECISION_PROMPT_MAX_CHARS). */
+private const val CONTEXT_MAX_CHARS = 4_000
+private const val MARKED_CONTEXT_MIN_CHARS = 2_000
+private const val MARK = "…"
 
 /** Text for an approval that names nothing itself. */
 internal const val APPROVAL_WITHOUT_TEXT = "Approval requested"
 
-/** [raw] as it came: the cut can leave a space at the end. */
-internal fun mayBeCutSummary(raw: String): Boolean = raw.codePointCount(0, raw.length) >= SUMMARY_MAX_CHARS
+/** The log keeps the start and the end of a very long text and says what is missing between them (goat2-thread-store blob/fit.rs, head_and_tail). */
+private val LEFT_OUT = Regex("""\n… \[\d+ bytes left out] …\n""")
+
+/** [raw] as it came: the cut can leave a space at the end. Characters are counted as the computer does, and not in UTF-16 units. */
+internal fun mayBeCutSummary(raw: String): Boolean = isCut(raw, SUMMARY_MAX_CHARS, MARKED_SUMMARY_MIN_CHARS)
+
+internal fun hasLeftOutText(raw: String): Boolean = LEFT_OUT.containsMatchIn(raw)
+
+private fun isCut(raw: String, max: Int, markedMin: Int): Boolean =
+    raw.codePointCount(0, raw.length).let { it >= max || it >= markedMin && raw.trimEnd().endsWith(MARK) }
+
+/** Whether [context] has all of the text that [summary] begins, and goes on after it. Both as they came: other white space is another command. */
+internal fun contextHasAll(summary: String, context: String): Boolean {
+    val start = summary.trimEnd().removeSuffix(MARK).trimEnd()
+    val at = if (start.isEmpty()) -1 else context.indexOf(start)
+    return at >= 0 && context.substring(at + start.length).isNotBlank() && !isCut(context, CONTEXT_MAX_CHARS, MARKED_CONTEXT_MIN_CHARS)
+}
 
 internal val ProviderApprovalDecision.approves: Boolean
     get() = this != ProviderApprovalDecision.DECLINE && this != ProviderApprovalDecision.CANCEL
+
+/**
+ * Whether the end or the middle of what an approval asks for may be missing. All as the computer sent it. [prompt] is the text of the item and
+ * blank without one.
+ */
+internal fun isApprovalTextCut(summary: String, context: String, prompt: String): Boolean = when {
+    prompt.isNotBlank() -> hasLeftOutText(prompt)
+    hasLeftOutText(summary) || hasLeftOutText(context) -> true
+    context.isBlank() -> mayBeCutSummary(summary)
+    contextHasAll(summary, context) -> false
+    else -> mayBeCutSummary(summary) || isCut(context, CONTEXT_MAX_CHARS, MARKED_CONTEXT_MIN_CHARS)
+}
 
 /**
  * The approval a "request.opened" line asks for. The one of an engine has its text, its reason and its answers in an item of its own, and the
@@ -22,18 +57,22 @@ internal fun JSONObject.openedApproval(id: String): PendingApproval {
     fun JSONObject.words(key: String) = if (isNull(key)) "" else optString(key, "")
     val item = optJSONObject("item")
     val summary = words("summary")
-    val context = words("context").trim()
-    val prompt = item?.words("prompt").orEmpty().trim()
+    val rawContext = words("context")
+    val context = rawContext.trim()
+    val rawPrompt = item?.words("prompt").orEmpty()
+    val prompt = rawPrompt.trim()
     val details = (item ?: this).approvalDetails(id, context.ifEmpty { prompt.ifEmpty { summary.trim() } })
-    // What an agent asks stands in the summary, and the context explains it. A newer computer repeats a long summary there.
-    val asked = summary.trim().takeIf { item == null && context.isNotEmpty() && words("origin") == "agent" && it.removeSuffix("…") !in context }
+    // What an agent asks stands in the summary, and the context explains it. A newer computer puts all of a long summary in front of that.
+    val asked = summary.trim().takeIf { item == null && context.isNotEmpty() && words("origin") == "agent" && it !in context && !contextHasAll(summary, rawContext) }
+    val command = prompt.takeIf { it.isNotEmpty() && context.isNotEmpty() && it !in context }
     return details.copy(
-        reason = details.reason ?: asked,
+        reason = listOfNotNull(details.reason ?: asked, command).distinct().joinToString("\n\n").ifEmpty { null },
         computerUseApp = details.computerUseApp ?: optJSONObject("computerUseApp")?.words("app")?.trim()?.ifEmpty { null },
         isSingleCall = details.isSingleCall || optJSONObject("codeCellApproval") != null,
         isItemMissing = item == null && words("itemId").isNotBlank(),
+        isItemShortened = hasLeftOutText(rawPrompt) && words("itemId").isNotBlank(),
         hasOwnText = context.isNotEmpty(),
-        isTextCut = mayBeCutSummary(summary) && (asked != null || details.detail == summary.trim() && context.isEmpty() && prompt.isEmpty()),
+        isTextCut = isApprovalTextCut(summary, rawContext, rawPrompt),
     )
 }
 
@@ -46,7 +85,7 @@ internal fun PendingApproval.withItem(item: PendingApproval): PendingApproval {
         reason = listOf(item.reason, itemText).filter { !it.isNullOrBlank() && it != shown }.distinct().joinToString("\n\n").ifEmpty { null },
         responseCapability = if (responseCapability == RequestResponseCapability.LIVE) item.responseCapability else responseCapability,
         computerUseApp = computerUseApp ?: item.computerUseApp, isSingleCall = isSingleCall || item.isSingleCall,
-        isItemMissing = false, hasOwnText = hasOwnText, isTextCut = isTextCut && itemText == null,
+        isItemMissing = false, isItemShortened = item.isItemShortened, hasOwnText = hasOwnText, isTextCut = if (itemText == null) isTextCut else hasLeftOutText(itemText),
     )
 }
 
@@ -56,6 +95,9 @@ internal fun InlineApprovalPayload.joinedRequest(next: InlineApprovalPayload): P
     val theirs = next.request ?: return mine
     if (itemId != null && next.itemId != null && itemId != next.itemId) return theirs
     return when {
+        // The whole item that was read stays when the log brings its short form again.
+        theirs.isItemShortened && !mine.isItemMissing && !mine.isItemShortened -> mine
+        mine.isItemShortened && !theirs.isItemMissing && !theirs.isItemShortened -> mine.withItem(theirs)
         mine.isItemMissing == theirs.isItemMissing -> theirs
         mine.isItemMissing -> mine.withItem(theirs)
         else -> theirs.withItem(mine)

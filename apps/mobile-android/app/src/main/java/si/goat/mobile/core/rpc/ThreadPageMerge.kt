@@ -29,10 +29,10 @@ internal object ThreadPageMerge {
 
     /** A page can begin between the item of an approval and its request. The text that a row showed already stays. */
     private fun withKnownText(page: List<ThreadFeedItem>, shown: List<ThreadFeedItem>): List<ThreadFeedItem> {
-        if (page.none { it.approval?.request?.isItemMissing == true }) return page
-        val known = shown.mapNotNull { it.approval }.filter { it.request?.isItemMissing == false }.associateBy { it.approvalId }
+        if (page.none { it.approval?.request?.canLoadWhole == true }) return page
+        val known = shown.mapNotNull { it.approval }.filter { it.request?.canLoadWhole == false }.associateBy { it.approvalId }
         return page.map { row ->
-            val approval = row.approval?.takeIf { it.request?.isItemMissing == true } ?: return@map row
+            val approval = row.approval?.takeIf { it.request?.canLoadWhole == true } ?: return@map row
             known[approval.approvalId]?.let { row.copy(approval = approval.copy(request = approval.joinedRequest(it))) } ?: row
         }
     }

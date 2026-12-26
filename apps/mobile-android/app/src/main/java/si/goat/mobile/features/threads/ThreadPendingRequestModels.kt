@@ -25,13 +25,18 @@ data class PendingApproval(
     val computerUseApp: String? = null,
     /** The request came without the item that has its text, its reason and its answers. */
     val isItemMissing: Boolean = false,
+    /** The item came without the middle of its text. */
+    val isItemShortened: Boolean = false,
     /** [detail] is the request's own explanation, and not the text of its item. */
     val hasOwnText: Boolean = false,
     /** The end of [detail] may be missing. Nobody may allow what is not on screen. */
     val isTextCut: Boolean = false,
     /** One blocked call of a script (`codeCellApproval`), which can only be allowed once. */
     val isSingleCall: Boolean = false,
-)
+) {
+    /** The computer still has all of the text (`get_turn_item`). */
+    val canLoadWhole: Boolean get() = isItemMissing || isItemShortened
+}
 
 /** RN `features/threads/PendingUserInputBody.tsx:110-161`. */
 data class UserInputOption(val label: String, val value: String? = null, val description: String? = null, val preview: String? = null)

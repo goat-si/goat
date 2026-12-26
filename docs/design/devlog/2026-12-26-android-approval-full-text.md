@@ -42,3 +42,20 @@ Two older tests had an approval item without its request, which no computer send
 
 Known: when neither the thread nor the Inbox knows the question, an engine that reads its own question id does not find the answer in either
 field. Only a request that is a summary is safe then. The phone cannot see the difference from the notification.
+
+## The rule all apps share (third commit)
+
+The computer will cut at a space near the end and add an ellipsis (361eeb252a), so a length of 200 alone does not find a cut summary.
+
+- A summary may be cut at 200 characters or more, or at 100 or more when it ends with an ellipsis. Characters are code points.
+- The context has the whole text when it contains the summary without its last ellipsis, goes on after it and is not cut itself (4,000
+  characters, or an ellipsis from 2,000 on). Both are compared as they came, before any white space is trimmed. Then the context is the
+  text of the card and the cut summary is left out.
+- A command whose middle the log left out (`… [N bytes left out] …`) is not whole. It can be loaded like one without its item, and what was
+  loaded stays when the log brings the short form again.
+- A typed "yes" and a notification do not allow such a request either. The words are those of the web, in all nine languages.
+
+The first commit had a fault: the reply to `get_turn_item` names the item `turnItem` (`command_value_core.rs`), and the app read `item`. Its test
+had the same wrong name. Loading the whole request would have failed on every computer.
+
+11 tests failed before this commit, among them a typed "yes" that was sent for a marked summary.
