@@ -32,6 +32,7 @@ beforeAll(async () => { await Promise.all(DOCK_PANELS.map((part) => part.preload
 let restore: () => void;
 let cleanup: (() => void) | null = null;
 beforeEach(() => {
+  vi.useFakeTimers();
   window.localStorage.clear();
   restore = installTimelineDomShims();
   resetKeptRequestDocksForTests();
@@ -42,10 +43,11 @@ afterEach(() => {
   cleanup = null;
   restore();
   setWebLocaleForTest(null);
+  vi.useRealTimers();
   document.body.innerHTML = "";
 });
 
-const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 60)); });
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
 
 const UI = { mode: "threads", threadId: null, botId: "main", panelThreadId: null, nativeAgent: null, sidebarOpen: false, threadsFoldOpen: false, snoozedShelfOpen: false, readPositions: {}, firstSeenAnswers: {}, hostReadState: false };
 type Place = "thread" | "bot chat" | "worker panel";

@@ -3,7 +3,7 @@
 // beside the whole command.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoWorld } from "../host/demoWorld.ts";
 import { blankCard, FakeHost, item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import { HostClient } from "../host/client.ts";
@@ -26,6 +26,7 @@ let answers: Goat2InboxResolve[] = [];
 let cleanup: Array<() => void> = [];
 beforeAll(loadDeferredSurfaces);
 beforeEach(() => {
+  vi.useFakeTimers();
   answers = [];
   setWebLocaleForTest("en");
   cleanup = [installGoat2InboxPort({ resolve: async (body) => { answers.push(body); return { ok: true }; } })];
@@ -34,6 +35,7 @@ afterEach(() => {
   for (const end of cleanup.reverse()) end();
   setGoat2InboxSource(null);
   setWebLocaleForTest(null);
+  vi.useRealTimers();
   document.body.innerHTML = "";
 });
 
@@ -66,7 +68,7 @@ async function open(item: object, thread?: { readonly withItem: boolean }) {
   const root = createRoot(host);
   act(() => root.render(createElement(HostProvider, { value: { client, desktop: false, build: null, now: () => new Date("2026-12-06T01:15:00Z") }, children: createElement(InboxScreen, { onOpenThread: () => {} }) })));
   cleanup.push(() => { act(() => root.unmount()); client.close(); });
-  if (thread) await act(async () => { await new Promise((done) => setTimeout(done, 400)); });
+  if (thread) await act(async () => { await vi.advanceTimersByTimeAsync(400); });
   return host;
 }
 
