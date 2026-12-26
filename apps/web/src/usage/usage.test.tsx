@@ -302,7 +302,6 @@ describe("Shared @goat2/usage-model integration in web adapter", () => {
     expect(view.sections[1]?.status).toBe("live");
     expect(view.sections[2]?.groups.map((g) => g.heading)).toEqual([
       "Gemini Models",
-      "Claude Models",
     ]);
     expect(view.sections[2]?.groups[0]?.windows.map((w) => w.label)).toEqual(["5-hour", "Weekly"]);
     expect(splitWindowLabel("Gemini Models · Weekly")).toEqual({
@@ -425,12 +424,12 @@ describe("V1UsageScreen redesigned Remaining view", () => {
     // Antigravity family subheadings + untruncated window labels (no `truncate` class!)
     const agSection = host.querySelector('[data-usage-provider-section="antigravity"]');
     expect(agSection?.textContent).toContain("Gemini Models");
-    expect(agSection?.textContent).toContain("Claude Models");
+    expect(agSection?.textContent).not.toContain("Claude Models");
     expect(agSection?.textContent).toContain("5-hour");
     expect(agSection?.textContent).toContain("Weekly");
     expect(agSection?.textContent).toContain("80% left");
     expect(agSection?.textContent).toContain("55% left");
-    expect(agSection?.textContent).toContain("90% left");
+    expect(agSection?.textContent).not.toContain("90% left");
 
     const geminiWeeklyRow = agSection?.querySelector('[data-usage-window-row="gemini-weekly"]');
     const labelSpan = geminiWeeklyRow?.querySelector("span");

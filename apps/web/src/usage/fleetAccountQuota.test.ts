@@ -29,6 +29,7 @@ function makeEntry(input: {
 }): ServerProviderEntry {
   const checkedAt = input.checkedAt ?? "2026-12-07T11:58:00.000Z";
   const withWindows = input.withWindows !== false;
+  const pool = input.driver === "antigravity" ? "gemini-" : "";
   return {
     instanceId: input.instanceId,
     driver: input.driver,
@@ -57,14 +58,14 @@ function makeEntry(input: {
             ...(input.accountLabel ? { accountLabel: input.accountLabel } : {}),
             windows: [
               {
-                id: "5h",
+                id: pool + "5h",
                 kind: "session",
                 label: "5h window",
                 usedPercent: input.usedPercent ?? 25,
                 resetsAt: input.resetsAt ?? "2026-12-07T15:00:00.000Z",
               },
               {
-                id: "weekly",
+                id: pool + "weekly",
                 kind: "weekly",
                 label: "Weekly",
                 usedPercent: Math.min(100, (input.usedPercent ?? 25) + 10),
@@ -693,6 +694,27 @@ describe("Antigravity 0% left unattributed fleet deduplication (ToS-safe rolling
     expect(card?.freshestMachineName).toBe("MacBook Pro");
     expect(ag?.machineCount).toBe(9);
     expect(view.totalAccountCount).toBe(1);
+  });
+
+  it("still knows one account on two machines by its Claude and GPT reset, which no card shows", () => {
+    const source = (nodeId: string, claudeResetsAt: string): FleetMachineProviderSource => {
+      const entry = makeAntigravityEntry({ checkedAt: "2026-12-07T11:59:00.000Z", route: "native", weeklyUsedPercent: 0, weeklyResetsAt: "1970-01-01T00:00:00.000Z" });
+      const usage = entry.usage!;
+      const claude = { id: "3p-weekly", kind: "weekly" as const, label: "Claude and GPT models · Weekly", usedPercent: 96, resetsAt: claudeResetsAt, windowDurationMins: 10080 };
+      return {
+        machine: { nodeId, name: nodeId }, isLocal: false, state: "online", lastSeenAt: "2026-12-07T11:59:00.000Z", feedStatus: "live", entriesFrom: "fleetUsage",
+        entries: [{ ...entry, usage: { ...usage, windows: [...usage.windows, claude, claude] } }],
+      };
+    };
+    const accounts = (second: string) =>
+      buildFleetAccountQuotaView({ sources: [source("cc-01", "2026-12-13T08:17:43.000Z"), source("cc-02", second)], now: NOW })
+        .providers.find((p) => p.driver === "antigravity")?.accounts;
+    const same = accounts("2026-12-13T08:17:44.000Z");
+    expect(same).toHaveLength(1);
+    expect(same?.[0]?.machines).toHaveLength(2);
+    expect(same?.[0]?.status).toBe("live");
+    expect(same?.[0]?.windows.map((w) => w.id)).toEqual(["gemini-5h", "gemini-weekly"]);
+    expect(accounts("2026-12-13T09:17:43.000Z")).toHaveLength(2);
   });
 
   it("keeps distinct Antigravity accounts apart when rolling weekly resets differ beyond 2s, and never mixes native with custom or route-less", () => {

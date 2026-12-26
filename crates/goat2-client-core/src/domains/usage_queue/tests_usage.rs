@@ -599,6 +599,61 @@ fn cgate_regression_duplicate_account_blank_name_fleet_clamp_and_widget_edge_cas
 }
 
 #[test]
+fn antigravity_limits_keep_only_the_gemini_windows() {
+    let now_ms = parse_rfc3339_epoch_ms("2026-12-26T12:00:00Z").expect("now");
+    let limits = |head: serde_json::Value, claude_used: f64| {
+        let mut row = json!({
+            "accountKey": "a",
+            "windows": [
+                { "id": "gemini-weekly", "label": "Gemini Models · Weekly", "kind": "weekly", "usedPercent": 14.0 },
+                { "id": "gemini-5h", "label": "Gemini Models · 5-hour", "kind": "session", "usedPercent": 57.0 },
+                { "id": "3p-weekly", "label": "Claude and GPT models · Weekly", "kind": "weekly", "usedPercent": claude_used },
+                { "id": "3p-5h", "label": "Claude and GPT models · 5-hour", "kind": "session", "usedPercent": 98.0 }
+            ]
+        });
+        for (key, value) in head.as_object().expect("head") {
+            row[key] = value.clone();
+        }
+        project_usage_environment_ledger(
+            "env-1",
+            "Mac",
+            &json!({ "limits": [row] }).to_string(),
+            "2026-12-26",
+            "2026-12-26",
+            now_ms,
+            None,
+        )
+        .expect("ledger")
+        .limits
+        .remove(0)
+    };
+    let ids = |account: &UsageLimitAccount| -> Vec<String> {
+        account.windows.iter().map(|w| w.id.clone()).collect()
+    };
+
+    for head in [
+        json!({ "provider": "antigravity" }),
+        json!({ "driver": " Antigravity " }),
+        json!({ "provider": "google", "driver": "antigravity" }),
+        json!({ "providerInstanceId": "antigravity" }),
+    ] {
+        let account = limits(head.clone(), 100.0);
+        assert_eq!(ids(&account), ["gemini-weekly", "gemini-5h"], "{head}");
+        // A used up Claude and GPT pool does not block the account.
+        assert_eq!(account.status, UsageLimitStatus::Ready, "{head}");
+    }
+    for head in [
+        json!({ "provider": "gemini" }),
+        json!({ "provider": "google" }),
+        json!({ "provider": "codex", "providerInstanceId": "antigravity" }),
+    ] {
+        let account = limits(head.clone(), 100.0);
+        assert_eq!(account.windows.len(), 4, "{head}");
+        assert_eq!(account.status, UsageLimitStatus::Blocked, "{head}");
+    }
+}
+
+#[test]
 fn widget_reset_dates_use_the_offset_in_force_on_each_date() {
     // New York moves from UTC-5 to UTC-4 at 2027-03-14T07:00:00Z.
     let dst_start_ms = 1_805_007_600_000;

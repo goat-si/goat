@@ -559,12 +559,7 @@ private struct ReviewDiffFileSection: View {
     }
 
     private func copyDiffText(_ value: String, targetID: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = value
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #endif
+        _ = GoatSecurePasteboard.copy(value, sensitivity: .auto())
         GoatHaptics.shared.trigger(.selectionTick)
         copiedTargetID = targetID
         copyResetTask?.cancel()

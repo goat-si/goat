@@ -495,6 +495,7 @@ fn parse_usage_limits(
         let Some(provider) = provider_raw.and_then(UsageProviderKind::parse_alias) else {
             continue;
         };
+        let gemini_only = is_antigravity_row(obj);
         let non_empty_str = |key: &str| {
             obj.get(key)
                 .and_then(Value::as_str)
@@ -527,6 +528,7 @@ fn parse_usage_limits(
             .map(|arr| {
                 arr.iter()
                     .filter_map(|w| parse_limit_window(w, now_epoch_ms, checked_at_epoch_ms))
+                    .filter(|w| !gemini_only || is_gemini_window(w))
                     .collect()
             })
             .unwrap_or_default();
@@ -623,6 +625,27 @@ fn parse_usage_limits(
         });
     }
     accounts
+}
+
+/// Whether the row is an Antigravity reading. `gemini` and `google` name the same provider kind, but such
+/// a row has no Claude and GPT pool to leave out.
+fn is_antigravity_row(row: &Map<String, Value>) -> bool {
+    let is = |key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .map(|name| name.trim().eq_ignore_ascii_case("antigravity"))
+    };
+    match (is("provider"), is("driver")) {
+        (None, None) => is("providerInstanceId") == Some(true),
+        (provider, driver) => provider == Some(true) || driver == Some(true),
+    }
+}
+
+/// Antigravity shows its Gemini quota only, never the pool of the Claude and GPT models it also serves
+/// (owner, 2026-12-26). Twin: `shownQuotaWindows` in `packages/goat2-client/src/shared/antigravityQuota.ts`.
+fn is_gemini_window(window: &UsageLimitWindow) -> bool {
+    let gemini = |text: &str| text.trim_start().to_ascii_lowercase().starts_with("gemini");
+    gemini(&window.id) || gemini(&window.label)
 }
 
 fn parse_limit_window(

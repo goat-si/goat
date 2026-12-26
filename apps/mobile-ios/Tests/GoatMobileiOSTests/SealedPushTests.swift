@@ -136,7 +136,10 @@ final class SealedPushTests: XCTestCase {
             XCTAssertEqual(burst.sound == nil, kind != "needs_you", kind)
         }
         c.userInfo = ["kind": "something_new"]
-        XCTAssertEqual(SealedPushContent.unsealed(c, words: try words("ko")).body, "Needs your attention", "an unknown kind keeps the relay's words")
+        let unknown = SealedPushContent.unsealed(c, words: try words("ko"))
+        XCTAssertEqual(unknown.title, "GOAT")
+        XCTAssertEqual(unknown.body, try words("ko")("phone_alert_hidden_unopened"), "an unknown kind fails closed to neutral")
+        XCTAssertEqual(unknown.categoryIdentifier, "")
     }
 
     func testVectorsDeriveAndOpen() throws {

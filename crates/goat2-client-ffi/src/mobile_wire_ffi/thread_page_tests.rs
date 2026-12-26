@@ -582,3 +582,131 @@ fn cgate_r1_regressions_pagination_pending_requests_stalls_attribution_and_strea
     );
     assert_eq!(stream_tail_run["items"][0]["runId"], "r-tail");
 }
+
+#[test]
+fn p1_3_thread_page_preserves_approval_exact_and_merges_fail_closed() {
+    // 1. Exact: false survives item.completed + bare request.opened merge
+    let page_false = project(
+        json!({
+            "lines": [
+                {
+                    "seq": 1,
+                    "type": "item.completed",
+                    "runId": "run-1",
+                    "item": {
+                        "id": "it-1",
+                        "type": "approval_request",
+                        "requestId": "req-1",
+                        "requestKind": "command",
+                        "prompt": "rm -rf /tmp/x",
+                        "exact": false
+                    }
+                },
+                {
+                    "seq": 2,
+                    "type": "request.opened",
+                    "runId": "run-1",
+                    "itemId": "it-1",
+                    "requestId": "req-1",
+                    "kind": "approval",
+                    "summary": "rm -rf /tmp/x"
+                }
+            ]
+        }),
+        None,
+    );
+    assert_eq!(page_false["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page_false["items"][0]["approvalExact"], json!(false));
+    assert_eq!(
+        page_false["items"][0]["projectedEvent"]["item"]["exact"],
+        json!(false)
+    );
+
+    // 2. Exact: true survives when request.opened precedes item.completed (no inline item on request.opened)
+    let page_true = project(
+        json!({
+            "lines": [
+                {
+                    "seq": 1,
+                    "type": "request.opened",
+                    "runId": "run-1",
+                    "itemId": "it-2",
+                    "requestId": "req-2",
+                    "kind": "approval",
+                    "summary": "cargo test"
+                },
+                {
+                    "seq": 2,
+                    "type": "item.completed",
+                    "runId": "run-1",
+                    "item": {
+                        "id": "it-2",
+                        "type": "approval_request",
+                        "requestId": "req-2",
+                        "requestKind": "command",
+                        "prompt": "cargo test",
+                        "exact": true
+                    }
+                }
+            ]
+        }),
+        None,
+    );
+    assert_eq!(page_true["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page_true["items"][0]["approvalExact"], json!(true));
+    assert_eq!(
+        page_true["items"][0]["projectedEvent"]["item"]["exact"],
+        json!(true)
+    );
+
+    // 3. Conflicting inline item (exact: false / omitted) + item.completed (exact: true) MUST merge fail-closed
+    //    AND keep approvalExact synchronized with projectedEvent.item.exact!
+    let page_conflict = project(
+        json!({
+            "lines": [
+                {
+                    "seq": 1,
+                    "type": "request.opened",
+                    "runId": "run-1",
+                    "itemId": "it-3",
+                    "requestId": "req-3",
+                    "kind": "approval",
+                    "summary": "cargo test",
+                    "item": {
+                        "id": "it-3",
+                        "type": "approval_request",
+                        "requestId": "req-3",
+                        "requestKind": "command",
+                        "prompt": "cargo test"
+                    }
+                },
+                {
+                    "seq": 2,
+                    "type": "item.completed",
+                    "runId": "run-1",
+                    "item": {
+                        "id": "it-3",
+                        "type": "approval_request",
+                        "requestId": "req-3",
+                        "requestKind": "command",
+                        "prompt": "cargo test",
+                        "options": [{ "decision": "accept", "label": "Allow" }],
+                        "exact": true
+                    }
+                }
+            ]
+        }),
+        None,
+    );
+    assert_eq!(page_conflict["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page_conflict["items"][0]["approvalExact"], json!(false));
+    let ev = &page_conflict["items"][0]["projectedEvent"];
+    let ev_exact = ev
+        .pointer("/item/exact")
+        .or_else(|| ev.pointer("/request/exact"));
+    assert_eq!(
+        ev_exact,
+        Some(&json!(false)),
+        "projectedEvent exact must stay synchronized with merged approvalExact=false: {ev}"
+    );
+}

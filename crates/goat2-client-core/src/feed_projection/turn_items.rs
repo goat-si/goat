@@ -148,6 +148,8 @@ pub enum ProjectedTurnItem {
         prompt: Option<String>,
         reason: Option<String>,
         options: Vec<ProjectedApprovalOption>,
+        #[serde(default)]
+        exact: bool,
     },
     FileChange {
         file_name: String,
@@ -532,6 +534,7 @@ pub(crate) fn project_turn_item(
                 prompt: opt_str(o, "prompt"),
                 reason: opt_str(o, "reason"),
                 options,
+                exact: o.get("exact").and_then(Value::as_bool).unwrap_or(false),
             }
         }
         "file_change" => ProjectedTurnItem::FileChange {

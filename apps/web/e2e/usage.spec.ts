@@ -140,7 +140,7 @@ async function openSeededUsage(page: Page, theme: "light" | "dark") {
   await expect(usage.locator('[data-usage-fleet-provider="claudeAgent"]')).toContainText("52% left");
   const antigravity = usage.locator('[data-usage-fleet-provider="antigravity"]');
   await expect(antigravity).toContainText("Gemini Models");
-  await expect(antigravity).toContainText("Claude Models");
+  await expect(antigravity).not.toContainText("Claude Models");
   await expect(antigravity).toContainText("81% left");
   await expect(usage.locator('[data-usage-fleet-provider="cursor"]')).toContainText("58% left");
   return usage;

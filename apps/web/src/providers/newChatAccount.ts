@@ -1,7 +1,7 @@
 // Which account a new chat starts on when nobody picks one. The chat names its account, so the host's rules for work that
 // names none (account_health.rs choose) do not protect it: this file applies them, and is stricter about money. The first
 // frame loads it.
-import { accountGroupKey, accountRemaining, accountsOf, chosenDefault, heldBack, isPaused, modelLimited, usesApiKey, type AccountView } from "./accounts.ts";
+import { accountFull, accountGroupKey, accountsOf, chosenDefault, heldBack, isPaused, modelLimited, usesApiKey, type AccountView } from "./accounts.ts";
 import { isStartableProviderEntry } from "./defaultSelection.ts";
 import { isProbeChecking } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -18,7 +18,7 @@ function roomFor(e: ServerProviderEntry, model: string, view: AccountView): "ope
   const { status, closedReason = "" } = e.accountHealth ?? {};
   if (status === "credits_active" || closedReason === "credits_protected") return "credits";
   if (status === "closed" && !LIMITS.has(closedReason)) return "shut";
-  if (!heldBack(e, 0) && accountRemaining(e, 0) !== 0 && !modelLimited(e, model, 0)) return "open";
+  if (!heldBack(e, 0) && !accountFull(e, model, 0) && !modelLimited(e, model, 0)) return "open";
   return e.usage?.credits?.hasCredits || e.usage?.credits?.unlimited ? "credits" : "limited";
 }
 

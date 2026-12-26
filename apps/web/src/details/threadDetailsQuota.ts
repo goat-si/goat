@@ -4,9 +4,10 @@
 import { ProviderInstanceId, type ServerProviderUsageWindow, type UsageLimitSourceSnapshots } from "@goat2/contracts";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { FleetUsageFeed } from "@goat2/client";
-import { mapProviderUsageWindowToV1, providerUsageToV1Limits } from "@goat2/usage-model";
+import { shownQuotaWindows, summaryQuotaWindows } from "@goat2/client/antigravity-quota";
+import { mapUsageWindowsToV1, providerUsageToV1Limits } from "@goat2/usage-model";
 import { resolveThreadDetailsLimits } from "../components/chat/ThreadDetailsUsage.logic";
-import { shortQuotaWindowLabel, type QuotaWindowMetric } from "../components/chat/ThreadDetailsTelemetry";
+import { pickTightestQuotaWindow, shortQuotaWindowLabel, type QuotaWindowMetric } from "../components/chat/ThreadDetailsTelemetry";
 import type { PortProviderState } from "../providers/hostProviderPort.ts";
 import { tryToServerProvider } from "../providerPort";
 import { remainingPercent } from "./remainingPercent.ts";
@@ -15,10 +16,12 @@ const EMPTY_USAGE_SOURCES: UsageLimitSourceSnapshots = [];
 
 export interface ResolvedThreadDetailsQuota {
   readonly windows: readonly QuotaWindowMetric[];
+  /** The window the one-line capsule names: the tightest one, for Antigravity the tightest Gemini week. */
+  readonly summary: QuotaWindowMetric | null;
   readonly accountLabel: string | null;
 }
 
-const EMPTY_QUOTA: ResolvedThreadDetailsQuota = { windows: [], accountLabel: null };
+const EMPTY_QUOTA: ResolvedThreadDetailsQuota = { windows: [], summary: null, accountLabel: null };
 
 function nonBlank(value: string | null | undefined): string | null {
   const trimmed = typeof value === "string" ? value.trim() : "";
@@ -37,6 +40,15 @@ function mapV1WindowsToMetrics(windows: readonly ServerProviderUsageWindow[]): r
     remaining: remainingPercent(window),
     resetsAt: window.resetsAt ?? null,
   }));
+}
+
+function summaryOf(
+  driver: string,
+  windows: ReadonlyArray<{ readonly id: string; readonly kind: string; readonly label: string }>,
+  metrics: readonly QuotaWindowMetric[],
+): QuotaWindowMetric | null {
+  const ids = new Set(summaryQuotaWindows(driver, windows).map((window) => window.id));
+  return pickTightestQuotaWindow(metrics.filter((metric) => ids.has(metric.id)));
 }
 
 export function resolveThreadDetailsQuota(input: {
@@ -62,17 +74,7 @@ export function resolveThreadDetailsQuota(input: {
     if (reading.usage.providerInstanceId !== reading.instanceId) return EMPTY_QUOTA;
     if (reading.usage.status !== undefined) return EMPTY_QUOTA;
 
-    const v1Windows: ServerProviderUsageWindow[] = [];
-    const seenIds = new Set<string>();
-    if (Array.isArray(reading.usage.windows)) {
-      for (const raw of reading.usage.windows) {
-        const mapped = mapProviderUsageWindowToV1(raw);
-        if (mapped !== null && !seenIds.has(mapped.id)) {
-          seenIds.add(mapped.id);
-          v1Windows.push(mapped);
-        }
-      }
-    }
+    const v1Windows = shownQuotaWindows(reading.driver, mapUsageWindowsToV1(reading.usage.windows));
     if (v1Windows.length === 0) return EMPTY_QUOTA;
 
     const machineName = nonBlank(remoteMachine.name) ?? remoteMachine.nodeId;
@@ -83,10 +85,8 @@ export function resolveThreadDetailsQuota(input: {
       nonBlank(reading.usage.accountLabel) ??
       (sameDriverCount > 1 || reading.instanceId !== reading.driver ? reading.instanceId : null);
     const accountLabel = accountPart ? `${machineName} · ${accountPart}` : machineName;
-    return {
-      windows: mapV1WindowsToMetrics(v1Windows),
-      accountLabel,
-    };
+    const windows = mapV1WindowsToMetrics(v1Windows);
+    return { windows, summary: summaryOf(reading.driver, v1Windows, windows), accountLabel };
   }
 
   // Local thread: require a live local provider feed and an exact instanceId match.
@@ -129,5 +129,6 @@ export function resolveThreadDetailsQuota(input: {
   const accountLabel = showAccount
     ? (nonBlank(entry.displayName) ?? nonBlank(entry.usage.accountLabel) ?? entry.instanceId)
     : null;
-  return { windows, accountLabel };
+  const shown = resolved.kind === "pool" ? resolved.windows : resolved.limits.windows;
+  return { windows, summary: summaryOf(entry.driver, shown, windows), accountLabel };
 }

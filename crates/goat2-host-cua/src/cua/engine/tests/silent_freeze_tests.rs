@@ -52,6 +52,8 @@ impl FreezeRig {
                 "pid":42,"window_id":7,"window_title":"Doc",
                 "window_bounds":{{"x":0,"y":0,"width":500,"height":400}},
                 "screenshot_width":1,"screenshot_height":1,
+                # Off macOS a pixel click needs the driver's proof of where this capture's window was.
+                "window_basis":{{"snapshot_id":f"basis-{{reads}}","capture_width":1,"capture_height":1,"pid":42,"window_id":7}},
                 "tree_markdown":'- [0] AXWindow "Doc"\n  - [1] AXButton "Save"',
                 "elements_complete":True,"snapshot_id":"snap-1",
                 "elements":[

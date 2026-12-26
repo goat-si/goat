@@ -111,6 +111,39 @@ describe("the reason", () => {
     expect(answered(SUMMARY, { channel: "beta", more: ["a", "b"] }, "beta\na, b")).toBe("Answered: channel: beta, more: a, b");
   });
 
+  // JavaScript puts whole numbers among the ids first, in ascending order. The phone sends the order asked.
+  it("shows them once in any order, and counts every answer", () => {
+    const answers = { 10: "ten", 2: "two" };
+    expect(answered(WITH_IDS, answers, "ten\ntwo")).toBe("Answered: two, ten");
+    expect(answered(SUMMARY, answers, "ten\ntwo")).toBe("Answered: 2: two, 10: ten");
+    expect(answered(WITH_IDS, answers, "ten\ntwo\n- note: Both are free")).toBe("Answered: two, ten\n- note: Both are free");
+    // Something is missing or added, so the text says more than the answers.
+    expect(answered(WITH_IDS, answers, "ten")).toBe("Answered: two, ten\n- note: ten");
+    expect(answered(WITH_IDS, { a: "yes", b: "yes" }, "yes")).toBe("Answered: yes, yes\n- note: yes");
+    expect(answered(WITH_IDS, { a: "yes", b: "yes" }, "yes\nyes")).toBe("Answered: yes, yes");
+    expect(answered(WITH_IDS, { a: "yes", b: "no" }, "yes\nyes")).toBe("Answered: yes, no\n- note: yes yes".replace("yes yes", "yes\nyes"));
+    // An answer that begins like another one, and answers that are only a part of a word.
+    expect(answered(WITH_IDS, { 3: "main", 1: "main branch" }, "main\nmain branch")).toBe("Answered: main branch, main");
+    expect(answered(WITH_IDS, { 2: "two", 1: "one" }, "twoone")).toBe("Answered: one, two\n- note: twoone");
+  });
+
+  // Trying every order takes ten times longer with each answer. An agent's own question has at most 4.
+  it("compares more than six answers only in the order of the record", () => {
+    const numbered = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [i, "a" + i]));
+    const shown = (count: number) => Object.values(numbered(count)).join(", ");
+    const turned = (count: number) => Object.values(numbered(count)).reverse().join("\n");
+    expect(answered(WITH_IDS, numbered(6), turned(6))).toBe("Answered: " + shown(6));
+    expect(answered(WITH_IDS, numbered(7), turned(7))).toBe("Answered: " + shown(7) + "\n- note: " + turned(7));
+    expect(answered(WITH_IDS, numbered(7), Object.values(numbered(7)).join("\n"))).toBe("Answered: " + shown(7));
+    // Without questions the line has the names, so only the answers themselves are the same.
+    expect(answered(SUMMARY, numbered(7), Object.values(numbered(7)).join("\n"))).toBe("Answered: " + Object.entries(numbered(7)).map(([name, words]) => name + ": " + words).join(", "));
+    // Each begins with the one before it, and the text differs only at its end.
+    const nested = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i, "1" + " 1".repeat(i)]));
+    const text = Object.values(nested).join("\n");
+    expect(answered(WITH_IDS, nested, text)).toBe("Answered: " + Object.values(nested).join(", "));
+    expect(answered(WITH_IDS, nested, text.slice(0, -1) + "2")).toBe("Answered: " + Object.values(nested).join(", ") + "\n- note: " + text.slice(0, -1) + "2");
+  });
+
   it("keeps an answer in own words, which has no other part", () => {
     expect(answered(MERGE, undefined, " Wait for Monday ")).toBe("Answered: Wait for Monday");
     expect(answered(WITH_IDS, null, "Beta")).toBe("Answered: Beta");

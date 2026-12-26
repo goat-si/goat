@@ -46,6 +46,10 @@ pub struct InboxRequestFacts {
     /// What a secret request asks for (`login`, `card`, `code`, `secret`). None while it is not known.
     #[serde(default)]
     pub secret_kind: Option<String>,
+    /// Whether an approval's prompt and reason show the whole action (`false` when hidden facts
+    /// exist or omitted from legacy hosts). Omitted when false to match `TurnItemBody::ApprovalRequest`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact: bool,
 }
 
 /// How an answer is sent.

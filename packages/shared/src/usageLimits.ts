@@ -8,7 +8,9 @@ import {
 } from "./usageAccounts.ts";
 export { limitsNotice, routedThroughOpenCodex, localLimits } from "./usageAccounts.ts";
 export { collectProviderUsageLimits } from "./usageLimitReport.ts";
-export { instanceHubs, hubRoutes, antigravityWindowLimitsModel } from "./usageModelRouting.ts";
+export { instanceHubs, hubRoutes } from "./usageModelRouting.ts";
+import { quotaWindowsForModel, shownQuotaWindows } from "@goat2/client/antigravity-quota";
+export { quotaWindowsForModel, shownQuotaWindows };
 import { providersWithLimits } from "./usageLimitCommands.ts";
 export {
   providersWithLimits,
@@ -429,9 +431,8 @@ export interface LimitPool {
 
 export function displayLimitWindows(pool: LimitPool) {
   if (pool.driver === "antigravity") {
-    return [...pool.windows].sort(
+    return [...shownQuotaWindows(pool.driver, pool.windows)].sort(
       (left, right) =>
-        Number(!left.id.startsWith("gemini-")) - Number(!right.id.startsWith("gemini-")) ||
         left.id
           .replace(/-(5h|weekly|quota)$/, "")
           .localeCompare(right.id.replace(/-(5h|weekly|quota)$/, "")) ||

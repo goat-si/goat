@@ -381,12 +381,7 @@ struct FileScreen: View {
     }
 
     private func copy(_ text: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #endif
+        _ = GoatSecurePasteboard.copy(text, sensitivity: .auto())
     }
 }
 

@@ -203,6 +203,16 @@ pub(super) async fn native_probe<T: SshTransport + ?Sized>(
     ))
 }
 
+pub(super) fn validate_windows_staging_dir(name: &str) -> Result<(), String> {
+    let Some(hex) = name.strip_prefix(".goat2-prepare-") else {
+        return Err("remote Windows staging directory name is invalid".into());
+    };
+    if hex.len() != 16 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("remote Windows staging directory name is invalid".into());
+    }
+    Ok(())
+}
+
 /// Creates a fresh staging folder in the user's home and returns its name (relative to the home: the upload path).
 async fn create_staging_dir<T: SshTransport + ?Sized>(
     transport: &T,
@@ -214,6 +224,7 @@ async fn create_staging_dir<T: SshTransport + ?Sized>(
         ".goat2-prepare-{}",
         &Uuid::new_v4().simple().to_string()[..16]
     );
+    validate_windows_staging_dir(&name)?;
     let script = format!(
         "$ErrorActionPreference='Stop'\n$d={}\nif(Test-Path -LiteralPath $d){{exit 3}}\nNew-Item -ItemType Directory -Path $d|Out-Null\n{}",
         home_path(&name),
@@ -453,11 +464,17 @@ impl Platform {
 
     pub(super) fn cleanup_command(self, stage: &str) -> Result<String, String> {
         match self {
-            Self::Posix => Ok(format!("rm -rf -- {}", super::shell_quote(stage))),
-            Self::Windows => powershell_command(&format!(
-                "Remove-Item -LiteralPath {} -Recurse -Force -ErrorAction SilentlyContinue",
-                home_path(stage)
-            )),
+            Self::Posix => {
+                super::validate_posix_staging_dir(stage)?;
+                Ok(format!("rm -rf -- {}", super::shell_quote(stage)))
+            }
+            Self::Windows => {
+                validate_windows_staging_dir(stage)?;
+                powershell_command(&format!(
+                    "Remove-Item -LiteralPath {} -Recurse -Force -ErrorAction SilentlyContinue",
+                    home_path(stage)
+                ))
+            }
         }
     }
 
