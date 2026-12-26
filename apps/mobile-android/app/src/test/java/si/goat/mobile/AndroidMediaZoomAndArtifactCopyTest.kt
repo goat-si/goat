@@ -240,14 +240,18 @@ class AndroidMediaZoomAndArtifactCopyTest {
         return dialog
     }
 
-    /** The picture decodes off the main thread, so wait for it (bounded) instead of a fixed idle. */
+    /**
+     * The picture decodes off the main thread, so wait for it (bounded, 10 s) instead of a fixed idle. The looper's clock moves
+     * one 16 ms frame per 16 ms of real time, so a fast machine cannot run the screen's own timers past the decode.
+     */
     private fun awaitNode(root: View, what: String, predicate: (SemanticsNode) -> Boolean): SemanticsNode {
         val deadline = System.nanoTime() + 10_000_000_000L
         while (true) {
             nodes(root).firstOrNull(predicate)?.let { return it }
             if (System.nanoTime() > deadline) throw AssertionError("$what never appeared")
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            Thread.sleep(20)
+            val nextFrame = System.nanoTime() + 16_000_000L
+            while (System.nanoTime() < nextFrame) Unit
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
         }
     }
 

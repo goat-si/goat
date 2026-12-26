@@ -86,14 +86,18 @@ class BotLibraryImageViewerTest {
         assertTrue("the viewer offers sharing: $labels", labels.any { it.contains("Share", ignoreCase = true) })
     }
 
-    /** Bounded wait for work that finishes off the main thread. */
+    /**
+     * Bounded wait (10 s) for work that finishes off the main thread. The looper's clock moves one 16 ms frame per 16 ms of real
+     * time, so a fast machine cannot run the screen's own timers past that work.
+     */
     private fun <T : Any> awaitUntil(what: String, probe: () -> T?): T {
         val deadline = System.nanoTime() + 10_000_000_000L
         while (true) {
             probe()?.let { return it }
             if (System.nanoTime() > deadline) throw AssertionError("$what: never happened")
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            Thread.sleep(20)
+            val nextFrame = System.nanoTime() + 16_000_000L
+            while (System.nanoTime() < nextFrame) Unit
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
         }
     }
 
