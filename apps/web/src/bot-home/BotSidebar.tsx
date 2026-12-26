@@ -3,7 +3,8 @@
 // Threads never show here: those that need the person live in Inbox and Threads. Pinning has a visible button; dragging
 // and right-click are shortcuts for it, never the only way. Pins are the host's (botPins.ts), so every device shows them.
 // A bot made with New bot gets an undoable pin offer instead of being pinned silently.
-import { useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { Button } from "../components/ui/button.tsx";
 import { toastManager } from "../components/ui/toast.tsx";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
@@ -56,6 +57,10 @@ export interface BotSidebarProps {
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
+function rowMachineKey(row: BotRowData): string {
+  return row.card?.machine?.nodeId ?? row.avatarMachineId ?? "local";
+}
+
 function PlusIcon() {
   return (
     <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" aria-hidden="true" focusable="false">
@@ -75,7 +80,15 @@ function ClearIcon() {
 export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, onOpenRoom, owner, appConnections, proactiveUnread = false, botManagement }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
   const client = useClient();
-  const localBotManagement = useBotManagementController({ onOpenSettings: () => {}, onDeleted: () => {} });
+  const rowsRef = useRef(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+  const localBotManagement = useBotManagementController({
+    onOpenSettings: () => {},
+    onDeleted: () => {},
+    resolveCurrentBot: (botId: string, machine: MachineRef | null) => rowsRef.current.find((row) => row.botId === botId && rowMachineKey(row) === (machine?.nodeId ?? "local")) ?? null,
+  });
   const managementController = botManagement ?? localBotManagement;
   const { now } = useHostContext();
   const listTitleId = useId();

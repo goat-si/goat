@@ -24,6 +24,7 @@ function managementKey(botId: string, machine: MachineRef | null): string {
 
 export function useWorkspaceBotManagement({
   bot,
+  selectedRow,
   selectedBotId,
   main,
   rows,
@@ -32,6 +33,7 @@ export function useWorkspaceBotManagement({
   closeSidebar,
 }: {
   readonly bot: BotRowData | null;
+  readonly selectedRow: BotRowData | null;
   readonly selectedBotId: string | null;
   readonly main: BotRowData | null;
   readonly rows: readonly BotRowData[];
@@ -40,13 +42,16 @@ export function useWorkspaceBotManagement({
   readonly closeSidebar: () => void;
 }): { readonly controller: BotManagementController; readonly headerManagement: ReactNode } {
   const client = useClient();
+  const rowsRef = useRef(rows);
   const returnToAfterArchive = useRef(new Set<string>());
   const archiveBeforeRoster = useRef(new Map<string, string>());
   const pendingRestoreBots = useRef(new Map<string, { readonly botId: string; readonly machine: MachineRef | null; readonly baseline: string; sawArchive: boolean }>());
+  const activeArchiveKey = useRef<string | null>(null);
   const [restoreIntentVersion, setRestoreIntentVersion] = useState(0);
   const mainId = () => main?.botId ?? rows.find((row) => row.role === "main")?.botId ?? "main";
+  const rowFor = (botId: string, machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
   const rowSignature = (botId: string, machine: MachineRef | null): string => {
-    const row = rows.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
+    const row = rowFor(botId, machine);
     if (!row) return "missing";
     return JSON.stringify([
       row.card?.id,
@@ -61,12 +66,12 @@ export function useWorkspaceBotManagement({
   };
   useEffect(() => {
     for (const [key, intent] of pendingRestoreBots.current) {
-      const current = rowSignature(intent.botId, intent.machine);
+      const row = rowFor(intent.botId, intent.machine);
       if (!intent.sawArchive) {
-        if (current === intent.baseline) continue;
-        intent.sawArchive = true;
+        if (!row || row.card?.archivedAt || row.poolProfile?.archivedAt) intent.sawArchive = true;
+        if (!intent.sawArchive) continue;
       }
-      if (current === "missing") continue;
+      if (!row || row.card?.archivedAt || row.poolProfile?.archivedAt) continue;
       pendingRestoreBots.current.delete(key);
       returnToAfterArchive.current.delete(key);
       archiveBeforeRoster.current.delete(key);
@@ -84,12 +89,19 @@ export function useWorkspaceBotManagement({
       returnTo: state.mode === "bots" ? { botId: target.botId } : state.returnTo ?? null,
     }));
   };
-  const selectedManagementKey = selectedBotId
-    ? managementKey(selectedBotId, bot && bot.botId === selectedBotId ? { nodeId: rowMachineKey(bot), name: rowMachineKey(bot) } : null)
-    : null;
+  const selectedManagementKey = selectedBotId && selectedRow
+    ? managementKey(selectedBotId, { nodeId: rowMachineKey(selectedRow), name: rowMachineKey(selectedRow) })
+    : selectedBotId ? managementKey(selectedBotId, null) : null;
+  const selectedBotIdRef = useRef<string | null>(selectedBotId);
+  const selectedManagementKeyRef = useRef<string | null>(selectedManagementKey);
+  useEffect(() => {
+    rowsRef.current = rows;
+    selectedBotIdRef.current = selectedBotId;
+    selectedManagementKeyRef.current = selectedManagementKey;
+  }, [rows, selectedBotId, selectedManagementKey]);
   const onDeleted = (deletedId: string, machine: MachineRef | null) => {
     const key = managementKey(deletedId, machine);
-    if (selectedManagementKey !== key) return;
+    if (selectedManagementKeyRef.current !== key) return;
     returnToAfterArchive.current.delete(key);
     pendingRestoreBots.current.delete(key);
     archiveBeforeRoster.current.delete(key);
@@ -98,11 +110,13 @@ export function useWorkspaceBotManagement({
     setUi({ mode: "bots", botId: fallback, panelThreadId: null, splitThreadId: null, panelOpen: false });
   };
   const onArchiveStarted = (archivedId: string, machine: MachineRef | null) => {
-    archiveBeforeRoster.current.set(managementKey(archivedId, machine), rowSignature(archivedId, machine));
+    const key = managementKey(archivedId, machine);
+    archiveBeforeRoster.current.set(key, rowSignature(archivedId, machine));
+    if (selectedBotIdRef.current === archivedId && selectedManagementKeyRef.current === key) activeArchiveKey.current = key;
   };
   const onArchived = (archivedId: string, machine: MachineRef | null) => {
     const key = managementKey(archivedId, machine);
-    if (selectedManagementKey !== key) return;
+    if (activeArchiveKey.current !== key && selectedManagementKeyRef.current !== key) return;
     returnToAfterArchive.current.add(key);
     closeRightPanel();
     setUi({ mode: "bots", botId: mainId(), panelThreadId: null, splitThreadId: null, panelOpen: false });
@@ -116,10 +130,17 @@ export function useWorkspaceBotManagement({
       setUi({ mode: "bots", botId: restoredId, panelThreadId: null });
       return;
     }
-    pendingRestoreBots.current.set(key, { botId: restoredId, machine, baseline: archiveBeforeRoster.current.get(key) ?? rowSignature(restoredId, machine), sawArchive: false });
+    pendingRestoreBots.current.set(key, { botId: restoredId, machine, baseline: rowSignature(restoredId, machine), sawArchive: false });
     setRestoreIntentVersion((version) => version + 1);
   };
-  const controller = useBotManagementController({ onOpenSettings: openSettings, onDeleted, onArchiveStarted, onArchived, onRestored });
+  const controller = useBotManagementController({
+    onOpenSettings: openSettings,
+    onDeleted,
+    onArchiveStarted,
+    onArchived,
+    onRestored,
+    resolveCurrentBot: (botId: string, machine: MachineRef | null) => rowFor(botId, machine) ?? null,
+  });
   const headerPinned = bot ? pinnedBotIds(rows).includes(bot.botId) : false;
   const headerManagement = bot
     ? controller.triggerFor(

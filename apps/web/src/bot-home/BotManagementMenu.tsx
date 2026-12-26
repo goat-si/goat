@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { contextMenuForEvent, openContextMenuFromKeyboard } from "../contextMenuSource.ts";
@@ -105,12 +105,14 @@ export function useBotManagementController({
   onArchiveStarted,
   onArchived,
   onRestored,
+  resolveCurrentBot,
 }: {
   readonly onOpenSettings: (bot: BotRowData) => void;
   readonly onDeleted: (botId: string, machine: MachineRef | null) => void;
   readonly onArchiveStarted?: (botId: string, machine: MachineRef | null) => void;
   readonly onArchived?: (botId: string, machine: MachineRef | null) => void;
   readonly onRestored?: (botId: string, machine: MachineRef | null) => void;
+  readonly resolveCurrentBot?: (botId: string, machine: MachineRef | null) => BotRowData | null;
 }): BotManagementController {
   const client = useClient();
   const t = useWebT();
@@ -121,6 +123,12 @@ export function useBotManagementController({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const archiveToasts = useRef(new Map<string, string>());
+  const resolveCurrentBotRef = useRef(resolveCurrentBot);
+  useEffect(() => {
+    resolveCurrentBotRef.current = resolveCurrentBot;
+  }, [resolveCurrentBot]);
+
+  const currentBot = (bot: BotRowData): BotRowData => resolveCurrentBotRef.current?.(bot.botId, botMachine(bot)) ?? bot;
 
   const commandScope = (machine: MachineRef | null): { readonly machine?: MachineRef } => machine ? { machine } : {};
   const archiveToastKey = (bot: BotRowData, machine: MachineRef | null) => `${machine?.nodeId ?? "local"}:${bot.botId}`;
@@ -234,29 +242,30 @@ export function useBotManagementController({
   };
 
   const execute = async (action: BotManagementAction, bot: BotRowData, pinned: boolean, onTogglePin: () => void, allowLifecycle: boolean) => {
-    const machine = botMachine(bot);
-    const ready = botManagementReady(bot, machine);
+    const target = currentBot(bot);
+    const machine = botMachine(target);
+    const ready = botManagementReady(target, machine);
     if (action === "pin") {
       onTogglePin();
     } else if (action === "settings") {
-      if (ready) onOpenSettings(bot);
+      if (ready) onOpenSettings(target);
     } else if (action === "archive") {
-      if (allowLifecycle && ready && connected && bot.role !== "main") {
-        if (botIsBusy(bot, client)) {
+      if (allowLifecycle && ready && connected && target.role !== "main") {
+        if (botIsBusy(target, client)) {
           try {
             await ensureBotCatalog();
-            setArchiveTarget({ bot, machine });
+            setArchiveTarget({ bot: target, machine });
           } catch (error) {
             showFailure(copy.archiveFailed, error);
           }
-        } else void archive(bot, machine);
+        } else void archive(target, machine);
       }
     } else if (action === "delete") {
-      if (ready && connected && bot.role !== "main") {
+      if (ready && connected && target.role !== "main") {
         try {
           await ensureBotCatalog();
           setDeleteError(null);
-          setDeleteTarget({ bot, machine, archived: archiveState(bot, client) });
+          setDeleteTarget({ bot: target, machine, archived: archiveState(target, client) });
         } catch (error) {
           showFailure(copy.deleteFailed, error);
         }
@@ -285,7 +294,8 @@ export function useBotManagementController({
     const show = contextMenuForEvent(event);
     if (!show) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    void show(itemsFor(bot, pinned, allowLifecycle, allowPin), { x: event.clientX || rect.right, y: event.clientY || rect.bottom }).then((action) => {
+    const target = currentBot(bot);
+    void show(itemsFor(target, pinned, allowLifecycle, allowPin), { x: event.clientX || rect.right, y: event.clientY || rect.bottom }).then((action) => {
       if (action) void execute(action, bot, pinned, onTogglePin, allowLifecycle);
     });
   };
@@ -294,7 +304,8 @@ export function useBotManagementController({
     event.preventDefault();
     event.stopPropagation();
     const rect = event.currentTarget.getBoundingClientRect();
-    void showContextMenuFallback(itemsFor(bot, pinned, allowLifecycle, allowPin), { x: rect.right, y: rect.bottom }).then((action) => {
+    const target = currentBot(bot);
+    void showContextMenuFallback(itemsFor(target, pinned, allowLifecycle, allowPin), { x: rect.right, y: rect.bottom }).then((action) => {
       if (action) void execute(action, bot, pinned, onTogglePin, allowLifecycle);
     });
   };

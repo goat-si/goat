@@ -139,6 +139,23 @@ describe("bot management menu", () => {
     expect(host.received.slice(before).some((frame) => frame.type === "archive_bot")).toBe(false);
   });
 
+  it("re-resolves a newly opened chat before executing an already-open menu", async () => {
+    dismissContextMenu(false);
+    setUpDom();
+    const { container, client, host } = await mountBotHome();
+    const menu = await openMenu(q(container, '[data-bot-more="reviewer"]')!, "More actions for Reviewer");
+    await act(async () => {
+      await client.command({ type: "bot_chat_tab", botId: "reviewer", action: { op: "open", title: "Opened while menu was visible" } });
+    });
+    const tabId = client.getSnapshot().state.bots.reviewer?.chatTabs?.[0]?.threadId;
+    expect(tabId).toBeTruthy();
+    delete (client.getSnapshot().state.cards as Record<string, unknown>)[tabId!];
+    const before = host.received.length;
+    await choose(menu, "Archive bot");
+    await waitFor(() => q(document.body, '[data-archive-bot-dialog]'), "the refreshed archive confirmation");
+    expect(host.received.slice(before).some((frame) => frame.type === "archive_bot")).toBe(false);
+  });
+
   it("confirms with the exact bot name, archives first, deletes, and navigates to main", async () => {
     dismissContextMenu(false);
     setUpDom();
