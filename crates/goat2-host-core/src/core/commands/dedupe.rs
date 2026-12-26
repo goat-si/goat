@@ -320,6 +320,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                             first_input,
                             project_id: project_id.clone(),
                             model_override: input.model_override,
+                            quoted_message: input.quoted_message,
                         };
                         found.push((
                             line.at,

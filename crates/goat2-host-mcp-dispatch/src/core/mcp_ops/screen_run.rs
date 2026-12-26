@@ -227,8 +227,12 @@ impl McpSurface {
                 }
                 choice
             });
+        let mut timing = crate::screen::lanes::CellTiming::default();
         let (mut frame, waited, reset) = match outcome {
-            Ok(result) => (result.frame, result.waited, result.context_reset),
+            Ok(result) => {
+                timing = result.timing;
+                (result.frame, result.waited, result.context_reset)
+            }
             Err(error) => {
                 let (status, code, message) = if !landed_calls.lock().unwrap().is_empty() {
                     (
@@ -254,6 +258,15 @@ impl McpSurface {
                             "pending_limit",
                             "A screen cell is already pending.",
                         ),
+                        crate::screen::supervisor::SupervisorError::ScreenBusy => {
+                            timing.slot_ms =
+                                started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                            (
+                                "failed",
+                                "screen_busy",
+                                "This computer is running as many screen cells as it can; nothing ran.",
+                            )
+                        }
                         _ => (
                             "failed",
                             "runtime_unavailable",
@@ -265,6 +278,12 @@ impl McpSurface {
                 if code == "computer_use_emergency_stopped" {
                     err_frame["nextStep"] =
                         json!("Resume computer use explicitly before running screen automation.");
+                }
+                if code == "screen_busy" {
+                    err_frame["nextStep"] = json!(
+                        "Run the cell again shortly; other cells end within their own limits."
+                    );
+                    err_frame["nothingSent"] = json!(true);
                 }
                 (
                     json!({"status": status, "error": err_frame, "console": []}),
@@ -293,7 +312,12 @@ impl McpSurface {
         if status == goat2_contracts::ScreenRunStatus::Completed
             && let (Some(engine), Some(shown)) = (&self.options().app_engine, frame.get("value"))
         {
-            engine.note_cell_shown(&caller.thread_id, shown).await;
+            // Missing it only costs the next read its short form, so a busy engine is not waited for.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                engine.note_cell_shown(&caller.thread_id, shown),
+            )
+            .await;
         }
         let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
         // Named (returned or emitted) screenshots reach the model, else a completed cell's latest
@@ -338,6 +362,12 @@ impl McpSurface {
             )
         };
         let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        // Whatever is left belongs to finishing, so the parts add up to the whole.
+        timing.finish_ms = duration_ms
+            .saturating_sub(timing.slot_ms)
+            .saturating_sub(timing.start_ms)
+            .saturating_sub(timing.lane_ms)
+            .saturating_sub(timing.run_ms);
         let error_code = if status != goat2_contracts::ScreenRunStatus::Completed {
             let code = match status {
                 goat2_contracts::ScreenRunStatus::Stopped => {
@@ -392,6 +422,8 @@ impl McpSurface {
                 action: Some(action_str.to_owned()),
                 action_count: (action_count > 0).then(|| serde_json::Number::from(action_count)),
                 duration_ms: Some(serde_json::Number::from(duration_ms)),
+                waited_ms: (timing.waited_ms() > 0)
+                    .then(|| serde_json::Number::from(timing.waited_ms())),
                 steps: (!steps.is_empty()).then_some(steps),
                 calls: (!calls.is_empty()).then_some(calls),
                 targets: (!scrubbed_targets.is_empty()).then_some(scrubbed_targets),
@@ -548,6 +580,13 @@ impl McpSurface {
         }
         let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
             "status":status, "console":frame["console"], "availability":availability, "possiblyLandedCallIds":possibly_landed});
+        value["timing"] = json!({
+            "slotMs": timing.slot_ms,
+            "startMs": timing.start_ms,
+            "laneMs": timing.lane_ms,
+            "runMs": timing.run_ms,
+            "finishMs": timing.finish_ms,
+        });
         if let Some(result) = frame.get("value") {
             value["value"] = result.clone();
         }
@@ -856,4 +895,87 @@ pub(super) fn image_size(
         std::num::NonZeroU32::new(width)?,
         std::num::NonZeroU32::new(height)?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn keep_screen_thumbnails_persists_real_image_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
+        let thread_id = ThreadId::new("thr-screen-thumb-ext");
+        let engine: goat2_contracts::EngineConfig = serde_json::from_value(json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": "/tmp"
+        }))
+        .unwrap();
+        store
+            .create(
+                &thread_id,
+                goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
+                    kind: goat2_contracts::ThreadKind::User,
+                    title: "thumb".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    bot_work_kind: None,
+                    google_workspace_connectors: None,
+                },
+            )
+            .unwrap();
+
+        let threads_dir = dir.path().join("threads");
+        let assets =
+            crate::assets::AssetService::new(threads_dir.clone(), store, Some(dir.path().into()));
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&32u32.to_be_bytes());
+        png.extend_from_slice(&24u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let jpeg = vec![
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x18, 0x00, 0x20, 0x03, 0x01, 0x11,
+            0x00, 0xFF, 0xD9,
+        ];
+        let images = vec![
+            crate::screen::app_port::AppImage {
+                image_ref: "img-0".into(),
+                mime_type: "image/png",
+                bytes: png,
+            },
+            crate::screen::app_port::AppImage {
+                image_ref: "img-1".into(),
+                mime_type: "image/jpeg",
+                bytes: jpeg,
+            },
+        ];
+        let kept = keep_screen_thumbnails(&assets, &thread_id, "cell_abc", &images);
+        assert_eq!(kept.len(), 2);
+        let blobs_dir = threads_dir.join(thread_id.as_str()).join("blobs");
+        let mut names: Vec<String> = std::fs::read_dir(&blobs_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.iter().any(|n| n.ends_with(".png")), "{names:?}");
+        assert!(names.iter().any(|n| n.ends_with(".jpg")), "{names:?}");
+        assert!(names.iter().all(|n| !n.ends_with(".txt")), "{names:?}");
+    }
 }

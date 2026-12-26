@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.core.rpc.quoteContext
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -213,10 +215,11 @@ class GoatBotFullViewModel(
         val text = state.composerText
         val staged = state.attachments
         val isRouted = context?.isRouted == true
+        val quote = state.composerQuote
         val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch {
+        viewModelScope.launch(quoteContext(quote)) {
             try {
                 writeMutex.withLock {
                     if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
@@ -243,6 +246,7 @@ class GoatBotFullViewModel(
                                 submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
                             )
                             edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }) }
+                            drafts.dropQuote(state.snapshot?.draftKey, quote)
                         }
                     }
                 }
@@ -553,11 +557,8 @@ class GoatBotFullViewModel(
 
     fun discardMessage(entryId: String) = waitingMessages.discard(entryId)
 
-    /** Quotes a message into the composer as a Markdown blockquote without clobbering typed text (`B18-BOT-03`). */
-    fun quoteMessage(text: String) {
-        val merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(_uiState.value.composerText, text)
-        if (merged != _uiState.value.composerText) edit { it.copy(composerText = merged, actionErrorMessage = null) }
-    }
+    /** Puts a quote on the message that is being written, or takes it off. A queued message that is being changed keeps its own. */
+    fun setQuote(quote: QuotedMessage?) = edit { if (quote != null && it.editingQueuedId != null) it else it.copy(composerQuote = quote) }
 
     fun showStatusFeedback(message: String) { if (message.isNotBlank()) edit { it.copy(statusBannerMessage = message) } }
 

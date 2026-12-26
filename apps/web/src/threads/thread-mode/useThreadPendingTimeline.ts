@@ -4,6 +4,7 @@
 // reached plain calls after later hooks, so React Compiler cached neither it nor `pending`, and every keystroke and
 // agents publish repainted the timeline (subagentsScale.browser.test.tsx). In this hook the compiler caches both on
 // their inputs.
+import type { QuotedMessage } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
 import type { HostClient } from "../../host/client.ts";
 import type { OutboxEntry } from "../../host/outbox.ts";
@@ -28,7 +29,7 @@ export function useThreadPendingTimeline({ card, viewId, thread, caughtUp, hostO
   readonly fenced: boolean;
   readonly connection: ConnectionState;
   readonly client: Pick<HostClient, "resend" | "discard">;
-  readonly copyOutboxToComposer: (text: string) => void;
+  readonly copyOutboxToComposer: (text: string, quote?: QuotedMessage) => void;
 }) {
   // Messages the host admitted to start the next run and steers on their way into the running turn render as v1's
   // optimistic user message (a steer with its inline Steer marker); only inputs the host keeps waiting go to the Queued
@@ -58,7 +59,7 @@ export function useThreadPendingTimeline({ card, viewId, thread, caughtUp, hostO
     fenced,
     connection,
     onRetry: (id) => client.resend(id),
-    onCopyToComposer: (o) => copyOutboxToComposer(o.text),
+    onCopyToComposer: (o) => copyOutboxToComposer(o.text, o.quotedMessage),
     onDiscard: (id) => client.discard(id),
     // This composer cannot address another bot: the text alone would go to the thread's own.
     canCopy: (o) => outboxBotTarget(o) === null,

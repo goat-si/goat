@@ -34,6 +34,26 @@ connectorTools: { [key in string]: Array<ConnectorToolSummary> },
  */
 defaultWriteTier?: ToolApprovalTier,
 /**
+ * Catalog ids suggested from what this host already has connected, best first. Never an entry
+ * that is installed or connected. Empty when nothing relevant is connected.
+ */
+recommendedIds?: Array<string>,
+/**
+ * The names of the tools each connector in `needs_reconsent` asks to use, so the person sees them
+ * before allowing it. Keyed by connector id. An id is missing when the host has not read the list
+ * since it started.
+ */
+reviewTools?: { [key in string]: Array<string> },
+/**
+ * The same tools with the host's own classification of each.
+ */
+reviewToolDetails?: { [key in string]: Array<ConnectorToolSummary> },
+/**
+ * Catalog ids with `requiresAppRegistration` whose OAuth client is already saved on this host,
+ * so sign-in can start without the setup form.
+ */
+ownClientIds?: Array<string>,
+/**
  * Google Workspace AI-transfer policy of the default provider sign-in.
  */
 googleAiTransfer?: GoogleAiTransferPolicyState,

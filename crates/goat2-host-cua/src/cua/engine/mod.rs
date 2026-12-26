@@ -125,6 +125,7 @@ mod expected_change;
 mod final_frame;
 mod find_text;
 mod foreground_mark;
+mod foreign_input;
 mod gate;
 mod guards;
 mod hover;
@@ -273,7 +274,18 @@ pub trait ApprovalDesk: Send + Sync {
     async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
         self.full_access(thread).await && self.person_started(thread, run).await
     }
-    /// Live provenance check for `thread`'s currently active run (used by live preview frames and
+    /// Whether `thread`'s `run` may use `app` without the per-app card (owner 2026-12-26: always in full
+    /// access, whoever started the run). Only the per-app card asks this; foreground control and
+    /// everything else full access lifts stays with [Self::full_access_run].
+    async fn full_access_app_run(&self, thread: &ThreadId, run: &RunId, _app: &str) -> bool {
+        self.full_access_run(thread, run).await
+    }
+    /// Live [Self::full_access_app_run] for `thread`'s currently active run and the app a live preview
+    /// or live control shows. `None` as in [Self::active_run_full_access].
+    async fn active_run_full_access_app(&self, thread: &ThreadId, _app: &str) -> Option<bool> {
+        self.active_run_full_access(thread).await
+    }
+    /// Live [Self::full_access_run] for `thread`'s currently active run (used by live preview frames and
     /// live view control so an unauthorized mid-run steer or run switch revokes access immediately
     /// without waiting for another app call). `None` falls back to the engine's cached flag (mock
     /// test desks only).
@@ -510,6 +522,7 @@ struct Inner {
     /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
     /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,
+    foreign: foreign_input::ForeignInputs,
     /// The engine's slot, here so dropping a target ends its hold.
     foreground_mark: foreground_mark::ForegroundSlot,
     /// Set while the silent-freeze recovery raises a window: that raise is no foreground hold.
@@ -773,6 +786,8 @@ pub struct CuaAppEngine {
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// The system clipboard's change counter (same-cell paste ownership).
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
+    /// Seconds since the last hardware key press, click or scroll, or None where it is not known.
+    person_idle: fn() -> Option<f64>,
     /// Presses closed menu items through the macOS helper.
     closed_menu: Arc<dyn closed_menu::ClosedMenuRpc>,
     /// Moves the held window through the macOS helper, and what it moved.

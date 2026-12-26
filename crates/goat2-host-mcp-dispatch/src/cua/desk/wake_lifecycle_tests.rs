@@ -128,6 +128,7 @@ mod wake_lifecycle {
                         request_hash: None,
                         target_boundary: None,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 )
@@ -378,8 +379,8 @@ mod wake_lifecycle {
         .await
         .unwrap();
         assert!(
-            matches!(apps, crate::api::SurfaceResult::NeedsHuman { .. }),
-            "apps still need the person in the answered run, got {apps:?}"
+            granted(&apps),
+            "apps need no card in full access (owner 2026-12-26), got {apps:?}"
         );
     }
 

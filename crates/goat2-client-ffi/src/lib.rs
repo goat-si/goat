@@ -41,6 +41,8 @@ mod external_jobs_ffi;
 mod fleet_ffi;
 pub mod inbox_requests_ffi;
 mod indexes;
+pub mod quoted_reply_ffi;
+pub use quoted_reply_ffi::*;
 pub mod inline_marks_ffi;
 pub use inline_marks_ffi::*;
 pub mod internal_delivery_ffi;

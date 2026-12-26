@@ -433,6 +433,19 @@ export function TerminalViewport(props: TerminalViewportProps) {
   return <TerminalSessionViewport key={sessionKey} {...props} />;
 }
 
+function releaseHiddenTerminalWebGL(mount: HTMLElement, stillHidden: () => boolean): void {
+  // Audit #4 P1: release WebGL2 context & 2048x2048 glyph atlas while drawer is hidden/closed.
+  // Kept at module scope (not inside a React component) so React Compiler compiles cleanly
+  // while preserving the lazy presentation chunk split for webglRenderer.
+  void import("~/terminal/ghostty/webglRenderer")
+    .then((m) => {
+      if (stillHidden()) {
+        m.releaseTerminalWebGL(mount);
+      }
+    })
+    .catch(() => {});
+}
+
 function TerminalSessionViewport({
   advancedTypography,
   threadRef,
@@ -620,6 +633,10 @@ function TerminalSessionViewport({
     visibleRef.current = visible;
     hiddenSinceRef.current = visible ? null : (hiddenSinceRef.current ?? Date.now());
     terminalRef.current?.setVisible(visible);
+    if (!visible && terminalRef.current !== null && containerRef.current !== null) {
+      const mount = containerRef.current;
+      releaseHiddenTerminalWebGL(mount, () => !visibleRef.current && containerRef.current === mount);
+    }
     // A request made while this viewport was hidden could not focus it.
     if (visible) consumePendingTerminalFocus(threadRef, terminalId);
   }, [terminalId, threadRef, visible]);
@@ -670,6 +687,9 @@ function TerminalSessionViewport({
         return null;
       }
       terminal.setVisible(visibleRef.current);
+      if (!visibleRef.current) {
+        releaseHiddenTerminalWebGL(mount, () => !visibleRef.current && containerRef.current === mount);
+      }
       // Re-read theme changes during WASM loading, before the observer was installed.
       terminal.setTheme(terminalThemeFromApp(mount));
       setupTerminal = terminal;

@@ -541,6 +541,12 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         clientKey: String,
         mode: String?
     ) async throws {
+        try await goatBotSend(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode, quote: nil)
+    }
+
+    public func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Message text cannot be empty.")
@@ -604,6 +610,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             expectedPoolOwner: confirmed.expectedPoolOwner,
             uploadedAttachments: uploadedWire,
             botTarget: botTarget,
+            quote: quote,
             // Another bot starts its own turn, so there is nothing to steer.
             mode: botTarget == nil ? mode ?? "followup" : "followup",
             remoteMachineForThread: { rawThreadID in
@@ -624,11 +631,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             }
         )
 
-        _ = try await performCanonicalRPC(
-            environmentID: confirmed.transportEnvironmentID,
-            method: "send_input",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: requestID
+        _ = try await sendInput(
+            LiveGoatCoreClientProjections.encodeJSON(payload), requestID: requestID, environmentID: confirmed.transportEnvironmentID
         )
         GoatBotPendingSendTargetBridge.shared.remove(clientKey: requestID)
         if !trimmedKey.isEmpty {
@@ -646,6 +650,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         expectedPoolOwner: [String: Any]?,
         uploadedAttachments: [[String: Any]],
         botTarget: GoatBotComposerTarget?,
+        quote: GoatQuotedMessage? = nil,
         mode: String = "followup",
         remoteMachineForThread: (String) -> ComposerContextWireMachine? = { _ in nil }
     ) -> [String: Any] {
@@ -672,6 +677,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         if !records.isEmpty {
             payload["contextRecords"] = records
         }
+        payload["quotedMessage"] = quote?.wireObject
         return payload
     }
 

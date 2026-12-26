@@ -235,6 +235,14 @@ pub trait CuaProvenanceHost: Send + Sync {
         thread_id: &ThreadId,
         input_id: &InputId,
     ) -> Option<DispatchedSender>;
+    /// Who launched `thread_id` from another machine, when that machine vouched for the launching
+    /// run (`remote_dispatch.inside_origin/1`).
+    fn vouched_remote_launcher(&self, thread_id: &ThreadId) -> Option<ThreadId>;
+    /// Whether that machine vouched for the agent input with `key` on `thread_id`: its launch message, or
+    /// one message the launcher sent later.
+    fn vouched_remote_input(&self, thread_id: &ThreadId, key: &str) -> bool;
+    /// The finished runs known to have no outsider behind them.
+    fn clean_runs(&self) -> &super::CleanRuns;
 }
 
 struct RunAncestry {
@@ -391,7 +399,7 @@ fn parse_parent_run_from_item_id(by_item_id: &str) -> Option<RunId> {
     (!run_id.is_empty()).then(|| RunId::new(run_id.to_owned()))
 }
 
-fn resolve_durable_creation_sender_run(
+pub(super) fn resolve_durable_creation_sender_run(
     store: &dyn ThreadStore,
     thread_id: &ThreadId,
     dep: &DispatchedInputRef,

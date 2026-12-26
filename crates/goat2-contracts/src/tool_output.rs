@@ -667,6 +667,9 @@ fn read_screen_run_meta(value: Option<&Value>) -> Option<Value> {
     if let Some(duration) = non_negative_integer(obj.get("durationMs")) {
         out.insert("durationMs".into(), duration);
     }
+    if let Some(waited) = non_negative_integer(obj.get("waitedMs")) {
+        out.insert("waitedMs".into(), waited);
+    }
     if let Some(Value::Array(steps)) = obj.get("steps") {
         let kept: Vec<Value> = steps
             .iter()

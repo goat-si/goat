@@ -282,6 +282,11 @@ impl CuaAppEngine {
         let mut planned = Vec::with_capacity(calls.len());
         for (_, method, raw) in calls {
             let args = step_args(raw);
+            // On its own, the call is refused with the reason.
+            inner
+                .foreign
+                .check(&first_ctx.thread, bound, "run_steps", &args)
+                .ok()?;
             let token = args
                 .get("elementRef")
                 .and_then(Value::as_object)

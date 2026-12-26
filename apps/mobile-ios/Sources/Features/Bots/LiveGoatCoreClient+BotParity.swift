@@ -355,6 +355,13 @@ extension MobileBotForwarding {
             botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode
         )
     }
+    public func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws {
+        try await mobileLiveClient(self).goatBotSend(
+            botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode, quote: quote
+        )
+    }
     public func goatBotCanReach(botID: String, chatID: String) async -> Bool {
         guard let live = try? await mobileLiveClient(self) else { return false }
         return await live.goatBotCanReach(botID: botID, chatID: chatID)

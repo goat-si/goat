@@ -371,8 +371,9 @@ extension LiveGoatCoreClient {
                 } else {
                     dispatchPayload = rec.payloadJSON
                 }
-
-                let rpcJSON = rec.kind == .offlineApproval
+                let rpcJSON = method == "send_input"
+                    ? try await sendInput(dispatchPayload, requestID: rec.clientRequestID, environmentID: envID)
+                    : rec.kind == .offlineApproval
                     ? try await performCanonicalRPCWithStructuredError(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
                     : try await performCanonicalRPC(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
                 do { try bridge.ackOutboxDelivered(clientRequestID: rec.clientRequestID) } catch { _ = try? bridge.cancelOutbox(entryID: rec.entryID) }

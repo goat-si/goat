@@ -148,6 +148,10 @@ pub struct PassThroughGuidance {
     pub recovery_action: RecoveryAction,
 }
 
+const WINDOW_NOT_KEY: &str = "Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
+/// An open sheet or panel keeps the key focus on macOS, whatever is brought to the front.
+const WINDOW_NOT_KEY_MACOS: &str = "If a sheet, dialog or Open/Save panel of this app is open, it holds the keyboard and bringToFront() cannot change that: call await app.observe(), then finish or cancel it with its own controls. Otherwise: Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
+
 /// Host-cataloged static hint, playbook slug, and safe fallback guidance for Tier 2 refusals.
 /// Never returns `RecoveryAction::Stop` or `RecoveryAction::AskUser` for Tier 2 codes.
 pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
@@ -156,7 +160,11 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         // this same code), so the recovery brings the app forward or moves to another window.
         "window_not_key" | "focused_window_mismatch" => PassThroughGuidance {
             reason: "Target window is not the app's key window; nothing was sent.",
-            next_step: "Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.",
+            next_step: if cfg!(target_os = "macos") {
+                WINDOW_NOT_KEY_MACOS
+            } else {
+                WINDOW_NOT_KEY
+            },
             next_call: Some("await app.bringToFront()"),
             playbook: Some("multi-window-appkit"),
             recovery_action: RecoveryAction::UseDifferentTool,
@@ -240,8 +248,16 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
-        "background_unavailable"
-        | "background_occluded"
+        // Also the driver's answer to app.menu and a right click, so no step here may lead back to them from the
+        // background. bringToFront cannot help while a sheet holds the keyboard of its parent window.
+        "background_unavailable" => PassThroughGuidance {
+            reason: "Background delivery was refused for this control or window state; nothing was sent.",
+            next_step: "Do not repeat the refused step from the background; that includes app.menu(...) and app.rightClick(...). Observe first. If a file panel or sheet is open, finish or dismiss it before anything else: app.bringToFront() cannot make the parent window key while it is open. Otherwise use an element number, setValue or another control of the window, or call await app.bringToFront(), retry the step once, then await app.endForeground(). If app.menu(...) is still refused in front, the item is most likely switched off (set up the selection or mode it needs) or the app has no such menu (use the window's own control).",
+            next_call: Some("await app.observe()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "background_occluded"
         | "target_occluded"
         | "titlebar_would_raise_window"
         | "sheet_or_modal_on_target_window"

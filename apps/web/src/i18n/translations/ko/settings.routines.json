@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "의존 단계, 병렬 제한, 제로 토큰 사전 검사로 다중 봇 워크플로를 조율합니다.",
   "settings.routines.team.title": "팀 루틴",
   "settings.routines.team.unavailable": "이 호스트에서는 팀 루틴 목록을 사용할 수 없습니다.",
+  "settings.routines.team.validationBotUnavailable": "한 단계의 봇을 지금 사용할 수 없어요. 다른 봇을 고르거나 다시 나타날 때까지 기다려 주세요.",
   "settings.routines.team.validationCycle": "단계 의존 관계에 순환이 있을 수 없습니다.",
   "settings.routines.team.validationDuplicateStep": "단계 ID는 중복될 수 없습니다.",
   "settings.routines.team.validationNameRequired": "팀 루틴 이름을 입력하세요.",

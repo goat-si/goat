@@ -1,21 +1,20 @@
 // @vitest-environment jsdom
 // Red-first unit tests for the cohesive monochrome SVG chrome icon & chip system across Web Bot Sidebar,
-// ConnectHub, BotInspector (Suggested / Tasks / Routines / Computers), and BotLibrary (file-type SVGs + Memory card).
+// BotInspector (Suggested / Tasks / Routines / Computers), and BotLibrary (file-type SVGs + Memory card).
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatAttachment, FleetMachine, FleetSnapshot, LogLine } from "@goat2/contracts-rs";
 import { item, line } from "../host/fakeHost.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 import type { RoutineEntry, RoutinesStorePort } from "../settings/routines/types.ts";
 import { BotLibraryView } from "../slot-features/bot-inspector/BotLibrary.tsx";
-import { BotOverviewComputers } from "./BotOverviewComputers.tsx";
+import { BotOverviewComputers } from "../slot-features/bot-inspector/BotOverviewComputers.tsx";
 import { BotOverviewRoutines } from "../slot-features/bot-inspector/BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "../slot-features/bot-inspector/BotOverviewTasks.tsx";
-import { ConnectHub } from "./ConnectHub.tsx";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
-import { slackStatusStore, type ChannelsHubState } from "./connectStatus.ts";
+import { slackStatusStore } from "../slot-features/bot-inspector/connectStatus.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -119,63 +118,15 @@ function msgLine(seq: number, at: string, attachments: ChatAttachment[]): LogLin
   } as never);
 }
 
-describe("Web Bot Sidebar & ConnectHub SVG chrome chips", () => {
-  it("renders compact SVG status chips for Working and Needs you roster rows while keeping text labels", async () => {
+describe("Bot Home row states", () => {
+  it("leads the preview with Working or Needs you in words, without an icon or a second dot", async () => {
     setUpDom();
     const { container } = await mountBotHome();
-
-    const workingChip = container.querySelector<HTMLElement>('[data-bot-row="ci"] [data-chrome-chip="bot-working"]');
-    expect(workingChip).not.toBeNull();
-    expect(workingChip?.textContent).toBe("Working");
-    const workingSvg = workingChip?.querySelector("svg");
-    expect(workingSvg).not.toBeNull();
-    expect(workingSvg?.getAttribute("aria-hidden")).toBe("true");
-
-    const needsChip = container.querySelector<HTMLElement>('[data-bot-row="reviewer"] [data-chrome-chip="bot-needs-you"]');
-    expect(needsChip).not.toBeNull();
-    expect(needsChip?.textContent).toBe("Needs you");
-    expect(needsChip?.querySelector("[data-bot-needs-you-dot]")).not.toBeNull();
-  });
-
-  it("renders ConnectHub bespoke computer/channel SVG icons and neutral status count chips", () => {
-    const host = renderNode(
-      createElement(ConnectHub, {
-        computers: { kind: "ready", online: 22, total: 24 },
-        slack: { kind: "ready", status: "connected" },
-        onOpenComputers: vi.fn(),
-        onOpenChannels: vi.fn(),
-      }),
-    );
-
-    const compIcon = host.querySelector<SVGElement>('[data-connect-hub-line="computers"] [data-chrome-icon="computer"] svg');
-    const chanIcon = host.querySelector<SVGElement>('[data-connect-hub-line="channels"] [data-chrome-icon="channel"] svg');
-    expect(compIcon).not.toBeNull();
-    expect(chanIcon).not.toBeNull();
-    expect(compIcon?.getAttribute("aria-hidden")).toBe("true");
-    expect(chanIcon?.getAttribute("aria-hidden")).toBe("true");
-
-    const compChip = host.querySelector<HTMLElement>('[data-connect-hub-line="computers"] [data-chrome-chip="hub-status"]');
-    const chanChip = host.querySelector<HTMLElement>('[data-connect-hub-line="channels"] [data-chrome-chip="hub-status"]');
-    expect(compChip).not.toBeNull();
-    expect(chanChip).not.toBeNull();
-    expect(compChip?.textContent).toContain("22 of 24 online");
-    expect(chanChip?.textContent).toContain("Slack connected");
-  });
-
-  it("shortens the channel count to fit the line and keeps the whole sentence in the accessible name", async () => {
-    const ready = { kind: "ready", totalCount: 2, status: "connected" } as const;
-    const lineFor = (channels: ChannelsHubState, locale: "en" | "ko") => {
-      const host = renderNode(createElement(ConnectHub, { computers: { kind: "ready", online: 1, total: 1 }, slack: { kind: "ready", status: "connected" }, channels, onOpenComputers: vi.fn(), onOpenChannels: vi.fn() }), locale);
-      const line = host.querySelector('[data-connect-hub-line="channels"]');
-      return [line?.querySelector("[data-connect-hub-status]")?.textContent, line?.getAttribute("aria-label")];
-    };
-    const two: ChannelsHubState = { ...ready, connectedCount: 2, connectedPlatforms: ["slack", "telegram"] };
-    const one: ChannelsHubState = { ...ready, connectedCount: 1, connectedPlatforms: ["telegram"] };
-    expect(lineFor(two, "en")).toEqual(["2 connected", "Channels, 2 channels connected. Open Channels settings"]);
-    expect(lineFor(one, "en")).toEqual(["1 connected", "Channels, Telegram connected. Open Channels settings"]);
-    await loadWebLocale("ko");
-    expect(lineFor(two, "ko")).toEqual(["2개 연결됨", "채널, 채널 2개 연결됨. 채널 설정 열기"]);
-    expect(lineFor(one, "ko")).toEqual(["1개 연결됨", "채널, Telegram 연결됨. 채널 설정 열기"]);
+    const line = (id: string) => container.querySelector<HTMLElement>(`[data-bot-row="${id}"] .bh-row-line`)!;
+    expect(line("ci").textContent).toBe("Working · 3/5 checks passing");
+    expect(line("reviewer").textContent).toBe("Needs you · Your call on #7712");
+    expect(line("ci").parentElement!.querySelector("svg, [data-bot-unread]")).toBeNull();
+    expect(line("reviewer").parentElement!.querySelector("svg, [data-bot-unread]")).toBeNull();
   });
 });
 

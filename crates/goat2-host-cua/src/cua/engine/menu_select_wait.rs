@@ -387,6 +387,9 @@ impl CuaAppEngine {
             .bound
             .get(&key)
             .ok_or_else(super::errors_redaction::not_bound)?;
+        inner
+            .foreign
+            .check(&ctx.thread, bound, "select_text", args_map)?;
         crate::cua::desktop::browser_surface::guard(bound, "select_text", args_map, &resolve)?;
         let forwarded =
             crate::cua::desktop::selection_extras::select_text_args(args_map, bound, resolve)

@@ -12,6 +12,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.core.rpc.LoggedQuotes
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -251,6 +252,7 @@ internal object ThreadLogFactsStore {
     /** Adds the facts in [lines] and returns every known delivery of that thread. */
     fun record(rawThreadId: String?, lines: Iterable<JSONObject>): Map<String, ThreadInputDelivery> {
         lines.forEach(AcceptedRequestIds::record)
+        lines.forEach(LoggedQuotes::record)
         val fresh = lines.mapNotNull(ThreadLogFacts::of)
         val key = rawThreadId?.trim()?.ifEmpty { null } ?: fresh.firstNotNullOfOrNull { fact -> fact.runId?.let(threadByRunId::get) }
         if (key != null) entries.computeIfAbsent(key) { Entry() }.let { entry -> synchronized(entry) { lines.forEach(entry::noteOutcome) } }

@@ -22,4 +22,9 @@ issuer?: string, scopes: Array<string>, client?: McpOAuthClientKind,
 /**
  * When the current access token expires (Unix ms), if the server said.
  */
-expiresAtMs?: number, updatedAtMs?: number, error?: McpOAuthErrorCode, };
+expiresAtMs?: number, updatedAtMs?: number,
+/**
+ * Why the stored session stopped working, or how the last sign-in ended when it did not
+ * finish (`access_denied` when the person declined it). A new sign-in clears it.
+ */
+error?: McpOAuthErrorCode, };
