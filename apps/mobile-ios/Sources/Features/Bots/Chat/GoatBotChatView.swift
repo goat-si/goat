@@ -12,12 +12,10 @@ public struct GoatBotChatView: View {
     /// True while a modal sheet (such as Bot Home) covers this chat; pauses reading without ending the visit.
     let isCoveredBySheet: Bool
     @State private var feedWidth: CGFloat = 390
-    /// The briefing's, approvals', questions' and proposals' own heights, measured; each caps its scroll so it never takes more than it needs.
+    /// The briefing's own height, measured, so its scroll never takes more than it needs.
     @State private var briefingHeight: CGFloat = 0
-    @State private var approvalsHeight: CGFloat = 0
-    @State private var personRequestsHeight: CGFloat = 0
-    @State private var questionsHeight: CGFloat = 0
-    @State private var proposalsHeight: CGFloat = 0
+    /// The live column's height, which bounds the cards above the composer (`GoatBotDockBudget`).
+    @State private var columnHeight: CGFloat = 0
     @State private var isFindOpen = false
     @State private var findViewModel = ConversationFindViewModel()
     @State var findRevealTargetID: String?
@@ -180,9 +178,9 @@ public struct GoatBotChatView: View {
     /// with KeyboardAvoidingView (GoatBotScreen.tsx:282-289, 949-954), pins the briefing above the feed at its own
     /// height (up to three items until Show all, MobileProactiveBriefingCard.tsx:98), shows approvals in the feed, and
     /// lets the feed (`flex: 1`) shrink to nothing. Here only the header, chat tabs and composer keep their height;
-    /// the feed gives way first, then the briefing and the approvals (RN's 240 pt cap, ChildThreadApprovals.tsx:117)
-    /// share what is left, each never taller than itself. RN needs no such give because its header and chat tabs sit in
-    /// the native navigation bar, while here they take about 100 pt of the screen (a Native look deviation).
+    /// the feed gives way first, then the briefing and the cards above the composer, which share one scroll of at most
+    /// `GoatBotDockBudget` of the column, so the feed never shrinks to nothing. RN needs no such give because its header
+    /// and chat tabs sit in the native navigation bar, while here they take about 100 pt of the screen (a Native look deviation).
     private var liveColumn: some View {
         VStack(spacing: 0) {
             chromeTop
@@ -218,42 +216,15 @@ public struct GoatBotChatView: View {
             if let banner = viewModel.banner {
                 bannerView(banner)
             }
-            if !viewModel.approvals.isEmpty {
-                ScrollView(.vertical) {
-                    approvalCards
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { approvalsHeight = $0 }
+            if hasDockCards {
+                GoatBotSharedDock(columnHeight: columnHeight) {
+                    if !viewModel.approvals.isEmpty { approvalCards }
+                    // Inside the shared scroll, so it does not scroll on its own.
+                    GoatBotChildApprovalsStack(viewModel: viewModel, staticLayout: true)
+                    if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: false) }
+                    if !viewModel.personRequests.isEmpty { GoatBotPersonRequestCardsStack(viewModel: viewModel) }
+                    if !viewModel.standaloneProposals.isEmpty { GoatBotProposalCardsStack(viewModel: viewModel) }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight, approvalsHeight > 0 ? approvalsHeight : .infinity))
-                .layoutPriority(1)
-            }
-            GoatBotChildApprovalsStack(viewModel: viewModel)
-            if !viewModel.questions.isEmpty {
-                ScrollView(.vertical) {
-                    GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: false)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { questionsHeight = $0 }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight + 80, questionsHeight > 0 ? questionsHeight : .infinity))
-                .layoutPriority(1)
-            }
-            if !viewModel.personRequests.isEmpty {
-                ScrollView(.vertical) {
-                    GoatBotPersonRequestCardsStack(viewModel: viewModel)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { personRequestsHeight = $0 }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight + 80, personRequestsHeight > 0 ? personRequestsHeight : .infinity))
-                .layoutPriority(1)
-            }
-            if !viewModel.standaloneProposals.isEmpty {
-                ScrollView(.vertical) {
-                    GoatBotProposalCardsStack(viewModel: viewModel)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { proposalsHeight = $0 }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight + 80, proposalsHeight > 0 ? proposalsHeight : .infinity))
-                .layoutPriority(1)
             }
             if viewModel.showsChatChrome {
                 GoatBotStopNotice(viewModel: viewModel)
@@ -267,6 +238,12 @@ public struct GoatBotChatView: View {
                     }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { columnHeight = $0 }
+    }
+
+    private var hasDockCards: Bool {
+        !viewModel.approvals.isEmpty || !viewModel.parity.live.childApprovals.isEmpty || !viewModel.questions.isEmpty
+            || !viewModel.personRequests.isEmpty || !viewModel.standaloneProposals.isEmpty
     }
 
     /// Headless renders: one stack, nothing scrolls.

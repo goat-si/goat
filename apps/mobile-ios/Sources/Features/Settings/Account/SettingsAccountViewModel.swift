@@ -40,6 +40,8 @@ public struct SettingsWebSessionsPresentation: Equatable, Sendable {
     public var showsRevokeAll: Bool
     public var revokeAllLabel: String
     public var rows: [SettingsWebSessionRow]
+    /// The Revoke all question on screen.
+    public var confirm: SettingsConfirm?
     public init(intro: String, empty: String?, error: String?, notice: String?, pendingNotice: String?, liveAlert: SettingsWebSessionLiveAlert? = nil, showsRevokeAll: Bool, revokeAllLabel: String, rows: [SettingsWebSessionRow]) {
         self.intro = intro
         self.empty = empty
@@ -555,6 +557,25 @@ public final class SettingsAccountViewModel {
         } catch {
             webError = SettingsHostErrorText.message(error, fallback: "Could not revoke web session.")
         }
+    }
+
+    /// Revoke all asks first: it signs out every temporary web session at once.
+    public func requestRevokeAllWebSessions() {
+        guard revokingSessionID == nil, !revokingAll, webSessions?.showsRevokeAll == true else { return }
+        webSessions?.confirm = SettingsConfirm(
+            title: GoatL10n.sourceText("Revoke all web sessions?"),
+            message: GoatL10n.sourceText("Every temporary web session approved from this phone signs out now."),
+            confirmTitle: GoatL10n.sourceText("Revoke all"),
+            cancelTitle: GoatL10n.sourceText("Cancel"),
+            isDestructive: true
+        )
+    }
+
+    public func cancelRevokeAllWebSessions() { publishSideData() }
+
+    /// Runs after the alert closed, which clears the shown question first.
+    public func confirmRevokeAllWebSessions(_ prompt: SettingsConfirm) async {
+        await revokeAllWebSessions()
     }
 
     public func revokeAllWebSessions() async {

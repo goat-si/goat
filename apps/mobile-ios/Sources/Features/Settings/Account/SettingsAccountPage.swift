@@ -275,7 +275,7 @@ public struct SettingsAccountPage: View {
                         if let notice = web.notice { Text(SettingsAccountErrorCopy.display(notice, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.foreground.color) }
                         if let pending = web.pendingNotice { Text(pending).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
                         if web.showsRevokeAll {
-                            Button(web.revokeAllLabel) { Task { await model.revokeAllWebSessions() } }
+                            Button(web.revokeAllLabel) { model.requestRevokeAllWebSessions() }
                                 .foregroundStyle(palette.danger.color)
                         }
                         ForEach(web.rows) { row in
@@ -419,6 +419,14 @@ public struct SettingsAccountPage: View {
         .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented, presenting: model.meshDevices?.confirm) { prompt in
             Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelMeshRevoke() }
             Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmMeshRevoke(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
+        }
+        .alert(model.webSessions?.confirm?.title ?? "", isPresented: Binding(
+            get: { model.webSessions?.confirm != nil }, set: { if !$0 { model.cancelRevokeAllWebSessions() } }
+        ), presenting: model.webSessions?.confirm) { prompt in
+            Button(localizedAlertTitle(prompt.cancelTitle, fallback: .actionCancel), role: .cancel) { model.cancelRevokeAllWebSessions() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRevokeAllWebSessions(prompt) } }
         } message: { prompt in
             Text(prompt.message)
         }

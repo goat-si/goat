@@ -25,10 +25,11 @@ final class ThreadChromeLogicTests: XCTestCase {
 
     // MARK: - Header items
 
+    /// The width the cluster as drawn leaves (ThreadHeaderCompactBudget), no longer 56 pt per action.
     func testCompactTitleLeavesSpaceForBackAndFourActions() {
         let width = ThreadHeaderLayout.titleWidth(usableWidth: 390, actions: 4)
-        XCTAssertGreaterThanOrEqual(width, 60)
-        XCTAssertLessThanOrEqual(width + 224 + 44 + 32, 390)
+        XCTAssertGreaterThanOrEqual(width, ThreadHeaderCompactBudget.minTitleWidth)
+        XCTAssertLessThanOrEqual(width + ThreadHeaderCompactBudget.clusterWidth(slots: 4) + 44 + 32 + 16, 390)
         XCTAssertGreaterThan(ThreadHeaderLayout.titleWidth(usableWidth: 390, actions: 2), width)
         XCTAssertEqual(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectLabel: "goat", machineName: "studio"), "goat · studio")
     }

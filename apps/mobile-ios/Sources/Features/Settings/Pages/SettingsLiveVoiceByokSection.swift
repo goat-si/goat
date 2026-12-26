@@ -98,6 +98,14 @@ public struct SettingsLiveVoiceByokSection: View {
         .onDisappear {
             model.clearSensitiveDrafts()
         }
+        .alert(model.removeKeyConfirm?.title ?? "", isPresented: Binding(
+            get: { model.removeKeyConfirm != nil }, set: { if !$0 { model.cancelRemoveKey() } }
+        ), presenting: model.removeKeyConfirm) { prompt in
+            Button(prompt.cancelTitle, role: .cancel) { model.cancelRemoveKey() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRemoveKey(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
+        }
     }
 
     private var routingRow: some View {
@@ -183,7 +191,7 @@ public struct SettingsLiveVoiceByokSection: View {
 
                     if entry.hasStoredKey {
                         Button(GoatL10n.sourceText("Remove", locale: effectiveLocale), role: .destructive) {
-                            Task { await model.removeKey(for: entry.provider) }
+                            model.requestRemoveKey(for: entry.provider, locale: effectiveLocale)
                         }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.danger.color)

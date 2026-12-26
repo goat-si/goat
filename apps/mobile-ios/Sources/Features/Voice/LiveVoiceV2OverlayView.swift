@@ -159,6 +159,7 @@ public struct LiveVoiceV2OverlayView: View {
     private let onAskAgain: (() -> Void)?
 
     @State private var showByokSettings = false
+    @State private var transcriptFollow = LiveVoiceTranscriptFollow()
 
     public init(
         controller: LiveVoiceV2SessionController,
@@ -217,8 +218,17 @@ public struct LiveVoiceV2OverlayView: View {
                     .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
                     .padding(.vertical, 20)
                 }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    LiveVoiceTranscriptFollow.isAtBottom(contentHeight: geometry.contentSize.height, visibleMaxY: geometry.visibleRect.maxY)
+                } action: { _, atBottom in
+                    transcriptFollow.observe(atBottom: atBottom)
+                }
+                .onScrollPhaseChange { _, phase in
+                    transcriptFollow.userScrollChanged(isScrolling: phase == .interacting || phase == .decelerating)
+                }
                 .onChange(of: controller.transcriptSegments.last?.text) { _, _ in
-                    if let lastID = controller.transcriptSegments.last?.id {
+                    // Someone who scrolled up to reread keeps their place.
+                    if transcriptFollow.follows, let lastID = controller.transcriptSegments.last?.id {
                         proxy.scrollTo(lastID, anchor: .bottom)
                     }
                 }
@@ -251,8 +261,17 @@ public struct LiveVoiceV2OverlayView: View {
 
     // MARK: - Header
 
+    /// What the header's × does. During a call it folds the call into its pill, as Minimize does, so only the dock's
+    /// labelled End hangs up. Without a call, or where nothing can hold a minimized call, it closes.
+    enum HeaderClose: Equatable { case minimize, close }
+
+    static func headerClose(isActiveSession: Bool, canMinimize: Bool) -> HeaderClose {
+        isActiveSession && canMinimize ? .minimize : .close
+    }
+
     private var headerBar: some View {
-        HStack(spacing: 12) {
+        let close = Self.headerClose(isActiveSession: controller.phase.isActiveSession, canMinimize: onMinimize != nil)
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(target.shownTitle(locale))
                     .font(GoatTokens.Typography.headerTitle)
@@ -268,19 +287,6 @@ public struct LiveVoiceV2OverlayView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if let onMinimize, controller.phase.isActiveSession {
-                Button {
-                    onMinimize()
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                        .goatMinTouchTarget()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(t("Minimize Live Voice"))
-            }
-
             Button {
                 showByokSettings = true
             } label: {
@@ -293,7 +299,7 @@ public struct LiveVoiceV2OverlayView: View {
             .accessibilityLabel(t("Live Voice provider settings"))
 
             Button {
-                end()
+                if close == .minimize, let onMinimize { onMinimize() } else { end() }
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
@@ -301,7 +307,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(t("Close Live Voice"))
+            .accessibilityLabel(t(close == .minimize ? "Minimize Live Voice" : "Close Live Voice"))
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(minHeight: GoatTokens.Layout.workspaceHeaderHeight)

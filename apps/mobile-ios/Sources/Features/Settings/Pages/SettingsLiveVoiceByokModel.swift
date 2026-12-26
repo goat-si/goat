@@ -21,6 +21,8 @@ public final class SettingsLiveVoiceByokModel {
     public private(set) var editingProvider: LiveVoiceByokProvider?
     public var draftKey: String = ""
     public private(set) var providerErrors: [LiveVoiceByokProvider: String] = [:]
+    /// The Remove question on screen, naming its provider.
+    public private(set) var removeKeyConfirm: SettingsConfirm?
 
     // Optional model override editor state per provider.
     public private(set) var editingModelProvider: LiveVoiceByokProvider?
@@ -180,6 +182,28 @@ public final class SettingsLiveVoiceByokModel {
             guard envGen == envGeneration, selectedEnvironmentID == envID else { return }
             providerErrors[provider] = Self.readableError(error, fallback: GoatL10n.sourceText("Could not save API key."))
         }
+    }
+
+    /// Remove asks first: the computer deletes the saved key only after Remove in the question.
+    public func requestRemoveKey(for provider: LiveVoiceByokProvider, locale: Locale? = nil) {
+        guard !isBusy, let entry = providers.first(where: { $0.provider == provider }), entry.hasStoredKey else { return }
+        removeKeyConfirm = SettingsConfirm(
+            title: GoatL10n.sourceText("Remove the \(entry.label) key?", locale: locale),
+            message: GoatL10n.sourceText("Live Voice stops using it, and the computer deletes it from its secrets vault. You can add it again later.", locale: locale),
+            confirmTitle: GoatL10n.sourceText("Remove", locale: locale),
+            cancelTitle: GoatL10n.sourceText("Cancel", locale: locale),
+            isDestructive: true,
+            targetID: provider.rawValue
+        )
+    }
+
+    public func cancelRemoveKey() { removeKeyConfirm = nil }
+
+    /// Takes the question the alert showed: closing the alert clears the shown one first.
+    public func confirmRemoveKey(_ prompt: SettingsConfirm) async {
+        removeKeyConfirm = nil
+        guard let provider = prompt.targetID.flatMap(LiveVoiceByokProvider.init(rawValue:)) else { return }
+        await removeKey(for: provider)
     }
 
     public func removeKey(for provider: LiveVoiceByokProvider) async {

@@ -135,6 +135,8 @@ public final class ThreadsViewModel {
     public var renameTarget: ThreadSummary?
     public var renameText = ""
     public var deleteTarget: ThreadSummary?
+    /// A running thread whose Stop waits for the person's answer.
+    public var stopTarget: ThreadSummary?
     public var customSnoozeTarget: ThreadSummary?
     public internal(set) var undoNotice: ThreadsUndoNotice?
 

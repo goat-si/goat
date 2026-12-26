@@ -275,3 +275,30 @@ struct LiveVoiceTranscriptView: View {
         }
     }
 }
+
+/// Whether the call's captions keep scrolling to the newest line. Only the person's own scroll decides: scrolling up
+/// stops it and scrolling back to the end starts it again. New lines growing the text never stop it by themselves.
+struct LiveVoiceTranscriptFollow: Equatable {
+    /// How close to the end still counts as at the end.
+    static let tolerance: CGFloat = 32
+
+    private(set) var follows = true
+    private var isUserScrolling = false
+    private var lastAtBottom = true
+
+    static func isAtBottom(contentHeight: CGFloat, visibleMaxY: CGFloat) -> Bool {
+        visibleMaxY >= contentHeight - tolerance
+    }
+
+    /// The scroll view moved or its content changed size.
+    mutating func observe(atBottom: Bool) {
+        lastAtBottom = atBottom
+        if isUserScrolling { follows = atBottom }
+    }
+
+    /// True while a finger drags or flings the captions, false once they rest.
+    mutating func userScrollChanged(isScrolling: Bool) {
+        if !isScrolling, isUserScrolling { follows = lastAtBottom }
+        isUserScrolling = isScrolling
+    }
+}

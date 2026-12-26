@@ -141,6 +141,19 @@ final class Build28ConfirmDialogTests: XCTestCase {
         XCTAssertNil(model.meshDevices?.confirm)
     }
 
+    func testRevokeAllWebSessionsRunsAfterTheAlertClosed() async throws {
+        let (model, service) = await account()
+        XCTAssertEqual(model.webSessions?.showsRevokeAll, true)
+        model.requestRevokeAllWebSessions()
+        let prompt = try XCTUnwrap(model.webSessions?.confirm)
+        XCTAssertEqual(prompt.title, "Revoke all web sessions?")
+        XCTAssertTrue(service.calls.isEmpty, "The first tap only asks")
+        await tap({ await model.confirmRevokeAllWebSessions(prompt) }, thenDismiss: { model.cancelRevokeAllWebSessions() })
+        XCTAssertEqual(service.calls, ["revoke all studio"])
+        XCTAssertEqual(model.webSessions?.rows.count, 0)
+        XCTAssertNil(model.webSessions?.confirm)
+    }
+
     // MARK: - Library
 
     func testDeleteArchivedThreadRunsAfterTheDialogClosed() async throws {
@@ -284,13 +297,16 @@ private final class ConfirmAccount: SettingsAccountServing {
         throw GoatCoreError.rpcFailure(message: "not used")
     }
     func loadWebSessions(machineID: String) async throws -> SettingsWebSessionsState {
-        SettingsWebSessionsState(sessions: [], pendingRevoke: false)
+        SettingsWebSessionsState(sessions: calls.contains("revoke all \(machineID)") ? [] : [
+            SettingsWebSession(id: "web-1", origin: "https://app.goat.example", connected: true),
+        ], pendingRevoke: false)
     }
     func revokeWebSession(machineID: String, sessionID: String) async throws -> SettingsWebSessionRevokeResult {
         throw GoatCoreError.rpcFailure(message: "not used")
     }
     func revokeAllWebSessions(machineID: String) async throws -> SettingsWebSessionRevokeResult {
-        throw GoatCoreError.rpcFailure(message: "not used")
+        calls.append("revoke all \(machineID)")
+        return SettingsWebSessionRevokeResult(pending: false)
     }
     func loadMeshDevices(machineID: String) async throws -> [SettingsMeshDevice] {
         [

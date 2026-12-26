@@ -68,6 +68,14 @@ public struct SettingsHubNodesPage: View {
         #endif
         .navigationTitle(SettingsRouteName.settingsHubNodes.localizedTitle(locale: effectiveLocale))
         .tint(palette.primary.color)
+        .alert(model.removeConfirm?.title ?? "", isPresented: Binding(
+            get: { model.removeConfirm != nil }, set: { if !$0 { model.cancelRemoveNode() } }
+        ), presenting: model.removeConfirm) { prompt in
+            Button(prompt.cancelTitle, role: .cancel) { model.cancelRemoveNode() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { await model.confirmRemoveNode(prompt) } }
+        } message: { prompt in
+            Text(prompt.message)
+        }
         .task { await model.load() }
     }
 
@@ -386,7 +394,7 @@ public struct SettingsHubNodesPage: View {
 
                 if node.removable {
                     Button {
-                        Task { await model.removeNode(node.id) }
+                        model.requestRemoveNode(node.id, locale: effectiveLocale)
                     } label: {
                         SettingsOutlinedPillLabel(title: GoatL10n.string(.actionRemove, locale: effectiveLocale), compact: true)
                     }
