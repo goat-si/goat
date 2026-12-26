@@ -299,7 +299,7 @@ describe("the owner line, App Connections and the way back", () => {
     expect(qa(sidebar, "[data-bot-home-dock]")).toHaveLength(1);
     const dock = sidebar.lastElementChild!;
     expect(dock.matches("footer[data-bot-home-dock]")).toBe(true);
-    expect(qa(container, "[data-app-connections-open]")).toHaveLength(1);
+    expect(qa(dock, "[data-app-connections-open]")).toHaveLength(1);
     expect(qa(dock, "input, button").map((el) => el.getAttribute("aria-label"))).toEqual([
       expect.stringContaining("Open Machines settings"), "Search bots and chats", "App connections", "New bot",
     ]);
