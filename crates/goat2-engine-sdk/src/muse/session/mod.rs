@@ -358,18 +358,23 @@ impl EngineSession for MuseSession {
         }
         inner.lock().config_epoch += 1;
         let config = inner.config_lock.lock().await;
-        match mode::sync_mode(inner, &settings.runtime_mode, &config).await {
-            Ok(()) => {}
-            Err(ModeError::NeedsNewProcess) => {
-                return Err(EngineError::Unsupported(turns::NEEDS_FRESH_HOST.into()));
+        let changed = async {
+            match mode::sync_mode(inner, &settings.runtime_mode, &config).await {
+                Ok(()) => {}
+                Err(ModeError::NeedsNewProcess) => {
+                    return Err(EngineError::Unsupported(turns::NEEDS_FRESH_HOST.into()));
+                }
+                Err(ModeError::Failed(_)) => {
+                    return Err(EngineError::Transport(turns::MODE_NOT_CHANGED.into()));
+                }
             }
-            Err(ModeError::Failed(_)) => {
-                return Err(EngineError::Transport(turns::MODE_NOT_CHANGED.into()));
-            }
+            mode::sync_model(inner, &settings.model_selection, &config)
+                .await
+                .map_err(|_| EngineError::Transport("Muse did not change the model".into()))
         }
-        mode::sync_model(inner, &settings.model_selection, &config)
-            .await
-            .map_err(|_| EngineError::Transport("Muse did not change the model".into()))
+        .await;
+        inner.lock().config_epoch += 1;
+        changed
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {

@@ -23,6 +23,8 @@ const INTERRUPT_CONFIRM: Duration = Duration::from_secs(30);
 
 pub(super) const NEEDS_FRESH_HOST: &str =
     "Entering or leaving full access requires a fresh Muse host";
+const SETTINGS_CHANGED: &str =
+    "The thread's settings changed before the turn started. Send it again.";
 pub(super) const STOPPED_EARLY: &str = "Muse turn was stopped before it started";
 pub(super) const MODE_NOT_CHANGED: &str = "Muse did not change the approval mode";
 
@@ -157,11 +159,12 @@ async fn admit(
     // The turn never runs in a looser mode than the thread's.
     let cancel = start_cancel(inner);
     let config = tokio::select! {
-        config = inner.config_lock.lock() => config,
+        biased;
         () = cancel.cancelled() => return declined(STOPPED_EARLY),
+        config = inner.config_lock.lock() => config,
     };
     if inner.lock().config_epoch != epoch {
-        return declined("The thread's settings changed before the turn started. Send it again.");
+        return declined(SETTINGS_CHANGED);
     }
     if let Err(refused) = apply_mode(inner, settings, &config).await {
         return refused;
@@ -370,13 +373,20 @@ pub(super) async fn start_continuation(
             && !state.starting
             && !state.uncertain
     };
-    if !available(&inner.lock()) {
-        return declined("Muse continuation is no longer available");
-    }
+    let epoch = {
+        let state = inner.lock();
+        if !available(&state) {
+            return declined("Muse continuation is no longer available");
+        }
+        state.config_epoch
+    };
     if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
         return declined("Muse continuation settings do not match");
     }
     let config = inner.config_lock.lock().await;
+    if inner.lock().config_epoch != epoch {
+        return declined(SETTINGS_CHANGED);
+    }
     if let Err(refused) = apply_mode(inner, settings, &config).await {
         return refused;
     }

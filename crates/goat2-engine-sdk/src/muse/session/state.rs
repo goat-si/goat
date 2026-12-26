@@ -104,7 +104,8 @@ pub(super) struct Wake {
 pub(super) struct State {
     /// The mode Muse confirmed.
     pub(super) runtime_mode: RuntimeMode,
-    /// Counts `set_config` calls: a start from before one does not bring older settings back.
+    /// Moves when a `set_config` begins and when it ends. A start that overlaps one cannot tell whose settings
+    /// are newer, so it is declined.
     pub(super) config_epoch: u64,
     /// The last wanted mode needs the other sandbox flag.
     pub(super) needs_new_process: bool,

@@ -212,50 +212,83 @@ async fn no_other_change_gets_between_a_turns_mode_and_the_turn() {
 }
 
 #[tokio::test]
-async fn a_start_never_undoes_a_later_change_and_can_be_stopped_while_it_waits() {
-    // The first change holds the settings while Muse is slow to confirm it.
+async fn a_start_that_overlaps_a_change_never_undoes_it_and_can_be_stopped() {
+    // The change holds the settings while Muse is slow to confirm it.
     let slow = json!({ "delayMs": { "session/setApprovalMode": 1500 } });
     for stop in [false, true] {
         let fixture = Fixture::new(slow.clone());
         let handle = fixture.start(RuntimeMode::Auto).await;
         let loose = settings(RuntimeMode::Auto);
         let strict = settings(RuntimeMode::ApprovalRequired);
-        let first = handle.session.set_config(&strict);
+        let change = handle.session.set_config(&strict);
         let start = async {
             wait_for(&fixture, "session/setApprovalMode").await;
-            handle.session.start_turn(input("go"), &loose).await
+            let began = std::time::Instant::now();
+            let started = handle.session.start_turn(input("go"), &loose).await;
+            (started, began.elapsed())
         };
-        let then = async {
-            wait_for(&fixture, "session/setApprovalMode").await;
-            // The start is in flight and waits for the settings.
-            while !handle.session.has_pending_background_work() {
+        let stopped = async {
+            while stop && !handle.session.has_pending_background_work() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             if stop {
                 handle.session.interrupt("").await.unwrap();
-            } else {
-                handle.session.set_config(&strict).await.unwrap();
             }
         };
-        let began = std::time::Instant::now();
-        let start = async {
-            let started = start.await;
-            (started, began.elapsed())
-        };
-        let (changed, (started, took), ()) = tokio::join!(first, start, then);
+        let (changed, (started, took), ()) = tokio::join!(change, start, stopped);
         changed.unwrap();
         assert!(
             matches!(started, TurnStartResult::Declined { .. }),
             "{started:?}"
         );
         assert!(
-            !stop || took < Duration::from_millis(1200),
+            !stop || took < Duration::from_millis(1000),
             "a stop does not wait: {took:?}"
         );
         assert_eq!(approval_modes(&fixture), ["promptUnmatched"]);
         assert!(fixture.frames("turn/start").is_empty());
         handle.session.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_continuation_that_overlaps_a_change_never_undoes_it() {
+    let fixture = Fixture::new(json!({
+        "delayMs": { "session/setApprovalMode": 500 },
+        "after": { "turn/start": [[completed(), frame("turn/started", json!({ "turnId": "wake" }))]] },
+    }));
+    let mut handle = fixture.start(RuntimeMode::Auto).await;
+    start_turn(&handle, "go", RuntimeMode::Auto).await;
+    let offered = until(&mut handle, |e| {
+        matches!(e, EngineEvent::ContinuationRequested { .. })
+    })
+    .await;
+    let Some(EngineEvent::ContinuationRequested { key, .. }) = offered.last() else {
+        unreachable!()
+    };
+    let loose = settings(RuntimeMode::Auto);
+    let strict = settings(RuntimeMode::ApprovalRequired);
+    let resume = async {
+        wait_for(&fixture, "session/setApprovalMode").await;
+        handle.session.start_continuation(key, vec![], &loose).await
+    };
+    let (changed, resumed) = tokio::join!(handle.session.set_config(&strict), resume);
+    changed.unwrap();
+    assert!(
+        matches!(resumed, TurnStartResult::Declined { .. }),
+        "{resumed:?}"
+    );
+    assert_eq!(approval_modes(&fixture), ["promptUnmatched"]);
+    // The offer stays, and runs in the thread's mode.
+    let again = handle
+        .session
+        .start_continuation(key, vec![], &strict)
+        .await;
+    assert!(
+        matches!(again, TurnStartResult::Accepted { .. }),
+        "{again:?}"
+    );
+    handle.session.shutdown().await;
 }
 
 async fn wait_for(fixture: &Fixture, method: &str) {
