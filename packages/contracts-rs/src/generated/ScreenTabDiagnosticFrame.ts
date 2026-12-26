@@ -3,4 +3,4 @@
 /**
  * The kind of frame the check was about.
  */
-export type ScreenTabDiagnosticFrame = "top" | "same_process" | "cross_process" | "none" | "other";
+export type ScreenTabDiagnosticFrame = "top" | "same_process" | "cross_process" | "none";

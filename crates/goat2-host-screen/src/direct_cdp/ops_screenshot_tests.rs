@@ -245,9 +245,9 @@ fn a_refusal_names_what_kind_of_thing_was_hidden_and_none_of_it() {
     else {
         panic!("{outcome:?}");
     };
-    assert_ne!(
+    assert_eq!(
         told.rule,
-        goat2_contracts::screen_relay::ScreenTabDiagnosticRule::Other
+        goat2_contracts::screen_relay::ScreenTabDiagnosticRule::PageUnreadable
     );
     let clean = unredactable("image_masking", "mask", Some(&collection(json!([]))));
     assert_eq!(clean["diagnostic"]["category"], "none");

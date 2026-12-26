@@ -151,6 +151,8 @@ fn a_word_that_holds_a_hint_is_not_one_and_a_real_one_stays() {
         "주민등록번호",
         "주민센터 인증번호",
         "비밀글 비밀번호",
+        "비밀글",
+        "비밀댓글",
         "카드번호",
         "계좌",
         "인증번호",

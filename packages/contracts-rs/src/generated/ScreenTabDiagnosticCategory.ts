@@ -3,4 +3,4 @@
 /**
  * What had to stay hidden. None: nothing was found, or the page could not be read.
  */
-export type ScreenTabDiagnosticCategory = "sensitive_field" | "secret_text" | "hidden_frame" | "none" | "other";
+export type ScreenTabDiagnosticCategory = "sensitive_field" | "secret_text" | "hidden_frame" | "none";

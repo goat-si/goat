@@ -229,8 +229,6 @@ const PLAIN_WORDS: &[&str] = &[
     "주민센터에서",
     "인증샷",
     "인증샷을",
-    "비밀글",
-    "비밀댓글",
 ];
 /// An instruction not to write a secret into the field. The same patterns as SECRET_ENTRY_WARNING_PATTERN in
 /// packages/secret-redaction/src/sensitiveLabels.ts, whose notes say why it is this narrow.

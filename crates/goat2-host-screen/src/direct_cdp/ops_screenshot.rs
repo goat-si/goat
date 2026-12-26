@@ -159,23 +159,20 @@ const FULL_PAGE_CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_
 /// [capture_frozen] until the page rests. A public page that changes by itself stops when its scripts are
 /// off, except for what the browser still finishes: a smooth scroll, an image that arrives. Every try
 /// checks its own pixels against its own boxes, so waiting never weakens a mask. A picture that does not
-/// come in time is asked for once more, in the same way.
+/// come in time is asked for once more, in the same way, and that try's answer is final.
 async fn capture_at_rest(handle: &TabHandle, full_page: bool) -> Result<(Collected, Value), Value> {
-    let settle_until = || {
-        handle
-            .deadline
-            .min(tokio::time::Instant::now() + SETTLE_BUDGET)
-    };
-    let mut until = settle_until();
+    let until = handle
+        .deadline
+        .min(tokio::time::Instant::now() + SETTLE_BUDGET);
     let mut timed_out = false;
     loop {
         match capture_frozen(handle, full_page).await {
             Err(refusal) if refusal["reason"] == TIMED_OUT && !timed_out => {
                 timed_out = true;
-                until = settle_until();
             }
             Err(refusal)
                 if refusal["reason"] == MOVED
+                    && !timed_out
                     && tokio::time::Instant::now() + SETTLE_PAUSE < until =>
             {
                 tokio::time::sleep(SETTLE_PAUSE).await;

@@ -54,6 +54,11 @@ export interface CaptureChanges {
    * reading: main has not asked for the page yet, so a frame or a closed shadow root may not have been read.
    */
   readonly early: (records: ReadonlyArray<MutationRecord>, reading: boolean) => ReadonlyArray<MutationRecord>;
+  /**
+   * Whether a hidden empty field could take a secret. Its value can be set, copied and cleared in one step of the page,
+   * which leaves no trace, so changes from before the decision are not harmless then.
+   */
+  readonly couldTakeSecret: () => boolean;
   /** Whether changes are held back. A closed shadow root found after them may have hidden what they show. */
   readonly holdsEarly: () => boolean;
   /** Main has decided about this frame: answers the held changes when they must be masked after all, else notes their text. */
@@ -259,6 +264,11 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     }
     return false;
   };
+  /** Text may be drawn as dots only for a few frames: looked at again with every early change. */
+  const lookForDots = (): void => {
+    try { disguised ||= [document, ...knownRoots].some((root) => (root === document || (root as ShadowRoot).host.isConnected) && drawnAsDots(root)); } catch { disguised = true; }
+  };
+  const couldTakeSecret = (): boolean => page.allFields().some((el) => page.hiddenEmptyShown.has(el) && !drawsNothing(el));
   const seeFields = (root: Document | ShadowRoot): void => {
     for (const el of root.querySelectorAll(page.FIELDS)) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el);
   };
@@ -319,7 +329,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     return records;
   };
   return {
-    changed, takenOut, valueIsNoted, hides, note, readAgain,
+    changed, takenOut, valueIsNoted, hides, note, readAgain, couldTakeSecret,
     setHides: () => { hidden = true; },
     seeFields: (root) => {
       seeFields(root);
@@ -334,12 +344,15 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     },
     early: (records, reading) => {
       if (hidden) return [...giveUp(), ...records];
+      lookForDots();
       const matter = records.filter(mattersEarly);
       if (matter.length === 0) return [];
       for (const record of matter) held.push(record);
       // A field may hold a value only until the page's next step.
       try { for (const el of page.allFields()) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el); } catch { return giveUp(); }
       if (reading) lookElsewhere(false);
+      // An element that came and went in one step: how it was drawn is not known.
+      if (matter.some(({ addedNodes }) => [...addedNodes].some((node) => node.nodeType === Node.ELEMENT_NODE && !node.isConnected))) return giveUp();
       if (held.length > MAX_EARLY || disguised || (reading && unread)) return giveUp();
       const before = changed.texts.length;
       if (!note(matter) || changed.texts.slice(before).some((text) => text.maskedByCss === true)) return giveUp();
@@ -350,7 +363,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
       deciding = false;
       const gone = (el: Element): boolean => !el.isConnected || !el.ownerDocument.defaultView || !holdsValueElsewhere(el);
       if (held.length === 0) { hides(); return []; }
-      if (hides() || takenOut.size > MAX_TAKEN_OUT || [...elsewhere].some(gone)) return giveUp();
+      if (hides() || couldTakeSecret() || takenOut.size > MAX_TAKEN_OUT || [...elsewhere].some(gone)) return giveUp();
       // What was shown and is gone again is in no picture: only the text of now counts.
       forget();
       for (const block of [...noted]) if (!block.isConnected) noted.delete(block);

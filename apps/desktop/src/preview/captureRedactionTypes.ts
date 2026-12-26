@@ -72,13 +72,15 @@ export interface FrameVerification {
   readonly masked?: boolean;
   /** Screenshots: the frame masks text or a field whose value it could show elsewhere. Absent counts as true. */
   readonly hides?: boolean;
+  /** Screenshots: a hidden empty field could take a secret for a moment. Absent counts as true. */
+  readonly couldTakeSecret?: boolean;
   /** Screenshots: every text run and shown field the page changed since the masks were first verified, to be judged. */
   readonly changed?: { readonly texts: ReadonlyArray<CollectedText>; readonly fields: ReadonlyArray<CollectedField> };
   /** Screenshots: how many elements that may have shown a shadow root were taken out of the page (helper takeOut). */
   readonly takenOut?: number;
   /**
    * Screenshots: changed holds the text of changes from before main's decision that hid nothing in this frame. How many
-   * elements they took out (helper takeOut(true)). Main masks those changes (helper maskEarly) if another frame hides.
+   * elements they took out (helper takeOut(true)). Main masks those changes (helper maskEarly) if another frame hides or could take a secret.
    */
   readonly early?: number;
   /** Frame devicePixelRatio at verification time. */

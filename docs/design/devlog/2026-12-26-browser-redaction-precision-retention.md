@@ -28,41 +28,47 @@ Baseline: `goat2` @ `9ec4b97e2f`, 2026-12-26. Observed in real Chrome unless mar
 
 - **Early changes are held back, and only released when nothing was hidden** (lane). Dropping the flag would be unsafe: a
   change before the decision can be a copy of a password that is gone by then. The helper notes such changes. They count as
-  harmless only if no field, no text drawn as dots and no other frame hid anything up to the decision, and if the text
-  passes the same check as later changes. Otherwise they are masked as before.
+  harmless only if no field, no text drawn as dots and no other frame was seen hiding anything up to the decision, and if
+  the text passes the same check as later changes. An empty secret field that is not displayed, such as the password of a
+  closed sign-in dialog, is enough to mask them: its value can be set, copied and cleared in one step, which leaves no
+  trace. Otherwise they are masked as before.
 - **What stays strict** (lane): a page that changes while it shows or hides a secret, a page with an iframe of another site
   that changes before it is read, and a closed shadow root found after a change.
 - **Only a plain scale is mapped** (lane). Rotated, skewed, mirrored and 3D iframes stay hidden whole in headless. On the
   desktop they are refused when they hold something to hide.
 - **The instruction exemption needs an empty field** (lane). A person can write a door code there all the same, so a filled
   field is masked. The instruction must name the secret itself: "비밀번호 (공백은 입력하지 마세요)" stays a password label.
-- **The diagnostic is made of fixed words** (coordinator approved the contract change). An unknown word reads as `other` and
-  its text is dropped. The desktop sends the field only to a host whose `host_status` has `screenRelayRefusalDiagnostic`,
-  because an older host refuses a reply with a field it does not know.
+- **The diagnostic is made of fixed words** (coordinator approved the contract change). The lists are closed: a reply with
+  any other word is refused, so a new word needs a new capability. The desktop sends the field only to a host whose
+  `host_status` has `screenRelayRefusalDiagnostic`, because an older host refuses a reply with a field it does not know.
+- **One more try after a timeout, and its answer is final** (brief). A page that moves during that try is not tried again.
 - **Cells that end early keep their screenshots unless they filled a secret** (brief). This includes cells a person stopped.
 - **A saved `.jpg` is encoded by the host from the masked PNG** (lane), so the browser request stays as it was.
 
 ## Verification Proofs
 
-On the branch's working tree before its first commit, Linux, real Chrome.
+Linux, real Chrome.
 
-- Red first: with each fix reverted in place, its tests fail (10 desktop cases, 10 in `goat2-host-screen` and
-  `goat2-host-mcp-dispatch`, 1 in `goat2-thread-store`), and pass with it.
+- Red first: with each fix reverted in place, its tests fail, and pass with it.
+- An independent review of the first commit found two leaks that the baseline did not have. A password that was set, copied
+  and cleared in one step before the decision was shown, and headless showed filled "private comment" fields. Four new
+  desktop cases fail on that commit and pass now. The two Korean words are secret labels again.
 - Desktop: password fields in scaled, zoomed and nested scaled iframes are covered to the last pixel. Rotated and mirrored
   ones are refused. On the baseline a part of the field showed in the five scaled cases, and the other two were accepted.
 - Headless: the same scaled cases, five other transforms that stay hidden whole, and clean canvas pages without any mask.
-- `cargo test -p goat2-host-screen`: 1251 passed, 0 failed, 1 ignored.
-- `goat2-contracts` (`generated`, `p3s_screen_relay`, `pr_card_state`, `dev_import`): 26 passed.
 
 NOT RUN: macOS and Windows, a packaged desktop app, the other `goat2-contracts` tests, the full `goat2-host` suite.
 The pull request lists the results on its final commit.
 
 ## Open Gaps
 
+- A page with a closed sign-in dialog that changes at every frame is still refused on the desktop, as on the baseline.
+- Text that is drawn as dots only within one step of the page, by a class or a style, is not noticed. It was never painted
+  that way.
 - A page with an iframe of another site that changes text before it is read is still masked and then refused if it keeps
   changing. Nothing tells whether that iframe held a secret at the time.
 - A slotted iframe whose slot is in a closed shadow root is not mapped on the desktop: refused if it holds something.
 - Desktop label rules do not know "card number" or the plural "passwords" by themselves. This is older than this change.
   Card digits are still found by their check sum. Next step: extend `SENSITIVE_FIELD_LABEL_PATTERN` in its own change.
-- Two cases in `BrowserSession.test.ts` are cancelled on Linux, on the baseline too.
+- Two cases in `BrowserSession.test.ts` were cancelled in some Linux runs, on the baseline too.
 - The tool descriptions for agents still name only `.png` for `screenshot({path})`.

@@ -509,8 +509,8 @@ impl<'de> Deserialize<'de> for ScreenRelayValue {
     }
 }
 
-/// Declares a word list for a refusal's diagnostic. A word from a newer desktop reads as other and is
-/// not kept: page text can never pass through here.
+/// Declares a closed word list for a refusal's diagnostic: any other word is refused, so page text can never
+/// pass through here. A new word needs a new host_status flag, as an older host refuses the whole reply.
 macro_rules! diagnostic_words {
     ($(#[$meta:meta])* $name:ident { $($(#[$word_meta:meta])* $word:ident,)* }) => {
         $(#[$meta])*
@@ -518,8 +518,6 @@ macro_rules! diagnostic_words {
         #[serde(rename_all = "snake_case")]
         pub enum $name {
             $($(#[$word_meta])* $word,)*
-            #[serde(other)]
-            Other,
         }
     };
 }

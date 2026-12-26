@@ -114,7 +114,7 @@ fn reply_outcomes_and_their_effects() {
     assert!(serde_json::from_value::<ClientFrame>(value).is_err());
 }
 
-/// A refusal says why in fixed words. Anything else a desktop sends there is dropped or refused, never kept.
+/// A refusal says why in fixed words. Anything else a desktop sends there is refused.
 #[test]
 fn a_refusal_diagnostic_holds_only_known_words() {
     use goat2_contracts::screen_relay::ScreenTabOutcome;
@@ -126,12 +126,16 @@ fn a_refusal_diagnostic_holds_only_known_words() {
         serde_json::to_value(&parsed).unwrap(),
         refusal(words.clone())
     );
-    let mut newer = words.clone();
-    newer["rule"] = json!("the page said hunter2");
-    let parsed: ScreenTabOutcome = serde_json::from_value(refusal(newer)).unwrap();
-    let written = serde_json::to_value(&parsed).unwrap();
-    assert_eq!(written["diagnostic"]["rule"], "other");
-    assert!(!format!("{parsed:?}{written}").contains("hunter2"));
+    for field in ["rule", "category", "phase", "elementRole", "frameKind"] {
+        for word in ["the page said hunter2", "other"] {
+            let mut unknown = words.clone();
+            unknown[field] = json!(word);
+            assert!(
+                serde_json::from_value::<ScreenTabOutcome>(refusal(unknown)).is_err(),
+                "{field}: {word}"
+            );
+        }
+    }
     let mut extra = words;
     extra["text"] = json!("hunter2");
     assert!(serde_json::from_value::<ScreenTabOutcome>(refusal(extra)).is_err());

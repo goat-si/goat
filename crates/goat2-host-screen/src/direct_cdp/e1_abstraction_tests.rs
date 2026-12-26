@@ -407,6 +407,8 @@ struct RecordingTransport {
     notify: Notify,
     /// How many screenshots get no answer in time before one does.
     stalled_captures: std::sync::atomic::AtomicUsize,
+    /// How many changes the page counts during each screenshot.
+    changes_per_capture: std::sync::atomic::AtomicUsize,
 }
 
 impl RecordingTransport {
@@ -415,6 +417,7 @@ impl RecordingTransport {
             calls: Mutex::new(Vec::new()),
             notify: Notify::new(),
             stalled_captures: Default::default(),
+            changes_per_capture: Default::default(),
         }
     }
 
@@ -460,7 +463,10 @@ impl CdpTransport for RecordingTransport {
                 return Ok(json!({ "result": { "type": "boolean", "value": true } }));
             }
             if fn_decl == super::ops::WATCH_STOP_FN {
-                return Ok(json!({ "result": { "type": "number", "value": 0 } }));
+                let changes = self
+                    .changes_per_capture
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                return Ok(json!({ "result": { "type": "number", "value": changes } }));
             }
             if fn_decl == include_str!("js/sensitive_values.js") {
                 return Ok(json!({
@@ -910,16 +916,21 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
 /// A screenshot the browser does not answer in time is asked for once more, with the page read again.
 #[tokio::test]
 async fn a_screenshot_that_times_out_is_tried_twice_at_most() {
-    for (stalls, kind, tries) in [
-        (0, "ok", 1),
-        (1, "ok", 2),
-        (2, "refused", 2),
-        (9, "refused", 2),
+    for (stalls, changes, answer, tries) in [
+        (0, 0, "ok", 1),
+        (1, 0, "ok", 2),
+        (2, 0, "capture_timeout", 2),
+        (9, 0, "capture_timeout", 2),
+        // The second try is the last one, also when the page changed during it.
+        (1, 1, "transient_frame_navigation", 2),
     ] {
         let recorder = Arc::new(RecordingTransport::new());
         recorder
             .stalled_captures
             .store(stalls, std::sync::atomic::Ordering::SeqCst);
+        recorder
+            .changes_per_capture
+            .store(changes, std::sync::atomic::Ordering::SeqCst);
         let (browser, _tx) =
             make_external_test_browser(recorder.clone(), Arc::new(RefusingCloseLifecycle), true)
                 .await;
@@ -940,10 +951,8 @@ async fn a_screenshot_that_times_out_is_tried_twice_at_most() {
                 Instant::now() + Duration::from_secs(30),
             )
             .await;
-        assert_eq!(shot["kind"], kind, "{stalls} stalls: {shot}");
-        if kind == "refused" {
-            assert_eq!(shot["reason"], "capture_timeout");
-        }
+        let answered = shot["reason"].as_str().or(shot["kind"].as_str());
+        assert_eq!(answered, Some(answer), "{stalls} stalls: {shot}");
         let calls = recorder.snapshot();
         let count = |method: &str| calls.iter().filter(|(_, m, _)| m == method).count();
         assert_eq!(count("Page.captureScreenshot"), tries, "{stalls} stalls");

@@ -3,4 +3,4 @@
 /**
  * The kind of element that had to stay hidden.
  */
-export type ScreenTabDiagnosticElement = "field" | "text" | "iframe" | "none" | "other";
+export type ScreenTabDiagnosticElement = "field" | "text" | "iframe" | "none";

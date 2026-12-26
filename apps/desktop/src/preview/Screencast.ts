@@ -460,7 +460,8 @@ export const createScreencast = (deps: {
       maxAttempts: CAPTURE_PAGE_RETRY_ATTEMPTS,
       baseDelayMs: CAPTURE_PAGE_RETRY_DELAY_MS,
       maxDelayMs: CAPTURE_PAGE_RETRY_DELAY_MS * 4,
-      shouldRetry: (error) => isPreviewOperationError(error),
+      // A capture that ran out of time is tried again once, as a whole (captureRedactedUnlocked).
+      shouldRetry: (error) => isPreviewOperationError(error) && !isCapturePageTimeout(error),
       sleep: delay,
     });
   };

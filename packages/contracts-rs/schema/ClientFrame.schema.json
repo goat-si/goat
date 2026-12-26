@@ -10244,8 +10244,7 @@
         "sensitive_field",
         "secret_text",
         "hidden_frame",
-        "none",
-        "other"
+        "none"
       ],
       "type": "string"
     },
@@ -10255,8 +10254,7 @@
         "field",
         "text",
         "iframe",
-        "none",
-        "other"
+        "none"
       ],
       "type": "string"
     },
@@ -10266,8 +10264,7 @@
         "top",
         "same_process",
         "cross_process",
-        "none",
-        "other"
+        "none"
       ],
       "type": "string"
     },
@@ -10276,8 +10273,7 @@
       "enum": [
         "prepare",
         "verify",
-        "mask",
-        "other"
+        "mask"
       ],
       "type": "string"
     },
@@ -10287,8 +10283,7 @@
         {
           "enum": [
             "frame_navigated",
-            "no_control_session",
-            "other"
+            "no_control_session"
           ],
           "type": "string"
         },

@@ -3,4 +3,4 @@
 /**
  * The step of the capture that refused.
  */
-export type ScreenTabDiagnosticPhase = "prepare" | "verify" | "mask" | "other";
+export type ScreenTabDiagnosticPhase = "prepare" | "verify" | "mask";

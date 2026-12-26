@@ -608,6 +608,7 @@ export function captureRedactionPage(
       edgesOf(rect).forEach((edge, i) => { owner.min[i] = Math.min(owner.min[i] ?? edge, edge); owner.max[i] = Math.max(owner.max[i] ?? edge, edge); });
     }
   };
+  const sameScale = (a?: { x: number; y: number } | null, b?: { x: number; y: number } | null) => a && b ? Math.hypot(a.x - b.x, a.y - b.y) <= 0.001 : !a === !b;
   /** One look at the frozen page, beforePaint: right after a write. False when a box is past the cap or moved unseen. */
   const sampleMotion = (geom: MaskGeometry, beforePaint: boolean): boolean => {
     const from = captureFrozen;
@@ -620,8 +621,8 @@ export function captureRedactionPage(
     const allowed = (start: RedactionRect | undefined, last: RedactionRect | undefined, now: RedactionRect): boolean =>
       edgeDrift(start, now) <= MAX_DRIFT_PX && edgeDrift(last, now) <= (beforePaint ? Infinity : 0.5);
     if (!geom.rects.every((rect, i) => allowed(from.rects[i], watch.last.rects[i], rect))) return false;
-    // An iframe that was turned or mirrored for a moment can have the same box as before.
-    if (!Object.entries(geom.childFrameRects).every(([id, rect]) => !geom.childFrameScale[id] === !from.childFrameScale[id] && allowed(from.childFrameRects[id], watch.last.childFrameRects[id], rect))) return false;
+    // An iframe that was turned, mirrored or scaled for a moment can have the same box as before.
+    if (!Object.entries(geom.childFrameRects).every(([id, rect]) => sameScale(from.childFrameScale[id], geom.childFrameScale[id]) && allowed(from.childFrameRects[id], watch.last.childFrameRects[id], rect))) return false;
     addToSweep(geom);
     if (beforePaint) {
       watch.last = geom;
@@ -965,7 +966,7 @@ export function captureRedactionPage(
         dpr: geom.dpr, viewportWidth: geom.viewportWidth, viewportHeight: geom.viewportHeight,
         hiddenOwners: geom.hiddenOwners,
         ...(isLive ? {} : {
-          sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(), hides: notes?.hides() ?? true,
+          sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(), hides: notes?.hides() ?? true, couldTakeSecret: notes?.couldTakeSecret() ?? true,
           ...(notes?.changed.texts.length || notes?.changed.fields.length ? { changed: notes.changed } : {}),
           ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}), ...(notes?.earlyOut() ? { early: notes.earlyOut()?.size ?? 0 } : {}),
           childFrameScale: geom.childFrameScale,

@@ -38,7 +38,7 @@ fn diagnostic_step(diagnostic: ScreenTabRefusalDiagnostic) -> Option<&'static st
         Rule::SecretFillFence => {
             "A secret was filled on this page, so no picture is taken of it until the tab goes to another page. Finish the form, or check tab.status()."
         }
-        Rule::FrameNavigated | Rule::NoControlSession | Rule::Other => return None,
+        Rule::FrameNavigated | Rule::NoControlSession => return None,
     })
 }
 

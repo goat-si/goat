@@ -152,6 +152,7 @@ interface FrameRecord {
   masked: boolean;
   /** The frame masks text or a field whose value a page could show elsewhere. */
   hides: boolean;
+  couldTakeSecret: boolean;
   /** What main's decision hid in the frame, and in what kind of element: the first of a field, text and a frame. */
   hid: readonly [CaptureRefusalDiagnostic["category"], CaptureRefusalDiagnostic["elementRole"]] | undefined;
   /** The frame changed text or a field after it was read. */
@@ -624,6 +625,7 @@ export const prepareCaptureRedaction = async (input: {
       if (result.forced > 0) log(`capture redaction: ${result.forced} inline mask(s) in frame ${frame.frameId}`);
       frame.masked = result.masked !== false;
       frame.hides = result.hides !== false;
+      frame.couldTakeSecret = result.couldTakeSecret !== false;
       frame.changed = result.changed !== undefined;
       if (result.drifted === true) drifted.push(frame);
       if (Array.isArray(result.rects)) {
@@ -766,8 +768,7 @@ export const prepareCaptureRedaction = async (input: {
           viewportHeight: undefined,
           hasRectGeometry: false,
           hiddenOwners: 0,
-          masked: true,
-          hides: true,
+          masked: true, hides: true, couldTakeSecret: true,
           hid: undefined,
           changed: false,
           early: false,
@@ -866,7 +867,7 @@ export const prepareCaptureRedaction = async (input: {
     }
     // The iframes that can be shown are: a frame that hides something may have it in what another one changed early.
     const shownIn = (parent: FrameRecord): number => [...frames.values()].filter((frame) => frame.parentId === parent.frameId && frame.ownerShown).length;
-    if (navigatedFrames.size > 0 || hidingFrame((frame) => frame.hiddenOwners - shownIn(frame)))
+    if (navigatedFrames.size > 0 || hidingFrame((frame) => frame.hiddenOwners - shownIn(frame)) || [...frames.values()].some((frame) => frame.couldTakeSecret))
       for (const frame of frames.values()) if (frame.early && frame.state === "verified") await maskEarly(frame);
   } catch (error) {
     await cleanup();

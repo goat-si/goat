@@ -3,4 +3,4 @@
 /**
  * The check that refused a screenshot.
  */
-export type ScreenTabDiagnosticRule = "mask_moved" | "page_changed" | "change_beside_hidden" | "frame_navigated" | "frame_transform" | "page_unreadable" | "no_control_session" | "secret_fill_fence" | "image_masking" | "other";
+export type ScreenTabDiagnosticRule = "mask_moved" | "page_changed" | "change_beside_hidden" | "frame_navigated" | "frame_transform" | "page_unreadable" | "no_control_session" | "secret_fill_fence" | "image_masking";
