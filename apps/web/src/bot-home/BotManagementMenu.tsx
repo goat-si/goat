@@ -10,6 +10,7 @@ import { toastManager } from "../components/ui/toast";
 import { DeleteBotDialog } from "../settings/bot/DeleteBotDialog.tsx";
 import { ArchiveBotConfirmation } from "../settings/bot/ArchiveBotConfirmation.tsx";
 import { useBotSidebarCopy } from "./sidebarCopy.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 
 type BotManagementAction = "pin" | "settings" | "archive" | "delete";
 
@@ -57,9 +58,27 @@ function archiveState(bot: BotRowData, client: ReturnType<typeof useClient>): bo
   return Boolean(bot.card?.archivedAt || live?.archivedAt);
 }
 
-function botIsBusy(bot: BotRowData): boolean {
+function botIsBusy(bot: BotRowData, client: ReturnType<typeof useClient>): boolean {
+  if (!bot.card) return true;
   const card = bot.card;
-  return bot.state !== "idle" || card?.status === "running" || card?.status === "queued" || (card?.children.running ?? 0) > 0 || (card?.openAsks ?? 0) > 0;
+  if (bot.state !== "idle" || card?.status === "running" || card?.status === "queued" || card?.status === "needs_you" || (card?.children.running ?? 0) > 0 || (card?.openAsks ?? 0) > 0) return true;
+  const snapshot = client.getSnapshot().state;
+  if (Object.values(snapshot.cards).some((candidate) => candidate?.botId === bot.botId && (
+    candidate.status === "running" || candidate.status === "queued" || candidate.status === "needs_you" ||
+    candidate.activeRunId != null || (candidate.children.running ?? 0) > 0 || (candidate.openAsks ?? 0) > 0
+  ))) return true;
+  const profile = bot.poolProfile ?? snapshot.bots[bot.botId];
+  if (!profile) return false;
+  const machine = bot.card.machine;
+  const openThreads = [profile.sessionThreadId, ...(profile.chatTabs ?? []).filter((tab) => !tab.closedAt).map((tab) => tab.threadId)];
+  return openThreads.some((threadId) => {
+    const candidate = snapshot.cards[threadKey(threadId, machine)];
+    // A roster can name a live chat before its card arrives. Treat that unknown
+    // state as busy because archive_bot stops and drains every owned session.
+    if (!candidate) return true;
+    return candidate.status === "running" || candidate.status === "queued" || candidate.status === "needs_you" ||
+      candidate.activeRunId != null || (candidate.children.running ?? 0) > 0 || (candidate.openAsks ?? 0) > 0;
+  });
 }
 
 function MoreIcon() {
@@ -83,13 +102,15 @@ async function ensureBotCatalog(): Promise<void> {
 export function useBotManagementController({
   onOpenSettings,
   onDeleted,
+  onArchiveStarted,
   onArchived,
   onRestored,
 }: {
   readonly onOpenSettings: (bot: BotRowData) => void;
-  readonly onDeleted: (botId: string) => void;
-  readonly onArchived?: (botId: string) => void;
-  readonly onRestored?: (botId: string) => void;
+  readonly onDeleted: (botId: string, machine: MachineRef | null) => void;
+  readonly onArchiveStarted?: (botId: string, machine: MachineRef | null) => void;
+  readonly onArchived?: (botId: string, machine: MachineRef | null) => void;
+  readonly onRestored?: (botId: string, machine: MachineRef | null) => void;
 }): BotManagementController {
   const client = useClient();
   const t = useWebT();
@@ -116,7 +137,7 @@ export function useBotManagementController({
   const restoreArchive = (bot: BotRowData, machine: MachineRef | null, toastId: string) => {
     void client.command({ type: "restore_bot", botId: bot.botId, ...commandScope(machine) }).then((result) => {
       if (result.ok) {
-        onRestored?.(bot.botId);
+        onRestored?.(bot.botId, machine);
         return;
       }
       toastManager.add({
@@ -159,13 +180,14 @@ export function useBotManagementController({
 
   const archive = async (bot: BotRowData, machine: MachineRef | null) => {
     try {
+      onArchiveStarted?.(bot.botId, machine);
       await ensureBotCatalog();
       const result = await client.command({ type: "archive_bot", botId: bot.botId, ...commandScope(machine) });
       if (!result.ok) {
         showFailure(t("settings.bot.lifecycle.archiveFailed"), result.error?.message);
         return;
       }
-      onArchived?.(bot.botId);
+      onArchived?.(bot.botId, machine);
       showArchiveUndo(bot, machine);
     } catch (error) {
       showFailure(t("settings.bot.lifecycle.archiveFailed"), error);
@@ -185,7 +207,7 @@ export function useBotManagementController({
           return;
         }
         archived = true;
-        onArchived?.(target.bot.botId);
+        onArchived?.(target.bot.botId, target.machine);
         setDeleteTarget({ ...target, archived: true });
       }
       const result = await client.command({ type: "delete_bot", botId: target.bot.botId, ...commandScope(target.machine) });
@@ -204,7 +226,7 @@ export function useBotManagementController({
       }
       setDeleteTarget(null);
       setDeleteBusy(false);
-      onDeleted(target.bot.botId);
+      onDeleted(target.bot.botId, target.machine);
     } catch (error) {
       setDeleteError(error instanceof Error && error.message.trim() ? error.message : t("settings.bot.lifecycle.deleteFailed"));
       setDeleteBusy(false);
@@ -220,7 +242,7 @@ export function useBotManagementController({
       if (ready) onOpenSettings(bot);
     } else if (action === "archive") {
       if (allowLifecycle && ready && connected && bot.role !== "main") {
-        if (botIsBusy(bot)) {
+        if (botIsBusy(bot, client)) {
           try {
             await ensureBotCatalog();
             setArchiveTarget({ bot, machine });
