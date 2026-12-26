@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -144,7 +145,8 @@ class GoatBotFullViewModel(
     private fun ensureLiveUpdatesStarted() {
         if (updatesJob?.isActive == true) return
         updatesJob = viewModelScope.launch {
-            service.observeUpdates().collect { showLiveUpdate() }
+            // Each update rebuilds the whole chat from what is there now, so updates that came during one need one more, not one each.
+            service.observeUpdates().conflate().collect { showLiveUpdate() }
         }
     }
 

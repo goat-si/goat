@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b35_bot_send_hub_moving">Vos bots passent sur un autre ordinateur principal, ce message n\'a donc pas été envoyé. Réessayez une fois le transfert terminé.</string>
+    <string name="b35_bot_send_hub_unreachable">L\'ordinateur auquel vous êtes connecté n\'atteint pas l\'ordinateur principal, ce message n\'a donc pas été envoyé. Vérifiez la connexion et réessayez.</string>
+    <string name="b35_bot_send_hub_locked">L\'ordinateur principal est verrouillé jusqu\'à ce que l\'ordinateur auquel vous êtes connecté ait fini de le rejoindre, ce message n\'a donc pas été envoyé. Gardez vos ordinateurs en ligne et réessayez.</string>
+    <string name="b35_bot_send_hub_busy">L\'ordinateur principal n\'a pas pu accepter ce message pour l\'instant, il n\'a donc pas été envoyé. Vérifiez la connexion et réessayez.</string>
+</resources>

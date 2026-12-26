@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b35_bot_send_hub_moving">Seus bots estão mudando para outro computador principal, então esta mensagem não foi enviada. Tente de novo quando a mudança terminar.</string>
+    <string name="b35_bot_send_hub_unreachable">O computador ao qual você está conectado não alcança o computador principal, então esta mensagem não foi enviada. Verifique a conexão e tente de novo.</string>
+    <string name="b35_bot_send_hub_locked">O computador principal está bloqueado até que o computador ao qual você está conectado termine de entrar nele, então esta mensagem não foi enviada. Mantenha seus computadores online e tente de novo.</string>
+    <string name="b35_bot_send_hub_busy">O computador principal não pôde aceitar esta mensagem agora, então ela não foi enviada. Verifique a conexão e tente de novo.</string>
+</resources>
