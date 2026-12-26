@@ -44,26 +44,20 @@ impl HostDesk {
         accept_decides: bool,
     ) -> Result<(), ()> {
         let base = base.clone();
-        let id = match self
+        let state = self
             .state_with(thread, &base, revoke_base, accept_decides)
-            .await?
-        {
-            RequestState::Open | RequestState::Decided(_) => return Ok(()),
-            RequestState::None | RequestState::Closed => attempt_id(&base, 0),
-            RequestState::ClosedAt(n) => attempt_id(&base, n + 1),
+            .await?;
+        let Some(attempt) = state.next_attempt() else {
+            return Ok(());
         };
+        let id = attempt_id(&base, attempt);
         let host = self.host().ok_or(())?;
         // Only for the thread's active run (E2 P3): a request opened after the run ended would
         // outlive it. Engine calls come from screen cells, which run under the thread's run
         // fence, and finish_run takes that fence before closing the run's desk requests, so the
         // run cannot end between this check and the append on that path; the fence is not taken
         // here (the cell holds it).
-        if host
-            .runtime_of(thread)
-            .and_then(|rt| rt.active_run)
-            .as_ref()
-            != Some(run)
-        {
+        if self.active_run(thread).as_ref() != Some(run) {
             return Err(());
         }
         let active_code_cell = if computer_use_app.is_some() {
@@ -153,6 +147,10 @@ impl HostDesk {
     pub(super) fn host(&self) -> Option<Host> {
         let inner = self.host.get()?.upgrade()?;
         Some(Host { inner })
+    }
+
+    pub(super) fn active_run(&self, thread: &ThreadId) -> Option<RunId> {
+        self.host()?.runtime_of(thread)?.active_run
     }
 
     /// The latest attempt's state in the thread. Only a decision counts as an answer (a cancel,

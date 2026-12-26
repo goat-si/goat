@@ -477,6 +477,30 @@ impl CuaAppEngine {
             let full_access_foreground = self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
                 && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
             if !(explicit_foreground || full_access_foreground) {
+                // `computer_use.request` grants a full-access run the foreground without a card, so
+                // the card for the secret is opened here.
+                if !self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
+                    && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await
+                    && self
+                        .desk
+                        .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                        .await
+                {
+                    let why = format!("Type a saved secret into {app_key_str} in the foreground");
+                    let asked = self
+                        .desk
+                        .ask_foreground(&ctx.thread, &ctx.run_id, &why)
+                        .await;
+                    return Err(not_sent(
+                        "foreground_not_approved",
+                        "Typing a saved secret in the foreground needs the person's approval in this run.",
+                        if asked.is_ok() {
+                            "GOAT opened the approval card. Retry once the person approved it, or fill the secret without foreground delivery."
+                        } else {
+                            "No approval card could be opened. Fill the secret without foreground delivery, or ask the person to enter it."
+                        },
+                    ));
+                }
                 return Err(not_sent(
                     "foreground_not_approved",
                     "Foreground control is not approved for this run.",

@@ -341,12 +341,16 @@ impl CuaAppEngine {
             inner
                 .foreground_window_leases
                 .retain(|(t, _, _)| t != &ctx.thread);
-            if inner.foreground_ended.len() >= 4096 {
-                inner.foreground_ended.clear();
+            // Only a person's approval is given up. A run that had the foreground from full access
+            // alone may still get one later, for a saved secret.
+            if self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await {
+                if inner.foreground_ended.len() >= 4096 {
+                    inner.foreground_ended.clear();
+                }
+                inner
+                    .foreground_ended
+                    .insert((ctx.thread.clone(), ctx.run_id.clone()));
             }
-            inner
-                .foreground_ended
-                .insert((ctx.thread.clone(), ctx.run_id.clone()));
             if let Some(target) = cursor_target.as_ref() {
                 self.hide_cursor_target(target, CursorHideReason::Ended);
             }
