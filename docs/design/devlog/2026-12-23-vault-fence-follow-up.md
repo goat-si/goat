@@ -645,5 +645,21 @@ home of a Codex account that runs behind the fence was not protected, although a
 | Other spellings of a missing name, such as `~/.ZSHRC` | **Not reproduced** on macOS 26.6.2 with APFS. The kernel compares `subpath` and `literal` as the disk does, also for letters outside ASCII. There is a test. NOT RUN on older versions of macOS |
 | Mounting an older state of the disk | Denied as a precaution. An attack was not shown |
 
-NOT RUN: the new Linux rules on a real kernel (CI does that), a saved secret used without asking in a real session, turning the setting on in the settings page of a packaged app, and a Claude session beside a
-fenced one.
+A third check by the same reviewer at 3ad4b0d133 found no P0 and no P1. Its two P2 are fixed in 904abd3f02, which was tested and not reviewed again: a script name with a space below the folder of its command, and a command
+that sets `HOME`.
+
+**Live on the final code (2026-12-26, macOS).** A scratch host from 904abd3f02 with the real launcher and the real Codex program (0.179.0), in a home folder of its own. The model was a stand-in on this Mac that asks for the given
+commands, so no account was used. One thread in full access ran the same script before and after the setting was turned on, through the same request that the settings page sends:
+
+| Tried by the agent | Fence off | Turned on |
+|---|---|---|
+| Clone the home folder and read a hidden file in the copy | works | refused |
+| Read that file directly | works | refused |
+| Make `~/.docker` or `~/.ZSHRC` | works | refused |
+| Write in the project | works | works |
+
+After the setting was turned off again the thread could read the file. On the merged tree: Clippy of the workspace, format, ratchets with unchanged limits (`host-core-src-lines` 87,373 of 88,000), parity,
+discipline, typecheck, 17 test files of `goat2-host` with the ignored ones, 207 tests of the fence in `goat2-host-projects`, 24 live macOS tests in `goat2-sandbox`, and the settings page in Light and Dark.
+
+NOT RUN: the new Linux rules on a real kernel at this commit, the Windows tests at this commit, a saved secret used without asking in a real session, the settings page of a packaged app, an update from one release to the next with the
+fence on, a Claude session beside a fenced one, and older versions of macOS.
