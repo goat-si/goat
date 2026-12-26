@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
 import si.goat.mobile.navigation.GoatNavigator
@@ -66,8 +67,8 @@ internal fun rememberGoatBotMessageJump(viewModel: GoatBotFullViewModel, threadI
     LaunchedEffect(viewModel, threadId, messageId) {
         if (threadId == null || messageId == null) return@LaunchedEffect
         try {
-            if (viewModel.loadUntilHeld(threadId, messageId)) {
-                found = messageId
+            viewModel.loadUntilHeld(threadId, messageId)?.let {
+                found = it
                 delay(JUMP_HOLD_MS)
             }
         } finally {
@@ -77,19 +78,20 @@ internal fun rememberGoatBotMessageJump(viewModel: GoatBotFullViewModel, threadI
     return found
 }
 
-/** Loads earlier pages until the chat holds the message. False when it does not have it. */
-private suspend fun GoatBotFullViewModel.loadUntilHeld(threadId: String, messageId: String): Boolean {
+/** Loads earlier pages until the chat holds the message, and gives the id of its entry. Null when it does not have it. */
+private suspend fun GoatBotFullViewModel.loadUntilHeld(threadId: String, wantedId: String): String? {
     repeat(MAX_JUMP_PAGES) {
         val state = withTimeoutOrNull(JUMP_LOAD_TIMEOUT_MS) {
             uiState.first { it.snapshot?.activeThreadId == threadId && it.snapshot?.entries?.isNotEmpty() == true && !it.isSwitchingChat && !it.isLoadingOlderHistory }
-        } ?: return false
+        } ?: return null
         val entries = state.snapshot?.entries.orEmpty()
-        if (entries.any { it.id == messageId }) return true
-        if (state.snapshot?.hasMoreHistory != true) return false
+        val entryId = ThreadItemIds.rowOf(threadId, wantedId)
+        if (entries.any { it.id == entryId }) return entryId
+        if (state.snapshot?.hasMoreHistory != true) return null
         loadOlderHistory()
         val next = uiState.first { !it.isLoadingOlderHistory }
         // A page that did not come would be asked for again and again.
-        if (next.snapshot?.entries?.size == entries.size) return false
+        if (next.snapshot?.entries?.size == entries.size) return null
     }
-    return false
+    return null
 }

@@ -111,6 +111,7 @@ import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadsTerminalClient
+import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.detail.ThreadDeliverySourceResolver
 import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import si.goat.mobile.features.threads.detail.ThreadMessageParseCache
@@ -456,6 +457,8 @@ class LiveGoatCoreClient private constructor(
     override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) = actions.respondToInlineApproval(threadId, approvalId, approve)
     override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>) =
         actions.answerInlineAsk(threadId, askId, answer, attachments)
+    override suspend fun answerQuestionInWords(threadId: String, askId: String, answer: String, listed: UserInputQuestion?) =
+        actions.answerInlineAsk(threadId, askId, answer, isQuestion = true, listed = listed)
     override suspend fun dismissInlineAsk(threadId: String, askId: String) = actions.dismissInlineAsk(threadId, askId)
     override suspend fun retryOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.retryOutboxItem(threadId, outboxId) }
     override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.cancelOutboxItem(threadId, outboxId) }

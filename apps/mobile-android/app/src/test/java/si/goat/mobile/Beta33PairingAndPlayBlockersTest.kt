@@ -83,6 +83,7 @@ import si.goat.mobile.features.threads.AiOutputReport
 import si.goat.mobile.features.threads.AiReportReason
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ReportAiOutputSheet
+import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.navigation.AccountMenuRow
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -286,6 +287,7 @@ class Beta33PairingAndPlayBlockersTest {
         override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult = record("${ref.requestId}=$decision")
         override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult = record("answers")
         override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>) = record("$askId=$answer")
+        override suspend fun answerQuestionInWords(threadId: String, askId: String, answer: String, listed: UserInputQuestion?) = record("$askId=$answer")
         override suspend fun sendMessage(threadId: String, text: String) = record("message=$text")
         private fun record(what: String): CoreActionResult { sent += what; return CoreActionResult.Accepted }
     }

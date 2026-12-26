@@ -552,7 +552,7 @@ internal class LiveNewTaskAndHistoryCalls(
         }
         val matches = answers.flatMap { (_, answer) -> answer.reply?.matches.orEmpty() }
             .filter { explicitFilter.isEmpty() || it.environmentId in explicitFilter }
-            .distinctBy { Triple(it.environmentId, it.threadId, it.messageId) }
+            .distinctBy { listOf(it.environmentId, it.threadId, it.messageId, it.runId) }
         val unavailable = unavailableSearchHostNames(answers.map { it.second }, requested.toSet(), runtime.workspaceFlow.value.hosts)
         return CoreValueResult.Success(ThreadSearchMatches(matches, unavailable))
     }

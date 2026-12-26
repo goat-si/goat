@@ -1,6 +1,8 @@
 package si.goat.mobile.core.rpc
 
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.features.threads.PendingUserInput
+import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.detail.REQUEST_NOT_FOUND_REASON
 import si.goat.mobile.features.threads.asRequest
 import si.goat.mobile.features.threads.isMyAnswerInLog
@@ -93,6 +95,9 @@ internal class LiveGoatCoreClientActions(
         askId: String,
         answer: String,
         attachments: List<ComposerAttachment> = emptyList(),
+        /** Known to be no decision, which takes only words. */
+        isQuestion: Boolean = false,
+        listed: UserInputQuestion? = null,
     ): CoreActionResult {
         val trimmed = answer.trim()
         if (attachments.isNotEmpty()) return CoreActionResult.Rejected(answerAttachmentError())
@@ -102,10 +107,15 @@ internal class LiveGoatCoreClientActions(
         val scoped = runtime.resolveScopedThreadId(threadId)
         val ask = threadFlows[scoped.compositeId]?.value?.items?.firstOrNull { it.ask?.askId == askId }?.ask
         val request = ask?.asRequest() ?: threadFlows[scoped.compositeId]?.value?.pendingUserInputs?.firstOrNull { it.requestId == askId }
+            ?: listed?.takeIf { isQuestion && it.id != askId }?.let { PendingUserInput(askId, listOf(it)) }
         val answer = request?.answeredInWords(trimmed) ?: run {
-            // The thread is not loaded. Under a wrong id an answer counts as none given, and this can be a decision, which takes only words.
+            // The thread is not loaded. An engine takes an answer under a wrong id as none given.
             val questionId = runtime.frames.askQuestionId(askId)?.takeIf { it != askId }
-            if (questionId == null) RequestAnswer.Words(trimmed) else RequestAnswer.ByQuestion(mapOf(questionId to InboxQuestionAnswer.Single(trimmed)))
+            when {
+                questionId != null -> RequestAnswer.ByQuestion(mapOf(questionId to InboxQuestionAnswer.Single(trimmed)))
+                isQuestion -> RequestAnswer.ToSummary(askId, trimmed)
+                else -> RequestAnswer.Words(trimmed)
+            }
         }
         val params = LiveRequestWire.answer(scoped.threadId, askId, answer)
         val result = settled(scoped.compositeId, params, resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params))

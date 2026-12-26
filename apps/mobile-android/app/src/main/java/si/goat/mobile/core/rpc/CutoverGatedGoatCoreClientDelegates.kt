@@ -139,6 +139,7 @@ import si.goat.mobile.features.threads.ThreadsTerminalSummary
 import si.goat.mobile.core.auth.Wave12GCloudCoreCalls
 import si.goat.mobile.features.bots.chat.GoatBotLibraryFile
 import si.goat.mobile.features.bots.chat.GoatBotLink
+import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.WorkspaceRestoreMode
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 
@@ -416,6 +417,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) = gatedAction { it.respondToInlineApproval(threadId, approvalId, approve) }
     override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>) = gatedAction { it.answerInlineAsk(threadId, askId, answer, attachments) }
     override suspend fun dismissInlineAsk(threadId: String, askId: String) = gatedAction { it.dismissInlineAsk(threadId, askId) }
+    override suspend fun answerQuestionInWords(threadId: String, askId: String, answer: String, listed: UserInputQuestion?) = gatedAction { it.answerQuestionInWords(threadId, askId, answer, listed) }
 
     // GoatBotRosterClient (suspend methods lazily resolve off-main via resolveAs)
     private val roster get() = currentAs<GoatBotRosterClient>()

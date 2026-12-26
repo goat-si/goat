@@ -28,3 +28,17 @@ worker and the buttons of a notification. On the code before the change 16 of th
 what was right already (a whole text in the Inbox, computer use, a short approval).
 
 Two older tests had an approval item without its request, which no computer sends. They got the request.
+
+## From the reviews of the two branches below (second commit)
+
+- A search hit names its turn (`thread_search.rs`, `runId`), and the app did not read it. A hit in a later turn that uses an item id again
+  opened the reply of the earlier one. The hit now keeps the turn, and `ThreadItemIds.rowOf` finds the row it means after every page. That
+  goes for the thread list, the history search, the find of a thread and the bot chat.
+- Words typed into a notification while the thread is not loaded: the notification says that it is a question. The answer goes under the id
+  of the question when the Inbox lists it, with the value of an option whose label was typed. Otherwise it has the text and "answers"
+  under the id of the request. A decision gets no answer from a notification.
+- New tests for what had none: the command of the turn that asks in the bot chat, no sending while only the item is here (thread and bot
+  chat), and the answer of the log that stays when mine is taken. Each was seen to fail without its guard.
+
+Known: when neither the thread nor the Inbox knows the question, an engine that reads its own question id does not find the answer in either
+field. Only a request that is a summary is safe then. The phone cannot see the difference from the notification.

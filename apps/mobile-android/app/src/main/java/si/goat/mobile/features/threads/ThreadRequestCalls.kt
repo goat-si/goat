@@ -30,6 +30,10 @@ interface ThreadRequestCalls {
         attachments: List<ComposerAttachment> = emptyList(),
     ): CoreActionResult
 
+    /** Words for a question whose thread may not be loaded. [listed] is what the Inbox knows of it. */
+    suspend fun answerQuestionInWords(threadId: String, askId: String, answer: String, listed: UserInputQuestion?): CoreActionResult =
+        answerInlineAsk(threadId, askId, answer)
+
     suspend fun dismissInlineAsk(
         threadId: String,
         askId: String,

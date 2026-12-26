@@ -325,9 +325,7 @@ internal class LiveInboxAndThreadsActions(
         val option = meta?.options?.firstOrNull { (id, label) -> id.equals(text, ignoreCase = true) || label.equals(text, ignoreCase = true) }?.first
         if (meta?.source == "decision" && option != null) return answerInboxDecision(ref, option)
         return answer(ref, InboxAction.ANSWER, InboxKind.QUESTION, text) { way ->
-            val asked = askedQuestions(ref, way) ?: meta?.questions.orEmpty().map { question ->
-                UserInputQuestion(question.id, "", question.text, question.options.map { UserInputOption(it.label, it.value) }, question.multiSelect)
-            }
+            val asked = askedQuestions(ref, way) ?: meta?.questions.orEmpty().map { it.asAsked() }
             val answer = when {
                 meta?.source == "decision" -> RequestAnswer.Words(text)
                 asked.isEmpty() -> inWords(ref, way, mapOf(way.route.requestId to InboxQuestionAnswer.Single(text)))

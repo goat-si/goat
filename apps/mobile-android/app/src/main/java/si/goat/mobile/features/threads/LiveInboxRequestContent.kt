@@ -36,6 +36,9 @@ internal fun List<InboxApprovalOption>.answerable(facts: InboxFacts): List<Inbox
 internal fun List<InboxApprovalOption>.withoutAllowing(): List<InboxApprovalOption> =
     filter { it.decision == "decline" || it.decision == "cancel" }.ifEmpty { listOf(InboxApprovalOption("decline", "Decline")) }
 
+/** A question of the list as the cards of a thread know it. */
+internal fun InboxQuestion.asAsked() = UserInputQuestion(id, "", text, options.map { UserInputOption(it.label, it.value) }, multiSelect)
+
 /** The process that asked has ended, so no answer reaches it any more. */
 internal val InboxOpenRequest.hasEnded: Boolean
     get() = listOfNotNull(JSONObject(openedJson), itemJson?.let(::JSONObject)).any { it.responseCapability() != RequestResponseCapability.LIVE }

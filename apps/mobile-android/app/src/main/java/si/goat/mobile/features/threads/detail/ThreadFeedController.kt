@@ -76,7 +76,7 @@ private data class FeedLocalState(
  * (tokens flow through `observeStreamingDelta` into the streaming reply's leaf).
  */
 class ThreadFeedController(
-    private val threadId: String,
+    internal val threadId: String,
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     private val resolveComposerText: (ComposerAttachText) -> String = { "Attachment limit exceeded." },
