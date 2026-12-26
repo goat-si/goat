@@ -63,6 +63,8 @@ GitHub-hosted runner, and `scripts/release/signpath-workflows.test.ts` fails if 
    `goat2.exe`, `goat2-acp-mcp-bridge.exe` and `goat2-screen-cell.exe` with the same dependency features. Each job checks its
    own binaries for build-runner paths and the static CRT, and the host job also checks the `goat2-host.exe` manifest. The
    leg waits for both jobs, unpacks both artifacts and checks that all four binaries are there before it signs them.
+   While the legs build natively, job `pen_windows` builds `goat2-pen-rust.exe` beside them
+   ([The Rust Pen job](#the-rust-pen-job)).
 5. Each leg writes `<key>-handoff.json` with the SHA-256 and size of every file it hands over, bound to the commit, tag,
    version, channel, dry run, request and Windows run.
 6. `windows_signpath` waits (up to 300 minutes), checks that the run that finished is the one it dispatched, downloads
@@ -103,6 +105,29 @@ Stable restores none of these caches. The stable build that SignPath signs start
 CRT and SDK download, so none of its output comes from an earlier run.
 
 Each cross-build job uploads its cargo `--timings` report as `<key>-<part>-cargo-timings` (kept 7 days).
+
+## The Rust Pen job
+
+With `GOAT2_WINDOWS_HOSTED_XBUILD` `off`, `goat2-pen-rust.exe` is built by `Build Rust Pen <key>` (job `pen_windows`) on the
+leg's own kind of runner, while the leg builds the host. Built in the leg it came after the host and added 22 to 37 minutes
+to the longest job of a release ([measurements](../design/devlog/2026-12-27-ci-speed-research.md)).
+
+- **Same build.** Commit, toolchain, path remapping, static CRT, LTO choice and `scripts/release/build-pen-rust.sh` arguments
+  are those of the leg's serial step. It uses no cache on any channel, so stable starts cold.
+- **Signing.** SignPath needs every job of the run on a GitHub-hosted runner, and this one is. No policy names a job
+  that must build a file: the cross-build hands binaries over in the same way. The leg still uploads the set, sends the
+  request and verifies the signatures.
+- **Handover.** The artifact `<key>-pen-rust-bin` holds the exe, `SHA256SUMS` and `BUILD-INFO` (commit, tag, version, target, run
+  id). Before anything is signed, the leg fails unless it finds exactly these files, each value is its own, the SHA-256
+  matches and the exe prints `pen <version>`.
+- **Reruns.** The run id is the same in every attempt. A rerun of the leg alone takes the binary of the earlier attempt,
+  which GitHub keeps for one day. That only helps while the release run still waits: once the Windows run has failed, the
+  release run stops too, and "Re-run failed jobs" there starts a new Windows run that builds both again.
+- **Way back.** Set the repository variable `GOAT2_WINDOWS_PARALLEL_PEN` to `off`, then use "Re-run failed jobs" on the release
+  run. It dispatches a new Windows run for the same tag, and each leg builds Pen after the host as before. Delete the
+  variable to build in parallel again.
+
+`scripts/release/windows-pen-parallel.test.ts` checks the job, the handover and the way back in Repo Hygiene.
 
 ## How a Windows leg signs
 
@@ -149,6 +174,7 @@ variables tune the run:
 | `SIGNPATH_SIGNING_POLICY_SLUG` | variable | `test-signing` during onboarding, `release-signing` once the certificate is issued |
 | `GOAT2_SIGNPATH_REQUIRED` | variable | `on` to fail a published release that is not fully signed (6/6); unset ships unsigned parts with a warning |
 | `GOAT2_WINDOWS_HOSTED_XBUILD` | variable | `off` to build the Windows host binaries natively on the Windows runners instead of cross-building them on `ubuntu-24.04` |
+| `GOAT2_WINDOWS_PARALLEL_PEN` | variable | `off` to build `goat2-pen-rust.exe` in each native Windows leg, after the host; unset builds it in a job of its own |
 
 What a run does:
 
@@ -317,7 +343,7 @@ or from a checkout: `node scripts/release/windows-signing.ts verify --trust rele
 ## Code
 
 - `.github/workflows/goat2-windows-release.yml`: the GitHub-hosted-only Windows run (request checks, hosted cross-build,
-  `desktop_windows` with the signing steps), pinned to
+  `pen_windows`, `desktop_windows` with the signing steps), pinned to
   `signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b` (v3.2).
 - `.github/workflows/goat2-release.yml`: `prepare`'s leg choice and job `windows_signpath` (dispatch, wait, check, verify,
   count, hand-over to `assemble`).
