@@ -66,11 +66,11 @@ final class ThreadsListPinnedTopTests: XCTestCase {
         let threads = [F.thread("pinInput", pinned: true), F.thread("pinWoke", pinned: true)]
         let result = layout(threads, F.snapshot([
             "pinInput": ThreadListLifecycle(needsInput: true),
-            "pinWoke": ThreadListLifecycle(isMarkedUnread: true),
+            "pinWoke": ThreadListLifecycle(isWoke: true),
         ]))
         XCTAssertEqual(ids(result), ["pinned-header", "row:pinInput", "row:pinWoke"])
         XCTAssertEqual(row(result, "pinInput")?.lifecycle.needsInput, true)
-        XCTAssertEqual(row(result, "pinWoke")?.lifecycle.isMarkedUnread, true)
+        XCTAssertEqual(row(result, "pinWoke")?.lifecycle.isWoke, true)
     }
 
     func testSnoozedPinnedThreadsStayInSnoozed() {

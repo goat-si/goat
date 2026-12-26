@@ -68,7 +68,7 @@ final class ThreadsListPinnedOrderKeyTests: XCTestCase {
             HostScopedThreadID.format(environmentID: env, threadID: "thr-b"): "b",
         ])
 
-        var input = ThreadListPartitionInput(threads: live.reversed())
+        var input = ThreadListPartitionInput(threads: Array(live.reversed()))
         input.lifecycle = snapshot
         let pinned = ThreadListPartition.build(input).rows.filter(\.pinned).map { HostScopedThreadID.rawThreadID(from: $0.id) }
         XCTAssertEqual(pinned, ["thr-a", "thr-b", "thr-unkeyed"])
