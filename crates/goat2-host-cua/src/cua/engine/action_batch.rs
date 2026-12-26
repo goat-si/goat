@@ -589,7 +589,16 @@ impl CuaAppEngine {
             )
             .await;
         let tools: Vec<&'static str> = steps.iter().map(|step| step.tool).collect();
-        run_steps_outcomes(sent, &payload, &tools, start)
+        let result = run_steps_outcomes(sent, &payload, &tools, start);
+        if result.iter().any(|outcome| {
+            outcome.as_ref().is_ok_and(|reply| {
+                CuaAppEngine::result_names_sheet(&reply.value)
+                    || CuaAppEngine::refusal_clears_foreground(&reply.value)
+            })
+        }) {
+            self.invalidate_foreground_lease(inner, ctx);
+        }
+        result
     }
 
     async fn send_step_alone(
@@ -647,6 +656,12 @@ impl CuaAppEngine {
         if let Ok(reply) = outcome.as_mut() {
             let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             mark_step(reply, index, Some(ms));
+        }
+        if outcome.as_ref().is_ok_and(|reply| {
+            CuaAppEngine::result_names_sheet(&reply.value)
+                || CuaAppEngine::refusal_clears_foreground(&reply.value)
+        }) {
+            self.invalidate_foreground_lease(inner, ctx);
         }
         outcome
     }

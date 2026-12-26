@@ -410,6 +410,9 @@ impl CuaAppEngine {
         let envelope = self
             .send_input_raw(inner, ctx, key, "select_text", forwarded.clone(), app, None)
             .await?;
+        if Self::result_names_sheet(&envelope) || Self::refusal_clears_foreground(&envelope) {
+            self.invalidate_foreground_lease(inner, ctx);
+        }
         if crate::cua::desktop::selection_extras::tool_unavailable(
             &envelope,
             "select_text",
