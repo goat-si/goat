@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::Inner;
 use super::state::{State, Turn};
-use super::turns::{admission_failed, declined, drain, start_cancel, unknown};
+use super::turns::{STOPPED_EARLY, admission_failed, declined, drain, start_cancel, unknown};
 use crate::muse::wire::{MspError, mint_command_id};
 
 const FAILED: &str = "Muse could not compact the conversation";
@@ -38,7 +38,7 @@ pub(super) async fn start(inner: &Arc<Inner>, run_id: Option<RunId>) -> TurnStar
             return declined("Muse host is closed");
         }
         if state.start_stopped {
-            return declined("Muse turn was stopped before it started");
+            return declined(STOPPED_EARLY);
         }
         let mut turn = Turn::new(id.clone(), id.clone(), false);
         turn.compacting = true;

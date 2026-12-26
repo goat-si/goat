@@ -212,21 +212,79 @@ async fn no_other_change_gets_between_a_turns_mode_and_the_turn() {
 }
 
 #[tokio::test]
+async fn a_start_never_undoes_a_later_change_and_can_be_stopped_while_it_waits() {
+    // The first change holds the settings while Muse is slow to confirm it.
+    let slow = json!({ "delayMs": { "session/setApprovalMode": 1500 } });
+    for stop in [false, true] {
+        let fixture = Fixture::new(slow.clone());
+        let handle = fixture.start(RuntimeMode::Auto).await;
+        let loose = settings(RuntimeMode::Auto);
+        let strict = settings(RuntimeMode::ApprovalRequired);
+        let first = handle.session.set_config(&strict);
+        let start = async {
+            wait_for(&fixture, "session/setApprovalMode").await;
+            handle.session.start_turn(input("go"), &loose).await
+        };
+        let then = async {
+            wait_for(&fixture, "session/setApprovalMode").await;
+            // The start is in flight and waits for the settings.
+            while !handle.session.has_pending_background_work() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if stop {
+                handle.session.interrupt("").await.unwrap();
+            } else {
+                handle.session.set_config(&strict).await.unwrap();
+            }
+        };
+        let began = std::time::Instant::now();
+        let start = async {
+            let started = start.await;
+            (started, began.elapsed())
+        };
+        let (changed, (started, took), ()) = tokio::join!(first, start, then);
+        changed.unwrap();
+        assert!(
+            matches!(started, TurnStartResult::Declined { .. }),
+            "{started:?}"
+        );
+        assert!(
+            !stop || took < Duration::from_millis(1200),
+            "a stop does not wait: {took:?}"
+        );
+        assert_eq!(approval_modes(&fixture), ["promptUnmatched"]);
+        assert!(fixture.frames("turn/start").is_empty());
+        handle.session.shutdown().await;
+    }
+}
+
+async fn wait_for(fixture: &Fixture, method: &str) {
+    let seen = async {
+        while fixture.frames(method).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, seen).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_resumed_session_on_another_model_is_moved_to_the_threads() {
-    let fixture = Fixture::new(json!({ "results": { "session/resume": {
-        "session": { "sessionId": "$sessionId", "modelId": "muse-old" },
-        "history": { "mode": "none", "noneReason": "excluded" },
-    } } }));
-    let mut spec = fixture.spec(RuntimeMode::FullAccess);
-    spec.resume = Some(goat2_contracts::EngineRef {
-        driver: EngineDriver::Muse,
-        id: "old".into(),
-    });
-    let handle = MuseFactory::new().start(spec).await.unwrap();
-    start_turn(&handle, "go", RuntimeMode::FullAccess).await;
-    assert_eq!(
-        fixture.frames("session/setModel")[0]["model"]["modelId"],
-        "muse-a"
-    );
-    handle.session.shutdown().await;
+    for known in [json!("muse-old"), Value::Null] {
+        let fixture = Fixture::new(json!({ "results": { "session/resume": {
+            "session": { "sessionId": "$sessionId", "modelId": known },
+            "history": { "mode": "none", "noneReason": "excluded" },
+        } } }));
+        let mut spec = fixture.spec(RuntimeMode::FullAccess);
+        spec.resume = Some(goat2_contracts::EngineRef {
+            driver: EngineDriver::Muse,
+            id: "old".into(),
+        });
+        let handle = MuseFactory::new().start(spec).await.unwrap();
+        start_turn(&handle, "go", RuntimeMode::FullAccess).await;
+        assert_eq!(
+            fixture.frames("session/setModel")[0]["model"]["modelId"],
+            "muse-a"
+        );
+        handle.session.shutdown().await;
+    }
 }

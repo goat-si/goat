@@ -110,8 +110,11 @@ async fn work_left_running_by_the_foreground_protects_the_process_until_it_ends(
         };
         item(method, "tool", "toolCall", status, revision, extra)
     };
-    for (extra, foreground_completed) in [(json!({ "background": true }), false), (json!({}), true)]
-    {
+    for (extra, foreground_completed, terminal) in [
+        (json!({ "background": true }), false, "completed"),
+        (json!({ "background": true }), false, "failed"),
+        (json!({}), true, "completed"),
+    ] {
         let mut first = vec![tool("inProgress", 1, extra)];
         if foreground_completed {
             first.push(frame(
@@ -119,7 +122,7 @@ async fn work_left_running_by_the_foreground_protects_the_process_until_it_ends(
                 json!({ "blockingAgents": ["reminder"] }),
             ));
         }
-        first.push(completed());
+        first.push(frame("turn/completed", json!({ "terminal": terminal })));
         let fixture = Fixture::new(json!({ "after": {
             "turn/start": [first],
             "session/setApprovalMode": [[
@@ -130,7 +133,8 @@ async fn work_left_running_by_the_foreground_protects_the_process_until_it_ends(
         let mut handle = fixture.start(RuntimeMode::ApprovalRequired).await;
         let turn = start_turn(&handle, "go", RuntimeMode::ApprovalRequired).await;
         let events = until(&mut handle, finished).await;
-        assert!(events.iter().filter_map(completed_item).next().is_none());
+        let tool_row = |item: &TurnItem| item.id.as_str().ends_with(":tool");
+        assert!(!events.iter().filter_map(completed_item).any(tool_row));
         assert!(handle.session.has_pending_background_work());
         handle
             .session

@@ -107,7 +107,7 @@ impl Inner {
         true
     }
 
-    pub(super) fn finish_outliving(&self, state: &mut State, ended: Outliving) {
+    fn finish_outliving(&self, state: &mut State, ended: Outliving) {
         let Outliving {
             turn_id,
             native,

@@ -340,7 +340,7 @@ struct Opening<'a> {
 }
 
 /// `session/start` or `session/resume` (+ `session/setApprovalMode`). Err(true) when the failure looked
-/// like a sign-in problem. Ok: the model the session runs, when Muse names it (a resumed one keeps its own).
+/// like a sign-in problem. Ok: the model a resumed session runs, when Muse says (blank: it has none on record).
 async fn open_session(
     host: &MuseHost,
     spec: &SessionSpec,
@@ -410,10 +410,8 @@ async fn open_session(
             .await
             .map_err(|error| error.looks_like_auth())?;
     }
-    Ok(result
-        .pointer("/session/modelId")
-        .and_then(Value::as_str)
-        .map(str::to_string))
+    let model = result.pointer("/session/modelId").filter(|_| resume);
+    Ok(model.map(|model| model.as_str().unwrap_or_default().to_string()))
 }
 
 #[cfg(test)]

@@ -104,6 +104,8 @@ pub(super) struct Wake {
 pub(super) struct State {
     /// The mode Muse confirmed.
     pub(super) runtime_mode: RuntimeMode,
+    /// Counts `set_config` calls: a start from before one does not bring older settings back.
+    pub(super) config_epoch: u64,
     /// The last wanted mode needs the other sandbox flag.
     pub(super) needs_new_process: bool,
     pub(super) background: BackgroundTasks,
@@ -136,6 +138,7 @@ impl State {
     pub(super) fn new(runtime_mode: RuntimeMode, model: String, preamble: String) -> Self {
         Self {
             runtime_mode,
+            config_epoch: 0,
             needs_new_process: false,
             background: BackgroundTasks::default(),
             finished: FinishedItems::default(),

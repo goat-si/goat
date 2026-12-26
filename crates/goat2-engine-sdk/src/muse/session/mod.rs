@@ -356,6 +356,7 @@ impl EngineSession for MuseSession {
                 "the model belongs to another Muse instance".into(),
             ));
         }
+        inner.lock().config_epoch += 1;
         let config = inner.config_lock.lock().await;
         match mode::sync_mode(inner, &settings.runtime_mode, &config).await {
             Ok(()) => {}

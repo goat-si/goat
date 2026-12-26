@@ -23,6 +23,7 @@ const INTERRUPT_CONFIRM: Duration = Duration::from_secs(30);
 
 pub(super) const NEEDS_FRESH_HOST: &str =
     "Entering or leaving full access requires a fresh Muse host";
+pub(super) const STOPPED_EARLY: &str = "Muse turn was stopped before it started";
 pub(super) const MODE_NOT_CHANGED: &str = "Muse did not change the approval mode";
 
 /// The helper session refuses unknown attachment kinds before the engine sees the input.
@@ -104,7 +105,7 @@ pub(super) async fn start_turn(
     if let Some(reason) = unsupported_attachment(&inputs) {
         return TurnStartResult::Declined { reason };
     }
-    let preamble = {
+    let (preamble, epoch) = {
         let mut state = inner.lock();
         if state.closed {
             return declined("Muse host is closed");
@@ -124,12 +125,12 @@ pub(super) async fn start_turn(
         if let Ok(mut cancel) = inner.start_cancel.lock() {
             *cancel = Arc::new(WriteCancel::new());
         }
-        state.preamble.clone()
+        (state.preamble.clone(), state.config_epoch)
     };
     let result = if compact::is_compact_command(&inputs) {
         compact::start(inner, settings.run_id.clone()).await
     } else {
-        admit(inner, &inputs, settings, gate, preamble).await
+        admit(inner, &inputs, settings, gate, preamble, epoch).await
     };
     let mut state = inner.lock();
     state.starting = false;
@@ -144,6 +145,7 @@ async fn admit(
     settings: &TurnSettings,
     gate: Option<Arc<dyn SendGate>>,
     preamble: String,
+    epoch: u64,
 ) -> TurnStartResult {
     let parts = match input_parts(inner, inputs, Some(preamble)).await {
         Ok(parts) => parts,
@@ -153,7 +155,14 @@ async fn admit(
         return declined("Muse host is closed");
     }
     // The turn never runs in a looser mode than the thread's.
-    let config = inner.config_lock.lock().await;
+    let cancel = start_cancel(inner);
+    let config = tokio::select! {
+        config = inner.config_lock.lock() => config,
+        () = cancel.cancelled() => return declined(STOPPED_EARLY),
+    };
+    if inner.lock().config_epoch != epoch {
+        return declined("The thread's settings changed before the turn started. Send it again.");
+    }
     if let Err(refused) = apply_mode(inner, settings, &config).await {
         return refused;
     }
@@ -165,7 +174,7 @@ async fn admit(
         let mut state = inner.lock();
         // The host stopped this start before anything carrying it went out: nothing reaches Muse.
         if state.start_stopped {
-            return declined("Muse turn was stopped before it started");
+            return declined(STOPPED_EARLY);
         }
         let mut turn = Turn::new(id.clone(), id.clone(), false);
         if let Some(wake) = state.wake.take() {
@@ -315,7 +324,7 @@ pub(super) fn admission_failed(
     // P0-01.8: refused by the send gate, or never written: nothing reached Muse.
     match error {
         MspError::Size(error) => return declined(&error.to_string()),
-        MspError::Cancelled => return declined("Muse turn was stopped before it started"),
+        MspError::Cancelled => return declined(STOPPED_EARLY),
         MspError::SendRefused => return declined(SEND_REFUSED_MEMORY_WITHDRAWN),
         MspError::NotSent(reason) => return declined(reason),
         _ => {}

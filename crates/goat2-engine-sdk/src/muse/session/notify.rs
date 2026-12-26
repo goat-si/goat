@@ -460,20 +460,14 @@ impl Inner {
             let background_tool = string(&native, "kind") == Some("toolCall")
                 && (turn.foreground_completed
                     || native.get("background").and_then(Value::as_bool) == Some(true));
-            if is_agent(&native) || (background_tool && terminal_completed) {
-                let agent = turn.agents.remove(&item_id).unwrap_or_default();
-                let mut left = Outliving {
+            if is_agent(&native) || background_tool {
+                // However the turn ended, it runs on, and is filed under this turn when Muse ends it.
+                let left = Outliving {
                     turn_id: turn.id.clone(),
+                    agent: turn.agents.remove(&item_id).unwrap_or_default(),
                     native,
-                    agent,
                 };
-                if !terminal_completed {
-                    left.native["status"] = json!("cancelled");
-                    self.finish_outliving(state, left);
-                } else {
-                    // It runs on in the background and is filed under this turn when it ends.
-                    state.outliving.insert(item_id, left);
-                }
+                state.outliving.insert(item_id, left);
                 continue;
             }
             native["status"] = json!(if terminal_completed {
