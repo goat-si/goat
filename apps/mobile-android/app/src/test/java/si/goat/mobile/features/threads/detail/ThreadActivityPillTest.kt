@@ -127,6 +127,11 @@ class ThreadActivityPillTest {
         ).map { longest.indexOf(it) }
         assertTrue("Every part is there in order: $longest", order.all { it >= 0 } && order == order.sorted())
         assertTrue("Shorter forms keep the parts that need the person: $texts", texts.all { it.startsWith(resources.getString(R.string.b40_pill_not_responding)) })
+        // Without a run that ignores Stop, the shortest form leaves "computer use" to the icon and the Emergency stop beside it.
+        val quiet = threadPillTexts(line, ThreadLiveActivity(ThreadComputerUse.Active(), listOf(tab)), resources)
+        assertTrue(quiet.first(), quiet.first().startsWith(resources.getString(R.string.w11f_remote_computer_use_active)))
+        assertFalse(quiet.last(), quiet.last().contains(resources.getString(R.string.w11f_remote_computer_use_active)))
+        assertTrue(quiet.last(), quiet.last().contains(resources.getQuantityString(R.plurals.b40_pill_tabs_open, 1, 1)))
     }
 
     @Test

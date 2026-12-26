@@ -103,7 +103,15 @@ internal fun threadPillTexts(line: ThreadStatusLineState, activity: ThreadLiveAc
         activity.deviceCount.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.b40_pill_devices, it, it) },
     )
     val lineForms: List<String?> = if (line.isShown) line.texts(resources).filter(String::isNotBlank).ifEmpty { listOf(null) } else listOf(null)
-    return lineForms.map { (first + listOfNotNull(it) + last).joinToString(" · ") }.distinct()
+    val forms = lineForms.map { (first + listOfNotNull(it) + last).joinToString(" · ") }
+    // The shortest form leaves out "computer use": the computer icon and the Emergency stop beside the text already say it.
+    val withoutComputerUse = if (activity.computerUse is ThreadComputerUse.Active) {
+        val parts = listOfNotNull(first.firstOrNull().takeIf { activity.forceStop != ThreadForceStop.NONE }) + listOfNotNull(lineForms.last()) + last
+        parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    } else {
+        null
+    }
+    return (forms + listOfNotNull(withoutComputerUse)).distinct()
 }
 
 /**
