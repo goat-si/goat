@@ -89,6 +89,12 @@ impl MemoryService {
             {
                 let mm_for_prewarm = Arc::clone(&mm);
                 let _ = tokio::task::spawn_blocking(move || mm_for_prewarm.prewarm()).await;
+                if mm.is_vector_ready() && mm.is_memory_pressure_active() {
+                    let mm_unload = Arc::clone(&mm);
+                    let _ = tokio::task::spawn_blocking(move || mm_unload.unload()).await;
+                    status_dirty.notify_one();
+                    return;
+                }
                 if mm.is_vector_ready()
                     && !mm.is_memory_pressure_active()
                     && !rebuild_cancel.load(Ordering::Relaxed)
@@ -147,6 +153,12 @@ impl MemoryService {
             if !mm.is_vector_ready() {
                 let mm_for_prewarm = Arc::clone(&mm);
                 let _ = tokio::task::spawn_blocking(move || mm_for_prewarm.prewarm()).await;
+                if mm.is_vector_ready() && mm.is_memory_pressure_active() {
+                    let mm_unload = Arc::clone(&mm);
+                    let _ = tokio::task::spawn_blocking(move || mm_unload.unload()).await;
+                    status_dirty.notify_one();
+                    return;
+                }
             }
             if mm.is_vector_ready()
                 && !mm.is_memory_pressure_active()

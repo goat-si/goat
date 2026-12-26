@@ -336,6 +336,26 @@ impl Worker {
         }
     }
 
+    /// Waits up to `timeout` for the stdout reader thread to flush buffered responses and emit
+    /// `Event::Closed` after the child process has already exited.
+    fn drain_events_until_closed(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(remaining) {
+                Ok(Event::Response(response)) => {
+                    self.settle(response.id);
+                    if response.recycling {
+                        self.recycling_seen = true;
+                    }
+                }
+                Ok(Event::Hello(_)) => {}
+                Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+                Err(mpsc::RecvTimeoutError::Timeout) => return false,
+            }
+        }
+    }
+
     /// True when the worker exited cleanly (either signalled `recycling: true` or exited with
     /// status 0) and left no unanswered abandoned requests.
     fn is_clean_exit(&mut self) -> bool {
@@ -696,7 +716,9 @@ impl BekkoInferenceBackend for HelperBekkoInferenceBackend {
                 let closed = worker.drain_events();
                 if closed || worker.recycling_seen || worker.has_exited() {
                     if !closed {
-                        let _ = worker.drain_events();
+                        // The process may exit before the stdout reader thread drains the OS pipe;
+                        // wait briefly so final responses settle and `recycling_seen` latches.
+                        let _ = worker.drain_events_until_closed(Duration::from_millis(50));
                     }
                     if worker.is_clean_exit() {
                         Check::CleanExit

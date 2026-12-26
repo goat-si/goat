@@ -1039,9 +1039,13 @@ fn worker_serve_with_limits_recycles_cleanly_on_rss_and_max_age_and_idle_trim() 
     );
     drop(keep_open);
 
-    // 3. Idle trim firing does not extend the idle_exit deadline.
+    // 3. Idle trim firing after a real request does not extend the idle_exit deadline.
     let (keep_open2, rx2) = std::sync::mpsc::channel::<Vec<u8>>();
     let (done_tx2, done_rx2) = std::sync::mpsc::channel();
+    keep_open2
+        .send(br#"{"op":"load","id":1,"model":"m","tokenizer":"t"}"#.to_vec())
+        .unwrap();
+    keep_open2.send(b"\n".to_vec()).unwrap();
     let started = Instant::now();
     std::thread::spawn(move || {
         let code = embed_worker::serve_with_limits(
@@ -1062,11 +1066,44 @@ fn worker_serve_with_limits_recycles_cleanly_on_rss_and_max_age_and_idle_trim() 
     assert_eq!(
         done_rx2
             .recv_timeout(Duration::from_secs(10))
-            .expect("worker exits on idle_exit"),
+            .expect("worker exits on idle_exit after idle_trim"),
         0
     );
     assert!(started.elapsed() < Duration::from_secs(5));
     drop(keep_open2);
+
+    // 4. Idle trim exits cleanly before idle_exit if footprint stays above max_rss_bytes.
+    let (keep_open3, rx3) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (done_tx3, done_rx3) = std::sync::mpsc::channel();
+    keep_open3
+        .send(br#"{"op":"load","id":1,"model":"m","tokenizer":"t"}"#.to_vec())
+        .unwrap();
+    keep_open3.send(b"\n".to_vec()).unwrap();
+    let started3 = Instant::now();
+    std::thread::spawn(move || {
+        let code = embed_worker::serve_with_limits(
+            Arc::new(FakeBackend::new("ok")),
+            BufReader::new(IdleInput(rx3)),
+            std::io::sink(),
+            embed_worker::WorkerLimits {
+                idle_exit: Duration::from_secs(60),
+                idle_trim_after: Duration::from_millis(25),
+                max_rss_bytes: 512,
+                max_age: None,
+            },
+            false,
+            || Some(1024),
+        );
+        let _ = done_tx3.send(code);
+    });
+    assert_eq!(
+        done_rx3
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker exits on idle_trim RSS ceiling"),
+        0
+    );
+    assert!(started3.elapsed() < Duration::from_secs(5));
+    drop(keep_open3);
 }
 
 #[test]

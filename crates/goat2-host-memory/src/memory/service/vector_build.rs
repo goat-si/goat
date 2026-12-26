@@ -156,6 +156,9 @@ fn build_pass(
     reuse.extend(std::mem::take(&mut progress.carried));
     let missing = reuse.missing(&chunks);
     if !missing.is_empty() {
+        if cancel.load(Ordering::Relaxed) || mm.is_memory_pressure_active() {
+            return Ok(VectorRebuildOutcome::Skipped);
+        }
         // Counts as a use first, so the idle reaper cannot unload the model before the first batch. A
         // warm model stays as it is; a worker that died while idle is started again.
         mm.touch_used();
@@ -247,9 +250,13 @@ fn build_pass(
         },
     ) {
         Ok(built) => built,
-        Err(_) if cancel.load(Ordering::Relaxed) || mm.is_memory_pressure_active() => {
-            // A watchdog unload or cancellation interrupted the build cleanly; never wedge
-            // `MemorySemanticState` into `FallbackFtsOnly`.
+        Err(_)
+            if cancel.load(Ordering::Relaxed)
+                || mm.is_memory_pressure_active()
+                || mm.status().state == goat2_contracts::MemorySemanticState::ReadyUnloaded =>
+        {
+            // A watchdog unload, clean recycle cap, or cancellation interrupted the build cleanly;
+            // never wedge `MemorySemanticState` into `FallbackFtsOnly`.
             return Ok(VectorRebuildOutcome::Skipped);
         }
         Err(err) => return Err(err),

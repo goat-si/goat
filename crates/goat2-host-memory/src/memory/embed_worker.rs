@@ -342,6 +342,8 @@ where
             goat2_host_kit::heap::release_free_heap();
             return 0;
         }
+        // Stamp completion too so a slow Load/Embed never looks immediately idle on the next tick.
+        last_activity = Instant::now();
         if recycle_now {
             backend.unload();
             goat2_host_kit::heap::release_free_heap();
