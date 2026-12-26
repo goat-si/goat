@@ -1,0 +1,53 @@
+{
+  "answers": [
+    "{\"error\":\"invalid name \\\"Bad Name\\\"\"}\n",
+    "{\"nodeId\":\"tenbbbhgzutg57gsx3zu4ekyme\",\"fingerprint\":\"3E19 FEFF 23C4 70D9 624E E4B6 3DB3 1797 F361 E485\",\"name\":\"t3node\",\"relay\":\"https://relay.example\",\"relays\":[{\"url\":\"https://relay.example\",\"uplink\":\"anonymous\"}],\"uplink\":\"anonymous\",\"meshId\":\"b6iieoz6mbhh7obuwfdqsupbzi\",\"members\":1,\"pid\":0}\n",
+    "{\"nodeId\":\"tenbbbhgzutg57gsx3zu4ekyme\",\"fingerprint\":\"3E19 FEFF 23C4 70D9 624E E4B6 3DB3 1797 F361 E485\",\"name\":\"t3renamed\",\"relay\":\"https://relay.example\",\"relays\":[{\"url\":\"https://relay.example\",\"uplink\":\"anonymous\"}],\"uplink\":\"anonymous\",\"meshId\":\"b6iieoz6mbhh7obuwfdqsupbzi\",\"members\":1,\"pid\":0}\n",
+    "{\"error\":\"invalid owner name: 1 to 64 characters, not blank, no control characters\"}\n",
+    "{\"nodeId\":\"tenbbbhgzutg57gsx3zu4ekyme\",\"fingerprint\":\"3E19 FEFF 23C4 70D9 624E E4B6 3DB3 1797 F361 E485\",\"name\":\"t3renamed\",\"relay\":\"https://relay.example\",\"relays\":[{\"url\":\"https://relay.example\",\"uplink\":\"anonymous\"}],\"uplink\":\"anonymous\",\"meshId\":\"b6iieoz6mbhh7obuwfdqsupbzi\",\"members\":1,\"pid\":0,\"owner\":{\"ownerName\":\"T3 Owner\",\"updatedAt\":0}}\n",
+    "{\"nodeId\":\"tenbbbhgzutg57gsx3zu4ekyme\",\"fingerprint\":\"3E19 FEFF 23C4 70D9 624E E4B6 3DB3 1797 F361 E485\",\"name\":\"t3renamed\",\"relay\":\"https://relay.example\",\"relays\":[{\"url\":\"https://relay.example\",\"uplink\":\"anonymous\"}],\"uplink\":\"anonymous\",\"meshId\":\"b6iieoz6mbhh7obuwfdqsupbzi\",\"members\":1,\"pid\":0,\"owner\":{\"ownerName\":\"New Owner\",\"updatedAt\":0}}\n",
+    "{\"error\":\"not a current member (a revoked one can only be revoked again with --compromised)\"}\n",
+    "{\"error\":\"not a current member (a revoked one can only be revoked again with --compromised)\"}\n",
+    "{\"results\":null}\n",
+    "{\"error\":\"no joined mesh to adopt\"}\n",
+    "{\"error\":\"not a goat2pen1_ invite token\"}\n",
+    "{\"error\":\"malformed invite token\"}\n",
+    "{\"locked\":false,\"results\":null}\n",
+    "{\"locked\":false,\"results\":null}\n",
+    "{\"nodeId\":\"tenbbbhgzutg57gsx3zu4ekyme\",\"fingerprint\":\"3E19 FEFF 23C4 70D9 624E E4B6 3DB3 1797 F361 E485\",\"name\":\"t3renamed\",\"relay\":\"https://relay.example\",\"relays\":[{\"url\":\"https://relay.example\",\"uplink\":\"anonymous\"}],\"uplink\":\"anonymous\",\"meshId\":\"b6iieoz6mbhh7obuwfdqsupbzi\",\"members\":1,\"pid\":0}\n",
+    "{\"error\":\"to remove this node, use goat2-pen leave\"}\n",
+    "{\"token\":\"TOKEN\",\"relay\":\"https://relay.example\",\"expiresAt\":0,\"command\":\"curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --join TOKEN\",\"windowsCommand\":\"\\u0026 ([scriptblock]::Create((irm 'https://goat2-pen-relay.pos090001.workers.dev/install.ps1'))) --join 'TOKEN'\"}\n",
+    "{\"results\":null}\n"
+  ],
+  "home": {
+    "channel": "release\n",
+    "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"t3node\"\n}\n",
+    "identity.json": "{\n  \"signSeed\": \"beREMrZlf4DhRHdmuuXP7w9b9_qq-sCzvS3RQ0CEpMU\",\n  \"noisePriv\": \"kpfVojy5xLP6U7ZBxJa0U_MPF9i4BAmtUXdaPng8eY0\"\n}\n",
+    "mesh.json": "{\n  \"meshId\": \"b6iieoz6mbhh7obuwfdqsupbzi\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiWHBfQno1ZDlFUndkeDdNTTVVUF9xS0d3RE5HUWlFOHYzdTdzTVdjRmluSSIsIm4iOjEsInByZXYiOltdLCJhdCI6MTc5ODMyODI3Mzc3NywiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSkZkMVk1UkVGR1F6RnVZVmxKYWs1eGFXVlFZM2xSSWl3aWJtOWtaVWxrSWpvaWRHVnVZbUppYUdkNmRYUm5OVGRuYzNnemVuVTBaV3Q1YldVaUxDSnphV2R1VUhWaUlqb2lXSEJmUW5vMVpEbEZVbmRrZURkTlRUVlZVRjl4UzBkM1JFNUhVV2xGT0hZemRUZHpUVmRqUm1sdVNTSXNJbTV2YVhObFVIVmlJam9pVTBwalFuSldRMkZCZUhkRGQzUktjWFJOTjA4MVpFOXhRVEpOYjNoVlJVOVFSM0JsTVhaUFdtOXVVU0lzSW01aGJXVWlPaUowTTI1dlpHVWlmUSIsInNpZyI6IkF2dDB6QXY5VmhOc2VYSy1fclpXTHpaVUE2VUwyVmxpdWw4QTVhaWVUdkdfcDJ6a3RKZTVpdF8xcWZxbUhHaUxoQzU1Y09WbW15N0lFanBWRlA5WURRIn19\",\n      \"sig\": \"cxsPfsOGOdCZO3gK6sdtP3cIW1mlb0iDDduFTl6bWpKYOOg0jOGn7DDnlqlWAAe9AvNbMuOjy2BEuxGD58CVCw\"\n    },\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiYjZpaWVvejZtYmhoN29idXdmZHFzdXBiemkiLCJ0eXBlIjoib3duZXIiLCJieSI6IlhwX0J6NWQ5RVJ3ZHg3TU01VVBfcUtHd0ROR1FpRTh2M3U3c01XY0ZpbkkiLCJuIjoyLCJwcmV2IjpbIkQ1Q0NPejVnVG4tNE5MRkhDVkhoeW5MY1ZOWUVCbmt4WVpNM3dzaXJ6V2ciXSwiYXQiOjE3OTgzMjgyNzM3NzcsIm93bmVyTmFtZSI6IlQzIE93bmVyIiwibGFtcG9ydCI6MSwidXBkYXRlZEF0IjoxNzk4MzI4MjczNzc3fQ\",\n      \"sig\": \"584a5so4sQhj-aOb84mk-ANrRgCax8vQSZyVSenKmA3PeEIShWqi1NSYZ7kMh1nVeMIxRJ9lJjln3L9e3RbACA\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 2,\n  \"selfLast\": \"V9KiB9DJfalPTcRzDroxZU1ZP_J0rH3a_kYtyXDEfH4\",\n  \"shares\": true\n}\n"
+  },
+  "lines": [
+    "{\"op\":\"name\",\"name\":\"Bad Name\"}\n",
+    "{\"op\":\"name\",\"name\":\"t3node\"}\n",
+    "{\"op\":\"name\",\"name\":\"t3renamed\"}\n",
+    "{\"op\":\"owner\",\"ownerName\":\"\"}\n",
+    "{\"op\":\"owner\",\"ownerName\":\"T3 Owner\"}\n",
+    "{\"op\":\"owner\",\"ownerName\":\"New Owner\"}\n",
+    "{\"op\":\"revoke\",\"subject\":\"nope\"}\n",
+    "{\"op\":\"revoke\",\"subject\":\"nope\",\"compromised\":true}\n",
+    "{\"op\":\"push\"}\n",
+    "{\"op\":\"adopt\"}\n",
+    "{\"op\":\"join\",\"token\":\"garbage\"}\n",
+    "{\"op\":\"join\",\"token\":\"goat2pen1_AAAA\"}\n",
+    "{\"op\":\"lock\"}\n",
+    "{\"op\":\"lock\"}\n",
+    "{\"op\":\"reconnect\"}\n",
+    "{\"op\":\"revoke\",\"subject\":\"Xp_Bz5d9ERwdx7MM5UP_qKGwDNGQiE8v3u7sMWcFinI\"}\n",
+    "{\"op\":\"invite\",\"ttlMs\":60000}\n",
+    "{\"op\":\"leave\"}\n"
+  ],
+  "listing": [
+    "channel",
+    "config.json",
+    "left"
+  ]
+}

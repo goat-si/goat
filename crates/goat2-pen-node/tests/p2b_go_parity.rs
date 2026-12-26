@@ -11,6 +11,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -184,15 +185,41 @@ async fn membership_ops_answer_as_go_does() {
         .prefix("p2b-rs-")
         .tempdir_in("/tmp")
         .unwrap();
-    let mut godaemon = GoDaemon::start(
-        &bin,
-        g.path(),
-        &["--name", "t3node", "--relay", RELAY, "--owner", "T3 Owner"],
-    );
+    let record_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/p2b_membership.json");
+    let recording = std::env::var_os("PEN_GO_RECORD").is_some();
+    let replay_home = recording && record_path.exists();
+    if replay_home {
+        let previous: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+        std::fs::create_dir_all(g.path().join("pen")).unwrap();
+        std::fs::set_permissions(g.path().join("pen"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        for (name, contents) in previous["home"].as_object().unwrap() {
+            let path = g.path().join("pen").join(name);
+            std::fs::write(&path, contents.as_str().unwrap()).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    let args: &[&str] = if replay_home {
+        &["--name", "t3node", "--relay", RELAY]
+    } else {
+        &["--name", "t3node", "--relay", RELAY, "--owner", "T3 Owner"]
+    };
+    let mut godaemon = GoDaemon::start(&bin, g.path(), args);
     // the Rust node serves a copy of the node Go just founded
     std::fs::create_dir_all(r.path().join("pen")).unwrap();
+    let mut recorded_home = serde_json::Map::new();
     for f in ["channel", "identity.json", "config.json", "mesh.json"] {
         std::fs::copy(g.path().join("pen").join(f), r.path().join("pen").join(f)).unwrap();
+        if recording {
+            recorded_home.insert(
+                f.to_owned(),
+                std::fs::read_to_string(g.path().join("pen").join(f))
+                    .unwrap()
+                    .into(),
+            );
+        }
     }
     let home =
         Home::open_dir_with(ChannelTag::Release, &r.path().join("pen"), Some(r.path())).unwrap();
@@ -219,9 +246,13 @@ async fn membership_ops_answer_as_go_does() {
         b"{\"op\":\"reconnect\"}\n",
     ];
     let mut answers = Vec::new();
+    let mut recorded_answers = Vec::new();
+    let mut recorded_lines = Vec::new();
     for line in lines {
         let (go, rs) = (ask_go(&gsock, line), call_verified(&rsock, line).await);
         assert_eq!(norm(&rs), norm(&go), "{}", String::from_utf8_lossy(line));
+        recorded_answers.push(norm(&go));
+        recorded_lines.push(String::from_utf8(line.to_vec()).unwrap());
         answers.push(String::from_utf8(go).unwrap());
     }
     // what was compared: real answers, errors and successes both
@@ -250,14 +281,20 @@ async fn membership_ops_answer_as_go_does() {
         call_verified(&rsock, line.as_bytes()).await,
     );
     assert_eq!(norm(&rs), norm(&go));
+    recorded_answers.push(norm(&go));
+    recorded_lines.push(line.clone());
     // invites: the same answer but for the token
     let line = b"{\"op\":\"invite\",\"ttlMs\":60000}\n";
     let (go, rs) = (ask_go(&gsock, line), call_verified(&rsock, line).await);
     assert_eq!(norm_invite(&rs), norm_invite(&go));
+    recorded_answers.push(norm_invite(&go));
+    recorded_lines.push(String::from_utf8(line.to_vec()).unwrap());
     // leave: the same answer, the same files gone, the left marker, and both daemons end
     let line = b"{\"op\":\"leave\"}\n";
     let (go, rs) = (ask_go(&gsock, line), call_verified(&rsock, line).await);
     assert_eq!(rs, go);
+    recorded_answers.push(norm(&go));
+    recorded_lines.push(String::from_utf8(line.to_vec()).unwrap());
     assert_eq!(godaemon.exit.recv_timeout(READY_WAIT).unwrap(), Some(0));
     godaemon.ended = true;
     let reason = tokio::time::timeout(WAIT, rust.task)
@@ -286,4 +323,13 @@ async fn membership_ops_answer_as_go_does() {
         v
     };
     assert_eq!(listing(s.dir.path()), listing(g.path()));
+    if recording {
+        let output = serde_json::json!({
+            "home": recorded_home,
+            "lines": recorded_lines,
+            "answers": recorded_answers,
+            "listing": listing(g.path()),
+        });
+        std::fs::write(&record_path, serde_json::to_vec_pretty(&output).unwrap()).unwrap();
+    }
 }
