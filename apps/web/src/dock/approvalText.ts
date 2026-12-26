@@ -2,11 +2,13 @@
 // NEEDS_YOU_SUMMARY_MAX_CHARS, an older one without a mark (goat2-host-core engine_events.rs), a newer one at a space and
 // with an ellipsis, and then puts the whole text in front of the context (shown_ask in goat2-host-mcp-dispatch
 // mcp_ops/attachments_requests.rs). The log keeps only the start and the end of a very long item text and says how much it
-// left out (goat2-thread-store blob/fit.rs).
+// left out (goat2-thread-store blob/fit.rs). Pi cuts the end of a long input and says so (toolInputSummary in
+// goat2-engine-sdk src/pi/pi-goat-mcp-extension.ts).
 import { NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS } from "@goat2/contracts-rs";
 
 const MARK = "…";
-const LEFT_OUT = /\n… \[\d+ bytes left out\] …\n/;
+const LEFT_OUT = /(^|\n)… \[\d+ bytes left out\] …(\n|$)/;
+const LEFT_OUT_BY_PI = /\n\.\.\. \d+ more characters not shown \(sha256 [0-9a-f]{64}\)$/;
 
 /** At the limit, or marked. The host's mark can come up to a fifth before the limit; a short text's own ellipsis is no mark. */
 function mayBeCut(text: string, max: number): boolean {
@@ -43,7 +45,8 @@ export function askText(summary: string, context: string | null | undefined): As
   return at === 0 ? { text: note, note: null, cut: false } : { text: summary, note, cut: false };
 }
 
-/** The log left out the middle of this item's text. */
-export function promptWasCut(prompt: string | null | undefined): boolean {
-  return prompt !== null && prompt !== undefined && LEFT_OUT.test(prompt);
-}
+/** The engine never sent the end of this text, so nobody can load it. */
+export const textEndsInEngine = (text: string | null | undefined): boolean => LEFT_OUT_BY_PI.test(text ?? "");
+
+/** The text of an item says that a part of it was left out. */
+export const textWasCut = (text: string | null | undefined): boolean => LEFT_OUT.test(text ?? "") || textEndsInEngine(text);

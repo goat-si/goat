@@ -33,7 +33,7 @@ import {
   signinUserInput,
   type Goat2DockRequests,
 } from "../dock/requests.ts";
-import { askText, promptWasCut } from "../dock/approvalText.ts";
+import { askText, textWasCut } from "../dock/approvalText.ts";
 import { webT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
@@ -302,8 +302,8 @@ function wholeHostApproval(item: HostDecisionItem | undefined): ThreadPendingApp
 /** The thread's dock, with the listed approval in place of one whose item the thread has not loaded. */
 export function withWholeHostApproval(dock: Goat2DockRequests | null, item: HostDecisionItem | undefined): Goat2DockRequests | null {
   const whole = wholeHostApproval(item);
-  if (dock === null || whole === null || !dock.approvals.some((approval) => approval.incomplete && approval.requestId === whole.requestId)) return dock;
-  return { ...dock, approvals: dock.approvals.map((approval) => (approval.incomplete && approval.requestId === whole.requestId ? whole : approval)) };
+  if (dock === null || whole === null || !dock.unloaded.has(whole.requestId)) return dock;
+  return { ...dock, approvals: dock.approvals.map((approval) => (approval.requestId === whole.requestId ? whole : approval)) };
 }
 
 function hostItemToPendingRequest(
@@ -319,7 +319,7 @@ function hostItemToPendingRequest(
     const asked = prompt === undefined ? askText(named === "Request" ? "" : item.title, item.context) : null;
     const detail = prompt ?? trimNonEmpty(asked?.text) ?? context ?? title;
     const reason = context && context !== detail ? context : prompt && named && !detail.startsWith(named) ? named : undefined;
-    const incomplete = item.truncated !== true && (promptWasCut(prompt) || asked?.cut === true);
+    const incomplete = item.truncated !== true && (textWasCut(prompt) || textWasCut(context) || asked?.cut === true);
     const options = item.pending?.approval?.options;
     // Never enable live approval actions when the Hub-forwarded summary lacks an authoritative
     // pending/dock requestId or is marked truncated (open-thread-only until live detail resolves).
@@ -489,7 +489,9 @@ export function inboxPendingRequestsForThread(
         const reqId = hostRequestIdOf(item);
         const existingApproval = loadedApprovalsById.get(reqId);
         if (existingApproval) {
-          approvals.push((existingApproval.incomplete ? wholeHostApproval(item) : null) ?? existingApproval);
+          // The list has no reason of the request, so it never stands in for an item that the thread holds.
+          const isItemMissing = loadedThread?.items[reqId] === undefined;
+          approvals.push((existingApproval.incomplete && isItemMissing ? wholeHostApproval(item) : null) ?? existingApproval);
           continue;
         }
         const existingInput = loadedInputsById.get(reqId);

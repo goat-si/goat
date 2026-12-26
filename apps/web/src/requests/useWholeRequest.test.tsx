@@ -36,6 +36,7 @@ function mount(first: Place) {
   end = () => act(() => root.unmount());
   return {
     sent, show,
+    isAllThereIs: () => now.noMore.has("req-1"),
     prompt: () => (now.requestItems["req-1"] as { readonly prompt?: string } | undefined)?.prompt,
     read: (requestId = "req-1") => { const done = now.load(requestId); return async (item: TurnItem) => { let ok = false; await act(async () => { waiting.shift()!(item); ok = await done; }); return ok; }; },
   };
@@ -60,10 +61,17 @@ describe("the whole request", () => {
     expect(dock.prompt()).toBe("rm -rf build");
   });
 
-  it("with a gap in its text is not shown as the whole", async () => {
+  it("with a gap in its text is shown, and there is no more to load", async () => {
     const dock = mount({ threadId: "t1", request: request() });
-    expect(await dock.read()(approval("echo start\n… [70000 bytes left out] …\necho end"))).toBe(false);
-    expect(dock.prompt()).toBeUndefined();
+    expect(await dock.read()(approval("rm -rf build"))).toBe(true);
+    expect(dock.isAllThereIs()).toBe(false);
+    const gap = "echo start\n… [70000 bytes left out] …\necho end";
+    expect(await dock.read()(approval(gap))).toBe(true);
+    expect([dock.prompt(), dock.isAllThereIs()]).toEqual([gap, true]);
+    expect(await dock.read()(approval("ls", { reason: gap }))).toBe(true);
+    expect(dock.isAllThereIs()).toBe(true);
+    dock.show({ threadId: "t2", request: request() });
+    expect(dock.isAllThereIs()).toBe(false);
   });
 
   // Two threads, or one thread id on two machines, can use the same ids for their requests and items.

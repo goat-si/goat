@@ -26,7 +26,7 @@ import type {
 import { webT } from "../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
-import { askText, promptWasCut } from "./approvalText.ts";
+import { askText, textEndsInEngine, textWasCut } from "./approvalText.ts";
 
 export type Goat2OpenRequest = RequestOpened & {
   readonly at?: string;
@@ -590,8 +590,14 @@ export function dockRequests(
       if (cuaMeta) {
         computerUseApprovals.set(r.requestId, cuaMeta);
       }
-      if (!cuaMeta && promptWasCut(a.prompt)) {
-        approvals.push(incompleteApproval({ requestId, requestKind: a.requestKind as ProviderRequestKind, createdAt, detail: a.prompt ?? "", ...(a.reason ? { reason: a.reason } : {}), incomplete: r.itemId ? "loadable" : "cut" }));
+      // Without a prompt the summary is all that says what is asked. Codex names only the kind there, as the card does.
+      const asked = cuaMeta || a.prompt?.trim() ? null : askText(r.summary, r.context);
+      const askedText = asked ? (asked.text.trim() === a.requestKind ? "" : asked.text.trim()) : a.prompt;
+      const reason = a.reason || asked?.note;
+      const isItemCut = !cuaMeta && [a.prompt, a.reason].some(textWasCut);
+      if (isItemCut || asked?.cut) {
+        const canLoad = isItemCut && r.itemId && ![a.prompt, a.reason].some(textEndsInEngine);
+        approvals.push(incompleteApproval({ requestId, requestKind: a.requestKind as ProviderRequestKind, createdAt, detail: askedText ?? "", ...(reason ? { reason } : {}), incomplete: canLoad ? "loadable" : "cut" }));
         continue;
       }
       const codeCellMeta = r.codeCellApproval;
@@ -608,8 +614,8 @@ export function dockRequests(
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
         createdAt,
-        ...(a.prompt !== undefined ? { detail: a.prompt } : {}),
-        ...(a.reason ? { reason: a.reason } : {}),
+        ...(askedText ? { detail: askedText } : {}),
+        ...(reason ? { reason } : {}),
         // Only decisions this client knows are offered: a newer one is never sent. If the engine offered only newer
         // ones, the person can still dismiss (cancel), never approve something the engine did not offer.
         // Code Mode (`goat_run`) approvals strip session/always decisions so approval applies to 1 call only.

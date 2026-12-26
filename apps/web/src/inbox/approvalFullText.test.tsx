@@ -106,8 +106,11 @@ describe("a long command in the Inbox", () => {
     expect(answers).toEqual([expect.objectContaining({ requestId: "req-app", outcome: "decline" })]);
   });
 
-  it("cannot be approved when the log left out the middle of the command", async () => {
-    const prompt = "echo start\n… [70000 bytes left out] …\necho end";
+  it.each([
+    ["the log left out the middle", "echo start\n… [70000 bytes left out] …\necho end"],
+    ["the log left out the end", "echo start\n… [70000 bytes left out] …"],
+    ["Pi left out the end", "echo start\n... 812 more characters not shown (sha256 " + "0a".repeat(32) + ")"],
+  ])("cannot be approved when %s of the command", async (_name, prompt) => {
     const host = await open(listed({}, { approval: { kind: "command", prompt, options: [{ decision: "decline", label: "No" }, { decision: "accept", label: "Yes, run it" }] } }));
     expect(detail(host)).toBe(prompt);
     expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain(INCOMPLETE);
@@ -172,6 +175,24 @@ describe("a long command in the Inbox", () => {
     const source = { connected: true, waiting: [], cards: {}, threads: { "t-app": { open: [request], items: {}, caughtUp: true } }, inbox: { loaded: true, items: [listed()], unavailable: null } };
     const [approval] = inboxPendingRequestsForThread(source as unknown as Goat2InboxSource, "t-app")?.approvals ?? [];
     expect([approval?.detail, approval?.incomplete]).toEqual([COMMAND, undefined]);
+  });
+
+  it("cannot be approved when a part of its reason was left out, also before its thread is read", async () => {
+    const context = "It is needed\n… [70000 bytes left out] …\nand more";
+    const host = await open(listed({ title: "ls", context }, { approval: { kind: "command", prompt: "ls" } }));
+    expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain(INCOMPLETE);
+    expect(action(host, "accept")).toBeNull();
+  });
+
+  // The list has no reason of its own. The thread knows more, so what it holds is not replaced by the list's.
+  it("follows the item of its thread when that has a cut reason", () => {
+    const reason = "{\n... 812 more characters not shown (sha256 " + "0a".repeat(32) + ")";
+    const waiting = makeItem("t-app", "r1", "it-1", AT, { type: "approval_request", requestId: "req-app", requestKind: "command", prompt: "Screen tool", reason } as never);
+    const request = { requestId: "req-app", runId: "r1", itemId: "it-1", kind: "approval", summary: "Screen tool", at: AT };
+    const list = listed({ title: "Screen tool", context: "Screen tool" }, { approval: { kind: "command", prompt: "Screen tool" } });
+    const source = { connected: true, waiting: [], cards: {}, threads: { "t-app": { open: [request], items: { "req-app": waiting }, caughtUp: true } }, inbox: { loaded: true, items: [list], unavailable: null } };
+    const [approval] = inboxPendingRequestsForThread(source as unknown as Goat2InboxSource, "t-app")?.approvals ?? [];
+    expect([approval?.reason, approval?.incomplete]).toEqual([reason, "cut"]);
   });
 
   it("keeps the panel of a hook notice while its item is not loaded", async () => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS } from "@goat2/contracts-rs";
 import { item } from "../host/fakeHost.ts";
 import { ASK_DETAIL, LONG_ASKS, newHostAsk, oldHostAsk } from "../test/hostAskShapes.ts";
-import { askText, promptWasCut } from "./approvalText.ts";
+import { askText, textWasCut } from "./approvalText.ts";
 import { dockRequests } from "./requests.ts";
 
 const T = "2026-11-28T01:00:00.000Z";
@@ -124,12 +124,48 @@ describe("an approval without all of its text", () => {
     const dock = dockRequests([{ requestId: "req", runId: "r1", itemId: "it-1", kind: "approval", summary, at: T } as never], { req: waiting });
     expect(dock.computerUseApprovals.has("req")).toBe(true);
     expect(dock.approvals.map((a) => [a.incomplete, a.options?.map((o) => o.decision)])).toEqual([[undefined, ALL]]);
+    const bare = item("t", "r1", "it-1", T, { type: "approval_request", requestId: "req", requestKind: "computer_use_app" } as never);
+    expect(dockRequests([{ requestId: "req", runId: "r1", itemId: "it-1", kind: "approval", summary, at: T } as never], { req: bare }).approvals.map((a) => [a.detail, a.incomplete])).toEqual([[undefined, undefined]]);
+  });
+
+  // toolInputSummary in goat2-engine-sdk src/pi/pi-goat-mcp-extension.ts. The rest is nowhere, so there is nothing to load.
+  it("can only be declined when Pi left out its end", () => {
+    const line = "\n... 812 more characters not shown (sha256 " + "0a".repeat(32) + ")";
+    expect(textWasCut("{" + line)).toBe(true);
+    expect(textWasCut("{" + line + "\nand more")).toBe(false);
+    expect(textWasCut("echo '... 812 more characters not shown'")).toBe(false);
+    const ask = (body: object) => decisions({ itemId: "it-1" }, { req: item("t", "r1", "it-1", T, { type: "approval_request", requestId: "req", requestKind: "command", ...body } as never) });
+    expect(ask({ prompt: "{" + line })).toEqual([["cut", ["decline"]]]);
+    // Its screen tool has the text in the reason.
+    expect(ask({ prompt: "Screen tool", reason: "{" + line })).toEqual([["cut", ["decline"]]]);
+  });
+
+  it("can only be declined when the log left out a part of its reason", () => {
+    const body = { type: "approval_request", requestId: "req", requestKind: "command", prompt: "ls", reason: "a\n… [70000 bytes left out] …\nb" };
+    expect(decisions({ itemId: "it-1" }, { req: item("t", "r1", "it-1", T, body as never) })).toEqual([["loadable", ["decline"]]]);
+  });
+
+  it("without a prompt in its item shows the summary and follows its rule", () => {
+    const shown = (summary: string, body: object = {}) => dockRequests([{ requestId: "req", runId: "r1", itemId: "it-1", kind: "approval", summary, at: T } as never],
+      { req: item("t", "r1", "it-1", T, { type: "approval_request", requestId: "req", requestKind: "command", ...body } as never) }).approvals.map((a) => [a.detail, a.reason, a.incomplete, a.options?.length]);
+    for (const body of [{}, { prompt: " " }]) {
+      expect(shown("Run it?", body)).toEqual([["Run it?", undefined, undefined, 4]]);
+      expect(shown(LONG, body)).toEqual([[LONG, undefined, "cut", 1]]);
+      expect(shown(LONG, { ...body, reason: "Writes a file" })).toEqual([[LONG, "Writes a file", "cut", 1]]);
+      // Codex names only the kind then, and the card says that already.
+      expect(shown("command", body)).toEqual([[undefined, undefined, undefined, 4]]);
+    }
   });
 
   it("can only be declined when the log left out the middle of its command", () => {
     const prompt = "echo start\n… [70000 bytes left out] …\necho end";
-    expect(promptWasCut(prompt)).toBe(true);
-    expect(promptWasCut("echo 'bytes left out'")).toBe(false);
+    expect(textWasCut(prompt)).toBe(true);
+    expect(textWasCut("echo 'bytes left out'")).toBe(false);
+    // Also when nothing stands before or after the mark. In the middle of a line it is somebody's own text.
+    expect(textWasCut("… [70000 bytes left out] …\necho end")).toBe(true);
+    expect(textWasCut("echo start\n… [70000 bytes left out] …")).toBe(true);
+    expect(textWasCut("… [70000 bytes left out] …")).toBe(true);
+    expect(textWasCut("echo '… [70000 bytes left out] …'")).toBe(false);
     const cut = item("t", "r1", "it-1", T, { type: "approval_request", requestId: "req", requestKind: "command", prompt });
     expect(decisions({ itemId: "it-1" }, { req: cut })).toEqual([["loadable", ["decline"]]]);
     expect(decisions({ item: cut })).toEqual([["cut", ["decline"]]]);

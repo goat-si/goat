@@ -7,6 +7,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { BotChat } from "../app/BotChat.tsx";
 import { type BotChatTestTransport, botRow, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost } from "../bot-home/botChatTestHarness.tsx";
 import { WorkerPanel } from "../bot-home/WorkerPanel.tsx";
+import { composerDraftKeyForThread, setComposerDraftQuote } from "../composer/composerDraftStore.ts";
 import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import { resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
@@ -88,9 +89,9 @@ const approvalItem = (prompt = COMMAND) => ({
   ...makeItem(thread, "r1", "it-1", AT, { type: "approval_request", requestId: "codex:3:1", requestKind: "command", prompt, reason: "Writes outside the project", options: [{ decision: "decline", label: "No" }, { decision: "accept", label: "Yes, run it" }] } as never),
   status: "waiting",
 });
-const ask = (feed: Awaited<ReturnType<typeof open>>, parts: { readonly withItem: boolean; readonly request?: object }) => act(() => {
+const ask = (feed: Awaited<ReturnType<typeof open>>, parts: { readonly withItem: boolean; readonly request?: object; readonly prompt?: string }) => act(() => {
   feed.event(1, { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null });
-  if (parts.withItem) feed.event(2, { type: "item.completed", runId: "r1", engineLocator: null, item: approvalItem() } as never);
+  if (parts.withItem) feed.event(2, { type: "item.completed", runId: "r1", engineLocator: null, item: approvalItem(parts.prompt) } as never);
   feed.event(3, { type: "request.opened", requestId: "req-1", runId: "r1", itemId: "it-1", kind: "approval", summary: SUMMARY, openedAt: AT, ...parts.request } as never);
   feed.caughtUp(3);
 });
@@ -171,6 +172,42 @@ describe("the whole request that is loaded", () => {
   });
 });
 
+describe("a request that cannot be loaded whole", () => {
+  const PI = "{\"command\": \"" + "x".repeat(300) + "\n... 812 more characters not shown (sha256 " + "0a".repeat(32) + ")";
+  const GAP = "echo start\n… [70000 bytes left out] …\necho end";
+  const expectEnd = (feed: Awaited<ReturnType<typeof open>>, prompt: string) => {
+    expect(card(feed.host)?.querySelector('[data-approval-detail="incomplete"]')?.textContent).toBe(prompt);
+    expect(card(feed.host)?.textContent).toContain(INCOMPLETE);
+    expect(button(card(feed.host), "Load the whole request")).toBeNull();
+    expect(button(card(feed.host), "Yes, run it")).toBeNull();
+    expect(button(card(feed.host), "Decline")?.disabled).toBe(false);
+  };
+
+  it("offers nothing to load when Pi cut it", async () => {
+    const feed = await open("thread");
+    ask(feed, { withItem: true, prompt: PI });
+    await settle();
+    expectEnd(feed, PI);
+  });
+
+  it.each([["Pi cut it", false, PI], ["the host has no more of it", false, GAP], ["the host has no more than the log", true, GAP]])("shows what there is after loading, and does not offer it again: %s", async (_name, withItem, prompt) => {
+    const feed = await open("thread");
+    ask(feed, { withItem, prompt });
+    await settle();
+    act(() => button(card(feed.host), "Load the whole request")!.click());
+    await settle();
+    act(() => feed.transport.emit({ type: "command_result", reqId: sentOf(feed.transport, "get_turn_item")[0]!.reqId, ok: true, value: { threadId: thread, turnItem: approvalItem(prompt) } } as never));
+    await settle();
+    expectEnd(feed, prompt);
+    // Also after the card was folded and opened again.
+    write(feed.host, "Use the staging folder");
+    await settle();
+    act(() => button(feed.host, "Review")!.click());
+    await settle();
+    expectEnd(feed, prompt);
+  });
+});
+
 describe("an approval that never had an item", () => {
   it("cannot be approved when its text may be cut, and offers nothing to load", async () => {
     const feed = await open("thread");
@@ -228,6 +265,115 @@ describe("a typed yes", () => {
     for (const type of ["send_chat_approval", "resolve_request", "send_input"] as const) expect(sentOf(feed.transport, type)).toEqual([]);
     expect(feed.host.querySelector('[role="textbox"]')?.textContent).toBe("yes");
     expect([...feed.host.querySelectorAll('[role="alert"]')].map((el) => el.textContent)).toEqual([INCOMPLETE]);
+  });
+
+  const USE_BUTTON = "To approve this request, use the button on its card.";
+  const alerts = (host: ParentNode) => [...host.querySelectorAll('[role="alert"]')].map((el) => el.textContent);
+  const expectNothingSent = (feed: Awaited<ReturnType<typeof open>>) => {
+    for (const type of ["send_chat_approval", "resolve_request", "send_input"] as const) expect(sentOf(feed.transport, type)).toEqual([]);
+    expect(feed.host.querySelector('[role="textbox"]')?.textContent).toBe("yes");
+  };
+
+  // Chat answers only one plain approval, with that word alone. Then the word used to decline what is on the screen.
+  it("does not decline in a thread on this machine when a word cannot answer it", async () => {
+    const two = await open("thread");
+    ask(two, { withItem: true });
+    act(() => two.event(4, { type: "request.opened", requestId: "req-2", runId: "r1", itemId: null, kind: "approval", summary: "Ship it?", openedAt: AT } as never));
+    await settle();
+    typeWord(two.host, "yes");
+    await settle();
+    expectNothingSent(two);
+    expect(alerts(two.host)).toEqual([USE_BUTTON]);
+    cleanup?.();
+
+    const quote = await open("thread");
+    ask(quote, { withItem: true });
+    act(() => setComposerDraftQuote(composerDraftKeyForThread(thread), { excerpt: "Fixed the login.", messageId: "m-1" }));
+    await settle();
+    typeWord(quote.host, "yes");
+    await settle();
+    expectNothingSent(quote);
+    expect(alerts(quote.host)).toEqual([USE_BUTTON]);
+  });
+
+  it("does not decline when the host does not take the word as an answer", async () => {
+    const feed = await open("thread");
+    ask(feed, { withItem: true });
+    await settle();
+    typeWord(feed.host, "yes");
+    await act(async () => { await vi.waitFor(() => expect(sentOf(feed.transport, "send_chat_approval")).toHaveLength(1), { timeout: 5000 }); });
+    act(() => feed.transport.emit({ type: "command_result", reqId: sentOf(feed.transport, "send_chat_approval")[0]!.reqId, ok: false, error: { code: "invalid_request", reason: "invalid_params", message: "no", retryable: false } } as never));
+    await settle();
+    expect(sentOf(feed.transport, "resolve_request")).toEqual([]);
+    expect(sentOf(feed.transport, "send_input")).toEqual([]);
+    expect(alerts(feed.host)).toEqual([USE_BUTTON]);
+  });
+
+  it("loses its hint when the person writes on, and when the whole request is there", async () => {
+    const feed = await open("thread");
+    ask(feed, { withItem: false });
+    await settle();
+    typeWord(feed.host, "yes");
+    await settle();
+    expect(alerts(feed.host)).toEqual([INCOMPLETE]);
+    write(feed.host, ", but use the staging folder");
+    await settle();
+    expect(alerts(feed.host)).toEqual([]);
+    cleanup?.();
+
+    const loaded = await open("thread");
+    ask(loaded, { withItem: false });
+    await settle();
+    typeWord(loaded.host, "yes");
+    await settle();
+    expect(alerts(loaded.host)).toEqual([INCOMPLETE]);
+    act(() => loaded.event(4, { type: "item.completed", runId: "r1", engineLocator: null, item: approvalItem() } as never));
+    await settle();
+    expect(alerts(loaded.host)).toEqual([]);
+  });
+
+  it.each([["thread", undefined], ["bot chat", undefined], ["thread", STUDIO]] as const)("keeps its hint on its own request (%s, %j)", async (place, machine) => {
+    const feed = await open(place, machine);
+    ask(feed, { withItem: false });
+    await settle();
+    typeWord(feed.host, "yes");
+    await settle();
+    expect(alerts(feed.host)).toEqual([INCOMPLETE]);
+    // It is answered on another device, and the next one is there.
+    act(() => {
+      feed.event(4, { type: "request.resolved", requestId: "req-1", outcome: "accept" } as never);
+      feed.event(5, { type: "request.opened", requestId: "req-2", runId: "r1", itemId: "it-2", kind: "approval", summary: SUMMARY, openedAt: AT } as never);
+    });
+    await settle();
+    expect(alerts(feed.host)).toEqual([]);
+  });
+
+  it("loses its hint when the person looks at another request, and when none is left", async () => {
+    const two = await open("thread");
+    ask(two, { withItem: false });
+    act(() => two.event(4, { type: "request.opened", requestId: "req-2", runId: "r1", itemId: "it-2", kind: "approval", summary: SUMMARY, openedAt: AT } as never));
+    await settle();
+    typeWord(two.host, "yes");
+    await settle();
+    expect(alerts(two.host)).toEqual([INCOMPLETE]);
+    act(() => button(two.host, "Review")!.click());
+    await settle();
+    expect(alerts(two.host)).toEqual([INCOMPLETE]);
+    act(() => two.host.querySelector<HTMLButtonElement>("[data-dock-pager-next]")!.click());
+    await settle();
+    expect(alerts(two.host)).toEqual([]);
+    cleanup?.();
+
+    const last = await open("thread");
+    ask(last, { withItem: true });
+    act(() => setComposerDraftQuote(composerDraftKeyForThread(thread), { excerpt: "Fixed the login.", messageId: "m-1" }));
+    await settle();
+    typeWord(last.host, "yes");
+    await settle();
+    expect(alerts(last.host)).toEqual([USE_BUTTON]);
+    act(() => last.event(4, { type: "request.resolved", requestId: "req-1", outcome: "accept" } as never));
+    await settle();
+    expect(alerts(last.host)).toEqual([]);
   });
 
   it("other words still decline and go to the agent, as the message box says", async () => {

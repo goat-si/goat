@@ -39,10 +39,17 @@ Tested with a command over 200 characters whose end matters.
   command and go on with something else.
 - Both texts are compared as the host sent them. An older host can cut right after a space, and the trimmed title would be one
   character under the limit.
-- An item text from which the log left out the middle (blob/fit.rs) counts as cut too.
+- An item text from which the log left out a part (blob/fit.rs) counts as cut too, also when nothing stands before or after its
+  mark, and so does one whose end Pi left out (toolInputSummary in pi-goat-mcp-extension.ts). The same holds for the reason.
+- What Pi left out is nowhere, so nothing is offered to load. When the loaded item still lacks a part, it is shown with Decline,
+  and the way to load it is gone.
+- An item without a prompt shows the summary, and the rule for a cut summary decides.
+- The Inbox list has no reason. It stands in for the thread's request only while the thread does not have the item.
 - A typed "yes" never approves a text that is not whole, and never declines an approval. In a bot chat, and in a thread on
   another machine, it used to decline and go to the agent as a message. Now it stays in the message box with a hint. In a thread
-  on this machine it still approves what is shown whole. A typed "no" still declines there.
+  on this machine it still approves what is shown whole. When it cannot (several open requests, a quote, a file or comments with
+  it, an older host), it stays too. A typed "no" still declines.
+- The hint goes when the message changes, when the request is another one or when all of it is there.
 - Typing folds the card and hides the placeholder of the message box. For an approval that is not whole, the folded line now
   says in the same words that a message declines the request.
 - A command longer than its box fades at the edge where more text follows (the existing scroll-edge-fade).
@@ -54,6 +61,8 @@ Tested with a command over 200 characters whose end matters.
 - Whole texts that look cut cannot be approved: a summary of exactly 200 characters, or of 100 to 199 with an ellipsis of its
   own at the end, a context of exactly 4,000, or of 2,000 and more with such an ellipsis.
 - Every other message still declines an open approval, as the message box says, also one that is not whole.
+- Texts that are cut before they reach the web without one of these marks keep Approve until the host sends them whole: what
+  Claude's engine cuts, and arguments of a screen script that end with "… (truncated)".
 - Only approvals follow this rule here. A question or decision with a long summary still shows the cut text above the whole one.
 - Requests the host itself opens with a cut title keep their note as before. Computer use cards are unchanged.
 - A command longer than its box still has to be scrolled. Approve does not wait for that.
