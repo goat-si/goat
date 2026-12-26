@@ -1,0 +1,302 @@
+{
+  "cases": [
+    {
+      "name": "a long reply that links what its run made",
+      "entries": [
+        {
+          "type": "call",
+          "id": "t1",
+          "runId": "r1",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.create\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_6a9f8182af4c420dad47c960ae206bd1\",\"version\":1,\"kind\":\"markdown\",\"title\":\"블루프린트 (1~13번)\"}}"
+        },
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": "r1",
+          "markdown": "다섯 분야를 조사했습니다.\n\n### 1. 아티팩트\n아래 아티팩트에서 보실 수 있습니다.\n- [블루프린트 (1 13번)](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1?host=node-1)\n\n---\n\n설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. 설명이 이어집니다. "
+        }
+      ],
+      "cards": [
+        {
+          "anchorId": "a1",
+          "artifactId": "art_6a9f8182af4c420dad47c960ae206bd1",
+          "title": "블루프린트 (1~13번)",
+          "kind": "markdown",
+          "version": 1,
+          "host": null
+        }
+      ]
+    },
+    {
+      "name": "a reply that does not name what its run made",
+      "entries": [
+        {
+          "type": "call",
+          "id": "t1",
+          "runId": "r1",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.create\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_6a9f8182af4c420dad47c960ae206bd1\",\"version\":2,\"kind\":\"html\",\"title\":\"Report\"}}"
+        },
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": "r1",
+          "markdown": "Done."
+        }
+      ],
+      "cards": [
+        {
+          "anchorId": "a1",
+          "artifactId": "art_6a9f8182af4c420dad47c960ae206bd1",
+          "title": "Report",
+          "kind": "html",
+          "version": 2,
+          "host": null
+        }
+      ]
+    },
+    {
+      "name": "an artifact the run only read or deleted has no card",
+      "entries": [
+        {
+          "type": "call",
+          "id": "t1",
+          "runId": "r1",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.read\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_6a9f8182af4c420dad47c960ae206bd1\",\"version\":2,\"kind\":\"html\",\"title\":\"Report\"}}"
+        },
+        {
+          "type": "call",
+          "id": "t2",
+          "runId": "r1",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.delete\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_0123456789abcdef0123456789abcdef\",\"version\":2,\"kind\":\"html\",\"title\":\"Old\"}}"
+        },
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": "r1",
+          "markdown": "Done."
+        }
+      ],
+      "cards": []
+    },
+    {
+      "name": "an artifact of another thread is only a link",
+      "entries": [
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": "r1",
+          "markdown": "See [Release plan](goat-artifact://v1/art_0123456789abcdef0123456789abcdef?version=3&host=peer-b)."
+        }
+      ],
+      "cards": [
+        {
+          "anchorId": "a1",
+          "artifactId": "art_0123456789abcdef0123456789abcdef",
+          "title": "Release plan",
+          "kind": null,
+          "version": 3,
+          "host": "peer-b"
+        }
+      ]
+    },
+    {
+      "name": "two writes to one artifact are one card with the newest version",
+      "entries": [
+        {
+          "type": "call",
+          "id": "t1",
+          "runId": "r1",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.create\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_6a9f8182af4c420dad47c960ae206bd1\",\"version\":1,\"kind\":\"markdown\",\"title\":\"Draft\"}}"
+        },
+        {
+          "type": "call",
+          "id": "t2",
+          "runId": "r1",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.update\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_6a9f8182af4c420dad47c960ae206bd1\",\"version\":2,\"kind\":\"markdown\",\"title\":\"\"}}"
+        },
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": "r1",
+          "markdown": "Done."
+        }
+      ],
+      "cards": [
+        {
+          "anchorId": "a1",
+          "artifactId": "art_6a9f8182af4c420dad47c960ae206bd1",
+          "title": "Draft",
+          "kind": "markdown",
+          "version": 2,
+          "host": null
+        }
+      ]
+    },
+    {
+      "name": "without a reply after it the card stands at the call",
+      "entries": [
+        {
+          "type": "reply",
+          "id": "a0",
+          "runId": "r1",
+          "markdown": "I will make it now."
+        },
+        {
+          "type": "call",
+          "id": "t1",
+          "runId": "r1",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.create\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_6a9f8182af4c420dad47c960ae206bd1\",\"version\":1,\"kind\":\"html\",\"title\":\"Report\"}}"
+        }
+      ],
+      "cards": [
+        {
+          "anchorId": "t1",
+          "artifactId": "art_6a9f8182af4c420dad47c960ae206bd1",
+          "title": "Report",
+          "kind": "html",
+          "version": 1,
+          "host": null
+        }
+      ]
+    },
+    {
+      "name": "the last reply of a run that links it has the card",
+      "entries": [
+        {
+          "type": "reply",
+          "id": "a0",
+          "runId": "r1",
+          "markdown": "[One](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1)"
+        },
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": "r1",
+          "markdown": "[One](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1)"
+        },
+        {
+          "type": "reply",
+          "id": "b1",
+          "runId": "r2",
+          "markdown": "[One](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1)"
+        }
+      ],
+      "cards": [
+        {
+          "anchorId": "a1",
+          "artifactId": "art_6a9f8182af4c420dad47c960ae206bd1",
+          "title": "One",
+          "kind": null,
+          "version": null,
+          "host": null
+        },
+        {
+          "anchorId": "b1",
+          "artifactId": "art_6a9f8182af4c420dad47c960ae206bd1",
+          "title": "One",
+          "kind": null,
+          "version": null,
+          "host": null
+        }
+      ]
+    },
+    {
+      "name": "a link in code, a broken link and a picture are no cards",
+      "entries": [
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": "r1",
+          "markdown": "`[x](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1)`\n\n```\n[x](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1)\n```\n\n[x](goat-artifact://v1/art_1) ![x](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1)"
+        }
+      ],
+      "cards": []
+    },
+    {
+      "name": "the same link twice is one card, and a table can hold it",
+      "entries": [
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": null,
+          "markdown": "| Name |\n|---|\n| [One](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1) |\n\nAgain [Two](goat-artifact://v1/art_6a9f8182af4c420dad47c960ae206bd1)"
+        }
+      ],
+      "cards": [
+        {
+          "anchorId": "a1",
+          "artifactId": "art_6a9f8182af4c420dad47c960ae206bd1",
+          "title": "One",
+          "kind": null,
+          "version": null,
+          "host": null
+        }
+      ]
+    },
+    {
+      "name": "cards keep the order of the replies",
+      "entries": [
+        {
+          "type": "call",
+          "id": "t1",
+          "runId": "r1",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.create\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_6a9f8182af4c420dad47c960ae206bd1\",\"version\":1,\"kind\":\"html\",\"title\":\"First\"}}"
+        },
+        {
+          "type": "reply",
+          "id": "a1",
+          "runId": "r1",
+          "markdown": "Done."
+        },
+        {
+          "type": "call",
+          "id": "t2",
+          "runId": "r2",
+          "toolName": "goat.goat_call",
+          "input": "{\"path\":\"artifact.create\"}",
+          "output": "{\"artifact\":{\"artifactId\":\"art_0123456789abcdef0123456789abcdef\",\"version\":1,\"kind\":\"code\",\"title\":\"Second\"}}"
+        },
+        {
+          "type": "reply",
+          "id": "a2",
+          "runId": "r2",
+          "markdown": "Done."
+        }
+      ],
+      "cards": [
+        {
+          "anchorId": "a1",
+          "artifactId": "art_6a9f8182af4c420dad47c960ae206bd1",
+          "title": "First",
+          "kind": "html",
+          "version": 1,
+          "host": null
+        },
+        {
+          "anchorId": "a2",
+          "artifactId": "art_0123456789abcdef0123456789abcdef",
+          "title": "Second",
+          "kind": "code",
+          "version": 1,
+          "host": null
+        }
+      ]
+    }
+  ]
+}

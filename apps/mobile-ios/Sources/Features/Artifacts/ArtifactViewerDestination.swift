@@ -32,13 +32,20 @@ public enum ArtifactViewerDestination {
     @MainActor
     public static func view(for route: GoatRoute, workspace: WorkspaceViewModel) -> AnyView? {
         guard case .artifactViewer(let params) = route, var viewer = viewerRoute(from: params) else { return nil }
-        if viewer.record == nil, let record = ArtifactRecordCache.shared.record(machineID: viewer.machineID, artifactID: viewer.artifactID) {
-            viewer = ArtifactViewerRoute(
-                machineID: viewer.machineID, machineLabel: viewer.machineLabel, artifactID: viewer.artifactID,
-                record: record, version: viewer.version, showActions: viewer.showActions
-            )
-        }
+        viewer = ArtifactViewerRoute(
+            machineID: viewer.machineID, machineLabel: machineLabel(for: viewer, machines: workspace.snapshot?.machines ?? []),
+            artifactID: viewer.artifactID,
+            record: viewer.record ?? ArtifactRecordCache.shared.record(machineID: viewer.machineID, artifactID: viewer.artifactID),
+            version: viewer.version, showActions: viewer.showActions
+        )
         return AnyView(ArtifactViewerScreen(route: viewer, workspace: workspace))
+    }
+
+    /// The name of the computer that holds the artifact. Some openers know only its id, which says nothing to a person.
+    static func machineLabel(for viewer: ArtifactViewerRoute, machines: [MachineSummary], locale: Locale = GoatL10n.activeLocale) -> String {
+        [machines.first { $0.id == viewer.machineID }?.name, viewer.machineLabel]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && $0 != viewer.machineID } ?? BotL10n.pairedMachine(locale)
     }
 }
 

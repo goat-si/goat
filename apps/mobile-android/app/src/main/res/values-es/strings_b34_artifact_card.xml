@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_artifact_unavailable">Ya no está disponible</string>
+    <string name="b34_artifact_change_create">creada</string>
+    <string name="b34_artifact_change_patch">editada</string>
+    <string name="b34_artifact_change_replace">reemplazada</string>
+    <string name="b34_artifact_change_restore">restaurada</string>
+</resources>

@@ -25,6 +25,7 @@ enum ArtifactL10n {
         case previewTooLarge = "artifact_preview_too_large"
         case previewTooLargeDetail = "artifact_preview_too_large_detail"
         case showSource = "artifact_show_source"
+        case unavailable = "artifact_unavailable"
     }
 
     static func string(_ key: Key, locale: Locale = GoatL10n.activeLocale) -> String {

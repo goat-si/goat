@@ -508,6 +508,19 @@ final class Build24HubPushRemovalTests: XCTestCase {
         XCTAssertEqual(LiveGoatCoreClient.pairedEnvironmentID(forPushMachine: Self.node, client: wrapped), Self.env)
     }
 
+    /// A link names the bot's computer by its node id, and the card still reads the artifact there.
+    func testAnArtifactLinkedOnTheBotsOwnComputerIsReadThere() async throws {
+        let (client, _) = try await makeClient(connect: false)
+        let model = GoatBotFullViewModel(service: PreviewGoatBotFullService())
+        model.liveVoiceClient = client
+        model.bot = GoatBotFullBot(id: "main", name: "GOAT", machineName: "Studio", machineID: Self.env, isConnected: true, chats: [])
+        func computer(_ host: String?) -> String? {
+            GoatBotArtifactCard(artifact: GoatBotArtifactRef(artifactID: "art_1", title: "Plan", machineLabel: "", host: host), viewModel: model).machineID
+        }
+        XCTAssertEqual([computer(nil), computer(Self.env), computer(Self.node)], [Self.env, Self.env, Self.env])
+        XCTAssertNil(computer(Self.peer), "another computer is asked only on a tap")
+    }
+
     func testAPushForTheThreadOnScreenIsRecognized() {
         let presence = ForegroundPresenceSnapshot(isVisible: true, activeThreadIDs: ["\(Self.env)::thr-9"], activeEnvironmentID: Self.env)
         let push = ["kind": "turn_completed", "environmentId": Self.node, "threadId": "thr-9"]

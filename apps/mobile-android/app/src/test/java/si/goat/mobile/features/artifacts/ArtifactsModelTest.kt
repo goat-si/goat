@@ -260,6 +260,35 @@ class ArtifactsModelTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "ko")
+    fun aVersionSaysHowItWasMadeInKorean() = assertEquals(listOf("생성", "수정", "교체", "복원", "someday"), changeWords())
+
+    /** The words of iOS (Localizable.xcstrings), in every language of the app. */
+    @Test
+    fun aVersionSaysHowItWasMadeInEveryLanguage() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val expected = mapOf(
+            "en" to listOf("create", "patch", "replace", "restore"),
+            "de" to listOf("erstellt", "bearbeitet", "ersetzt", "wiederhergestellt"),
+            "es" to listOf("creada", "editada", "reemplazada", "restaurada"),
+            "fr" to listOf("création", "modification", "remplacement", "restauration"),
+            "ja" to listOf("作成", "編集", "置き換え", "復元"),
+            "ko" to listOf("생성", "수정", "교체", "복원"),
+            "pt-BR" to listOf("criada", "editada", "substituída", "restaurada"),
+            "ru" to listOf("создание", "правка", "замена", "восстановление"),
+            "zh" to listOf("创建", "编辑", "替换", "恢复"),
+        )
+        for ((language, words) in expected) {
+            val config = android.content.res.Configuration(app.resources.configuration).apply { setLocale(java.util.Locale.forLanguageTag(language)) }
+            assertEquals(language, words + "someday", changeWords(ResourcesArtifactStrings(app.createConfigurationContext(config).resources)))
+        }
+    }
+
+    /** An unknown word stays as the host sent it. */
+    private fun changeWords(strings: ArtifactStrings = this.strings) = listOf("create", "patch", "replace", "restore", "someday")
+        .map { artifactVersionDetailLine(version(1, change = it), strings, "Dec 19").split(" · ")[1] }
+
+    @Test
     fun versionAndNoticeStrings_matchRnCopyExactly() {
         val rec = record("a", "Design doc", 1L, kind = "markdown", latestVersion = 3)
         assertEquals("v3 · Markdown · Live", artifactRowSubtitle(rec, ArtifactSource.Live, strings))

@@ -15,6 +15,7 @@
 //   --serial <id>                 Android device (default: the only one adb lists)
 //   --open-thread <key|live>      open a seeded thread (including limit, board or persistence) or the live turn after pairing
 //   --open-bot | --open-settings | --route <path>   open another screen after pairing (one target)
+//   --bot-artifact                the bot makes an artifact and names it far down in a long second reply
 //   --live-turn                   start one streaming turn after pairing (Replay (dev) unless --live-model)
 //   --live-model <instance:model> e.g. codex:gpt-6-luna (keeps that provider on; its own sign-in is used)
 //   --no-seed  --no-accept  --keep (keep the scratch run)  --keep-device (do not shut down a simulator it booted)
@@ -55,6 +56,7 @@ import {
   SEED_PROJECT_TITLE,
   SEED_THREADS,
 } from "./lib/mobile-e2e/fixtures.ts";
+import { askForBotArtifact, makeBotArtifact } from "./lib/mobile-e2e/bot-artifact.ts";
 import { HostCommandError, HostSocket } from "./lib/mobile-e2e/host-client.ts";
 import { isMain, REPLAY_MODEL_ID } from "./lib/mobile-e2e/replay-acp-agent.ts";
 import { controlStatus, penImplProblem, type PenImplName } from "./lib/mobile-e2e/pen-impl.ts";
@@ -90,6 +92,7 @@ export interface Options {
   readonly keep: boolean;
   readonly keepDevice: boolean;
   readonly hostBin?: string;
+  readonly botArtifact: boolean;
   /** The scratch host's Pen implementation (GOAT_PEN_IMPL); rust stages goat2-dev-pen-rust (coordinator item C-1). */
   readonly pen: PenImplName;
   readonly penBin?: string;
@@ -111,6 +114,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
   let keep = false;
   let keepDevice = false;
   let hostBin: string | undefined;
+  let botArtifact = false;
   let pen: PenImplName = "go";
   let penBin: string | undefined;
   let name = "latest";
@@ -148,6 +152,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
       case "--exit-after-pair": exitAfterPair = true; break;
       case "--keep": keep = true; break;
       case "--keep-device": keepDevice = true; break;
+      case "--bot-artifact": botArtifact = true; break;
       case "--host-bin": hostBin = value(); break;
       case "--pen": {
         const p = value();
@@ -194,6 +199,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
     keep,
     keepDevice,
     ...(hostBin === undefined ? {} : { hostBin }),
+    botArtifact,
     pen,
     ...(penBin === undefined ? {} : { penBin }),
     runDir: path.join(home, ".cache", "goat2", "scratch", "mobile-paired-e2e", name),
@@ -675,10 +681,7 @@ async function main(argv: ReadonlyArray<string>) {
       }
       instances.push({ instanceId: "codex", driver: "codex", enabled: true, config: { binaryPath: codexBin, homePath: path.join(o.runDir, "codex-home") } });
     }
-    fs.writeFileSync(
-      path.join(dataDir, "provider-instances.json"),
-      JSON.stringify(instances),
-    );
+    fs.writeFileSync(path.join(dataDir, "provider-instances.json"), JSON.stringify(instances));
 
     // Host.
     const logFd = fs.openSync(path.join(o.runDir, "host.log"), "w");
@@ -690,9 +693,7 @@ async function main(argv: ReadonlyArray<string>) {
       const penGone = () => waitUntil("the scratch Pen node to stop", 15_000, async () => ((await socketAnswers(pen)) ? undefined : true));
       await penGone().catch(async (e) => {
         log(String(e) + "; killing the host's process group");
-        try {
-          process.kill(-(host.pid as number), "SIGKILL");
-        } catch {}
+        try { process.kill(-(host.pid as number), "SIGKILL"); } catch {}
         await penGone();
       });
     });
@@ -705,9 +706,8 @@ async function main(argv: ReadonlyArray<string>) {
       }
     });
     const health = (await (await fetch("http://127.0.0.1:" + record.port + "/health")).json()) as { pid: number; dataDir: string };
-    if (health.pid !== host.pid || fs.realpathSync(health.dataDir) !== fs.realpathSync(dataDir)) {
-      throw new Error("another server answers on the scratch host port");
-    }
+    const isOurs = health.pid === host.pid && fs.realpathSync(health.dataDir) === fs.realpathSync(dataDir);
+    if (!isOurs) throw new Error("another server answers on the scratch host port");
     log("scratch host pid " + host.pid + " on 127.0.0.1:" + record.port + " (" + dataDir + ")");
     const ws = await HostSocket.connect(record.port, record.token);
     cleanup.push(() => ws.close());
@@ -749,12 +749,12 @@ async function main(argv: ReadonlyArray<string>) {
     // Seed through the host's own commands, so the phone reads ordinary host state.
     const threads: Array<{ key: string; title: string; threadId: string; link?: string }> = [];
     let botThreadId: string | undefined;
-    let limitProof: unknown;
-    let boardProof: unknown;
+    let limitProof: unknown, boardProof: unknown;
     if (o.seed) {
       const repo = path.join(o.runDir, SEED_PROJECT_TITLE);
       makeRepo(repo);
       const project = await ws.command({ type: "create_project", title: SEED_PROJECT_TITLE, workspaceRoot: repo });
+      if (o.botArtifact) await makeBotArtifact(ws, replayFile);
       const projectId = (project.projectCreated as { id: string }).id;
       for (const t of SEED_THREADS) {
         const started = await ws.command({ type: "start_thread", kind: "user", title: t.title, modelSelection: replay, text: t.prompt, projectId });
@@ -771,6 +771,7 @@ async function main(argv: ReadonlyArray<string>) {
         if (failed) throw new Error("seeded thread " + failed.title + " failed");
         return states.every((c) => c?.status === "idle") ? true : undefined;
       }, 500);
+      if (o.botArtifact) await waitUntil("the bot's artifact reply", o.timeoutMs, await askForBotArtifact(ws, botThreadId, expectedPoolOwner, cards), 500);
       if (o.target?.kind === "thread" && o.target.key === "board") boardProof = await seedBoard(ws, threads);
       log("seeded " + threads.length + " threads and a GOAT Bot conversation on Replay (dev)");
       if (fixtureCodex) {

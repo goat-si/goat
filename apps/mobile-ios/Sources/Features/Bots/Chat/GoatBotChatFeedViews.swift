@@ -57,7 +57,7 @@ struct GoatBotChatFeedItem: View {
                 if row.kind == .bot { stepsMark(before: row.id) }
                 rowView(row, position).modifier(GoatQuoteTintModifier(reveal: viewModel.quoteReveal, rowID: row.id))
             }
-            .padding(.top, position.rowGap)
+            .padding(.top, row.gap(at: position))
             .id(item.id)
         }
     }
@@ -92,18 +92,14 @@ struct GoatBotChatFeedItem: View {
                 viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock,
-                showsMenu: viewModel.lastBubbleIDs.contains(row.id),
+                showsMenu: viewModel.replyFooters.bubbles.contains(row.id),
                 onReplyToggle: onReplyToggle
             )
         case .user:
             GoatBotUserBubbleView(row: row, position: position, maxWidth: width * GoatBotFullMetrics.userBubbleMaxFraction, viewModel: viewModel)
         case .artifact(let artifact):
-            VStack(alignment: .leading, spacing: 6) {
-                GoatBotArtifactRowView(artifact: artifact) { viewModel.openArtifact(artifact) }
-                if position.showsTime {
-                    GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
-                }
-            }
+            GoatBotArtifactCard(artifact: artifact, viewModel: viewModel)
+                .modifier(GoatBotCardFooterModifier(row: row, position: position, viewModel: viewModel))
         case .htmlRender(let page):
             VStack(alignment: .leading, spacing: 6) {
                 GoatBotHtmlRenderRowView(viewModel: viewModel, rowID: row.id, page: page)
@@ -222,6 +218,11 @@ struct GoatBotBotReplyView: View {
 
     static func visualReplyActionText(rowText: String) -> String {
         rowText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The words the actions of a reply work on.
+    static func actionText(of row: GoatBotChatRow, in viewModel: GoatBotFullViewModel) -> String {
+        viewModel.cardReplies[row.id] == nil ? row.text : visualReplyActionText(rowText: row.text)
     }
 
     @ViewBuilder

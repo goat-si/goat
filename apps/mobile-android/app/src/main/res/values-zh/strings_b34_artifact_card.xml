@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_artifact_unavailable">已不可用</string>
+    <string name="b34_artifact_change_create">创建</string>
+    <string name="b34_artifact_change_patch">编辑</string>
+    <string name="b34_artifact_change_replace">替换</string>
+    <string name="b34_artifact_change_restore">恢复</string>
+</resources>

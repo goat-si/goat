@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import si.goat.mobile.core.rpc.HISTORY_GAP_STUCK
@@ -38,6 +39,8 @@ internal fun GoatBotEntryBody(
     /** Reads the messages of a gap again that could not be loaded. */
     onReadGap: (() -> Unit)? = null,
     hasFooter: Boolean = true,
+    /** The reply whose time and "..." stand under this artifact card. */
+    footerReply: GoatBotEntry.Bot? = null,
 ) {
     val onQuote: ((String?) -> Unit)? = remember(quotes, entry) { quotes?.let { { selected -> it.onQuote(entry, selected) } } }
     when (entry) {
@@ -119,11 +122,20 @@ internal fun GoatBotEntryBody(
             nowMillis = state.nowMillis,
             onResolve = { accept -> onResolve(entry.proposal.proposalId, accept) },
         )
-        is GoatBotEntry.Artifact -> GoatBotArtifactRow(
-            title = entry.displayTitle,
-            version = entry.version,
-            onClick = onOpenArtifact?.let { open -> { open(entry.artifactId, entry.version) } },
-        )
+        is GoatBotEntry.Artifact -> Column {
+            GoatBotArtifactCard(entry, isOnline = state.snapshot?.isOnline != false, onOpen = onOpenArtifact)
+            if (footerReply != null) {
+                GoatBotCardFooter(
+                    reply = footerReply,
+                    createdAtMillis = entry.createdAtMillis,
+                    position = position,
+                    canQuote = canAnswer && state.editingQueuedId == null,
+                    onQuote = remember(quotes, footerReply) { quotes?.let { { selected -> it.onQuote(footerReply, selected) } } },
+                    onCopyFeedback = onCopyFeedback,
+                    onActionError = onActionError,
+                )
+            }
+        }
         is GoatBotEntry.HtmlRender -> ThreadHtmlRenderRetainedCard(
             row = ThreadFeedRow.HtmlRender(
                 key = entry.id,

@@ -66,7 +66,16 @@ class ResourcesArtifactStrings(private val res: Resources) : ArtifactStrings {
         res.getString(R.string.artifacts_version_summary_latest, versionOf, latest, machineLabel)
 
     override fun versionDetail(version: Int, change: String, formattedDate: String): String =
-        res.getString(R.string.artifacts_version_detail, version, change, formattedDate)
+        res.getString(R.string.artifacts_version_detail, version, changeWord(change), formattedDate)
+
+    /** How a version was made, in the app's language. A word this app does not know stays as the host sent it. */
+    private fun changeWord(change: String): String = when (change) {
+        "create" -> res.getString(R.string.b34_artifact_change_create)
+        "patch" -> res.getString(R.string.b34_artifact_change_patch)
+        "replace" -> res.getString(R.string.b34_artifact_change_replace)
+        "restore" -> res.getString(R.string.b34_artifact_change_restore)
+        else -> change
+    }
 
     override fun deleteConfirm(title: String, versionCount: Int): String =
         res.getString(R.string.diagnostics_delete_versions_confirm, title, versionCount)

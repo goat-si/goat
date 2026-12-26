@@ -109,7 +109,8 @@ internal fun goatBotEntrySpokeAtMillis(entry: GoatBotEntry): Long? = when (entry
     is GoatBotEntry.Bot -> entry.createdAtMillis.takeIf { it > 0L }
     is GoatBotEntry.WorkResult -> entry.results.lastOrNull()?.atMillis?.takeIf { it > 0L }
     is GoatBotEntry.Event -> entry.createdAtMillis.takeIf { it > 0L && entry.isNotice }
-    is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> entry.createdAtMillis.takeIf { it > 0L }
+    // An artifact card belongs to its reply, which counts already.
+    is GoatBotEntry.HtmlRender -> entry.createdAtMillis.takeIf { it > 0L }
     else -> null
 }
 
@@ -155,7 +156,7 @@ fun computeGoatBotUnreadMark(
 /** Extracts bot-authored entry ids eligible for the new-below counter (`useGoatBotNewBelow.ts:4-6`). */
 fun goatBotNewBelowIds(entries: List<GoatBotEntry>): List<String> = entries.flatMap { entry ->
     when (entry) {
-        is GoatBotEntry.Bot, is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> listOf(entry.id)
+        is GoatBotEntry.Bot, is GoatBotEntry.HtmlRender -> listOf(entry.id)
         is GoatBotEntry.WorkResult -> entry.results.map { it.id }
         is GoatBotEntry.Event -> if (entry.isNotice && !isHistoryGapId(entry.id)) listOf(entry.id) else emptyList()
         else -> emptyList()
