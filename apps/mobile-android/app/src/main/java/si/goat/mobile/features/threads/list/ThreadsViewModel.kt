@@ -512,6 +512,12 @@ class ThreadsViewModel(
         onOpenThread: ((threadId: String) -> Unit)? = null,
     ) {
         pacer.noteInteraction()
+        val pinnedMove = if ((action == ThreadRowAction.MoveUp || action == ThreadRowAction.MoveDown) && entry.thread.isPinned) {
+            val state = uiState.value
+            pinnedRowMove(state.listItems, state.allThreads, state.metadataByThreadId, ThreadHostAccessStore.snapshot.value)
+        } else {
+            null
+        }
         actionsController.performAction(
             action = action,
             entry = entry,
@@ -519,6 +525,7 @@ class ThreadsViewModel(
             onCopyText = onCopyText,
             onNewThreadOnBranch = onNewThreadOnBranch,
             onOpenThread = onOpenThread,
+            pinnedMove = pinnedMove,
         )
     }
 

@@ -72,7 +72,11 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             selectedMachineId = input.selectedMachineId,
             hostLabelsById = input.hostLabelsById,
             heldThreadIds = input.heldBotThreadIds,
-        )
+        ).filterNot { thread ->
+            // While bot threads are listed, a pinned one stays in Pinned at the top when it runs, as it does when idle.
+            // Hidden, bot work is no list thread, so the fold stays its only place.
+            input.showGoatBotThreads && thread.isPinned && !isThreadSnoozed(thread, metaMap[thread.id], input.nowEpochMs)
+        }
     }
     val excludedIds = if (searching) {
         emptySet()

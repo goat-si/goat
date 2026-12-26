@@ -98,6 +98,7 @@ internal class ThreadsRowActionsController(
         onCopyText: (String) -> Unit = {},
         onNewThreadOnBranch: ((environmentId: String, branch: String) -> Unit)? = null,
         onOpenThread: ((threadId: String) -> Unit)? = null,
+        pinnedMove: PinnedRowMove? = null,
     ) {
         val thread = entry.thread
         _state.update { it.copy(revealedSwipeRowKey = null, openMenuRowKey = null) }
@@ -237,12 +238,27 @@ internal class ThreadsRowActionsController(
                     }
                 }
 
-                ThreadRowAction.MoveUp -> {
-                    handleResult("Could not move thread", client.moveThread(thread.id, ThreadMoveDirection.UP))
-                }
-
-                ThreadRowAction.MoveDown -> {
-                    handleResult("Could not move thread", client.moveThread(thread.id, ThreadMoveDirection.DOWN))
+                ThreadRowAction.MoveUp, ThreadRowAction.MoveDown -> {
+                    val up = action == ThreadRowAction.MoveUp
+                    val move = pinnedMove?.takeIf { thread.isPinned }
+                    val writes = move?.let { planPinnedRowMove(thread.id, up, it) }
+                    if (move == null || writes == null) {
+                        val direction = if (up) ThreadMoveDirection.UP else ThreadMoveDirection.DOWN
+                        handleResult("Could not move thread", client.moveThread(thread.id, direction))
+                    } else if (writes.any { (id, _) -> id !in move.movableIds }) {
+                        // A key this phone may not write would leave the order half made, as in the Arrange sheet.
+                        showAlert("Could not move thread", "Moving it would change a pinned thread you can only read.")
+                    } else {
+                        // The order the list shows, across machines: the keys go where the row's new neighbours are.
+                        val threadsById = move.shown.associateBy { it.id }
+                        var result: CoreActionResult = CoreActionResult.Accepted
+                        for ((id, key) in writes) {
+                            val target = threadsById[id] ?: continue
+                            result = writePinOrderKey(client, target, key)
+                            if (result != CoreActionResult.Accepted && result !is CoreActionResult.QueuedOffline) break
+                        }
+                        handleResult("Could not move thread", result)
+                    }
                 }
 
                 is ThreadRowAction.SetAutoSettle -> {
