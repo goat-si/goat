@@ -8,15 +8,21 @@ use std::time::Duration;
 use goat2_engine_api::vault_fence::{FenceFailure, FenceStartError, StartWatch};
 use tokio::sync::watch;
 
+use super::background::{Background, Nowhere, OnThisMachine};
 use super::reach::Fixed;
 
 /// Between two looks at starts outside a session. Nobody says when such a program has ended.
 const PAUSE: Duration = Duration::from_millis(100);
 
+/// Pauses after which somebody who waits asks again. A program that no entry stands for ends without a word.
+const PAUSES: u32 = 10;
+
 /// The list of everything that runs behind the fence. It belongs to the process, so a fence that is made when the setting
 /// goes on again knows what the one before it started. Tests give each of their hosts a list of its own.
 pub struct Running {
     entries: Mutex<Entries>,
+    /// What runs without an entry.
+    background: Box<dyn Background>,
     /// Moves whenever something leaves.
     left: watch::Sender<u64>,
     /// What a test does between the policy of the next entry and the entry itself.
@@ -55,9 +61,15 @@ impl std::fmt::Debug for Running {
 }
 
 impl Running {
+    /// A list that knows only what is entered in it.
     pub fn new() -> Arc<Self> {
+        Self::with(Box::new(Nowhere))
+    }
+
+    pub(super) fn with(background: Box<dyn Background>) -> Arc<Self> {
         Arc::new(Self {
             entries: Mutex::default(),
+            background,
             left: watch::Sender::new(0),
             #[cfg(all(test, unix))]
             before_next: Mutex::default(),
@@ -65,7 +77,8 @@ impl Running {
     }
 
     pub(super) fn of_this_process() -> Arc<Self> {
-        static LIST: LazyLock<Arc<Running>> = LazyLock::new(Running::new);
+        static LIST: LazyLock<Arc<Running>> =
+            LazyLock::new(|| Running::with(Box::new(OnThisMachine)));
         LIST.clone()
     }
 
@@ -113,7 +126,9 @@ impl Running {
             return None;
         }
         entries.installs += 1;
-        Some(RunningInstall(self.clone()))
+        drop(entries);
+        let hold = RunningInstall(self.clone());
+        (!self.background.is_running()).then_some(hold)
     }
 
     /// A session of `thread`, for as long as the result is held.
@@ -164,7 +179,8 @@ impl Running {
 
     pub(super) fn is_empty(&self) -> bool {
         self.let_go_of_ended();
-        self.entries().all.is_empty()
+        let is_empty = self.entries().all.is_empty();
+        is_empty && !self.background.is_running()
     }
 
     /// Whether something that runs could change one of `paths`.
@@ -174,6 +190,7 @@ impl Running {
             .map(|entry| entry.fixed.clone())
             .collect();
         (all.iter()).any(|fixed| paths.iter().any(|path| fixed.lets_change(path)))
+            || self.background.lets_change(paths)
     }
 
     /// The same for paths that something new was put at while it ran. On Linux the kernel takes the cover away with the
@@ -194,10 +211,13 @@ impl Running {
         self.left.subscribe()
     }
 
-    /// Wait until something left since `seen` was last read.
+    /// Wait until something left since `seen` was last read, or for a moment.
     pub(super) async fn something_left(&self, seen: &mut watch::Receiver<u64>) {
         // This list holds the sender, so the channel stays open.
-        while let Err(_elapsed) = tokio::time::timeout(PAUSE, seen.changed()).await {
+        for _ in 0..PAUSES {
+            if tokio::time::timeout(PAUSE, seen.changed()).await.is_ok() {
+                return;
+            }
             self.let_go_of_ended();
         }
     }

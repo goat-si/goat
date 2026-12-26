@@ -414,7 +414,11 @@ exec \"$@\"
         use goat2_host_projects::vault_fence::vault_fence_for_this_thread;
         let (host, _dir, id, _caller) = person_run(RuntimeMode::FullAccess).await;
         let status = async || host.vault_fence_status().await;
-        assert_eq!(status().await, None, "nobody can turn it on here");
+        assert_eq!(
+            status().await,
+            Some(Default::default()),
+            "nobody turned it on"
+        );
         let home = tempfile::tempdir().unwrap();
         let now = host.runtime_of(&id).unwrap().process_generation;
         let (fence, unconfirmed) = session(home.path(), &id, now, false).await;

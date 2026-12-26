@@ -186,6 +186,17 @@ pub async fn spawn_behind_fence(
     spawn_found(found, command, false).await
 }
 
+/// [spawn_behind_fence] for a program that has to read what lies in `folder`, a [goat2_engine_api::vault_fence::HostFolder]. No
+/// other start sees that folder.
+pub async fn spawn_behind_fence_with(
+    command: &mut tokio::process::Command,
+    folder: &Path,
+) -> io::Result<tokio::process::Child> {
+    let program = std::path::PathBuf::from(command.as_std().get_program());
+    let found = find_for_work(&program, folder, &[folder]).await?;
+    spawn_found(found, command, false).await
+}
+
 /// Without a fence in the answer the start is an ordinary one: none is installed, or this machine cannot put one up.
 async fn find_behind_fence(command: &tokio::process::Command) -> io::Result<FoundProgram> {
     let program = std::path::PathBuf::from(command.as_std().get_program());

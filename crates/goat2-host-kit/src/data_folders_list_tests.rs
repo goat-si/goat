@@ -45,7 +45,8 @@ fn walk(guard: &DataFolderGuard, root: &Path, follow: bool) -> Vec<String> {
                 path.strip_prefix(root.path())
                     .unwrap()
                     .display()
-                    .to_string(),
+                    .to_string()
+                    .replace('\\', "/"),
             );
             let is_link = entry.file_type().unwrap().is_symlink();
             if path.is_dir() && (follow || !is_link) {
@@ -131,7 +132,7 @@ fn a_walk_does_not_enter_a_hidden_folder() {
     let paths: Vec<_> = skip
         .paths()
         .iter()
-        .map(|path| path.to_str().unwrap())
+        .map(|path| path.to_str().unwrap().replace('\\', "/"))
         .collect();
     assert_eq!(
         paths,
