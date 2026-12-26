@@ -135,6 +135,7 @@
   "settings.memory.editor.shrinkPrompt": "This removes most of the page. Save anyway?",
   "settings.memory.editor.theirs": "Theirs",
   "settings.memory.editor.tooLongBy": "Too long by {size}",
+  "settings.memory.editor.waitedForSave": "Your latest text is not saved yet, because an earlier save of this file had to finish first. Choose Done again to save it.",
   "settings.memory.editor.wysiwygAria": "Live markdown editor for {path}",
   "settings.memory.editor.yours": "Yours",
   "settings.memory.file.confirmRemove": "Confirm remove",

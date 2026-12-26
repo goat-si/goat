@@ -46,11 +46,24 @@ After the review of that follow-up:
 
 - Two texts count as one only when they are equal or the longer one begins with the shorter one. This holds for the join and
   for what stays after sending.
-- A memory edit goes on from its own save. Its base stands in the kept edit alone, a good save moves it, and a save that was
-  sent before the answer of the one before it is sent again on the new base. An open page closes its editor when all of its
-  text was saved by a save that began before the page was opened.
+- A memory edit goes on from its own save. An open page closes its editor when all of its text was saved by a save that began
+  before the page was opened.
 - The lists of files that were not saved are united over a restart. In a narrow window the notice of the open file stands in
   the file list, and Open file shows the file.
+
+After the review of `581f193618d`, which found that a save sent again after a conflict could replace another device's text:
+
+- No save is sent again by itself (`settings/memory/memorySaves.ts`). One save of a file runs at a time for one owner and
+  machine, also when the page was left and opened again. Done meanwhile notes the text. It goes out once after a success, on
+  the revision of that answer. After a failure, a timeout or a conflict nothing goes out and the person sees why.
+- Cancel, Load theirs and another edit drop the noted text. Every edit has an id, and an answer changes only its own edit.
+- Another edit that waited behind the save goes out on that save's revision only when both began from the same version. Else
+  it goes out on its own, and the host compares.
+- A text whose save got no answer is remembered with its edit. A conflict with exactly that text is the person's own save.
+  The edit goes on from it, and because one Done sends once, the editor says that Done has to be chosen again.
+- A line taken back while its save runs, or after its save got no answer, stays an edit.
+- Limit: a host that changes a text while saving it (line ends, the name of a project page) holds other words than were
+  sent. After a lost answer such a file still asks as if another device had changed it. Nothing is replaced.
 
 ## Proof
 

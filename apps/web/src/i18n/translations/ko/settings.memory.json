@@ -135,6 +135,7 @@
   "settings.memory.editor.shrinkPrompt": "페이지 내용 대부분이 지워져요. 그래도 저장할까요?",
   "settings.memory.editor.theirs": "상대 버전",
   "settings.memory.editor.tooLongBy": "{size}만큼 너무 김",
+  "settings.memory.editor.waitedForSave": "이 파일의 이전 저장이 먼저 끝나야 해서 마지막에 쓴 내용은 아직 저장되지 않았어요. 완료를 다시 눌러 저장하세요.",
   "settings.memory.editor.wysiwygAria": "{path} 실시간 마크다운 편집기",
   "settings.memory.editor.yours": "내 버전",
   "settings.memory.file.confirmRemove": "제거 확인",

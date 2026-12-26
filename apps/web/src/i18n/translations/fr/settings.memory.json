@@ -135,6 +135,7 @@
   "settings.memory.editor.shrinkPrompt": "Cette action supprime la majeure partie de la page. Enregistrer quand même ?",
   "settings.memory.editor.theirs": "L’autre",
   "settings.memory.editor.tooLongBy": "Trop long de {size}",
+  "settings.memory.editor.waitedForSave": "Votre dernier texte n’est pas encore enregistré, car un enregistrement précédent de ce fichier devait d’abord se terminer. Choisissez à nouveau « Terminé » pour l’enregistrer.",
   "settings.memory.editor.wysiwygAria": "Éditeur Markdown en direct pour {path}",
   "settings.memory.editor.yours": "La vôtre",
   "settings.memory.file.confirmRemove": "Confirmer la suppression",

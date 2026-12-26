@@ -58,7 +58,7 @@ it("keeps an unsaved edit over another view and another page, and saves it again
   expect(container.querySelector("[data-memory-editor]")).toBeNull();
 });
 
-/** Holds what the page sends of one kind until it is let go. */
+/** Holds what the page sends of one kind until it is let go. With "hold", what is sent after that waits again. */
 const holdFrames = (fake: { send(frame: never): void }, type: string) => {
   const held: Array<() => void> = [];
   const send = fake.send.bind(fake) as (frame: { type: string; path?: string }) => void;
@@ -66,7 +66,8 @@ const holdFrames = (fake: { send(frame: never): void }, type: string) => {
   vi.spyOn(fake as { send(frame: { type: string }): void }, "send").mockImplementation((frame) => {
     if (holding && frame.type === type) held.push(() => send(frame)); else send(frame);
   });
-  return async () => { holding = false; await act(async () => { for (const go of held.splice(0)) go(); }); };
+  const letGo = async (then?: "hold") => { holding = then === "hold"; await act(async () => { for (const go of held.splice(0)) go(); }); };
+  return Object.assign(letGo, { waiting: () => held.length });
 };
 const openFile = async (container: HTMLElement, name: string) => { await act(async () => { findButtonContaining(container, name)?.click(); }); };
 /** The files the page says were not saved. */
@@ -291,4 +292,97 @@ it("does not take the revision of one file into the open editor of another when 
   await openFile(container, "USER.md");
   await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
   expect(findButton(container, "Save anyway")).toBeTruthy();
+});
+
+const FOREIGN = "# User Preferences\n\n- From another device\n";
+/** Another device saved while the save of this one was on its way. */
+const foreignSave = async () => {
+  const made = await savedAndBack();
+  made.memory!.simulateRemoteEdit("USER.md", FOREIGN, "ui");
+  return { ...made, onHost: () => (made.memory!.handleCommand({ type: "memory_read_file", path: "USER.md" } as never) as { value: { memoryFile: { content: string } } }).value.memoryFile.content };
+};
+
+it("never writes a cancelled edit over the version of another device that was opened after it", async () => {
+  const { container, answer, onHost } = await foreignSave();
+  await act(async () => { findButton(container, "Cancel")?.click(); });
+  await waitForCondition(() => expect(container.querySelector("[data-memory-markdown-body]")?.textContent).toContain("From another device"));
+  await openEditor(container);
+  await write(container, "Second line");
+  await answer("hold");
+  expect(answer.waiting()).toBe(0);
+  expect(onHost()).toBe(FOREIGN);
+  expect(container.querySelector("[data-memory-conflict-banner]")).toBeNull();
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await answer();
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+  expect(onHost()).toContain("From another device");
+  expect(onHost()).toContain("Second line");
+  expect(onHost()).not.toContain("First line");
+});
+
+it("sends nothing more after a conflict, also when the version of the other device is loaded and changed", async () => {
+  const { container, answer, onHost } = await foreignSave();
+  await write(container, "Second line");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  expect(findButton(container, "Saving…")).toBeTruthy();
+  // The second Done waits for the answer to the first one.
+  expect(answer.waiting()).toBe(1);
+  await answer("hold");
+  await waitForCondition(() => expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull());
+  expect(getEditorMarkdown(container)).toContain("Second line");
+  await act(async () => { findButton(container, "Load theirs")?.click(); });
+  await write(container, "Third line");
+  expect(answer.waiting()).toBe(0);
+  expect(onHost()).toBe(FOREIGN);
+});
+
+it("replaces the version of another device only after Keep mine", async () => {
+  const { container, answer, onHost } = await foreignSave();
+  await answer();
+  await waitForCondition(() => expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull());
+  expect(onHost()).toBe(FOREIGN);
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+  expect(onHost()).toContain("First line");
+});
+
+it("says that the text waits for another Done when an earlier save had arrived without an answer", async () => {
+  const { container, answer, memory } = await savedAndBack();
+  const handle = memory!.handleCommand.bind(memory);
+  const lost = vi.spyOn(memory!, "handleCommand").mockImplementation((frame) => {
+    const result = handle(frame);
+    return frame.type === "memory_write_file" ? { type: "command_result", ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet.", retryable: false } } as never : result;
+  });
+  await answer();
+  await waitForCondition(() => expect(container.textContent).toContain("No answer from the host yet"));
+  lost.mockImplementation(handle);
+  await write(container, "Second line");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await waitForCondition(() => expect(container.textContent).toContain("Your latest text is not saved yet"));
+  expect(container.querySelector("[data-memory-conflict-banner]")).toBeNull();
+  expect(getEditorMarkdown(container)).toContain("Second line");
+  await saveAndClose(container);
+  await waitForCondition(() => expect(container.textContent).toContain("Second line"));
+});
+
+it("does not hold up the save of one file while another one is saved", async () => {
+  const { container, fake } = await twoEdits();
+  const answer = holdFrames(fake as never, "memory_write_file");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await openFile(container, "MEMORY.md");
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for MEMORY"));
+  await act(async () => { findButton(container, "Done")?.click(); });
+  expect(answer.waiting()).toBe(2);
+  await answer();
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+});
+
+it("shows the file list first after another tab in a narrow window", async () => {
+  const { container } = await renderMemoryPage("memory");
+  const fileShown = () => container.querySelector("[data-settings-list-detail]")?.getAttribute("data-settings-detail-open");
+  await openFile(container, "USER.md");
+  expect(fileShown()).toBe("true");
+  await switchTab(container, "configure");
+  await switchTab(container, "overview");
+  expect(fileShown()).not.toBe("true");
 });

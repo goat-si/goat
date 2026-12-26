@@ -135,6 +135,7 @@
   "settings.memory.editor.shrinkPrompt": "Это удалит большую часть страницы. Всё равно сохранить?",
   "settings.memory.editor.theirs": "Чужая",
   "settings.memory.editor.tooLongBy": "Превышение на {size}",
+  "settings.memory.editor.waitedForSave": "Последний текст ещё не сохранён: сначала должно было завершиться предыдущее сохранение этого файла. Нажмите «Готово» ещё раз, чтобы сохранить его.",
   "settings.memory.editor.wysiwygAria": "Редактор Markdown для {path}",
   "settings.memory.editor.yours": "Ваша",
   "settings.memory.file.confirmRemove": "Подтвердить удаление",

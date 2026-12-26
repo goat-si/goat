@@ -135,6 +135,7 @@
   "settings.memory.editor.shrinkPrompt": "Esto elimina la mayor parte de la página. ¿Guardar de todos modos?",
   "settings.memory.editor.theirs": "La otra versión",
   "settings.memory.editor.tooLongBy": "Excede el límite por {size}",
+  "settings.memory.editor.waitedForSave": "Tu último texto aún no se ha guardado, porque antes tenía que terminar un guardado anterior de este archivo. Pulsa «Listo» de nuevo para guardarlo.",
   "settings.memory.editor.wysiwygAria": "Editor Markdown en vivo para {path}",
   "settings.memory.editor.yours": "Tu versión",
   "settings.memory.file.confirmRemove": "Confirmar eliminación",

@@ -135,6 +135,7 @@
   "settings.memory.editor.shrinkPrompt": "この操作でページの大半が削除されます。それでも保存しますか？",
   "settings.memory.editor.theirs": "相手の版",
   "settings.memory.editor.tooLongBy": "{size} 超過しています",
+  "settings.memory.editor.waitedForSave": "このファイルの前の保存が先に終わる必要があったため、最後に書いた内容はまだ保存されていません。もう一度「完了」を押して保存してください。",
   "settings.memory.editor.wysiwygAria": "{path} のライブマークダウンエディター",
   "settings.memory.editor.yours": "自分の版",
   "settings.memory.file.confirmRemove": "削除を確定",
