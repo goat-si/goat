@@ -67,7 +67,7 @@ final class Build34LinkIconLayoutTests: XCTestCase {
         let icon = LinkIconTextAttachment(linkURL: try XCTUnwrap(URL(string: Self.repository)))
         icon.contents = Data("image".utf8)
         icon.fileType = "public.png"
-        let data = try NSKeyedArchiver.archivedData(withRootObject: NSAttributedString(attachment: icon), requiringSecureCoding: false)
+        let data = try NSKeyedArchiver.archivedData(withRootObject: NSAttributedString(attachment: icon), requiringSecureCoding: true)
         let read = try XCTUnwrap(NSKeyedUnarchiver.unarchivedObject(ofClasses: [NSAttributedString.self, NSTextAttachment.self], from: data) as? NSAttributedString)
         let copy = try XCTUnwrap(read.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)
         XCTAssertFalse(copy is LinkIconTextAttachment)

@@ -403,11 +403,14 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             return UITextItem.MenuConfiguration(menu: UIMenu(title: menu.title, children: actions))
         }
 
-        /// What the words of a web link offer, for the icon in front of them.
+        /// What the words of a link without a menu of its own offer, for the icon in front of them: a web page or an artifact.
         private func webLinkMenu(for url: URL) -> UIMenu {
             let open = onOpenURL, perform = onPerformMenuAction
+            let isWeb = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
             return UIMenu(title: url.absoluteString, children: [
-                UIAction(title: GoatL10n.string(.actionOpen), image: UIImage(systemName: "safari")) { _ in open(url) },
+                UIAction(title: GoatL10n.string(.actionOpen), image: UIImage(systemName: isWeb ? "safari" : GoatArtifactLink.chipSymbol(href: url.absoluteString))) { _ in
+                    open(url)
+                },
                 UIAction(title: GoatL10n.sourceText("Copy link"), image: UIImage(systemName: "doc.on.doc")) { _ in
                     perform(.copyLink(url.absoluteString))
                 },
