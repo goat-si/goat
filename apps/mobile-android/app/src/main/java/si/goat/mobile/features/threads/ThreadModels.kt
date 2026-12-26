@@ -315,6 +315,9 @@ data class ThreadNotifiedWork(
     val taskId: String? = null,
 )
 
+/** A finished tool call whose result names an artifact, as the computer logged it. It may have only read the artifact. */
+data class ArtifactToolCall(val toolName: String, val inputJson: String, val outputJson: String)
+
 data class ThreadFeedItem(
     val id: String,
     val kind: ThreadMessageKind,
@@ -332,6 +335,7 @@ data class ThreadFeedItem(
     val createdAtEpochMs: Long? = null,
     val isReasoning: Boolean = false,
     val artifacts: List<TurnArtifactTarget> = emptyList(),
+    val artifactCall: ArtifactToolCall? = null,
     val hasInlineApp: Boolean = false,
     val revision: String? = null,
     val phase: ThreadFeedAnswerPhase? = null,

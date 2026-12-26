@@ -99,7 +99,7 @@ struct GoatBotChatFeedItem: View {
             GoatBotUserBubbleView(row: row, position: position, maxWidth: width * GoatBotFullMetrics.userBubbleMaxFraction, viewModel: viewModel)
         case .artifact(let artifact):
             VStack(alignment: .leading, spacing: 6) {
-                GoatBotArtifactRowView(artifact: artifact) { viewModel.openArtifact(artifact) }
+                GoatBotArtifactCard(artifact: artifact, viewModel: viewModel)
                 if position.showsTime {
                     GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
                 }

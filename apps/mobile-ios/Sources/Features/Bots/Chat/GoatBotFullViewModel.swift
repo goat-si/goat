@@ -142,6 +142,7 @@ public final class GoatBotFullViewModel {
     public internal(set) var expandedWorkActivityIDs: Set<String> = []
 
     public internal(set) var parity = GoatBotParityStore()
+    let artifactStates = GoatBotArtifactStates()
     // MARK: Live Voice v2 (S1-04)
 
     public internal(set) var liveVoicePresentation: GoatBotLiveVoicePresentation?

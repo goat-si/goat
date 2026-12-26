@@ -409,6 +409,12 @@ extension GoatBotFullViewModel {
     // MARK: - Artifacts and chats
 
     public func openArtifact(_ artifact: GoatBotArtifactRef) {
+        // The link's own way finds the computer by the id this phone paired it under.
+        if let host = artifact.host {
+            let query = (artifact.version.map { "version=\($0)&" } ?? "") + "host=" + host
+            if let url = URL(string: "\(GoatArtifactLink.scheme)://v1/\(artifact.artifactID)?\(query)") { openChatLink(url) }
+            return
+        }
         // An artifact without its own machine is the open chat's (RN passes the chat's environmentId,
         // GoatBotNativeFeed.tsx:690-697).
         let owned = artifact.machineID != nil ? artifact : GoatBotArtifactRef(

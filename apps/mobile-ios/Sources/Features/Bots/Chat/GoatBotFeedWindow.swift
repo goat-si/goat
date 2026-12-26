@@ -222,6 +222,7 @@ extension GoatBotChatListItem {
             case .bot: return caption + 20 + max(22, text)
             case .proposal: return caption + 220
             case .htmlRender: return caption + 300
+            case .artifact: return caption + 72
             default: return caption + 44
             }
         }

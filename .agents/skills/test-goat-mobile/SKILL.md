@@ -100,7 +100,8 @@ listed (the host still restores the login shell `PATH` and real `HOME`, so only 
 | `limit` | Usage limit recovery | a run that failed on a usage limit (`exceeded retry limit, last status: 429 Too Many Requests`) with its open `usage_limit` request, from the host's real Codex engine against a local app-server fixture (`scripts/lib/mobile-e2e/usage-limit-codex.ts`) |
 | `live` | Live turn (with `--live-turn`) | a slow streaming turn while you watch |
 
-The GOAT bot (`--open-bot`) has a conversation listing running and finished work. Fixture text and the replay
+The GOAT bot (`--open-bot`) has a conversation listing running and finished work. With `--bot-artifact` it also makes a real artifact
+and names it in a long reply, below the height at which a phone folds the reply. Fixture text and the replay
 script live in `scripts/lib/mobile-e2e/fixtures.ts`; add a turn there when a PR needs a state the seed lacks (a
 prompt carries the `match` of its turn).
 

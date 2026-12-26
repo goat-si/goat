@@ -1,0 +1,139 @@
+import Observation
+import SwiftUI
+
+/// What this chat has learned about the artifacts on its cards by reading them from the bot's computer.
+@Observable
+@MainActor
+final class GoatBotArtifactStates {
+    enum State: Equatable {
+        case reading
+        case known(title: String, kind: String)
+        /// The computer no longer has it.
+        case gone
+    }
+
+    private(set) var states: [String: State] = [:]
+    @ObservationIgnored private var reading: Set<String> = []
+    @ObservationIgnored private var readAt: [String: Date] = [:]
+    /// A card that scrolls away and back does not ask again within this time.
+    private static let freshFor: TimeInterval = 60
+
+    /// Reads the artifact's own title and kind. A failure other than "not there" changes nothing: the card can still be opened,
+    /// and the viewer says what is wrong.
+    func read(_ artifactID: String, machineID: String, client: any GoatArtifactsClientProtocol, now: Date = Date()) async {
+        // The viewer forgets an artifact it finds deleted, and then the card asks at once.
+        if case .known = states[artifactID], KnownArtifacts.shared[artifactID] != nil,
+           let last = readAt[artifactID], now.timeIntervalSince(last) < Self.freshFor { return }
+        guard reading.insert(artifactID).inserted else { return }
+        defer { reading.remove(artifactID) }
+        let before = states[artifactID]
+        if before == nil { states[artifactID] = .reading }
+        do {
+            let record = try await client.getArtifact(machineID: machineID, artifactID: artifactID).artifact
+            KnownArtifacts.shared.remember([record])
+            readAt[artifactID] = now
+            states[artifactID] = .known(title: record.title, kind: record.kind)
+        } catch {
+            if case .notFound = ArtifactsClientError.classify(error) { states[artifactID] = .gone } else { states[artifactID] = before }
+        }
+    }
+}
+
+/// An artifact of a bot chat: its kind, title and state. A tap opens it in the artifact viewer.
+struct GoatBotArtifactCard: View {
+    let artifact: GoatBotArtifactRef
+    let viewModel: GoatBotFullViewModel
+
+    /// A link can name another computer. Drawing it asks that computer nothing, only a tap does.
+    private var machineID: String? { artifact.host == nil ? artifact.machineID ?? viewModel.bot?.machineID : nil }
+
+    var body: some View {
+        let isOnline = viewModel.isBotOnline
+        GoatBotArtifactRowView(
+            artifact: artifact, state: viewModel.artifactStates.states[artifact.artifactID], isOffline: machineID != nil && !isOnline
+        ) { viewModel.openArtifact(artifact) }
+            .task(id: isOnline) {
+                guard isOnline, let machineID, let client = viewModel.liveVoiceClient as? any GoatCoreClientProtocol else { return }
+                await viewModel.artifactStates.read(
+                    artifact.artifactID, machineID: machineID, client: GoatLibraryClientResolver.resolveArtifacts(client)
+                )
+            }
+    }
+}
+
+struct GoatBotArtifactRowView: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    let artifact: GoatBotArtifactRef
+    var state: GoatBotArtifactStates.State?
+    var isOffline = false
+    let onOpen: () -> Void
+
+    private static let maxWidth: CGFloat = 320
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private var isGone: Bool { state == .gone }
+
+    private var known: (title: String, kind: String)? {
+        if case .known(let title, let kind) = state { return (title, kind) }
+        return KnownArtifacts.shared[artifact.artifactID]
+    }
+
+    private var title: String {
+        [known?.title, artifact.title].compactMap { $0 }.first { !$0.isEmpty } ?? GoatL10n.sourceText("Artifact", locale: copyLocale)
+    }
+
+    private var kind: String? { known?.kind ?? artifact.kind }
+
+    private var subtitle: String {
+        if isGone { return ArtifactL10n.string(.unavailable, locale: copyLocale) }
+        if kind == nil, state == .reading { return GoatL10n.sourceText("Loading…", locale: copyLocale) }
+        return [
+            kind.map(ArtifactsModel.kindLabel) ?? GoatL10n.sourceText("Artifact", locale: copyLocale),
+            isOffline ? GoatL10n.sourceText("Offline", locale: copyLocale) : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 12) {
+                Image(systemName: ArtifactsModel.symbol(for: kind ?? "markdown"))
+                    .font(.system(size: 18, weight: .regular))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .frame(width: 40, height: 48)
+                    .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle((isGone ? palette.foregroundMuted : palette.foreground).color)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(isGone ? 2 : 1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !isGone {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: Self.maxWidth, alignment: .leading)
+            .background(palette.card.color)
+            .clipShape(RoundedRectangle(cornerRadius: GoatBotFullMetrics.artifactRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: GoatBotFullMetrics.artifactRadius, style: .continuous)
+                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isGone)
+        .accessibilityLabel(isGone ? title : BotL10n.openItem(title, copyLocale))
+        .accessibilityValue(subtitle)
+    }
+}

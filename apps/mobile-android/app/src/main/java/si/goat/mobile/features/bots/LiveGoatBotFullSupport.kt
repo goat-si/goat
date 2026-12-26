@@ -254,7 +254,7 @@ internal object LiveGoatBotFullSupport {
         val hostItems = threadSnap?.itemsWithGaps()?.asReversed().orEmpty()
         val projected = ArrayList<GoatBotEntry>(hostItems.size + proposals.size + 4)
         val seenApprovalIds = HashSet<String>()
-        val seenArtifactIds = HashSet<String>()
+        val artifacts = BotReplyArtifacts()
         val workResults = LiveGoatBotWorkResults(rawTid?.let(ThreadLogNotes::childReports).orEmpty()) { childId ->
             runtime.workspaceFlow.value.threads.firstOrNull { HostScopedThreadId.parse(it.id).threadId == childId }?.title
         }
@@ -289,20 +289,8 @@ internal object LiveGoatBotFullSupport {
                         projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
                     } else if (isForPerson(item, rawTid)) {
                         GoatBotReplyText.shown(item.body)?.let { shown ->
+                            artifacts.reply(item, shown, ts)
                             projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive", hostMessageId = item.hostMessageId))
-                        }
-                    }
-                    for (art in item.artifacts) {
-                        if (seenArtifactIds.add(art.artifactId)) {
-                            projected.add(
-                                GoatBotEntry.Artifact(
-                                    id = "artifact-${item.id}-${art.artifactId}",
-                                    createdAtMillis = ts,
-                                    artifactId = art.artifactId,
-                                    title = art.title,
-                                    version = art.version,
-                                ),
-                            )
                         }
                     }
                 }
@@ -414,19 +402,7 @@ internal object LiveGoatBotFullSupport {
                             )
                         }
                     }
-                    for (art in item.artifacts) {
-                        if (seenArtifactIds.add(art.artifactId)) {
-                            projected.add(
-                                GoatBotEntry.Artifact(
-                                    id = "artifact-${item.id}-${art.artifactId}",
-                                    createdAtMillis = ts,
-                                    artifactId = art.artifactId,
-                                    title = art.title,
-                                    version = art.version,
-                                ),
-                            )
-                        }
-                    }
+                    artifacts.call(item, ts, projected.size)
                 }
                 ThreadMessageKind.SUBAGENT -> {
                     val sub = item.subagent
@@ -462,6 +438,7 @@ internal object LiveGoatBotFullSupport {
                 }
             }
         }
+        artifacts.placeIn(projected)
         // Include any open approvals carried only on snapshot.pendingApprovals.
         for (pending in threadSnap?.pendingApprovals.orEmpty()) {
             if (seenApprovalIds.add(pending.requestId)) {

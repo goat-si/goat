@@ -119,11 +119,7 @@ internal fun GoatBotEntryBody(
             nowMillis = state.nowMillis,
             onResolve = { accept -> onResolve(entry.proposal.proposalId, accept) },
         )
-        is GoatBotEntry.Artifact -> GoatBotArtifactRow(
-            title = entry.displayTitle,
-            version = entry.version,
-            onClick = onOpenArtifact?.let { open -> { open(entry.artifactId, entry.version) } },
-        )
+        is GoatBotEntry.Artifact -> GoatBotArtifactCard(entry, isOnline = state.snapshot?.isOnline != false, onOpen = onOpenArtifact)
         is GoatBotEntry.HtmlRender -> ThreadHtmlRenderRetainedCard(
             row = ThreadFeedRow.HtmlRender(
                 key = entry.id,

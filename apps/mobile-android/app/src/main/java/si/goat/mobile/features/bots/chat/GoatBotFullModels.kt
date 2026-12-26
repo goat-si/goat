@@ -204,8 +204,16 @@ sealed interface GoatBotEntry {
         val artifactId: String,
         val title: String?,
         val version: Int?,
+        /** html, markdown and so on; null when nobody said. */
+        val kind: String? = null,
+        /** The mesh id of the computer a link names, when it may be another one than the bot's. */
+        val host: String? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
+
+        /** The link's own way finds the computer by the id this phone paired it under. */
+        val linkHref: String?
+            get() = host?.let { "goat-artifact://v1/$artifactId?" + (version?.let { v -> "version=$v&" } ?: "") + "host=$it" }
         val displayTitle: String
             get() = title ?: "Artifact"
     }
