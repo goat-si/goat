@@ -1,7 +1,7 @@
 // Which documents a capture leaves unscreened, from the person's browserCaptureRedaction setting (AgentBrowserPolicy).
 // Decided per frame from the origin the frame's own document names, so a site embedded in a local page stays screened.
 // A secret GOAT filled wins over the setting: its tab, its thread and its origin are screened as if it were "all".
-import { agentBrowserPolicy, isLoopbackOrigin, type CaptureRedactionMode } from "./automation/browserPolicy.ts";
+import { agentBrowserPolicy, isLoopbackOrigin, onCaptureRedactionChanged, type CaptureRedactionMode } from "./automation/browserPolicy.ts";
 import { matchesFilledSecret } from "./captureRedactionDecide.ts";
 import type { CollectedFrame, FrameDecision, LiveCandidates, LiveDecision } from "./captureRedactionTypes.ts";
 
@@ -50,6 +50,14 @@ export const captureExemption = (
     return !tab && origins.size === 0;
   },
 });
+
+/** Tells a running recording at once that a fill, or the setting, may bring screening back: it goes private until masked. */
+export const onScreeningChanged =
+  (onFill: (listener: () => void) => () => void) =>
+  (listener: () => void): (() => void) => {
+    const stops = [onFill(listener), onCaptureRedactionChanged(listener)];
+    return () => { for (const stop of stops) stop(); };
+  };
 
 /** Every text and value of a frame, for holdsFilled. */
 export const textsOf = ({ texts, fields }: Pick<CollectedFrame, "texts" | "fields">): ReadonlyArray<string> => [

@@ -60,8 +60,18 @@ export function parseAgentBrowserPolicy(value: unknown): AgentBrowserPolicy | nu
 export function installAgentBrowserPolicy(policy: AgentBrowserPolicy): boolean {
   if (policy.generation < floor) return false;
   floor = policy.generation;
+  const changed = policy.captureRedaction !== installed.captureRedaction;
   installed = policy;
+  if (changed) for (const listener of [...captureRedactionListeners]) listener();
   return true;
+}
+
+const captureRedactionListeners = new Set<() => void>();
+
+/** Runs in the same turn as an install that changes captureRedaction. Returns the way to stop. */
+export function onCaptureRedactionChanged(listener: () => void): () => void {
+  captureRedactionListeners.add(listener);
+  return () => void captureRedactionListeners.delete(listener);
 }
 
 /** A new host attachment: its generations start again. The installed policy stays until the host sends one. */

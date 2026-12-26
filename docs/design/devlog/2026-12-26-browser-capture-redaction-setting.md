@@ -19,13 +19,16 @@ browser. Asked for by the owner on 2026-12-26.
   URL: `localhost`, `127.0.0.1`, `[::1]` or a name under `.localhost`, over http(s). A sandboxed local page has no origin
   and is screened. A frame of another site inside a local page stays screened on the desktop and covered in the headless
   browser, which cannot read it.
-- **A filled secret wins over the setting.** The desktop marks the tab, the thread and the origin right before it types, so
-  no capture runs between the value and its record. The mark lasts until the tab closes (tab) or the app quits (thread and
+- **A filled secret wins over the setting.** The desktop marks the tab, the thread, the origin and the value right before it
+  types, so no capture runs between the two. It remembers 4,096 values; past that every page is screened until the app quits. The mark lasts until the tab closes (tab) or the app quits (thread and
   origin). The refusal of screenshots on a filled page did not change. The headless browser still refuses secret fills.
 - **A known secret on any page brings screening back for that page.** On the desktop that is a value GOAT filled, shown in
   a page or a frame the setting leaves out. In the headless browser it is a value in use in the host (vault and handoff
   values, tokens). A frame of another site in the headless browser cannot be read, so under `off` it is shown unchecked.
 - **Read again after the pixels.** A setting, a page or a fill that changed during a capture voids it.
+- **A running recording goes private in the same turn** a fill starts or the setting changes, until its masks are in place.
+- **PDFs follow the same rule.** The document's own origin decides there too, and in the headless browser the page is
+  checked for known secrets as it prints, with text that stylesheets add.
 - **Hibernation posters ignore the setting.** They are stored, and a sensitive page has none.
 - **A value from a newer build** reads as `all` in the settings file and is refused in an update.
 - **Phones show the setting and cannot change it**, like the blocked hosts: `phone_policy.rs` takes both only from the
@@ -35,3 +38,15 @@ browser. Asked for by the owner on 2026-12-26.
 
 `observe` and `read_page` text, network logs and evaluate results keep their own masking in every mode. The person's live
 view was never masked.
+
+## Verification
+
+- Red first: the sandboxed local PDF, a fill during a print, the value cap, the recording that a stricter setting reaches,
+  and the PDF secret that only a print stylesheet shows.
+- Independent review of `0d37983d56` found five P1 cases, all fixed after it: the PDF origin, the order of value and
+  typing, text from stylesheets, the 250 ms a recording took to follow the setting, and values past the per-thread cap.
+- NOT RUN: iOS Simulator, Android device, a packaged desktop app, the full CI suite.
+
+## Open gaps
+
+- Under `off`, the headless browser shows another site's frame without looking for known secrets in it.

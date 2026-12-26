@@ -337,21 +337,20 @@ async fn restore_media(handle: &TabHandle) -> Result<(), OpError> {
         .map_err(OpError::from)
 }
 
+/// Shows the page as it prints; [restore_media] ends it.
+async fn emulate_print(handle: &TabHandle) -> bool {
+    handle
+        .cdp("Emulation.setEmulatedMedia", json!({"media": "print"}))
+        .await
+        .is_ok()
+        && handle.cdp("DOM.enable", json!({})).await.is_ok()
+        // The print media applies at the next style recalculation: force it before reading pseudo-elements.
+        && handle.call_world(FORCE_LAYOUT_FN, &[]).await == Ok(Value::Bool(true))
+}
+
 /// Refuses unless everything that can print holds no secret: DOM text and attributes of every root, closed shadow roots
 /// and same-process frames included, form values, and the generated content of every pseudo-element under print media.
 async fn check_printed_text(handle: &TabHandle) -> Result<(), Value> {
-    if handle
-        .cdp("Emulation.setEmulatedMedia", json!({"media": "print"}))
-        .await
-        .is_err()
-        || handle.cdp("DOM.enable", json!({})).await.is_err()
-    {
-        return Err(refused("redaction_refused"));
-    }
-    // The print media applies at the next style recalculation: force it before reading pseudo-elements.
-    if handle.call_world(FORCE_LAYOUT_FN, &[]).await != Ok(Value::Bool(true)) {
-        return Err(refused("redaction_refused"));
-    }
     let Ok(Value::Object(page_text)) = handle
         .call_world(PRINT_TEXT_FN, &[json!(PRINT_TEXT_LIMIT)])
         .await
@@ -419,6 +418,10 @@ async fn checked_print(
     let Ok(tree) = handle.cdp("Page.getFrameTree", json!({})).await else {
         return refused("unavailable");
     };
+    // First, so that a secret only the print shows counts for the screening too.
+    if !emulate_print(handle).await {
+        return refused("redaction_refused");
+    }
     let screening = Screening::of(handle).await;
     if screening != Screening::Off && has_foreign_frame(&tree["frameTree"]) {
         return refused("redaction_refused");

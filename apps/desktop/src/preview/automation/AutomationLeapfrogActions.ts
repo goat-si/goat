@@ -142,6 +142,11 @@ async function sessionOf(tabs: Pick<AutomationTabSource, "cdp">, runtimeTabId: s
 
 interface PrintFrame { readonly frame?: { readonly securityOrigin?: unknown }; readonly childFrames?: ReadonlyArray<PrintFrame> }
 
+const frameOrigin = (tree: PrintFrame | undefined): string | null => {
+  const origin = tree?.frame?.securityOrigin;
+  return typeof origin === "string" ? origin : null;
+};
+
 /** Whether any frame below the main frame is from another origin (or opaque): its content prints but cannot be checked. */
 export function hasForeignFrame(tree: PrintFrame | undefined): boolean {
   const top = tree?.frame?.securityOrigin;
@@ -334,7 +339,9 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       // every DOM string (closed shadow roots and print-only content included) must hold no page secret or token.
       const tree = (await withTimeout(session.send("Page.getFrameTree", {}), TEXT_PROBE_TIMEOUT_MS)) as { frameTree?: PrintFrame } | null;
       if (tree === null) return refusal("unavailable", "The page's frames could not be read to check it before printing; try again.");
-      const mode = printScreening(ref, origin);
+      // The document's own origin, never the address: a sandboxed local page has none and is checked in full.
+      const documentOrigin = frameOrigin(tree.frameTree);
+      const mode = printScreening(ref, documentOrigin);
       if (mode !== "off" && hasForeignFrame(tree.frameTree)) return refusal("redaction_refused", "The page embeds a frame from another site, which cannot be checked for secrets; it is not printed.");
       const unchecked = mode !== "full" && exemptionOf(ref).filled().length === 0;
       const holdsSecret = unchecked ? () => false : await printChecker(ref, mode === "full");
@@ -361,7 +368,12 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       if ("kind" in after) return after;
       const afterOrigin = liveOriginOf(after.state, after.tab.url);
       if (afterOrigin !== origin || (await fenced(ref, afterOrigin))) return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
-      if (printScreening(ref, afterOrigin) !== mode) return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
+      const treeAfter = (await withTimeout(session.send("Page.getFrameTree", {}), TEXT_PROBE_TIMEOUT_MS)) as { frameTree?: PrintFrame } | null;
+      const originAfter = frameOrigin(treeAfter?.frameTree);
+      const filledMeanwhile = unchecked && exemptionOf(ref).filled().length > 0;
+      if (originAfter !== documentOrigin || printScreening(ref, originAfter) !== mode || filledMeanwhile) {
+        return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
+      }
       // The printed text, where it can be read, is checked again before the bytes leave the desktop.
       const scanned = unchecked ? { complete: true, text: "" } : scanPdfText(bytes);
       if (!scanned.complete) return refusal("redaction_refused", "The printed PDF could not be checked in full; it is withheld.");

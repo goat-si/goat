@@ -15,7 +15,7 @@ const install = (captureRedaction: CaptureRedactionMode) =>
   installAgentBrowserPolicy({ generation: ++generation, agentAccess: true, blockedBrowserHosts: [], captureRedaction });
 afterEach(() => { install("all"); });
 
-const print = async (url: string, text: string, options: { readonly filled?: string; readonly frame?: string } = {}) => {
+const print = async (url: string, text: string, options: { readonly filled?: string; readonly frame?: string; readonly documentOrigin?: string; readonly fillWhilePrinting?: string } = {}) => {
   const ref: AgentTabRef = { threadId: "env:t", tabId: "tab-1", generation: 1 };
   const tab = { threadKey: "env:t", tabId: "tab-1", generation: 1, surfaceGeneration: 1, controller: "agent", url, closed: false, kept: false };
   const state = { tabId: "tab-1", navStatus: { kind: "Success", url, title: "" }, controller: "agent" };
@@ -23,7 +23,7 @@ const print = async (url: string, text: string, options: { readonly filled?: str
   if (options.filled !== undefined) {
     fence.recordFill({ runtimeTabId: "other", threadKey: "env:other", origin: "https://pay.example.com", failClosed: false, loaderIds: ["l"], historyEntryIds: [1], secrets: [options.filled] });
   }
-  const origin = new URL(url).origin;
+  const origin = options.documentOrigin ?? new URL(url).origin;
   const pdf = "%PDF-1.4\n1 0 obj << /Length 60 >> stream\nBT /F1 12 Tf (" + text + ") Tj ET\nendstream endobj\n%%EOF";
   const commands: string[] = [];
   const ctx = {
@@ -37,6 +37,7 @@ const print = async (url: string, text: string, options: { readonly filled?: str
           if (method === "Page.getFrameTree") {
             return { frameTree: { frame: { securityOrigin: origin }, childFrames: options.frame ? [{ frame: { securityOrigin: options.frame } }] : [] } };
           }
+          if (options.fillWhilePrinting !== undefined) fence.beginFill("other", "env:other", "https://pay.example.com", [options.fillWhilePrinting]);
           return { data: Buffer.from(pdf, "latin1").toString("base64") };
         },
       }),
@@ -78,6 +79,18 @@ describe("printPdf and the capture setting", () => {
     for (const mode of ["all", "skip-localhost", "off"] as const) {
       install(mode);
       assert.equal(await print(LOCAL, "code filled-value-1", { filled: "filled-value-1" }), "refused", mode);
+    }
+  });
+
+  it("screens a sandboxed local document, which has no origin of its own", async () => {
+    install("skip-localhost");
+    for (const documentOrigin of ["://", "null"]) assert.equal(await print(LOCAL, TOKEN, { documentOrigin }), "refused", documentOrigin);
+  });
+
+  it("withholds the print when a fill starts while it runs", async () => {
+    for (const mode of ["skip-localhost", "off"] as const) {
+      install(mode);
+      assert.equal(await print(LOCAL, "code filled-value-1", { fillWhilePrinting: "filled-value-1" }), "refused", mode);
     }
   });
 });

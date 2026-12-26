@@ -69,11 +69,15 @@ async fn shows_live_secret(handle: &TabHandle) -> bool {
     let Ok(root) = super::super::pierce::document(handle).await else {
         return true;
     };
-    let Some((text, attributes, _)) =
+    let Some((text, attributes, pseudos)) =
         super::super::pierce::strings_and_pseudos(&root, LIVE_SECRET_TEXT_LIMIT)
     else {
         return true;
     };
+    let mut generated = String::new();
+    if !super::super::pierce::generated_content(handle, &pseudos, &mut generated).await {
+        return true;
+    }
     // Typed values are in no attribute.
     let collection = handle
         .call_world(scripts::COLLECT_REDACTION_FN, &[json!(true)])
@@ -86,6 +90,8 @@ async fn shows_live_secret(handle: &TabHandle) -> bool {
     holds(&text)
         || holds(&text.replace('\n', ""))
         || holds(&attributes)
+        || holds(&generated)
+        || holds(&generated.replace('\n', ""))
         || collection.fields.iter().any(|field| holds(&field.value))
 }
 

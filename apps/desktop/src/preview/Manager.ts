@@ -26,7 +26,7 @@ import {
   type FlattenedDebugger,
 } from "./automation/OopifRouting.ts";
 import { createManagedPopupRegistry } from "./PopupLifecycle.ts";
-import { captureExemption } from "./captureRedactionPolicy.ts";
+import { captureExemption, onScreeningChanged } from "./captureRedactionPolicy.ts";
 import { isSensitiveSubframeUrl } from "./CaptureRedaction.ts";
 import { hasCompleteMetadataSources, readObservationCookies } from "./automation/ObservationMetadata.ts";
 import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "./automation/ObservationDraftBuilder.ts";
@@ -757,7 +757,7 @@ export const createPreviewManager = (
     isClosing: (tabId) => tabs.isClosing(tabId),
     withTabLifecycleLock: tabs.withTabLifecycleLock,
     getFilledSecrets: (tabId) => automation.posterSecretGuard(tabId).filledSecrets,
-    subscribeFilledSecrets: (listener) => automation.onFilledSecretsChanged(listener),
+    subscribeFilledSecrets: onScreeningChanged(automation.onFilledSecretsChanged),
   });
   const recordings = recording;
 

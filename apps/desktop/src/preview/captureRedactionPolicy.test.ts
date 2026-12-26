@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSecretFence } from "./automation/AutomationSecretFence.ts";
-import type { CaptureRedactionMode } from "./automation/browserPolicy.ts";
+import { installAgentBrowserPolicy, type CaptureRedactionMode } from "./automation/browserPolicy.ts";
 import { prepareCaptureRedaction } from "./CaptureRedaction.ts";
-import { captureExemption, type CaptureExemption } from "./captureRedactionPolicy.ts";
+import { captureExemption, onScreeningChanged, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
 import { prepareRecordingRedaction, RECORDING_VERIFY_INTERVAL_MS } from "./RecordingRedaction.ts";
 import { makeFakeCdp, type FakeFrame } from "../test-fixtures/captureTestkit.ts";
@@ -14,6 +14,7 @@ import { flush, makeClock } from "../test-fixtures/previewTestkit.ts";
 const LOCAL = "http://localhost:3000";
 const PAY = "https://pay.example.com";
 const TAB = "tab_1";
+const VALUE = "filled-value-1";
 const secretPage = (origin: string): FakeFrame => ({
   frameId: "top",
   origin,
@@ -98,7 +99,7 @@ describe("screenshots", () => {
     for (const mode of ["skip-localhost", "off"] as const) {
       for (const [tab, thread, origin] of [[TAB, "other", PAY], ["other", "thread", PAY], ["other", "other", LOCAL]] as const) {
         const { fence, exemption } = setting(mode);
-        fence.beginFill(tab, thread, origin);
+        fence.beginFill(tab, thread, origin, [VALUE]);
         const cdp = makeFakeCdp({ frames: [secretPage(LOCAL)] });
         const redaction = await capture(cdp, exemption);
         assert.deepEqual(applied(cdp), [HIDDEN], [mode, tab, thread, origin].join(" "));
@@ -111,11 +112,10 @@ describe("screenshots", () => {
     }
   });
 
-  it("a filled value shown on any other page is hidden there too", async () => {
+  it("a value is hidden on any other page from the moment before it is typed", async () => {
     for (const mode of ["skip-localhost", "off"] as const) {
       const { fence, exemption } = setting(mode);
-      fence.beginFill("other", "other", PAY);
-      fence.recordFill({ runtimeTabId: "other", threadKey: "other", origin: PAY, failClosed: false, loaderIds: ["l"], historyEntryIds: [1], secrets: ["filled-value-1"] });
+      fence.beginFill("other", "other", PAY, [VALUE]);
       const read = async (texts: ReadonlyArray<string>) => {
         const cdp = makeFakeCdp({ frames: [{ ...secretPage(LOCAL), texts }] });
         await (await capture(cdp, exemption)).cleanup();
@@ -134,7 +134,7 @@ describe("screenshots", () => {
       const { fence, exemption } = setting(mode);
       const redaction = await capture(makeFakeCdp({ frames: [secretPage(LOCAL)] }), exemption);
       await redaction.verify();
-      fence.beginFill(TAB, "thread", LOCAL);
+      fence.beginFill(TAB, "thread", LOCAL, [VALUE]);
       await assert.rejects(redaction.verify(), PreviewCaptureRedactionError);
       await redaction.cleanup();
     }
@@ -149,7 +149,7 @@ describe("screenshots", () => {
 
   it("off with a fill elsewhere shows other sites but not a document without an origin", () => {
     const { fence, exemption } = setting("off");
-    fence.beginFill("other", "other", PAY);
+    fence.beginFill("other", "other", PAY, [VALUE]);
     assert.equal(exemption.everything(), false);
     assert.equal(exemption.frame("https://example.com"), true);
     assert.equal(exemption.frame(PAY), false);
@@ -158,7 +158,47 @@ describe("screenshots", () => {
   });
 });
 
+describe("filled values", () => {
+  it("stay hidden after the thread's own list forgot them, and past the bound everything is screened", () => {
+    const { fence, exemption } = setting("off");
+    const fill = (value: string) => {
+      fence.beginFill("other", "other", PAY, [value]);
+      fence.recordFill({ runtimeTabId: "other", threadKey: "other", origin: PAY, failClosed: false, loaderIds: ["l"], historyEntryIds: [1], secrets: [value] });
+    };
+    for (let index = 0; index < 300; index += 1) fill("value-number-" + String(index));
+    assert.equal(exemption.holdsFilled(["value-number-0"]), true);
+    assert.equal(exemption.frame("https://example.com"), true);
+    for (let index = 300; index <= 4_096; index += 1) fill("value-number-" + String(index));
+    assert.equal(exemption.frame("https://example.com"), false);
+  });
+});
+
 describe("recordings", () => {
+  it("go private in the same turn a stricter setting arrives", async () => {
+    const cdp = makeFakeCdp({ frames: [secretPage("https://example.com")] });
+    const fence = createSecretFence();
+    let generation = 2_000_000;
+    const install = (captureRedaction: CaptureRedactionMode) =>
+      installAgentBrowserPolicy({ generation: ++generation, agentAccess: true, blockedBrowserHosts: [], captureRedaction });
+    install("off");
+    const flags: boolean[] = [];
+    const recording = await prepareRecordingRedaction({
+      debuggee: cdp.debuggee, tabId: TAB, webContentsId: 42, log: () => undefined, timers: makeClock(), token: "t0",
+      exemption: captureExemption(() => fence.captureTaint(TAB, "thread")),
+      onPrivate: (isPrivate) => flags.push(isPrivate),
+      subscribeFilledSecrets: onScreeningChanged(fence.onSecretsChanged),
+    });
+    assert.deepEqual(applied(cdp).at(-1), SHOWN);
+    install("all");
+    assert.deepEqual(flags, [true]);
+    await flush(200);
+    assert.deepEqual(applied(cdp).at(-1), HIDDEN);
+    assert.equal(recording.isPrivate(), false);
+    await recording.cleanup();
+    install("all");
+    assert.deepEqual(flags, [true, false], "nothing listens after the recording");
+  });
+
   it("follow the setting and a fill while they run", async () => {
     const cdp = makeFakeCdp({ frames: [secretPage(LOCAL)] });
     const clock = makeClock();
@@ -179,7 +219,7 @@ describe("recordings", () => {
     await tick();
     assert.deepEqual(applied(cdp).at(-1), SHOWN);
     const before = flags.length;
-    fence.beginFill(TAB, "thread", LOCAL);
+    fence.beginFill(TAB, "thread", LOCAL, [VALUE]);
     assert.deepEqual(flags.slice(before), [true], "private before anything is typed");
     await flush(200);
     assert.deepEqual(applied(cdp).at(-1), HIDDEN);
