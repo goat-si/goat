@@ -372,7 +372,7 @@
   min-width: 0;
   position: relative;
 }
-.bh-pool-primary-select-wrap select { padding-inline-end: 14px; }
+.bh-pool-primary-select-wrap select { padding-inline-end: 18px; text-align: end; }
 .bh-pool-select-chevron {
   color: var(--fg-muted);
   font-size: 12px;
