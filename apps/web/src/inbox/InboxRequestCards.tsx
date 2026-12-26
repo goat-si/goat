@@ -203,7 +203,7 @@ export function ApprovalCardBody({
   const canRespond = liveApproval.responseCapability !== "not_resumable";
   // Another machine's summary waits for its thread; only a loaded request can say its provider process is gone.
   const detailsPending = !canRespond && loadedApproval === undefined;
-  const kindTitle = approvalKindTitle(liveApproval.requestKind, t);
+  const kindTitle = liveApproval.incomplete ? t("dock.approval.header") : approvalKindTitle(liveApproval.requestKind, t);
 
   const orderedOptions = [...rawOptions].sort((a, b) => {
     const rank = (d: string) =>
@@ -232,7 +232,7 @@ export function ApprovalCardBody({
 
       <McpApprovalSummaryLine kind={liveApproval.requestKind} detail={liveApproval.detail} reason={liveApproval.reason} appName={liveApproval.appName} />
       {!canRespond && !detailsPending ? <p className="m-0 text-xs text-muted-foreground">{t("inbox.approval.notResumable")}</p> : null}
-      <pre data-inbox-approval-detail="" className="goat2-inbox-code-well">
+      <pre data-inbox-approval-detail="" tabIndex={0} aria-label={kindTitle} className="goat2-inbox-code-well scroll-edge-fade">
         {liveApproval.detail || kindTitle}
       </pre>
       <ApprovalIncompleteNote approval={liveApproval} />
