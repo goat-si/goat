@@ -940,3 +940,29 @@ async fn nightly_host_feed_without_a_version_pins_its_tag_on_windows() {
     );
     assert!(!install.contains(".json"), "{install}");
 }
+
+#[test]
+fn windows_cleanup_rejects_unsafe_staging_dir_names() {
+    for bad in [
+        "",
+        ".",
+        "..",
+        "\\",
+        "/",
+        r"C:\Windows",
+        ".goat2-prepare-short",
+        ".goat2-prepare-ZZZZZZZZZZZZZZZZ",
+        r".goat2-prepare-0123456789abcdef\..\other",
+        ".goat2-prepare-0123456789abcdef/",
+    ] {
+        assert!(
+            super::Platform::Windows.cleanup_command(bad).is_err(),
+            "Windows cleanup_command must reject {bad:?}"
+        );
+    }
+
+    let ok = super::Platform::Windows
+        .cleanup_command(".goat2-prepare-0123456789abcdef")
+        .expect("valid Windows staging dir name must be accepted");
+    assert!(script(&ok).contains("Remove-Item -LiteralPath"));
+}

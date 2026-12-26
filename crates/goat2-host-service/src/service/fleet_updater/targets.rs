@@ -148,16 +148,14 @@ pub(super) fn named_host_keys(filter: &[String]) -> HashSet<String> {
 
 /// Validates an SSH host alias before passing it to `ssh`.
 ///
-/// Rejects empty strings, leading `-` (SSH option injection), wildcards, whitespace, and shell
-/// metacharacters.
+/// Rejects empty strings, leading `-` (SSH option injection), malformed `@` forms (`@host`,
+/// `user@-opt`), wildcards, ASCII/Unicode whitespace, and shell metacharacters.
 #[must_use]
 pub fn is_valid_ssh_host_alias(alias: &str) -> bool {
-    if alias.is_empty() || alias.len() > 255 || alias.starts_with('-') {
+    if alias.chars().any(char::is_whitespace) {
         return false;
     }
-    alias
-        .bytes()
-        .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b':' | b'@' | b'%'))
+    crate::ssh::host_prepare::validate_ssh_host_alias(alias).is_ok()
 }
 
 /// Extracts concrete SSH host aliases from `~/.ssh/config` content, skipping wildcard patterns

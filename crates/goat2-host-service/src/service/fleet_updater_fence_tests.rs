@@ -238,3 +238,127 @@ async fn the_shell_of_an_update_gets_no_folder_that_agents_can_write_to() {
     assert!(expected.is_some());
     assert_eq!(path(&command), expected);
 }
+
+#[tokio::test]
+async fn local_home_links_read_runs_behind_the_vault_fence() {
+    use crate::service::opencodex_home_links::HomeLinksRead;
+    use goat2_host_kit::fenced_start::test_support::{BEHIND, FakeFence};
+
+    let m = Machine::new();
+    let bin = m.home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ocx = bin.join("ocx");
+    let status = r#"{"links":[]}"#;
+    exe(
+        &ocx,
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 2.120.0; exit 0; fi\n\
+             echo \"ocx-$1-${{{BEHIND}-open}}\" >> '{log}'\n\
+             echo '{status}'\n",
+            log = m.log.display()
+        ),
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+
+    let (_fence, _seen) = FakeFence::working().on_this_thread();
+    assert_eq!(
+        live.local_home_links().await,
+        HomeLinksRead::Links(format!("{status}\n"))
+    );
+    let log = m.log();
+    assert!(
+        log.contains("ocx-link-1") && !log.contains("ocx-link-open"),
+        "expected fenced ocx read, got: {log}"
+    );
+}
+
+#[tokio::test]
+async fn local_home_link_revoke_is_gated_by_vault_fence_and_unchangeable_path() {
+    const LINK: &str = "lnk_00000000000000aa";
+    let m = Machine::new();
+    let bin = m.home.join(".local/bin");
+    let planted = m.root.join("planted");
+    let seen_path = m.root.join("revoke-path");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&planted).unwrap();
+    let ocx = bin.join("ocx");
+    exe(
+        &ocx,
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 2.120.0; exit 0; fi\n\
+             echo \"revoke $*\" >> '{log}'\n\
+             echo \"$PATH\" > '{seen}'\n\
+             printf '{{\"linkId\":\"%s\"}}\\n' \"$4\"\n",
+            log = m.log.display(),
+            seen = seen_path.display()
+        ),
+    );
+    m.record(&[&planted, &bin]);
+    let live = backend(&m).await;
+
+    // 1. Agent-writable ocx binary must be refused without starting ocx.
+    {
+        let mut fence = FixedFence::new(FenceDecision::Plain);
+        fence.writable = ocx.clone();
+        let _on = fence_for_this_thread(fence.shared());
+        assert!(!live.local_home_link_revoke(LINK).await);
+        assert_eq!(m.log(), "", "agent-writable ocx must not run");
+    }
+
+    // 2. Agent-writable ~/.opencodex settings must be refused without starting ocx.
+    {
+        let mut fence = FixedFence::new(FenceDecision::Plain);
+        fence.writable = m.home.join(".opencodex");
+        let _on = fence_for_this_thread(fence.shared());
+        assert!(!live.local_home_link_revoke(LINK).await);
+        assert_eq!(
+            m.log(),
+            "",
+            "agent-writable ~/.opencodex must refuse revoke"
+        );
+    }
+
+    // 3. When fence returns Ok(None) from unfenced_start (FakeFence), fail closed.
+    {
+        let (_fence, _seen) =
+            goat2_host_kit::fenced_start::test_support::FakeFence::working().on_this_thread();
+        assert!(!live.local_home_link_revoke(LINK).await);
+        assert_eq!(m.log(), "", "Ok(None) from unfenced_start must fail closed");
+    }
+
+    // 4. When ocx and ~/.opencodex are safe, revoke runs with unchangeable_path (never planted).
+    {
+        let mut fence = FixedFence::new(FenceDecision::Plain);
+        fence.writable = planted.clone();
+        let _on = fence_for_this_thread(fence.shared());
+        assert!(live.local_home_link_revoke(LINK).await);
+        let got_path = std::fs::read_to_string(&seen_path).unwrap();
+        assert!(
+            !got_path.contains(&planted.to_string_lossy().to_string()),
+            "revoke must use unchangeable_path, got PATH={got_path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ssh_route_configured_rejects_bad_aliases_and_runs_behind_vault_fence() {
+    use goat2_host_kit::fenced_start::test_support::FakeFence;
+
+    let m = Machine::new();
+    let live = backend(&m).await;
+    for bad in ["@host", "user@-opt", "user@", "a@b@c", "\u{00a0}prod"] {
+        assert!(!live.ssh_route_configured(bad).await, "must reject {bad:?}");
+    }
+
+    // When a Vault fence is active, ssh -G must run behind the fence (recorded by FakeFence).
+    let (fence, _guard) = FakeFence::working().on_this_thread();
+    let _ = live.ssh_route_configured("example-route-host").await;
+    let started = fence.asked();
+    assert!(
+        !started.is_empty(),
+        "ssh_route_configured must execute ssh behind output_behind_fence"
+    );
+}

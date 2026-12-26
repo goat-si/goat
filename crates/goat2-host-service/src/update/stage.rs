@@ -83,24 +83,100 @@ pub(super) fn safe_name(name: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-pub(super) fn tar_program_for(windows: bool, system_root: Option<&str>) -> String {
-    if !windows {
-        return "tar".to_owned();
-    }
-    let root = system_root
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(r"C:\Windows")
-        .trim_end_matches(['\\', '/']);
-    format!(r"{root}\System32\tar.exe")
+/// Upper bound on a staged release archive copy (2 GiB, matching [super::release::MAX_DOWNLOAD_BYTES]).
+pub(super) const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[cfg(test)]
+pub(super) fn tar_program_for(windows: bool, system_dir: Option<&Path>) -> String {
+    let dir = system_dir
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new(r"C:\Windows\System32"));
+    crate::windows_system::system_tool_for("tar", windows, dir)
 }
 
 pub(super) fn tar_program() -> String {
-    let system_root = std::env::var("SystemRoot")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("SYSTEMROOT").ok());
-    tar_program_for(cfg!(windows), system_root.as_deref())
+    crate::windows_system::system_tool("tar")
+}
+
+/// Copies a regular (non-symlink) archive file into `dst` without following symlinks and enforcing
+/// an upper byte limit (`max_bytes`) so a symlink, FIFO, or oversized file cannot escape or hang.
+pub(super) fn copy_regular_archive_bounded(
+    src: &Path,
+    dst: &Path,
+    max_bytes: u64,
+) -> Result<u64, String> {
+    let src_file = open_regular_no_follow(src)?;
+    let meta = src_file.metadata().map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("archive path is not a regular file".into());
+    }
+    if meta.len() > max_bytes {
+        return Err("archive exceeds maximum allowed size".into());
+    }
+    let mut dst_opts = fs::OpenOptions::new();
+    dst_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        dst_opts
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut dst_file = dst_opts.open(dst).map_err(|e| e.to_string())?;
+    let mut limited = io::Read::take(src_file, max_bytes.saturating_add(1));
+    let mut buf = [0u8; 65536];
+    let mut total: u64 = 0;
+    loop {
+        let n = limited.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err("archive exceeds maximum allowed size".into());
+        }
+        io::Write::write_all(&mut dst_file, &buf[..n]).map_err(|e| e.to_string())?;
+    }
+    Ok(total)
+}
+
+fn open_regular_no_follow(path: &Path) -> Result<fs::File, String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        let file = opts.open(path).map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                "archive path must not be a symlink".to_owned()
+            } else {
+                e.to_string()
+            }
+        })?;
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let file = opts.open(path).map_err(|e| e.to_string())?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err("archive path must not be a symlink".into());
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("archive path must not be a symlink".into());
+        }
+        opts.open(path).map_err(|e| e.to_string())
+    }
 }
 
 fn extract_args<'a>(extract: &'a str, path: &'a str, destination: &'a str) -> [&'a str; 6] {
@@ -181,7 +257,7 @@ pub(super) fn stage_archive_verified(
         host_binary_sha256: None,
     };
     let copied = stage.root.join("archive");
-    fs::copy(archive, &copied).map_err(|e| e.to_string())?;
+    copy_regular_archive_bounded(archive, &copied, MAX_ARCHIVE_BYTES)?;
     if digest(&copied)? != expected {
         return Err("checksum mismatch".into());
     }

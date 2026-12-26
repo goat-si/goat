@@ -467,7 +467,7 @@ else
 fi
 printf '%s\n' "$rel_tag" > "$scratch/gh/releases/latest/download/latest"
 sign_sums "$scratch/gh/releases/download/$rel_tag/SHA256SUMS"
-install --base-url "file://$scratch/gh/releases/latest/download" --no-service
+(GOAT2_RELEASE_FEED_BASE_URL="file://$scratch/gh"; export GOAT2_RELEASE_FEED_BASE_URL; install --base-url "file://$scratch/gh/releases/latest/download" --no-service)
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$rel_tag"/goat2-host) ;; *) echo 'latest/download rewrite did not install expected tag' >&2; exit 1;; esac
 [ -x "$HOME/.local/bin/goat2-host" ]
 
@@ -956,5 +956,172 @@ grep -q 'multiple goat2-sandbox-exec binaries' "$scratch/out"
 FAKE_OS=Darwin; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 if install --version v1 --no-service; then echo 'darwin-x64 accepted' >&2; exit 1; fi
 grep -q 'Intel (x86_64) Macs are not supported' "$scratch/out"
+unset FAKE_OS FAKE_ARCH GOAT2_RELEASE_FEED_BASE_URL GOAT2_GITHUB_API_BASE
+
+# 12. P1-7: --base-url scheme validation, loopback/userinfo SSRF refusal, and strict curl/wget protocol flags.
+FAKE_OS=Darwin; FAKE_ARCH=arm64; export FAKE_OS FAKE_ARCH
+mkdir -p "$scratch/ssrf-deny-bin"
+cat > "$scratch/ssrf-deny-bin/curl" <<'CURL'
+#!/bin/sh
+echo "FORBIDDEN_CURL_CALLED $*" >> "$HOME/forbidden-curl.log"
+exit 99
+CURL
+chmod +x "$scratch/ssrf-deny-bin/curl"
+_at='@'
+for bad_url in \
+ 'http://example.com/releases' \
+ "http://localhost:80${_at}169.254.169.254/releases" \
+ 'https://:443/releases' \
+ "https://user${_at}example.com/releases" \
+ 'https://0/releases' \
+ 'https://0.0/releases' \
+ 'https://0177.0.0.1/releases' \
+ 'https://2130706433/releases' \
+ 'https://0x7f000001/releases' \
+ 'https://0x7f.0.0.1/releases' \
+ 'file:///etc/passwd' \
+ 'gopher://127.0.0.1:70/_GET'
+do
+ : > "$HOME/forbidden-curl.log"
+ if (PATH="$scratch/ssrf-deny-bin:$PATH"; install --base-url "$bad_url" --version v1 --no-service); then
+  echo "unsafe --base-url accepted: $bad_url" >&2; exit 1
+ fi
+ if [ -s "$HOME/forbidden-curl.log" ]; then
+  echo "unsafe --base-url reached curl before validation: $bad_url ($(cat "$HOME/forbidden-curl.log"))" >&2; exit 1
+ fi
+done
+# Verify remote HTTPS redirects to alternate IPv6/IPv4 loopback/unspecified forms are refused.
+mkdir -p "$scratch/ssrf-curl-bin"
+for redir_target in \
+ 'https://127.0.0.1:3773/secret' \
+ 'https://[0::1]:3773/secret' \
+ 'https://[::0001]/secret' \
+ 'https://[0:0::1]/secret' \
+ 'https://[::0]/secret' \
+ 'https://[0:0:0:0:0:0:0:0]/secret' \
+ 'https://[0:0:0:0:0:ffff:127.0.0.1]/secret' \
+ 'https://[0::ffff:127.0.0.1]/secret' \
+ 'https://[::ffff:7f00:0001]/secret' \
+ 'https://[::ffff:0000:0000]/secret' \
+ 'https://0177.0.0.1/secret' \
+ 'https://2130706433/secret' \
+ 'https://0x7f000001/secret' \
+ 'https://0/secret'
+do
+ cat > "$scratch/ssrf-curl-bin/curl" <<CURL
+#!/bin/sh
+printf '%s\n' "\$@" > "\$HOME/curl-args.log"
+hdr=''; out=''
+while [ "\$#" -gt 0 ]; do
+ case \$1 in
+  -D) hdr=\$2; shift 2;;
+  -o) out=\$2; shift 2;;
+  *) shift;;
+ esac
+done
+if [ -n "\$hdr" ]; then
+ printf 'HTTP/2 302\r\nLocation: $redir_target\r\n\r\n' > "\$hdr"
+fi
+[ -z "\$out" ] || : > "\$out"
+printf '302\n'
+exit 0
+CURL
+ chmod +x "$scratch/ssrf-curl-bin/curl"
+ if (PATH="$scratch/ssrf-curl-bin:$PATH"; install --base-url 'https://releases.example.com/host-nightly.json' --no-service); then
+  echo "HTTPS redirect to $redir_target accepted" >&2; exit 1
+ fi
+ grep -Fq 'unsafe' "$scratch/out" || grep -Fq 'refusing' "$scratch/out" || {
+  echo "expected URL refusal for $redir_target, got: $(cat "$scratch/out")" >&2; exit 1
+ }
+done
+grep -Fqx -- '--proto' "$HOME/curl-args.log" || { echo 'curl missing --proto' >&2; exit 1; }
+grep -Fqx -- '=https' "$HOME/curl-args.log" || { echo 'curl missing =https' >&2; exit 1; }
+grep -Fqx -- '--proto-redir' "$HOME/curl-args.log" || { echo 'curl missing --proto-redir' >&2; exit 1; }
+grep -Fqx -- '--tlsv1.2' "$HOME/curl-args.log" || { echo 'curl missing --tlsv1.2' >&2; exit 1; }
+# Verify hostless relative Location on authority-only URL stays on the same authority.
+cat > "$scratch/ssrf-curl-bin/curl" <<'CURL'
+#!/bin/sh
+hdr=''; out=''; url=''
+while [ "$#" -gt 0 ]; do
+ case $1 in
+  -D) hdr=$2; shift 2;;
+  -o) out=$2; shift 2;;
+  https://*) url=$1; shift;;
+  *) shift;;
+ esac
+done
+printf '%s\n' "$url" >> "$HOME/rel-redir-urls.log"
+case $url in
+ https://releases.example.com/latest)
+  printf 'HTTP/2 302\r\nLocation: https://cdn.example.com\r\n\r\n' > "$hdr"
+  : > "$out"
+  exit 0;;
+ https://cdn.example.com)
+  printf 'HTTP/2 302\r\nLocation: v1/latest\r\n\r\n' > "$hdr"
+  : > "$out"
+  exit 0;;
+ https://cdn.example.com/v1/latest)
+  printf 'HTTP/2 404\r\n\r\n' > "$hdr"
+  exit 22;;
+ *)
+  echo "bad relative redirect target: $url" >&2
+  exit 99;;
+esac
+CURL
+chmod +x "$scratch/ssrf-curl-bin/curl"
+: > "$HOME/rel-redir-urls.log"
+if (PATH="$scratch/ssrf-curl-bin:$PATH"; install --base-url 'https://releases.example.com' --no-service); then
+ echo 'expected 404 failure' >&2; exit 1
+fi
+grep -Fqx 'https://cdn.example.com/v1/latest' "$HOME/rel-redir-urls.log" || {
+ echo "hostless relative redirect did not preserve authority: $(cat "$HOME/rel-redir-urls.log")" >&2; exit 1
+}
+# Verify remote HTTPS feed targeting https://127.0.0.1/ is refused.
+cat > "$scratch/ssrf-curl-bin/curl" <<'CURL'
+#!/bin/sh
+hdr=''; out=''; url=''
+while [ "$#" -gt 0 ]; do
+ case $1 in
+  -D) hdr=$2; shift 2;;
+  -o) out=$2; shift 2;;
+  https://*) url=$1; shift;;
+  *) shift;;
+ esac
+done
+[ -z "$hdr" ] || printf 'HTTP/2 200\r\n\r\n' > "$hdr"
+case $url in
+ *host-nightly.json)
+  printf '{"tag":"v1","sha256sumsUrl":"https://127.0.0.1/SHA256SUMS","archives":{"darwin-arm64":{"fileName":"goat2-host-darwin-arm64.tar.gz","url":"https://127.0.0.1/goat2-host-darwin-arm64.tar.gz"}}}\n' > "$out"
+  printf '200\n'
+  exit 0;;
+ *)
+  echo "unexpected fetch of $url" >&2
+  exit 1;;
+esac
+CURL
+chmod +x "$scratch/ssrf-curl-bin/curl"
+if (PATH="$scratch/ssrf-curl-bin:$PATH"; install --base-url 'https://releases.example.com/host-nightly.json' --no-service); then
+ echo 'remote HTTPS feed targeting loopback accepted' >&2; exit 1
+fi
+grep -Fq 'unsafe' "$scratch/out" || grep -Fq 'refusing' "$scratch/out" || { echo "expected refusal for loopback feed target, got: $(cat "$scratch/out")" >&2; exit 1; }
+# Verify wget fallback receives --https-only and --max-redirect=0 and refuses HTTPS->loopback redirect.
+mkdir -p "$scratch/ssrf-wget-bin"
+for tool in awk basename cat chmod cmp cp cut date diff dirname env find grep gzip head id ln ls mkdir mktemp mv perl readlink rm sed sh sha256sum sha512sum shasum sleep sort tar tr uname wc; do
+ tool_path=$(command -v "$tool") || continue
+ ln -sf "$tool_path" "$scratch/ssrf-wget-bin/$tool"
+done
+cat > "$scratch/ssrf-wget-bin/wget" <<'WGET'
+#!/bin/sh
+printf '%s\n' "$@" > "$HOME/wget-args.log"
+printf '  HTTP/1.1 302 Found\r\n  Location: https://127.0.0.1:3773/secret\r\n' >&2
+exit 8
+WGET
+chmod +x "$scratch/ssrf-wget-bin/wget"
+if (PATH="$scratch/ssrf-wget-bin"; install --base-url 'https://releases.example.com/host-nightly.json' --no-service); then
+ echo 'wget HTTPS redirect to loopback accepted' >&2; exit 1
+fi
+grep -Fqx -- '--https-only' "$HOME/wget-args.log" || { echo 'wget missing --https-only' >&2; exit 1; }
+grep -Fqx -- '--max-redirect=0' "$HOME/wget-args.log" || { echo 'wget missing --max-redirect=0' >&2; exit 1; }
+grep -Fq 'unsafe' "$scratch/out" || grep -Fq 'refusing' "$scratch/out" || { echo "expected refusal for wget loopback redirect, got: $(cat "$scratch/out")" >&2; exit 1; }
 unset FAKE_OS FAKE_ARCH GOAT2_RELEASE_FEED_BASE_URL GOAT2_GITHUB_API_BASE
 echo 'installer tests passed'
