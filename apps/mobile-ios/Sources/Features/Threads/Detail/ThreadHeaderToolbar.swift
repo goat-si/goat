@@ -29,6 +29,9 @@ struct ThreadHeaderToolbar: ToolbarContent {
     let showsNewTask: Bool
     /// Explicit split-view flag (`layout.usesSplitView`) so iPad split-view drafts never fall into the phone capsule.
     let usesSplitView: Bool
+    /// The window's width between its side safe areas: decides which items fit next to the title on a phone. The screen
+    /// passes the same value to the title, so both are planned from one width.
+    let usableWidth: CGFloat
     let onAction: (ThreadChromeAction) -> Void
 
     init(
@@ -39,6 +42,7 @@ struct ThreadHeaderToolbar: ToolbarContent {
         tint: Color,
         showsNewTask: Bool,
         usesSplitView: Bool = false,
+        usableWidth: CGFloat = ThreadHeaderCompactBudget.assumedUsableWidth,
         onAction: @escaping (ThreadChromeAction) -> Void
     ) {
         self.items = items
@@ -48,6 +52,7 @@ struct ThreadHeaderToolbar: ToolbarContent {
         self.tint = tint
         self.showsNewTask = showsNewTask
         self.usesSplitView = usesSplitView
+        self.usableWidth = usableWidth
         self.onAction = onAction
     }
 
@@ -124,15 +129,17 @@ struct ThreadHeaderToolbar: ToolbarContent {
         let trailingItems = Self.visualTrailingItems(from: items)
         if Self.usesUnifiedCompactTrailingItem(usesSplitView: usesSplitView, itemCount: trailingItems.count) {
             ToolbarItem(placement: Self.placement) {
-                ThreadCompactTrailingCluster(trailingItems: trailingItems) { fold in
-                    HStack(spacing: ThreadHeaderCompactBudget.slotSpacing) {
-                        ForEach(fold.visible) { item in
-                            compactItemView(item, overflow: fold.overflow)
-                        }
+                // Folded before iOS measures the item: a bar that found it too wide keeps its own unnamed "More" button.
+                let fold = ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: usableWidth)
+                HStack(spacing: ThreadHeaderCompactBudget.slotSpacing) {
+                    ForEach(fold.visible) { item in
+                        // A Menu takes 38 pt for a 34 pt label, so each slot sets the width the budget counts.
+                        compactItemView(item, overflow: fold.overflow)
+                            .frame(width: ThreadHeaderCompactBudget.slotWidth)
                     }
-                    .padding(.horizontal, ThreadHeaderCompactBudget.clusterPadding)
-                    .fixedSize()
                 }
+                .padding(.horizontal, ThreadHeaderCompactBudget.clusterPadding)
+                .fixedSize()
             }
         } else {
             ToolbarItemGroup(placement: Self.placement) {
@@ -341,23 +348,28 @@ extension ThreadHeaderLayout {
     }
 }
 
-/// The phone header's widths, from the parts it draws: the system Back button, the bar's margins, and the trailing cluster
-/// of 34 pt items 2 pt apart inside Liquid Glass. The old rule reserved 56 pt per item plus 100 pt, which left a
-/// 390 pt phone's title 66 pt. Like Android (`splitThreadHeaderPillActions`), items fold into the ••• menu, Git first,
+/// The phone header's widths as iOS 27 lays them out: the system Back button, the bar's margins, the gaps around the title,
+/// and the trailing cluster of 34 pt items 2 pt apart inside Liquid Glass. If the plan is even a few points too wide, iOS
+/// replaces the whole cluster with its own "More" button, so ThreadHeaderRenderedBarTests checks it in a real bar. Like Android (`splitThreadHeaderPillActions`), items fold into the ••• menu, Git first,
 /// once the title would be narrower than `minTitleWidth`.
 enum ThreadHeaderCompactBudget {
     static let backButton: CGFloat = 44
-    /// 16 pt on each side of the bar.
-    static let outerMargins: CGFloat = 32
-    /// Back to title, and title to the cluster.
-    static let groupGaps: CGFloat = 16
+    /// 12 pt from Back to the title, and 12 pt from the title to the cluster.
+    static let groupGaps: CGFloat = 24
     static let slotWidth: CGFloat = 34
     static let slotSpacing: CGFloat = 2
     static let clusterPadding: CGFloat = 2
     /// The Liquid Glass capsule's inset on each side of the cluster.
-    static let glassInset: CGFloat = 6
-    static let minTitleWidth: CGFloat = 120
+    static let glassInset: CGFloat = 4
+    /// Room for the bar's rounding.
+    static let slack: CGFloat = 2
+    static let minTitleWidth: CGFloat = 116
     static let maxTitleWidth: CGFloat = 240
+    /// Used only where no window can be read yet.
+    static let assumedUsableWidth: CGFloat = 390
+
+    /// The bar's two side margins: 16 pt each, 20 pt on the large phones.
+    static func outerMargins(usableWidth: CGFloat) -> CGFloat { usableWidth >= 414 ? 40 : 32 }
 
     static func clusterWidth(slots: Int) -> CGFloat {
         guard slots > 0 else { return 0 }
@@ -365,7 +377,7 @@ enum ThreadHeaderCompactBudget {
     }
 
     private static func room(_ usableWidth: CGFloat) -> CGFloat {
-        usableWidth - backButton - outerMargins - groupGaps
+        usableWidth - backButton - outerMargins(usableWidth: usableWidth) - groupGaps - slack
     }
 
     /// How many items the bar shows: all while the title keeps its minimum, else fewer, the last of them the ••• menu.
@@ -424,30 +436,6 @@ enum ThreadHeaderCompactBudget {
         }
     }
 }
-
-#if os(iOS)
-/// The compact trailing cluster, folded for the window it sits in. The toolbar has no width of its own, so the cluster
-/// reads its window as the thread screen does (`ThreadWindowMetricsReader`); before that first reading it assumes 390 pt.
-struct ThreadCompactTrailingCluster<Content: View>: View {
-    let trailingItems: [ThreadHeaderItem]
-    @ViewBuilder let content: (ThreadHeaderCompactBudget.Fold) -> Content
-    @State private var metrics: ThreadWindowMetrics?
-
-    var body: some View {
-        content(ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: metrics?.usableWidth ?? 390))
-            .background { ThreadWindowMetricsReader(metrics: $metrics) }
-    }
-}
-#else
-struct ThreadCompactTrailingCluster<Content: View>: View {
-    let trailingItems: [ThreadHeaderItem]
-    @ViewBuilder let content: (ThreadHeaderCompactBudget.Fold) -> Content
-
-    var body: some View {
-        content(ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: 390))
-    }
-}
-#endif
 
 struct ThreadCompactTitle: View {
     let title: String

@@ -82,7 +82,7 @@ final class IOSP0AuditFixTests: XCTestCase {
         let dismissals = RemoteBrowserFloatDismissals()
         let feeder = LiveBrowserFloatFeeder(service: service, threadId: "thr-float", dismissals: dismissals, dismissalKey: "env|thr-float")
         feeder.start()
-        try await poll("agent card") { feeder.model.visibleCard != nil }
+        await waitUntilPolled("agent card") { feeder.model.visibleCard != nil }
         XCTAssertEqual(feeder.model.visibleCard?.tabId, "tab-agent-1")
         XCTAssertEqual(feeder.model.overflowCount, 1, "two agent tabs, the person's tab not counted")
 
@@ -95,7 +95,7 @@ final class IOSP0AuditFixTests: XCTestCase {
 
         let reopened = LiveBrowserFloatFeeder(service: service, threadId: "thr-float", dismissals: dismissals, dismissalKey: "env|thr-float")
         reopened.start()
-        try await poll("card after reopening") { reopened.model.visibleCard != nil }
+        await waitUntilPolled("card after reopening") { reopened.model.visibleCard != nil }
         XCTAssertEqual(reopened.model.visibleCard?.tabId, "tab-agent-2", "a hidden preview stays hidden when the thread reopens")
         reopened.stop()
     }
@@ -109,7 +109,7 @@ final class IOSP0AuditFixTests: XCTestCase {
         let service = PreviewRemoteBrowserService()
         let vm = RemoteBrowserViewModel(service: service, threadId: "thr-close-agent", surface: .browser)
         await vm.load()
-        try await poll("tabs") { vm.tabs.count == 3 }
+        await waitUntilPolled("tabs") { vm.tabs.count == 3 }
         XCTAssertTrue(RemoteBrowserViewModel.isAgentTab("tab-agent-1", in: vm.tabs))
         XCTAssertFalse(RemoteBrowserViewModel.isAgentTab("tab-person-1", in: vm.tabs))
         XCTAssertFalse(RemoteBrowserViewModel.isAgentTab(nil, in: vm.tabs))
@@ -187,13 +187,5 @@ final class IOSP0AuditFixTests: XCTestCase {
         let decoded = GoatBotPageProjection.decodeArtifactRef(["artifactId": "a", "environmentId": id], defaultMachineID: nil)
         XCTAssertEqual(decoded?.machineID, id)
         XCTAssertEqual(decoded?.machineLabel, "", "a decoded artifact without a label does not use its machine id as one")
-    }
-
-    private func poll(_ what: String, timeout: TimeInterval = 10, _ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() {
-            guard Date() < deadline else { return XCTFail("Timed out waiting for \(what)") }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
     }
 }

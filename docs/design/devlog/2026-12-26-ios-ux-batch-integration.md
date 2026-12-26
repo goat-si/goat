@@ -51,5 +51,34 @@ keyboard open the feed can get very short. Inferred from code; not observed on a
 - `Build26NewTaskListInboxTests.testALinkInADecisionOpensItsThread` hangs in `Build24Window.click` waiting for an
   AppKit event on this build Mac. It hangs the same way on `7621d07a06` without the batch, so it is skipped above.
 
-NOT RUN: real Rust client-core `.xcframework` build, `Release --simulator` boot and TestFlight (coordinator, on another Mac).
-NOT RUN: paired Simulator E2E screenshots for the PR evidence check (needs the app build with the Rust core).
+NOT RUN at that commit (see the follow-up below): real Rust client-core `.xcframework` build, `Release --simulator` boot and TestFlight (coordinator, on another Mac).
+NOT RUN at that commit (see the follow-up below): paired Simulator E2E screenshots for the PR evidence check (needs the app build with the Rust core).
+
+## Follow-up 2026-12-27: defects found with the real Rust core on iOS 27.0
+
+A paired run of `c858b239ee` on the shared 402 pt phone showed that iOS had replaced the thread header's four buttons
+with its own "More" button. Terminal, Files and Git were missing from its menu, and the title was cut short beside empty space.
+
+- **Cause 1:** `ThreadHeaderCompactBudget` planned exactly 402 pt, but iOS drew 12 pt more (12 pt gaps on both sides of
+  the title, 38 pt menus where 34 pt was planned, and the glass). Each slot now has one fixed width, and the plan uses the
+  measured numbers.
+- **Cause 2:** the buttons read the window's width only after iOS had measured them. On a 320 pt window the bar collapsed
+  first and stayed collapsed. The title and the buttons now share one width, read from the window before the first layout.
+- **Result:** four buttons from 375 pt up, with a 146 pt title at 402 pt. At 320 pt, Files and Git are labelled rows in
+  our own menu.
+- **Test:** `ThreadHeaderRenderedBarTests` measures a real navigation bar at nine widths and while resizing. It fails
+  with either cause put back.
+- **Browser card:** its label had no backing and nearly vanished on a page of its own colour. It now sits on a band of
+  the card's colour. `BrowserFloatLabelTests` reads the pixels, and failed on the old card.
+- **Repo Hygiene:** `IOSP0AuditFixTests` uses the shared `waitUntilPolled` in place of its own sleep loop.
+- **`SavedThreadsTests`:** it also failed once in three extra Simulator runs with the real Rust core, so a missing core
+  does not fully explain it. Cause unconfirmed.
+
+Verification, with the Rust core built at `c858b239ee` (no Rust change since):
+
+- Five required Simulator suites: 57 tests, 0 failures. With the related header and browser suites: 122 tests, 0 failures.
+- `GOAT2Native` Release on the Simulator: alive after 30 s in Light and in Dark.
+- `swift build --build-tests -Xswiftc -warnings-as-errors` on macOS: exit 0, 0 warnings. iOS 800-line ratchet: 0 / 0.
+
+NOT RUN: paired Light and Dark screenshots of the fixed screens. Phone control was under an emergency stop, which a
+person has to lift. NOT RUN: the full macOS suite on this commit, and TestFlight.

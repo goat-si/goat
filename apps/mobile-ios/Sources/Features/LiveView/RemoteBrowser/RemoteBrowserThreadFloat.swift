@@ -127,15 +127,7 @@ public struct RemoteBrowserThreadFloat: View {
             Button { onOpen(card.tabId) } label: {
                 ZStack(alignment: .topLeading) {
                     RemoteBrowserFloatFrameImage(tabId: card.tabId, frame: card.frame, masked: card.masked)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: card.masked ? "lock" : "globe")
-                            Text(t(.titleBrowser)).font(.subheadline.weight(.medium)).lineLimit(1)
-                        }
-                        .padding(.trailing, 28)
-                        Text(card.machine.map { String(format: t(.floatPlaceOn), $0) } ?? t(.floatPlace))
-                            .font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                    }.foregroundStyle(palette.foreground.color).padding(12)
+                    label(card)
                     if let cursor = card.cursor {
                         GeometryReader { geometry in
                             Image(systemName: "cursorarrow")
@@ -168,6 +160,26 @@ public struct RemoteBrowserThreadFloat: View {
         .background(palette.card.color, in: RoundedRectangle(cornerRadius: 16))
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .remoteBrowserFloatingChrome(RoundedRectangle(cornerRadius: 16))
+    }
+
+    /// What the card is, on a band of the card's own opaque colour, like the hide button, so it reads over any page in Light
+    /// and Dark. Without a page the placeholder is already that quiet and nothing is drawn behind it.
+    private func label(_ card: RemoteBrowserThreadFloatCard) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(systemName: card.masked ? "lock" : "globe")
+                Text(t(.titleBrowser)).font(.subheadline.weight(.medium)).lineLimit(1)
+            }
+            Text(card.machine.map { String(format: t(.floatPlaceOn), $0) } ?? t(.floatPlace))
+                .font(.caption).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(palette.foregroundMuted.color)
+        }
+        .foregroundStyle(palette.foreground.color)
+        .padding(.leading, 12)
+        // The hide button's 24 pt mark and its margin.
+        .padding(.trailing, 36)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(card.frame == nil ? Color.clear : palette.card.color)
     }
 
     /// "+N": more agent tabs than the one card shows.

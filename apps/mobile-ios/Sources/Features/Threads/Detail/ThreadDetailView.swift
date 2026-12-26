@@ -627,11 +627,12 @@ public struct ThreadDetailView: View {
         let snapshot = chrome.snapshot
         let layout = headerLayout
         let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
+        let usableWidth = windowMetrics?.usableWidth ?? ThreadWindowMetrics.launchUsableWidth
         #if os(iOS)
         if #available(iOS 26.0, *), usesCompactHeader {
             ToolbarItem(placement: .topBarLeading) {
                 ThreadCompactTitle(title: navigationTitle, subtitle: navigationSubtitle,
-                    width: ThreadHeaderLayout.titleWidth(usableWidth: windowMetrics?.usableWidth ?? 390, actions: items.count))
+                    width: ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count))
             }
             .sharedBackgroundVisibility(.hidden)
         }
@@ -649,6 +650,7 @@ public struct ThreadDetailView: View {
             tint: palette.foreground.color,
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             usesSplitView: layout.usesSplitView,
+            usableWidth: usableWidth,
             onAction: { action in
                 chrome.perform(
                     action,
