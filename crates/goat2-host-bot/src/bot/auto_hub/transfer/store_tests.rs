@@ -190,3 +190,38 @@ fn a_legacy_spool_is_converted_once_and_keeps_its_slots() {
     assert_eq!(db.load("replica", "rev").unwrap(), (b"meta".to_vec(), body));
     assert!(std::fs::metadata(&path).unwrap().len() + 250 * 4096 <= legacy);
 }
+
+#[test]
+fn wal_mode_restores_full_sync_after_non_final_chunks_and_checkpoints_on_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    let mode: String =
+        db.0.pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
+    assert_eq!(pragma(&db, "synchronous"), 2, "FULL default");
+    assert_eq!(pragma(&db, "fullfsync"), 1, "fullfsync=ON default");
+
+    let body = vec![0x5a; 3 * CHUNK + 17];
+    db.start("replica", "op1", b"meta", &hash(&body), body.len())
+        .unwrap();
+    for (i, chunk) in body.chunks(CHUNK).enumerate() {
+        db.append("replica", "op1", i, chunk, &hash(chunk)).unwrap();
+        // After every chunk (non-final and final), FULL + fullfsync=ON is restored.
+        assert_eq!(pragma(&db, "synchronous"), 2);
+        assert_eq!(pragma(&db, "fullfsync"), 1);
+    }
+    // Final chunk ran a checked TRUNCATE checkpoint, so -wal is empty and main DB is durable.
+    let wal_path = dir.path().join(format!("{DB_NAME}-wal"));
+    if wal_path.exists() {
+        assert_eq!(std::fs::metadata(&wal_path).unwrap().len(), 0);
+    }
+    drop(db);
+    // Reopening after removing -shm still recovers the complete verified archive.
+    let _ = std::fs::remove_file(dir.path().join(format!("{DB_NAME}-shm")));
+    let reopened = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        reopened.load("replica", "op1").unwrap(),
+        (b"meta".to_vec(), body)
+    );
+}

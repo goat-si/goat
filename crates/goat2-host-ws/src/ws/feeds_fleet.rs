@@ -2,6 +2,171 @@
 
 use super::*;
 
+struct CachedPlannedFleet {
+    plans_gen: u64,
+    offload_enabled: bool,
+    snapshot: Arc<goat2_contracts::FleetSnapshot>,
+}
+
+struct CachedFleetEntry {
+    status_gen: u64,
+    base: Arc<goat2_contracts::FleetSnapshot>,
+    /// Lazily attached offload plans tracked with their own `plans_gen` so changes to
+    /// `offload_target_facts` on an unchanged `base` snapshot refresh plans once per tick while
+    /// reusing the previous `Arc` when computed plans are value-identical.
+    with_plans: Option<CachedPlannedFleet>,
+}
+
+/// Shared per-router `Arc<FleetSnapshot>` cache keyed monotonically by `watch_host_status()`'s
+/// generation counter so concurrent `subscribe_fleet` and `subscribe_fleet_summary` tasks share
+/// one `host.fleet()` build and one `attach_plans` pass per status tick.
+#[derive(Default)]
+pub(super) struct FleetCache {
+    entry: std::sync::Mutex<Option<CachedFleetEntry>>,
+}
+
+impl FleetCache {
+    pub(super) fn get(
+        &self,
+        host: &dyn WsHost,
+        status_gen: u64,
+        attach_plans: bool,
+    ) -> Option<Result<Arc<goat2_contracts::FleetSnapshot>, String>> {
+        let policy = attach_plans.then(goat2_host_service::offload_fleet::policy);
+        let offload_enabled = policy.as_ref().is_some_and(|p| p.enabled);
+
+        // Bypass cache when `status_gen == 0` (startup before first tick, or tests mutating mock
+        // fleet state without bumping `watch_host_status`).
+        if status_gen == 0 {
+            return host.fleet().map(|res| {
+                res.map(|mut snapshot| {
+                    if let Some(policy) = &policy {
+                        goat2_host_service::offload_fleet::attach_plans(
+                            &mut snapshot,
+                            |node| host.offload_target_facts(node),
+                            policy,
+                        );
+                    }
+                    Arc::new(snapshot)
+                })
+            });
+        }
+
+        // Fast path: cache hit for exact `status_gen`.
+        let base_hit = {
+            let guard = self.entry.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cached) = guard.as_ref().filter(|c| c.status_gen == status_gen) {
+                if !attach_plans {
+                    return Some(Ok(Arc::clone(&cached.base)));
+                }
+                if let Some(planned) = &cached.with_plans
+                    && planned.plans_gen == status_gen
+                    && planned.offload_enabled == offload_enabled
+                {
+                    return Some(Ok(Arc::clone(&planned.snapshot)));
+                }
+                Some(Arc::clone(&cached.base))
+            } else {
+                None
+            }
+        };
+
+        let base = if let Some(base) = base_hit {
+            base
+        } else {
+            // Never cache `None` or `Some(Err(..))` so startup/transient errors stay fresh.
+            let fresh = match host.fleet() {
+                Some(Ok(snapshot)) => snapshot,
+                Some(Err(err)) => return Some(Err(err)),
+                None => return None,
+            };
+            let mut guard = self.entry.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cached) = guard.as_mut() {
+                if cached.status_gen > status_gen {
+                    // Stale concurrent build: never overwrite a newer cached generation.
+                    drop(guard);
+                    let mut snapshot = fresh;
+                    if let Some(policy) = &policy {
+                        goat2_host_service::offload_fleet::attach_plans(
+                            &mut snapshot,
+                            |node| host.offload_target_facts(node),
+                            policy,
+                        );
+                    }
+                    return Some(Ok(Arc::new(snapshot)));
+                }
+                if cached.status_gen == status_gen {
+                    Arc::clone(&cached.base)
+                } else if *cached.base == fresh {
+                    // Value-identical snapshot at a newer tick: advance `status_gen` and reuse
+                    // the existing `Arc` so subscribers' `Arc::ptr_eq` stays exact.
+                    cached.status_gen = status_gen;
+                    Arc::clone(&cached.base)
+                } else {
+                    let arc = Arc::new(fresh);
+                    *cached = CachedFleetEntry {
+                        status_gen,
+                        base: Arc::clone(&arc),
+                        with_plans: None,
+                    };
+                    arc
+                }
+            } else {
+                let arc = Arc::new(fresh);
+                *guard = Some(CachedFleetEntry {
+                    status_gen,
+                    base: Arc::clone(&arc),
+                    with_plans: None,
+                });
+                arc
+            }
+        };
+
+        let Some(policy) = &policy else {
+            return Some(Ok(base));
+        };
+
+        // Check if another subscriber already populated `with_plans` for this exact `status_gen`.
+        {
+            let guard = self.entry.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cached) = guard.as_ref().filter(|c| c.status_gen == status_gen)
+                && let Some(planned) = &cached.with_plans
+                && planned.plans_gen == status_gen
+                && planned.offload_enabled == offload_enabled
+            {
+                return Some(Ok(Arc::clone(&planned.snapshot)));
+            }
+        }
+
+        let mut planned = (*base).clone();
+        goat2_host_service::offload_fleet::attach_plans(
+            &mut planned,
+            |node| host.offload_target_facts(node),
+            policy,
+        );
+        let mut guard = self.entry.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cached) = guard.as_mut().filter(|c| c.status_gen == status_gen) {
+            if let Some(existing) = cached.with_plans.as_mut() {
+                if existing.plans_gen == status_gen && existing.offload_enabled == offload_enabled {
+                    return Some(Ok(Arc::clone(&existing.snapshot)));
+                }
+                if existing.offload_enabled == offload_enabled && *existing.snapshot == planned {
+                    existing.plans_gen = status_gen;
+                    return Some(Ok(Arc::clone(&existing.snapshot)));
+                }
+            }
+            let planned_arc = Arc::new(planned);
+            cached.with_plans = Some(CachedPlannedFleet {
+                plans_gen: status_gen,
+                offload_enabled,
+                snapshot: Arc::clone(&planned_arc),
+            });
+            return Some(Ok(planned_arc));
+        }
+        Some(Ok(Arc::new(planned)))
+    }
+}
+
 /// The whole fleet at subscribe and after every change (lane C's fleet frame; never stored).
 /// Wakes with the host status (each machine reading and admission change); an unchanged
 /// snapshot is not resent, so an idle machine costs one frame per changed reading.
@@ -11,28 +176,23 @@ pub(super) async fn fleet(
     tx: Tx,
     sub_id: String,
     policy: Arc<push::PushPolicy>,
+    cache: Arc<FleetCache>,
 ) {
-    let mut last = None;
-    let policy_for_moves = goat2_host_service::offload_fleet::policy();
+    let mut last: Option<Arc<goat2_contracts::FleetSnapshot>> = None;
     loop {
-        rx.borrow_and_update();
-        let fleet = host.fleet().map(|fleet| {
-            fleet.map(|mut snapshot| {
-                goat2_host_service::offload_fleet::attach_plans(
-                    &mut snapshot,
-                    |node| host.offload_target_facts(node),
-                    &policy_for_moves,
-                );
-                snapshot
-            })
-        });
+        let status_gen = *rx.borrow_and_update();
+        let fleet = cache.get(host.as_ref(), status_gen, true);
         match fleet {
-            Some(Ok(snapshot)) if last.as_ref() != Some(&snapshot) => {
+            Some(Ok(snapshot))
+                if last
+                    .as_ref()
+                    .is_none_or(|prev| !Arc::ptr_eq(prev, &snapshot) && **prev != *snapshot) =>
+            {
                 send(
                     &tx,
                     HostFrame::Fleet {
                         sub_id: sub_id.clone(),
-                        snapshot: snapshot.clone(),
+                        snapshot: (*snapshot).clone(),
                     },
                 );
                 last = Some(snapshot);
@@ -175,17 +335,24 @@ pub(super) async fn fleet_summary(
     tx: Tx,
     sub_id: String,
     policy: Arc<push::PushPolicy>,
+    cache: Arc<FleetCache>,
 ) {
     let mut state: Option<FleetSummaryState> = None;
     loop {
-        rx.borrow_and_update();
-        match host.fleet() {
+        let status_gen = *rx.borrow_and_update();
+        match cache.get(host.as_ref(), status_gen, false) {
             Some(Ok(snapshot)) => {
                 let (machines, alert_count) = project_fleet_summary(&snapshot);
                 let home = snapshot
                     .home
-                    .map(|home| home.node_id)
-                    .or_else(|| snapshot.control_plane.and_then(|plane| plane.home_node_id));
+                    .as_ref()
+                    .map(|home| home.node_id.clone())
+                    .or_else(|| {
+                        snapshot
+                            .control_plane
+                            .as_ref()
+                            .and_then(|plane| plane.home_node_id.clone())
+                    });
                 let next_map: BTreeMap<String, goat2_contracts::FleetMachineSummary> = machines
                     .iter()
                     .cloned()
