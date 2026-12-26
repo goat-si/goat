@@ -2,6 +2,8 @@
 use super::*;
 use goat2_host_kit::locked::Locked as _;
 
+const SUPERVISOR_SHUTDOWN_WAIT: Duration = Duration::from_millis(1500);
+
 impl Supervisor {
     pub fn new(path: PathBuf) -> Self {
         Self::with_idle(path, IDLE)
@@ -175,6 +177,7 @@ impl Supervisor {
             vault_policy: Mutex::new(None),
             surface_policy: Mutex::new(None),
             threads: Arc::new(Mutex::new(HashMap::new())),
+            shutting_down: AtomicBool::new(false),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
             concurrency_gate: goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate::new(),
@@ -203,8 +206,78 @@ impl Supervisor {
         &self.concurrency_gate
     }
 
+    /// Whether [`Supervisor::shutdown`] has started.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// Stops all active, pending and idle screen-cell children and rejects new admissions.
+    pub async fn shutdown(&self) {
+        self.stop_generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        let entries: Vec<(String, Arc<Thread>)> = {
+            let mut threads = self.threads.locked();
+            self.shutting_down.store(true, Ordering::SeqCst);
+            threads.drain().collect()
+        };
+        let mut sessions = Vec::new();
+        for (thread_id, thread) in &entries {
+            let mut state = thread.state.locked();
+            thread.cancel.send_modify(|n| *n = n.wrapping_add(1));
+            if let Some(timer) = state.timer.take() {
+                timer.abort();
+            }
+            if let Some(child) = state.child.take() {
+                state.lost = true;
+                sessions.push(child);
+            }
+            drop(state);
+            let cursor_targets: Vec<_> = {
+                let mut bindings = thread
+                    .bindings
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                std::mem::take(&mut bindings.cursor_targets)
+            };
+            if let Some(phases) = &self.cursor_phases {
+                for target in &cursor_targets {
+                    phases.ended(target, crate::cursor::CursorHideReason::Ended);
+                }
+            }
+            if let Some(engine) = &self.app_engine {
+                engine.clear_thread_cursors(thread_id);
+            }
+        }
+        self.idle_ready.notify_waiters();
+        futures_util::future::join_all(sessions.iter_mut().map(Session::kill)).await;
+        drop(sessions);
+        // Wait bounded for any in-flight `run_with_secret_policy` or `Startup` task to kill and
+        // reap its child and release its `live_slots` permit.
+        let _ = tokio::time::timeout(
+            SUPERVISOR_SHUTDOWN_WAIT,
+            self.live_slots.acquire_many(CAPACITY as u32),
+        )
+        .await;
+        // Final drain pass for any straggler stored concurrently before shutdown completed.
+        let mut stragglers = Vec::new();
+        for (_, thread) in entries {
+            let mut state = thread.state.locked();
+            if let Some(timer) = state.timer.take() {
+                timer.abort();
+            }
+            if let Some(child) = state.child.take() {
+                state.lost = true;
+                stragglers.push(child);
+            }
+        }
+        futures_util::future::join_all(stragglers.iter_mut().map(Session::kill)).await;
+    }
+
     pub fn admit(&self, thread_id: &str) -> Result<Ticket, SupervisorError> {
         let mut threads = self.threads.locked();
+        if self.is_shutting_down() {
+            return Err(SupervisorError::Stopped);
+        }
         prune_dead_threads(&mut threads, Some(thread_id));
         let thread = threads.entry(thread_id.to_owned()).or_default().clone();
         let mut state = thread.state.locked();
@@ -387,6 +460,9 @@ impl Supervisor {
         request: CellRequest<'_>,
         secret_policy: SecretVaultPolicy,
     ) -> Result<CellResult, SupervisorError> {
+        if self.is_shutting_down() {
+            return Err(SupervisorError::Stopped);
+        }
         let mode = request.mode;
         let cancel_error = || {
             if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
@@ -553,6 +629,10 @@ impl Supervisor {
             result = Box::pin(child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.cell_app_engine(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone())) => result,
         };
         child.child().set_lanes(None);
+        if self.is_shutting_down() {
+            child.kill().await;
+            return Err(SupervisorError::Stopped);
+        }
         let lane_ms = lanes.as_ref().map_or(0, |lanes| lanes.waited_ms());
         let run_ms = millis(running.elapsed()).saturating_sub(lane_ms);
         let finishing = Instant::now();
@@ -618,8 +698,9 @@ impl Supervisor {
         if poisoned {
             child.kill().await;
         }
-        let (context_reset, generation, state_restored_to) = {
+        let (context_reset, generation, state_restored_to, shutdown_child) = {
             let mut state = ticket.thread.state.locked();
+            let shutting_down = self.is_shutting_down();
             let context_reset = state.lost && !reset;
             let state_restored_to = if poisoned {
                 state.last_good_cell_id.clone()
@@ -629,8 +710,17 @@ impl Supervisor {
                 }
                 None
             };
-            state.lost = poisoned;
-            state.child = if poisoned { None } else { Some(child) };
+            state.lost = poisoned || shutting_down;
+            let shutdown_child = if poisoned {
+                state.child = None;
+                None
+            } else if shutting_down {
+                state.child = None;
+                Some(child)
+            } else {
+                state.child = Some(child);
+                None
+            };
             state.last_used = Some(Instant::now());
             if let Some(timer) = state.timer.take() {
                 timer.abort();
@@ -639,8 +729,17 @@ impl Supervisor {
             state.busy = false;
             state.reserved = false;
             state.active_mode = None;
-            (context_reset, state.idle_generation, state_restored_to)
+            (
+                context_reset,
+                state.idle_generation,
+                state_restored_to,
+                shutdown_child,
+            )
         };
+        let keep_idle = !poisoned && shutdown_child.is_none();
+        if let Some(mut child) = shutdown_child {
+            child.kill().await;
+        }
         ticket.finished = true;
         self.idle_ready.notify_waiters();
         drop(lanes);
@@ -649,7 +748,7 @@ impl Supervisor {
         let thread_id = ticket.thread_id.clone();
         let thread_arc = ticket.thread.clone();
         drop(ticket);
-        if !poisoned {
+        if keep_idle {
             let thread = Arc::downgrade(&thread_arc);
             let threads_weak = Arc::downgrade(&self.threads);
             let timer_thread_id = thread_id.clone();
@@ -683,7 +782,7 @@ impl Supervisor {
                 }
             });
             let mut state = thread_arc.state.locked();
-            if state.idle_generation == generation {
+            if state.idle_generation == generation && !self.is_shutting_down() {
                 state.timer = Some(timer);
             } else {
                 timer.abort();
