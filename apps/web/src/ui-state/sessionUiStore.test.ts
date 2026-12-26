@@ -65,6 +65,7 @@ function open(m: Modules, endpoint: DesktopHostEndpoint, account: string, search
 }
 
 afterEach(() => {
+  window.dispatchEvent(new Event("pagehide"));
   delete window.goat2Host;
   localStorage.clear();
 });
@@ -95,6 +96,7 @@ describe("session UI store across host restarts and account boundaries", () => {
     desktopHost(run(4100, "before-update-fixture"));
     const before = open(first, run(4100, "before-update-fixture"), "owner");
     before.store().set(prefs);
+    window.dispatchEvent(new Event("pagehide"));
     before.close();
 
     const next = await renderer();
@@ -132,6 +134,7 @@ describe("session UI store across host restarts and account boundaries", () => {
     desktopHost(run(4100, "before-sign-out-fixture"));
     const before = open(first, run(4100, "before-sign-out-fixture"), "owner");
     before.store().set(prefs);
+    window.dispatchEvent(new Event("pagehide"));
     before.close();
 
     // The person signed out while the app was closed: the next renderer's first answer is "signed out".
@@ -163,6 +166,7 @@ describe("session UI store across host restarts and account boundaries", () => {
       expect(session.client().storageScope).toMatch(/^volatile:/);
       // A volatile owner keeps nothing.
       session.store().set(prefs);
+      window.dispatchEvent(new Event("pagehide"));
       expect(Object.keys(localStorage).filter((key) => key.startsWith("goat2.ui.")).length).toBe(2);
       m.identity.confirmHostAccount(httpOf(endpoint), "owner");
       expect(kept(session.store().get())).toEqual({ railPrefs: undefined, railBots: [], pinned: [] });
