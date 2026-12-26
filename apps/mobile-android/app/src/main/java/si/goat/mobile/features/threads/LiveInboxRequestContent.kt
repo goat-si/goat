@@ -57,7 +57,8 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
         InboxKind.APPROVAL -> {
             val body = (item ?: line).approvalDetails(requestId, context.ifEmpty { prompt.ifEmpty { summary } })
             // As on a card of the phone's own computer, what is asked for shows beside the explanation.
-            val reason = listOf(body.reason.orEmpty(), prompt).filter { it.isNotBlank() && it != body.detail }.distinct().joinToString("\n\n").ifEmpty { null }
+            val asked = if (item == null && context.isNotEmpty()) askedBeside(line.raw("summary"), line.raw("context")) else null
+            val reason = listOf(body.reason.orEmpty(), asked.orEmpty(), prompt).filter { it.isNotBlank() && it != body.detail }.distinct().joinToString("\n\n").ifEmpty { null }
             shown.copy(
                 detail = body.detail, approvalReason = reason, approvalOptions = body.offered().answerable(facts),
                 approvalAppName = body.computerUseApp?.let { "Computer use: ${it}" } ?: body.appName?.ifBlank { null } ?: card.approvalAppName,

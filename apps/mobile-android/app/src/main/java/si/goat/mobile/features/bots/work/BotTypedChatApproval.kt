@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
@@ -207,6 +209,7 @@ internal class BotTypedApprovalComposer(
     private val scope: CoroutineScope,
     private val shown: () -> GoatBotApprovalRequest?,
     private val rawThreadId: String?,
+    private val cutNotice: String,
 ) {
     var busy by mutableStateOf(false)
         private set
@@ -215,8 +218,13 @@ internal class BotTypedApprovalComposer(
     fun word(text: String, hasExtras: Boolean): ChatApprovalWord? =
         if (sender == null || hasExtras || rawThreadId == null || shown() == null) null else BotChatApprovalCodec.classify(text)
 
+    /** What to say about a "yes" to a request that is not shown as a whole. It is sent nowhere and stays in the message box. */
+    fun refusal(text: String): String? = cutNotice.takeIf { shown()?.isTextCut == true && BotChatApprovalCodec.classify(text) == ChatApprovalWord.ACCEPT }
+
     fun send(text: String, hasExtras: Boolean, sendMessage: () -> Unit) {
         if (busy) return
+        // Also when chat cannot reach the computer of the bot: the word must not go on as a message.
+        refusal(text)?.let { return viewModel.showActionError(it) }
         val request = shown()
         if (word(text, hasExtras) == null || sender == null || request == null || rawThreadId == null) return sendMessage()
         busy = true
@@ -255,7 +263,8 @@ internal fun rememberBotTypedApproval(
     val scope = rememberCoroutineScope()
     val request = remember(state.rows, state.closedApprovalIds, state.respondingApprovalId) { soleOpenApproval(state) }
     val shown by rememberUpdatedState(request)
-    return remember(host, hostEnvironmentId, snapshot?.activeThreadId, viewModel, authorizer) {
+    val cutNotice = stringResource(R.string.b34_approval_cut)
+    return remember(host, hostEnvironmentId, snapshot?.activeThreadId, viewModel, authorizer, cutNotice) {
         val rpc = host as? LiveViewHostRpc
         val actions = host as? ThreadExtendedActionsClient
         val sender = if (rpc != null && actions != null && hostEnvironmentId != null) {
@@ -263,19 +272,20 @@ internal fun rememberBotTypedApproval(
         } else {
             null
         }
-        BotTypedApprovalComposer(sender, viewModel, scope, { shown }, snapshot?.activeThreadId)
+        BotTypedApprovalComposer(sender, viewModel, scope, { shown }, snapshot?.activeThreadId, cutNotice)
     }
 }
 
 /** Says before Send that the draft answers the open card. */
 @Composable
-internal fun BotTypedApprovalHint(word: ChatApprovalWord?) {
-    if (word == null) return
+internal fun BotTypedApprovalHint(word: ChatApprovalWord?, refusal: String? = null) {
+    if (word == null && refusal == null) return
     val ko = GoatTokens.isKoreanLocale(Locale.getDefault())
     Text(
-        text = when (word) {
-            ChatApprovalWord.ACCEPT -> if (ko) "보내면 열린 요청을 한 번 승인합니다." else "Send approves the open request once."
-            ChatApprovalWord.DECLINE -> if (ko) "보내면 열린 요청을 거절합니다." else "Send declines the open request."
+        text = refusal ?: if (word == ChatApprovalWord.ACCEPT) {
+            if (ko) "보내면 열린 요청을 한 번 승인합니다." else "Send approves the open request once."
+        } else {
+            if (ko) "보내면 열린 요청을 거절합니다." else "Send declines the open request."
         },
         style = MaterialTheme.typography.bodySmall,
         color = GoatTheme.colors.foregroundMuted,

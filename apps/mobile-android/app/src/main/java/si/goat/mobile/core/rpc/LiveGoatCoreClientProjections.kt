@@ -35,6 +35,7 @@ import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.askedBeside
 import si.goat.mobile.features.threads.isApprovalTextCut
 import si.goat.mobile.features.threads.mayBeCutSummary
 
@@ -337,13 +338,20 @@ internal object LiveGoatCoreClientProjections {
             firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.trimmed("id"),
             options = options, optionConsequences = optionConsequences, recommended = obj.trimmed("recommended"),
             questions = parsedQuestions, approvalOptions = approvalOptions,
-            approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt"), isTextCut = kind == InboxItemKind.APPROVAL && isListedTextCut(obj, approvalObj),
+            approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt") ?: askedInTheTitle(obj).takeIf { kind == InboxItemKind.APPROVAL },
+            isTextCut = kind == InboxItemKind.APPROVAL && isListedTextCut(obj, approvalObj),
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),
             secretPendingHandoff = secretPendingHandoff, remoteMachineNodeId = remoteMachineNodeId,
             remoteMachineName = remoteMachineName,
         )
+    }
+
+    /** What is asked, when the text of the card is only its explanation. */
+    private fun askedInTheTitle(obj: JSONObject): String? {
+        val context = if (obj.isNull("context")) "" else obj.optString("context", "")
+        return if (context.isBlank() || obj.isNull("title")) null else askedBeside(obj.optString("title", ""), context)
     }
 
     /** A computer that does not find the item lists only the summary. A longer text ends at the limit of the list (DECISION_PROMPT_MAX_CHARS). */

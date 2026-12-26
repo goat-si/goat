@@ -48,13 +48,13 @@ fun InboxRequestBody(
         // A secret is given in its thread, which this card opens in any case.
         if (!item.showsRequest() && item.kind != InboxQueueKind.SECRET) InboxRequestPlaceholder(item, actions) else when (item.kind) {
             InboxQueueKind.APPROVAL -> {
-                if (focus) {
-                    val (badge, title) = inboxFocusApprovalHeading(item)
+                val heading = if (focus) inboxFocusApprovalHeading(item) else null
+                heading?.let { (badge, title) ->
                     Text(tr.phrase(badge), style = MaterialTheme.typography.labelMedium, color = colors.attention)
                     Text(tr.phrase(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 }
                 item.detail?.let { Text(it, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) }
-                item.approvalReason?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
+                item.approvalReason?.takeIf { it != heading?.second }?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
                 if (focus) item.approvalFullAccessOverride?.let { reason ->
                     var expanded by remember(item.id, item.requestId) { mutableStateOf(false) }
                     GoatInboxLink(stringResource(R.string.inbox_queue_full_access_question), expanded = expanded) { expanded = !expanded }

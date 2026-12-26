@@ -29,6 +29,8 @@ data class PendingApproval(
     val isItemShortened: Boolean = false,
     /** [detail] is the request's own explanation, and not the text of its item. */
     val hasOwnText: Boolean = false,
+    /** That explanation is cut itself, and the computer has no more of it. */
+    val isContextCut: Boolean = false,
     /** The end of [detail] may be missing. Nobody may allow what is not on screen. */
     val isTextCut: Boolean = false,
     /** One blocked call of a script (`codeCellApproval`), which can only be allowed once. */

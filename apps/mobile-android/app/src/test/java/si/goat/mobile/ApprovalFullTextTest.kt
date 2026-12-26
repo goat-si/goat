@@ -31,6 +31,7 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
 import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
+import si.goat.mobile.features.bots.work.BotTypedApprovalComposer
 import si.goat.mobile.features.bots.work.BotTypedChatApprovalSender
 import si.goat.mobile.features.bots.work.ChatApprovalAnswer
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -313,6 +314,50 @@ class ApprovalFullTextTest {
         }
     }
 
+    /** What is approved can stand in the context alone. A context that is cut then hides its end as a summary would. */
+    @Test
+    fun aShortSummaryDoesNotMakeACutContextWhole() {
+        val long = command + " && echo done".repeat(400)
+        for (summary in listOf("Run this script?", "Request")) for (context in listOf(long.take(4_000), long.take(3_300).trimEnd() + "…")) {
+            ThreadLogFactsStore.clearAllForTests()
+            pages.clear()
+            page(agentAsks(summary, context))
+            card(client()) {
+                assertTrue("${texts()}", settleUntil { has(CUT) })
+                assertTrue("${texts()}", texts().none { it.startsWith("Allow") } && has("Decline") && texts().any { summary in it })
+            }
+        }
+        ThreadLogFactsStore.clearAllForTests()
+        pages.clear()
+        page(agentAsks("Run this script?", command))
+        card(client()) { assertTrue("${texts()}", settleUntil { has("Allow once") } && command in texts() && has("Run this script?") && !has(CUT)) }
+    }
+
+    /** Loading the item does not bring the rest of the context. */
+    @Test
+    fun aCutContextStaysCutBesideAWholeItem() {
+        page(item(1), request(2).put("context", "x".repeat(4_000)))
+        card(client()) {
+            assertTrue("${texts()}", settleUntil { has(CUT) })
+            assertTrue("${texts()}", texts().none { it == "Yes, run it" || it == session } && has("No") && !has(LOAD))
+        }
+    }
+
+    /** Only a marked summary with its text at the beginning of the context is proof. A detail can repeat the start and go on in another way. */
+    @Test
+    fun aTextThatStandsLaterInTheContextHidesNothing() {
+        for ((summary, context) in listOf(marked to "As we said: $command\n\nThe disk is full.", command.take(200) to "$command\n\nThe disk is full.", command.take(200) to "Background first. $command and more")) {
+            ThreadLogFactsStore.clearAllForTests()
+            pages.clear()
+            page(agentAsks(summary, context))
+            card(client()) {
+                assertTrue("${texts()}", settleUntil { has(CUT) })
+                assertTrue("both are there: ${texts()}", texts().any { it == summary.trim() } && texts().any { it == context })
+                assertTrue("${texts()}", texts().none { it.startsWith("Allow") })
+            }
+        }
+    }
+
     /** The log keeps the start and the end of a very long text and says how much it left out (goat2-thread-store blob/fit.rs). */
     private val middleLeftOut = command.take(60) + "\n… [70000 bytes left out] …\n" + command.takeLast(60)
 
@@ -373,6 +418,18 @@ class ApprovalFullTextTest {
         assertEquals(ChatApprovalAnswer.REFUSED, runBlocking { sender.answer("thr-1", "yes", card, { true }) { said = it } })
         assertEquals("Tap the card to answer it.", said)
         assertTrue(bridge.sentRpcs.none { it.method == "send_chat_approval" })
+        // The composer does not even ask when it cannot reach the computer of the bot, as with one behind another machine.
+        for (one in listOf(sender, null)) for (word in listOf("yes", "승인", "Yes.")) {
+            var messages = 0
+            val viewModel = GoatBotViewModelHolder().forBot(client, "goat", "env-1")
+            viewModel.updateComposer(word)
+            BotTypedApprovalComposer(one, viewModel, scope, { card }, "thr-1", CUT).send(word, hasExtras = false) { messages++ }
+            idle()
+            assertEquals("'$word' went on as a message", 0, messages)
+            assertEquals(word, viewModel.uiState.value.composerText)
+            assertEquals(CUT, viewModel.uiState.value.actionErrorMessage)
+        }
+        assertTrue(bridge.sentRpcs.none { it.method in setOf("send_chat_approval", "resolve_request", "send_input") })
     }
 
     private fun botChat(verify: Beta25TestScreen.() -> Unit) {

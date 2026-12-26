@@ -178,6 +178,26 @@ class ApprovalFullTextSurfacesTest {
         assertEquals(listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
     }
 
+    /** The same three holes in the list: a cut context, a text that stands later in it, and an older computer. */
+    @Test
+    fun aContextInTheListIsNoProofByItself() = runTest {
+        val marked = command.take(165).trimEnd() + "…"
+        val cases = listOf(
+            "Run this script?" to "$command && ".repeat(20).take(4_000), "Request" to "$command && ".repeat(20).take(3_300).trimEnd() + "…",
+            marked to "As we said: $command\n\nThe disk is full.", command.take(200) to "$command\n\nThe disk is full.",
+        )
+        for ((title, context) in cases) {
+            val (pc, item) = listed(null, title = title, context = context)
+            assertNull(item.notificationRequestKind())
+            assertEquals(listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
+            card(pc, focus = true) {
+                assertTrue("${texts()}", has(CUT) && texts().none { it.startsWith("Allow") })
+                assertTrue("both are there: ${texts()}", texts().any { it == title.trim() } && texts().any { it == context.trim() })
+            }
+            workerCard(item) { assertTrue("both are there: ${texts()}", texts().any { it == title.trim() } && texts().any { it == context.trim() }) }
+        }
+    }
+
     @Test
     fun aNotificationNeverAllowsALongCommand() = runTest {
         val context = RuntimeEnvironment.getApplication()

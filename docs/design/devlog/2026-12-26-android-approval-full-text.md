@@ -48,9 +48,9 @@ field. Only a request that is a summary is safe then. The phone cannot see the d
 The computer will cut at a space near the end and add an ellipsis (361eeb252a), so a length of 200 alone does not find a cut summary.
 
 - A summary may be cut at 200 characters or more, or at 100 or more when it ends with an ellipsis. Characters are code points.
-- The context has the whole text when it contains the summary without its last ellipsis, goes on after it and is not cut itself (4,000
-  characters, or an ellipsis from 2,000 on). Both are compared as they came, before any white space is trimmed. Then the context is the
-  text of the card and the cut summary is left out.
+- The context has the whole text when the summary is marked, the context begins with it without its last ellipsis, goes on after it and is
+  not cut itself (4,000 characters, or an ellipsis from 2,000 on). Both are compared as they came, before any white space is trimmed. Then
+  the context is the text of the card and the cut summary is left out. In every other case both are shown.
 - A command whose middle the log left out (`… [N bytes left out] …`) is not whole. It can be loaded like one without its item, and what was
   loaded stays when the log brings the short form again.
 - A typed "yes" and a notification do not allow such a request either. The words are those of the web, in all nine languages.
@@ -67,3 +67,15 @@ had the same wrong name. Loading the whole request would have failed on every co
   refuses by itself too, whatever answers the list holds.
 - A missing `responseCapability` stays allowed. No crate of the computer writes that field, neither here nor on goat2. Only the clients read it.
   The app gives its list a value of its own from the state of the request. Refusing without it would block every approval, so the text decides.
+
+## Three holes in the rule, found by the review of the web (sixth commit)
+
+- A cut context means that the text is not whole, also under a short summary such as "Run this script?" and beside a whole item.
+- The context was accepted when the text stood anywhere in it, and also from an older computer, whose detail can repeat the start and go on in
+  another way. Now only a marked summary at the beginning of the context counts. The Inbox and the cards of a worker show the summary too when
+  it is not in the context.
+- A typed "yes" for a request that is not whole is sent nowhere, stays in the message box, and the notice says why. In the bot chat it went on
+  as a message when chat could not reach the computer of the bot. The line above Send said that it would approve.
+
+The approval card of a live call was only read. It shows the text of the voice request, which the computer shortens to 240 characters and 5 lines,
+and it refuses a longer one before it asks (`live_actions/dispatch.rs`, `prepare`). So nothing is cut there, and it was not changed.

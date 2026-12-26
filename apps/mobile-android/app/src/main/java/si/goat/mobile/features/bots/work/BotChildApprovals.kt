@@ -49,6 +49,8 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
+import si.goat.mobile.features.threads.contextHasAll
+import si.goat.mobile.features.threads.mayBeCutSummary
 import si.goat.mobile.features.threads.withoutAllowing
 
 /** One open approval of a thread the bot started, directly or through another of its threads. */
@@ -212,7 +214,9 @@ private fun ChildApprovalCard(approval: BotChildApproval, answers: ChildApproval
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { heading() },
         )
-        Text(item.approvalAppName ?: item.title, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+        // The start of a text that stands below as a whole would only say it twice.
+        val name = item.approvalAppName ?: item.title.takeUnless { mayBeCutSummary(it) && contextHasAll(it, item.detail.orEmpty()) }
+        name?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foreground) }
         listOfNotNull(item.detail, item.approvalReason).map { it.trim() }.filter { it.isNotEmpty() && it != item.title }.distinct().forEach {
             Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
