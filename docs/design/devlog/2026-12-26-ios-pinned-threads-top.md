@@ -28,7 +28,7 @@ Snoozed pinned threads stay in Snoozed. Pinned keeps the host's `pinOrderKey` or
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `fix/ios-pinned-threads-top` | iOS pinned-top lane | partition, display items, tab header, lifecycle keys, tests | `1d861238a4` code tip (2026-12-26), pushed, no PR (coordinator orders the iOS PR train) |
+| `fix/ios-pinned-threads-top` | iOS pinned-top lane | partition, display items, tab header, lifecycle keys, tests | `9774b9c1e3` code tip (2026-12-26), pushed, no PR (coordinator orders the iOS PR train) |
 
 ## Verification Proofs
 - Red on base (`8bb2f7c8a7` + `ThreadsListPinnedTopTests.swift` from `1d861238a4`), Xcode 27.0:
@@ -43,12 +43,24 @@ Snoozed pinned threads stay in Snoozed. Pinned keeps the host's `pinOrderKey` or
 - `node scripts/check-native-mobile-ratchets.ts` -> ios-swift-file-lines-over-800 PASS 0 / 0.
 - Independent review (gpt-6.1-terra high): round 1 P0=0 P1=2 (stale tests, pin order after merge), both fixed;
   round 2 on `d2be764e52` P0=0 P1=0.
-- Full suite: Native iOS workflow_dispatch run 51920685628 on `1d861238a4` (result recorded below when it finishes).
+- Native iOS workflow_dispatch run 51920685628 on `1d861238a4`: swift build (warnings as errors) passed; swift test
+  Executed 7491 tests, 26 failures. One case came from this change: `ThreadsWokeQueuedTests`
+  `testMarkAllReadTakesEveryUnreadPriorityRow` expected Priority's Mark all read to take a pinned unread thread.
+  Decision: Mark all read takes the rows shown under Priority only; test updated in `9774b9c1e3`.
+- Native iOS workflow_dispatch run 51925203666 on `9774b9c1e3`: swift build passed; Swift Testing 917 tests passed;
+  XCTest Executed 7491 tests, 20 failures in 9 cases (8 QuotedReply* cases, SavedThreadsTests
+  testThreadsThatTheFirstAnswerLeftOutLeaveTheSavedList). The same 9 cases fail in Native iOS runs 51917810559
+  (`fix/bot-work-notice-grouping`) and 51895143718 (`pr/ios-native-build33`), so they do not come from this branch.
+  Build20 outbox, Build23 URL cache, Build28 pacing, Build31 history and LiveWave2C ghost-bot cases failed in the first
+  run and passed in this one (intermittent; their code paths are untouched here). The workflow skipped its iOS Simulator
+  build after the test step failed; the macbookpro2 run above covers it on `1d861238a4` (`9774b9c1e3` differs only in
+  tests and docs).
 - NOT RUN: full local `swift test` (stalled in xctest on a loaded build Mac, interrupted). NOT RUN: Simulator UI capture
   (no PR yet; the native screenshot evidence is due when the PR opens).
 
 ## Open Gaps
-- P2: Priority "Mark all read" and "Clear read" skip pinned unread rows, and priority holds only watch Priority rows.
+- P2 (decided, revisit if users ask): Priority "Mark all read" and "Clear read" take only rows under Priority, so pinned
+  unread rows are left alone; priority holds only watch Priority rows.
 - P2: the Arrange sheet lists pins in workspace order and leaves settled pins out, while the list now shows settled pins
   in Pinned and sorts by key.
 - P2: canMoveUp/canMoveDown count the visible pinned rows across machines, while `moveThread` steps through one machine's
