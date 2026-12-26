@@ -295,7 +295,8 @@ async fn membership_ops_answer_as_go_does() {
     assert_eq!(rs, go);
     recorded_answers.push(norm(&go));
     recorded_lines.push(String::from_utf8(line.to_vec()).unwrap());
-    assert_eq!(godaemon.exit.recv_timeout(READY_WAIT).unwrap(), Some(0));
+    let go_exit = godaemon.exit.recv_timeout(READY_WAIT).unwrap();
+    assert_eq!(go_exit, Some(0));
     godaemon.ended = true;
     let reason = tokio::time::timeout(WAIT, rust.task)
         .await
@@ -329,6 +330,7 @@ async fn membership_ops_answer_as_go_does() {
             "lines": recorded_lines,
             "answers": recorded_answers,
             "listing": listing(g.path()),
+            "exit": go_exit,
         });
         std::fs::write(&record_path, serde_json::to_vec_pretty(&output).unwrap()).unwrap();
     }

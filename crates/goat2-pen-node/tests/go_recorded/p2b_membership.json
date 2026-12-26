@@ -19,6 +19,7 @@
     "{\"token\":\"TOKEN\",\"relay\":\"https://relay.example\",\"expiresAt\":0,\"command\":\"curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --join TOKEN\",\"windowsCommand\":\"\\u0026 ([scriptblock]::Create((irm 'https://goat2-pen-relay.pos090001.workers.dev/install.ps1'))) --join 'TOKEN'\"}\n",
     "{\"results\":null}\n"
   ],
+  "exit": 0,
   "home": {
     "channel": "release\n",
     "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"t3node\"\n}\n",
