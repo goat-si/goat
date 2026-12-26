@@ -408,36 +408,38 @@ impl Records {
 /// Make what agents only read and what is missing, because on Linux only what exists can be protected.
 #[cfg(unix)]
 fn make_read_only_places(env: &HostEnv) -> io::Result<()> {
-    // Without this file a browser uses the folder that is named here. An agent could write another one into it.
-    if let Some(file) = env.user_folders_file() {
-        if let Some(folder) = file.parent() {
-            make_missing(folder, 0o700)?;
-        }
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&file);
-        match made {
-            Ok(mut made) => {
-                io::Write::write_all(&mut made, b"XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n")?
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    if let Some(folder) = env.git_folder() {
-        make_missing(&folder, 0o755)?;
-    }
-    let Some(folder) = env.browser_downloads() else {
-        return Ok(());
-    };
-    match make_missing(&folder, 0o755) {
-        // On a disk that is not there, or in a folder of somebody else. An agent cannot make it either.
-        Err(error) if !super::reach::can_appear(&folder) => {
-            tracing::warn!(%error, "the folder for downloads of agents was not made");
+    // What this user cannot make, such as a folder on a disk that is not there, an agent cannot make either.
+    let unless_nobody_can = |place: &Path, made: io::Result<()>| match made {
+        Err(error) if !super::reach::can_appear(place) => {
+            tracing::warn!(%error, "a place that agents only read was not made");
             Ok(())
         }
         made => made,
+    };
+    if let Some(file) = env.user_folders_file() {
+        unless_nobody_can(&file, make_user_folders_file(&file))?;
+    }
+    let folders = [env.git_folder(), env.browser_downloads()];
+    for folder in folders.into_iter().flatten() {
+        unless_nobody_can(&folder, make_missing(&folder, 0o755))?;
+    }
+    Ok(())
+}
+
+/// Without this file a browser uses the folder that is named here. An agent could write another one into it.
+#[cfg(unix)]
+fn make_user_folders_file(file: &Path) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        make_missing(folder, 0o700)?;
+    }
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file);
+    match made {
+        Ok(mut made) => io::Write::write_all(&mut made, b"XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n"),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

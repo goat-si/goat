@@ -33,11 +33,12 @@ pub(super) use macos::OnThisMachine;
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
     use goat2_sandbox::{FencedProcess, Unanswered, fenced_processes};
 
-    use super::super::reach::{Disk, resolved};
+    use super::super::reach::Disk;
     use super::Background;
 
     /// Looks at the processes before the answer is that one of them could.
@@ -56,18 +57,34 @@ mod macos {
         }
 
         fn lets_change(&self, paths: &[PathBuf]) -> bool {
-            // One that ends while it is asked about may have left a child, so then look for that too.
+            // One that ends while it is asked about may have left a child, so then look for that too. Those that still run
+            // keep their answer.
+            let mut answered = BTreeSet::new();
             for _ in 0..TRIES {
-                let Ok(all) = all() else {
+                let Ok(mut all) = all() else {
                     return true;
                 };
+                // Parents first.
+                all.sort_by_key(|process| process.identity().1);
                 let disk = Disk::default();
                 let mut are_all_there = true;
                 for process in &all {
+                    // A child has the fence of its parent, so one answer is enough for both.
+                    let is_known = |other: &FencedProcess| answered.contains(&other.identity());
+                    if is_known(process)
+                        || (all.iter()).any(|other| process.is_child_of(other) && is_known(other))
+                    {
+                        answered.insert(process.identity());
+                        continue;
+                    }
                     if paths.iter().any(|path| could(process, path, &disk)) {
                         return true;
                     }
-                    are_all_there &= process.is_there();
+                    if process.is_there() {
+                        answered.insert(process.identity());
+                    } else {
+                        are_all_there = false;
+                    }
                 }
                 if are_all_there {
                     return false;
@@ -79,10 +96,15 @@ mod macos {
 
     /// The question of [super::super::reach::Fixed::lets_change], answered by the fence that the process really has.
     fn could(process: &FencedProcess, path: &Path, disk: &Disk) -> bool {
-        let Ok(found) = disk.look_up(path) else {
-            return !disk.is_free(path) || process.may_make(&resolved(path));
-        };
         let replaced = |step: &PathBuf| disk.can_be_replaced(step) && process.may_replace(step);
+        let Ok(found) = disk.look_up(path) else {
+            let above = path.ancestors().find(|above| !disk.is_free(above));
+            // Something is there that leads nowhere or cannot be looked up, at the name itself or above it.
+            let Some(above) = above.and_then(|above| disk.look_up(above).ok()) else {
+                return true;
+            };
+            return above.steps.iter().any(replaced) || process.may_make(path);
+        };
         found.steps.iter().any(replaced)
             || (disk.is_changeable(&found.real)
                 && (process.may_write(&found.real) || disk.has_second_name(&found.real)))

@@ -11,6 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::macos_vault_fence::{FENCE_MARKER, kept_free_marker};
+use crate::vault_fence::real_path;
 
 /// A name that no fence denies. Other sandboxes deny both.
 const OTHER_NAME: &CStr = c"si.goat.vault-fence.other";
@@ -42,6 +43,9 @@ pub struct Unanswered;
 #[derive(Clone, Copy)]
 pub struct FencedProcess {
     pid: libc::pid_t,
+    /// When it started, in microseconds. Another process can get its number later.
+    started: u64,
+    parent: libc::pid_t,
     check: Check,
 }
 
@@ -89,8 +93,19 @@ pub fn fenced_processes() -> Result<Vec<FencedProcess>, Unanswered> {
                 continue;
             }
             if !denies(check, pid, OTHER_NAME) {
-                found.push(FencedProcess { pid, check });
-            } else if !is_alive(pid) {
+                // One that has ended since is on no list, and what it left is.
+                match birth_of(pid) {
+                    Some((started, parent)) => found.push(FencedProcess {
+                        pid,
+                        started,
+                        parent,
+                        check,
+                    }),
+                    None => {
+                        ended.insert(pid);
+                    }
+                }
+            } else if birth_of(pid).is_none() {
                 // Everything is denied to one that has ended.
                 ended.insert(pid);
             }
@@ -131,8 +146,8 @@ fn processes_of_this_user() -> Result<Vec<libc::pid_t>, Unanswered> {
     Err(Unanswered)
 }
 
-/// Whether the process still runs. One that ended and that nobody has looked after does not.
-fn is_alive(pid: libc::pid_t) -> bool {
+/// When the process started, in microseconds, and the number of its parent. None for one that has ended, also when nobody has looked after it.
+fn birth_of(pid: libc::pid_t) -> Option<(u64, libc::pid_t)> {
     // SAFETY: the structure is plain numbers, for which zeros are valid.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as c_int;
@@ -146,7 +161,11 @@ fn is_alive(pid: libc::pid_t) -> bool {
             size,
         )
     };
-    written == size && info.pbi_status != libc::SZOMB
+    if written != size || info.pbi_status == libc::SZOMB {
+        return None;
+    }
+    let started = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
+    Some((started, libc::pid_t::try_from(info.pbi_ppid).ok()?))
 }
 
 impl FencedProcess {
@@ -154,17 +173,31 @@ impl FencedProcess {
         self.pid
     }
 
+    /// Its number and when it started, which no other process has.
+    pub fn identity(&self) -> (libc::pid_t, u64) {
+        (self.pid, self.started)
+    }
+
+    /// Whether `other` started it, when both are from one answer of [fenced_processes]. It then has the same fence, which nothing
+    /// can take off or change.
+    pub fn is_child_of(&self, other: &Self) -> bool {
+        self.parent == other.pid && self.started >= other.started
+    }
+
     /// Whether it still runs. Everything is denied to one that has ended, so an answer about it counts only when this says yes
     /// afterwards. Its children go on without it.
     pub fn is_there(&self) -> bool {
-        CString::new(FENCE_MARKER).is_ok_and(|marker| {
-            denies(self.check, self.pid, &marker) && !denies(self.check, self.pid, OTHER_NAME)
-        })
+        birth_of(self.pid).is_some_and(|(started, _)| started == self.started)
     }
 
-    /// Whether its fence lets it make something at `path`, a resolved name at which nothing is.
+    /// Whether its fence lets it make something at `path`, a name at which nothing is. Links on the way are not judged.
     pub fn may_make(&self, path: &Path) -> bool {
-        CString::new(kept_free_marker(path))
+        // The fence was made with paths that this function resolved.
+        let there = path
+            .ancestors()
+            .skip(1)
+            .find_map(|above| Some(real_path(above).ok()?.join(path.strip_prefix(above).ok()?)));
+        CString::new(kept_free_marker(there.as_deref().unwrap_or(path)))
             .map_or(true, |marker| !denies(self.check, self.pid, &marker))
     }
 

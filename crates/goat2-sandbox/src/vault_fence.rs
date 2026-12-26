@@ -36,6 +36,8 @@ mod session;
 pub use install::{
     InstallInputs, if_there, install_paths, prepare_terminal_folders, terminal_folders,
 };
+#[cfg(target_os = "macos")]
+pub(crate) use paths::real_path;
 pub use places::{ToolEnv, display_sockets, system_tool_paths, tmux_folders};
 #[cfg(all(test, unix))]
 pub(crate) use plan::plan_for_homes;

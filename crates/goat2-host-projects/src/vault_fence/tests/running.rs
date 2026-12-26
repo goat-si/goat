@@ -16,7 +16,7 @@ use super::super::{
     FenceConfig, ProgramRefusal, SessionFence, VaultFence, ended_by, mcp_cache_folder,
 };
 use super::sessions::start;
-use super::{Host, file, session};
+use super::{Host, file, link, session};
 
 /// Takes the policy, says that the fence is up and becomes the program.
 const LAUNCHER: &str = "#!/bin/sh\nshift 3\nread -r length\n\
@@ -452,7 +452,7 @@ async fn a_program_left_running_counts_although_no_list_has_it() {
 /// Needs the launcher of this checkout.
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
+#[ignore = "looks at all programs of this user: build goat2-sandbox first and use --test-threads=1"]
 fn a_real_program_left_running_cannot_choose_what_is_trusted_later() {
     let mut host = Host::new();
     host.running = Running::with(Box::new(super::super::background::OnThisMachine));
@@ -490,6 +490,24 @@ fn a_real_program_left_running_cannot_choose_what_is_trusted_later() {
     // What was written down before it started stays as it is, so nothing has to wait for it.
     let left = leave_running();
     settles(&|| start().is_ok());
+    // The same goes for a name at which nothing is, unless a link of its own leads there.
+    let could = |path: &Path| {
+        let here = super::super::background::OnThisMachine;
+        here.lets_change(&[path.to_path_buf()])
+    };
+    std::fs::create_dir_all(host.home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(host.home.join("work")).unwrap();
+    link(&host.home.join("work/own"), &host.home.join(".ssh"));
+    link(&host.home.join("work/nowhere"), Path::new("missing"));
+    settles(&|| !could(&host.home.join(".ssh/config")));
+    for open in [
+        ".ssh/other",
+        "work/own/config",
+        "work/nowhere/config",
+        "work/new",
+    ] {
+        assert!(could(&host.home.join(open)), "{open}");
+    }
     drop(left);
 
     // It could write to a program that comes later, so GOAT does not write that one down.
@@ -551,7 +569,7 @@ async fn a_program_reads_the_folder_that_goat_made_for_it_and_no_other_program_d
 /// may do nothing.
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
+#[ignore = "looks at all programs of this user: build goat2-sandbox first and use --test-threads=1"]
 fn a_program_that_never_stays_the_same_process_counts_too() {
     use super::super::background::OnThisMachine;
 
@@ -572,7 +590,39 @@ fn a_program_that_never_stays_the_same_process_counts_too() {
         .collect();
     let is_found = OnThisMachine.is_running();
     file(&stop, "");
+    // The file goes with this test, so the program has to see it before.
+    let deadline = Instant::now() + Duration::from_secs(70);
+    while OnThisMachine.lets_change(std::slice::from_ref(&open)) {
+        if Instant::now() > deadline {
+            panic!("the program still runs");
+        }
+        // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(is_found);
     let missed = answers.iter().filter(|could| !**could).count();
     assert_eq!(missed, 0, "of {}", answers.len());
+}
+
+/// An agent works, with one short command after the other. None of them could change a program that is protected.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "looks at all programs of this user: build goat2-sandbox first and use --test-threads=1"]
+fn short_commands_of_an_agent_do_not_make_goat_refuse_what_is_protected() {
+    use super::super::background::OnThisMachine;
+
+    let host = Host::new();
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    let script = "echo ready; while :; do /usr/bin/true; done & read -r line; kill $!";
+    let command = FencedCommand::new(request(&fence), "/bin/sh").args(["-c", script]);
+    let mut child = (command.keep_stdin().spawn_std().unwrap().confirm_blocking()).unwrap();
+    let mut said = [0; 6];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut said).unwrap();
+    let kept = [host.home.join(".zshrc")];
+    let refused = (0..200)
+        .filter(|_| OnThisMachine.lets_change(&kept))
+        .count();
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert_eq!(refused, 0);
 }

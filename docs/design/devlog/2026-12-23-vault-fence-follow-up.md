@@ -603,3 +603,7 @@ left running. Both are fixed. In a test with the real launcher GOAT gave 61 wron
   that is not there, agents start anyway, because they cannot make it either.
 - Limit: while Codex writes a short text for GOAT behind the fence, such as a title, other fenced agents can read and change it.
 - Installs also wait for the fenced sessions of another GOAT on the same Mac.
+
+A third review (Opus 5.6, high) at 2ab00b77fd found no P0 and no P1. Fixed since: an agent that runs one short command after the other made GOAT refuse programs that are safe (31 wrong refusals of
+200 in a test with the real launcher, and none now). A startup folder that is a link to nothing, such as `~/.ssh`, did not protect the place it leads to. On Linux a settings folder on a disk that
+is not there no longer stops every fenced start. Limit there: when such a disk comes back during a session, that session may be able to put a link into it.

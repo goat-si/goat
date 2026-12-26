@@ -536,9 +536,26 @@ fn what_could_not_be_protected_while_it_is_missing_is_made_before_a_start() {
     let refused = starts(&host);
     mode(0o700);
     assert!(refused.is_err());
-    assert!(!super::super::reach::can_appear(Path::new(
-        "/not-mounted/goat-downloads"
-    )));
+
+    // Nobody can make anything on a disk that is not there, so an agent cannot either.
+    let gone = |name: &str| {
+        let place = host.home.join(name);
+        std::fs::remove_dir_all(&place).unwrap();
+        link(&place, Path::new("/not-mounted/disk"));
+    };
+    host.env.config_home = Some("/dev/null".into());
+    starts(&host).unwrap();
+    host.env.config_home = None;
+    gone("Downloads");
+    starts(&host).unwrap();
+    gone(".config/git");
+    starts(&host).unwrap();
+    assert!(!super::super::reach::can_appear(
+        &host.home.join("Downloads/goat-downloads")
+    ));
+    assert!(super::super::reach::can_appear(
+        &host.home.join("new/folder")
+    ));
 }
 
 /// An agent can keep GOAT from finding its own installation, for example with the permissions of a folder above it.

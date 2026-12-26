@@ -329,14 +329,37 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
     }
 }
 
-/// Whether this user can make something at `path`, at which nothing is.
+/// Whether this user can make something at `path`, at which nothing is. A link on the way can lead to nothing, for example to a
+/// disk that is not there.
 #[cfg(unix)]
 pub(super) fn can_appear(path: &Path) -> bool {
-    let above = path
-        .ancestors()
-        .skip(1)
-        .find(|above| above.symlink_metadata().is_ok());
-    above.is_none_or(|above| Disk::default().is_changeable(&resolved(above)))
+    let mut path = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let Some(above) = path
+            .ancestors()
+            .find(|above| above.symlink_metadata().is_ok())
+        else {
+            return true;
+        };
+        if look_up(above).is_ok() {
+            let (disk, real) = (Disk::default(), resolved(above));
+            // Below a file nothing can be made, unless somebody puts a folder in its place.
+            return if real.is_dir() {
+                disk.is_changeable(&real)
+            } else {
+                disk.can_be_replaced(&real)
+            };
+        }
+        let (Ok(target), Ok(rest)) = (std::fs::read_link(above), path.strip_prefix(above)) else {
+            return true;
+        };
+        path = above
+            .parent()
+            .unwrap_or(Path::new("/"))
+            .join(target)
+            .join(rest);
+    }
+    true
 }
 
 /// The real path, also of something that does not exist yet.

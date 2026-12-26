@@ -153,6 +153,24 @@ fn startup_files_are_read_only_and_missing_ones_are_named() {
     assert!(plan.startup.contains(&home.path.join(services)));
 }
 
+/// A person keeps the settings elsewhere, and that folder is not there now.
+#[test]
+fn a_folder_that_is_a_link_to_nothing_protects_what_it_leads_to() {
+    let home = Home::new();
+    home.dir(".goat2");
+    symlink("dot/ssh", home.path.join(".ssh")).unwrap();
+    let plan = home.plan(&home.policy(&home.path.join(".goat2"))).unwrap();
+    for name in [".ssh", "dot/ssh/config", "dot/ssh/authorized_keys"] {
+        assert!(plan.startup.contains(&home.path.join(name)), "{name}");
+    }
+    for name in ["dot", "dot/ssh"] {
+        assert!(
+            plan.startup_parents.contains(&home.path.join(name)),
+            "{name}"
+        );
+    }
+}
+
 /// A session on Linux can create a missing startup file, also as a link. That must not stop or cripple the next one.
 #[test]
 fn a_startup_file_that_leads_to_the_home_folder_does_not_make_it_read_only() {
