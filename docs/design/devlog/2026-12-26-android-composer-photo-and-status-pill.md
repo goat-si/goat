@@ -46,15 +46,30 @@ Observed (code read at baseline):
 
 ## Verification Proofs
 
-- Targeted Robolectric classes on `07b264aa1e`: 185 tests, 0 failures (one existing `assumeTrue` skip in
-  `Beta32GoalControlsTest`).
+Observed on the lane machine (Linux, JDK 21, Robolectric):
+- Fail-first, baseline strip: `ComposerAttachmentTapTargetsTest` 6 of 6 failed (photo removed by a tap 8 dp up and right of
+  the middle; remove touch bounds over the middle; four composers without `onOpen`). After the fix: 6 of 6 pass.
+- Fail-first, baseline screen: `ThreadDetailScreen.kt` mounted `Wave11FAutomationStripSlot` and `visiblePreviewChips`
+  (4 matches) and `ThreadComposerSection.kt` mounted `ThreadComputerUseGrantSlot` (1 match), which
+  `ThreadActivityPillTest.noOtherComputerUseStopOrPreviewChipIsMountedAroundTheComposer` refuses.
+- `./gradlew :app:compilePreviewDebugKotlin :app:testPreviewDebugUnitTest --continue` on `00d49e321c` (production code
+  final from there on): isolated Compose task 727 tests, 0 failures, 1 skipped; main task 6017 tests, 2 failures,
+  30 skipped. The two failures:
+  - `Beta22ThreadSteerSyncBranchesTest.b11` tested the removed confirm-first card. It now taps Emergency stop on the
+    pill once (`stop_computer_use` without `threadId`, no `revoke_computer_use_app`): 22 of 22 pass.
+  - `Wave12FGoatBotFullTest.b2_dayLabelUsesLocaleUsAndUtc` expects a plain space before AM, and JDK 21 formats a
+    narrow no-break space. CI uses JDK 17 (`native-android.yml`), and this diff does not touch that code.
+- `./gradlew :app:contactSheetPreviewDebug` for `AndroidGoldenFixesRobolectricTest`, `Wave11FFeedSpaceRobolectricTest`,
+  `B40ActivityPillRenderTest`: 3 of 3 pass. The renders are in `app/build/outputs/b40-evidence/activitypill/` (not
+  committed).
 - `node scripts/check-native-mobile-ratchets.ts --android`: 3 of 3 PASS.
-- Review (gpt-6.1-terra, high): one P1, the stop notice never cleared for a computer reached through a hub. Fixed with
-  `ComputerUseStopMark` and a regression test.
-- NOT RUN: `:app:assemblePreviewDebug` (needs Android NDK 27.1, not installed on the lane machine; toolchains are
-  owner-only).
-- NOT RUN: a live emulator pass through Phone Use (no emulator on the lane machine). Headless Light and Dark renders come from
-  `B40ActivityPillRenderTest`.
+- Review with gpt-6.1-terra at high effort. Round 1 found one P1: the stop notice never cleared for a computer reached
+  through a hub. That is fixed with `ComputerUseStopMark` and a regression test. Round 2: no P0/P1.
+- NOT RUN: `:app:assemblePreviewDebug` (needs Android NDK 27.1, which the lane machine lacks; toolchains are owner-only).
+- NOT RUN: `:app:testDevDebugUnitTest`, `:app:testProductionDebugUnitTest` (run by the `ci:mobile` job).
+- NOT RUN: a live emulator pass through Phone Use (the lane machine has no emulator).
+- NOT RUN: the other 109 contact sheet classes (`contactSheetPreviewDebug` is not a CI task). A grep finds no other reference
+  to the removed chips, strip or card.
 
 ## Open Gaps
 
