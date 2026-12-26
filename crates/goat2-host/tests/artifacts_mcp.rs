@@ -1422,6 +1422,7 @@ async fn create_and_update_via_path_enforce_fail_closed_security_and_exclusivity
     let outside = tempfile::tempdir().unwrap();
     let elsewhere = outside.path().join("outside.html");
     std::fs::write(&elsewhere, "<p>outside</p>").unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut bad_paths: Vec<(String, &str)> = vec![
         (
             elsewhere.display().to_string(),
