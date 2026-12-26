@@ -59,6 +59,8 @@ export interface BotFacePickerProps {
   readonly botName: string;
   readonly disabled?: boolean | undefined;
   readonly compact?: boolean | undefined;
+  /** False while the owner keeps the picker mounted but hidden (default true). */
+  readonly visible?: boolean | undefined;
   /** Owning machine ID when editing a bot on another machine in the fleet (proxied over Pen 2). */
   readonly machineId?: string | null | undefined;
   readonly onChange: (next: BotFace) => void;
@@ -98,6 +100,7 @@ export function BotFacePicker({
   botName,
   disabled = false,
   compact = false,
+  visible = true,
   machineId = null,
   onChange,
   onOpenMediaSettings,
@@ -125,7 +128,7 @@ export function BotFacePicker({
   const mountedRef = useRef(true);
   const actionAbortRef = useRef<AbortController | null>(null);
 
-  // ratchet-allow react-effect-hooks -- aborts any in-flight avatar upload/generation when the picker closes or unmounts.
+  // ratchet-allow react-effect-hooks -- aborts any in-flight avatar upload/generation when the picker unmounts.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -150,9 +153,10 @@ export function BotFacePicker({
   const machineScopeKey = machineId?.trim() || "__local__";
 
   // Fetch media-gen capabilities lazily when Generate tab opens (supports both BYOS CLI & BYOK, local & remote peers).
+  // Without a usable model it asks again each time the tab is shown, since one may have been set up meanwhile.
   // ratchet-allow react-effect-hooks -- loads media generation capabilities once per machine scope when the Generate tab is opened
   useEffect(() => {
-    if (tab !== "generate" || capsRequestedForRef.current === machineScopeKey || !isMediaGenApiAvailable()) return;
+    if (!visible || tab !== "generate" || capsRequestedForRef.current === machineScopeKey || !isMediaGenApiAvailable()) return;
     capsRequestedForRef.current = machineScopeKey;
     let settled = false;
     const ctrl = new AbortController();
@@ -162,17 +166,16 @@ export function BotFacePicker({
     void fetchMediaCapabilities(ctrl.signal, machineId)
       .then((res) => {
         if (ctrl.signal.aborted) return;
-        settled = true;
         setCaps(res);
         setCapsLoading(false);
         const first = res.models.find(
           (m) => m.kind === "image" && m.configured && m.operations.includes("generate_image"),
         );
+        settled = first !== undefined;
         setSelectedModelKey(first ? `${first.provider}::${first.modelId}` : "");
       })
       .catch(() => {
         if (!ctrl.signal.aborted) {
-          settled = true;
           setCaps({ models: [] } as unknown as MediaCapabilitiesResponse);
           setCapsLoading(false);
         }
@@ -181,7 +184,7 @@ export function BotFacePicker({
       ctrl.abort();
       if (!settled) capsRequestedForRef.current = null;
     };
-  }, [machineId, machineScopeKey, tab]);
+  }, [machineId, machineScopeKey, tab, visible]);
 
   const availableImageModels = (caps?.models ?? []).filter(
     (m) => m.kind === "image" && m.configured && m.operations.includes("generate_image"),

@@ -45,6 +45,7 @@ import { useChannelsHubState, useSlackHubState } from "./connectStatus.ts";
 import { displayBotPurpose, fillCopy } from "../../bot-home/copy.ts";
 import { Face } from "../../bot-home/Face.tsx";
 import { BotFacePicker } from "../../bot-home/BotFacePicker.tsx";
+import { useFaceEditorDismiss } from "./faceEditorDismiss.ts";
 import { openMediaStudio } from "../../media-gen/studio.ts";
 import { faceFromId } from "@goat2/bot-face";
 import type { BotFace } from "@goat2/contracts-rs";
@@ -181,16 +182,25 @@ export function BotInspector({
   };
   const [uncontrolledBucket, setUncontrolledBucket] = useState<BotActivityBucket | null>(null);
   const [suggestedOpen, setSuggestedOpen] = useState(false);
-  const [faceEditorOpen, setFaceEditorOpen] = useState(false);
+  // Once opened, the editor is hidden rather than unmounted: unmounting drops a typed prompt and aborts its requests.
+  const [faceEditor, setFaceEditor] = useState<"unmounted" | "hidden" | "open">("unmounted");
+  const faceEditorOpen = faceEditor === "open";
   const [faceSaving, setFaceSaving] = useState(false);
   const [faceSaveError, setFaceSaveError] = useState<string | null>(null);
-  const [faceBotId, setFaceBotId] = useState(bot.botId);
-  if (faceBotId !== bot.botId) {
-    setFaceBotId(bot.botId);
-    setFaceEditorOpen(false);
+  // Every machine's main bot is `goat`, so the machine is part of whose face this is.
+  const faceOwner = `${bot.card?.machine?.nodeId ?? ""}:${bot.botId}`;
+  const [faceEditorOwner, setFaceEditorOwner] = useState(faceOwner);
+  if (faceEditorOwner !== faceOwner) {
+    setFaceEditorOwner(faceOwner);
+    setFaceEditor("unmounted");
     setFaceSaveError(null);
   }
   const heroBtnRef = useRef<HTMLButtonElement | null>(null);
+  const closeFaceEditor = () => {
+    setFaceEditor("hidden");
+    setFaceSaveError(null);
+  };
+  const insideFaceEditor = useFaceEditorDismiss({ open: faceEditorOpen, triggerRef: heroBtnRef, onDismiss: closeFaceEditor });
   const [resetSessionBusy, setResetSessionBusy] = useState(false);
   const [confirmResetMemory, setConfirmResetMemory] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<{ readonly kind: "ok" | "error"; readonly text: string } | null>(null);
@@ -352,10 +362,8 @@ export function BotInspector({
             data-inspector-face-btn=""
             aria-expanded={faceEditorOpen}
             aria-label={webT("botFace.changeFaceAria", { name: bot.name })}
-            onClick={() => {
-              setFaceSaveError(null);
-              setFaceEditorOpen((open) => !open);
-            }}
+            {...insideFaceEditor}
+            onClick={() => (faceEditorOpen ? closeFaceEditor() : setFaceEditor("open"))}
           >
             <span className="bh-inspector-hero-face">
               <Face bot={bot} size={56} live />
@@ -365,19 +373,14 @@ export function BotInspector({
             </span>
           </button>
           <h2 className="bh-inspector-hero-name">{bot.name}</h2>
-          {faceEditorOpen ? (
+          {faceEditor !== "unmounted" ? (
             <div
               role="dialog"
               aria-label={webT("botFace.changeFaceAria", { name: bot.name })}
               data-inspector-face-editor=""
               className="bh-inspector-face-popover"
-              onKeyDown={(e) => {
-                if (e.key !== "Escape") return;
-                e.preventDefault();
-                e.stopPropagation();
-                setFaceEditorOpen(false);
-                heroBtnRef.current?.focus();
-              }}
+              hidden={!faceEditorOpen}
+              {...insideFaceEditor}
             >
               <BotFacePicker
                 face={currentFace}
@@ -385,10 +388,11 @@ export function BotInspector({
                 botName={bot.name}
                 disabled={faceSaving}
                 compact
+                visible={faceEditorOpen}
                 machineId={remoteMachine?.nodeId}
                 onChange={saveQuickFace}
                 onOpenMediaSettings={() => {
-                  setFaceEditorOpen(false);
+                  setFaceEditor("unmounted");
                   (onOpenMediaStudio ?? openMediaStudio)();
                 }}
               />
