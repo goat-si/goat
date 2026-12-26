@@ -276,7 +276,7 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
   NodeAssert.match(on, /^on:\n  workflow_dispatch:\n    inputs:\n/);
   NodeAssert.deepEqual([...on.matchAll(/^  ([a-z_]+):$/gmu)].map((m) => m[1]), ["workflow_dispatch"], "workflow_dispatch is the only trigger (no push, pull_request or workflow_call)");
   const inputs = [...on.matchAll(/\n      ([a-z_]+):\n/g)].map((m) => m[1]);
-  NodeAssert.deepEqual(inputs, ["sha", "tag", "version", "channel", "dry_run", "parent_run_id", "request_id"]);
+  NodeAssert.deepEqual(inputs, ["sha", "tag", "version", "channel", "dry_run", "parent_run_id", "request_id", "nightly_tag"]);
   NodeAssert.match(windowsYml, /\npermissions:\n  contents: read\n\njobs:\n/);
   NodeAssert.match(windowsYml, /\nrun-name: GOAT 2 Windows \$\{\{ inputs\.tag \}\} \[\$\{\{ inputs\.request_id \}\}\]\n/);
   NodeAssert.doesNotMatch(windowsYml, /: write\b/u, "no job of the signing run gets a write permission");
@@ -561,7 +561,11 @@ NodeTest.test("Windows cross-build cache: ci.yml warms it on goat2 with the rele
   for (const name of ["Remove toolchains other than the pinned 1.95", "Choose the release LTO for this channel"]) {
     NodeAssert.ok(releaseSteps.slice(1, releaseCache).some(([step]) => step === name), name + " runs before the cache step");
   }
-  NodeAssert.equal(jobSteps(warmer).get("Build Rust host binaries"), jobSteps(xbuild).get("Build Rust host binaries"));
+  const normalizeOptionalXwinArgs = (text: string) => text.replaceAll('${xwin_args[@]+"${xwin_args[@]}"}', '"${xwin_args[@]}"');
+  NodeAssert.equal(
+    normalizeOptionalXwinArgs(jobSteps(warmer).get("Build Rust host binaries") ?? ""),
+    normalizeOptionalXwinArgs(jobSteps(xbuild).get("Build Rust host binaries") ?? ""),
+  );
 
   const releaseRust = releaseSteps[releaseCache]?.[1] ?? "";
   const warmRust = warmSteps[warmCache]?.[1] ?? "";

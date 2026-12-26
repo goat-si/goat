@@ -759,6 +759,24 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
     assets.push(digest);
     digestByName.set(input.name, digest);
   }
+  // Optional channel-safe input for future Stable promotions. Older release runs omit it and keep the normal web build
+  // fallback. When present, bind it into the release manifest and the signed SHA256SUMS generated below.
+  const channelSafeWebDistName = `goat2-web-dist-${shortSha}.tar.gz`;
+  let webStat: Awaited<ReturnType<typeof lstat>> | undefined;
+  try {
+    webStat = await lstat(join(dir, channelSafeWebDistName));
+  } catch (error) {
+    if (typeof error !== "object" || error === null || !("code" in error) || (error as { code?: unknown }).code !== "ENOENT") throw error;
+  }
+  if (webStat !== undefined) {
+    if (!webStat.isFile() || webStat.isSymbolicLink() || webStat.size === 0) {
+      throw new Error(`Optional channel-safe web dist is not a non-empty regular file: ${channelSafeWebDistName}`);
+    }
+    const webHash = await rt.hashFile(join(dir, channelSafeWebDistName));
+    const webDigest: AssetDigest = { name: channelSafeWebDistName, size: webHash.size, sha256: webHash.sha256, sha512: webHash.sha512 };
+    assets.push(webDigest);
+    digestByName.set(channelSafeWebDistName, webDigest);
+  }
   assets.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
   const env = options.env ?? process.env;

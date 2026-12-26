@@ -6,8 +6,11 @@
  * before creating or pushing any `goat2-v*` or `goat2-dryrun-v*` release tag.
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import { isStableHoldActive } from "./release/promotion-ladder.ts";
+import { mapGitHubPromotedNightlyRelease, verifyPromotedNightly, type VerifiedPromotedNightly } from "./release/promoted-nightly.ts";
 
 export type ReleaseChannel = "nightly" | "stable";
 export type FeedChannel = "nightly" | "latest";
@@ -99,6 +102,8 @@ export interface ReleaseGatePorts {
   getLocalCheckoutState(): Promise<LocalCheckoutState>;
   runLocalGate(gate: LocalGateSpec): Promise<LocalGateResult>;
   listPublishedReleases(): Promise<readonly PublishedReleaseSummary[]>;
+  /** Full verification of the published Nightly before its SHA may drive Stable promotion. */
+  verifyPromotedNightly?(tag: string): Promise<VerifiedPromotedNightly>;
   listExistingTags(): Promise<readonly string[]>;
   getRepoVariable(name: string): Promise<string | null>;
   countOpenReleaseBlockers(): Promise<number>;
@@ -322,6 +327,7 @@ export async function validateReleaseGates(
   let explicitPromoted:
     | { readonly tagName: string; readonly baseVersion: string; readonly shortSha: string }
     | null = null;
+  let verifiedExplicitPromoted: VerifiedPromotedNightly | null = null;
   let commitRef: string;
 
   if (input.promoteFromNightlyTag !== undefined) {
@@ -330,7 +336,7 @@ export async function validateReleaseGates(
         `Only promotion to "stable" is supported (got "${input.channel}").`,
       );
     }
-    const parsedNightly = validatePromotedNightlyTag(input.promoteFromNightlyTag);
+    validatePromotedNightlyTag(input.promoteFromNightlyTag);
     publishedReleases = await ports.listPublishedReleases();
     const matched = publishedReleases.find(
       (release) => release.tagName === input.promoteFromNightlyTag,
@@ -350,13 +356,29 @@ export async function validateReleaseGates(
         `Promoted nightly release "${input.promoteFromNightlyTag}" is not marked as a prerelease.`,
       );
     }
+    if (!ports.verifyPromotedNightly) {
+      throw new ReleaseGateError(
+        "Stable promotion requires a release verifier that checks the Nightly manifest and signed SHA256SUMS.",
+      );
+    }
+    verifiedExplicitPromoted = await ports.verifyPromotedNightly(input.promoteFromNightlyTag);
     const extractedShortSha = extractShortShaFromReleaseTitle(matched.name);
+    if (verifiedExplicitPromoted.tagName !== input.promoteFromNightlyTag) {
+      throw new ReleaseGateError(
+        `Verified Nightly tag ${verifiedExplicitPromoted.tagName} does not match requested tag ${input.promoteFromNightlyTag}.`,
+      );
+    }
+    if (verifiedExplicitPromoted.shortSha !== extractedShortSha) {
+      throw new ReleaseGateError(
+        `Verified Nightly SHA ${verifiedExplicitPromoted.shortSha} does not match the published title SHA ${extractedShortSha}.`,
+      );
+    }
     explicitPromoted = {
       tagName: matched.tagName,
-      baseVersion: parsedNightly.baseVersion,
+      baseVersion: verifiedExplicitPromoted.baseVersion,
       shortSha: extractedShortSha,
     };
-    commitRef = extractedShortSha;
+    commitRef = verifiedExplicitPromoted.commit;
   } else {
     if (!input.sha) {
       throw new ReleaseGateError("--sha is required.");
@@ -374,6 +396,11 @@ export async function validateReleaseGates(
   if (explicitPromoted !== null && shortSha !== explicitPromoted.shortSha) {
     throw new ReleaseGateError(
       `Resolved commit ${resolvedSha} does not match nightly short SHA ${explicitPromoted.shortSha}.`,
+    );
+  }
+  if (verifiedExplicitPromoted !== null && resolvedSha !== verifiedExplicitPromoted.commit) {
+    throw new ReleaseGateError(
+      `Resolved commit ${resolvedSha} does not match the signed Nightly manifest commit ${verifiedExplicitPromoted.commit}.`,
     );
   }
 
@@ -810,8 +837,15 @@ export function createLiveReleaseGatePorts(input: {
   readonly repo: string;
   readonly releasesRepo: string;
   readonly cwd?: string;
+  readonly trustedPublicKeyFile?: string;
 }): ReleaseGatePorts {
   const cwd = input.cwd ?? NodeProcess.cwd();
+  const trustedPublicKeyFile = input.trustedPublicKeyFile ?? NodePath.join(cwd, "apps/desktop/resources/release-public-key.pem");
+  let trustedPublicKeyPem: string | undefined;
+  const loadTrustedPublicKey = (): string => {
+    trustedPublicKeyPem ??= NodeFS.readFileSync(trustedPublicKeyFile, "utf8");
+    return trustedPublicKeyPem;
+  };
   return {
     resolveCommit: async (ref: string) => {
       if (!/^[0-9a-fA-F]{7,40}$/.test(ref) && !/^[A-Za-z0-9._/-]+$/.test(ref)) {
@@ -880,6 +914,24 @@ export function createLiveReleaseGatePorts(input: {
         }
       }
       return releases;
+    },
+    verifyPromotedNightly: async (tag: string) => {
+      const raw = ghApiJson(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`, cwd);
+      const release = mapGitHubPromotedNightlyRelease(raw);
+      return verifyPromotedNightly({
+        release,
+        trustedPublicKeyPem: loadTrustedPublicKey(),
+        downloadAsset: async (asset) => {
+          const response = await fetch(asset.browserDownloadUrl, {
+            headers: { Accept: "application/octet-stream", "User-Agent": "goat2-release-nightly-verifier" },
+            redirect: "follow",
+          });
+          if (!response.ok) {
+            throw new ReleaseGateError(`Failed to download Nightly asset ${asset.name} (HTTP ${response.status}).`);
+          }
+          return new Uint8Array(await response.arrayBuffer());
+        },
+      });
     },
     listExistingTags: async () => {
       const local = execChecked("git", ["tag", "--list", "goat2-*"], cwd).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

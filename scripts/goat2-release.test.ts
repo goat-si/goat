@@ -23,6 +23,7 @@ import {
   type ReleaseCutInput,
   type ReleaseGatePorts,
 } from "./goat2-release.ts";
+import type { VerifiedPromotedNightly } from "./release/promoted-nightly.ts";
 
 const TARGET_SHA = "d23021ae6611223344556677889900aabbccddee";
 const SHORT_SHA = TARGET_SHA.slice(0, 12);
@@ -65,6 +66,23 @@ function makePassingPorts(overrides: Partial<ReleaseGatePorts> = {}): {
       return { ok: true };
     },
     listPublishedReleases: async () => defaultReleases,
+    verifyPromotedNightly: async (tag): Promise<VerifiedPromotedNightly> => ({
+      tagName: tag,
+      baseVersion: "0.1.0",
+      shortSha: SHORT_SHA,
+      commit: TARGET_SHA,
+      manifestName: `goat2-release-manifest-nightly-0.1.0-nightly.20261203.1-${SHORT_SHA}.json`,
+      release: {
+        id: 1,
+        tagName: tag,
+        name: `GOAT 2 Nightly 0.1.0-nightly.20261203.1 (${SHORT_SHA})`,
+        draft: false,
+        prerelease: true,
+        assets: [],
+      },
+      verified: {} as VerifiedPromotedNightly["verified"],
+      files: new Map(),
+    }),
     listExistingTags: async () => ["goat2-v0.1.0-nightly.20261203.1"],
     getRepoVariable: async () => null,
     countOpenReleaseBlockers: async () => 0,
@@ -568,7 +586,7 @@ NodeTest.test("runReleaseCut promotes a published nightly tag end-to-end with ga
   ]);
   const result = await runReleaseCut(input, happy.ports);
 
-  NodeAssert.deepEqual(resolvedRefs, [SHORT_SHA]);
+  NodeAssert.deepEqual(resolvedRefs, [TARGET_SHA]);
   NodeAssert.equal(result.pushed, true);
   NodeAssert.equal(result.plan.sha, TARGET_SHA);
   NodeAssert.equal(result.plan.shortSha, SHORT_SHA);

@@ -11,6 +11,34 @@ Related references:
 
 ---
 
+## 1.1 Fast Stable rebuild from a published Nightly
+
+`goat2-release.yml` supports a Stable rebuild driven by one published Nightly tag. The
+`nightly_tag` input resolves to the full commit from the Nightly release manifest after
+the checkout-owned Ed25519 key verifies `SHA256SUMS.sig`. The manifest, signed sums,
+release key identity, feeds, host metadata, every checksummed asset, `goat2` ancestry,
+and exact full-CI result are checked before any build runner starts.
+
+The Stable build keeps channel-bound outputs on the Stable path.
+
+| Input | Stable promotion treatment | Reason |
+|---|---|---|
+| `goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell` | Rebuilt | `GOAT2_BUILD_VERSION` is embedded at compile time. |
+| Go Pen and Rust Pen | Rebuilt | The release version is embedded and verified by the bundle checks. |
+| macOS app, Linux packages, Windows installers | Rebuilt, signed, and verified | Bundle IDs, schemes, feeds, `build-info.json`, notarization, and SignPath depend on Stable identity. |
+| Web `dist` | Reused when the signed Nightly publishes `goat2-web-dist-<shortSha>.tar.gz` | The Vite build receives no channel or version input. |
+| CUA driver | Fetched through its pinned external release flow | Its commit, version, digest, and provenance are fixed by `scripts/fetch-cua-driver.sh`. |
+
+The web artifact is optional for compatibility with older Nightly releases. A missing
+or unverifiable artifact causes the affected leg to run its ordinary web build. Stable
+feeds, host feeds, Ed25519 signatures, ML-DSA-65 signatures, notarization, and Windows
+SignPath remain part of every Stable publish.
+
+This path is separate from the staged no-rebuild ladder below. The ladder promotes a
+Stable-family release whose desktop identity and host version were built for Stable.
+
+---
+
 ## 1. No-Rebuild Promotion Ladder Architecture
 
 Every desktop build embeds its bundle ID and `GOAT2_BUILD_VERSION=<tag>` at build time:
