@@ -1,6 +1,6 @@
-// The library's list with its heading, its notes and its states: loading, nothing there, nothing matches, a machine
+// The library's list with its heading and its states: loading, nothing there, nothing matches, a machine
 // missing. The same list stands in the well while browsing and in the sidebar beside an open artifact.
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 import { libraryFilterKey } from "../../host/artifacts.ts";
@@ -8,7 +8,7 @@ import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import type { ItemsLayout } from "./itemsGeometry.ts";
 import { LibraryItem } from "./LibraryItem.tsx";
 import { kindName, purposeName } from "./libraryNames.ts";
-import { LibraryEmpty, LibraryNotes } from "./LibraryStates.tsx";
+import { hasLibraryGaps, LibraryEmpty, LibraryGaps } from "./LibraryStates.tsx";
 import type { LibraryRow } from "./libraryModel.ts";
 import { clearLibraryFilters, type LibraryState } from "./libraryState.ts";
 import type { ArtifactLibrary } from "./useArtifactLibrary.ts";
@@ -17,7 +17,8 @@ import { VirtualItems, type ItemsPosition } from "./VirtualItems.tsx";
 
 const SKELETONS = 12;
 
-export function LibraryHead({ state, library, actions }: { readonly state: LibraryState; readonly library: ArtifactLibrary; readonly actions: LibraryActions }) {
+/** children: what stands beside the count. */
+export function LibraryHead({ state, library, actions, children }: { readonly state: LibraryState; readonly library: ArtifactLibrary; readonly actions: LibraryActions; readonly children?: ReactNode }) {
   const t = useWebT();
   const locale = useWebLocale();
   const filters = [state.purpose && purposeName(state.purpose, t), state.kind && kindName(state.kind, t), state.project?.title].filter(Boolean);
@@ -25,6 +26,7 @@ export function LibraryHead({ state, library, actions }: { readonly state: Libra
     <div className="library-head">
       <h2>{filters.length > 0 ? filters.join(", ") : t(`artifacts.library.view.${state.view}`)}</h2>
       <span className="library-head-count" data-artifacts-count="" aria-live="polite">{library.counts?.total.toLocaleString(locale)}</span>
+      {children}
       {filters.length > 0 || state.query !== "" || state.machine !== "" ? <button type="button" className="library-link" data-library-clear="" onClick={clearLibraryFilters}>{t("artifacts.library.clear")}</button> : null}
       {library.rows.length > 0 || actions.selecting ? <button type="button" className="library-link library-head-end" data-artifacts-select-mode="" onClick={() => actions.setSelecting(!actions.selecting)}>{t(actions.selecting ? "artifacts.actions.cancel" : "artifacts.bulk.select")}</button> : null}
     </div>
@@ -64,16 +66,16 @@ export function LibraryResults(props: LibraryResultsProps) {
   };
   // Nothing to show yet: the host or the first machine has not answered, or others that may have something are on their way.
   const waiting = library.rows.length === 0 && (!props.known || library.loading || library.reading);
-  // The note above says which machine is missing; the library is not called empty while it may hold something.
+  // Without a list its place says what is missing; the library is not called empty while it may hold something.
   const missing = library.trouble.length > 0 && library.counts?.total !== 0;
+  const gaps = hasLibraryGaps(library) ? <LibraryGaps gaps={library} onRetry={library.retry} onSearchAgain={library.searchAgain} /> : null;
   return (
     <>
-      <LibraryNotes library={library} />
       {waiting ? (
         <div className="library-loading" data-layout={layout} role="status" aria-label={t("artifacts.list.loading")}>
           {Array.from({ length: SKELETONS }, (_, i) => <div key={i} className="library-placeholder" aria-hidden="true"><span /><span /></div>)}
         </div>
-      ) : library.rows.length === 0 ? (missing ? null : <LibraryEmpty state={state} />) : (
+      ) : library.rows.length === 0 ? (missing ? <div className="library-empty" role="status">{gaps}</div> : <LibraryEmpty state={state} gaps={gaps} />) : (
         <VirtualItems
           key={layout + choice}
           items={library.rows}

@@ -16,6 +16,8 @@ import * as surfaces from "../../surfaces.ts";
 import { ArtifactsMode } from "../ArtifactsMode.tsx";
 import { chartPreviewBars, previewText } from "./cardPreview.ts";
 import { clearLibraryFilters, setLibraryState } from "./libraryState.ts";
+import { LibraryNotices } from "./LibraryStates.tsx";
+import type { ArtifactLibrary } from "./useArtifactLibrary.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never;
@@ -197,9 +199,14 @@ describe("the Artifacts page", () => {
     await searchContents(h, "body 3");
     expect(h.rows()).toEqual(["Report 003"]);
     expect(h.count()).toBe("1");
-    expect(h.find("[data-library-indexing]")?.textContent).toContain("still being indexed");
+    // The list is there, so the reason waits behind the mark.
+    expect(document.querySelector("[data-library-indexing]")).toBeNull();
+    await h.click("[data-library-notices]");
+    const indexing = document.querySelector<HTMLElement>("[data-library-notices-popup] [data-library-indexing]");
+    expect(indexing?.textContent).toContain("still being indexed");
     const before = h.asked.filter((f) => f.type === "artifact_query").length;
-    await h.click("[data-library-indexing] button");
+    act(() => indexing!.querySelector("button")!.click());
+    await h.flush();
     expect(h.asked.filter((f) => f.type === "artifact_query").length).toBe(before + 1);
     await searchContents(h, "nowhere");
     expect(h.find("[data-library-empty]")?.textContent).toContain("No artifact contains “nowhere”.");
@@ -216,10 +223,80 @@ describe("the Artifacts page", () => {
   it("browses a host without the library from its list, and says how far that goes", async () => {
     const h = await open((store) => seedMany(store, 30), { library: false });
     expect(h.count()).toBe("30");
-    expect(h.find("[data-library-limited]")?.textContent).toContain("newest 2,000");
+    expect(document.querySelector("[data-library-limited]")).toBeNull();
+    await h.click("[data-library-notices]");
+    expect(document.querySelector("[data-library-notices-popup] [data-library-limited]")?.textContent).toContain("newest 2,000");
     await h.click('[data-library-choice="kind:html"]');
     expect(h.count()).toBe("15");
     expect(h.asked.filter((f) => ["artifact_query", "artifact_facets", "artifact_previews"].includes(String(f.type)))).toEqual([]);
+  });
+});
+
+describe("the mark for an incomplete list", () => {
+  const machine = (name: string): MachineRef => ({ nodeId: "node-" + name, name });
+  const complete: ArtifactLibrary = { rows: [], counts: null, loading: false, reading: false, hasMore: false, trouble: [], limited: [], unsearched: [], indexing: [], loadMore() {}, retry() {}, searchAgain() {} };
+
+  function show(first: ArtifactLibrary) {
+    setWebLocaleForTest("en");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (library: ArtifactLibrary) => act(() => root.render(<LibraryNotices library={library} />));
+    render(first);
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    return { render, mark: () => container.querySelector<HTMLElement>("[data-library-notices]"), said: () => container.querySelector("[role=status]")?.textContent, popup: () => document.querySelector<HTMLElement>("[data-library-notices-popup]") };
+  }
+
+  it("shows nothing while every machine has answered in full", () => {
+    const h = show(complete);
+    expect(h.mark()).toBeNull();
+    expect(h.said()).toBe("");
+  });
+
+  it("names every machine once, and keeps the popover while the missing ones are asked again", async () => {
+    // As the library does: asking again empties its trouble in the same step.
+    let again: ArtifactLibrary = complete;
+    const retry = vi.fn(() => h.render(again));
+    const missing = [machine("Elm"), machine("Fjord"), machine("Grove")];
+    const partial: ArtifactLibrary = { ...complete, retry, trouble: missing.map((one) => ({ machine: one, message: "offline" })), limited: [machine("Atlas"), missing[0]!] };
+    again = { ...complete, retry, reading: true };
+    const h = show(partial);
+    expect(h.mark()?.getAttribute("aria-label")).toBe("Some artifacts may be missing");
+    expect(h.said()).toBe("Some artifacts may be missing (Elm, Fjord, Grove, Atlas)");
+    expect(h.popup()).toBeNull();
+    await act(async () => h.mark()!.click());
+    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).toContain("Elm, Fjord, Grove");
+    expect(h.popup()?.querySelector("[data-library-limited]")?.textContent).toContain("on Atlas.");
+    const button = h.popup()!.querySelector<HTMLButtonElement>("[data-library-trouble] button")!;
+    await act(async () => button.click());
+    expect(retry).toHaveBeenCalledTimes(1);
+    // One has answered that it is still away: the others are not dropped from the list meanwhile.
+    h.render({ ...partial, reading: true, trouble: partial.trouble.slice(0, 1) });
+    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).toContain("Elm, Fjord, Grove");
+    expect(button.isConnected).toBe(true);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => button.click());
+    expect(retry).toHaveBeenCalledTimes(1);
+    h.render(partial);
+    expect(button.getAttribute("aria-disabled")).toBe("false");
+    // Failed again: a later read does not hold what was asked then.
+    h.render({ ...partial, reading: true, trouble: partial.trouble.slice(0, 1) });
+    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).not.toContain("Fjord");
+    h.render(partial);
+    button.focus();
+    await act(async () => button.click());
+    h.render({ ...complete, retry });
+    expect(h.mark()).toBeNull();
+    // The keyboard stays where the mark stood, from the popover and from the mark.
+    await act(async () => {});
+    expect(document.activeElement?.getAttribute("role")).toBe("status");
+    h.render(partial);
+    h.mark()!.focus();
+    h.render({ ...complete, retry });
+    expect(document.activeElement?.getAttribute("role")).toBe("status");
+    // A later page on its way does not bring the answered ones back.
+    h.render({ ...complete, retry, reading: true });
+    expect(h.mark()).toBeNull();
   });
 });
 

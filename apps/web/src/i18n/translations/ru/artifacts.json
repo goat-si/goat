@@ -107,6 +107,7 @@
   "artifacts.library.noMatch.fewer": "Уберите фильтр, чтобы увидеть больше.",
   "artifacts.library.noMatch.filters": "Нет артефактов под эти фильтры.",
   "artifacts.library.noMatch.query": "Нет названий по запросу «{query}».",
+  "artifacts.library.partial": "Некоторые артефакты могут отсутствовать",
   "artifacts.library.purpose.app": "Инструмент",
   "artifacts.library.purpose.auto": "Автоматически",
   "artifacts.library.purpose.code": "Код",

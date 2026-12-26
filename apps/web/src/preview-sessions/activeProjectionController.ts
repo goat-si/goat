@@ -160,7 +160,10 @@ export function browserThreadIds(sessions: Readonly<Record<string, AgentBrowserS
 }
 
 interface ActiveProjectionController {
-  /** A local thread runs that nobody watches, or whose watch has not caught up yet: whether it controls a screen is unknown. */
+  /**
+   * A local thread runs that nobody watches, or whose watch has not caught up yet: whether it controls a screen is unknown. The host
+   * sends a thread's cursor and calls only to its subscribers, so with no background watches this holds for every run not on screen.
+   */
   readonly hasUnwatchedRun: (snapshot: HostSnapshotLike) => boolean;
   readonly project: (snapshot: HostSnapshotLike) => ActiveProjection;
   readonly getCursors: () => readonly Cursor[];
@@ -273,7 +276,6 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
 
   return {
     hasUnwatchedRun: (snapshot) => {
-      if (MAX_RUN_WATCHES === 0) return false;
       const local = projection(snapshot).cards.filter((card) => !card.machine);
       return local.some(({ id }) => (local.length > MAX_RUN_WATCHES || unreported.has(id)) && !isLiveThreadView(snapshot.state.threads[id]));
     },

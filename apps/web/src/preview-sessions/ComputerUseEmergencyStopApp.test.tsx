@@ -101,6 +101,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+type Cards = ReturnType<HostClient["getSnapshot"]>["state"]["cards"];
+/** Sends card frames and waits until the client told its subscribers: it publishes cards in batches (CARD_PUBLISH_MS), then notifies. */
+const publishCards = (client: HostClient, send: () => void, published: (cards: Cards) => boolean) =>
+  act(() => new Promise<void>((resolve) => {
+    const off = client.subscribe(() => {
+      if (!published(client.getSnapshot().state.cards)) return;
+      off();
+      resolve();
+    });
+    send();
+  }));
+
 describe("App-lifetime ComputerUseEmergencyStopCoordinator", () => {
   it("keeps Escape emergency stop active across browser thread, new draft, and settings while background desktop control runs, and disarms after desktop control finishes", async () => {
     const transport = new StubTransport();
@@ -155,25 +167,14 @@ describe("App-lifetime ComputerUseEmergencyStopCoordinator", () => {
       cardSeq: 2,
     } as unknown as ThreadCard;
 
-    await act(async () => {
+    await publishCards(client, () => {
       transport.emit({ type: "card_changed", subId: cardsSub.subId, card: appCard });
       transport.emit({ type: "card_changed", subId: cardsSub.subId, card: tabCard });
       transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 2 } });
-    });
+    }, (cards) => cards["app-thread"]?.activeRunId === "run-app" && cards["tab-thread"]?.activeRunId === "run-tab");
 
-    // Emit live desktop cursor for app-thread (background thread while user views tab-thread).
-    await act(async () => {
-      transport.emit({
-        type: "agent_cursor",
-        threadId: "app-thread",
-        snapshot: {
-          identity: { runId: "run-app", targetId: "app:com.apple.Notes" },
-          phase: "acting",
-          needsYou: false,
-          label: "Notes",
-        },
-      } as unknown as HostFrame);
-    });
+    // app-thread runs in the background: this client has no subscription to it, so the host sends neither its cursor nor its calls.
+    expect(transport.sent.some((f) => f.type === "subscribe_thread" && f.threadId === "app-thread")).toBe(false);
 
     // 1. Viewing browser thread (tab-thread): bare Escape does NOT trigger stopComputerUse,
     // while Cmd+Shift+Escape triggers host-wide stopComputerUse (and preempts stop_turn).
@@ -221,20 +222,12 @@ describe("App-lifetime ComputerUseEmergencyStopCoordinator", () => {
     expect(stopComputerUseSpy).toHaveBeenCalledTimes(1);
     expect(stopComputerUseSpy).toHaveBeenLastCalledWith("Stopped computer use");
 
-    // 4. Desktop cursor finishes (resting): panic chord in Settings no longer calls stopComputerUse.
+    // 4. Both runs end: nothing can control the desktop, so the panic chord in Settings no longer calls stopComputerUse.
     stopComputerUseSpy.mockClear();
-    await act(async () => {
-      transport.emit({
-        type: "agent_cursor",
-        threadId: "app-thread",
-        snapshot: {
-          identity: { runId: "run-app", targetId: "app:com.apple.Notes" },
-          phase: "resting",
-          needsYou: false,
-          label: "Notes",
-        },
-      } as unknown as HostFrame);
-    });
+    await publishCards(client, () => {
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...appCard, activeRunId: null, status: "idle", cardSeq: 3 } as unknown as ThreadCard });
+      transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...tabCard, activeRunId: null, status: "idle", cardSeq: 4 } as unknown as ThreadCard });
+    }, (cards) => !cards["app-thread"]?.activeRunId && !cards["tab-thread"]?.activeRunId);
     await act(async () => {
       window.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }),

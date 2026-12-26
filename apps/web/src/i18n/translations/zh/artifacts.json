@@ -107,6 +107,7 @@
   "artifacts.library.noMatch.fewer": "减少条件可以看到更多。",
   "artifacts.library.noMatch.filters": "没有符合条件的产物。",
   "artifacts.library.noMatch.query": "没有名称匹配“{query}”的产物。",
+  "artifacts.library.partial": "部分产物可能未显示",
   "artifacts.library.purpose.app": "工具",
   "artifacts.library.purpose.auto": "自动",
   "artifacts.library.purpose.code": "代码",

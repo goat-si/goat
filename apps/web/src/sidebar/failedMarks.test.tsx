@@ -187,8 +187,8 @@ describe("failed marks in the sidebar (GOAT 1 parity)", () => {
 
   it("matches the summary the host's start_failed_hold writes", () => {
     const root = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
-    // The actor is split into submodules (#5416); start_failed_hold and its summary live in actor/support.rs.
-    const support = readFileSync(join(root, "crates/goat2-host-core/src/core/actor/support.rs"), "utf8");
+    // start_failed_hold and its summary moved out of host-core's actor/support.rs with the other start helpers (#7472).
+    const support = readFileSync(join(root, "crates/goat2-host-ports/src/core/engine_start.rs"), "utf8");
     // start_failed_hold's own body (up to its closing brace) uses the START_FAILED_SUMMARY constant, however it
     // builds the request, and that constant is the exact summary the screens look for. The text a failed start
     // really emits is checked in Rust: core_behaviour.rs an_engine_that_cannot_start_waits_for_resend_or_drop.

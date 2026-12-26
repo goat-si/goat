@@ -107,6 +107,7 @@ impl Writes {
                     | Msg::Wake(..)
             ) || permit
                 || (outer.is_none() && msg_part(&msg) == 1));
+        let asked = tokio::time::Instant::now();
         let admission = tokio::time::timeout(ADMISSION_TIMEOUT, async {
             let permit = || host.bot_runtime().output_permit(host, &actor.id);
             let fence = if check_owner {
@@ -177,7 +178,9 @@ impl Writes {
                     }
                 }
                 let why = if matches!(msg, Msg::UiInput(..)) {
-                    "The Hub could not accept this message. Check the connection and retry.".into()
+                    let waited_ms = asked.elapsed().as_millis() as u64;
+                    tracing::warn!(thread = %actor.id, %why, waited_ms, "Hub refused a person's message to a bot");
+                    actor.host.hub_now().refusal(&why).into()
                 } else {
                     why
                 };
@@ -290,6 +293,33 @@ mod tests {
         let err = stalled_send(Stall::Finish, 70).await;
         assert_eq!(err.code, Reason::UnknownOutcome);
         assert!(err.message.contains("replication timed out"));
+    }
+
+    #[tokio::test]
+    async fn a_person_reads_why_the_hub_refused() {
+        use goat2_host_ports::bot::brain_fence::{HUB_LOCKED, HubNow};
+        let (host, dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        let bot = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let say = async || {
+            let owner = UiSend {
+                expected_pool_owner: None,
+            };
+            ask(&host, &bot, |reply| {
+                Msg::UiInput(input("hello"), reply, owner, None)
+            })
+            .await
+        };
+        host.bot_admission().freeze(dir.path()).unwrap();
+        let locked = say().await.unwrap_err();
+        assert_eq!(locked.code, Reason::BrainFenced);
+        assert_eq!(locked.message, HUB_LOCKED);
+        host.bot_admission().thaw(dir.path()).unwrap();
+        assert_eq!(host.hub_now(), HubNow::Ready);
+        say().await.expect("open again");
+        host.shutdown().await;
     }
 
     fn input(text: &str) -> NewInput {
