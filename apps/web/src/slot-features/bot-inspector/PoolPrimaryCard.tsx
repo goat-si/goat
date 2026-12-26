@@ -143,6 +143,7 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet, automaticHub = 
           <HintTooltip label={selected === null ? copy.auto : nameOf(selected)}>
             <select
               id={selectId}
+              className="bh-pool-primary-row-value"
               data-pool-primary-select=""
               aria-label={copy.selectLabel}
               value={selected ?? AUTO}

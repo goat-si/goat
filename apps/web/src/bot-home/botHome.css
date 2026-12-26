@@ -382,8 +382,13 @@
   .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-row-label,
   .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-row-value {
     flex: 0 1 auto !important;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
     text-align: start !important;
+    text-overflow: ellipsis;
     width: 100%;
+    white-space: nowrap;
   }
 }
 .bh-section-header {

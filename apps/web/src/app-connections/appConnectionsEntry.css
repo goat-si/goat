@@ -49,6 +49,7 @@
   right: 4px;
   top: 4px;
 }
+.bh-inspector-connections-footer:has(> .bh-inspector-section, > .bh-inspector-pool-loading) > .ac-entry-inspector { margin-top: 28px; }
 .bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) > .ac-entry-inspector {
   align-items: center;
   display: grid;
