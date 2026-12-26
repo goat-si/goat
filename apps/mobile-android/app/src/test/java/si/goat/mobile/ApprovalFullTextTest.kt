@@ -772,6 +772,22 @@ class ApprovalFullTextTest {
         card(client) { assertOnlyTheNewer() }
     }
 
+    /** The same for the lines that a long absence left out. */
+    @Test
+    fun missedLinesDoNotBringBackAnOlderRequestWithTheSameId() {
+        val open = request(7, run = "run-2").put("item", item(6, run = "run-2").getJSONObject("item"))
+        page(line(9, "checkpoint").put("fold", JSONObject().put("openRequests", JSONArray().put(open))))
+        val client = client()
+        val said = line(3, "input.accepted").put("inputId", "in-3").put("mode", "followup").put("from", JSONObject().put("kind", "user")).put("text", "Missed")
+        bridge.emitInboundFrame(
+            "env-1", "sock-1",
+            JSONObject().put("type", "history_backfill").put("reqId", "x").put("threadId", "thr-1").put("hasMore", false).put("lines", JSONArray(older.toList() + said)).toString(),
+        )
+        idle()
+        assertTrue("the lines were taken", client.observeThread(thread).value!!.items.any { it.body == "Missed" })
+        card(client) { assertOnlyTheNewer() }
+    }
+
     @Test
     fun aFreshPageTakesNoTextFromAnOlderRequestWithTheSameId() {
         val shown = parsed(*older).items

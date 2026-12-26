@@ -122,15 +122,16 @@ The computer can use the id of a request again. Turn and item then tell the two 
 - The list of a checkpoint replaces an older line in `ThreadLogNotes`, which the Inbox reads, and the row of the older request goes.
 - A fresh page takes over loaded text only from the same request. So does an item that was read while the request changed.
 
-The review of 011899c4aac ran this and found a way back for the older request, and reading found two more:
+The review of 011899c4aac ran this and found a way back for the older request, and reading found three more:
 
 - Lines that were missing in the middle of a thread brought it back after a checkpoint had removed it (`mergeMissingPage`).
 - A page that was read before the newer request, and arrived after it. Both rows have the id of the request, so the newer one, which had come
   live, went as a copy and the older one stayed. Now the older one leaves the page before the rows are compared, also when it was answered
   (`ThreadPageMerge.withoutOlderRequests`).
 - An older page, while only the list of a checkpoint names the newer request (`LiveThreadOlderPages.place`).
+- The lines that a long absence left out, in the same case (`handleHistoryBackfill`).
 
-The bot chat puts its live rows over the page and had none of the three.
+The bot chat puts its live rows over the page, so a late page takes no newer request away there.
 
 Limit: a request without a turn and without an item cannot be told apart from an older one with its id.
 
