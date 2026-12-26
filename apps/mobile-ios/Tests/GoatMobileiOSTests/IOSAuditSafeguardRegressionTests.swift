@@ -77,6 +77,8 @@ final class IOSAuditSafeguardRegressionTests: XCTestCase {
 
     // MARK: P0-04 / P0-05 queued messages
 
+    // Build25Screen (the hosting harness) exists only on macOS.
+    #if os(macOS)
     func testQueuedMessageEditIsAFullTouchTargetAndDeleteIsNotOnTheRow() throws {
         let vm = ThreadDetailViewModel(threadID: "t", client: PreviewGoatCoreClient())
         vm.outboxEntries = [OutboxMessageEntry(id: "o1", threadID: "t", text: "Run the tests")]
@@ -88,6 +90,7 @@ final class IOSAuditSafeguardRegressionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(edit.width, 44)
         XCTAssertFalse(screen.labels.contains("Remove queued message"), "Delete waits behind More, away from Edit")
     }
+    #endif
 
     func testTheBotQueuedTrayKeepsDeleteOffTheRow() throws {
         let tray = try Self.source("Features/Bots/Chat/GoatBotTurnTraysView.swift")

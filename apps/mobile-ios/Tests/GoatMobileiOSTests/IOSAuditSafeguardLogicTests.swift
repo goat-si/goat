@@ -102,6 +102,8 @@ final class IOSAuditSafeguardLogicTests: XCTestCase {
         XCTAssertEqual(GoatBotDockBudget.maxHeight(columnHeight: 0, contentHeight: 0), GoatBotFullMetrics.approvalsMaxHeight)
     }
 
+    // Build25Screen (the hosting harness) exists only on macOS; the budget math above runs on both.
+    #if os(macOS)
     func testFiveTallCardsLeaveTheFeedRoom() {
         let feed = Build24Box<CGFloat>(0)
         let column = VStack(spacing: 0) {
@@ -117,6 +119,7 @@ final class IOSAuditSafeguardLogicTests: XCTestCase {
         screen.settled()
         XCTAssertGreaterThanOrEqual(feed.value, 520 - 60 - 234 - 1, "Five 240 pt cards used to squeeze the feed to nothing")
     }
+    #endif
 
     func testAQuestionCardKeepsSubmitOrItsFieldInView() {
         let one = GoatBotQuestionRequest.auditFixture(questions: ["q1"])
