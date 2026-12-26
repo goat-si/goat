@@ -319,21 +319,20 @@
   align-items: center;
   column-gap: 6px;
   display: grid;
-  grid-template-columns: fit-content(min(calc(100% - 32px), 84%, 38rem)) auto;
+  /* The second column is only the room that is left, so a long file name under the bubble widens neither the grid nor the bubble. */
+  grid-template-columns: fit-content(min(calc(100% - 32px), 84%, 38rem)) minmax(0, 1fr);
   /* v1's answer wrapper (py-0.5) would add 2px above and below every answer on top of the 6px / 28px rhythm. */
   padding-block: 0;
   position: relative;
 }
 :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-  grid-template-columns: fit-content(min(calc(100% - 32px), 86%, 60rem)) auto;
+  grid-template-columns: fit-content(min(calc(100% - 32px), 86%, 60rem)) minmax(0, 1fr);
 }
 :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-  grid-template-columns: fit-content(min(calc(100% - 32px), 86%)) auto;
+  grid-template-columns: fit-content(min(calc(100% - 32px), 86%)) minmax(0, 1fr);
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > * {
   grid-column: 1 / -1;
-  /* A long file name is cut in its line and never widens the grid. */
-  min-width: 0;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
   background: var(--surface-bevel-outer);
@@ -403,14 +402,14 @@
   [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
   :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
   :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-    grid-template-columns: fit-content(calc(100% - 32px)) auto;
+    grid-template-columns: fit-content(calc(100% - 32px)) minmax(0, 1fr);
   }
 }
 @media (max-width: 520px) {
   [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
   :root[data-chat-width="wide"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]),
   :root[data-chat-width="full"] [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) {
-    grid-template-columns: fit-content(calc(100% - 32px)) auto;
+    grid-template-columns: fit-content(calc(100% - 32px)) minmax(0, 1fr);
   }
 }
 /* Hide v1's bottom meta row (Copy + time) now that the bot chat's own actions replace it; preserve any

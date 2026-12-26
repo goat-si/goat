@@ -39,5 +39,6 @@ Base `goat2` @ `3f3d868795f`.
 - Dismissing the unread divider joins two groups by changing only `data-bot-group`. The overlay watched added and removed elements, so the
   reply above the divider kept the full action row. It now watches that attribute too.
 - The menu button's grid area ended at the bottom of the answer, over a file under the bubble. It now ends with the bubble's row.
-- A long file name widened the grid. Every part of an answer can now shrink to the lane.
+- A long file name widened the grid. The second column is now only the room that is left, so a file takes no width from the bubble and is
+  cut inside the lane.
 - An answer with only a file has no words to copy or quote, so it has no actions. That was so before.

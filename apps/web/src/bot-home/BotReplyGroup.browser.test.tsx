@@ -235,6 +235,8 @@ it.each([["words and a file", "The report is ready."], ["only a file", ""]] as c
   expect(box(line).right, label).toBeLessThanOrEqual(lane.right + 1);
   // Only a reply with words has actions.
   if (text === "") return;
+  // The file takes no room from the bubble: its words stay on one line, like the reply after it.
+  expect(Math.abs(box(bubble("long")).height - box(bubble("after")).height)).toBeLessThanOrEqual(1);
   await userEvent.hover(name);
   await expect.poll(() => opacity(actions("long"))).toBe(1);
   expect(box(menuButton("long")).right).toBeLessThanOrEqual(lane.right + 1);
