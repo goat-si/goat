@@ -86,7 +86,7 @@ pub(super) fn safe_name(name: &str) -> bool {
 /// Upper bound on a staged release archive copy (2 GiB, matching [super::release::MAX_DOWNLOAD_BYTES]).
 pub(super) const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn tar_program_for(windows: bool, system_dir: Option<&Path>) -> String {
     let dir = system_dir
         .filter(|p| !p.as_os_str().is_empty())

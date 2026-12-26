@@ -145,6 +145,7 @@ pub(super) fn remove(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn sample_record() -> Record {
         Record::new(
             LinkOwner {
