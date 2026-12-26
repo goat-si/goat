@@ -1,10 +1,13 @@
 {
   "dock.approval.dismiss": "閉じる",
   "dock.approval.header": "承認",
+  "dock.approval.incomplete": "この内容は一部しか表示されていない可能性があります。リクエスト全体が表示されると承認できます。",
+  "dock.approval.loadWhole": "リクエスト全体を読み込む",
   "dock.approval.option.accept": "承認",
   "dock.approval.option.acceptForSession": "このセッション中は常に許可",
   "dock.approval.option.cancel": "キャンセル",
   "dock.approval.option.decline": "拒否",
+  "dock.approval.useButton": "このリクエストは、カードのボタンで承認してください。",
   "dock.decision.header": "判断",
   "dock.decision.headerProfile": "判断 · {profile}",
   "dock.decision.recommended": "{consequence}（推奨）",

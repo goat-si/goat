@@ -1,6 +1,6 @@
 // Owner report 2026-12-07 (Grok Bot reference): in the Bot chat every follow-up carried a "Steer" chip, consecutive
 // bubbles sat 40-90px apart, a short conversation hung from the top with an empty band above the composer, and on the
-// OLED canvas the user bubble and the page were both near-black. Since 2026-12-24 the bot's answer is prose without a bubble. These tests measure what a person sees
+// OLED canvas the user bubble and the page were both near-black. The bot's answer has a bubble of its own (owner 2026-12-26). These tests measure what a person sees
 // in the real Bot chat in Chromium; the coding-thread case shows the Steer marker stays where it means something.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -210,11 +210,12 @@ for (const [theme, min] of [
   // 1.7:1, bot surface 1.14:1 with a visible edge).
   // The WCAG ratio adds 0.05 of flare to both sides, so lifting the canvas off black compresses every ratio: the
   // #2F3540 user bubble measures 1.40:1 on the canvas. The userLift floor holds the perceived CIE L* step (measured: dark
-  // 12.4, light 6.9), so the user bubble stays a clear shape on the canvas the bot's prose stands on.
-  ["dark", { user: 1.3, userLift: 11 }],
-  ["light", { user: 1.15, userLift: 6 }],
+  // 12.4, light 6.9), so the user bubble stays a clear shape. The bot's quieter fill
+  // has its own floor (botLift) and an edge.
+  ["dark", { user: 1.3, userLift: 11, botLift: 6 }],
+  ["light", { user: 1.15, userLift: 6, botLift: 3 }],
 ] as const) {
-  it("draws the person's bubble as a distinct neutral shape and the bot's answer as bare prose on the " + theme + " canvas, with AA text", async () => {
+  it("draws the person's and the bot's bubbles as two distinct neutral shapes on the " + theme + " canvas, with AA text", async () => {
     const host = await mountBotChat(steeredConversation(), theme);
     await vi.waitFor(() => expect(userBubble(host, "4")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
     await frames();
@@ -227,9 +228,14 @@ for (const [theme, min] of [
     expect(theme === "dark" ? luminance(canvas) : 1 - luminance(canvas)).toBeLessThan(theme === "dark" ? 0.02 : 0.035);
     expect(contrast(userBg, canvas)).toBeGreaterThanOrEqual(min.user);
     expect(Math.abs(lightness(userBg) - lightness(canvas))).toBeGreaterThanOrEqual(min.userLift);
-    expect(parse(botStyle.backgroundColor)[3]).toBe(0);
-    expect(parseFloat(botStyle.borderTopWidth)).toBe(0);
-    expect(botStyle.boxShadow).toBe("none");
+    const botBg = over(parse(botStyle.backgroundColor), canvas);
+    expect(Math.abs(lightness(botBg) - lightness(canvas))).toBeGreaterThanOrEqual(min.botLift);
+    // The two speakers' fills differ, so the surface says who speaks as well as the side.
+    expect(Math.abs(lightness(botBg) - lightness(userBg))).toBeGreaterThanOrEqual(3);
+    expect(parseFloat(botStyle.borderTopWidth)).toBe(1);
+    expect(contrast(over(parse(botStyle.borderTopColor), botBg), canvas)).toBeGreaterThan(contrast(botBg, canvas));
+    expect(parseFloat(botStyle.borderTopLeftRadius)).toBeGreaterThanOrEqual(12);
+    expect(parseFloat(botStyle.paddingLeft)).toBeGreaterThanOrEqual(12);
     // Neutral only (FE-COLOR-RESTRAINT-01): the canvas is a low-chroma neutral (dark is the cool slate of #5285, spread
     // 10), and the bubble is that canvas lifted evenly, with no hue of its own: its per-channel lift stays within 6.
     const spread = (c: readonly number[]) => Math.max(c[0]!, c[1]!, c[2]!) - Math.min(c[0]!, c[1]!, c[2]!);
@@ -239,7 +245,7 @@ for (const [theme, min] of [
     const userText = getComputedStyle(userBubble(host, "1")!.querySelector("[data-user-message-body]") ?? userBubble(host, "1")!).color;
     const botText = getComputedStyle(botBubble(host, "m-1")!.querySelector("p") ?? botBubble(host, "m-1")!).color;
     expect(contrast(over(parse(userText), userBg), userBg)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(over(parse(botText), canvas), canvas)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(over(parse(botText), botBg), botBg)).toBeGreaterThanOrEqual(4.5);
   });
 }
 
@@ -262,15 +268,15 @@ it("keeps a run of bot bubbles stable: hidden meta rows stay hidden and gaps sta
   const first = snapshot();
   const shown = ["m-a", "m-b", "m-c"].filter((id) => botBubble(host, id) !== null);
   expect(shown.length).toBeGreaterThanOrEqual(2);
-  // Consecutive answers sit 24px apart, more than two paragraphs of one answer: without bubbles, less reads as one text.
-  const probe = botBubble(host, shown[0]!)!.querySelector<HTMLElement>(".chat-markdown")!.appendChild(document.createElement("p"));
-  const paragraphGap = parseFloat(getComputedStyle(probe.insertAdjacentElement("afterend", document.createElement("p"))!).marginTop);
-  for (const p of [probe.nextElementSibling!, probe]) p.remove();
-  expect(paragraphGap).toBeGreaterThan(8);
+  // Short answers of one group stand close together, and their touching corners are tighter than the outer ones.
   for (let i = 1; i < shown.length; i++) {
     const gap = box(botBubble(host, shown[i]!)!).top - box(botBubble(host, shown[i - 1]!)!).bottom;
-    expect(gap).toBeGreaterThan(paragraphGap + 4);
-    expect(gap).toBeLessThanOrEqual(28);
+    expect(gap).toBeGreaterThanOrEqual(4);
+    expect(gap).toBeLessThanOrEqual(8);
+    const above = getComputedStyle(botBubble(host, shown[i - 1]!)!);
+    expect(parseFloat(above.borderBottomLeftRadius)).toBeLessThan(parseFloat(above.borderBottomRightRadius));
+    const below = getComputedStyle(botBubble(host, shown[i]!)!);
+    expect(parseFloat(below.borderTopLeftRadius)).toBeLessThan(parseFloat(below.borderTopRightRadius));
   }
   // Every rescan (each DOM change re-runs it) gives the same stamps and the same visible rows.
   for (let i = 0; i < 8; i++) {
@@ -385,6 +391,9 @@ it("keeps Copy, Reply, and time accessible below full-width bubbles (folded and 
   // Expand the folded table bubble ("Show more" -> "Show less") and verify actions stay accessible below the expanded bubble.
   const foldToggle = host.querySelector<HTMLButtonElement>('[data-message-id="m-table"] button[data-bot-fold-toggle]')!;
   expect(foldToggle.getAttribute("aria-expanded")).toBe("false");
+  // The fade over a folded answer ends in the bubble's own fill.
+  const folded = botBubble(host, "m-table")!;
+  expect(getComputedStyle(folded, "::after").boxShadow).toContain(getComputedStyle(folded).backgroundColor);
   act(() => foldToggle.click());
   await frames(4);
   expect(host.querySelector<HTMLButtonElement>('[data-message-id="m-table"] button[data-bot-fold-toggle]')?.getAttribute("aria-expanded")).toBe("true");
@@ -446,4 +455,42 @@ it("keeps short answers of one group 24px apart in a narrow pane, with one row o
     expect(gap).toBeLessThanOrEqual(26);
   }
   expect(ids.map((id) => Number(getComputedStyle(actionsOf(id)).opacity))).toEqual([0, 0, 1]);
+});
+
+it("draws the New divider between two bubbles, clear of both", async () => {
+  const thread = "t-bot-divider";
+  await page.viewport(1000, 760);
+  const card = makeBotCard(thread, { status: "idle" } as never);
+  const { transport, client } = connectedClient(card);
+  const { host, unmount } = mountWithHost(
+    client,
+    createElement("div", { style: { width: "900px", height: "500px", display: "flex" } }, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn(), onOpenWork: vi.fn() })),
+  );
+  cleanup.push(unmount);
+  const subId = threadSubId(transport);
+  const send = (seq: number, id: string) => transport.emit({ type: "thread_event", subId, threadId: thread, line: { v: 1, ...answer(seq, "r-d", id, "Answer " + id) } as never });
+  act(() => {
+    for (let i = 1; i <= 20; i++) send(i, "d-" + i);
+    transport.emit({ type: "thread_caught_up", subId, threadId: thread, cursor: { epoch: "e1", seq: 20 } });
+  });
+  await vi.waitFor(() => expect(botBubble(host, "d-20")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await frames(6);
+  const scroller = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+  await userEvent.wheel(scroller, { delta: { y: -300 } });
+  await vi.waitFor(() => expect(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight).toBeGreaterThan(150));
+  await frames(4);
+  act(() => { send(21, "d-21"); send(22, "d-22"); });
+  // The list draws only rows near the screen, so go back down once the answers count as new.
+  await vi.waitFor(() => expect(host.querySelector("[data-bot-unread-pill]")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  act(() => { scroller.scrollTop = scroller.scrollHeight; });
+  await vi.waitFor(() => expect(host.querySelector('[data-message-id="d-21"] [data-bot-unread-divider]')).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await frames(4);
+  const divider = box(host.querySelector("[data-bot-unread-divider]")!);
+  expect(divider.top - box(botBubble(host, "d-20")!).bottom).toBeGreaterThanOrEqual(16);
+  expect(box(botBubble(host, "d-21")!).top).toBeGreaterThanOrEqual(divider.bottom);
+  // The divider starts a new group, so the corners beside it are outer corners.
+  const above = getComputedStyle(botBubble(host, "d-20")!);
+  expect(above.borderBottomLeftRadius).toBe(above.borderBottomRightRadius);
+  const below = getComputedStyle(botBubble(host, "d-21")!);
+  expect(below.borderTopLeftRadius).toBe(below.borderTopRightRadius);
 });
