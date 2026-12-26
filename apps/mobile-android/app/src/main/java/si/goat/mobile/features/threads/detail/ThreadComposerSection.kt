@@ -327,6 +327,7 @@ internal fun ThreadComposerSection(
                 ThreadDraftAttachmentStrip(
                     attachments = state.attachments,
                     onRemove = viewModel::removeAttachment,
+                    canRemove = !state.isSending,
                 )
             },
             dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)

@@ -115,6 +115,8 @@ fun QuestionAttachments(
                     if (!disabled) onRemoveAttachment(attachmentId)
                 },
                 decodeDispatcher = decodeDispatcher,
+                onOpen = rememberComposerAttachmentViewer(attachments),
+                canRemove = !disabled,
             )
         }
         Row(

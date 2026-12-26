@@ -118,7 +118,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
         )
         mountedThread(client = HostClient(idle()), drafts = drafts) {
             val dialogsBefore = shownDialogs()
-            clickDescription("Preview notes.pdf")
+            clickDescription("Open notes.pdf")
             assertEquals(dialogsBefore + 1, shownDialogs())
             assertTrue(hasTextContaining("application/pdf"))
             clickDescription("Close preview")
@@ -127,7 +127,7 @@ class Beta21ComposerBannersSlashBgWorkTest {
             clickDescription("Remove notes.pdf")
             assertEquals(listOf("shot.png"), drafts.get(threadKey).attachments.map { it.name })
             assertEquals("Remove does not open the preview", dialogsBefore, shownDialogs())
-            clickDescription("Preview shot.png")
+            clickDescription("Open shot.png")
             assertEquals(dialogsBefore + 1, shownDialogs())
         }
     }

@@ -230,4 +230,31 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         target!!.config[SemanticsActions.OnClick].action?.invoke()
         settle()
     }
+
+    /** dp to pixels of this window. */
+    val density: Float get() = activity.resources.displayMetrics.density
+
+    /** Where [label] is drawn, in pixels of the window. */
+    fun windowBoundsOf(label: String) = find(label)!!.boundsInWindow
+
+    /** Where a finger hits the control that shows [label], in pixels of the window, minimum touch size included. */
+    fun touchBoundsOf(label: String) = find(label)!!.let { node ->
+        val box = node.touchBoundsInRoot
+        val offset = node.boundsInWindow.topLeft - node.boundsInRoot.topLeft
+        box.translate(offset)
+    }
+
+    /** A real finger tap at a point of the window, in pixels: hit testing decides what takes it. */
+    fun tapAt(x: Float, y: Float) {
+        val down = android.os.SystemClock.uptimeMillis()
+        fun send(action: Int, at: Long) {
+            val event = MotionEvent.obtain(down, at, action, x, y, 0).apply { source = android.view.InputDevice.SOURCE_TOUCHSCREEN }
+            activity.window.decorView.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN, down)
+        ShadowLooper.idleMainLooper()
+        send(MotionEvent.ACTION_UP, down + 40)
+        settle()
+    }
 }
