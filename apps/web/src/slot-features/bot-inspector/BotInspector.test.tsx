@@ -362,7 +362,8 @@ describe("Activity counts filter the lists (#7221)", () => {
     await click(q(panel, '[data-inspector-tab="library"]'), "Library");
     const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
     await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
-    await flush(100);
+    // Cards publish in batches (CARD_PUBLISH_MS): the tab's own count says when the ended task has reached the panel.
+    await waitFor(() => q(panel, "[data-inspector-activity-badge]") === null, "the Activity count to empty");
     expect(q(panel, '[data-inspector-tab="library"]')!.getAttribute("aria-selected")).toBe("true");
     await click(q(panel, '[data-inspector-tab="activity"]'), "Activity");
     expect(bucket()).toBeNull();
