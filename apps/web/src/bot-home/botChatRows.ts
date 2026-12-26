@@ -1,4 +1,5 @@
 import { botInputNotice } from "@goat2/client/bot-input-notice";
+import type { BotWorkNotice } from "./botWorkNotices.ts";
 
 // Bot chat rows (owner 2026-11-30, after Neon's BotChat on V1ThreadTimeline, 2d556806df7): the bot chat shows messages and
 // decision items only; worker threads live in the right panel (Tasks), and tool work, thinking and folds stay in the thread
@@ -95,16 +96,19 @@ function personFacingEvent(row: { readonly kind: string }): boolean {
   return type !== undefined && PERSON_FACING_EVENT_TYPES.has(type);
 }
 
+const NO_WORK: ReadonlyMap<string, BotWorkNotice> = new Map();
+
 /** The rows the bot chat shows, in v1's order; the same array when nothing is left out. Without `isPeerBotThread` no
  * other thread's message is known to be a bot's, so none shows.
- * `group` false gives each message its own row: find steps from match to match by row. */
-export function botChatRows<R extends { readonly kind: string; readonly id: string }>(rows: R[], isPeerBotThread?: IsPeerBotThread, group = true): R[] {
-  const kept = rows.filter((row) =>
+ * `group` false gives each message its own row: find steps from match to match by row.
+ * `work`: the results the host wrote for the bot's workers, by message id (botWorkNotices.ts). */
+export function botChatRows<R extends { readonly kind: string; readonly id: string }>(rows: R[], isPeerBotThread?: IsPeerBotThread, group = true, work = NO_WORK): R[] {
+  const shown = rows.filter((row) =>
     (BOT_CHAT_ROW_KINDS.has(row.kind) && !fromAnotherThread(row, isPeerBotThread)) ||
     (row.kind === "work" && personFacingWork(row)) || (row.kind === "event" && personFacingEvent(row)));
-  if (isPeerBotThread === undefined || !group) return kept.length === rows.length ? rows : kept;
-  const grouped = groupPeerUpdates(kept);
-  return grouped === kept && kept.length === rows.length ? rows : grouped;
+  const kept = group && work.size > 0 ? foldWorkResults(shown, work) : shown;
+  const grouped = isPeerBotThread === undefined || !group ? kept : groupPeerUpdates(kept);
+  return grouped === shown && shown.length === rows.length ? rows : grouped;
 }
 
 interface PeerMessage extends MessageFields {
@@ -152,4 +156,33 @@ function groupPeerUpdates<R extends { readonly kind: string; readonly id: string
   }
   flush();
   return out.length === rows.length ? rows : out;
+}
+
+/** Results that follow each other become one row. Any other row between them ends it, so an answer keeps its place, and a
+ * result that asks the person something keeps a row of its own. */
+function foldWorkResults<R extends { readonly kind: string; readonly id: string }>(rows: R[], work: ReadonlyMap<string, BotWorkNotice>): R[] {
+  const out: R[] = [];
+  let results: BotWorkNotice[] = [];
+  let folded = false;
+  const flush = () => {
+    const [first] = results;
+    if (first) out.push({ kind: "bot-work", id: `bot-work:${first.messageId}`, createdAt: first.at, results } as unknown as R);
+    results = [];
+  };
+  for (const row of rows) {
+    const id = (row as { readonly message?: { readonly id?: string } }).message?.id;
+    const result = id === undefined ? undefined : work.get(id);
+    if (result === undefined) {
+      // The bot chat hides an answer's meta row, so one between two results parts nothing.
+      if (row.kind !== "assistant-meta") flush();
+      out.push(row);
+    } else if (row.kind === "message") {
+      folded = true;
+      if (result.ask !== null || results.at(-1)?.ask != null) flush();
+      results.push(result);
+    }
+    // The meta row of a folded line goes with it.
+  }
+  flush();
+  return folded ? out : rows;
 }

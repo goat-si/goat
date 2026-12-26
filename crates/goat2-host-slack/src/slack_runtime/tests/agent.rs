@@ -1213,6 +1213,7 @@ async fn a_streamed_answer_is_not_posted_again_after_a_restart() {
     let lease_seq = wait_for(|| rt.running_lease(DEFAULT_CONNECTION_ID)).await;
     let notified = |run_id: Option<goat2_contracts::RunId>, text: &str| {
         LogEvent::UserNotified(UserNotified {
+            work: None,
             stall: None,
             run_id,
             kind: NotifyKind::Result,

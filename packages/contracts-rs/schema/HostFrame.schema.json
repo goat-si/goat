@@ -23702,6 +23702,68 @@
         }
       ]
     },
+    "NotifiedWork": {
+      "description": "[UserNotified::work]. The whole report of a worker is in its `child.reported` line and its thread.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/NotifiedWorkKind"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ChildResultStatus"
+        },
+        "taskId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread the work ran in: the same thread is the same work."
+        },
+        "title": {
+          "description": "The title as the line's text shows it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "state"
+      ],
+      "type": "object"
+    },
+    "NotifiedWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "child",
+            "schedule"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "NotifyKind": {
       "anyOf": [
         {
@@ -44600,6 +44662,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "work": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifiedWork"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The finished work this line reports, when the host wrote the line itself. Clients group and\nfold by it. A bot's own answer never carries it, so an answer is never folded."
         }
       },
       "required": [

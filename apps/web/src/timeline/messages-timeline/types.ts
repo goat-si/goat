@@ -1,3 +1,4 @@
+import type { BotWorkNotice } from "../../bot-home/botWorkNotices.ts";
 import type { CloudRunCard } from "@goat2/client/runtime/state/cloudTask";
 import type { MediaGenCardData } from "@goat2/client";
 import type { WorkLogLineCounts } from "@goat2/client/line-counts";
@@ -195,6 +196,13 @@ type MessagesTimelineRowContent =
       createdAt: string;
       runId: RunId;
       targets: ReadonlyArray<TurnArtifactTarget>;
+    }
+  | {
+      /** Bot chat: results the host reported for the bot's workers and schedules (bot-home/botWorkNotices.ts). */
+      kind: "bot-work";
+      id: string;
+      createdAt: string;
+      results: ReadonlyArray<BotWorkNotice>;
     }
   | {
       kind: "assistant-meta";

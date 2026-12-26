@@ -145,7 +145,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     setComposerAreaNode(element);
     composerAreaRefProp.current?.(element);
   });
-  const [editing, setEditing] = useState<string | null>(null), splitBotRowsFilter = useBotChatRowsFilter(card?.botId ?? "", card?.machine?.nodeId ?? null);
+  const [editing, setEditing] = useState<string | null>(null), splitBotRowsFilter = useBotChatRowsFilter(card?.botId ?? "", card?.machine?.nodeId ?? null, viewId ?? "", card?.kind === "bot" ? view?.lines : undefined);
   // Ephemeral queued-message edit buffer isolated from persistent composerDraftStore.
   const [editingDraft, setEditingDraft] = useState("");
   const timelinePrompts = ((): string[] => {

@@ -956,6 +956,7 @@ async fn persisted_live_events_ring_but_replay_does_not() {
     );
     let notify = |kind| {
         LogEvent::UserNotified(goat2_contracts::UserNotified {
+            work: None,
             run_id: None,
             kind,
             text: "test".into(),
@@ -1968,6 +1969,7 @@ fn filler(host: &Host, thread: &ThreadId, n: usize) {
     let lines = (0..n)
         .map(|i| {
             LogEvent::UserNotified(goat2_contracts::UserNotified {
+                work: None,
                 stall: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,

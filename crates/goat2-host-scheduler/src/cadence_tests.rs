@@ -555,6 +555,7 @@ async fn a_silent_run_never_marks_news_someone_else_wrote_during_it() {
     host.append(
         &thread,
         vec![LogEvent::UserNotified(UserNotified {
+            work: None,
             stall: None,
             run_id: None,
             kind: NotifyKind::Result,

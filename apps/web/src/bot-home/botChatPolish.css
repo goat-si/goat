@@ -602,6 +602,10 @@
   margin-inline-start: -4px;
   padding-top: 8px;
 }
+/* Folded work results (timeline/BotWorkRow.tsx) stand a little below the answer above them. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="bot-work"] {
+  padding-block: 12px 0;
+}
 /* A row that renders nothing in the bot chat leaves no band. */
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind]:empty {
   padding: 0;

@@ -37,8 +37,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use goat2_contracts::{
-    ChildResultStatus, InputId, LogEvent, NotificationSource, NotifyKind, RunId, RunOutcome,
-    ThreadId, TurnItemBody, UserNotified,
+    ChildResultStatus, InputId, LogEvent, NotificationSource, NotifiedWork, NotifiedWorkKind,
+    NotifyKind, RunId, RunOutcome, ThreadId, TurnItemBody, UserNotified,
 };
 
 use crate::bot::HostBots as _;
@@ -299,6 +299,8 @@ impl ChainState {
 struct ChildReport {
     thread: ThreadId,
     run: Option<RunId>,
+    /// The worker's own thread and run, for [goat2_contracts::UserNotified::work].
+    worker: (ThreadId, Option<RunId>),
     title: String,
     status: ChildResultStatus,
     summary: String,
@@ -519,6 +521,7 @@ fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
         return;
     };
     let event = LogEvent::UserNotified(UserNotified {
+        work: None,
         stall: None,
         run_id: Some(run.clone()),
         kind: NotifyKind::Ack,
@@ -795,6 +798,7 @@ fn commit_at(
         _ => return Committed::Stale,
     }
     let event = LogEvent::UserNotified(UserNotified {
+        work: None,
         stall: None,
         run_id: p.run.clone(),
         kind: NotifyKind::Ack,
@@ -1278,6 +1282,7 @@ fn run_lines(
     let session_answer = source == NotificationSource::Session;
     let result_line = kind == NotifyKind::Result;
     let event = LogEvent::UserNotified(UserNotified {
+        work: None,
         stall: None,
         run_id: Some(run.clone()),
         kind,

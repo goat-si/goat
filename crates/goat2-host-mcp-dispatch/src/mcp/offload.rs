@@ -561,6 +561,7 @@ fn note(host: &Host, id: &ThreadId, text: &str) {
         return;
     }
     let notice = LogEvent::UserNotified(UserNotified {
+        work: None,
         stall: None,
         run_id: None,
         kind: NotifyKind::Notice,

@@ -208,6 +208,7 @@ pub fn child_reported(child: &str, epoch: &Epoch) -> LogEvent {
 
 pub fn notified(text: &str) -> LogEvent {
     LogEvent::UserNotified(UserNotified {
+        work: None,
         stall: None,
         run_id: None,
         kind: NotifyKind::Result,

@@ -549,6 +549,7 @@ impl Runner {
             return self.finish_webhook_delivery(delivery_id, false, Some(reason));
         }
         let event = LogEvent::UserNotified(UserNotified {
+            work: None,
             stall: None,
             run_id: None,
             kind: NotifyKind::Notice,

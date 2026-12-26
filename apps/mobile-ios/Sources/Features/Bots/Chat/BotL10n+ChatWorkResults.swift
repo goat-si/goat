@@ -40,6 +40,11 @@ extension BotL10n {
              ja: "報告はありません。", ko: "남긴 보고가 없습니다.", ptBR: "Nenhum relatório foi deixado.", ru: "Отчёта нет.", zh: "没有留下报告。")
     }
 
+    static func chatWorkEarlier(_ l: Locale) -> String {
+        text(l, en: "Earlier result", de: "Früheres Ergebnis", es: "Resultado anterior", fr: "Résultat précédent", ja: "以前の結果",
+             ko: "이전 결과", ptBR: "Resultado anterior", ru: "Предыдущий результат", zh: "较早的结果")
+    }
+
     static func chatWorkOpenRoutines(_ l: Locale) -> String {
         text(l, en: "Open routines", de: "Routinen öffnen", es: "Abrir rutinas", fr: "Ouvrir les routines", ja: "ルーティンを開く",
              ko: "루틴 열기", ptBR: "Abrir rotinas", ru: "Открыть регулярные задачи", zh: "打开例行任务")
