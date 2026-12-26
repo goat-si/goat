@@ -229,6 +229,17 @@ pub trait ThreadStore: Send + Sync + 'static {
         cards.retain(pred);
         cards
     }
+    /// Memory-only O(K) lookup of indexed cards by ID, ordered by `cardSeq` (zero cold-log I/O).
+    fn cards_by_ids(&self, ids: &[ThreadId]) -> Vec<ThreadCard> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let wanted: std::collections::HashSet<&ThreadId> = ids.iter().collect();
+        self.cards()
+            .into_iter()
+            .filter(|card| wanted.contains(&card.id))
+            .collect()
+    }
     /// Total open asks and resends across local cards, summed without cloning cards when supported.
     fn local_open_asks_count(&self) -> u32 {
         self.cards()

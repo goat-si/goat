@@ -405,10 +405,30 @@ pub(super) async fn unsealed(host: &Host) -> Result<bool> {
                 .iter()
                 .all(|suffix| absent(&format!("hub-transfer.sqlite{suffix}"))));
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        // Verify regular, non-linked status on the spool and all sidecars before opening.
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let path = root.join(format!("hub-transfer.sqlite{suffix}"));
+            match path.symlink_metadata() {
+                Ok(meta) if meta.is_file() => {
+                    #[cfg(unix)]
+                    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+                        return Err("Cannot verify Hub adoption history: linked hub spool".into());
+                    }
+                }
+                Ok(_) => {
+                    return Err("Cannot verify Hub adoption history: invalid hub spool".into());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("Cannot verify Hub adoption history: {e}")),
+            }
+        }
+        // WAL-mode databases without a `-shm` sidecar (e.g. after clean shutdown or crash)
+        // cannot be opened with SQLITE_OPEN_READ_ONLY. Open READ_WRITE without CREATE and
+        // enforce `PRAGMA query_only=ON` so corrupted files stay untouched while WAL recovery runs.
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         Connection::open_with_flags(root.join("hub-transfer.sqlite"), flags)
             .and_then(|db| {
-                db.execute_batch("PRAGMA trusted_schema=OFF")?;
+                db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
                 db.query_row(
                     "SELECT NOT EXISTS (SELECT 1 FROM streams WHERE slot IN ('adoption','verified'))
                          AND NOT EXISTS (SELECT 1 FROM blocks WHERE slot IN ('adoption','verified'))",

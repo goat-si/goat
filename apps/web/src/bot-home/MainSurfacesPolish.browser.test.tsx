@@ -119,6 +119,8 @@ it("BotSidebar renders delayed loading skeleton, handles pinned-bot search clean
     expect(empty?.textContent).toContain("No bots or chats match this search.");
     const clearBtn = host.querySelector<HTMLButtonElement>("[data-bot-search-empty-clear]");
     expect(clearBtn).not.toBeNull();
+    expect(getComputedStyle(clearBtn!).borderTopStyle).toBe("solid");
+    expect(parseFloat(getComputedStyle(clearBtn!).borderRadius)).toBeGreaterThan(0);
     await act(async () => clearBtn?.click());
     expect(input?.value).toBe("");
     expect(host.querySelector("[data-bot-search-empty]")).toBeNull();

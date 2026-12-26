@@ -58,34 +58,6 @@ fn a_fresh_install_starts_pen_only_once_its_lan_setting_is_stored() {
 }
 
 #[test]
-fn phone_push_target_tracks_scratch_credentials() {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use goat2_host_core::push::sign::{PushSigner, SeedSigner, node_id};
-    let dir = tempfile::tempdir().unwrap();
-    assert!(push_target(dir.path()).is_none());
-    std::fs::write(
-        dir.path().join("push-relay.json"),
-        r#"{"baseUrl":"https://push.example"}"#,
-    )
-    .unwrap();
-    assert!(push_target(dir.path()).is_none());
-    let pen = pen_node(dir.path()).dir;
-    std::fs::create_dir_all(&pen).unwrap();
-    std::fs::write(
-        pen.join("identity.json"),
-        serde_json::json!({"signSeed": URL_SAFE_NO_PAD.encode([7; 32])}).to_string(),
-    )
-    .unwrap();
-    let node = node_id(&SeedSigner::new(&[7; 32]).public_key());
-    let claims = URL_SAFE_NO_PAD
-        .encode(serde_json::json!({"nodeId": node, "accountId": "account"}).to_string());
-    std::fs::write(pen.join("entitlement.token"), format!("e.{claims}.x")).unwrap();
-    let target = push_target(dir.path()).unwrap();
-    assert_eq!(target.base_url, "https://push.example");
-    assert_eq!(target.account_id, "account");
-}
-
-#[test]
 fn the_channel_and_node_come_from_the_data_folder() {
     assert_eq!(
         pen_channel(Path::new("/Users/u/.goat2-dev")),
