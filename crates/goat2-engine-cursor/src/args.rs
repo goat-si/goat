@@ -414,22 +414,22 @@ mod base_tests {
 
     #[test]
     fn the_cli_folders_follow_the_instance() {
-        let with = |env: &[(&str, &str)], home: Option<&str>| {
-            let mut target = target(home.map(PathBuf::from));
-            target.launch.as_mut().unwrap().env = env
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                .collect();
-            cursor_dirs(Some(&target))
-        };
-        let dirs = |config: &str, data: &str| {
-            Some(CursorDirs {
-                config: config.into(),
-                data: data.into(),
-            })
-        };
         #[cfg(unix)]
         {
+            let with = |env: &[(&str, &str)], home: Option<&str>| {
+                let mut target = target(home.map(PathBuf::from));
+                target.launch.as_mut().unwrap().env = env
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                    .collect();
+                cursor_dirs(Some(&target))
+            };
+            let dirs = |config: &str, data: &str| {
+                Some(CursorDirs {
+                    config: config.into(),
+                    data: data.into(),
+                })
+            };
             let home = ("HOME", "/h");
             assert_eq!(
                 with(

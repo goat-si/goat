@@ -18,7 +18,7 @@ use goat2_engine_cursor::factory::CursorFactory;
 use goat2_engine_cursor::flavor::Cursor;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_goat2-fake-cursor-acp");
@@ -520,6 +520,7 @@ fn subagent_capabilities_match_the_child_stream() {
 }
 
 /// The flavor of one session in `dir/ws` whose Cursor data lives in `dir/data`, launched.
+#[cfg(unix)]
 fn session_flavor(dir: &Path) -> std::sync::Arc<dyn AcpFlavor> {
     let case = Case::new("").env("CURSOR_DATA_DIR", dir.join("data").to_string_lossy());
     let spec = case.spec(dir);
@@ -533,7 +534,8 @@ fn session_flavor(dir: &Path) -> std::sync::Arc<dyn AcpFlavor> {
 
 const CHILD: &str = "0b9a7a3e-52f7-4c55-8a53-0d6a5a1c2f77";
 
-fn transcript_file(dir: &Path) -> PathBuf {
+#[cfg(unix)]
+fn transcript_file(dir: &Path) -> std::path::PathBuf {
     let ws = dir.join("ws").canonicalize().unwrap();
     let mut slug = String::new();
     for c in ws.to_str().unwrap().chars() {
@@ -551,6 +553,7 @@ fn transcript_file(dir: &Path) -> PathBuf {
         .join(format!("{CHILD}.jsonl"))
 }
 
+#[cfg(unix)]
 fn spawned(flavor: &dyn AcpFlavor, child: &str) {
     flavor.normalize_update(
         json!({"sessionId":SESSION,"update":{"sessionUpdate":"subagent_spawned",
