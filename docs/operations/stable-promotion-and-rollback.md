@@ -11,6 +11,34 @@ Related references:
 
 ---
 
+## 1.1 Fast Stable rebuild from a published Nightly
+
+`goat2-release.yml` supports a Stable rebuild driven by one published Nightly tag. The
+`nightly_tag` input resolves to the full commit from the Nightly release manifest after
+the checkout-owned Ed25519 key verifies `SHA256SUMS.sig`. The manifest, signed sums,
+release key identity, feeds, host metadata, every checksummed asset, `goat2` ancestry,
+and exact full-CI result are checked before any build runner starts.
+
+The Stable build keeps channel-bound outputs on the Stable path.
+
+| Input | Stable promotion treatment | Reason |
+|---|---|---|
+| `goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell` | Rebuilt | `GOAT2_BUILD_VERSION` is embedded at compile time. |
+| Go Pen and Rust Pen | Rebuilt | The release version is embedded and verified by the bundle checks. |
+| macOS app, Linux packages, Windows installers | Rebuilt, signed, and verified | Bundle IDs, schemes, feeds, `build-info.json`, notarization, and SignPath depend on Stable identity. |
+| Web `dist` | Reused on `desktop_other` and Windows when the signed Nightly publishes `goat2-web-dist-<shortSha>.tar.gz` | The Vite build receives no channel or version input. The existing macOS app builder still runs its integrated web build. |
+| CUA driver | Fetched through its pinned external release flow | Its commit, version, digest, and provenance are fixed by `scripts/fetch-cua-driver.sh`. |
+
+The web artifact is optional for compatibility with older Nightly releases. A missing
+or unverifiable artifact causes the affected leg to run its ordinary web build. Stable
+feeds, host feeds, Ed25519 signatures, ML-DSA-65 signatures, notarization, and Windows
+SignPath remain part of every Stable publish.
+
+This path is separate from the staged no-rebuild ladder below. The ladder promotes a
+Stable-family release whose desktop identity and host version were built for Stable.
+
+---
+
 ## 1. No-Rebuild Promotion Ladder Architecture
 
 Every desktop build embeds its bundle ID and `GOAT2_BUILD_VERSION=<tag>` at build time:
@@ -35,7 +63,7 @@ Signing `feeds/rc.json` with `channel: "rc"` and `feeds/canary.json` with `chann
 Both `scripts/release/promotion-ladder.ts` and `.github/workflows/goat2-promote.yml` enforce every gate before any mutation:
 
 1. **Exact commit & ancestry**: 40-char commit SHA matches the source release manifest (`commit`), release title `(<shortSha>)`, and is an ancestor of `origin/goat2` (`ahead_by == 0`).
-2. **`ci:full` GREEN on exact SHA**: Completed successful `ci.yml` run for that exact commit covering all 7 `REQUIRED_CI_JOBS` (`Rust`, `Cross-platform`, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Mobile`, `Repo Hygiene`).
+2. **`ci:full` GREEN on exact SHA**: Completed successful `ci.yml` run for that exact commit covering all 6 `REQUIRED_CI_JOBS` (`Rust`, `Cross-platform`, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Repo Hygiene`).
 3. **24-hour soak age**: Elapsed time since `published_at` must be `>= 24h` (missing/invalid/future timestamps fail closed). Waivable **only** via explicit `workflow_dispatch` `hotfix_override` (`>= 8` non-whitespace chars naming the incident and reason; never via a git tag trailer).
 4. **`GOAT2_STABLE_HOLD` (no bypass)**: Any non-empty value on `goat-si/goat` other than `false`, `0`, or `off` (case-insensitive) blocks Stable promotion loudly (`exit 1`). Even `--hotfix-override` cannot bypass it.
 5. **Zero open `release-blocker` issues (no bypass)**: `goat-si/goat` open issues labeled `release-blocker` (PRs excluded) must equal `0`. Even `--hotfix-override` cannot bypass them.
