@@ -107,6 +107,7 @@
   "artifacts.library.noMatch.fewer": "条件を減らすとさらに表示されます。",
   "artifacts.library.noMatch.filters": "条件に合うアーティファクトはありません。",
   "artifacts.library.noMatch.query": "「{query}」に一致する名前はありません。",
+  "artifacts.library.partial": "一部のアーティファクトが表示されていない可能性があります",
   "artifacts.library.purpose.app": "ツール",
   "artifacts.library.purpose.auto": "自動",
   "artifacts.library.purpose.code": "コード",

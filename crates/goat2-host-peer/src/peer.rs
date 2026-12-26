@@ -600,6 +600,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_BOARD_RESOLVE,
     MESH_CAP_HUB_PROACTIVE,
     MESH_CAP_HUB_TRANSFER_ZSTD,
+    MESH_CAP_HUB_ADOPTION_RECEIPT,
 ];
 
 /// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
@@ -623,6 +624,11 @@ pub const MESH_CAP_HUB_PROACTIVE: &str = "hub/proactive";
 /// uses `BlockEncoded` only when the peer advertises this capability.
 pub const MESH_CAP_HUB_TRANSFER_ZSTD: &str = "hub/transfer_zstd/1";
 
+/// Peer answers a Hub reservation with `adopt` whenever its record already granted the asking
+/// computer, so `adopt: false` proves that no grant of its bots is committed there. An older peer
+/// compares activity only.
+pub const MESH_CAP_HUB_ADOPTION_RECEIPT: &str = "hub/adoption_receipt/1";
+
 /// What a Hub peer's hello says it can receive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HubFeatures {
@@ -631,6 +637,8 @@ pub struct HubFeatures {
     pub boards: bool,
     pub proactive: bool,
     pub transfer_zstd: bool,
+    /// See [MESH_CAP_HUB_ADOPTION_RECEIPT].
+    pub adoption_receipt: bool,
 }
 
 pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
@@ -640,6 +648,7 @@ pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
             .all(&supports),
         proactive: supports(MESH_CAP_HUB_PROACTIVE),
         transfer_zstd: supports(MESH_CAP_HUB_TRANSFER_ZSTD),
+        adoption_receipt: supports(MESH_CAP_HUB_ADOPTION_RECEIPT),
     }
 }
 

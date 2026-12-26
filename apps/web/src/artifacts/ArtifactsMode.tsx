@@ -5,6 +5,7 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { openArtifactInThreadPanel, replaceArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "../surfaces.ts";
+import { libraryFilterKey } from "../host/artifacts.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
@@ -16,6 +17,7 @@ import { useArtifactsFeed } from "./api.ts";
 import { useArtifactMachines } from "./artifactMachines.ts";
 import { LibraryBackIcon } from "./library/LibraryIcons.tsx";
 import { LibraryHead, LibraryResults } from "./library/LibraryResults.tsx";
+import { LibraryNotices } from "./library/LibraryStates.tsx";
 import { LibrarySidebar } from "./library/LibrarySidebar.tsx";
 import { LibraryTools } from "./library/LibraryTools.tsx";
 import type { LibraryRow } from "./library/libraryModel.ts";
@@ -62,6 +64,8 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
     (newTab ? openArtifactInThreadPanel : replaceArtifactInThreadPanel)(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab({ artifactId: item.artifact.artifactId, machine: item.machine, title: item.artifact.title }));
   });
   const browsing = !panel.open;
+  // Another choice asks other machines: what was held for the last one goes with it.
+  const notices = <LibraryNotices key={JSON.stringify([libraryFilterKey(state), state.project?.key ?? null, state.machine])} library={library} />;
   const results = (
     <LibraryResults
       client={client} known={feed.known} library={library} state={state} actions={actions} layout={browsing ? state.layout : "side"}
@@ -78,7 +82,10 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
     <P.Sidebar>
       {browsing ? <LibrarySidebar state={state} counts={library.counts} machines={machines} /> : (
         <nav className="library-side" data-artifacts-sidebar="" aria-label={t("artifacts.list.aria")} onKeyDown={onSideKey}>
-          <button type="button" className="library-back" data-artifacts-back="" onClick={panel.close}><LibraryBackIcon />{t("artifacts.library.back")}</button>
+          <div className="library-side-top">
+            <button type="button" className="library-back" data-artifacts-back="" onClick={panel.close}><LibraryBackIcon /><span>{t("artifacts.library.back")}</span></button>
+            {notices}
+          </div>
           <LibraryHead state={state} library={library} actions={actions} />
           {results}
         </nav>
@@ -98,7 +105,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
       ) : (
         <main className="library-page" data-artifacts-library="" aria-label={t("artifacts.list.aria")}>
           <LibraryTools state={state} />
-          <LibraryHead state={state} library={library} actions={actions} />
+          <LibraryHead state={state} library={library} actions={actions}>{notices}</LibraryHead>
           {results}
         </main>
       )}

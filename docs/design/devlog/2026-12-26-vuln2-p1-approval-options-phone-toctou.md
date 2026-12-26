@@ -111,3 +111,17 @@
   - `.dSYM` bundles in `target/debug/deps`: `0`
   - `NOT RUN:` `cargo test --workspace` / `goat2-host` full integration binary (host lacks `libssl-dev` / `pkg-config` for unrelated `openssl-sys` workspace crates); `pnpm -r typecheck` / mobile builds (Rust-only security diff, no TS/mobile files touched).
 - [x] **Phase D:** Committed as `JUN <jun@lidgeai.com>`, cleaned `target/`, and completed PR/patch handoff without merging (`authority.merge = false`).
+
+## Follow-up: requests with no card, and waits on a thread that goes idle
+
+`lane=full` on `82d78a06ff93` failed five `goat2-host` tests in `host-it-1-of-3`.
+
+- **A runless approval the engine raised with no card (regression of P1-1).** `SessionRequestOpened` with neither `item` nor
+  `itemId` was refused like a card left out for its size, so nobody could accept it. The actor now remembers these requests of
+  the live session. They take `Accept` or `Decline`, never `AcceptForSession`, as a request inside a run does. A card over the
+  size limit, a card the engine named but did not send, and a request from before a restart still take no grant.
+- **Two tests sent `AcceptForSession` to a card that did not offer it** (`agent_grants`, `mcp_part5_ops`). The refusal is P1-1
+  working as decided. The tests now expect it, and that the request stays open.
+- **`thread.wait` slept until its deadline (not P1-1).** A run's last line is published before the thread stops being busy, and
+  that change writes no line. #7425 moved the append off the async worker, which widened the gap enough to fail every time in
+  `a_child_waiting_for_its_parent_to_settle_never_waits_on_itself`. The end of busy now wakes run-end and reply waits.

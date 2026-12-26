@@ -33,7 +33,7 @@ pub use self::computer_use::{
 };
 pub use self::guides::{
     ARTIFACTS_SKILL_MD, CODE_MODE_SKILL_MD, GOAT_DISCIPLINE_SKILL, SCREEN_CODE_SKILL_MD,
-    browser_skill_md, goat_docs_skill,
+    artifacts_skill_md, browser_skill_md, goat_docs_skill,
 };
 pub use crate::skills::cloud_agents::{CLOUD_AGENTS_SKILL_MD, CLOUD_AGENTS_SKILL_SLUG};
 pub use crate::skills::genui::{
@@ -660,8 +660,16 @@ pub fn build_session_skills(
         }
     }
     if has_artifacts {
-        let dir = builtin_root.join("artifacts");
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", ARTIFACTS_SKILL_MD) {
+        // Materialize Code-Mode-on and Code-Mode-off variants to separate non-colliding folders
+        // under `builtin-skills/` so concurrent sessions with different Code Mode settings never
+        // overwrite each other's guide.
+        let dir = if has_code_mode {
+            builtin_root.join("code-mode-variants").join("artifacts")
+        } else {
+            builtin_root.join("artifacts")
+        };
+        let md = artifacts_skill_md(has_code_mode);
+        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
             out.set_safe_env("GOAT_ARTIFACTS_SKILL_PATH", path.to_string_lossy());
             out.artifacts_skill_path = Some(path);
         }

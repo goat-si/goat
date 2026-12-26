@@ -4,7 +4,10 @@ import Foundation
 /// subsequent cold launches skip redundant Keychain/SQLite scans (Cat 1 P0).
 /// Contains zero secrets, node IDs, or key names.
 public struct CutoverCompletionSentinel: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 1
+    /// v2: ensures already-cutover v1 installs run one post-VULN-7 pass to upgrade both native
+    /// and lingering legacy Expo Keychain items in-place to `*ThisDeviceOnly` before re-arming
+    /// the zero-scan fast path.
+    public static let currentSchemaVersion = 2
 
     public let schemaVersion: Int
     public let hadLegacyData: Bool

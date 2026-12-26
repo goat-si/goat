@@ -14,6 +14,9 @@ public struct WatchActivityItem: Codable, Hashable, Sendable {
     public var status: String
     public var approvalID: String?
     public var actionToken: String?
+    public var approvalText: String?
+    public var approvalTruncated: Bool?
+    public var requiresPhoneAuth: Bool?
 
     public init(
         environmentID: String,
@@ -23,7 +26,10 @@ public struct WatchActivityItem: Codable, Hashable, Sendable {
         phase: AgentActivityPhase,
         status: String,
         approvalID: String? = nil,
-        actionToken: String? = nil
+        actionToken: String? = nil,
+        approvalText: String? = nil,
+        approvalTruncated: Bool? = nil,
+        requiresPhoneAuth: Bool? = nil
     ) {
         self.environmentID = environmentID
         self.threadID = threadID
@@ -33,6 +39,9 @@ public struct WatchActivityItem: Codable, Hashable, Sendable {
         self.status = status
         self.approvalID = approvalID
         self.actionToken = actionToken
+        self.approvalText = approvalText
+        self.approvalTruncated = approvalTruncated
+        self.requiresPhoneAuth = requiresPhoneAuth
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -44,6 +53,9 @@ public struct WatchActivityItem: Codable, Hashable, Sendable {
         case status
         case approvalID = "approvalId"
         case actionToken
+        case approvalText
+        case approvalTruncated
+        case requiresPhoneAuth
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -56,6 +68,9 @@ public struct WatchActivityItem: Codable, Hashable, Sendable {
         try container.encode(status, forKey: .status)
         try container.encodeIfPresent(approvalID, forKey: .approvalID)
         try container.encodeIfPresent(actionToken, forKey: .actionToken)
+        try container.encodeIfPresent(approvalText, forKey: .approvalText)
+        try container.encodeIfPresent(approvalTruncated, forKey: .approvalTruncated)
+        try container.encodeIfPresent(requiresPhoneAuth, forKey: .requiresPhoneAuth)
     }
 
     public init(from decoder: any Decoder) throws {
@@ -68,6 +83,9 @@ public struct WatchActivityItem: Codable, Hashable, Sendable {
         status = try container.decode(String.self, forKey: .status)
         approvalID = try container.decodeIfPresent(String.self, forKey: .approvalID)
         actionToken = try container.decodeIfPresent(String.self, forKey: .actionToken)
+        approvalText = try container.decodeIfPresent(String.self, forKey: .approvalText)
+        approvalTruncated = try container.decodeIfPresent(Bool.self, forKey: .approvalTruncated)
+        requiresPhoneAuth = try container.decodeIfPresent(Bool.self, forKey: .requiresPhoneAuth)
     }
 }
 
@@ -161,7 +179,7 @@ public enum WatchApplicationContext {
         }.map(\.element)
         let capped = Array(ranked.prefix(maxItems))
         let cappedTruncated = ranked.count > capped.count
-        let passes = [(96, 48, 40), (48, 28, 24), (24, 16, 16)]
+        let passes = [(96, 48, 40, 240), (48, 28, 24, 160), (24, 16, 16, 80)]
         for limits in passes {
             var compacted: [WatchActivityItem] = []
             var passClipped = cappedTruncated
@@ -169,9 +187,16 @@ public enum WatchApplicationContext {
                 let title = clampUTF8(raw.title, maxBytes: limits.0)
                 let project = clampUTF8(raw.project, maxBytes: limits.1)
                 let status = clampUTF8(raw.status, maxBytes: limits.2)
-                if title.clipped || project.clipped || status.clipped {
+                let clampedApproval = raw.approvalText.map { clampUTF8($0, maxBytes: limits.3) }
+                if title.clipped || project.clipped || status.clipped || (clampedApproval?.clipped == true) {
                     passClipped = true
                 }
+                // P0-2: Never ship an actionable Watch token if approval details are missing,
+                // clipped/truncated, or require iPhone authentication.
+                let isWaitingApproval = raw.phase == .waitingForApproval
+                let textMissing = (clampedApproval?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let wasTruncated = (raw.approvalTruncated == true) || (clampedApproval?.clipped == true)
+                let needsPhone = (raw.requiresPhoneAuth == true) || (isWaitingApproval && (textMissing || wasTruncated))
                 compacted.append(
                     WatchActivityItem(
                         environmentID: raw.environmentID,
@@ -180,8 +205,11 @@ public enum WatchApplicationContext {
                         project: project.text,
                         phase: raw.phase,
                         status: status.text,
-                        approvalID: raw.approvalID,
-                        actionToken: raw.actionToken
+                        approvalID: needsPhone ? nil : raw.approvalID,
+                        actionToken: needsPhone ? nil : raw.actionToken,
+                        approvalText: clampedApproval?.text,
+                        approvalTruncated: isWaitingApproval ? wasTruncated : raw.approvalTruncated,
+                        requiresPhoneAuth: isWaitingApproval ? needsPhone : raw.requiresPhoneAuth
                     )
                 )
             }

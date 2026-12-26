@@ -4,12 +4,12 @@
 // Refusals are the MCP answer type (SurfaceResult), returned unboxed as across the MCP handlers.
 #![allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type
 
-use goat2_contracts::{ArtifactErrorCode, ArtifactKind};
+use goat2_contracts::{ArtifactCapabilities, ArtifactErrorCode, ArtifactKind};
 use goat2_host_store::artifacts::{ArtifactStoreError, WriteOutcome};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-use super::artifacts::ArtifactPromoteArgs;
+use super::artifacts::{ArtifactCreateArgs, ArtifactPromoteArgs};
 use crate::api::{ErrorCode, SurfaceResult};
 
 /// A store error as an MCP refusal: the store's stable code is the reason, its value-free detail the
@@ -48,13 +48,50 @@ pub async fn blocking<T: Send + 'static>(
 }
 
 /// SHA-256 over the promote call's own arguments (the ledger payload of `opKind` `promote`).
+/// Non-default capabilities and purpose join the hash only when set, keeping older keys replayable.
 pub fn promote_args_sha256(a: &ArtifactPromoteArgs) -> String {
-    let canonical = json!([
+    let mut canonical = json!([
         a.path,
         a.title,
         a.kind.as_ref().map(ArtifactKind::as_str),
         a.project_id,
     ]);
+    let caps = a.capabilities.unwrap_or_default();
+    if caps != ArtifactCapabilities::default()
+        && let Some(list) = canonical.as_array_mut()
+    {
+        list.push(json!(["capabilities", caps]));
+    }
+    if let Some(purpose) = &a.purpose
+        && let Some(list) = canonical.as_array_mut()
+    {
+        list.push(json!(["purpose", purpose.as_str()]));
+    }
+    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+}
+
+/// SHA-256 over a path-based `artifact.create` call's own arguments (never the file bytes, so a
+/// retry after a lost answer still replays even if the source file changed or was removed).
+pub fn create_path_args_sha256(a: &ArtifactCreateArgs, path: &str) -> String {
+    let mut canonical = json!([a.title, a.kind.as_str(), path, a.project_id]);
+    let caps = a.capabilities.unwrap_or_default();
+    if caps != ArtifactCapabilities::default()
+        && let Some(list) = canonical.as_array_mut()
+    {
+        list.push(json!(["capabilities", caps]));
+    }
+    if let Some(purpose) = &a.purpose
+        && let Some(list) = canonical.as_array_mut()
+    {
+        list.push(json!(["purpose", purpose.as_str()]));
+    }
+    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+}
+
+/// SHA-256 over a path-based `artifact.update` call's own arguments (`artifactId`,
+/// `expectedVersion`, `path`).
+pub fn update_path_args_sha256(artifact_id: &str, expected_version: u32, path: &str) -> String {
+    let canonical = json!([artifact_id, expected_version, path]);
     hex(&Sha256::digest(canonical.to_string().as_bytes()))
 }
 

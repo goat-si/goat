@@ -3,8 +3,9 @@
 use goat2_client_core::activity::{TaggedDeltaInput, TaggedSessionDeltaPacket};
 use goat2_client_core::cursor::utf16_len;
 use goat2_client_core::pipeline::StreamLifecycleAction;
+use goat2_client_core::rpc::MAX_RPC_FRAME_BYTES;
 
-use crate::rpc_ffi::FfiRpcInboundEvent;
+use crate::rpc_ffi::{FfiRpcError, FfiRpcInboundEvent};
 
 use super::super::pipeline::MegazordInner;
 use super::super::types::{FfiNativeClientError, FfiNativeIngestOutcome};
@@ -340,24 +341,8 @@ impl MegazordInner {
         socket_id: &str,
         attachment_epoch: u64,
     ) -> bool {
-        if environment_id.is_empty() || socket_id.is_empty() {
-            return true;
-        }
-        // R1 P2-3: Zero-allocation fast path via `RuntimeState::active_attachments`, falling back
-        // to `self.rpc.snapshot()` only on a cache miss (e.g. direct `rpc().attach_socket` calls).
-        if let Ok(guard) = self.lock_runtime()
-            && guard.is_attachment_cached_active(environment_id, socket_id, attachment_epoch)
-        {
-            return true;
-        }
-        match self.rpc.snapshot() {
-            Ok(snap) => snap.attached_sockets.iter().any(|s| {
-                s.environment_id == environment_id
-                    && s.socket_id == socket_id
-                    && s.attachment_epoch == attachment_epoch
-            }),
-            Err(_) => true,
-        }
+        self.rpc
+            .is_attachment_active(environment_id, socket_id, attachment_epoch)
     }
 
     pub(super) fn handle_rpc_ingress_peeked(
@@ -368,6 +353,18 @@ impl MegazordInner {
         raw_json: &str,
         peek: &PeekResult<'_>,
     ) -> Result<Option<(FfiNativeIngestOutcome, bool)>, FfiNativeClientError> {
+        // P1-6: Enforce bounded payload cap across all routes (`Skip`, `CursorOnly`, `FullFrame`,
+        // and non-object/invalid JSON) before any routing copy or parsing.
+        if raw_json.len() > MAX_RPC_FRAME_BYTES {
+            return Err(FfiNativeClientError::InvalidInput {
+                field: "raw_json".into(),
+                reason: format!(
+                    "frame payload of {} bytes exceeds limit of {MAX_RPC_FRAME_BYTES} bytes",
+                    raw_json.len()
+                ),
+            });
+        }
+
         let Some(envelope) = peek.envelope.as_ref() else {
             // Preserve exact stale-socket rejection even for non-object/invalid JSON frames.
             if !self.is_rpc_attachment_active(environment_id, socket_id, attachment_epoch) {
@@ -428,14 +425,29 @@ impl MegazordInner {
             RpcPeekRoute::FullFrame => raw_json.to_owned(),
         };
 
-        let Ok(event) = self.rpc.handle_ingress_frame(
-            environment_id.to_owned(),
-            socket_id.to_owned(),
-            attachment_epoch,
-            rpc_input,
-        ) else {
-            return Ok(None);
-        };
+        let event = self
+            .rpc
+            .handle_ingress_frame(
+                environment_id.to_owned(),
+                socket_id.to_owned(),
+                attachment_epoch,
+                rpc_input,
+            )
+            .map_err(|err| match err {
+                FfiRpcError::Poisoned => FfiNativeClientError::Poisoned,
+                FfiRpcError::PayloadTooLarge { bytes, limit } => {
+                    FfiNativeClientError::InvalidInput {
+                        field: "raw_json".into(),
+                        reason: format!(
+                            "frame payload of {bytes} bytes exceeds limit of {limit} bytes"
+                        ),
+                    }
+                }
+                other => FfiNativeClientError::SubsystemFailed {
+                    subsystem: "rpc".into(),
+                    reason: other.to_string(),
+                },
+            })?;
         match event {
             FfiRpcInboundEvent::IgnoredStaleSocket { .. } => {
                 self.metrics.inc_offscreen_suppressed();

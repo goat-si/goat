@@ -4,6 +4,7 @@ import "../i18n/groups/providers.ts";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
+import { shownQuotaWindows } from "@goat2/client/antigravity-quota";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -88,7 +89,7 @@ function AccountCard({ e, accounts, view, position, current, now, busy, actions 
   const isDefault = position === 1 && e.enabled;
   const credits = accountCredits(e);
   const resets = accountResetCredits(e);
-  const windows = e.usage && e.usage.status !== "unavailable" && Array.isArray(e.usage.windows) ? e.usage.windows : [];
+  const windows = e.usage && e.usage.status !== "unavailable" && Array.isArray(e.usage.windows) ? shownQuotaWindows(e.driver, e.usage.windows) : [];
   return (
     <li data-account-card={e.instanceId} data-current={current ? "" : undefined} data-paused={paused ? "" : undefined}>
       <div data-account-head="">

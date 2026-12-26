@@ -228,6 +228,10 @@
       "types": "./src/shared/String.ts",
       "import": "./src/shared/String.ts"
     },
+    "./antigravity-quota": {
+      "types": "./src/shared/antigravityQuota.ts",
+      "import": "./src/shared/antigravityQuota.ts"
+    },
     "./text-direction": {
       "types": "./src/shared/textDirection.ts",
       "import": "./src/shared/textDirection.ts"

@@ -3799,3 +3799,96 @@ async fn explicit_cli_role_conflict_never_falls_back_to_status_or_disk() {
         "expected fail-closed conflict refusal, got: {row:?}"
     );
 }
+
+#[test]
+fn ssh_host_alias_validation_rejects_at_sign_option_and_unicode_whitespace() {
+    for bad in [
+        "",
+        "-oProxyCommand=id",
+        "@host",
+        "user@-opt",
+        "user@",
+        "a@b@c",
+        " prod-box",
+        "prod-box ",
+        "\u{00a0}prod-box",
+        "prod\u{2003}box",
+        "prod\u{3000}box",
+        ".",
+        "..",
+        "host%n",
+    ] {
+        assert!(
+            !is_valid_ssh_host_alias(bad),
+            "is_valid_ssh_host_alias must reject {bad:?}"
+        );
+    }
+    for good in [
+        "prod-box",
+        "user@prod-box",
+        "10.0.0.1",
+        "[::1]",
+        "dev.host_1",
+    ] {
+        assert!(
+            is_valid_ssh_host_alias(good),
+            "is_valid_ssh_host_alias must accept {good:?}"
+        );
+    }
+}
+
+#[test]
+fn fleet_ssh_runtime_command_enforces_probe_floor_host_key_checking_and_env_scrub() {
+    let live = LiveFleetBackend::new("local", "0.1.0", None, Arc::new(Vec::new));
+    let remote = mk_target("peer", "user@peer-box", "Peer", false, &[]);
+    let cmd = live
+        .runtime_command(&remote, "echo ok")
+        .expect("valid remote ssh target");
+    let args: Vec<String> = cmd
+        .as_std()
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    for floor_arg in crate::ssh::host_key::PROBE_FLOOR {
+        assert!(
+            args.iter().any(|a| a == floor_arg),
+            "missing PROBE_FLOOR arg {floor_arg:?} in {args:?}"
+        );
+    }
+    for required in [
+        "StrictHostKeyChecking=yes",
+        "ControlMaster=no",
+        "PermitLocalCommand=no",
+        "ForwardAgent=no",
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+    ] {
+        assert!(
+            args.iter().any(|a| a == required),
+            "missing SSH hardening option {required:?} in {args:?}"
+        );
+    }
+    let envs: Vec<(String, Option<String>)> = cmd
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert!(
+        envs.iter()
+            .any(|(k, v)| k == "SSH_ASKPASS" && v.as_deref() == Some("")),
+        "SSH_ASKPASS must be cleared: {envs:?}"
+    );
+    assert!(
+        envs.iter()
+            .any(|(k, v)| k == "SSH_ASKPASS_REQUIRE" && v.as_deref() == Some("never")),
+        "SSH_ASKPASS_REQUIRE must be 'never': {envs:?}"
+    );
+
+    let bad = mk_target("bad", "user@-opt", "Bad", false, &[]);
+    assert!(live.runtime_command(&bad, "echo ok").is_err());
+}

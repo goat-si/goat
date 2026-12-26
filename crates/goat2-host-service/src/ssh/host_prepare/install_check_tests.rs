@@ -26,7 +26,7 @@ impl ScratchRemote {
         let root = tmp.path().to_path_buf();
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(root.join("stage")).unwrap();
+        std::fs::create_dir_all(root.join("goat2-prepare.test0001")).unwrap();
         Self {
             _tmp: tmp,
             root,
@@ -146,7 +146,10 @@ const PROBE_FRESH_MAC: &str = "OS=Darwin\nARCH=arm64\nBIN=\nVERSION=\nHEALTHY=no
 async fn an_installer_that_exits_0_without_installing_fails_at_install() {
     let remote = ScratchRemote::new();
     remote.answer(PROBE_FRESH_MAC);
-    remote.answer(&format!("{}\n", remote.root.join("stage").display()));
+    remote.answer(&format!(
+        "{}\n",
+        remote.root.join("goat2-prepare.test0001").display()
+    ));
     remote.run_next(); // the install command, for real
     remote.run_next(); // staging cleanup
     let installer = "#!/bin/sh\nmkdir -p \"$HOME/.local/share/goat2-host/versions\"\nprintf 'downloading\\n' >&2\nexit 0\n";
@@ -184,7 +187,10 @@ async fn an_installer_that_exits_0_without_installing_fails_at_install() {
 async fn an_installer_that_links_a_goat2_host_passes_the_install_check() {
     let remote = ScratchRemote::new();
     remote.answer(PROBE_FRESH_MAC);
-    remote.answer(&format!("{}\n", remote.root.join("stage").display()));
+    remote.answer(&format!(
+        "{}\n",
+        remote.root.join("goat2-prepare.test0001").display()
+    ));
     remote.run_next();
     remote.run_next();
     remote.answer("HTTP_STATUS=200\nVERSION={\"version\":\"0.6.0\"}\n");
@@ -219,7 +225,10 @@ printf '%s\n' '{SERVICE_RUNNING_CONFIRMATION}'
 async fn the_health_wait_stops_at_once_when_no_goat2_host_is_installed() {
     let remote = ScratchRemote::new();
     remote.answer(PROBE_FRESH_MAC);
-    remote.answer(&format!("{}\n", remote.root.join("stage").display()));
+    remote.answer(&format!(
+        "{}\n",
+        remote.root.join("goat2-prepare.test0001").display()
+    ));
     remote.answer(&format!("{SERVICE_RUNNING_CONFIRMATION}\n")); // install, scripted: its check is skipped
     remote.answer(""); // cleanup
     for _ in 0..400 {
@@ -304,7 +313,7 @@ async fn every_health_check_gets_a_budget_it_can_connect_in() {
         budgets: Mutex::new(Vec::new()),
         scripted: Mutex::new(VecDeque::from([
             PROBE_FRESH_MAC.to_owned(),
-            "/tmp/goat2-prepare.slow\n".to_owned(),
+            "/tmp/goat2-prepare.slow0001\n".to_owned(),
             format!("{SERVICE_RUNNING_CONFIRMATION}\n"),
             String::new(),
         ])),
@@ -447,7 +456,10 @@ async fn an_unset_port_admits_a_host_on_an_os_assigned_port() {
     std::fs::create_dir_all(remote.home.join(".goat2")).unwrap();
     std::fs::write(remote.home.join(".goat2/port"), host.port.to_string()).unwrap();
     remote.answer(PROBE_FRESH_LINUX);
-    remote.answer(&format!("{}\n", remote.root.join("stage").display()));
+    remote.answer(&format!(
+        "{}\n",
+        remote.root.join("goat2-prepare.test0001").display()
+    ));
     remote.run_next(); // the install, for real: it links the launcher
     remote.run_next(); // staging cleanup
     remote.run_next(); // the health wait, for real
@@ -509,7 +521,10 @@ async fn another_server_on_the_port_does_not_pass_for_the_host() {
     let launcher = "#!/bin/sh\ncase $1 in\n version) printf '{\"version\":\"0.6.0\"}\\n';;\n status) printf '{\"dataDir\":\"/home/u/.goat2\",\"pid\":4242,\"port\":39259,\"reason\":\"another server answers on the port\",\"running\":false,\"version\":\"0.6.0\"}\\n'; exit 1;;\nesac\n";
     install_launcher(&remote.home, launcher, 39259);
     remote.answer(PROBE_FRESH_LINUX);
-    remote.answer(&format!("{}\n", remote.root.join("stage").display()));
+    remote.answer(&format!(
+        "{}\n",
+        remote.root.join("goat2-prepare.test0001").display()
+    ));
     remote.answer(&format!("{SERVICE_RUNNING_CONFIRMATION}\n")); // install, scripted
     remote.answer(""); // cleanup
     for _ in 0..400 {

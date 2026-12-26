@@ -1,5 +1,19 @@
 use super::*;
 
+/// The entries an owner needs to keep answering, which say nothing about who votes. A Hub move is
+/// what a voter change can be for, so its entries wait for the change to end.
+fn during_voter_change(cmd: &Command) -> bool {
+    use crate::state::HubCommand;
+    match cmd {
+        Command::PoolBrainAcquire { .. } | Command::PoolBrainCheck { .. } => true,
+        Command::Hub { command } => matches!(
+            **command,
+            HubCommand::Dirty { .. } | HubCommand::Clean { .. }
+        ),
+        _ => false,
+    }
+}
+
 impl ControlNode {
     /// Proposes one command through the leader; returns the entry's log index and the state
     /// machine's answer. Tokens (fences, attempts, firings, generations) are in the answer: after
@@ -97,7 +111,8 @@ impl ControlNode {
         let version = cmd.entry_version();
         let _gate = if version > 1 {
             let gate = self.format_gate.lock().await;
-            self.format_ready(version).await?;
+            self.format_ready(version, during_voter_change(&cmd))
+                .await?;
             #[cfg(test)]
             self.gate_paused(GateStep::EntryChecked).await;
             Some(gate)

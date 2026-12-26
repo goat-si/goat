@@ -395,6 +395,8 @@ pub struct FfiWireInboxItem {
     pub allow_custom_answer: bool,
     pub handoff_target_kind: Option<String>,
     pub summary: String,
+    #[uniffi(default = false)]
+    pub exact: bool,
 }
 
 impl From<ProjectedInboxItem> for FfiWireInboxItem {
@@ -410,6 +412,7 @@ impl From<ProjectedInboxItem> for FfiWireInboxItem {
             allow_custom_answer: v.allow_custom_answer,
             handoff_target_kind: v.handoff_target_kind,
             summary: v.summary,
+            exact: v.exact,
         }
     }
 }

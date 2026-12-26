@@ -83,7 +83,8 @@ function app(server: Server, cacheDir: string, currentVersion: string, options: 
   const log: string[] = [];
   const adapter = createElectronUpdaterAdapter({
     currentVersion, cacheDir, feedBaseUrl: HOST, platform: "linux", arch: "x64", isPackaged: true, osVersion: null, fetch: server.fetch,
-    trustedPublicKeysPem: [PEM], requireSignature: true, log: (line) => log.push(line), ...options,
+    // Only the release holds the private half of the built-in ML-DSA-65 key, so tests opt in to a key of their own.
+    trustedPublicKeysPem: [PEM], mldsa65PublicKeyPem: null, requireSignature: true, log: (line) => log.push(line), ...options,
   });
   const update = async (): Promise<string> => {
     await adapter.checkForUpdates();
@@ -262,6 +263,16 @@ test("with an ML-DSA-65 key a present signature must verify, and a stable app re
       assert.equal(server.asked(file("1.2.0")), 0);
     });
   }
+});
+
+test("a stable app with the built-in ML-DSA-65 key refuses a delta manifest signed with Ed25519 alone", async () => {
+  await installed(async (server, cacheDir) => {
+    await publish(server, "1.2.0", "1.1.0");
+    // The key a packaged app uses when no caller names one (ElectronUpdaterAdapter).
+    const builtIn = app(server, cacheDir, "1.1.0", { mldsa65PublicKeyPem: RELEASE_MLDSA65_PUBLIC_KEY_PEM });
+    await assert.rejects(builtIn.update(), /no ML-DSA-65 signature/u);
+    assert.equal(server.asked(file("1.2.0")), 0);
+  });
 });
 
 function supportsMldsa(): boolean {

@@ -4,6 +4,7 @@
   "botChat.cancelEditing": "편집 취소",
   "botChat.questionClosed": "질문 종료됨",
   "botChat.readFailed": "이 대화를 불러오지 못했어요. {reason}",
+  "botChat.requestClosed": "요청 종료됨",
   "botChat.stopTurnFailed": "Codex 턴을 중지하지 못했어요.",
   "botChat.threadUpdate": "다른 스레드에서 업데이트 도착",
   "botChat.turnLostThread": "해당 Codex 턴이 더 이상 이 스레드를 제어하지 않아요.",

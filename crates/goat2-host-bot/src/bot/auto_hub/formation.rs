@@ -240,6 +240,13 @@ async fn current_rank(host: &Host, mesh: &Mesh, h: &HubState) -> Result<Rank> {
     }
 }
 
+fn refused(host: &Host) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+    let refused = &host.bot_services().auto_hub.refused;
+    refused
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(super) async fn accept(
     host: &Host,
     mesh: &Mesh,
@@ -274,7 +281,14 @@ pub(super) async fn accept(
             {
                 return Err("solo identity or history changed".into());
             }
-            let adopt = !h.pinned && rank > current_rank(host, mesh, &h).await?;
+            // A grant this record holds is finished whatever happened since: its answer may have
+            // been lost, and the bots here can have been used in the meantime. Staging compares the
+            // two histories again and keeps the newer one.
+            let granted = h
+                .grant
+                .as_ref()
+                .is_some_and(|g| g.machine == peer && h.reservations.get(peer) == Some(&g.node));
+            let adopt = granted || !h.pinned && rank > current_rank(host, mesh, &h).await?;
             if !h.reservations.contains_key(peer) {
                 propose(
                     &n,
@@ -291,6 +305,12 @@ pub(super) async fn accept(
                 .reservations
                 .get(peer)
                 .ok_or("reservation was not applied")?;
+            let mut refused = refused(host);
+            if adopt {
+                refused.remove(peer);
+            } else {
+                refused.insert(peer.to_owned());
+            }
             json(Invitation {
                 generation: h.generation,
                 node,
@@ -300,10 +320,15 @@ pub(super) async fn accept(
         }
         Request::Grant { grant, .. } => {
             let remote: Description = mesh.ask(host, peer, Request::Describe).await?;
+            let committed = h.grant.as_ref() == Some(&grant.grant);
+            if !committed && refused(host).contains(peer) {
+                return Err("adoption was refused".into());
+            }
             if remote.cluster != grant.source.id
                 || h.pinned
-                || remote.rank.ok_or("missing adoption activity")?
-                    <= current_rank(host, mesh, &h).await?
+                || !committed
+                    && remote.rank.ok_or("missing adoption activity")?
+                        <= current_rank(host, mesh, &h).await?
                 || grant.machine != peer
                 || h.reservations.get(peer) != Some(&grant.node)
             {
@@ -516,8 +541,8 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
             return Err("refusing to retire an established Fleet".into());
         }
         let rank = replacement::offered_rank(host, h.roster.clone()).await?;
-        let invite: Invitation = mesh
-            .ask(
+        let (invite, leader): (Invitation, _) = mesh
+            .ask_with_features(
                 host,
                 leader_id,
                 Request::Reserve {
@@ -583,8 +608,9 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
                 return Err("adoption proof mismatch".into());
             }
             transfer::verify_grant(host, &grant).await?;
-        } else if !fresh && !unsealed(host).await? {
-            // A changed rank cannot turn a lost Grant reply into a plain retirement.
+        } else if !fresh && !leader.adoption_receipt && !unsealed(host).await? {
+            // A changed rank cannot turn a lost Grant reply into a plain retirement. A newer
+            // leader would have asked for the adoption again if its record held the grant.
             return Err("Previous Hub adoption is unresolved".into());
         }
         let _exclusive = host.bot_services().pool_join.lock().await;

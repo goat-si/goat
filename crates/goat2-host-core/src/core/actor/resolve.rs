@@ -146,11 +146,14 @@ impl Actor {
         let linked_item = if let Some(inline) = request.item.as_deref() {
             Some(inline.clone())
         } else if let Some(item_id) = request.item_id.as_ref() {
-            if item_id.as_str().starts_with(SESSION_REQUEST_ITEM_PREFIX) {
-                // Runless SessionRequestOpened had its inline item stripped (>64 KB) or absent.
+            let cardless = self.cardless_session_requests.contains(&request.request_id);
+            if item_id.as_str().starts_with(SESSION_REQUEST_ITEM_PREFIX) && !cardless {
+                // A runless request whose card the host left out (>64 KB), or whose card the engine
+                // named but did not send: what it offered is not known.
                 return !is_grant;
             }
-            let is_synthetic_engine_item = item_id.as_str().starts_with("engine-request_");
+            let is_synthetic_engine_item =
+                cardless || item_id.as_str().starts_with("engine-request_");
             let Ok(lines) = self.host.inner.store.read_after(&self.id, 0) else {
                 return !is_grant;
             };

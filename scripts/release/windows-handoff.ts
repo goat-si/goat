@@ -60,6 +60,7 @@ const ATTEMPT = /^[1-9][0-9]{0,3}$/u;
 const REQUEST_ID = /^([1-9][0-9]{0,19})-([1-9][0-9]{0,3})$/u;
 const STABLE_VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u;
 const NIGHTLY_VERSION = /^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$/u;
+const NIGHTLY_TAG = /^goat2-v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-nightly\.(?:[0-9]{8}\.)?(?:0|[1-9][0-9]*)$/u;
 const RELEASE_TAG = /^goat2-(dryrun-)?v(.+)$/u;
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._()+ -]*$/u;
 const SLUG_OR_EMPTY = /^[a-z0-9-]*$/u;
@@ -74,6 +75,7 @@ export interface ReleaseBinding {
   readonly dryRun: boolean;
   readonly parentRunId: string;
   readonly requestId: string;
+  readonly promotedNightlyTag?: string;
 }
 
 export interface RawBinding {
@@ -84,6 +86,7 @@ export interface RawBinding {
   readonly dryRun: string;
   readonly parentRunId: string;
   readonly requestId: string;
+  readonly promotedNightlyTag?: string;
 }
 
 export interface HandoffFile {
@@ -160,6 +163,11 @@ export function parseBinding(raw: RawBinding): { binding?: ReleaseBinding & { re
   if (raw.channel !== "nightly" && raw.channel !== "stable") problems.push("channel is not nightly or stable: " + shown(raw.channel, /^[a-z]{1,16}$/u));
   else if (!versionMatchesChannel(raw.version, raw.channel)) problems.push("version is not a " + raw.channel + " version: " + shown(raw.version, /^[0-9a-z.-]{1,64}$/u));
   if (raw.dryRun !== "true" && raw.dryRun !== "false") problems.push("dry_run is not true or false: " + shown(raw.dryRun, /^[a-z]{1,8}$/u));
+  if (raw.promotedNightlyTag !== undefined && raw.promotedNightlyTag !== "") {
+    if (raw.channel !== "stable" || !NIGHTLY_TAG.test(raw.promotedNightlyTag)) {
+      problems.push("promoted Nightly tag is invalid for this request: " + shown(raw.promotedNightlyTag, NIGHTLY_TAG));
+    }
+  }
   const expectedTag = (raw.dryRun === "true" ? "goat2-dryrun-v" : "goat2-v") + raw.version;
   if (raw.tag !== expectedTag) problems.push("tag " + shown(raw.tag, /^goat2-[0-9a-z.-]{1,80}$/u) + " is not " + shown(expectedTag, /^goat2-[0-9a-z.-]{1,80}$/u) + " (the dryrun- prefix must match dry_run)");
   if (!RUN_ID.test(raw.parentRunId)) problems.push("parent run id is not a run id: " + shown(raw.parentRunId, RUN_ID));
@@ -176,6 +184,7 @@ export function parseBinding(raw: RawBinding): { binding?: ReleaseBinding & { re
       dryRun: raw.dryRun === "true",
       parentRunId: raw.parentRunId,
       requestId: raw.requestId,
+      ...(raw.promotedNightlyTag ? { promotedNightlyTag: raw.promotedNightlyTag } : {}),
       parentRunAttempt: request[2] as string,
     },
     problems,
@@ -301,6 +310,9 @@ export function checkRequestRecord(record: unknown, expected: RawBinding): strin
     parentRunId: parsed.binding.parentRunId,
     requestId: parsed.binding.requestId,
   };
+  if ((parsed.binding.promotedNightlyTag ?? "") !== (record["promotedNightlyTag"] ?? "")) {
+    problems.push("the release run's promoted Nightly tag does not match this Windows request");
+  }
   for (const [field, value] of Object.entries(want)) {
     if (record[field] !== value) problems.push("the release run asked for " + field + " " + shown(String(record[field]), /^[0-9A-Za-z.-]{1,80}$/u) + ", this run has " + String(value));
   }
@@ -610,6 +622,7 @@ function bindingFromEnv(env: Env, prefix = ""): RawBinding {
     dryRun: envOf(env, prefix + "DRY_RUN"),
     parentRunId: envOf(env, prefix + "PARENT_RUN_ID"),
     requestId: envOf(env, prefix + "REQUEST_ID"),
+    ...(envOf(env, prefix + "PROMOTED_NIGHTLY_TAG") ? { promotedNightlyTag: envOf(env, prefix + "PROMOTED_NIGHTLY_TAG") } : {}),
   };
 }
 
@@ -700,6 +713,7 @@ export async function runCli(argv: readonly string[], io: HandoffCliIo): Promise
         dry_run: String(r.dryRun),
         parent_run_id: r.parentRunId,
         request_id: r.requestId,
+        ...(r.promotedNightlyTag ? { promoted_nightly_tag: r.promotedNightlyTag } : {}),
         parent_run_attempt: r.parentRunAttempt,
       });
       io.write("Windows release request " + r.requestId + ": " + r.tag + " at " + r.sha + "\n");

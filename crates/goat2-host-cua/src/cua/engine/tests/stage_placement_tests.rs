@@ -178,8 +178,14 @@ async fn a_restore_during_a_placement_wins() {
     let gate = Arc::new(tokio::sync::Notify::new());
     let (rig, stage) = stage_rig(Some(gate.clone())).await;
     raise(&rig, "run-1").await.expect("raised");
-    let (placed, restored) = tokio::join!(rig.engine.stage_place(BESIDE_GOAT), async {
-        stage.reading.notified().await;
+    let mut placing = std::pin::pin!(rig.engine.stage_place(BESIDE_GOAT));
+    // A placement that ends before its first read never signals it: fail then, do not wait forever.
+    tokio::select! {
+        biased;
+        early = &mut placing => panic!("the placement ended before its first read: {early:?}"),
+        () = stage.reading.notified() => {}
+    }
+    let (placed, restored) = tokio::join!(placing, async {
         let (restored, ()) = tokio::join!(rig.engine.stage_restore(), async {
             tokio::task::yield_now().await;
             gate.notify_one();
@@ -196,7 +202,7 @@ async fn a_restore_during_a_placement_wins() {
 async fn turning_computer_use_off_puts_the_window_back_first() {
     let (rig, stage) = stage_rig(None).await;
     raise(&rig, "run-1").await.expect("raised");
-    rig.engine.stage_place(BESIDE_GOAT).await;
+    assert_eq!(rig.engine.stage_place(BESIDE_GOAT).await, StageAnswer::Placed { frame: BESIDE });
     rig.engine.stop_for_disabled().await;
     assert_eq!((stage.frame(), stage.held()), (HOME_FRAME, 0));
 }

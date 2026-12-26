@@ -23,7 +23,8 @@ async function mountDesktopCard(overrides: Record<string, unknown>) {
   const target = { kind: "app", label: "Notes" } as const;
   state.cards[id] = { ...thread_card__example, id, title: id, activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
   const call = item(id, "run", "call", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } });
-  state.threads[id] = { ...emptyThread(id, null), lines: [line(1, now, { type: "item.completed", runId: "run", engineLocator: null, item: call })], running: { current: { ...call, id: "current" } } };
+  // The thread on screen: its timeline subscribed to it.
+  state.threads[id] = { ...emptyThread(id, "s1"), caughtUp: true, lines: [line(1, now, { type: "item.completed", runId: "run", engineLocator: null, item: call })], running: { current: { ...call, id: "current" } } };
   let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
   const listeners = new Set<() => void>();
   const controlListeners = new Set<(control: { threadId: string; surface: string; controller: string }) => void>();

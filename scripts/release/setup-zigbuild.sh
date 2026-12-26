@@ -1,21 +1,52 @@
 #!/usr/bin/env bash
-# Installs pinned, SHA-256 checksum-verified Zig 0.17.1 and cargo-zigbuild v0.24.1 into a per-job
-# scratch directory (${RUNNER_TEMP:-/tmp}/goat2-zigbuild-tools) for Linux glibc 2.28 floor builds.
+# Installs pinned, SHA-256 checksum-verified Zig 0.17.1 and cargo-zigbuild v0.24.1 into a private
+# mode-0700 mktemp directory (never a predictable /tmp path) for Linux glibc 2.28 floor builds.
 # Never installs shared toolchains globally on the runner.
 set -euo pipefail
+umask 077
 
 ZIG_VERSION="0.17.1"
 CARGO_ZIGBUILD_VERSION="0.24.1"
-TOOLS_DIR="${RUNNER_TEMP:-/tmp}/goat2-zigbuild-tools"
-DOWNLOADS_DIR="$TOOLS_DIR/downloads"
-BIN_DIR="$TOOLS_DIR/bin"
-ZIG_DIR="$TOOLS_DIR/zig"
 
 os_name="$(uname -s)"
 if [ "$os_name" != "Linux" ]; then
   echo "setup-zigbuild: expected Linux host, got '$os_name'" >&2
   exit 1
 fi
+
+base_tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+while [ "$base_tmp" != "/" ] && [ "$base_tmp" != "${base_tmp%/}" ]; do
+  base_tmp="${base_tmp%/}"
+done
+if [ -z "$base_tmp" ] || [ ! -d "$base_tmp" ]; then
+  echo "setup-zigbuild: temp base directory does not exist: '$base_tmp'" >&2
+  exit 1
+fi
+
+TOOLS_DIR="$(mktemp -d "${base_tmp}/goat2-zigbuild-tools.XXXXXXXX")"
+if [ -L "$TOOLS_DIR" ] || [ ! -d "$TOOLS_DIR" ]; then
+  echo "setup-zigbuild: created tools dir is not a real directory: '$TOOLS_DIR'" >&2
+  exit 1
+fi
+chmod 0700 "$TOOLS_DIR"
+expected_uid="$(id -u)"
+actual_owner_mode="$(stat -c '%u %a' "$TOOLS_DIR")"
+if [ "$actual_owner_mode" != "${expected_uid} 700" ]; then
+  echo "setup-zigbuild: tools dir ownership/mode check failed ('$actual_owner_mode', expected '${expected_uid} 700')" >&2
+  rm -rf -- "$TOOLS_DIR"
+  exit 1
+fi
+
+DOWNLOADS_DIR="$TOOLS_DIR/downloads"
+BIN_DIR="$TOOLS_DIR/bin"
+ZIG_DIR="$TOOLS_DIR/zig"
+zig_extract=""
+czb_extract=""
+cleanup_extracts() {
+  [ -z "${zig_extract:-}" ] || rm -rf -- "$zig_extract"
+  [ -z "${czb_extract:-}" ] || rm -rf -- "$czb_extract"
+}
+trap cleanup_extracts EXIT
 
 arch="$(uname -m)"
 case "$arch" in
@@ -64,7 +95,7 @@ download_verified() {
     rm -f "$dest"
   fi
 
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 "$url" -o "$dest"
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-delay 2 "$url" -o "$dest"
   actual_sha="$(sha256_file "$dest")"
   if [ "$actual_sha" != "$expected_sha" ]; then
     echo "setup-zigbuild: SHA-256 mismatch for $url (expected $expected_sha, got $actual_sha)" >&2
@@ -84,7 +115,7 @@ czb_extract="$TOOLS_DIR/.cargo-zigbuild-extract"
 rm -rf "$ZIG_DIR" "$BIN_DIR" "$zig_extract" "$czb_extract"
 mkdir -p "$BIN_DIR" "$zig_extract" "$czb_extract"
 
-tar -xJf "$zig_archive" -C "$zig_extract"
+tar --no-same-owner --no-same-permissions -xJf "$zig_archive" -C "$zig_extract"
 if [ -x "$zig_extract/zig" ]; then
   mv "$zig_extract" "$ZIG_DIR"
 else
@@ -99,7 +130,7 @@ else
 fi
 chmod 0755 "$ZIG_DIR/zig"
 
-tar -xJf "$czb_archive" -C "$czb_extract"
+tar --no-same-owner --no-same-permissions -xJf "$czb_archive" -C "$czb_extract"
 czb_bin="$(find "$czb_extract" -maxdepth 3 -type f -name cargo-zigbuild -print -quit)"
 if [ -z "$czb_bin" ]; then
   echo "setup-zigbuild: extracted cargo-zigbuild archive does not contain cargo-zigbuild" >&2

@@ -214,6 +214,35 @@ fn goat7_sheet_activation_requires_valid_sheet_metadata_after_confirmed_effect()
 }
 
 #[test]
+fn a_confirmed_activation_without_a_code_stands_and_a_contradicted_one_does_not() {
+    use crate::cua::driver_outcome::sanitize_bring_to_front_envelope;
+    let downgraded = |reply: Value| {
+        let mut envelope = json!({"result": {"structuredContent": reply}});
+        let changed = sanitize_bring_to_front_envelope(&mut envelope, 42, 7);
+        let effect = &envelope["result"]["structuredContent"]["effect"];
+        assert_eq!(effect, if changed { "unverifiable" } else { "confirmed" });
+        changed
+    };
+    assert!(!downgraded(json!({"effect": "confirmed", "activated": true})));
+    assert!(!downgraded(
+        json!({"effect": "confirmed", "activated": true, "pid": 42, "window_id": 7})
+    ));
+    for contradicted in [
+        json!({"effect": "confirmed"}),
+        json!({"effect": "confirmed", "activated": false}),
+        json!({"effect": "confirmed", "activated": true, "pid": 43}),
+        json!({"effect": "confirmed", "activated": true, "window_id": 8}),
+        json!({"effect": "confirmed", "activated": true, "active_sheet": {"window_id": 99}}),
+        json!({"effect": "confirmed", "activated": true, "status": "failed"}),
+        json!({"effect": "confirmed", "activated": true, "code": null}),
+        json!({"effect": "confirmed", "activated": true, "code": 7}),
+        json!({"effect": "confirmed", "activated": true, "code": "bring_to_front_exact_window_unverified"}),
+    ] {
+        assert!(downgraded(contradicted.clone()), "{contradicted}");
+    }
+}
+
+#[test]
 fn goat7_sheet_metadata_is_found_in_driver_envelopes_for_lease_invalidation() {
     assert!(CuaAppEngine::result_names_sheet(&json!({
         "result": {"structuredContent": {"active_sheet": {"window_id": 99}}}

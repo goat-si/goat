@@ -606,21 +606,29 @@ async fn worker_run_cannot_offer_or_mint_always_allow_and_parent_cannot_answer()
         other => panic!("parent must not answer child grant request: {other:?}"),
     }
 
-    // Even if AcceptForSession is sent directly over WS for the worker's system-started run,
-    // it allows only that run and does NOT persist to a subsequent person-started run.
-    host.command(ClientFrame::ResolveRequest {
+    // AcceptForSession sent directly over WS was never offered on this card: it is refused, the
+    // request stays open and nothing is granted.
+    let answer = |key: &str, outcome: RequestOutcome| ClientFrame::ResolveRequest {
         machine: None,
         req_id: "r".into(),
-        client_request_id: "raw-always".into(),
+        client_request_id: key.into(),
         thread_id: child_id.clone(),
-        request_id: req_id.into(),
-        outcome: RequestOutcome::AcceptForSession,
+        request_id: req_id.clone().into(),
+        outcome,
         text: None,
         answers: None,
         option_id: None,
-    })
-    .await
-    .unwrap();
+    };
+    let refused = host
+        .command(answer("raw-always", RequestOutcome::AcceptForSession))
+        .await
+        .expect_err("a decision the card did not offer");
+    assert_eq!(refused.reason, "invalid_request");
+    assert_eq!(open_requests(&host, &child_id).len(), 1);
+    // Approve allows only this run and does not persist to a later person-started run.
+    host.command(answer("raw-once", RequestOutcome::Accept))
+        .await
+        .unwrap();
     assert!(
         host.require_grant(&child, Grant::TerminalRead, "terminal.read")
             .await

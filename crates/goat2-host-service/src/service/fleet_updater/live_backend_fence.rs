@@ -279,6 +279,92 @@ impl LiveFleetBackend {
             None => (path, None),
         })
     }
+
+    /// Builds a direct `ocx` command for a mutating local Home operation (`ocx link revoke`).
+    /// While the Vault fence is active, verifies `ocx` through `HostFence::unfenced_start` (failing
+    /// closed on refusal or `Ok(None)`), verifies OpenCodex settings (`~/.opencodex` and
+    /// `OPENCODEX_HOME` if set; failing closed if unknown or relative), replaces `PATH` with
+    /// `unchangeable_path()`, and strips code-injection env vars.
+    pub(super) async fn unfenced_ocx_command(
+        &self,
+        command: &str,
+        login_path: Option<&str>,
+    ) -> Result<Command, String> {
+        let Some(fence) = active() else {
+            let mut cmd =
+                crate::service::runtime_install_windows::native_command(Path::new(command));
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            if let Some(path) = login_path {
+                cmd.env("PATH", path);
+            }
+            if let Some(home) = &self.runtime_home {
+                cmd.env("HOME", home);
+            }
+            return Ok(cmd);
+        };
+        let settings = ocx_settings_paths(
+            self.home().as_deref(),
+            std::env::var_os("OPENCODEX_HOME").as_deref(),
+        )?;
+        let command_owned = command.to_owned();
+        let checked = off_the_runtime(move || {
+            let program = Path::new(&command_owned);
+            let start = fence
+                .unfenced_start(program, &[])
+                .map_err(std::io::Error::other)?
+                .ok_or_else(|| {
+                    std::io::Error::other(
+                        "ocx cannot be verified for unfenced execution while the Vault fence is on",
+                    )
+                })?;
+            check_settings(&*fence, &settings)?;
+            let safe_path = goat2_engine_api::vault_fence::program::unchangeable_path()
+                .ok_or_else(|| {
+                    std::io::Error::other(
+                        "no unchangeable PATH is available while the Vault fence is on",
+                    )
+                })?;
+            Ok((start, safe_path))
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        let (start, safe_path) = checked;
+        let mut cmd = crate::service::runtime_install_windows::native_command(&start.program);
+        cmd.args(&start.args)
+            .env("PATH", safe_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        goat2_host_kit::fenced_start::remove_code_variables(cmd.as_std_mut());
+        if let Some(home) = &self.runtime_home {
+            cmd.env("HOME", home);
+        }
+        Ok(cmd)
+    }
+}
+
+fn ocx_settings_paths(
+    home: Option<&Path>,
+    env_ocx_home: Option<&std::ffi::OsStr>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut settings: Vec<PathBuf> = settings_of_ocx(home).collect();
+    if let Some(ocx_home) = env_ocx_home.filter(|v| !v.is_empty()) {
+        let ocx_home = PathBuf::from(ocx_home);
+        if !ocx_home.is_absolute() {
+            return Err(
+                "OPENCODEX_HOME must be an absolute path while the Vault fence is on".to_owned(),
+            );
+        }
+        settings.push(ocx_home);
+    }
+    if settings.is_empty() {
+        return Err("OpenCodex home folder is unknown while the Vault fence is on".to_owned());
+    }
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -363,5 +449,23 @@ mod tests {
         assert_eq!(programs_of(&install), vec!["/usr/local/bin/ocx".to_owned()]);
         assert!(begin("opencodex", native_ocx.clone(), "/home/me/.opencodex").is_err());
         assert_eq!(begin("opencodex", native_ocx, "/elsewhere"), Ok(()));
+    }
+
+    #[test]
+    fn ocx_settings_paths_checks_opencodex_home_and_fails_closed_when_empty_or_relative() {
+        assert!(ocx_settings_paths(None, None).is_err());
+        assert!(ocx_settings_paths(Some(Path::new("/home/me")), Some("rel/ocx".as_ref())).is_err());
+        let paths = ocx_settings_paths(Some(Path::new("/home/me")), Some("/var/ocx-home".as_ref()))
+            .unwrap();
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/home/me/.opencodex"),
+                PathBuf::from("/var/ocx-home")
+            ]
+        );
+        let mut fence = FixedFence::new(FenceDecision::Plain);
+        fence.writable = PathBuf::from("/var/ocx-home");
+        assert!(check_settings(&fence, &paths).is_err());
     }
 }

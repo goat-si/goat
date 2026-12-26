@@ -32,6 +32,8 @@ export { handleChromiumSandboxStatus } from "./app/chromiumSandbox.ts";
 export { chromiumSandbox, createChromiumSandboxPageGate } from "./app/chromiumSandboxRuntime.ts";
 export { requestComputerUsePermissionPrompt } from "./permissions/requestPermissionPrompt.ts";
 export { installAppWindowContextMenu, installGuestContextMenu } from "./window/guestContextMenu.ts";
+export { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
+export { createIdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
 export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
 export { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
 export { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
