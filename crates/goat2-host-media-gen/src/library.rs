@@ -458,7 +458,11 @@ impl MediaLibrary {
         }
         let bytes = self.read_item(item)?;
         let img = crate::imaging::decode_image_bounded(&bytes).map_err(storage)?;
-        let alpha = img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p.0[3] != 255);
+        let alpha = img.color().has_alpha()
+            && match img.as_rgba8() {
+                Some(rgba) => rgba.pixels().any(|p| p.0[3] != 255),
+                None => img.to_rgba8().pixels().any(|p| p.0[3] != 255),
+            };
         let img = if img.width() > 640 || img.height() > 640 {
             img.thumbnail(640, 640)
         } else {

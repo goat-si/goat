@@ -490,6 +490,9 @@ fn make_crafted_png_ihdr_bomb(width: u32, height: u32) -> Vec<u8> {
     ihdr.extend_from_slice(&height.to_be_bytes());
     ihdr.extend_from_slice(&[8, 0, 0, 0, 0]); // 8-bit grayscale
     out.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+    // Include a minimal IDAT chunk so `PngDecoder::new` advances past header framing and
+    // exercises our explicit `Limits` / `MAX_DECODE_PIXELS` guards rather than `MissingImageData`.
+    out.extend_from_slice(&png_chunk(b"IDAT", &[0x78, 0x01]));
     out.extend_from_slice(&png_chunk(b"IEND", &[]));
     out
 }
@@ -527,11 +530,19 @@ fn imaging_rejects_oversized_dimension_and_pixel_bomb_images() {
     );
 
     // 16384x4096 8-bit grayscale = 64 MiB raw (< 128 MiB max_alloc), but 67 MP (> 32 MiP cap,
-    // which would expand to 256 MiB in RGBA8); must also be rejected before decoding.
+    // which would expand to 256 MiB in RGBA8); must fail specifically with LimitErrorKind::DimensionError
+    // BEFORE attempting to read IDAT.
     let gray_bomb = make_crafted_png_ihdr_bomb(16_384, 4_096);
+    let gray_err = imaging::decode_image_bounded(&gray_bomb).expect_err(
+        "pixel count above MAX_DECODE_PIXELS must be rejected even for 1-bpp grayscale",
+    );
     assert!(
-        imaging::decode_image_bounded(&gray_bomb).is_err(),
-        "pixel count above MAX_DECODE_PIXELS must be rejected even for 1-bpp grayscale"
+        matches!(
+            gray_err,
+            image::ImageError::Limits(ref l)
+                if l.kind() == image::error::LimitErrorKind::DimensionError
+        ),
+        "expected LimitErrorKind::DimensionError before IDAT decoding, got: {gray_err:?}"
     );
 }
 
