@@ -137,7 +137,7 @@ function artifactTurn(artifactId: string): ReplayScript["turns"][number] {
     match: "[seed:artifact]",
     steps: [
       tool("a1", "mcp__goat__goat_call", "other", { path: "artifact.create" }, JSON.stringify({ artifact: { artifactId, title, kind, latestVersion: 1 } })),
-      { text: [intro, "### 1. 통합 연구와 설계 아티팩트", "전체 답변, 통합 전략, 출처, 단계별 로드맵은 아래 아티팩트에서 바로 보실 수 있습니다. 문서에는 각 단계의 순서와 근거가 들어 있습니다.", link, "### 2. 스캐폴딩", rest].join("\n\n") },
+      { text: [intro, "### 1. 통합 연구와 설계 아티팩트", "전체 답변, 통합 전략, 출처, 단계별 로드맵은 아래 아티팩트에서 바로 보실 수 있습니다. 문서에는 각 단계의 순서와 근거, 확인 방법, 남은 위험과 다음에 결정할 일까지 차례대로 들어 있습니다.", link, "### 2. 스캐폴딩", rest].join("\n\n") },
     ],
   };
 }
