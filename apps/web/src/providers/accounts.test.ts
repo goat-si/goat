@@ -43,6 +43,8 @@ describe("the room left on an Antigravity account", () => {
     expect(accountRemaining(agy(FOUR.slice(2)), NOW)).toBeNull();
     const pastWeek = agyWindow("gemini-weekly", 14, { resetsAt: "2026-12-22T03:00:00.000Z" });
     expect(accountRemaining(agy([pastWeek, ...FOUR.slice(1)]), NOW)).toBeNull();
+    // Another Gemini week that still runs is the number, as a limit whose reset has passed holds nothing back.
+    expect(accountRemaining(agy([pastWeek, agyWindow("gemini-carbon-weekly", 10), ...FOUR.slice(1)]), NOW)).toBe(90);
   });
 
   it("decides whether a limited thread can move there by the windows that meter its model", () => {

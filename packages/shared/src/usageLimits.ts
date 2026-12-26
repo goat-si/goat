@@ -8,9 +8,9 @@ import {
 } from "./usageAccounts.ts";
 export { limitsNotice, routedThroughOpenCodex, localLimits } from "./usageAccounts.ts";
 export { collectProviderUsageLimits } from "./usageLimitReport.ts";
-export { instanceHubs, hubRoutes, antigravityWindowLimitsModel } from "./usageModelRouting.ts";
-import { shownQuotaWindows } from "@goat2/client/antigravity-quota";
-export { shownQuotaWindows };
+export { instanceHubs, hubRoutes } from "./usageModelRouting.ts";
+import { quotaWindowsForModel, shownQuotaWindows } from "@goat2/client/antigravity-quota";
+export { quotaWindowsForModel, shownQuotaWindows };
 import { providersWithLimits } from "./usageLimitCommands.ts";
 export {
   providersWithLimits,

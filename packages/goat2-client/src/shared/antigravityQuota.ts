@@ -39,15 +39,15 @@ function modelFamily(model: string | null) {
 }
 
 /** Each Antigravity quota blocks only the models it meters. An alias is held back by all of them. */
-export function antigravityWindowLimitsModel(window: Pick<QuotaWindow, "id">, model: string | null): boolean {
+function limitsModel(window: Pick<QuotaWindow, "id">, model: string | null): boolean {
   const family = modelFamily(model);
   return family === null || quotaFamily(window.id) === family;
 }
 
 /** The windows that can stop the model on an account. Gemini Argon and Carbon count against the other Gemini windows when
  * the account reports none of their own. */
-export function quotaWindowsForModel<W extends QuotaWindow>(driver: string, windows: readonly W[], model: string): readonly W[] {
+export function quotaWindowsForModel<W extends QuotaWindow>(driver: string, windows: readonly W[], model: string | null): readonly W[] {
   if (driver !== ANTIGRAVITY) return windows;
-  const own = windows.filter((window) => antigravityWindowLimitsModel(window, model));
+  const own = windows.filter((window) => limitsModel(window, model));
   return own.length > 0 || modelFamily(model) === "shared" ? own : windows.filter(isGemini);
 }

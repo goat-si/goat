@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { antigravityWindowLimitsModel, quotaWindowsForModel, shownQuotaWindows, summaryQuotaWindows } from "./antigravityQuota.ts";
+import { quotaWindowsForModel, shownQuotaWindows, summaryQuotaWindows } from "./antigravityQuota.ts";
 
 const w = (id: string, kind = id.endsWith("5h") ? "session" : "weekly", label = id) => ({ id, kind, label });
 const FOUR = [w("gemini-weekly"), w("gemini-5h"), w("3p-weekly"), w("3p-5h")];
@@ -22,7 +22,7 @@ describe("Antigravity quota windows", () => {
   });
 
   it("finds the windows that can stop a model", () => {
-    const forModel = (model: string, windows = FOUR) => ids(quotaWindowsForModel("antigravity", windows, model));
+    const forModel = (model: string | null, windows = FOUR) => ids(quotaWindowsForModel("antigravity", windows, model));
     expect(forModel("gemini-4-neon")).toEqual(["gemini-weekly", "gemini-5h"]);
     expect(forModel("ag/claude-opus-5-5")).toEqual(["3p-weekly", "3p-5h"]);
     expect(forModel("claude-opus-5-5", FOUR.slice(0, 2))).toEqual([]);
@@ -30,7 +30,7 @@ describe("Antigravity quota windows", () => {
     expect(forModel("gemini-4-carbon")).toEqual(["gemini-weekly", "gemini-5h"]);
     expect(forModel("gemini-4-carbon", [...FOUR, w("gemini-carbon-weekly")])).toEqual(["gemini-carbon-weekly"]);
     expect(quotaWindowsForModel("codex", FOUR, "gpt-6.1-sol")).toBe(FOUR);
-    expect(antigravityWindowLimitsModel(w("gemini-argon-weekly"), "gemini-4-neon")).toBe(false);
-    expect(antigravityWindowLimitsModel(w("3p-weekly"), null)).toBe(true);
+    expect(forModel("gemini-4-neon", [...FOUR, w("gemini-argon-weekly")])).toEqual(["gemini-weekly", "gemini-5h"]);
+    expect(forModel(null)).toEqual(ids(FOUR));
   });
 });

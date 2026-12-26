@@ -6,13 +6,13 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@goat2/contracts";
 import {
-  antigravityWindowLimitsModel,
   collectLimitAccounts,
   collectLimitPools,
   collectProviderUsageLimits,
   displayLimitWindows,
   hubRoutes,
   instanceHubs,
+  quotaWindowsForModel,
   shownQuotaWindows,
   type LimitPoolWindow,
 } from "@goat2/shared/usageLimits";
@@ -64,9 +64,7 @@ function hubPool(
             ...account,
             usageLimits: {
               ...account.usageLimits,
-              windows: account.usageLimits.windows.filter((window) =>
-                antigravityWindowLimitsModel(window, model),
-              ),
+              windows: quotaWindowsForModel(account.driver, account.usageLimits.windows, model),
             },
           }
         : account,

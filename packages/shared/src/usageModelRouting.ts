@@ -4,8 +4,6 @@ import type {
   UsageLimitSourceSnapshots,
 } from "@goat2/contracts";
 
-export { antigravityWindowLimitsModel } from "@goat2/client/antigravity-quota";
-
 export function instanceHubs(
   provider: ServerProvider,
   sources: UsageLimitSourceSnapshots,

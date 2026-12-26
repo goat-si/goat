@@ -15,8 +15,9 @@ read "4%" because its Claude and GPT week was nearly used up.
   label starts with "gemini".
 - **One number** (thread details pill, account pill and menu): the Gemini weekly window, the tightest one when there are several.
   Without a weekly window it is the tightest Gemini window. Without any Gemini window there is no number.
-- The weekly window is chosen before any reset time is read. The account number then drops a window whose reset has passed, as it
-  does for every driver, so it shows nothing and never the 5-hour number. The thread details pill shows a passed window with "reset
+- Which windows may give the number is decided before any reset time is read: the Gemini weeks when one is reported. The account
+  number then drops those whose reset has passed, as it does for every driver, and shows the tightest week that still runs. When
+  none runs it shows nothing, never the 5-hour number. The thread details pill shows a passed window with "reset
   now", as it does for every driver. Its summary is therefore missing only when the window list is empty.
 - **Whether an account can take work** is a separate question from the number shown. It reads the windows that meter the picked
   model, so a used up Gemini 5-hour window still stops a Gemini chat, and a used up Claude and GPT pool no longer stops one.
@@ -31,7 +32,7 @@ read "4%" because its Claude and GPT week was nearly used up.
 | # | Place | Role | Change |
 |---|---|---|---|
 | 1 | `crates/goat2-engine-acp/src/usage_antigravity.rs:241` | producer of the four windows | none, account health and routing need all four |
-| 2 | `packages/shared/src/usageModelRouting.ts:18-34` | which pool meters a model | moves to row 3, exported from here as before |
+| 2 | `packages/shared/src/usageModelRouting.ts:18-34` | which pool meters a model | moves to row 3 |
 | 3 | `packages/goat2-client/src/shared/antigravityQuota.ts` (new) | the rules above | `shownQuotaWindows`, `summaryQuotaWindows`, `quotaWindowsForModel`. It is in `@goat2/client` because the web seam may not import `@goat2/shared` in more files |
 | 4 | `apps/web/src/details/threadDetailsQuota.ts:65-90` | remote Pen 2 thread | shown windows, plus the summary window |
 | 5 | `apps/web/src/details/threadDetailsQuota.ts:101-137` | local thread | shown windows, plus the summary window |
@@ -70,9 +71,30 @@ Vitest for `apps/web`, `packages/shared` and `packages/usage-model`, the browser
 model picker, `cargo test -p goat2-client-core`, web typecheck, `pnpm check:ratchets`, `node scripts/check-discipline.ts`,
 `git diff --check`, a production web build and Light and Dark screenshots from it.
 
-## Out of scope
+## Verification
 
-- The Swift and Kotlin apps also parse some fleet usage rows on their own (`UsageLimitsPane.swift:573`,
+| Check | Result |
+|---|---|
+| New tests on the old code | failed as intended: account number 2 instead of 86, four windows instead of two, local and remote |
+| Vitest `apps/web` for providers, details, usage, agents, composer, components, fleet | 344 files, 2458 tests passed, with a 30 s limit per test |
+| Vitest `packages/shared` usage files, `packages/usage-model`, `packages/goat2-client` shared files | passed |
+| Browser tests of the two details popovers and the telemetry strip, in Chromium | 29 passed |
+| Playwright `usage.spec.ts` and `multi-account.spec.ts` | 16 passed |
+| `cargo test -p goat2-client-core` | passed |
+| Typecheck of `apps/web` and the three packages, discipline, parity, `git diff --check` | clean |
+| Production web build of the base and of this branch, same demo readings | pill `2% 5h` became `86% 7d`, account `2%` became `86%`, Light and Dark |
+
+These also fail on the base: the ratchet `host-core-src-lines` (88070 of 88000), `packages/shared` `threadFindText.test.ts`, and
+`staleReading.test.ts` at its 5 s limit (it passes with a longer one).
+
+NOT RUN: a live Antigravity account, a real Pen 2 peer, the packaged app, the native apps.
+
+## Open gaps
+
+- The Swift and Kotlin apps also parse some usage rows on their own (`UsageLimitsPane.swift:573`,
   `LiveGoatCoreClient+Usage.swift:740`, `LiveGoatCoreClientUsageAndCatalog.kt:421`, `SettingsLiveSubscriptions.kt:237`).
-  Those paths do not go through the shared Rust code and still list both pools.
-- Usage answers for agents (MCP) keep every window.
+  Those paths do not go through the shared Rust code and still list both pools. Next step: the same filter in each, with
+  screenshots from a device.
+- `limitBoard` (`packages/shared/src/usageLimitsBoard.ts:112`) still judges an account by every window. Only a test mounts the view
+  that uses it.
+- Usage answers for agents (MCP) keep every window on purpose.
