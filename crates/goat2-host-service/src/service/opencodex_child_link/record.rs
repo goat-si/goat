@@ -141,11 +141,10 @@ pub(super) fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     fn sample_record() -> Record {
         Record::new(
             LinkOwner {
@@ -159,7 +158,6 @@ mod tests {
         )
     }
 
-    #[cfg(unix)]
     #[test]
     fn save_and_load_use_atomic_0600_and_refuse_symlinks_and_oversized_files() {
         use std::os::unix::fs::{PermissionsExt, symlink};
