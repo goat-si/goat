@@ -142,6 +142,14 @@ class BotDecisionNoteTest {
     }
 
     @Test
+    fun anExpiredQuestionSaysSoOnce() {
+        asks(track)
+        resolved("expired")
+        told(expired)
+        chat { assertNoEnvelope(); assertNoLine(); assertLine("Withdrawn") }
+    }
+
+    @Test
     fun withoutItsQuestionAnExpiredOneIsClosed() {
         told(expired)
         chat { assertNoEnvelope(); assertLine("Question closed") }

@@ -39,9 +39,11 @@ The filter button and its two submenu rows had English names for TalkBack in eve
 
 ## Checks
 
-- `BotDecisionNoteTest` has 16 cases with the texts of the computer, also "Answer: Canary" with "- note: …" from `fix/host-answer-without-questions`.
-  15 failed before the change. The other one guards a person's own copy. `SettingsScopeSpokenNameTest` failed before its change.
-- Full Android unit suite on 72871a1e981: 5942 tests, 0 failures, 30 skipped. Only this file came after it.
+- `BotDecisionNoteTest` has 17 cases with the texts of the computer, also "Answer: Canary" with "- note: …" from `fix/host-answer-without-questions`.
+  Of the first 16, 15 failed before the change. The other one guards a person's own copy. The 17th, an expired question whose card is in the chat,
+  came later and fails when the rule for closed questions is taken out. `SettingsScopeSpokenNameTest` failed before its change.
+- Full Android unit suite on 72871a1e981: 6669 tests, 0 failures, 31 skipped. That is 5942 in `testPreviewDebugUnitTest` (30 skipped) and 727 in
+  `testPreviewDebugComposeUnitTest` (1 skipped). After it came only this file and the 17th case, which was run with its class.
 - `pnpm check:parity` and `pnpm check:ratchets` pass.
 - Emulator with a scratch host, the same log before and after: an option with a value, and a withdrawn question, English light and Korean dark. With the
   new app also own words, a decision by option, and the name of the filter button in Korean.
