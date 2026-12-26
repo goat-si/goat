@@ -33,6 +33,21 @@ final class LinkIconTextAttachment: NSTextAttachment {
 }
 
 #if canImport(UIKit)
+extension LinkIconTextAttachment {
+    /// What the words of a link without a menu of its own offer, for the icon in front of them: a web page or an artifact.
+    @MainActor
+    static func menu(for url: URL, open: @escaping (URL) -> Void, perform: @escaping (ThreadFeedLinkMenu.Action) -> Void) -> UIMenu {
+        let isWeb = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        let symbol = isWeb ? "safari" : GoatArtifactLink.chipSymbol(href: url.absoluteString)
+        return UIMenu(title: url.absoluteString, children: [
+            UIAction(title: GoatL10n.string(.actionOpen), image: UIImage(systemName: symbol)) { _ in open(url) },
+            UIAction(title: GoatL10n.sourceText("Copy link"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                perform(.copyLink(url.absoluteString))
+            },
+        ])
+    }
+}
+
 extension UITextItem {
     /// The link of the words or of the icon that was touched.
     var linkedURL: URL? {

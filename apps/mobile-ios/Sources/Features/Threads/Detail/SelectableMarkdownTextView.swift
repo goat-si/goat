@@ -390,7 +390,9 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             guard let url = textItem.linkedURL else { return nil }
             guard let menu = menusByKey[url.absoluteString] else {
                 // UIKit's own menu for an icon is about the image.
-                if textItem.isLinkIcon { return UITextItem.MenuConfiguration(menu: webLinkMenu(for: url)) }
+                if textItem.isLinkIcon {
+                    return UITextItem.MenuConfiguration(menu: LinkIconTextAttachment.menu(for: url, open: onOpenURL, perform: onPerformMenuAction))
+                }
                 // Keep native iOS "Open Link / Copy Link" context menu for standard web links.
                 return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
@@ -401,20 +403,6 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
                 }
             }
             return UITextItem.MenuConfiguration(menu: UIMenu(title: menu.title, children: actions))
-        }
-
-        /// What the words of a link without a menu of its own offer, for the icon in front of them: a web page or an artifact.
-        private func webLinkMenu(for url: URL) -> UIMenu {
-            let open = onOpenURL, perform = onPerformMenuAction
-            let isWeb = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
-            return UIMenu(title: url.absoluteString, children: [
-                UIAction(title: GoatL10n.string(.actionOpen), image: UIImage(systemName: isWeb ? "safari" : GoatArtifactLink.chipSymbol(href: url.absoluteString))) { _ in
-                    open(url)
-                },
-                UIAction(title: GoatL10n.sourceText("Copy link"), image: UIImage(systemName: "doc.on.doc")) { _ in
-                    perform(.copyLink(url.absoluteString))
-                },
-            ])
         }
     }
 }
