@@ -38,74 +38,39 @@ use goat2_host_peer::pen_retry::{RETRY, RaftReconnectBackoff, Reopens, next_rest
 /// and sent nothing): past it the run ends and every stream closes, so a member removed meanwhile keeps no access.
 pub(crate) const SNAPSHOT_STALE_LIMIT: Duration = Duration::from_secs(15);
 
-fn default_push_relay_url(data_dir: &Path) -> Option<String> {
-    let node = pen_node(data_dir);
-    let ch = if node.channel == goat2_mesh::pen::PenChannel::Dev {
-        "dev"
-    } else {
-        "release"
-    };
-    let allowed = goat2_host_mesh::phones::allowed_relays(node.channel);
-    goat2_host_core::push::config::default_pen_push_relay(&node.dir, &allowed, ch)
+use goat2_host_core::push::{config as push_cfg, credentials as push_creds};
+use goat2_host_ports::push::doorbell::{CredentialSource, Relay as PushRelay};
+
+fn push_ctx(data_dir: &Path) -> push_cfg::PenPushContext {
+    let n = pen_node(data_dir);
+    let relays = goat2_host_mesh::phones::allowed_relays(n.channel);
+    push_cfg::PenPushContext::new(
+        data_dir,
+        n.dir,
+        relays,
+        n.channel == goat2_mesh::pen::PenChannel::Dev,
+    )
 }
 
-/// Resolves push relay config from `GOAT2_PUSH_RELAY_URL`, `push-relay.json`, or channel default.
-pub fn push_relay_config(
-    data_dir: &Path,
-    allow_default: bool,
-) -> Option<goat2_host_core::push::config::PushRelayConfig> {
-    goat2_host_core::push::config::PushRelayConfig::load_with_default(data_dir, || {
-        allow_default.then(|| default_push_relay_url(data_dir))?
-    })
-}
-
-struct GuardedPenCreds(PathBuf, bool, String, Option<String>);
-
-impl goat2_host_ports::push::doorbell::CredentialSource for GuardedPenCreds {
-    fn load(
-        &self,
-    ) -> Result<
-        goat2_host_core::push::credentials::PushCredentials,
-        goat2_host_core::push::credentials::CredError,
-    > {
-        let pen_home = pen_node(&self.0).dir;
-        goat2_host_core::push::config::PushRelayConfig::load_guarded_credentials(
-            &self.0,
-            &pen_home,
-            &self.2,
-            self.3.as_deref(),
-            || self.1.then(|| default_push_relay_url(&self.0))?,
-        )
+struct GuardedPenCreds(push_cfg::GuardedPenCredentials);
+impl CredentialSource for GuardedPenCreds {
+    fn load(&self) -> Result<push_creds::PushCredentials, push_creds::CredError> {
+        self.0.load()
     }
 }
 
 /// Doorbell push relay route for `server.rs` (default relay enabled only for real hosts).
-pub fn push_relay_for_server(
-    data_dir: &Path,
-    allow_default: bool,
-) -> Option<goat2_host_ports::push::doorbell::Relay> {
-    let cfg = push_relay_config(data_dir, allow_default)?;
-    let creds = Arc::new(GuardedPenCreds(
-        data_dir.to_path_buf(),
-        allow_default,
-        cfg.base_url.clone(),
-        cfg.account_override.clone(),
-    ));
-    Some(goat2_host_ports::push::doorbell::Relay { cfg, creds })
+pub fn push_relay_for_server(data_dir: &Path, allow_default: bool) -> Option<PushRelay> {
+    let (cfg, creds) = push_ctx(data_dir).relay_and_creds(allow_default)?;
+    Some(PushRelay {
+        cfg,
+        creds: Arc::new(GuardedPenCreds(creds)),
+    })
 }
 
 /// Where this machine's phones send push requests: resolved relay and this node's entitlement account.
 pub fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
-    let cfg = push_relay_config(data_dir, true)?;
-    let creds = goat2_host_core::push::credentials::load(
-        &pen_node(data_dir).dir,
-        cfg.account_override.as_deref(),
-    )
-    .ok()?;
-    Some(goat2_contracts::PhonePushTarget {
-        base_url: cfg.base_url,
-        account_id: creds.account_id,
-    })
+    push_ctx(data_dir).push_target()
 }
 
 /// The Pen service name for the replicated Raft control plane (`goat2-raft`).

@@ -260,6 +260,123 @@ pub fn default_pen_push_relay(
         .flatten()
 }
 
+/// Resolves push relay config from `GOAT2_PUSH_RELAY_URL`, `push-relay.json`, or channel default.
+pub fn push_relay_config(
+    data_dir: &Path,
+    pen_home: &Path,
+    allowed_relays: &[String],
+    expected_channel: &str,
+    allow_default: bool,
+) -> Option<PushRelayConfig> {
+    PushRelayConfig::load_with_default(data_dir, || {
+        allow_default.then(|| default_pen_push_relay(pen_home, allowed_relays, expected_channel))?
+    })
+}
+
+/// Where a machine's phones send push requests: resolved push relay and node entitlement account.
+pub fn push_target(
+    data_dir: &Path,
+    pen_home: &Path,
+    allowed_relays: &[String],
+    expected_channel: &str,
+) -> Option<goat2_contracts::PhonePushTarget> {
+    let cfg = push_relay_config(data_dir, pen_home, allowed_relays, expected_channel, true)?;
+    let creds = super::credentials::load(pen_home, cfg.account_override.as_deref()).ok()?;
+    Some(goat2_contracts::PhonePushTarget {
+        base_url: cfg.base_url,
+        account_id: creds.account_id,
+    })
+}
+
+/// Host Pen push context: resolves default relay config, phone target, and guarded credentials.
+pub struct PenPushContext {
+    data_dir: std::path::PathBuf,
+    pen_home: std::path::PathBuf,
+    allowed_relays: Vec<String>,
+    expected_channel: &'static str,
+}
+
+impl PenPushContext {
+    pub fn new(
+        data_dir: &Path,
+        pen_home: std::path::PathBuf,
+        allowed_relays: Vec<String>,
+        is_dev: bool,
+    ) -> Self {
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            pen_home,
+            allowed_relays,
+            expected_channel: if is_dev { "dev" } else { "release" },
+        }
+    }
+
+    pub fn push_target(&self) -> Option<goat2_contracts::PhonePushTarget> {
+        push_target(
+            &self.data_dir,
+            &self.pen_home,
+            &self.allowed_relays,
+            self.expected_channel,
+        )
+    }
+
+    pub fn relay_and_creds(
+        self,
+        allow_default: bool,
+    ) -> Option<(PushRelayConfig, GuardedPenCredentials)> {
+        let cfg = push_relay_config(
+            &self.data_dir,
+            &self.pen_home,
+            &self.allowed_relays,
+            self.expected_channel,
+            allow_default,
+        )?;
+        let creds = GuardedPenCredentials {
+            data_dir: self.data_dir,
+            pen_home: self.pen_home,
+            allowed_relays: self.allowed_relays,
+            expected_channel: self.expected_channel,
+            allow_default,
+            base_url: cfg.base_url.clone(),
+            account_override: cfg.account_override.clone(),
+        };
+        Some((cfg, creds))
+    }
+}
+
+/// Runtime-revalidating Pen credential loader for the Doorbell push relay route.
+pub struct GuardedPenCredentials {
+    data_dir: std::path::PathBuf,
+    pen_home: std::path::PathBuf,
+    allowed_relays: Vec<String>,
+    expected_channel: &'static str,
+    allow_default: bool,
+    base_url: String,
+    account_override: Option<String>,
+}
+
+impl GuardedPenCredentials {
+    pub fn load(
+        &self,
+    ) -> Result<super::credentials::PushCredentials, super::credentials::CredError> {
+        PushRelayConfig::load_guarded_credentials(
+            &self.data_dir,
+            &self.pen_home,
+            &self.base_url,
+            self.account_override.as_deref(),
+            || {
+                self.allow_default.then(|| {
+                    default_pen_push_relay(
+                        &self.pen_home,
+                        &self.allowed_relays,
+                        self.expected_channel,
+                    )
+                })?
+            },
+        )
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PenConfig {
