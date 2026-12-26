@@ -346,6 +346,49 @@ it("replaces the version of another device only after Keep mine", async () => {
   expect(onHost()).toContain("First line");
 });
 
+it("only creates a deleted file with Keep mine, and shows the text of one that was written again", async () => {
+  const { container, answer, memory } = await savedAndBack();
+  const command = (frame: object) => memory!.handleCommand(frame as never) as { value?: { memoryFile?: { content: string } } };
+  const onHost = () => command({ type: "memory_read_file", path: "USER.md" }).value?.memoryFile?.content;
+  command({ type: "memory_remove_file", path: "USER.md" });
+  await answer();
+  await waitForCondition(() => expect(container.textContent).toContain("Deleted on another device"));
+  command({ type: "memory_write_file", path: "USER.md", content: "# From an agent" });
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  await waitForCondition(() => expect(container.textContent).toContain("Changed on another device"));
+  expect(onHost()).toBe("# From an agent");
+  expect(getEditorMarkdown(container)).toContain("First line");
+  // Without a new file it is made again.
+  command({ type: "memory_remove_file", path: "USER.md" });
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  await waitForCondition(() => expect(container.textContent).toContain("Deleted on another device"));
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+  expect(onHost()).toContain("First line");
+});
+
+it("never replaces a newer Keep mine on a deleted file with the first one that arrives late", async () => {
+  const { container, answer, memory } = await savedAndBack();
+  const handle = memory!.handleCommand.bind(memory);
+  handle({ type: "memory_remove_file", path: "USER.md" } as never);
+  await answer();
+  await waitForCondition(() => expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull());
+  let late: (() => void) | null = null;
+  const lost = vi.spyOn(memory!, "handleCommand").mockImplementation((frame) => {
+    if (frame.type !== "memory_write_file") return handle(frame);
+    late = () => { handle(frame); };
+    return { type: "command_result", ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet.", retryable: false } } as never;
+  });
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  await waitForCondition(() => expect(container.textContent).toContain("No answer from the host yet"));
+  lost.mockImplementation(handle);
+  await write(container, "Second line");
+  await saveAndClose(container);
+  late!();
+  const read = handle({ type: "memory_read_file", path: "USER.md" } as never) as unknown as { value: { memoryFile: { content: string } } };
+  expect(read.value.memoryFile.content).toContain("Second line");
+});
+
 it("says that the text waits for another Done when an earlier save had arrived without an answer", async () => {
   const { container, answer, memory } = await savedAndBack();
   const handle = memory!.handleCommand.bind(memory);

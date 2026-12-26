@@ -812,10 +812,9 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                 }}
                 onKeepMine={(content) => {
                   if (!activeFile || !editConflict) return;
-                  const nextBase =
-                    editConflict.currentRevision.length > 0 ? editConflict.currentRevision : undefined;
-                  fileEdit.rebase(nextBase ?? null);
-                  submitFileWrite(activeFile.path, nextBase, content);
+                  // A deleted file has the empty revision: the host then only creates it, and never replaces a new one.
+                  fileEdit.rebase(editConflict.currentRevision);
+                  submitFileWrite(activeFile.path, editConflict.currentRevision, content);
                 }}
                 onDismissShrinkPrompt={fileEdit.dismissShrink}
                 onRetryFiles={() => setFilesReloadNonce((n) => n + 1)}

@@ -8,8 +8,9 @@ import { HostProvider } from "../../host/HostProvider.tsx";
 import type { MemoryFileDocument } from "../../host/memory.ts";
 import { memoryStorage } from "../../host/outbox.ts";
 import { OfflineTransport } from "../../host/transport.ts";
-import { keptStoreOf } from "../../ui-state/keptText.ts";
-import { memoryPlaces } from "./memorySaves.ts";
+import { joinKept, leftOfKept } from "../../ui-state/joinKept.ts";
+import { createKeptStore, keptStoreOf } from "../../ui-state/keptText.ts";
+import { memoryPlaces, memorySaves } from "./memorySaves.ts";
 import { useMemoryFileEdit } from "./useMemoryFileEdit.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -24,11 +25,13 @@ const open = (node: string | null = null, path = "USER.md") => act(async () => r
 /** One file on a host that names a text by its content, as the real one does, and takes a save only on the text it holds. */
 interface Sent { readonly text: string; readonly base: string | undefined; outcome?: Outcome; readonly answer: (outcome: Outcome) => void }
 let host: { text: string; sent: Sent[] };
-const rev = (text: string) => "rev:" + text;
+/** A deleted file is the empty text here, and has the empty revision. */
+const rev = (text: string) => (text === "" ? "" : "rev:" + text);
 const fileOf = (text: string) => ({ path: "USER.md", content: text, revision: rev(text) }) as MemoryFileDocument;
 /** The host runs the save. */
 const run = (save: Sent) => {
-  if (save.base !== rev(host.text)) save.outcome = { ok: true, value: { status: "conflict", currentRevision: rev(host.text), currentContent: host.text } };
+  // Without a base the host replaces whatever is there.
+  if (save.base !== undefined && save.base !== rev(host.text)) save.outcome = { ok: true, value: { status: "conflict", currentRevision: rev(host.text), currentContent: host.text } };
   else {
     host.text = save.text;
     save.outcome = { ok: true, value: { status: "ok", edit: { revision: rev(save.text) } as never } };
@@ -58,6 +61,12 @@ beforeEach(async () => {
   await open();
 });
 afterEach(() => { act(() => root.unmount()); client.close(); });
+
+const keepMine = async () => {
+  const { currentRevision } = edit.problem.conflict!;
+  await act(async () => edit.rebase(currentRevision));
+  await save();
+};
 
 /** An edit whose save is on its way while the page was left and opened again. */
 const savedAndBack = async () => {
@@ -274,12 +283,10 @@ it("offers Done again when it was Keep mine whose answer was lost", async () => 
   host.text = "A foreign";
   run(host.sent[0]!);
   await answer(host.sent[0]!);
-  await act(async () => edit.rebase("rev:A foreign"));
-  await save();
+  await keepMine();
   run(host.sent[1]!);
   await answer(host.sent[1]!, LOST);
   await write("A one two");
-  await act(async () => edit.rebase("rev:A foreign"));
   await save();
   run(host.sent[2]!);
   await answer(host.sent[2]!);
@@ -400,14 +407,162 @@ it("takes a conflict with the very text it sent as saved", async () => {
   expect(edit).toMatchObject({ editing: false, notSaved: [] });
 });
 
+it("never replaces a file that was written again after Keep mine on a deleted one", async () => {
+  await savedAndBack();
+  host.text = "";
+  run(host.sent[0]!);
+  await answer(host.sent[0]!);
+  expect(edit.problem.conflict).toEqual({ currentRevision: "", currentContent: "" });
+  host.text = "From an agent";
+  await keepMine();
+  run(host.sent[1]!);
+  await answer(host.sent[1]!);
+  expect(host.text).toBe("From an agent");
+  expect(edit).toMatchObject({ edit: { text: "A one" }, problem: { conflict: { currentContent: "From an agent" } } });
+});
+
+it("never replaces a newer Keep mine with an earlier one that arrives late", async () => {
+  await savedAndBack();
+  host.text = "";
+  run(host.sent[0]!);
+  await answer(host.sent[0]!);
+  await keepMine();
+  await answer(host.sent[1]!, LOST);
+  await write("A one two");
+  await save();
+  run(host.sent[2]!);
+  await answer(host.sent[2]!);
+  run(host.sent[1]!);
+  expect(host.text).toBe("A one two");
+  expect(edit.editing).toBe(false);
+});
+
+it("asks about a deleted file also when the text is empty", async () => {
+  await openEditor();
+  await write("");
+  await save();
+  host.text = "";
+  await answer(host.sent[0]!, LOST);
+  await save();
+  run(host.sent[1]!);
+  await answer(host.sent[1]!);
+  expect(edit).toMatchObject({ editing: true, problem: { waited: false, conflict: { currentRevision: "" } } });
+  // The same without a save before it whose answer was lost.
+  await cancel();
+  host.text = "A";
+  await openEditor();
+  await write("");
+  await save();
+  host.text = "";
+  run(host.sent[2]!);
+  await answer(host.sent[2]!);
+  expect(edit.problem.conflict).toEqual({ currentRevision: "", currentContent: "" });
+});
+
+it("takes back what it said about unsaved text when nothing is left to save", async () => {
+  // Another edit waited, and its change is taken back.
+  await savedAndBack();
+  await cancel();
+  await openEditor();
+  await write("A two");
+  await save();
+  await answer(host.sent[0]!, LOST);
+  expect(edit).toMatchObject({ problem: { waited: true }, notSaved: ["USER.md"] });
+  await write("A");
+  expect(edit).toMatchObject({ editing: true, edit: undefined, problem: { waited: false }, notSaved: [] });
+});
+
+it.each(["before", "after"])("has nothing left to save when the text is typed back to an arrived save %s the answer", async (when) => {
+  await savedAndBack();
+  run(host.sent[0]!);
+  await answer(host.sent[0]!, LOST);
+  await write("A one two");
+  await save();
+  await open();
+  if (when === "before") await write("A one");
+  run(host.sent[1]!);
+  await answer(host.sent[1]!);
+  if (when === "after") {
+    expect(edit).toMatchObject({ problem: { waited: true }, notSaved: ["USER.md"] });
+    await write("A one");
+  }
+  expect(edit).toMatchObject({ edit: undefined, problem: { waited: false }, notSaved: [] });
+  expect(host).toMatchObject({ text: "A one", sent: { length: 2 } });
+});
+
+it("still says that another device saved when the change is taken back", async () => {
+  await savedAndBack();
+  host.text = "A foreign";
+  run(host.sent[0]!);
+  await answer(host.sent[0]!);
+  await write("A");
+  expect(edit).toMatchObject({ editing: true, edit: undefined, problem: { conflict: { currentContent: "A foreign" } } });
+});
+
+it("says why a save failed in an editor without a change of its own", async () => {
+  await openEditor();
+  await save();
+  await answer(host.sent[0]!, FULL);
+  expect(edit).toMatchObject({ editing: true, edit: undefined, saving: false, problem: { error: "Memory is full." } });
+});
+
+it("offers no choice about a conflict any more while Keep mine is on its way", async () => {
+  await savedAndBack();
+  host.text = "A foreign";
+  run(host.sent[0]!);
+  await answer(host.sent[0]!);
+  await keepMine();
+  await open();
+  expect(edit).toMatchObject({ edit: { text: "A one" }, problem: { conflict: null } });
+  // Without an answer Done sends it again, on the version the person saw.
+  await answer(host.sent[1]!, LOST);
+  await save();
+  expect(host.sent[2]).toMatchObject({ text: "A one", base: "rev:A foreign" });
+});
+
+it("forgets an unanswered save once a later one succeeded", async () => {
+  await savedAndBack();
+  await answer(host.sent[0]!, LOST);
+  await write("A one two");
+  await save();
+  await open();
+  await write("A one two three");
+  run(host.sent[1]!);
+  await answer(host.sent[1]!);
+  expect(edit.edit?.text).toBe("A one two three");
+  await write("A one two");
+  expect(edit).toMatchObject({ editing: true, edit: undefined });
+});
+
+it("leaves the save of another client alone when an earlier one ends", async () => {
+  // The same person's text moves to the next client while both still save this file.
+  const later = createKeptStore<unknown>(), first = createKeptStore<unknown>();
+  const sent: Array<{ text: string; base: string | undefined; answer: (outcome: Outcome) => void }> = [];
+  const ask = (store: typeof later, saved: string) => memorySaves(store, null, "USER.md").request({
+    editId: 1, text: saved, baseRevision: "rev:A", page: 1, saved: () => {},
+    send: (base) => new Promise<Outcome>((resolve) => sent.push({ text: saved, base, answer: resolve })),
+  });
+  ask(later, "A one");
+  ask(first, "A two");
+  first.moveTo(later, joinKept, leftOfKept);
+  ask(later, "A two three");
+  const ok = (saved: string): Outcome => ({ ok: true, value: { status: "ok", edit: { revision: rev(saved) } as never } });
+  await act(async () => sent[0]!.answer(ok("A one")));
+  expect(sent.map((item) => item.text)).toEqual(["A one", "A two"]);
+  ask(later, "A two three four");
+  expect(sent).toHaveLength(2);
+  await act(async () => sent[1]!.answer(ok("A two")));
+  expect(sent.slice(2).map(({ text: words, base }) => [words, base])).toEqual([["A two three four", "rev:A two"]]);
+});
+
 it("never loses a line of another device, sends once for one Done and keeps what is not saved, in every order", async () => {
   let seed = 7;
   const random = (count: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % count; };
-  for (let walk = 0; walk < 400; walk += 1) {
+  for (let walk = 0; walk < 600; walk += 1) {
     await open(null, "walk-" + String(walk) + ".md");
     host = { text: "A", sent: [] };
     const foreign: string[] = [], steps: string[] = [];
-    let dones = 0, words = 0, unsaved: string | null = null;
+    let dones = 0, words = 0, lines = 0, unsaved: string | null = null;
     const check = () => {
       const story = steps.join(", ");
       for (const line of foreign) expect(host.text, story).toContain(line);
@@ -425,9 +580,18 @@ it("never loses a line of another device, sends once for one Done and keeps what
         done: edit.editing && !edit.saving && edit.problem.conflict === null && (async () => { dones += 1; await save(); }),
         leave: () => open(null, "walk-" + String(walk) + ".md"),
         cancel: edit.editing && !edit.saving && (async () => { unsaved = null; await cancel(); }),
-        edit: !edit.editing && (() => openEditor()),
-        theirs: edit.problem.conflict !== null && !edit.saving && (async () => { unsaved = null; await theirs(); }),
-        foreign: () => { foreign.push(" f" + String(foreign.length) + "."); host.text += foreign.at(-1)!; },
+        edit: !edit.editing && host.text !== "" && (() => openEditor()),
+        // Another device deletes the file. What it writes after that makes a new one.
+        vanish: () => { foreign.length = 0; host.text = ""; },
+        mine: edit.problem.conflict !== null && !edit.saving && (async () => {
+          // The person gives up the lines they were shown, and no other.
+          const shown = edit.problem.conflict!.currentContent;
+          foreign.splice(0, foreign.length, ...foreign.filter((line) => !shown.includes(line)));
+          dones += 1;
+          await keepMine();
+        }),
+        theirs: edit.problem.conflict !== null && edit.problem.conflict.currentRevision !== "" && !edit.saving && (async () => { unsaved = null; await theirs(); }),
+        foreign: () => { lines += 1; foreign.push(" f" + String(lines) + "."); host.text += foreign.at(-1)!; },
         land: late !== undefined && (() => land(late)),
         answer: waiting !== undefined && (async () => { if (!waiting.outcome) land(waiting); answered.add(waiting); await answer(waiting); }),
         lose: waiting !== undefined && (async () => { answered.add(waiting); await answer(waiting, LOST); }),

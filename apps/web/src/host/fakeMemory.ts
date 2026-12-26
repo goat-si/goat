@@ -563,6 +563,17 @@ export class FakeMemory {
       });
     }
 
+    // The file was deleted since the edit began. An empty base says that the person knows it, and only creates the file.
+    if (baseRevision !== undefined && baseRevision !== "") {
+      return commandError({
+        code: "conflict",
+        reason: "memory_conflict",
+        message: "Memory file revision mismatch; reload current content and retry.",
+        retryable: false,
+        details: { currentRevision: "", currentContent: "" },
+      });
+    }
+
     const created = makeFakeMemoryFile(path, 1, now, content, [
       { revision: `rev-${slug}-1`, at: now, actor: "ui", content },
     ]);

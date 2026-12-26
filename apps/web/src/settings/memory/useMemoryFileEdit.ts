@@ -35,7 +35,7 @@ export function useMemoryFileEdit(client: HostClient, node: string | null, path:
     setSeenEnd(end);
     if (end && own?.id === end.editId) {
       if (end.base === null) setOpened(null);
-      else setOpened({ ...own, ...end.base, problem: { ...(end.base ? NO_PROBLEM : own.problem), ...end.problem } });
+      else setOpened({ ...own, ...end.base, problem: end.problem ?? NO_PROBLEM });
     }
   }
 
@@ -74,7 +74,8 @@ export function useMemoryFileEdit(client: HostClient, node: string | null, path:
       // The host has another text soon, or may have it already: then the saved text of before is a change too.
       const onItsWay = running?.editId === id || running?.next?.editId === id || (edit?.unanswered.length ?? 0) > 0;
       if (text === baseContent && !onItsWay) {
-        setOpened((current) => current && { ...current, baseRevision, baseContent, problem });
+        // Nothing is left to save. That another device saved is still so.
+        setOpened((current) => current && { ...current, baseRevision, baseContent, problem: { ...NO_PROBLEM, conflict: problem.conflict } });
         drop();
         return false;
       }
@@ -84,13 +85,13 @@ export function useMemoryFileEdit(client: HostClient, node: string | null, path:
     /** The person throws the edit away. */
     drop,
     /** Goes on from another revision with the same text. */
-    rebase: (revision: string | null) => {
+    rebase: (revision: string) => {
       setOpened((current) => current && { ...current, baseRevision: revision });
       keepEdit((current) => current && { ...current, baseRevision: revision });
     },
     dismissShrink: () => change({ shrink: false }),
     save: (request: Omit<MemorySaveRequest, "editId" | "page">) => {
-      change({ error: null, waited: false });
+      change(NO_PROBLEM);
       saves?.request({ ...request, editId: edit?.id ?? own?.id ?? newMemoryId(), page });
     },
   };

@@ -62,6 +62,12 @@ After the review of `581f193618d`, which found that a save sent again after a co
 - A text whose save got no answer is remembered with its edit. A conflict with exactly that text is the person's own save.
   The edit goes on from it, and because one Done sends once, the editor says that Done has to be chosen again.
 - A line taken back while its save runs, or after its save got no answer, stays an edit.
+- Keep mine on a file that was deleted elsewhere sends the empty revision. The host then only creates the file
+  (`crates/goat2-memory/src/store_files.rs`). When it was written again, the person sees the usual conflict.
+- A save that starts clears what was wrong before, so nobody chooses about a conflict that is being answered. When nothing is
+  left to save, the message and the notice about unsaved text go too.
+- Limit: a cancelled edit whose save got no answer but arrived shows as another device in the next edit. Its words cannot be
+  told from the same words of another device, so the person is asked.
 - Limit: a host that changes a text while saving it (line ends, the name of a project page) holds other words than were
   sent. After a lost answer such a file still asks as if another device had changed it. Nothing is replaced.
 

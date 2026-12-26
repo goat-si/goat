@@ -48,7 +48,7 @@ export interface MemorySaveEnd {
   readonly editId: number;
   /** What the editor goes on from. Null closes it, everything was saved. */
   readonly base?: { readonly baseRevision: string; readonly baseContent: string } | null;
-  readonly problem?: Partial<MemoryEditProblem>;
+  readonly problem?: MemoryEditProblem;
 }
 
 let lastId = 0;
@@ -102,8 +102,8 @@ export function memorySaves(store: KeptStore<unknown>, node: string | null, path
     update<MemorySave>(places.save, (current) => (current?.id === save.id ? undefined : current));
     const value = outcome.ok ? outcome.value : null;
     if (value?.status === "ok") saved(save, value.edit.revision, next, true);
-    // A conflict with the very text that was sent is none: the file holds it.
-    else if (value?.status === "conflict" && value.currentContent === save.text) saved(save, value.currentRevision, next, false);
+    // A conflict with the very text that was sent is none: the file holds it. A deleted file (no revision) holds nothing.
+    else if (value?.status === "conflict" && value.currentRevision !== "" && value.currentContent === save.text) saved(save, value.currentRevision, next, false);
     else notSaved(save, outcome, next);
   };
 
@@ -128,22 +128,23 @@ export function memorySaves(store: KeptStore<unknown>, node: string | null, path
   };
 
   const notSaved = (save: MemorySave, outcome: MemoryCommandOutcome<MemoryWriteFileOutcome>, next: MemorySaveRequest | undefined) => {
-    let problem: Partial<MemoryEditProblem>;
+    let problem: MemoryEditProblem;
     if (!outcome.ok) {
-      problem = { error: outcome.message };
+      problem = { ...NO_PROBLEM, error: outcome.message };
       if (!REFUSED.has(outcome.kind)) changeEdit(save.editId, (edit) => ({ ...edit, unanswered: [...edit.unanswered, save.text] }));
     } else if (outcome.value.status === "conflict") {
       const { currentRevision, currentContent } = outcome.value;
       const edit = theEdit();
-      if (edit?.id === save.editId && edit.unanswered.includes(currentContent)) {
+      if (edit?.id === save.editId && currentRevision !== "" && edit.unanswered.includes(currentContent)) {
         // An earlier save of this edit arrived after all. Nobody else changed the file.
-        changeEdit(save.editId, (current) => ({ ...current, baseRevision: currentRevision, baseContent: currentContent }));
-        problem = { waited: true, conflict: null, shrink: false };
-      } else problem = { conflict: { currentRevision, currentContent }, shrink: false };
-    } else problem = { conflict: null, shrink: true };
-    changeEdit(save.editId, (edit) => ({ ...edit, problem: { ...edit.problem, ...problem } }));
+        if (edit.text === currentContent) { saved({ ...save, text: currentContent }, currentRevision, undefined, false); return; }
+        changeEdit(save.editId, (current) => ({ ...current, baseRevision: currentRevision, baseContent: currentContent, unanswered: [] }));
+        problem = { ...NO_PROBLEM, waited: true };
+      } else problem = { ...NO_PROBLEM, conflict: { currentRevision, currentContent } };
+    } else problem = { ...NO_PROBLEM, shrink: true };
+    changeEdit(save.editId, (edit) => ({ ...edit, problem }));
     // What went wrong is not about another edit that waited for this save, but its text did not go out either.
-    if (next && next.editId !== save.editId) changeEdit(next.editId, (edit) => ({ ...edit, problem: { ...edit.problem, waited: true } }));
+    if (next && next.editId !== save.editId) changeEdit(next.editId, (edit) => ({ ...edit, problem: { ...NO_PROBLEM, waited: true } }));
     update<MemorySaveEnd>(places.end, () => ({ editId: save.editId, problem }));
     const edit = theEdit();
     if (edit && (edit.id === save.editId || edit.id === next?.editId)) {
