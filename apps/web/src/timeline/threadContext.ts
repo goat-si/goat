@@ -15,7 +15,8 @@ export interface RewindEditParams {
 }
 
 /** What a rewind or file restore answered: a plan the working tree no longer matches says `stale` and is previewed again. */
-export type RewindEditOutcome = { readonly stale?: boolean } | void;
+/** `sent`: the edited message went out. */
+export type RewindEditOutcome = { readonly stale?: boolean; readonly sent?: boolean } | void;
 
 export interface TimelineBranchContextValue {
   readonly branches: ThreadBranchProjection;

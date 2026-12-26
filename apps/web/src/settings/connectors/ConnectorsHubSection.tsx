@@ -20,6 +20,8 @@ import { Switch } from "../../components/ui/switch.tsx";
 import { Textarea } from "../../components/ui/textarea.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { KeptTextChanged } from "../../ui-state/KeptTextChanged.tsx";
+import { keptPlace, useKeptEdit } from "../../ui-state/keptText.ts";
 import { FactRow, StatusPill, type PillTone } from "../projects/styles.tsx";
 import { ConnectorApprovalCard } from "./ConnectorApprovalCard.tsx";
 import { ConnectorBrandChip } from "./ConnectorBrandChip.tsx";
@@ -150,8 +152,9 @@ function InstalledConnectorCard({
   readonly defaultWriteTier: ToolApprovalTier | undefined;
 }) {
   const t = useWebT();
-  const [expanded, setExpanded] = useState(false);
-  const [instructions, setInstructions] = useState(connector.customInstructions ?? "");
+  const edit = useKeptEdit(keptPlace("connector-instructions", remoteMachineId, connector.id), connector.customInstructions ?? "");
+  const [expanded, setExpanded] = useState(edit.edited);
+  const instructions = edit.text;
   const [newAccountId, setNewAccountId] = useState("");
   const [newAccountLabel, setNewAccountLabel] = useState("");
   const [secretSlot, setSecretSlot] = useState("oauth_client_id");
@@ -171,6 +174,8 @@ function InstalledConnectorCard({
     void updateConnector(remoteMachineId, {
       connectorId: connector.id,
       customInstructions: instructions,
+    }).then((res) => {
+      if (res.ok) edit.saved(instructions);
     });
   };
   const instructionsFormProps = useImeSafeFormProps();
@@ -398,13 +403,14 @@ function InstalledConnectorCard({
               maxLength={4096}
               disabled={locked}
               value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
+              onChange={(e) => edit.write(e.target.value)}
               placeholder={t("settings.connectors.customInstructionsPlaceholder")}
               className="text-xs"
             />
+            {edit.newer && !busy ? <KeptTextChanged onUseNew={edit.drop} /> : null}
             <div className="flex justify-end">
               <Button type="submit" size="sm" variant="outline" disabled={locked}>
-                {t("settings.connectors.saveInstructions")}
+                {t(edit.newer && !busy ? "common.keptTextReplace" : "settings.connectors.saveInstructions")}
               </Button>
             </div>
           </form>

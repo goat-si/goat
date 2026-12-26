@@ -23,6 +23,8 @@ import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import { ConnectorBrandChip } from "../connectors/ConnectorBrandChip.tsx";
 import { useConnectorsSnapshot } from "../connectors/connectorsStore.ts";
+import { keptPlace, unlessChanged, useKeptText } from "../../ui-state/keptText.ts";
+import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { BotCard, FieldLabel, InlineError, Note, fieldStyle, useCardCommand } from "./ui.tsx";
 
 /** v1 BotToolNameList (botProfile.ts:27-29); the host checks the same (goat2-host-core bot/tools.rs MAX_NAMES). */
@@ -38,6 +40,7 @@ const ALL_TOOLS: BotTools = { mcpServers: "all", skills: "all" };
  * never sends back another client's older value. */
 interface KindDraft { readonly all: boolean; readonly except: boolean; readonly text: string; readonly base: BotToolAllowlist }
 type Draft = Readonly<Partial<Record<Kind, KindDraft | undefined>>>;
+const NO_DRAFT: Draft = {};
 
 /** v1 ToolAllowlist onChange: one name per line, trimmed, empty lines dropped, each name once. */
 export function toolNames(text: string): string[] {
@@ -157,7 +160,9 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
   const installedConnectors = botConnectorScopesSupported ? (connectorsSnap.data?.connectors ?? []) : [];
   const saved = bot.tools ?? ALL_TOOLS;
   const savedConnectors = bot.connectors;
-  const [draft, setDraft] = useState<Draft>({});
+  const machineId = useRemoteBots()?.machine.nodeId;
+  const [keptDraft, setDraft] = useKeptText<Draft>(keptPlace("bot-tools", machineId, bot.botId));
+  const draft = keptDraft ?? NO_DRAFT;
   const [connectorsDraft, setConnectorsDraft] = useState<BotConnectorBindings | null>(null);
   const live: Draft = { mcpServers: liveKind(draft.mcpServers, saved.mcpServers), skills: liveKind(draft.skills, saved.skills) };
   const shown: Readonly<Record<Kind, KindDraft>> = {
@@ -175,6 +180,10 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
     connectorsDraft !== null && !sameConnectorBindings(connectorsDraft, savedConnectors);
   const edited = KINDS.some((k) => live[k] !== undefined) || connectorsDraft !== null;
   const dirty = toolsDirty || connectorsDirty;
+  const newer = !cmd.busy && KINDS.some((k) => {
+    const mine = live[k];
+    return mine !== undefined && !sameList(mine.base, saved[k]) && !sameList(listOf(mine), saved[k]);
+  });
   const problem = toolsProblem(next);
   const stops =
     (toolsDirty && narrows(saved, next)) ||
@@ -240,7 +249,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
       ...(connectorsDirty && connectorsDraft ? { connectors: connectorsDraft } : {}),
     });
     if (r?.ok) {
-      setDraft({});
+      setDraft(unlessChanged(keptDraft));
       setConnectorsDraft(null);
     }
   };
@@ -266,9 +275,9 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
         {problem ? <InlineError>{problem === "too_many"
           ? tr("settings.bot.tools.tooMany", { max: TOOL_NAMES_MAX })
           : tr("settings.bot.tools.tooLong", { max: TOOL_NAME_CHARS_MAX })}</InlineError>
-          : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => { setDraft({}); setConnectorsDraft(null); cmd.setError(null); }} disabled={!edited || cmd.busy}>{tr("settings.bot.discard")}</Button>
-        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr("settings.bot.save")}</Button>
+          : cmd.error ? <InlineError>{cmd.error}</InlineError> : newer ? <Note>{tr("common.keptTextChanged")}</Note> : null}
+        <Button onClick={() => { setDraft(undefined); setConnectorsDraft(null); cmd.setError(null); }} disabled={!edited || cmd.busy}>{tr(newer ? "common.keptTextUseNew" : "settings.bot.discard")}</Button>
+        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr(newer ? "common.keptTextReplace" : "settings.bot.save")}</Button>
       </>}>
       {!dirty && limited(saved) ? <div data-tools-limited="" style={text(13, INK, 500)}>{tr("settings.bot.tools.limitedNote", { name: bot.name })}</div> : null}
       {installedConnectors.length > 0 ? (

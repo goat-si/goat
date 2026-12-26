@@ -10,7 +10,7 @@ import { safeHttpUrl } from "../safeHttpUrl.ts";
 import type { ForgePort } from "./forgePort.ts";
 import { PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
 import { IssueDetailActions } from "./IssueWriteControls.tsx";
-import { issueExecutor } from "./issueWritePort.ts";
+import { issueExecutor, useIssueWrite } from "./issueWritePort.ts";
 
 // Twenty bounded comments per page; only three pages are retained.
 const MAX_COMMENT_PAGES = 3;
@@ -71,6 +71,7 @@ export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBa
   paneControls?: ReactNode; headerInset?: "panel" | "page" | undefined;
 }) {
   const t = useWebT();
+  const issueWrite = useIssueWrite(port);
   const [detail, setDetail] = useState<IssueDetail | null>(null);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -98,7 +99,7 @@ export function V1IssueDetailSurface({ port, cwd, issue, threadId, machine, onBa
         <section className="space-y-2"><h3 className="text-xs text-muted-foreground">{t("pullRequest.description")}</h3>{detail.body.trim() ? <ChatMarkdown text={detail.body} cwd={undefined} environmentId={GOAT2_ENVIRONMENT_ID} fileActions={false} lineBreaks headingLevelOffset={3} className="text-xs leading-relaxed" visualScopeKey={`issue:${issue.host}/${issue.repository}#${issue.number}`} /> : <p className="text-xs text-muted-foreground">{t("pullRequest.noDescription")}</p>}{detail.bodyTruncated ? <TruncatedNotice url={detail.url} /> : null}</section>
         <IssueComments key={retry} port={port} cwd={cwd} issue={issue} threadId={threadId} machine={machine} />
         {uncertainKey === actionKey ? <div className="space-y-2"><p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issueUnknown")}</p><Button size="xs" variant="outline" onClick={() => { setUncertainKey(null); setRetry((value) => value + 1); }}>{t("pullRequestPanel.issueChecked")}</Button></div> : null}
-        {port.supportsIssueWrite?.() && port.issueWrite ? <IssueDetailActions key={`${actionKey}:${uncertainKey === actionKey ? "uncertain" : "ready"}`} target={{ cwd, host: issue.host, repository: issue.repository, number: issue.number, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }} state={detail.state} {...(detail.bodyTruncated ? {} : { issue: { title: detail.title, body: detail.body, labels: detail.labels.map((item) => item.name), assignees: detail.assignees.map((item) => item.login) } })} allowMetadata={detail.labels.length < 100 && detail.assignees.length < 100} execute={issueExecutor(port)} blocked={uncertainKey === actionKey || pendingKey === actionKey} onPendingChange={(pending) => setPendingKey((current) => pending ? actionKey : current === actionKey ? null : current)} onUncertain={() => setUncertainKey(actionKey)} onChanged={() => setRetry((value) => value + 1)} /> : null}
+        {issueWrite.shown ? <IssueDetailActions online={issueWrite.online} key={`${actionKey}:${uncertainKey === actionKey ? "uncertain" : "ready"}`} target={{ cwd, host: issue.host, repository: issue.repository, number: issue.number, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }} state={detail.state} {...(detail.bodyTruncated ? {} : { issue: { title: detail.title, body: detail.body, labels: detail.labels.map((item) => item.name), assignees: detail.assignees.map((item) => item.login) } })} allowMetadata={detail.labels.length < 100 && detail.assignees.length < 100} execute={issueExecutor(port)} blocked={uncertainKey === actionKey || pendingKey === actionKey} onPendingChange={(pending) => setPendingKey((current) => pending ? actionKey : current === actionKey ? null : current)} onUncertain={() => setUncertainKey(actionKey)} onChanged={() => setRetry((value) => value + 1)} /> : null}
       </div>}
   </div>;
 }

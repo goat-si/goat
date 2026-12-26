@@ -264,7 +264,7 @@ export function useTimelineBranchController(input: {
     setBusy(false);
     if (outcome.ok) {
       setDialog((current) => (current === request ? null : current));
-      return;
+      return { sent: true };
     }
     return outcome.stale ? { stale: true } : undefined;
   };
