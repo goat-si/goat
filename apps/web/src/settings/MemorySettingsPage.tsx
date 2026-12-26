@@ -739,7 +739,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                 editBaseContent={fileEdit.baseContent}
                 savingEdit={fileEdit.saving}
                 editError={waitedForSave ? webT("settings.memory.editor.waitedForSave") : editError}
-                editConflict={editConflict}
+                editConflict={requireShrinkConfirm ? null : editConflict}
                 requireShrinkConfirm={requireShrinkConfirm}
                 editText={keptEdit?.text ?? fileEdit.baseContent}
                 notSaved={fileEdit.notSaved}
@@ -798,9 +798,11 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                 }}
                 onSaveEdit={(content, options) => {
                   if (!activeFile) return;
+                  // The question can come from a Keep mine. Saving anyway then answers the same conflict.
+                  const answered = options?.allowShrink && requireShrinkConfirm ? editConflict : null;
                   submitFileWrite(
                     activeFile.path,
-                    fileEdit.baseRevision ?? activeFile.revision,
+                    answered?.currentRevision ?? fileEdit.baseRevision ?? activeFile.revision,
                     content,
                     options?.allowShrink,
                   );
@@ -813,7 +815,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                 onKeepMine={(content) => {
                   if (!activeFile || !editConflict) return;
                   // A deleted file has the empty revision: the host then only creates it, and never replaces a new one.
-                  fileEdit.rebase(editConflict.currentRevision);
                   submitFileWrite(activeFile.path, editConflict.currentRevision, content);
                 }}
                 onDismissShrinkPrompt={fileEdit.dismissShrink}

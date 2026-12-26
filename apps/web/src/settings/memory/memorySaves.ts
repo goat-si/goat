@@ -34,6 +34,8 @@ export interface MemorySaveRequest {
   readonly editId: number;
   readonly text: string;
   readonly baseRevision: string | undefined;
+  /** The open conflict when it was asked for. It is over only when the save succeeds, so a failure puts it back. */
+  readonly conflict: MemoryEditConflict | null;
   /** The opened page that asked for it. */
   readonly page: number;
   readonly send: (baseRevision: string | undefined) => Promise<MemoryCommandOutcome<MemoryWriteFileOutcome>>;
@@ -85,6 +87,9 @@ export function memorySaves(store: KeptStore<unknown>, node: string | null, path
     return files.length > 1 ? files.filter((file) => file !== path) : undefined;
   });
 
+  /** Without an edit the page does not open on this file any more. */
+  const forgetEditedFile = () => update<string>(places.editedFile, (file) => (file === path && theEdit() === undefined ? undefined : file));
+
   const run = (request: MemorySaveRequest) => {
     const save: MemorySave = { ...request, id: newMemoryId() };
     running.add(save.id);
@@ -116,7 +121,7 @@ export function memorySaves(store: KeptStore<unknown>, node: string | null, path
     // What was written since then stays, and goes on from what was saved.
     changeEdit(save.editId, (edit) => (goesOn || edit.text !== save.text ? { ...edit, ...base, problem: NO_PROBLEM, unanswered: [] } : undefined));
     update<MemorySaveEnd>(places.end, () => ({ editId: save.editId, base: goesOn ? base : null }));
-    update<string>(places.editedFile, (file) => (file === path && theEdit() === undefined ? undefined : file));
+    forgetEditedFile();
     settle();
     if (waiting) {
       // Another edit goes on from this save only when it began where this save did. Otherwise the host compares its own base.
@@ -130,7 +135,7 @@ export function memorySaves(store: KeptStore<unknown>, node: string | null, path
   const notSaved = (save: MemorySave, outcome: MemoryCommandOutcome<MemoryWriteFileOutcome>, next: MemorySaveRequest | undefined) => {
     let problem: MemoryEditProblem;
     if (!outcome.ok) {
-      problem = { ...NO_PROBLEM, error: outcome.message };
+      problem = { ...NO_PROBLEM, error: outcome.message, conflict: save.conflict };
       if (!REFUSED.has(outcome.kind)) changeEdit(save.editId, (edit) => ({ ...edit, unanswered: [...edit.unanswered, save.text] }));
     } else if (outcome.value.status === "conflict") {
       const { currentRevision, currentContent } = outcome.value;
@@ -141,10 +146,14 @@ export function memorySaves(store: KeptStore<unknown>, node: string | null, path
         changeEdit(save.editId, (current) => ({ ...current, baseRevision: currentRevision, baseContent: currentContent, unanswered: [] }));
         problem = { ...NO_PROBLEM, waited: true };
       } else problem = { ...NO_PROBLEM, conflict: { currentRevision, currentContent } };
-    } else problem = { ...NO_PROBLEM, shrink: true };
+    } else problem = { ...NO_PROBLEM, shrink: true, conflict: save.conflict };
     changeEdit(save.editId, (edit) => ({ ...edit, problem }));
-    // What went wrong is not about another edit that waited for this save, but its text did not go out either.
-    if (next && next.editId !== save.editId) changeEdit(next.editId, (edit) => ({ ...edit, problem: { ...NO_PROBLEM, waited: true } }));
+    // What went wrong is not about another edit that waited for this save, but its text did not go out either. Typed back
+    // to its start it has nothing to save.
+    if (next && next.editId !== save.editId) {
+      changeEdit(next.editId, (edit) => (edit.text === edit.baseContent ? undefined : { ...edit, problem: { ...NO_PROBLEM, waited: true } }));
+      forgetEditedFile();
+    }
     update<MemorySaveEnd>(places.end, () => ({ editId: save.editId, problem }));
     const edit = theEdit();
     if (edit && (edit.id === save.editId || edit.id === next?.editId)) {

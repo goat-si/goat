@@ -84,15 +84,11 @@ export function useMemoryFileEdit(client: HostClient, node: string | null, path:
     },
     /** The person throws the edit away. */
     drop,
-    /** Goes on from another revision with the same text. */
-    rebase: (revision: string) => {
-      setOpened((current) => current && { ...current, baseRevision: revision });
-      keepEdit((current) => current && { ...current, baseRevision: revision });
-    },
     dismissShrink: () => change({ shrink: false }),
-    save: (request: Omit<MemorySaveRequest, "editId" | "page">) => {
+    /** The edit stays on its own version until a save succeeded, also when this one is sent on another device's. */
+    save: (request: Omit<MemorySaveRequest, "editId" | "page" | "conflict">) => {
       change(NO_PROBLEM);
-      saves?.request({ ...request, editId: edit?.id ?? own?.id ?? newMemoryId(), page });
+      saves?.request({ ...request, editId: edit?.id ?? own?.id ?? newMemoryId(), page, conflict: problem.conflict });
     },
   };
 }

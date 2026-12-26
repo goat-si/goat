@@ -346,6 +346,44 @@ it("replaces the version of another device only after Keep mine", async () => {
   expect(onHost()).toContain("First line");
 });
 
+const NO_SAVE = {
+  "memory is full": { code: "failed_precondition", reason: "memory_store_full", message: "Memory is full.", retryable: false },
+  "no answer came": { code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet.", retryable: false },
+  "the connection closed": { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection before the host answered.", retryable: false },
+  "the page would lose most of its text": { code: "failed_precondition", reason: "memory_shrink_refused", message: "Too much is gone.", retryable: false, details: { path: "USER.md", oldBytes: 9000, newBytes: 90, dropPercent: 99 } },
+};
+it.each(Object.entries(NO_SAVE))("asks about the other device again when Keep mine did not save because %s", async (_why, error) => {
+  const { container, answer, memory, onHost } = await foreignSave();
+  const banner = () => container.querySelector("[data-memory-conflict-banner]");
+  const question = () => container.querySelector("[data-memory-shrink-confirm]");
+  await answer();
+  await waitForCondition(() => expect(banner()).not.toBeNull());
+  const handle = memory!.handleCommand.bind(memory);
+  const failing = vi.spyOn(memory!, "handleCommand").mockImplementation((frame) => (frame.type === "memory_write_file" && !frame.allowShrink ? { type: "command_result", ok: false, error } as never : handle(frame)));
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  const asks = error.reason === "memory_shrink_refused";
+  if (asks) {
+    // One question at a time. Going on with the text brings the other one back.
+    await waitForCondition(() => expect(question()).not.toBeNull());
+    expect(banner()).toBeNull();
+    await act(async () => { findButton(container, "Keep editing")?.click(); });
+  }
+  await waitForCondition(() => expect(banner()).not.toBeNull());
+  await write(container, "Second line");
+  expect(banner()).not.toBeNull();
+  expect(findButton(container, "Done")?.disabled).toBe(true);
+  expect(onHost()).toBe(FOREIGN);
+  if (!asks) failing.mockImplementation(handle);
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  if (asks) {
+    await waitForCondition(() => expect(question()).not.toBeNull());
+    await act(async () => { findButton(container, "Save anyway")?.click(); });
+  }
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+  expect(onHost()).toContain("Second line");
+  expect(onHost()).not.toContain("From another device");
+});
+
 it("only creates a deleted file with Keep mine, and shows the text of one that was written again", async () => {
   const { container, answer, memory } = await savedAndBack();
   const command = (frame: object) => memory!.handleCommand(frame as never) as { value?: { memoryFile?: { content: string } } };
@@ -383,7 +421,8 @@ it("never replaces a newer Keep mine on a deleted file with the first one that a
   await waitForCondition(() => expect(container.textContent).toContain("No answer from the host yet"));
   lost.mockImplementation(handle);
   await write(container, "Second line");
-  await saveAndClose(container);
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor], [data-memory-conflict-banner]")).toBeNull());
   late!();
   const read = handle({ type: "memory_read_file", path: "USER.md" } as never) as unknown as { value: { memoryFile: { content: string } } };
   expect(read.value.memoryFile.content).toContain("Second line");

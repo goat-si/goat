@@ -23,7 +23,7 @@ const open = (node: string | null = null, path = "USER.md") => act(async () => r
   <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Page key={(visit += 1)} node={node} path={path} /></HostProvider>));
 
 /** One file on a host that names a text by its content, as the real one does, and takes a save only on the text it holds. */
-interface Sent { readonly text: string; readonly base: string | undefined; outcome?: Outcome; readonly answer: (outcome: Outcome) => void }
+interface Sent { readonly text: string; readonly base: string | undefined; readonly shown: string | null; outcome?: Outcome; readonly answer: (outcome: Outcome) => void }
 let host: { text: string; sent: Sent[] };
 /** A deleted file is the empty text here, and has the empty revision. */
 const rev = (text: string) => (text === "" ? "" : "rev:" + text);
@@ -40,15 +40,18 @@ const run = (save: Sent) => {
 const answer = (save: Sent, outcome: Outcome = save.outcome!) => act(async () => save.answer(outcome));
 const LOST: Outcome = { ok: false, kind: "failed", message: "No answer from the host yet." };
 const FULL: Outcome = { ok: false, kind: "budget_full", message: "Memory is full." };
+const CLOSED: Outcome = { ok: false, kind: "failed", message: "Lost the connection before the host answered." };
+const SHRINK: Outcome = { ok: true, value: { status: "shrink_refused", path: "USER.md", oldBytes: 9000, newBytes: 90, dropPercent: 99 } };
 
 const openEditor = () => act(async () => edit.start(rev(host.text), host.text));
 const write = (text: string) => act(async () => { edit.write(text, fileOf(edit.baseContent)); });
 const text = () => edit.edit?.text ?? edit.baseContent;
-const save = async () => {
-  const mine = text();
+/** Keep mine passes the conflict it answers. */
+const save = async (answers?: { readonly currentRevision: string; readonly currentContent: string }) => {
+  const mine = text(), shown = answers?.currentContent ?? null;
   await act(async () => edit.save({
-    text: mine, baseRevision: edit.baseRevision ?? undefined, saved: () => {},
-    send: (base) => new Promise<Outcome>((resolve) => host.sent.push({ text: mine, base, answer: resolve })),
+    text: mine, baseRevision: answers?.currentRevision ?? edit.baseRevision ?? undefined, saved: () => {},
+    send: (base) => new Promise<Outcome>((resolve) => host.sent.push({ text: mine, base, shown, answer: resolve })),
   }));
 };
 const cancel = () => act(async () => { edit.drop(); edit.close(); });
@@ -62,11 +65,7 @@ beforeEach(async () => {
 });
 afterEach(() => { act(() => root.unmount()); client.close(); });
 
-const keepMine = async () => {
-  const { currentRevision } = edit.problem.conflict!;
-  await act(async () => edit.rebase(currentRevision));
-  await save();
-};
+const keepMine = () => save(edit.problem.conflict!);
 
 /** An edit whose save is on its way while the page was left and opened again. */
 const savedAndBack = async () => {
@@ -287,7 +286,7 @@ it("offers Done again when it was Keep mine whose answer was lost", async () => 
   run(host.sent[1]!);
   await answer(host.sent[1]!, LOST);
   await write("A one two");
-  await save();
+  await keepMine();
   run(host.sent[2]!);
   await answer(host.sent[2]!);
   expect(edit).toMatchObject({ baseRevision: "rev:A one", problem: { conflict: null, waited: true } });
@@ -429,7 +428,7 @@ it("never replaces a newer Keep mine with an earlier one that arrives late", asy
   await keepMine();
   await answer(host.sent[1]!, LOST);
   await write("A one two");
-  await save();
+  await keepMine();
   run(host.sent[2]!);
   await answer(host.sent[2]!);
   run(host.sent[1]!);
@@ -514,10 +513,80 @@ it("offers no choice about a conflict any more while Keep mine is on its way", a
   await keepMine();
   await open();
   expect(edit).toMatchObject({ edit: { text: "A one" }, problem: { conflict: null } });
-  // Without an answer Done sends it again, on the version the person saw.
+  // Without an answer the choice is back, and Keep mine sends it again on the version the person saw.
   await answer(host.sent[1]!, LOST);
-  await save();
+  await keepMine();
   expect(host.sent[2]).toMatchObject({ text: "A one", base: "rev:A foreign" });
+});
+
+/** Another device added a line, and the person chose Keep mine on it. */
+const keptMine = async () => {
+  await savedAndBack();
+  host.text = "A foreign";
+  run(host.sent[0]!);
+  await answer(host.sent[0]!);
+  await keepMine();
+};
+const CONFLICT = { currentRevision: "rev:A foreign", currentContent: "A foreign" };
+
+it.each([["was refused", FULL], ["got no answer", LOST], ["lost its connection", CLOSED], ["raised a question", SHRINK]] as const)("has the conflict and its own version back when Keep mine %s", async (_name, outcome) => {
+  await keptMine();
+  // The edit is on the version of the other device only once its text replaced it.
+  expect(edit).toMatchObject({ baseRevision: "rev:A", baseContent: "A" });
+  await answer(host.sent[1]!, outcome);
+  expect(edit).toMatchObject({ baseRevision: "rev:A", edit: { text: "A one" }, notSaved: ["USER.md"], problem: { conflict: CONFLICT, shrink: outcome === SHRINK, error: outcome.ok ? null : outcome.message } });
+  await act(async () => edit.dismissShrink());
+  await write("A one two");
+  expect(edit.problem).toMatchObject({ conflict: CONFLICT, shrink: false });
+  // Even a Done, which the page does not offer now, cannot replace the line of the other device.
+  await save();
+  run(host.sent[2]!);
+  await answer(host.sent[2]!);
+  expect(host.text).toBe("A foreign");
+  await keepMine();
+  run(host.sent[3]!);
+  await answer(host.sent[3]!);
+  expect(host.text).toBe("A one two");
+  expect(edit).toMatchObject({ editing: false, notSaved: [] });
+});
+
+it("has the conflict back in an editor without a change of its own when Keep mine failed", async () => {
+  await openEditor();
+  await save();
+  host.text = "A foreign";
+  run(host.sent[0]!);
+  await answer(host.sent[0]!);
+  await keepMine();
+  await answer(host.sent[1]!, FULL);
+  expect(edit).toMatchObject({ edit: undefined, baseRevision: "rev:A", problem: { conflict: CONFLICT, error: "Memory is full." } });
+});
+
+it("does not send what was noted behind a Keep mine that failed", async () => {
+  await keptMine();
+  await open();
+  await write("A one two");
+  await save();
+  await answer(host.sent[1]!, FULL);
+  expect(host).toMatchObject({ text: "A foreign", sent: { length: 2 } });
+  expect(edit).toMatchObject({ baseRevision: "rev:A", edit: { text: "A one two" }, problem: { conflict: CONFLICT } });
+});
+
+it("says nothing about unsaved text when the edit that waited was typed back to its start", async () => {
+  const store = keptStoreOf(client), last = memoryPlaces(null, null).editedFile;
+  await savedAndBack();
+  await cancel();
+  await openEditor();
+  await write("A two");
+  store.update(last, () => "USER.md");
+  await save();
+  await open();
+  await write("A");
+  host.text = "A foreign";
+  run(host.sent[0]!);
+  await answer(host.sent[0]!);
+  expect(edit).toMatchObject({ editing: true, edit: undefined, problem: { waited: false, conflict: null }, notSaved: [] });
+  expect(store.get(last)).toBeUndefined();
+  expect(host.sent).toHaveLength(1);
 });
 
 it("forgets an unanswered save once a later one succeeded", async () => {
@@ -539,7 +608,7 @@ it("leaves the save of another client alone when an earlier one ends", async () 
   const later = createKeptStore<unknown>(), first = createKeptStore<unknown>();
   const sent: Array<{ text: string; base: string | undefined; answer: (outcome: Outcome) => void }> = [];
   const ask = (store: typeof later, saved: string) => memorySaves(store, null, "USER.md").request({
-    editId: 1, text: saved, baseRevision: "rev:A", page: 1, saved: () => {},
+    editId: 1, text: saved, baseRevision: "rev:A", conflict: null, page: 1, saved: () => {},
     send: (base) => new Promise<Outcome>((resolve) => sent.push({ text: saved, base, answer: resolve })),
   });
   ask(later, "A one");
@@ -558,7 +627,7 @@ it("leaves the save of another client alone when an earlier one ends", async () 
 it("never loses a line of another device, sends once for one Done and keeps what is not saved, in every order", async () => {
   let seed = 7;
   const random = (count: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % count; };
-  for (let walk = 0; walk < 600; walk += 1) {
+  for (let walk = 0; walk < 1000; walk += 1) {
     await open(null, "walk-" + String(walk) + ".md");
     host = { text: "A", sent: [] };
     const foreign: string[] = [], steps: string[] = [];
@@ -571,33 +640,41 @@ it("never loses a line of another device, sends once for one Done and keeps what
       if (unsaved !== null) expect([edit.edit?.text, ...landed], story).toContain(unsaved);
     };
     const answered = new Set<Sent>(), landed = new Set<string>();
-    const land = (sent: Sent) => { run(sent); if (sent.outcome?.ok && sent.outcome.value.status === "ok") landed.add(sent.text); };
-    for (let step = 0; step < 16; step += 1) {
+    const land = (sent: Sent) => {
+      run(sent);
+      if (!sent.outcome?.ok || sent.outcome.value.status !== "ok") return;
+      landed.add(sent.text);
+      // Only a Keep mine that succeeded gives up lines of another device: those the person was shown, and no other.
+      foreign.splice(0, foreign.length, ...foreign.filter((line) => !sent.shown?.includes(line)));
+    };
+    /** The host does not save, and says so. */
+    const refuse = async (sent: Sent, outcome: Outcome) => { sent.outcome = outcome; answered.add(sent); await answer(sent); };
+    // Every second walk begins with a Keep mine on its way, which steps chosen by chance hardly ever reach.
+    const begin = walk % 2 === 1 ? ["edit", "write", "foreign", "done", "answer", "mine"] : [];
+    for (let step = 0; step < begin.length + 16; step += 1) {
       const waiting = host.sent.find((sent) => !answered.has(sent)), late = host.sent.find((sent) => !sent.outcome);
       const can: Record<string, (() => Promise<unknown> | void) | false> = {
         write: edit.editing && !edit.saving && (async () => { words += 1; unsaved = text() + " w" + String(words) + "."; await write(unsaved); }),
         undo: edit.edit !== undefined && !edit.saving && (async () => { await write(edit.baseContent); unsaved = edit.edit?.text ?? null; }),
-        done: edit.editing && !edit.saving && edit.problem.conflict === null && (async () => { dones += 1; await save(); }),
+        done: edit.editing && !edit.saving && (edit.problem.conflict === null || edit.problem.shrink) && (async () => { dones += 1; await save(); }),
         leave: () => open(null, "walk-" + String(walk) + ".md"),
         cancel: edit.editing && !edit.saving && (async () => { unsaved = null; await cancel(); }),
         edit: !edit.editing && host.text !== "" && (() => openEditor()),
         // Another device deletes the file. What it writes after that makes a new one.
         vanish: () => { foreign.length = 0; host.text = ""; },
-        mine: edit.problem.conflict !== null && !edit.saving && (async () => {
-          // The person gives up the lines they were shown, and no other.
-          const shown = edit.problem.conflict!.currentContent;
-          foreign.splice(0, foreign.length, ...foreign.filter((line) => !shown.includes(line)));
-          dones += 1;
-          await keepMine();
-        }),
-        theirs: edit.problem.conflict !== null && edit.problem.conflict.currentRevision !== "" && !edit.saving && (async () => { unsaved = null; await theirs(); }),
+        mine: edit.problem.conflict !== null && !edit.problem.shrink && !edit.saving && (async () => { dones += 1; await keepMine(); }),
+        anyway: edit.problem.shrink && !edit.saving && (async () => { dones += 1; await save(edit.problem.conflict ?? undefined); }),
+        goOn: edit.problem.shrink && !edit.saving && (() => act(async () => edit.dismissShrink())),
+        full: waiting !== undefined && !waiting.outcome && (() => refuse(waiting, FULL)),
+        question: waiting !== undefined && !waiting.outcome && (() => refuse(waiting, SHRINK)),
+        theirs: edit.problem.conflict !== null && !edit.problem.shrink && edit.problem.conflict.currentRevision !== "" && !edit.saving && (async () => { unsaved = null; await theirs(); }),
         foreign: () => { lines += 1; foreign.push(" f" + String(lines) + "."); host.text += foreign.at(-1)!; },
         land: late !== undefined && (() => land(late)),
         answer: waiting !== undefined && (async () => { if (!waiting.outcome) land(waiting); answered.add(waiting); await answer(waiting); }),
         lose: waiting !== undefined && (async () => { answered.add(waiting); await answer(waiting, LOST); }),
       };
       const possible = Object.keys(can).filter((name) => can[name]);
-      const name = possible[random(possible.length)]!;
+      const name = begin[step] ?? possible[random(possible.length)]!;
       steps.push(name);
       await (can[name] as () => Promise<unknown> | void)();
       check();
