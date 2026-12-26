@@ -224,6 +224,14 @@ pub fn cursor_model_write(
                 });
             }
         }
+        (None, None) if asked == "auto" && !is_listed("auto") && is_listed("default") => {
+            if setup.models.as_ref().map(|m| m.current_model_id.as_str()) != Some("default") {
+                writes.push(ModelWrite::SetModel {
+                    model_id: "default".into(),
+                    meta: None,
+                });
+            }
+        }
         _ => writes.push(direct(asked)),
     }
     for option in selection.options.iter().flatten() {
@@ -328,6 +336,29 @@ mod tests {
             model_option("auto")
         );
         assert_eq!(write("gpt", &["gpt"]), ModelWrite::Keep);
+        // The same where the session lists its models without a config option.
+        let models = |current: &str, listed: &[&str]| {
+            let setup = SessionSetup {
+                models: Some(goat2_engine_acp::wire::ModelState {
+                    current_model_id: current.into(),
+                    available: listed
+                        .iter()
+                        .map(|id| ((*id).to_owned(), (*id).to_owned(), None))
+                        .collect(),
+                }),
+                ..Default::default()
+            };
+            cursor_model_write(&selection("auto"), &setup, &[])
+        };
+        assert_eq!(
+            models("gpt", &["default", "gpt"]),
+            ModelWrite::SetModel {
+                model_id: "default".into(),
+                meta: None
+            }
+        );
+        assert_eq!(models("default", &["default", "gpt"]), ModelWrite::Keep);
+        assert_eq!(models("gpt", &["gpt"]), ModelWrite::Keep);
     }
 
     #[test]

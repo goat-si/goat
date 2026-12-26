@@ -191,9 +191,10 @@ impl AcpFlavor for Cursor {
         StderrLine::Ignore
     }
     /// One more start after a failed one, for a CLI that does not know `--trust`. The driver has no
-    /// narrower switch, so another start that ended early is tried twice as well.
+    /// narrower switch, so another start that ended early is tried twice as well. A lost session is
+    /// never replaced by an empty one ([crate::args::TrustSupport::may_start_again]).
     fn transient_open_retries(&self) -> usize {
-        1
+        usize::from(self.trust.may_start_again())
     }
     fn session_started(&self, _: &SessionSetup, _: bool, _: Option<&str>) {
         self.trust.opened();

@@ -166,6 +166,8 @@ pub struct TrustSupport {
     launched: Mutex<Option<PathBuf>>,
     /// The launch before this one was refused for the flag.
     retry: AtomicBool,
+    /// An agent was launched and no session of it has opened yet.
+    starting: AtomicBool,
 }
 
 impl TrustSupport {
@@ -184,6 +186,7 @@ impl TrustSupport {
     /// Take `--trust` out of `args` where the CLI is known not to have it. `one_try`: this start is not
     /// repeated when it fails.
     pub(crate) fn settle(&self, program: &Path, args: &mut Vec<String>, one_try: bool) {
+        self.starting.store(true, Ordering::SeqCst);
         let retry = self.retry.swap(false, Ordering::SeqCst);
         let known = one_try && self.refused().contains(program);
         if retry || known {
@@ -207,8 +210,16 @@ impl TrustSupport {
         }
     }
 
+    /// Whether a start that fails may be repeated, asked by the driver before the first launch. While
+    /// an agent runs the answer is no: the driver would otherwise also take it as leave to open an
+    /// empty session in place of one the agent has lost.
+    pub(crate) fn may_start_again(&self) -> bool {
+        !self.starting.load(Ordering::SeqCst)
+    }
+
     /// A session opened: a CLI that took the flag has it.
     pub(crate) fn opened(&self) {
+        self.starting.store(false, Ordering::SeqCst);
         let launched = self.launched.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(program) = launched.as_ref() {
             self.refused().remove(program);

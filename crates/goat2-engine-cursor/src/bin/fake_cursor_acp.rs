@@ -441,7 +441,11 @@ other-model - Other model"
             "authenticate" => reply(&id, json!({}))?,
             "session/new" | "session/load" => {
                 *MCP_SERVERS.lock().unwrap() = msg["params"].get("mcpServers").cloned();
-                if scenario == "auth" {
+                if method == "session/load" && env("FAKE_CURSOR_LOST_SESSION").is_some() {
+                    emit(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Session not found"}}),
+                    )?;
+                } else if scenario == "auth" {
                     emit(
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Authentication required"}}),
                     )?;

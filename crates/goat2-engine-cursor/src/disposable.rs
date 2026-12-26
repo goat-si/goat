@@ -18,8 +18,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SESSIONS_DIR: &str = "acp-sessions";
-/// File systems round a file's times.
-const BIRTH_SLACK: Duration = Duration::from_secs(2);
+/// The kernel stamps a new folder with the time of its last clock tick, up to 10 ms ago.
+const BIRTH_SLACK: Duration = Duration::from_millis(20);
 /// Most entries looked at in one session's folder.
 const MAX_ENTRIES: usize = 10_000;
 
@@ -101,6 +101,18 @@ fn is_real_dir(path: &Path) -> bool {
     })
 }
 
+/// Whether both are the same file or folder.
+#[cfg(unix)]
+pub(crate) fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    matches!((a.created(), b.created()), (Ok(a), Ok(b)) if a == b) && a.len() == b.len()
+}
+
 /// Remove `parent/name`, both real folders, when it was made after `since`.
 fn remove_young(parent: &Path, name: &str, since: SystemTime) -> io::Result<()> {
     let path = parent.join(name);
@@ -108,20 +120,21 @@ fn remove_young(parent: &Path, name: &str, since: SystemTime) -> io::Result<()> 
         return Ok(());
     }
     // A file system that keeps no birth time proves nothing: the folder stays.
-    if fs::symlink_metadata(&path)?.created()? + BIRTH_SLACK < since {
+    let checked = fs::symlink_metadata(&path)?;
+    if checked.created()? + BIRTH_SLACK < since {
         return Ok(());
     }
-    remove_checked(&path)
+    remove_checked(&path, &checked)
 }
 
-/// Delete a checked folder under a name nobody opens. Links inside it are removed, not followed.
-fn remove_checked(path: &Path) -> io::Result<()> {
+/// Delete the folder at `path`, `checked` before, under a name nobody opens. Anything else that took
+/// its place since then goes back. Links inside it are removed, not followed.
+fn remove_checked(path: &Path, checked: &fs::Metadata) -> io::Result<()> {
     let aside = path.with_file_name(format!(".goat2-removed-{}", uuid::Uuid::new_v4().simple()));
     fs::rename(path, &aside)?;
-    if is_real_dir(&aside) {
+    if is_real_dir(&aside) && same_file(checked, &fs::symlink_metadata(&aside)?) {
         fs::remove_dir_all(&aside)
     } else {
-        // Swapped after the check: put back whatever it is.
         fs::rename(&aside, path)
     }
 }
@@ -184,13 +197,14 @@ pub(crate) fn remove(
         }
         Ok(_) => {}
     }
+    let checked = fs::symlink_metadata(&path).map_err(failed)?;
     let Some(written) = newest_write(&path).map_err(failed)?.map(unix_ms) else {
         return Ok(SessionRemoved::NotComparable);
     };
     if !removal.history.during_run(written) && !removal.history.during_inherited_run(written) {
         return Ok(SessionRemoved::UsedElsewhere);
     }
-    let Ok(born) = fs::symlink_metadata(&path).and_then(|meta| meta.created()) else {
+    let Ok(born) = checked.created() else {
         return Ok(SessionRemoved::NotComparable);
     };
     let within_one_run = removal.history.runs.iter().any(|run| {
@@ -203,7 +217,7 @@ pub(crate) fn remove(
     if !within_one_run {
         return Ok(SessionRemoved::NotComparable);
     }
-    remove_checked(&path).map_err(failed)?;
+    remove_checked(&path, &checked).map_err(failed)?;
     Ok(SessionRemoved::Removed {
         databases: Vec::new(),
     })
@@ -305,6 +319,22 @@ mod tests {
         sessions.opened(ID, &owner);
         sessions.ended(&dirs, ID, &owner);
         assert!(kept.join(ID).exists());
+    }
+
+    #[test]
+    fn a_folder_that_took_the_checked_ones_place_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, path) = session(dir.path());
+        let checked = fs::symlink_metadata(&path).unwrap();
+        // The first folder still exists elsewhere, so its identity cannot be reused.
+        fs::rename(&path, dir.path().join("moved")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("store.db"), "another session").unwrap();
+        remove_checked(&path, &checked).unwrap();
+        assert_eq!(
+            fs::read_to_string(path.join("store.db")).unwrap(),
+            "another session"
+        );
     }
 
     #[test]

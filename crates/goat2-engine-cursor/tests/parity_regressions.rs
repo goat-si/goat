@@ -390,6 +390,27 @@ async fn a_cli_without_trust_is_started_again_without_it() {
     assert_eq!(run.turn(None).await.1, TurnOutcome::Done);
 }
 
+/// The second start is for `--trust` only: a thread whose session is gone says so, and never goes on
+/// in an empty one without its history.
+#[tokio::test]
+async fn a_lost_session_is_not_replaced_by_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = Case::new("")
+        .env("FAKE_CURSOR_LOST_SESSION", "1")
+        .spec(dir.path());
+    spec.resume = Some(EngineRef {
+        driver: EngineDriver::Cursor,
+        id: SESSION.into(),
+    });
+    let Err(error) = factory().start(spec).await else {
+        panic!("a lost session was replaced")
+    };
+    assert!(error.to_string().contains("Session not found"), "{error}");
+    let lines = logged(dir.path());
+    assert!(lines.iter().any(|l| l["method"] == "session/load"));
+    assert!(!lines.iter().any(|l| l["method"] == "session/new"));
+}
+
 // 3. A question asked through the permission method.
 
 #[tokio::test]
@@ -934,7 +955,14 @@ async fn an_older_or_unsafe_session_folder_is_never_removed() {
     let sessions = dir.path().join("home/cursor/acp-sessions");
     let older = sessions.join(SESSION);
     std::fs::create_dir_all(&older).unwrap();
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let age = || {
+        let born = std::fs::metadata(&older).and_then(|meta| meta.created());
+        born.unwrap().elapsed().unwrap_or_default()
+    };
+    while age() < Duration::from_millis(200) {
+        // discipline-allow: test-fixed-sleep the step of a poll on the folder's own birth time
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     title(
         Case::new("").env("FAKE_CURSOR_SESSION_ID", SESSION),
         dir.path(),

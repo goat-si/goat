@@ -33,7 +33,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 /// Most subagents of one process whose session and model are remembered.
@@ -168,23 +168,24 @@ fn agent_id(session: &str) -> Option<&str> {
     is_session_id(agent).then_some(agent)
 }
 
+/// The file at `root`/`names`, each folder opened inside the one before it, so that no name on the way
+/// can lead elsewhere, also when it is swapped meanwhile. A link anywhere below `root` gives None.
 #[cfg(unix)]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
+fn open_below(root: &Path, names: &[&str]) -> Option<fs::File> {
+    use goat2_engine_api::tool_media::anchored;
+    let (name, folders) = names.split_last()?;
+    let mut dir = anchored::open_root(&root.canonicalize().ok()?).ok()?;
+    for folder in folders {
+        dir = anchored::open_dir_at(&dir, folder).ok()?;
+    }
+    anchored::open_file_at(&dir, name).ok()
 }
 
+/// Windows has no `openat`: each name is checked, then what was opened is compared with it.
 #[cfg(not(unix))]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.len() == b.len() && a.created().ok() == b.created().ok()
-}
-
-/// The newest [MAX_READ_BYTES] of the file at `root`/`names`, and whether older bytes were left out. Each
-/// name below the root must be a real folder and the last one a real file: a link anywhere, also one
-/// put there between the check and the read, gives None.
-fn read_below(root: &Path, names: &[&str]) -> Option<(Vec<u8>, bool)> {
+fn open_below(root: &Path, names: &[&str]) -> Option<fs::File> {
     let root = root.canonicalize().ok()?;
-    let mut path: PathBuf = root.clone();
+    let mut path = root.clone();
     let mut before = None;
     for (at, name) in names.iter().enumerate() {
         path.push(name);
@@ -197,9 +198,17 @@ fn read_below(root: &Path, names: &[&str]) -> Option<(Vec<u8>, bool)> {
         }
         before = Some(meta);
     }
-    let mut file = fs::File::open(&path).ok()?;
+    let file = fs::File::open(&path).ok()?;
+    let same = crate::disposable::same_file(&before?, &file.metadata().ok()?);
+    (same && path.canonicalize().ok()?.starts_with(&root)).then_some(file)
+}
+
+/// The newest [MAX_READ_BYTES] of the regular file at `root`/`names`, and whether older bytes were left
+/// out.
+fn read_below(root: &Path, names: &[&str]) -> Option<(Vec<u8>, bool)> {
+    let mut file = open_below(root, names)?;
     let opened = file.metadata().ok()?;
-    if !same_file(&before?, &opened) || !path.canonicalize().ok()?.starts_with(&root) {
+    if !opened.is_file() {
         return None;
     }
     let cut = opened.len() > MAX_READ_BYTES;
