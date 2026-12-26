@@ -985,6 +985,25 @@ fn derive_project_key_disambiguates_colliding_cwd_basenames() {
             key_plain, key_trailing,
             "Unix directory with trailing whitespace must not collide with trimmed sibling"
         );
+
+        // Two valid UTF-8 symlinks targeting distinct directories whose names differ only by
+        // non-UTF-8 bytes (0x80 vs 0x81) MUST NOT collide via lossy U+FFFD replacement.
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+        let non_utf8_a = dir.path().join(OsStr::from_bytes(b"target-\x80"));
+        let non_utf8_b = dir.path().join(OsStr::from_bytes(b"target-\x81"));
+        fs::create_dir_all(&non_utf8_a).unwrap();
+        fs::create_dir_all(&non_utf8_b).unwrap();
+        let link_a = dir.path().join("utf8-link-a");
+        let link_b = dir.path().join("utf8-link-b");
+        std::os::unix::fs::symlink(&non_utf8_a, &link_a).unwrap();
+        std::os::unix::fs::symlink(&non_utf8_b, &link_b).unwrap();
+        let key_non_utf8_a = derive_project_key(None, Some(link_a.to_str().unwrap()), &tid);
+        let key_non_utf8_b = derive_project_key(None, Some(link_b.to_str().unwrap()), &tid);
+        assert_ne!(
+            key_non_utf8_a, key_non_utf8_b,
+            "distinct non-UTF-8 canonical targets behind UTF-8 symlinks must not collide"
+        );
     }
 
     // Explicit project_id remains backward-compatible.

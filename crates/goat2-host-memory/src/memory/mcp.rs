@@ -700,13 +700,12 @@ pub fn derive_project_key(
     // Check emptiness with trim(), but preserve exact leading/trailing path whitespace because
     // directories like `/tmp/foo ` and `/tmp/foo` are distinct on POSIX filesystems.
     if let Some(dir) = cwd.filter(|s| !s.trim().is_empty()) {
-        let normalized = normalize_cwd_for_project_key(dir);
-        let basename = basename_from_normalized_cwd(&normalized);
-        let slug_raw = sanitize_key(basename);
+        let (basename, hash_input) = normalize_cwd_for_project_key(dir);
+        let slug_raw = sanitize_key(&basename);
         let slug: String = slug_raw.chars().take(LOCAL_CWD_SLUG_MAX_LEN).collect();
         let slug = slug.trim_end_matches('-');
         let slug = if slug.is_empty() { "workspace" } else { slug };
-        let digest = sha2::Sha256::digest(normalized.as_bytes());
+        let digest = sha2::Sha256::digest(&hash_input);
         let mut hash16 = String::with_capacity(16);
         for byte in &digest[..8] {
             use std::fmt::Write as _;
@@ -717,12 +716,61 @@ pub fn derive_project_key(
     format!("local-{}", sanitize_key(thread_id.as_str()))
 }
 
-fn normalize_cwd_for_project_key(raw: &str) -> String {
-    let candidate = match std::fs::canonicalize(raw) {
-        Ok(canon) => canon.to_string_lossy().into_owned(),
-        Err(_) => raw.to_owned(),
-    };
-    normalize_path_lexically(&candidate)
+/// Returns `(human_basename_for_slug, lossless_normalized_path_bytes_for_hash)`.
+///
+/// Lossy UTF-8 conversion is used ONLY for the human-readable slug; hashing operates on lossless
+/// native path bytes (`OsStrExt::as_bytes` on Unix, UTF-8/UTF-16 wide units on Windows) so two
+/// UTF-8 symlinks targeting distinct non-UTF-8 canonical directories never collide.
+fn normalize_cwd_for_project_key(raw: &str) -> (String, Vec<u8>) {
+    if let Ok(canon) = std::fs::canonicalize(raw) {
+        if let Some(utf8) = canon.to_str() {
+            let normalized = normalize_path_lexically(utf8);
+            let basename = basename_from_normalized_cwd(&normalized).to_owned();
+            return (basename, normalized.into_bytes());
+        }
+        let basename = canon
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty() && name != "." && name != "..")
+            .unwrap_or_else(|| "workspace".to_owned());
+        let hash_bytes = lossless_canonical_path_bytes(&canon);
+        return (basename, hash_bytes);
+    }
+    let normalized = normalize_path_lexically(raw);
+    let basename = basename_from_normalized_cwd(&normalized).to_owned();
+    (basename, normalized.into_bytes())
+}
+
+#[cfg(unix)]
+fn lossless_canonical_path_bytes(canon: &std::path::Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt as _;
+    // On Unix, `fs::canonicalize` (`realpath`) already resolves symlinks, `.`/`..`, duplicate `/`,
+    // and trailing `/` while preserving exact non-UTF-8 filename bytes losslessly.
+    canon.as_os_str().as_bytes().to_vec()
+}
+
+#[cfg(windows)]
+fn lossless_canonical_path_bytes(canon: &std::path::Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt as _;
+    // Domain-separate raw UTF-16 code units (for paths with unpaired surrogates that cannot be
+    // represented in UTF-8) so they never collide with valid UTF-8 normalized paths.
+    let mut units: Vec<u16> = canon.as_os_str().encode_wide().collect();
+    for u in &mut units {
+        if *u == b'\\' as u16 {
+            *u = b'/' as u16;
+        }
+    }
+    let mut bytes = Vec::with_capacity(4 + units.len() * 2);
+    bytes.extend_from_slice(b"w16:");
+    for u in units {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    bytes
+}
+
+#[cfg(not(any(unix, windows)))]
+fn lossless_canonical_path_bytes(canon: &std::path::Path) -> Vec<u8> {
+    canon.as_os_str().as_encoded_bytes().to_vec()
 }
 
 fn is_windows_style_path(raw: &str) -> bool {
