@@ -52,3 +52,31 @@ Branch `fix/android-korean-copy-and-rpc-errors` on 9ec4b97e2f: 7e70329500 (fail-
   `L10nAuditCopySourcesTest.aFailedSendLogsNoWordOfTheRequest`. The P2 was that the stop alert table could reword a
   single failure, which is the host's own reason. Fixed: `localizedStopMessage` translates only the summaries
   `CapsuleStopPolicy` writes, proven by `L10nAuditKoreanScreensTest.aFailedStopKeepsTheWordsOfTheComputer`.
+- Round 2 (same reviewer, continued): PASS, 0 P0/P1. Open P2 (fix forward): `localizedStopMessage` decides by prefix, so a
+  host reason that itself starts with "Stopped " or "Could not stop " is treated as app copy, and the details inside a
+  multi-failure summary still pass through the stop table (punctuation-only joins, so wording is kept unless a part
+  equals an app phrase). A structured alert (labels and details as fields) would remove this.
+
+## Verification (observed)
+All Gradle runs were on a mesh Mac with the Android SDK (platform 36) and JDK 17, from a git bundle of this branch.
+This lane's VM has no Android SDK.
+- Fail-first at 7e70329500: `:app:testPreviewDebugUnitTest --tests L10nAuditKoreanScreensTest --tests L10nAuditCopySourcesTest`
+  BUILD FAILED, 11 tests, 10 failures (for example "Host rejected 'git_push' (code not_found).", "Request 'git_push' timed
+  out.", Korean screens showing English). The one test that passed is the refusal-detection guard.
+- At 6835a20fe2, targeted selection: 551 tests, 13 failures. Fixed in e541c29b95: a KDoc literal matched by the source
+  scan, and `Beta21BotsWiringTest` a6, which asserted the method name `bot_api` in visible text; `Beta25NewTaskTest`
+  rp09 asserted `publish_repository` the same way and was updated too. The 12 `Wave12G*` "lateinit root" failures did
+  not reproduce when those classes ran alone at e541c29b95.
+- At e541c29b95: targeted selection (L10nAudit*, Beta29LocalizationTest, KoreanOneWordTest, capsule, worktree, sheets,
+  approvals, biometric, RPC and connector classes) BUILD SUCCESSFUL. Isolated Wave12G classes BUILD SUCCESSFUL. Whole
+  `./gradlew --continue :app:testPreviewDebugUnitTest` BUILD SUCCESSFUL: Compose unit tests 727 run, 0 failed, 1 skipped;
+  unit tests 6018 run, 0 failed, 30 skipped.
+- `node scripts/check-native-mobile-ratchets.ts --android`: 3/3 PASS.
+- NOT RUN: `:app:lintPreviewDebug` (NDK 27.1.12297006 missing on the test Mac).
+- NOT RUN: dev, devCutover and production flavor unit tests; only previewDebug ran.
+- NOT RUN: live check on the `goat-dev` emulator and native screenshot evidence. No PR was opened, so pr-evidence does not
+  apply yet; a PR from this branch will need Light/Dark captures of the changed screens.
+
+## Delivery
+`git push` to origin is refused (HTTP 403 for the lane's bot identity), so the branch is delivered as a git bundle
+`origin/goat2..HEAD` with the final report. No PR was opened or merged.
