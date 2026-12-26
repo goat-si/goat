@@ -23,9 +23,9 @@ mod details;
 #[cfg(not(unix))]
 mod fallback;
 #[cfg(unix)]
-mod unix;
+pub(crate) mod unix;
 #[cfg(unix)]
-mod unix_cleanup;
+pub(crate) mod unix_cleanup;
 
 #[cfg(test)]
 mod tests;
