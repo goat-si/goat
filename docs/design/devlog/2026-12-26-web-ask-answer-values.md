@@ -46,6 +46,16 @@ when a run ends, an engine closes the question or after a restart (`HOST_CLOSES`
   withdrawn one. A declined one read "Answered · decline", and for the other two the bot chat left the line out. How it ended comes
   from the loaded outcome. Without that, the exact word "decline" in the message to the bot counts as declined.
 
+## Follow-up: words shown twice, and words cut off
+
+- A phone sends the answers once more as text, in the order asked. JavaScript puts ids that are whole numbers first, so the text
+  read as a note. The answers now count as said again in any order, each as often as it was given.
+- The bot chat builds its line from what the host tells the bot. It dropped the mark of a note, and cut an answer such as
+  "- Mode: fast" down to "fast". The note now reads as in the thread.
+- The question is left out only when there is one line with one colon. Several lines stay as they are, "Layout: Single line · Scope:
+  Mobile too", because nothing says whether a line begins a question or belongs to the answer before it. Android does the same.
+- Without questions the host writes a note only for an agent. What a person typed there stays as it is.
+
 ## Limits
 
 - "Dismissed" can still stand where nobody dismissed it, because the host sends "cancel" without a text there: when a newer

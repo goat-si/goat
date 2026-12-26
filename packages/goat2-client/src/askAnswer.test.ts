@@ -111,6 +111,22 @@ describe("the reason", () => {
     expect(answered(SUMMARY, { channel: "beta", more: ["a", "b"] }, "beta\na, b")).toBe("Answered: channel: beta, more: a, b");
   });
 
+  // JavaScript puts whole numbers among the ids first, in ascending order. The phone sends the order asked.
+  it("shows them once in any order, and counts every answer", () => {
+    const answers = { 10: "ten", 2: "two" };
+    expect(answered(WITH_IDS, answers, "ten\ntwo")).toBe("Answered: two, ten");
+    expect(answered(SUMMARY, answers, "ten\ntwo")).toBe("Answered: 2: two, 10: ten");
+    expect(answered(WITH_IDS, answers, "ten\ntwo\n- note: Both are free")).toBe("Answered: two, ten\n- note: Both are free");
+    // Something is missing or added, so the text says more than the answers.
+    expect(answered(WITH_IDS, answers, "ten")).toBe("Answered: two, ten\n- note: ten");
+    expect(answered(WITH_IDS, { a: "yes", b: "yes" }, "yes")).toBe("Answered: yes, yes\n- note: yes");
+    expect(answered(WITH_IDS, { a: "yes", b: "yes" }, "yes\nyes")).toBe("Answered: yes, yes");
+    expect(answered(WITH_IDS, { a: "yes", b: "no" }, "yes\nyes")).toBe("Answered: yes, no\n- note: yes yes".replace("yes yes", "yes\nyes"));
+    // An answer that begins like another one, and answers that are only a part of a word.
+    expect(answered(WITH_IDS, { 3: "main", 1: "main branch" }, "main\nmain branch")).toBe("Answered: main branch, main");
+    expect(answered(WITH_IDS, { 2: "two", 1: "one" }, "twoone")).toBe("Answered: one, two\n- note: twoone");
+  });
+
   it("keeps an answer in own words, which has no other part", () => {
     expect(answered(MERGE, undefined, " Wait for Monday ")).toBe("Answered: Wait for Monday");
     expect(answered(WITH_IDS, null, "Beta")).toBe("Answered: Beta");

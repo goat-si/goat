@@ -558,7 +558,7 @@ export function projectGoat2Lines(
     const message = botNoticeText(notice, {
       answered: webT("botChat.answered"),
       update: webT("botChat.threadUpdate"),
-      closed: webT("botChat.questionClosed"),
+      closed: webT("botChat.questionClosed"), withNote: (answer, note) => webT("ux.runtime.askAnswer.withNote", { answer, note }),
     });
     const prior = notice.kind !== "update" && requestId !== null ? asks.get(requestId) : undefined;
     // A question that ended without an answer says how already. What the bot is told says less, or calls it an answer.

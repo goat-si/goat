@@ -304,7 +304,7 @@ it("keeps the human-readable decision answer and hides cross-thread updates and 
   ]));
   await flush();
   const text = mounted.host.textContent ?? "";
-  expect(text).toContain("Answered · Single line · Mobile too");
+  expect(text).toContain("Answered · Layout: Single line · Scope: Mobile too");
   expect(text).toContain("Wave 1 is running cleanly.");
   expect(text).not.toContain("Update from another thread");
   expect(text).not.toContain("GOAT watchdog");
@@ -381,6 +381,18 @@ it.each([["accept", "Approved"], ["acceptForSession", "Approved for this session
   expect(text).toContain("I go on.");
   expect(text.split("Approval request: Ship the canary? · " + words)).toHaveLength(2);
   expect(text).not.toContain("Answered");
+});
+
+it("keeps the reason of an agent marked in Bot chat, as in the thread", async () => {
+  const text = await botChatOf([
+    makeLine(1, at(1), { type: "request.opened", requestId: "ask_5", runId: null, itemId: null, kind: "question", origin: "agent", summary: "Which channel?" } as never),
+    makeLine(2, at(2), { type: "request.resolved", requestId: "ask_5", outcome: "answered", answers: { channel: "Canary" }, text: "Canary\n- note: Both are free", answeredBy: "agent:thr_parent" } as never),
+    { ...told(3, "ask_5", "Which channel?", ""), text: "Decision answered: Which channel?\nDecision id: pending:t:ask_5\nAnswer: Canary\n- note: Both are free\nAnswered by: agent:thr_parent" } as LogLine,
+    started(4, "r1", ["told-ask_5"]),
+    answer(5, "r1", "a1", "I go on."),
+    finished(6, "r1"),
+  ]);
+  expect(text).toContain("Answered · Canary · Note: Both are free");
 });
 
 it("keeps an answer that is the word decline, in Bot chat", async () => {

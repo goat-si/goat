@@ -23,13 +23,24 @@ const asksWithoutQuestions = (r: RequestOpened | undefined) =>
 /** Clients put several answers together with commas, spaces or lines. */
 const plain = (words: string) => words.replace(/[\s,]+/g, " ").trim().toLowerCase();
 
-/** What `text` adds to an answer that is already `said`, in one of these ways. A phone may only say it once more. */
-function noteIn(text: string, said: readonly string[]): string {
+/** Whether the text says every one of these answers once and nothing else, in any order. */
+function saysAll(text: string, answers: readonly string[]): boolean {
+  if (answers.length === 0) return text === "";
+  return answers.some((answer, i) => answers.indexOf(answer) === i && (text === answer || text.startsWith(answer + " ")) &&
+    saysAll(text.slice(answer.length).trim(), answers.filter((_, other) => other !== i)));
+}
+
+/**
+ * What `text` adds to answers that are already `said`, in one of these ways. A phone may only say them once more. It sends
+ * them in the order asked, and JavaScript puts ids that are whole numbers first.
+ */
+function noteIn(text: string, said: ReadonlyArray<readonly string[]>): string {
   const parts = text.split(ASK_ANSWER_NOTE);
-  for (const words of said) {
-    // The answer itself can hold the mark.
-    const count = words.split(ASK_ANSWER_NOTE).length;
-    if (plain(parts.slice(0, count).join(ASK_ANSWER_NOTE)) === plain(words)) return parts.slice(count).join(ASK_ANSWER_NOTE).trim();
+  for (const answers of said) {
+    // An answer itself can hold the mark.
+    const count = answers.reduce((sum, answer) => sum + answer.split(ASK_ANSWER_NOTE).length - 1, 1);
+    const head = plain(parts.slice(0, count).join(ASK_ANSWER_NOTE));
+    if (saysAll(head, answers.map(plain).filter((answer) => answer !== ""))) return parts.slice(count).join(ASK_ANSWER_NOTE).trim();
   }
   return text;
 }
@@ -54,7 +65,7 @@ export function askAnswer(opened: RequestOpened | undefined, resolved: LineOf<"r
     case "decided": {
       const label = opened?.options?.find((o) => o.id === resolved.optionId)?.label ?? resolved.optionId;
       const text = resolved.text?.trim() ?? "";
-      return answeredWith(label ?? "", noteIn(text, [label ?? "", resolved.optionId ?? ""]));
+      return answeredWith(label ?? "", noteIn(text, [[label ?? ""], [resolved.optionId ?? ""]]));
     }
     case "answered": {
       const text = resolved.text?.trim() ?? "";
@@ -65,7 +76,7 @@ export function askAnswer(opened: RequestOpened | undefined, resolved: LineOf<"r
       if (words === "") return resolved.answers && !summaryOnly ? answeredWith("", text) : answeredWith(text, "");
       // No question explains several answers, so they keep their names. One alone goes without: phones name it by the request.
       const shown = summaryOnly && answers.length > 1 ? answers.map(([name, answer]) => name + ": " + answer).join(", ") : words;
-      return answeredWith(shown, noteIn(text, [shown, words]));
+      return answeredWith(shown, noteIn(text, [[shown], answers.map(([, answer]) => answer)]));
     }
     default:
       // An outcome from a newer host (contracts read it as an open string): record it neutrally, never as approved.

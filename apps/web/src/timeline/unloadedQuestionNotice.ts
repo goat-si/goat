@@ -10,5 +10,5 @@ const TOLD_AS_ANSWER: ReadonlySet<string> = new Set(["answered", "decided", "acc
  */
 export function unloadedQuestionNotice(notice: BotInputNotice, outcome: string | undefined): BotInputNotice {
   if (notice.kind !== "answer") return notice;
-  return (outcome === undefined ? notice.summary !== "decline" : TOLD_AS_ANSWER.has(outcome)) ? notice : { kind: "closed" };
+  return (outcome === undefined ? notice.summary !== "decline" || notice.note !== undefined : TOLD_AS_ANSWER.has(outcome)) ? notice : { kind: "closed" };
 }
