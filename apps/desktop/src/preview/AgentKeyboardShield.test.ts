@@ -5,7 +5,7 @@ import { it, mock } from "node:test";
 import { createAgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createPreviewManager } from "./Manager.ts";
 import { HUMAN_INPUT_CHANNEL } from "./GuestProtocol.ts";
-import { AGENT_INPUT_ECHO_TTL_MS, createGuestInput, HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "./Input.ts";
+import { AGENT_INPUT_ECHO_TTL_MS, agentInputOptionsForCdp, createGuestInput, HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "./Input.ts";
 import { createTabStore } from "./TabLife.ts";
 import type { AgentTabRef, CdpLease } from "./automation/AutomationPort.ts";
 import { runtimeTabIdFor } from "./automation/AutomationPorts.ts";
@@ -162,6 +162,39 @@ it("keeps the person's episode while they type in an embedded frame, whose keys 
   assert.equal(h.seen.controller, "human");
   assert.equal(h.reasonOf(await h.port.cdp(h.ref)), "user_in_control");
   await h.manager.destroy();
+});
+
+it("counts a later click into an embedded frame, which the page never reports", async () => {
+  const h = await openAgentTab();
+  h.mouseDown();
+  h.kit.clock.advance(HUMAN_INPUT_IDLE_MS);
+  await flush();
+  assert.equal(h.seen.controller, "none");
+  h.mouseDown({ x: 30, y: 90 });
+  assert.equal(h.reasonOf(await h.port.cdp(h.ref)), "user_in_control");
+  assert.equal(h.osKey(), true);
+  await h.manager.destroy();
+});
+
+it("has the renderer look at the focus after agent presses that carry no echo", async () => {
+  const kit = makeTestPort("darwin");
+  const store = createTabStore(kit.port);
+  store.set("tab", { tabId: "tab", webContentsId: null, controller: "none" } as never);
+  const keyboardShield = createAgentKeyboardShield({
+    store, now: kit.port.now, isHeldByAgent: () => true, isTakenOver: () => false, isPersonActive: () => false,
+  });
+  const input = createGuestInput({ port: kit.port, store, keyboardShield });
+  let told = 0;
+  keyboardShield.subscribeStates(() => { told += 1; });
+  const run = (method: string, params: Record<string, unknown>) =>
+    input.withAgentInputInjection("tab", async () => undefined, agentInputOptionsForCdp(method, params)!);
+  await run("Input.dispatchTouchEvent", { type: "touchStart" });
+  const afterFirst = told;
+  await run("Input.dispatchTouchEvent", { type: "touchMove" });
+  await run("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  assert.equal(told, afterFirst, "moves take no focus");
+  await run("Input.dispatchTouchEvent", { type: "touchStart" });
+  assert.equal(told, afterFirst + 1);
 });
 
 it("counts a person's click while the agent types, and never the agent's own click", async () => {

@@ -51,6 +51,8 @@ export interface AgentInputInjectionOptions {
   readonly wc?: Electron.WebContents;
   readonly echo?: RemoteInputEcho;
   readonly kind?: AgentInputKind;
+  /** The input presses the page without an echo to match; a press may take the window's focus. */
+  readonly presses?: boolean;
 }
 
 const mouseButtonToDomButton = (button: unknown): number => {
@@ -94,7 +96,8 @@ export const agentInputOptionsForCdp = (
     return { kind: "key" };
   }
   if (method === "Input.insertText" || method === "Input.imeSetComposition") return { kind: "key" };
-  if (method === "Input.dispatchTouchEvent" || method === "Input.dispatchDragEvent") return { kind: "pointer" };
+  if (method === "Input.dispatchTouchEvent") return { kind: "pointer", presses: params["type"] === "touchStart" };
+  if (method === "Input.dispatchDragEvent") return { kind: "pointer" };
   return null;
 };
 
@@ -480,7 +483,7 @@ export const createGuestInput = (deps: {
           }
         }
       }
-      if (options?.echo?.kind === "pointer") keyboardShield?.pressLanded(tabId);
+      if (options?.echo?.kind === "pointer" || options?.presses) keyboardShield?.pressLanded(tabId);
       if (succeeded) {
         const existing = agentGraceByTab.get(tabId);
         const activeKind = existing && existing.expiresAt > now ? existing.kind : undefined;
@@ -630,8 +633,9 @@ export const createGuestInput = (deps: {
         event.preventDefault();
         return;
       }
-      if (mouse.type === "mouseDown" && keyboardShield?.shields(tabId) && !mayPressForOthers(tabId)) {
-        // Taken here, before the guest reports the press: an agent step in between would otherwise undo it.
+      if (mouse.type === "mouseDown" && keyboardShield?.isHeldByAgent(tabId) && !mayPressForOthers(tabId)) {
+        // Taken here, before the guest reports the press: an agent step in between would otherwise undo it, and a press in an
+        // embedded frame is never reported.
         handleHumanInput({ kind: "pointer" });
       }
       if (agent) return;
