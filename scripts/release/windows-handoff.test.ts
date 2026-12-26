@@ -131,8 +131,15 @@ describe("a Stable promotion dispatched on its release tag while goat2 is ahead"
       const { ref } = await readOutputs(out);
       assert.equal(ref, stable.tag);
 
-      const request = checkRequest({ eventName: "workflow_dispatch", githubSha: SHA, githubRef: "refs/tags/" + ref, raw: stable });
+      const childRequest = { eventName: "workflow_dispatch", githubSha: SHA, githubRef: "refs/tags/" + ref, raw: stable };
+      const request = checkRequest(childRequest);
       assert.deepEqual(request.problems, []);
+      const moved = checkRequest({ ...childRequest, githubSha: OTHER_SHA });
+      assert.equal(moved.request, undefined, "the tag moved before the Windows run started");
+      assert.match(moved.problems.join("; "), /is not the release commit/u);
+      const sameNameBranch = checkRequest({ ...childRequest, githubRef: "refs/heads/" + ref });
+      assert.equal(sameNameBranch.request, undefined, "the ref name resolved to a branch");
+      assert.match(sameNameBranch.problems.join("; "), /is neither the release tag nor refs\/heads\/goat2/u);
       const parent = {
         id: 4242, path: RELEASE_WORKFLOW_PATH, event: "workflow_dispatch", repository: { full_name: REPO }, head_sha: SHA, head_branch: ref,
         status: "in_progress", run_attempt: 2,
