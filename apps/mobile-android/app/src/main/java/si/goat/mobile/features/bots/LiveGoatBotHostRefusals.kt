@@ -47,7 +47,8 @@ internal object LiveGoatBotHostRefusals {
     fun failure(failure: CoreValueResult.Failure, resources: Resources? = LiveSettingsSuiteRuntimeBindings.appContext?.resources): M4CResult.Failure {
         val kind = kind(failure.errorCode, failure.message)
             ?: return M4CResult.Failure(if (failure.isUnavailable) M4CServiceError.Offline(failure.message) else M4CServiceError.ValidationFailed(failure.message))
-        return M4CResult.Failure(M4CServiceError.ValidationFailed(text(kind, resources)))
+        val text = text(kind, resources)
+        return M4CResult.Failure(if (failure.isUnavailable) M4CServiceError.Offline(text) else M4CServiceError.ValidationFailed(text))
     }
 
     private val CODES = setOf("failed_precondition", "brain_fenced")
@@ -62,4 +63,3 @@ internal object LiveGoatBotHostRefusals {
     private val UNREACHABLE_WORDS = listOf("unavailable", "not connected", "disconnected", "unreachable")
     private val LOCKED_WORDS = listOf("locked", "frozen", "joining")
 }
-

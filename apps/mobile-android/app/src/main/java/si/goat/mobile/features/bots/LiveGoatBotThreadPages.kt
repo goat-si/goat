@@ -149,7 +149,13 @@ internal class LiveGoatBotThreadPages(
         val newestBefore = runtime.frames.coverage.newest(scopedKey)
         val log = sync.older.generation(scopedKey)
         val endedBefore = runtime.threadFlows[scopedKey]?.value?.runBoundaries.orEmpty().mapNotNullTo(HashSet()) { run -> run.runId.takeIf { run.finishedAtEpochMs != null } }
-        val res = withContext(patience) { runtime.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null) }
+        var res = withContext(patience) { runtime.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null) }
+        // A host older than maxBytes sends all the lines or none. Fewer lines fit, and the first one always goes.
+        for (fewer in FEWER_LINES) {
+            if ((res as? CoreValueResult.Failure)?.errorCode != LiveThreadOlderPages.PAYLOAD_TOO_LARGE) break
+            params.put("limit", fewer)
+            res = withContext(patience) { runtime.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null) }
+        }
         if (res !is CoreValueResult.Success) return false
         // The log started anew under the question, so the answer was about the old one.
         if (sync.older.generation(scopedKey) != log) return !isAgain && readNewest(route, rawTid, scopedKey, isAgain = true)
@@ -233,6 +239,9 @@ internal class LiveGoatBotThreadPages(
 
         /** The newest page's bytes. A host older than read_page.maxBytes ignores it (goat2-contracts client_frame_thread_reads.rs). */
         const val PAGE_MAX_BYTES = 512 * 1024
+
+        /** The lines asked for again after a page that was too large to send. */
+        val FEWER_LINES = intArrayOf(10, 1)
         const val MAX_WAIT_MS = 60_000L
         const val RECEIVING_WINDOW_MS = 10_000L
     }

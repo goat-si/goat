@@ -342,6 +342,17 @@ class Beta33BotHistoryTest {
     }
 
     @Test
+    fun aHostWithoutAPageBudgetStillOpensAHeavyChat() = runTest {
+        val pc = computer(messages(1..20) + (21..140).map { tool(it, output = "x".repeat(100_000)) } + messages(141..145))
+        pc.honorsMaxBytes = false
+        val chat = pc.openChat()
+        val limits = pc.sent("read_page").map { JSONObject(it.paramsJson).getInt("limit") }
+        assertEquals("Asked again for fewer lines after a page too large to send", listOf(100, 10), limits)
+        assertEquals("Line 145", chat.texts().lastOrNull())
+        assertFalse(chat.snapshot().historyFailed)
+    }
+
+    @Test
     fun aChatReadsAndSavesItsPagesAwayFromTheMainThread() = runTest {
         saved[THREAD] = 500L to page(messages(451..500), hasMore = true)
         val pc = computer(messages(1..520), io = BackgroundTestDispatcher(UnconfinedTestDispatcher(testScheduler)))
@@ -453,6 +464,8 @@ class Beta33BotHistoryTest {
         var pageLimit = 100
         /** Codes and messages the computer answers instead, as for the refusals of a Hub. */
         var errorFor: (FakeNativeClientBridge.SentRpc) -> Pair<String, String>? = { null }
+        /** False for a host older than read_page.maxBytes, which ignores it. */
+        var honorsMaxBytes = true
         private val answered = HashSet<String>()
 
         fun emit(frame: JSONObject) {
@@ -496,7 +509,7 @@ class Beta33BotHistoryTest {
             val params = JSONObject(rpc.paramsJson)
             val older = log.filter { it.getLong("seq") < rpc.before() }
             var lines = older.takeLast(minOf(params.getInt("limit"), pageLimit))
-            if (params.has("maxBytes")) {
+            if (honorsMaxBytes && params.has("maxBytes")) {
                 val budget = params.getInt("maxBytes").coerceIn(4_096, 1_048_576)
                 var used = 0
                 lines = lines.asReversed().takeWhile { line ->
@@ -611,7 +624,8 @@ class Beta33BotHistoryTest {
 
 /**
  * The client's background dispatcher in these tests: it runs what it is given at once, as [UnconfinedTestDispatcher] does,
- * and says whether the current code runs inside it. Its name keeps the client's test-dispatcher behavior.
+ * and says whether the current code runs inside it. Which thread runs that code is the dispatcher's choice, Dispatchers.IO in
+ * the app, so being inside it is what a test can prove here. Its name keeps the client's test-dispatcher behavior.
  */
 @OptIn(InternalCoroutinesApi::class)
 internal class BackgroundTestDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (inner as Delay) {

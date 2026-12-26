@@ -119,6 +119,15 @@ class BotsTabStabilityTest {
     }
 
     @Test
+    fun aHubRefusalThatSaysTheComputerIsAwayStaysAnOfflineError() {
+        val sentence = hubSentences.keys.first()
+        val away = LiveGoatBotHostRefusals.failure(CoreValueResult.Failure(sentence, isUnavailable = true, errorCode = "failed_precondition"), resources(Locale.ENGLISH))
+        assertTrue("${away.error}", away.error is si.goat.mobile.features.settings.M4CServiceError.Offline)
+        val refused = LiveGoatBotHostRefusals.failure(CoreValueResult.Failure(sentence, errorCode = "failed_precondition"), resources(Locale.ENGLISH))
+        assertTrue("${refused.error}", refused.error is si.goat.mobile.features.settings.M4CServiceError.ValidationFailed)
+    }
+
+    @Test
     fun eachHubSentenceReadsInEnglish() {
         val texts = hubSentences.mapValues { (sentence, _) ->
             LiveGoatBotHostRefusals.failure(CoreValueResult.Failure(sentence, errorCode = "failed_precondition"), resources(Locale.ENGLISH)).error.message
@@ -159,4 +168,3 @@ class BotsTabStabilityTest {
         return base.createConfigurationContext(config).resources
     }
 }
-
