@@ -118,7 +118,7 @@
   --goat2-message-user: #15171B;
   --goat2-message-user-ink: #FFFFFF;
   /* Bot chat bubbles (owner 2026-12-07, Grok reference): the user's bubble a clearly darker neutral than the canvas;
-     the bot's answer is prose without a surface. Neutral only (FE-COLOR-RESTRAINT-01). */
+     the bot's is the quieter --surface-bevel-outer with a 1px edge. Neutral only (FE-COLOR-RESTRAINT-01). */
   --goat2-bot-bubble-user: #E2E5EA;
   --goat2-input-bg: #EFF1F5;
   --goat2-row-selected: var(--surface-row-selected);
