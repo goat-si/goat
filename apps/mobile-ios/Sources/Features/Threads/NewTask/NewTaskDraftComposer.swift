@@ -94,6 +94,7 @@ struct NewTaskDraftComposer: View {
                             onRetry: { viewModel.retry(attachmentId: $0) },
                             onRemove: { viewModel.removeAttachment(id: $0) }
                         )
+                        .composerAttachmentPreview(viewModel.attachmentPreview)
                     }
 
                     ComposerCapsuleLayout(
@@ -374,6 +375,8 @@ struct NewTaskDraftComposer: View {
 
     func openAttachment(id: String) {
         guard !viewModel.isInteractionLocked else { return }
+        // Photos and videos open the full-screen viewer; other files keep their attachment screen (ZIP, paste inline).
+        if viewModel.previewDraftMedia(id: id) { return }
         onNavigate(.newTaskAttachment(attachmentId: id))
     }
 

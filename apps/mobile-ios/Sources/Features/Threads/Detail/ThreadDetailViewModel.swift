@@ -62,6 +62,8 @@ public final class ThreadDetailViewModel {
     public var isStagingAttachments: Bool { activeStagingOperationCount > 0 || !attachmentImports.items.isEmpty }
     /// Photos and videos the picker handed over that are still being copied.
     let attachmentImports = ComposerAttachmentImports()
+    /// The full-screen viewer a tap on a staged attachment opens.
+    let attachmentPreview = ComposerAttachmentPreviewModel()
     public internal(set) var isLoadingOlderHistory: Bool = false
     public internal(set) var olderHistoryError: String?
     @ObservationIgnored var olderPages = ThreadOlderPagesState()

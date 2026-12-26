@@ -5,7 +5,8 @@ import UIKit
 import AppKit
 #endif
 
-/// RN ComposerAttachmentStrip: 72pt tiles with a remove button on each.
+/// RN ComposerAttachmentStrip: 72pt tiles with a remove badge in each tile's corner. A tap on a photo, video or PDF opens
+/// the full-screen viewer; only the badge's `28pt` corner square removes the file.
 /// Extracted from `GoatBotComposerViews.swift` so every Chat source stays under the 600-line design-gate cap.
 struct GoatBotAttachmentStrip: View {
     @Environment(\.goatPalette) private var palette
@@ -15,6 +16,7 @@ struct GoatBotAttachmentStrip: View {
     let staticLayout: Bool
     let onRemove: (String) -> Void
     var onCancelImport: (UUID) -> Void = { _ in }
+    var onPreview: (String) -> Void = { _ in }
     var readFile: @Sendable (URL) -> Data? = GoatBotLocalImage.read
 
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
@@ -36,19 +38,18 @@ struct GoatBotAttachmentStrip: View {
         HStack(spacing: 10) {
             ForEach(attachments) { item in
                 ZStack(alignment: .topTrailing) {
-                    tile(item)
-                    Button {
-                        onRemove(item.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(GoatHexColor(hex: 0xFFFFFF).color)
-                            .frame(width: GoatBotFullMetrics.attachmentRemove, height: GoatBotFullMetrics.attachmentRemove)
-                            .background(Color.black.opacity(0.55), in: Circle())
+                    if ComposerAttachmentPreview.isPreviewable(item) {
+                        Button { onPreview(item.id) } label: {
+                            tile(item).contentShape(RoundedRectangle(cornerRadius: GoatBotFullMetrics.attachmentRadius, style: .continuous))
+                        }
+                        .buttonStyle(GoatPlainChromeButtonStyle())
+                    } else {
+                        tile(item)
                     }
-                    .buttonStyle(.plain)
-                    .padding(4)
-                    .accessibilityLabel(GoatBotChatCopy.removeAttachment(item.fileName, locale: copyLocale))
+                    ComposerThumbnailRemoveBadge(
+                        accessibilityLabel: GoatBotChatCopy.removeAttachment(item.fileName, locale: copyLocale),
+                        action: { onRemove(item.id) }
+                    )
                 }
             }
             ForEach(imports) { item in

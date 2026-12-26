@@ -661,11 +661,13 @@ public struct ThreadComposerBarView: View {
         if hasVideo {
             ComposerMediaAwareAttachmentStripView(attachments: viewModel.stagedAttachments, imports: viewModel.pendingAttachmentImports) { id in
                 viewModel.removeStagedAttachment(id: id)
-            } onCancelImport: { viewModel.attachmentImports.cancel($0) }
+            } onCancelImport: { viewModel.attachmentImports.cancel($0) } onPreview: { viewModel.previewComposerAttachment(id: $0) }
+            .composerAttachmentPreview(viewModel.attachmentPreview)
         } else {
             ComposerAttachmentStripView(attachments: viewModel.stagedAttachments, imports: viewModel.pendingAttachmentImports) { id in
                 viewModel.removeStagedAttachment(id: id)
-            } onCancelImport: { viewModel.attachmentImports.cancel($0) }
+            } onCancelImport: { viewModel.attachmentImports.cancel($0) } onPreview: { viewModel.previewComposerAttachment(id: $0) }
+            .composerAttachmentPreview(viewModel.attachmentPreview)
         }
     }
 }
