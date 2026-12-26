@@ -259,7 +259,7 @@ export function V1ThreadComposer(props: {
   const autoUsageSelection: UsageSelection | null =
     liveUsageSource && activeModelId
       ? (() => {
-          const selected = selectUsage(liveUsageSource, activeModelId);
+          const selected = selectUsage(liveUsageSource, activeModelId, undefined, exactProviderEntry?.driver);
           if (providerFeed?.status === "refused") {
             return { ...selected, state: "unavailable" as const };
           }

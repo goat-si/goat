@@ -5,6 +5,7 @@
 import type { MachineRef, MachineState, ServerProviderEntry } from "@goat2/contracts-rs";
 import {
   buildQuotaView,
+  mapUsageWindowsToV1,
   driverDisplayLabel,
   driverToUsageProviderKind,
   groupLikelySameAccounts,
@@ -289,18 +290,22 @@ function toRollingCandidate(key: string, bucket: AccountBucket): RollingAccountC
     route = trimmedNonEmpty(auth.endpoint) !== null ? "custom" : "native";
     plan = trimmedNonEmpty(auth.label)?.toLowerCase() ?? "";
   }
+  // Antigravity's cards leave out its Claude and GPT windows, but their reset times still tell accounts apart.
+  const compared = winner.section.driver === "antigravity"
+    ? mapUsageWindowsToV1(winner.entry.usage?.windows)
+    : winner.section.windows.map((item) => item.window);
   return {
     key,
     driver: winner.section.driver,
     route,
     plan,
     machineIds: [...bucket.membersByNode.keys()],
-    windows: winner.section.windows.map((item) => ({
-      id: item.id,
-      kind: item.kind,
-      windowDurationMins: item.window.windowDurationMins ?? null,
-      usedPercent: item.usedPercent,
-      resetsAt: item.resetsAt,
+    windows: compared.map((window) => ({
+      id: window.id,
+      kind: window.kind,
+      windowDurationMins: window.windowDurationMins ?? null,
+      usedPercent: window.usedPercent,
+      resetsAt: window.resetsAt ?? null,
     })),
   };
 }
