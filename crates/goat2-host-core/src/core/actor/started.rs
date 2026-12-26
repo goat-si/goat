@@ -839,9 +839,8 @@ impl Actor {
             .inner
             .mesh
             .machine()
-            .get()
-            .and_then(|m| m.as_ref().ok())
-            .map(|m| m.node_id.clone());
+            .and_then(Result::ok)
+            .map(|m| m.node_id);
         Some(Box::new(crate::bot::model_policy::actual_execution(
             &settings.model_selection,
             provider,
