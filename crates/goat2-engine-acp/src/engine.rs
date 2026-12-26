@@ -286,7 +286,8 @@ enum Pending {
         /// The command this approval showed, re-checked against `CallRecords` on accept (TOCTOU).
         shown_command: Option<PendingCommand>,
         /// Suppress `allow_always` / session-wide approval caching for GOAT screen tools,
-        /// Code Mode runners, and generic GOAT dispatchers (`goat_call`).
+        /// Code Mode runners, generic GOAT dispatchers (`goat_call`), and unavailable or
+        /// truncated commands (Design P2-3).
         suppress_session: bool,
         /// The turn of an `execute` approval: accepting it opens client terminals (v1
         /// adapter.ts:5261-5269).
@@ -333,6 +334,8 @@ pub(super) struct PendingCommand {
     recorded: bool,
     /// The record had already evicted `rawInput` for size when the approval was raised.
     was_dropped_for_size: bool,
+    /// `CallRecords` command mutation sequence observed when the approval opened.
+    opened_mutation_seq: u64,
 }
 
 /// A question form: the generic mapping, or the flavor's own (v1 `extractElicitationForm`).

@@ -1086,33 +1086,54 @@ async fn agy_child_shell_approval_checks_the_same_sessions_raw_update() {
             test_responder("session/request_permission", params.clone()).await;
         shared.on_permission(params, responder);
         let events = drain(&mut rx);
-        let line = tokio::time::timeout(
-            Duration::from_secs(5),
-            futures::StreamExt::next(&mut answers),
-        )
-        .await
-        .expect("permission response")
-        .expect("response line");
-        if previous == "pwd" {
-            assert!(line.contains("\"once\""), "{previous}: {line}");
-            assert!(
-                !events
-                    .iter()
-                    .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
-                "{previous}"
-            );
-        } else {
-            assert!(line.contains("\"deny\""), "{previous}: {line}");
-            let refused = events.iter().any(|e| match e {
-                EngineEvent::ItemCompleted { item, .. } => match &item.body {
-                    TurnItemBody::SystemNotice { message, .. } => {
-                        message.starts_with("GOAT refused a tool approval")
-                    }
+        match previous {
+            "pwd" => {
+                let line = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    futures::StreamExt::next(&mut answers),
+                )
+                .await
+                .expect("permission response")
+                .expect("response line");
+                assert!(line.contains("\"once\""), "{previous}: {line}");
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+                    "{previous}"
+                );
+            }
+            "other" => {
+                // Live contradiction between latest recorded update ("other") and permission ("pwd").
+                let line = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    futures::StreamExt::next(&mut answers),
+                )
+                .await
+                .expect("permission response")
+                .expect("response line");
+                assert!(line.contains("\"deny\""), "{previous}: {line}");
+                let refused = events.iter().any(|e| match e {
+                    EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                        TurnItemBody::SystemNotice { message, .. } => {
+                            message.starts_with("GOAT refused a tool approval")
+                        }
+                        _ => false,
+                    },
                     _ => false,
-                },
-                _ => false,
-            });
-            assert!(refused, "{previous}: expected refusal notice in {events:?}");
+                });
+                assert!(refused, "{previous}: expected refusal notice in {events:?}");
+            }
+            _ => {
+                // "replaced": pre-approval update replaced "replaced" with "pwd", so auto_shell
+                // still denies auto-allow (`input_changed`) and opens an approval card for "pwd".
+                assert!(
+                    events
+                        .iter()
+                        .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+                    "{previous}: expected RequestOpened in {events:?}"
+                );
+            }
         }
     }
 }

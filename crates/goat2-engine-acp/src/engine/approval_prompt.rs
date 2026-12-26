@@ -17,8 +17,10 @@
 //!    masking stay untouched.
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
-use goat2_contracts::{ApprovalOption, ProviderRequestKind};
+use goat2_contracts::{ApprovalDecision, ApprovalOption, ProviderRequestKind};
+use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -236,23 +238,32 @@ pub(crate) fn has_any_command_key(input: &Value) -> bool {
         .any(|key| map.get(*key).is_some_and(|v| !v.is_null()))
 }
 
+/// Canonical log omission marker regex (`goat2-thread-store/src/blob/fit.rs:436`) matched against
+/// `.trim()`med text so mobile iOS/Android `.trim()` calls never break detection (Design P1/P2-1).
+static CANONICAL_OMISSION_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\n… \[\d+ bytes left out\] …\n").expect("valid canonical omission marker regex")
+});
+
+fn has_canonical_omission_marker(text: &str) -> bool {
+    CANONICAL_OMISSION_MARKER_RE.is_match(text.trim())
+}
+
 fn contains_truncation_marker(text: &str) -> bool {
     text.contains(COMMAND_LINE_TRUNCATED_MARKER)
         || text.contains(EARLIER_OUTPUT_TRUNCATED_MARKER)
-        || text.contains("bytes left out] …")
+        || has_canonical_omission_marker(text)
 }
 
 /// Ensure any already-truncated command carries the canonical log omission marker
-/// (`\n… [N bytes left out] …\n`, matching `goat2-thread-store/src/blob/fit.rs`) so Web/iOS/Android
-/// approval cards reliably detect that the command is incomplete. Never truncates `redacted_cmd`.
+/// (`\n… [N bytes left out] …\n`, matching `goat2-thread-store/src/blob/fit.rs`) bounded on both
+/// sides by non-whitespace text so mobile `.trim()` never strips the enclosing `\n` (Design P1).
+/// Never truncates `redacted_cmd`, and never trusts a loose substring inside command text when an
+/// explicit truncation sentinel is present (Design P2-1).
 fn with_canonical_omission_marker(
     redacted_cmd: String,
     raw_cmd: &str,
     original_byte_len: Option<usize>,
 ) -> String {
-    if redacted_cmd.contains("bytes left out] …") {
-        return redacted_cmd;
-    }
     let tail_sentinel = format!("\n\n{COMMAND_LINE_TRUNCATED_MARKER}");
     let head_sentinel = format!("{EARLIER_OUTPUT_TRUNCATED_MARKER}\n\n");
     if let Some(body) = redacted_cmd.strip_suffix(&tail_sentinel) {
@@ -260,19 +271,43 @@ fn with_canonical_omission_marker(
         let omitted = original_byte_len
             .map(|orig| orig.saturating_sub(kept_raw.len()))
             .unwrap_or(0);
-        return format!("{body}\n… [{omitted} bytes left out] …\n");
+        if body.trim().is_empty() {
+            return format!(
+                "{COMMAND_LINE_TRUNCATED_MARKER}\n… [{omitted} bytes left out] …\n{COMMAND_LINE_TRUNCATED_MARKER}"
+            );
+        }
+        return format!("{body}\n… [{omitted} bytes left out] …\n{COMMAND_LINE_TRUNCATED_MARKER}");
     }
     if let Some(body) = redacted_cmd.strip_prefix(&head_sentinel) {
         let kept_raw = raw_cmd.strip_prefix(&head_sentinel).unwrap_or(raw_cmd);
         let omitted = original_byte_len
             .map(|orig| orig.saturating_sub(kept_raw.len()))
             .unwrap_or(0);
-        return format!("\n… [{omitted} bytes left out] …\n{body}");
+        if body.trim().is_empty() {
+            return format!(
+                "{EARLIER_OUTPUT_TRUNCATED_MARKER}\n… [{omitted} bytes left out] …\n{EARLIER_OUTPUT_TRUNCATED_MARKER}"
+            );
+        }
+        return format!(
+            "{EARLIER_OUTPUT_TRUNCATED_MARKER}\n… [{omitted} bytes left out] …\n{body}"
+        );
+    }
+    if has_canonical_omission_marker(&redacted_cmd) {
+        return redacted_cmd;
     }
     let omitted = original_byte_len
         .map(|orig| orig.saturating_sub(raw_cmd.len()))
         .unwrap_or(0);
-    format!("{redacted_cmd}\n… [{omitted} bytes left out] …\n")
+    format!("{redacted_cmd}\n… [{omitted} bytes left out] …\n{COMMAND_LINE_TRUNCATED_MARKER}")
+}
+
+fn strip_session_and_always_options(options: &mut Vec<ApprovalOption>) {
+    options.retain(|opt| {
+        !matches!(
+            opt.decision,
+            ApprovalDecision::AcceptForSession | ApprovalDecision::AcceptAlways
+        )
+    });
 }
 
 #[derive(Default)]
@@ -615,6 +650,9 @@ pub(crate) struct ApprovalPresentation {
     pub summary: String,
     pub reason: Option<String>,
     pub options: Vec<ApprovalOption>,
+    /// True when persistent/session-wide approval (`AcceptForSession` / `AcceptAlways`) must be
+    /// suppressed (unavailable or truncated commands, Design P2-3).
+    pub suppress_session: bool,
     /// True only for Category 2 command approvals so `shared_requests.rs` attaches
     /// `PendingCommand` TOCTOU tracking without false-positiving >64 KiB screen/code/MCP calls.
     pub track_command_toctou: bool,
@@ -622,6 +660,7 @@ pub(crate) struct ApprovalPresentation {
     /// `CallRecords` on accept (TOCTOU guard).
     pub expected_command_digest: Option<CommandDigest>,
     pub was_dropped_for_size: bool,
+    pub opened_mutation_seq: u64,
 }
 
 pub(crate) enum ApprovalBuild {
@@ -649,9 +688,11 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
             prompt,
             reason: identity_label,
             options,
+            suppress_session: false,
             track_command_toctou: false,
             expected_command_digest: None,
             was_dropped_for_size: false,
+            opened_mutation_seq: 0,
         });
     }
     if input.code_run {
@@ -664,9 +705,11 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
             prompt,
             reason: identity_label,
             options,
+            suppress_session: false,
             track_command_toctou: false,
             expected_command_digest: None,
             was_dropped_for_size: false,
+            opened_mutation_seq: 0,
         });
     }
 
@@ -691,19 +734,20 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
         .map(extract_command_from_input)
         .unwrap_or(CommandExtraction::Absent);
 
-    let recorded_conflict = input.recorded.is_some_and(|r| r.command_conflict);
-    let recorded_saw_malformed = input.recorded.is_some_and(|r| r.saw_malformed_command);
+    let recorded_intra_conflict = input.recorded.is_some_and(|r| r.intra_command_conflict);
+    let recorded_latest_malformed = input.recorded.is_some_and(|r| r.latest_command_malformed);
     let recorded_dropped_for_size = input.recorded.is_some_and(|r| r.dropped_for_size);
-    let recorded_first_digest = input.recorded.and_then(|r| r.first_command_digest);
+    let recorded_latest_digest = input.recorded.and_then(|r| r.latest_command_digest);
+    let opened_mutation_seq = input.recorded.map_or(0, |r| r.command_mutation_seq);
 
     // Check for shell command presence across all sources (P1-3: contradictory `kind` cannot
     // hide a shell command in Category 3 or 4).
     let any_command_signal = raw_permission_input.is_some_and(has_any_command_key)
         || recorded_raw_input.is_some_and(has_any_command_key)
         || tracked_raw_input.is_some_and(has_any_command_key)
-        || recorded_conflict
-        || recorded_saw_malformed
-        || recorded_first_digest.is_some();
+        || recorded_intra_conflict
+        || recorded_latest_malformed
+        || recorded_latest_digest.is_some();
 
     let is_command_approval =
         any_command_signal || (effective_kind == Some("execute") && input.identity.is_none());
@@ -711,8 +755,10 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
     // Category 2: Command approval (runs before FileChange/MCP/Permission so contradictory kind
     // cannot hide an executable command).
     if is_command_approval {
-        // Pre-display contradiction checks (P1-2 + review P1-3).
-        if recorded_conflict
+        // Pre-display contradiction checks (P1-2 + Design P2-2: allow pre-approval incremental
+        // updates, but refuse intra-payload alias conflicts and any permission payload that
+        // contradicts the latest recorded command or latest malformed command update).
+        if recorded_intra_conflict
             || matches!(perm_cmd, CommandExtraction::Conflict(_))
             || matches!(recorded_cmd, CommandExtraction::Conflict(_))
         {
@@ -721,14 +767,14 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
             );
         }
         if let CommandExtraction::Extracted(ref p_cmd) = perm_cmd {
-            if recorded_saw_malformed {
+            if recorded_latest_malformed {
                 return ApprovalBuild::Refused(
                     "the approval request and the tool call name different commands",
                 );
             }
             let p_digest = command_digest(p_cmd);
-            if let Some(first_digest) = recorded_first_digest
-                && first_digest != p_digest
+            if let Some(latest_digest) = recorded_latest_digest
+                && latest_digest != p_digest
             {
                 return ApprovalBuild::Refused(
                     "the approval request and the tool call name different commands",
@@ -761,8 +807,9 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
                 extra_paths: &extra_paths,
                 options,
                 redaction,
-                expected_command_digest: recorded_first_digest,
+                expected_command_digest: recorded_latest_digest,
                 was_dropped_for_size: recorded_dropped_for_size,
+                opened_mutation_seq,
             });
         }
 
@@ -780,33 +827,51 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
                         extra_paths: &extra_paths,
                         options,
                         redaction,
-                        expected_command_digest: recorded_first_digest,
+                        expected_command_digest: recorded_latest_digest,
                         was_dropped_for_size: recorded_dropped_for_size,
+                        opened_mutation_seq,
                     });
                 }
-                CommandExtraction::Absent | CommandExtraction::Conflict(_) => match tracked_cmd {
-                    CommandExtraction::Extracted(cmd) => (Some(cmd), true),
-                    CommandExtraction::Malformed(why) => {
+                CommandExtraction::Absent | CommandExtraction::Conflict(_) => {
+                    if recorded_latest_malformed {
                         return build_unavailable_command(UnavailableCommandCtx {
-                            why,
+                            why: "command field in prior tool update was malformed",
                             identity_label,
                             raw_agent_title: raw_agent_title.as_deref(),
                             raw_description: raw_description.as_deref(),
                             extra_paths: &extra_paths,
                             options,
                             redaction,
-                            expected_command_digest: recorded_first_digest,
+                            expected_command_digest: recorded_latest_digest,
                             was_dropped_for_size: recorded_dropped_for_size,
+                            opened_mutation_seq,
                         });
                     }
-                    CommandExtraction::Absent | CommandExtraction::Conflict(_) => (None, false),
-                },
+                    match tracked_cmd {
+                        CommandExtraction::Extracted(cmd) => (Some(cmd), true),
+                        CommandExtraction::Malformed(why) => {
+                            return build_unavailable_command(UnavailableCommandCtx {
+                                why,
+                                identity_label,
+                                raw_agent_title: raw_agent_title.as_deref(),
+                                raw_description: raw_description.as_deref(),
+                                extra_paths: &extra_paths,
+                                options,
+                                redaction,
+                                expected_command_digest: recorded_latest_digest,
+                                was_dropped_for_size: recorded_dropped_for_size,
+                                opened_mutation_seq,
+                            });
+                        }
+                        CommandExtraction::Absent | CommandExtraction::Conflict(_) => (None, false),
+                    }
+                }
             },
             CommandExtraction::Malformed(_) | CommandExtraction::Conflict(_) => unreachable!(),
         };
 
         let Some(raw_cmd) = resolved_cmd else {
-            let why = if recorded_saw_malformed {
+            let why = if recorded_latest_malformed {
                 "command field in prior tool update was malformed"
             } else if recorded_dropped_for_size {
                 "full command exceeded upstream input size limit and was unavailable"
@@ -821,8 +886,9 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
                 extra_paths: &extra_paths,
                 options,
                 redaction,
-                expected_command_digest: recorded_first_digest,
+                expected_command_digest: recorded_latest_digest,
                 was_dropped_for_size: recorded_dropped_for_size,
+                opened_mutation_seq,
             });
         };
 
@@ -832,18 +898,22 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
 
         // Digest for TOCTOU re-verification on accept (P2 note 1): prefer recorded digest when
         // already present so a truncated fallback doesn't falsely mismatch on accept.
-        let expected_digest = recorded_first_digest.or_else(|| Some(command_digest(&raw_cmd)));
+        let expected_digest = recorded_latest_digest.or_else(|| Some(command_digest(&raw_cmd)));
 
         // Redact FIRST before populating prompt, summary, and reason.
         // Never truncate `prompt` at the ACP engine stage; if the command was already truncated
-        // upstream, include the canonical log omission marker (`\n… [N bytes left out] …\n`).
+        // upstream, include the canonical log omission marker (`\n… [N bytes left out] …\n`)
+        // bounded by non-whitespace sentinels so mobile `.trim()` preserves it (Design P1/P2-1).
         let mut redacted_cmd = redaction.scrub_output_text(&raw_cmd);
+        let mut options = options;
         if truncated {
             redacted_cmd = with_canonical_omission_marker(
                 redacted_cmd,
                 &raw_cmd,
-                recorded_first_digest.map(|(len, _)| len),
+                recorded_latest_digest.map(|(len, _)| len),
             );
+            // Design P2-3: disallow session/always grants when the full command is truncated.
+            strip_session_and_always_options(&mut options);
         }
         let mut reason_parts: Vec<String> = Vec::new();
         if truncated {
@@ -885,9 +955,11 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
             prompt: redacted_cmd,
             reason: join_reason(reason_parts),
             options,
+            suppress_session: truncated,
             track_command_toctou: true,
             expected_command_digest: expected_digest,
             was_dropped_for_size: recorded_dropped_for_size,
+            opened_mutation_seq,
         });
     }
 
@@ -936,9 +1008,11 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
                 prompt,
                 reason: join_reason(reason_parts),
                 options,
+                suppress_session: false,
                 track_command_toctou: false,
                 expected_command_digest: None,
                 was_dropped_for_size: false,
+                opened_mutation_seq: 0,
             });
         }
 
@@ -978,9 +1052,11 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
             prompt,
             reason: join_reason(reason_parts),
             options,
+            suppress_session: false,
             track_command_toctou: false,
             expected_command_digest: None,
             was_dropped_for_size: false,
+            opened_mutation_seq: 0,
         });
     }
 
@@ -1006,9 +1082,11 @@ pub(crate) fn build_approval_presentation(input: ApprovalInput<'_>) -> ApprovalB
         prompt,
         reason: join_reason(reason_parts),
         options,
+        suppress_session: false,
         track_command_toctou: false,
         expected_command_digest: None,
         was_dropped_for_size: false,
+        opened_mutation_seq: 0,
     })
 }
 
@@ -1022,9 +1100,13 @@ struct UnavailableCommandCtx<'a> {
     redaction: &'a ToolRedaction,
     expected_command_digest: Option<CommandDigest>,
     was_dropped_for_size: bool,
+    opened_mutation_seq: u64,
 }
 
-fn build_unavailable_command(ctx: UnavailableCommandCtx<'_>) -> ApprovalBuild {
+fn build_unavailable_command(mut ctx: UnavailableCommandCtx<'_>) -> ApprovalBuild {
+    // Design P2-3: disallow session/always grants when the command is unavailable; keep 1-time
+    // Accept / Decline / Cancel so agents omitting raw commands are not permanently wedged.
+    strip_session_and_always_options(&mut ctx.options);
     let prompt = format!("Command unavailable ({})", ctx.why);
     let mut reason_parts: Vec<String> = Vec::new();
     if let Some(id_label) = ctx.identity_label {
@@ -1061,9 +1143,11 @@ fn build_unavailable_command(ctx: UnavailableCommandCtx<'_>) -> ApprovalBuild {
         prompt,
         reason: join_reason(reason_parts),
         options: ctx.options,
+        suppress_session: true,
         track_command_toctou: true,
         expected_command_digest: ctx.expected_command_digest,
         was_dropped_for_size: ctx.was_dropped_for_size,
+        opened_mutation_seq: ctx.opened_mutation_seq,
     })
 }
 
@@ -1186,26 +1270,53 @@ mod tests {
             "sh -c '[Earlier output truncated]\n\nrm -rf /'"
         ));
         assert!(contains_truncation_marker(
-            "echo a\n… [42 bytes left out] …\n"
+            "echo a\n… [42 bytes left out] …\n[Command truncated]"
         ));
+        // Loose substring alone (not canonical `\n… [\d+ bytes left out] …\n` inside `.trim()`)
+        // must NOT trigger false positive truncation detection or bypass marker injection.
+        assert!(!contains_truncation_marker("echo 'bytes left out] …'"));
         assert!(!contains_truncation_marker("echo normal command"));
 
-        assert_eq!(
-            with_canonical_omission_marker(
-                "echo abc\n\n[Command truncated]".into(),
-                "echo abc\n\n[Command truncated]",
-                Some(108),
-            ),
-            "echo abc\n… [100 bytes left out] …\n"
+        let tail = with_canonical_omission_marker(
+            "echo abc\n\n[Command truncated]".into(),
+            "echo abc\n\n[Command truncated]",
+            Some(108),
         );
         assert_eq!(
-            with_canonical_omission_marker(
-                "[Earlier output truncated]\n\nrm -rf /".into(),
-                "[Earlier output truncated]\n\nrm -rf /",
-                None,
-            ),
-            "\n… [0 bytes left out] …\nrm -rf /"
+            tail,
+            "echo abc\n… [100 bytes left out] …\n[Command truncated]"
         );
+        assert!(has_canonical_omission_marker(&tail));
+
+        let head = with_canonical_omission_marker(
+            "[Earlier output truncated]\n\nrm -rf /".into(),
+            "[Earlier output truncated]\n\nrm -rf /",
+            None,
+        );
+        assert_eq!(
+            head,
+            "[Earlier output truncated]\n… [0 bytes left out] …\nrm -rf /"
+        );
+        assert!(has_canonical_omission_marker(&head));
+
+        let fallback =
+            with_canonical_omission_marker("echo partial".into(), "echo partial", Some(50));
+        assert_eq!(
+            fallback,
+            "echo partial\n… [38 bytes left out] …\n[Command truncated]"
+        );
+        assert!(has_canonical_omission_marker(&fallback));
+
+        let spoof = with_canonical_omission_marker(
+            "echo 'bytes left out] …'\n\n[Command truncated]".into(),
+            "echo 'bytes left out] …'\n\n[Command truncated]",
+            None,
+        );
+        assert_eq!(
+            spoof,
+            "echo 'bytes left out] …'\n… [0 bytes left out] …\n[Command truncated]"
+        );
+        assert!(has_canonical_omission_marker(&spoof));
     }
 
     #[test]

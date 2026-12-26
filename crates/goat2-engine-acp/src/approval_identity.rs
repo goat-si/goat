@@ -424,12 +424,17 @@ struct Recorded {
     input_changed: bool,
     /// `rawInput` exceeded `MAX_RECORDED_INPUT_BYTES` and was evicted to bound memory.
     dropped_for_size: bool,
-    /// Constant-size digest of the first shell command observed in raw updates.
-    first_command_digest: Option<CommandDigest>,
-    /// Raw updates included a malformed command / `args` field.
-    saw_malformed_command: bool,
-    /// Raw updates named conflicting commands (or mixed malformed and extracted commands).
-    command_conflict: bool,
+    /// Constant-size digest of the latest shell command observed in raw updates (updated as
+    /// engines stream incremental pre-approval updates; post-display TOCTOU checks both the
+    /// digest and `command_mutation_seq`).
+    latest_command_digest: Option<CommandDigest>,
+    /// True when the latest command-bearing raw update had a malformed command / `args` field.
+    latest_command_malformed: bool,
+    /// Latched true when any raw update had an intra-payload conflicting command alias.
+    intra_command_conflict: bool,
+    /// Monotonic counter incremented whenever a raw update changes the recorded command, submits
+    /// a malformed/conflicting command, or triggers `dropped_for_size`.
+    command_mutation_seq: u64,
     /// Bounded pre-normalization `locations` / `content` and merged changed paths for file ops.
     locations: Option<Value>,
     content: Option<Value>,
@@ -451,10 +456,11 @@ pub(crate) struct RecordedApprovalSnapshot {
     pub locations: Option<Value>,
     pub content: Option<Value>,
     pub changed_paths: Option<ChangedPaths>,
-    pub first_command_digest: Option<CommandDigest>,
-    pub saw_malformed_command: bool,
-    pub command_conflict: bool,
+    pub latest_command_digest: Option<CommandDigest>,
+    pub latest_command_malformed: bool,
+    pub intra_command_conflict: bool,
     pub dropped_for_size: bool,
+    pub command_mutation_seq: u64,
 }
 
 /// The driver's record of each call's updates (see the module docs).
@@ -551,9 +557,10 @@ impl CallRecords {
                     },
                     input_changed: false,
                     dropped_for_size: false,
-                    first_command_digest: None,
-                    saw_malformed_command: false,
-                    command_conflict: false,
+                    latest_command_digest: None,
+                    latest_command_malformed: false,
+                    intra_command_conflict: false,
+                    command_mutation_seq: 0,
                     locations: None,
                     content: None,
                     changed_paths: None,
@@ -568,28 +575,28 @@ impl CallRecords {
             }
         };
         let entry = &mut self.calls[index];
-        // Track shell command digest and contradiction BEFORE any size eviction or normalization.
+        // Track latest shell command digest, intra-payload alias conflicts, and mutation sequence
+        // BEFORE any size eviction or normalization (Design P2-2: allows pre-approval incremental
+        // command streaming while keeping post-display TOCTOU airtight).
         if let Some(raw_in) = update.get("rawInput") {
             match extract_command_from_input(raw_in) {
                 CommandExtraction::Extracted(cmd) => {
                     let digest = command_digest(&cmd);
-                    if entry.saw_malformed_command {
-                        entry.command_conflict = true;
+                    if entry.latest_command_digest != Some(digest) || entry.latest_command_malformed
+                    {
+                        entry.command_mutation_seq = entry.command_mutation_seq.saturating_add(1);
                     }
-                    match entry.first_command_digest {
-                        None => entry.first_command_digest = Some(digest),
-                        Some(prev) if prev != digest => entry.command_conflict = true,
-                        Some(_) => {}
-                    }
+                    entry.latest_command_digest = Some(digest);
+                    entry.latest_command_malformed = false;
                 }
                 CommandExtraction::Conflict(_) => {
-                    entry.command_conflict = true;
+                    entry.intra_command_conflict = true;
+                    entry.command_mutation_seq = entry.command_mutation_seq.saturating_add(1);
                 }
                 CommandExtraction::Malformed(_) => {
-                    entry.saw_malformed_command = true;
-                    if entry.first_command_digest.is_some() {
-                        entry.command_conflict = true;
-                    }
+                    entry.latest_command_malformed = true;
+                    entry.latest_command_digest = None;
+                    entry.command_mutation_seq = entry.command_mutation_seq.saturating_add(1);
                 }
                 CommandExtraction::Absent => {}
             }
@@ -647,6 +654,9 @@ impl CallRecords {
             .as_ref()
             .is_some_and(|input| input.to_string().len() > MAX_RECORDED_INPUT_BYTES)
         {
+            if !entry.dropped_for_size {
+                entry.command_mutation_seq = entry.command_mutation_seq.saturating_add(1);
+            }
             entry.input_changed = true;
             entry.dropped_for_size = true;
             entry.state.raw_input = None;
@@ -668,17 +678,19 @@ impl CallRecords {
                 locations: c.locations.clone(),
                 content: c.content.clone(),
                 changed_paths: c.changed_paths.clone(),
-                first_command_digest: c.first_command_digest,
-                saw_malformed_command: c.saw_malformed_command,
-                command_conflict: c.command_conflict,
+                latest_command_digest: c.latest_command_digest,
+                latest_command_malformed: c.latest_command_malformed,
+                intra_command_conflict: c.intra_command_conflict,
                 dropped_for_size: c.dropped_for_size,
+                command_mutation_seq: c.command_mutation_seq,
             })
     }
 
     /// Post-display TOCTOU check for command approvals: true when updates arriving after the
-    /// approval opened contradict the shown command, introduce a malformed command update, drop
-    /// an input for size that was not already dropped when opened, or evict a previously recorded
-    /// call.
+    /// approval opened mutate the command (including A -> B -> A flip-flops via
+    /// `command_mutation_seq`), introduce an intra-payload conflict or malformed command update,
+    /// drop an input for size that was not already dropped when opened, or evict a previously
+    /// recorded call.
     pub(crate) fn command_contradicts(
         &self,
         session: &str,
@@ -686,6 +698,7 @@ impl CallRecords {
         expected_digest: Option<CommandDigest>,
         was_recorded: bool,
         was_dropped_for_size: bool,
+        opened_mutation_seq: u64,
     ) -> bool {
         let Some(call) = self
             .calls
@@ -694,10 +707,11 @@ impl CallRecords {
         else {
             return was_recorded;
         };
-        call.command_conflict
-            || (expected_digest.is_some() && call.saw_malformed_command)
+        call.intra_command_conflict
             || (!was_dropped_for_size && call.dropped_for_size)
-            || match (expected_digest, call.first_command_digest) {
+            || (was_recorded && call.command_mutation_seq != opened_mutation_seq)
+            || (expected_digest.is_some() && call.latest_command_malformed)
+            || match (expected_digest, call.latest_command_digest) {
                 (Some(expected), Some(actual)) => expected != actual,
                 (None, Some(_)) => true,
                 _ => false,

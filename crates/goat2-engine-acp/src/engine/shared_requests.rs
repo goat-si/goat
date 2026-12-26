@@ -688,6 +688,7 @@ impl Shared {
             let turn_id = turn.turn_id.clone();
             state.request_counter += 1;
             let key = format!("permission:{}", state.request_counter);
+            let suppress_session = suppress_session || presentation.suppress_session;
             let shown_command = if presentation.track_command_toctou {
                 call_id.clone().map(|cid| PendingCommand {
                     session: call_session.clone(),
@@ -695,6 +696,7 @@ impl Shared {
                     expected_digest: presentation.expected_command_digest,
                     recorded: recorded_snapshot.is_some(),
                     was_dropped_for_size: presentation.was_dropped_for_size,
+                    opened_mutation_seq: presentation.opened_mutation_seq,
                 })
             } else {
                 None
@@ -849,6 +851,7 @@ impl Shared {
                 shown.expected_digest,
                 shown.recorded,
                 shown.was_dropped_for_size,
+                shown.opened_mutation_seq,
             )
         });
         let option = choice.and_then(|c| self.flavor.permission_option_id(options, c));

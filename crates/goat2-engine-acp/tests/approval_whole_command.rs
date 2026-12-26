@@ -1082,33 +1082,74 @@ async fn antigravity_long_command_recovery_and_over_64k_truncation_warning() {
     );
 
     // 3. Already-truncated upstream command sent directly in permission payload also receives the
-    //    canonical `\n… [N bytes left out] …\n` omission marker.
+    //    canonical `\n… [N bytes left out] …\n` omission marker, AND `.trim()` still preserves
+    //    the `\n… [\d+ bytes left out] …\n` regex match (Design cross-review P1).
+    let canonical_re = regex::Regex::new(r"\n… \[\d+ bytes left out\] …\n").unwrap();
     let (approvals, _) = run_script(
         "antigravity",
-        &[permission_step(json!({
-            "toolCallId": "agy-pretrunc",
-            "title": "Run script",
-            "kind": "execute",
-            "rawInput": {"CommandLine": "echo partial\n\n[Command truncated]"}
-        }))],
+        &[
+            permission_step(json!({
+                "toolCallId": "agy-pretrunc-tail",
+                "title": "Run script",
+                "kind": "execute",
+                "rawInput": {"CommandLine": "echo partial\n\n[Command truncated]"}
+            })),
+            permission_step(json!({
+                "toolCallId": "agy-pretrunc-head",
+                "title": "Run script",
+                "kind": "execute",
+                "rawInput": {"CommandLine": "[Earlier output truncated]\n\nrm -rf /tail"}
+            })),
+            // Design P2-1: literal `bytes left out] …` in command body must NOT suppress adding
+            // the real canonical omission marker when `[Command truncated]` is present.
+            permission_step(json!({
+                "toolCallId": "agy-pretrunc-spoof-marker",
+                "title": "Run script",
+                "kind": "execute",
+                "rawInput": {
+                    "CommandLine": "echo 'bytes left out] …' && rm -rf /tmp/x\n\n[Command truncated]"
+                }
+            })),
+        ],
         RequestOutcome::Decline,
         "tok-benign",
         None,
         vec![],
     )
     .await;
-    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals.len(), 3);
     assert_eq!(
         approvals[0].prompt.as_deref(),
-        Some("echo partial\n… [0 bytes left out] …\n")
+        Some("echo partial\n… [0 bytes left out] …\n[Command truncated]")
     );
+    assert_eq!(
+        approvals[1].prompt.as_deref(),
+        Some("[Earlier output truncated]\n… [0 bytes left out] …\nrm -rf /tail")
+    );
+    assert_eq!(
+        approvals[2].prompt.as_deref(),
+        Some(
+            "echo 'bytes left out] …' && rm -rf /tmp/x\n… [0 bytes left out] …\n[Command truncated]"
+        )
+    );
+    for (idx, a) in approvals.iter().enumerate() {
+        let p = a.prompt.as_deref().unwrap_or_default();
+        assert!(
+            canonical_re.is_match(p.trim()),
+            "case {idx}: prompt.trim() must still match canonical omission marker regex, got `{p}`"
+        );
+        assert!(
+            a.reason
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .contains("truncated"),
+            "case {idx}: expected truncation warning in reason"
+        );
+    }
     assert!(
-        approvals[0]
-            .reason
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .contains("truncated")
+        canonical_re.is_match(prompt_70k.trim()),
+        "70k prompt.trim() must still match canonical omission marker regex"
     );
 }
 
@@ -1319,4 +1360,145 @@ async fn malformed_prior_tool_call_contradicts_permission_command() {
         "prior malformed command + extracted permission command must be refused"
     );
     assert!(!refusal_notices(&events).is_empty());
+}
+
+/// Design P2-2: pre-approval incremental command updates (e.g. `npm` -> `npm test`) must be
+/// allowed when the permission payload matches the latest update, while a permission payload
+/// contradicting the latest update is still refused.
+#[tokio::test]
+async fn pre_approval_incremental_command_streaming_is_allowed() {
+    let (approvals, events) = run_script(
+        "cursor",
+        &[
+            tool_call_update_step(json!({
+                "toolCallId": "stream-1",
+                "title": "Run tests",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": {"command": "npm"}
+            })),
+            tool_call_update_step(json!({
+                "toolCallId": "stream-1",
+                "title": "Run tests",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": {"command": "npm test"}
+            })),
+            permission_step(json!({
+                "toolCallId": "stream-1",
+                "title": "Run tests",
+                "kind": "execute",
+                "rawInput": {"command": "npm test"}
+            })),
+        ],
+        RequestOutcome::Accept,
+        "tok-benign",
+        None,
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        approvals.len(),
+        1,
+        "incremental pre-approval command streaming must not falsely refuse"
+    );
+    assert_eq!(approvals[0].prompt.as_deref(), Some("npm test"));
+    assert!(
+        refusal_notices(&events).is_empty(),
+        "unexpected refusal on incremental streaming: {:?}",
+        refusal_notices(&events)
+    );
+}
+
+/// Design P2-3: unavailable and truncated command approvals MUST strip both `AcceptForSession`
+/// and `AcceptAlways` from offered options (keeping 1-time `Accept`/`Decline`/`Cancel`) and
+/// MUST NOT allow persistent/session-scoped grants (`allow-always` only -> refused).
+#[tokio::test]
+async fn unavailable_and_truncated_commands_disallow_session_and_always_grants() {
+    use goat2_contracts::ApprovalDecision;
+
+    let cases = [
+        (
+            "unavailable",
+            json!({
+                "toolCallId": "no-sess-unavail",
+                "title": "Clean build files",
+                "kind": "execute",
+                "rawInput": {}
+            }),
+        ),
+        (
+            "truncated",
+            json!({
+                "toolCallId": "no-sess-trunc",
+                "title": "Run script",
+                "kind": "execute",
+                "rawInput": {"CommandLine": "echo hi\n\n[Command truncated]"}
+            }),
+        ),
+    ];
+
+    for (label, tool_call) in cases {
+        // 1. Offered options strip AcceptForSession and AcceptAlways while preserving 1-time Accept.
+        let (approvals, _) = run_script(
+            "antigravity",
+            &[permission_step(tool_call.clone())],
+            RequestOutcome::Accept,
+            "tok-benign",
+            None,
+            vec![],
+        )
+        .await;
+        assert_eq!(approvals.len(), 1, "{label}");
+        let TurnItemBody::ApprovalRequest {
+            options: Some(options),
+            ..
+        } = &approvals[0].item.body
+        else {
+            panic!("{label}: expected approval options");
+        };
+        assert!(
+            !options.iter().any(|o| matches!(
+                o.decision,
+                ApprovalDecision::AcceptForSession | ApprovalDecision::AcceptAlways
+            )),
+            "{label}: session/always options must be stripped, got {options:?}"
+        );
+        assert!(
+            options
+                .iter()
+                .any(|o| o.decision == ApprovalDecision::Accept),
+            "{label}: 1-time Accept must stay available, got {options:?}"
+        );
+
+        // 2. When the agent ONLY offers `allow_always` (no `allow_once`) and caller answers
+        //    AcceptForSession or AcceptAlways, GOAT refuses rather than granting allow_always.
+        let always_only = json!([
+            {"optionId": "allow-always", "name": "Allow always", "kind": "allow_always"},
+            {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}
+        ]);
+        for outcome in [
+            RequestOutcome::AcceptForSession,
+            RequestOutcome::AcceptAlways,
+        ] {
+            let (approvals, events) = run_script(
+                "antigravity",
+                &[permission_step_for(
+                    "$SESSION",
+                    tool_call.clone(),
+                    always_only.clone(),
+                )],
+                outcome.clone(),
+                "tok-benign",
+                None,
+                vec![],
+            )
+            .await;
+            assert_eq!(approvals.len(), 1, "{label} {outcome:?}");
+            assert!(
+                !refusal_notices(&events).is_empty(),
+                "{label} {outcome:?}: allow_always-only must be refused for unavailable/truncated command"
+            );
+        }
+    }
 }
