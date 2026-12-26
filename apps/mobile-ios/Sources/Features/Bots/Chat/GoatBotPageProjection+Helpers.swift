@@ -29,7 +29,7 @@ extension GoatBotPageProjection {
 
     #if !canImport(GoatClientCore)
     private static let standaloneRoleHeaders: Set<String> = ["user", "assistant", "model", "system"]
-    private static let noReplyFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*NO_REPLY[\s`"'()*\[\]<>*_.!…\-—–。]*$"#)
+    private static let noReplyFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*(?:NO_REPLY|HEARTBEAT_OK)[\s`"'()*\[\]<>*_.!…\-—–。]*$"#)
     private static let silentFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*]*\[SILENT\](?:\s|$)"#)
     private static let internalTailLineRegex = try? NSRegularExpression(
         pattern: #"^(?:(?:user|assistant|model|system)$|<USER_REQUEST\b|</USER_REQUEST>|<ADDITIONAL_METADATA\b|</ADDITIONAL_METADATA>|<remote_reports\b|</remote_reports>|\[GOAT watchdog:|\[GOAT work ledger:|\[GOAT work queue\]|\[GOAT runtime note:|\[GOAT: (?:the agent in GOAT thread|this message came through GOAT's tools))"#,
@@ -194,24 +194,25 @@ extension GoatBotPageProjection {
     static func isPlaceholder(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
+        if MobileWireFeedBridge.isNoReplySuppressed(trimmed, bot: true) { return true }
         #if canImport(GoatClientCore)
         if GoatClientCore.isSuppressedAssistantMessage(text: trimmed, streaming: false) || placeholderReplies.contains(trimmed.lowercased()) { return true }
         let sanitized = sanitizeBotReplyText(trimmed)
         if sanitized.isEmpty { return true }
         return sanitized != trimmed && (GoatClientCore.isSuppressedAssistantMessage(text: sanitized, streaming: false) || placeholderReplies.contains(sanitized.lowercased()))
         #else
-        if MobileWireFeedBridge.isNoReplySuppressed(trimmed) || placeholderReplies.contains(trimmed.lowercased()) { return true }
+        if placeholderReplies.contains(trimmed.lowercased()) { return true }
         if let fencedEnd = fencedNoReplyEndIndex(in: trimmed), isInternalTailAfterNoReply(String(trimmed[fencedEnd...])) { return true }
         let normalized = trimmed.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let splitIdx = normalized.firstIndex(of: "\n")
         let firstLine = splitIdx.map { String(normalized[..<$0]) } ?? normalized
         let rest = splitIdx.map { String(normalized[normalized.index(after: $0)...]) } ?? ""
         if matchesRegex(silentFirstLineRegex, in: firstLine) && (splitIdx == nil || rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isInternalTailAfterNoReply(rest)) { return true }
-        if matchesRegex(noReplyFirstLineRegex, in: firstLine) && isInternalTailAfterNoReply(rest) { return true }
+        if (MobileWireFeedBridge.isNoReplySuppressed(firstLine, bot: true) || matchesRegex(noReplyFirstLineRegex, in: firstLine)) && isInternalTailAfterNoReply(rest) { return true }
         let sanitized = sanitizeBotReplyText(trimmed)
         if sanitized.isEmpty { return true }
         if sanitized != trimmed {
-            if MobileWireFeedBridge.isNoReplySuppressed(sanitized) || placeholderReplies.contains(sanitized.lowercased()) { return true }
+            if MobileWireFeedBridge.isNoReplySuppressed(sanitized, bot: true) || placeholderReplies.contains(sanitized.lowercased()) { return true }
             if let fencedEnd = fencedNoReplyEndIndex(in: sanitized), isInternalTailAfterNoReply(String(sanitized[fencedEnd...])) { return true }
         }
         return false
@@ -375,7 +376,7 @@ extension GoatBotPageProjection {
         let body = lines.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard let firstBody = body.first else { return true }
         let upper = firstBody.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。")).uppercased()
-        if body.count == 1 { return "NO_REPLY".hasPrefix(upper) || matchesRegex(noReplyFirstLineRegex, in: firstBody) }
+        if body.count == 1 { return MobileWireFeedBridge.couldBeNoReplySuppressedPrefix(upper) || matchesRegex(noReplyFirstLineRegex, in: firstBody) }
         return body.count == 2 && matchesRegex(noReplyFirstLineRegex, in: firstBody) && body[1].allSatisfy { $0 == opener.marker }
     }
 

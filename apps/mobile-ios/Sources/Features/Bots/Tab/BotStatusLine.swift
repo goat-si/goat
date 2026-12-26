@@ -92,7 +92,7 @@ public struct BotStatusLine: Sendable, Equatable {
     private static func isSuppressedNoReplyExcerpt(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
-        if MobileWireFeedBridge.isNoReplySuppressed(trimmed) { return true }
+        if MobileWireFeedBridge.isNoReplySuppressed(trimmed, bot: true) { return true }
         let untrimmedUpper = trimmed.uppercased()
         if untrimmedUpper == "[SILENT]" || untrimmedUpper.hasPrefix("[SILENT]") {
             return true
@@ -100,7 +100,7 @@ public struct BotStatusLine: Sendable, Equatable {
         let stripped = trimmed
             .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。 \t\r\n"))
         guard !stripped.isEmpty else { return true }
-        if MobileWireFeedBridge.isNoReplySuppressed(stripped) { return true }
+        if stripped.uppercased() != "NO_REPORT", MobileWireFeedBridge.isNoReplySuppressed(stripped, bot: true) { return true }
         let upper = stripped.uppercased()
         return upper == "NO_REPLY" || upper == "NOTHING_TO_DO" || upper == "SILENT"
     }

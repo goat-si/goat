@@ -1740,6 +1740,17 @@ async fn ack_first_then_result_and_no_second_ack() {
     say(&t, &id, "fix-1", "fix the tests in this repo").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
+    // Neither a control ack nor a marked result can reserve delivery for this input.
+    for (kind, control) in [
+        (NotifyKind::Ack, "`HEARTBEAT_OK`"),
+        (NotifyKind::Result, ":mark[NO_REPLY]{rank=1}"),
+    ] {
+        let sent = send_to_user(&t, &me, kind, control).await;
+        assert!(
+            matches!(sent, SurfaceResult::Error { ref error } if error.reason == "invalid_params")
+        );
+    }
+    assert!(notified(&t, &id).is_empty());
     assert!(
         send_to_user(
             &t,

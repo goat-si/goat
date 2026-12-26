@@ -8,6 +8,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.bots.face.ThreadFaceFacts
 import si.goat.mobile.features.bots.string
+import si.goat.mobile.features.bots.chat.GoatBotReplyText
 import si.goat.mobile.features.threads.launched.ExternalJobRef
 
 /**
@@ -167,7 +168,11 @@ internal object LiveThreadCardParser {
         val updatedMs = changedAtMs ?: nowMs
         // Reading a time is slow, and only the Bots list needs this one.
         val createdAtMs = if (obj.string("botId") == null) null else LiveGoatCoreClientProjections.parseRfc3339Ms(obj.string("createdAt"))
-        val unreadFlag = obj.optBoolean("unread", false)
+        val rawExcerpt = obj.optNonNullString("latestAnswerExcerpt")
+        val botReply = obj.optNonNullString("kind") == "bot" && rawExcerpt.isNotBlank()
+        val excerpt = if (botReply) GoatBotReplyText.shown(rawExcerpt) else rawExcerpt
+        val silent = botReply && excerpt == null
+        val unreadFlag = obj.optBoolean("unread", false) && (!silent || hasNeedsYou)
         val openAsks = obj.optInt("openAsks", 0)
         val unreadCount = maxOf(openAsks, if (unreadFlag) 1 else 0)
 
@@ -206,10 +211,10 @@ internal object LiveThreadCardParser {
             isPinned = obj.optNonNullString("pinnedAt").isNotBlank(),
             isArchived = obj.optNonNullString("archivedAt").isNotBlank(),
             isOwnedByMe = obj.optNonNullString("kind").ifBlank { "user" }.lowercase() != "worker",
-            lastMessagePreview = LiveGoatCoreClientProjections.plainLine(obj.optNonNullString("latestAnswerExcerpt")),
+            lastMessagePreview = LiveGoatCoreClientProjections.plainLine(excerpt.orEmpty()),
             updatedEpochMs = updatedMs,
             // A card with a creation time and no activity was never used (roster.rs parse_thread_card_summary).
-            lastActivityAtMs = changedAtMs.takeIf { obj.string("lastActivityAt") != null || createdAtMs == null },
+            lastActivityAtMs = if (silent) null else changedAtMs.takeIf { obj.string("lastActivityAt") != null || createdAtMs == null },
             createdAtMs = createdAtMs,
             activeRunStartedAtMs = activeRunStartedAtMs,
             parentThreadId = resolvedParentId,

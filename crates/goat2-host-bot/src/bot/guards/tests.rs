@@ -1042,3 +1042,30 @@ fn answer_text_never_carries_a_leaked_prompt_echo() {
         assert_eq!(answer_text(None, answer), answer);
     }
 }
+
+#[tokio::test]
+async fn silent_bot_item_cannot_become_the_first_ack() {
+    let (_dir, host) = test_host();
+    let run = RunId::new("run");
+    host.bot_services()
+        .guards
+        .lock()
+        .unwrap()
+        .runs
+        .insert(run.clone(), RunState::default());
+    for text in ["`NO_REPLY`", "HEARTBEAT_OK", "Checking the build"] {
+        observe(
+            &host,
+            Seen::Message {
+                run: run.clone(),
+                text: text.into(),
+            },
+        )
+        .await;
+    }
+    let guards = host.bot_services().guards.lock().unwrap();
+    assert_eq!(
+        guards.runs[&run].first_message.as_deref(),
+        Some("Checking the build")
+    );
+}

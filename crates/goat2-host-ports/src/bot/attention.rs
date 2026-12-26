@@ -87,6 +87,7 @@ pub fn state_file_path(data_dir: &Path) -> PathBuf {
 
 /// A line the person did not write: what makes a thread unread.
 pub use goat2_host_store::is_news;
+use goat2_host_store::is_news_for;
 
 /// The higher of the mark here and the store's: a group read moves the store's first.
 fn read_mark(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
@@ -283,7 +284,16 @@ pub fn forget_with(data_dir: &Path, attention: &Mutex<Attention>, thread: &Threa
 }
 
 /// The newest news seq of a thread, from the end of its log.
-fn scan_news(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
+fn scan_news(store: &dyn ThreadStore, card: &ThreadCard) -> u64 {
+    let thread = &card.id;
+    let bot = card.kind == goat2_contracts::ThreadKind::Bot;
+    // A long stretch of silent bot runs can push the last real answer outside the page window.
+    if bot
+        && let Some(state) = store.rollups().and_then(|r| r.read_state(thread))
+        && state.through >= card.applied_seq
+    {
+        return state.news;
+    }
     let Some(mut before) = store.last_seq(thread).map(|s| s + 1) else {
         return 0;
     };
@@ -291,7 +301,7 @@ fn scan_news(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
         let Ok((lines, older)) = store.read_page(thread, before, SCAN_PAGE) else {
             return 0;
         };
-        if let Some(line) = lines.iter().rev().find(|l| is_news(l)) {
+        if let Some(line) = lines.iter().rev().find(|l| is_news_for(l, bot)) {
             return line.seq;
         }
         match lines.first() {
@@ -307,10 +317,16 @@ fn scan_news(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
 pub fn noted_with(
     data_dir: &Path,
     attention: &Mutex<Attention>,
-    thread: &ThreadId,
+    card: &ThreadCard,
     lines: &[LogLine],
 ) {
-    let news_seq = lines.iter().rev().find(|l| is_news(l)).map(|l| l.seq);
+    let thread = &card.id;
+    let bot = card.kind == goat2_contracts::ThreadKind::Bot;
+    let news_seq = lines
+        .iter()
+        .rev()
+        .find(|l| is_news_for(l, bot))
+        .map(|l| l.seq);
     let clear_wake_seq = lines
         .iter()
         .rev()
@@ -392,7 +408,7 @@ pub fn serve_with(
             a.scanning.insert(card.id.clone());
             let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
-            let scanned = scan_news(store, &card.id);
+            let scanned = scan_news(store, &card);
             let mut a = held(attention);
             a.scanning.remove(&card.id);
             if a.generations.get(&card.id).copied().unwrap_or(0) != generation {

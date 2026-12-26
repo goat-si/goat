@@ -743,7 +743,13 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
         let machines = [
             MachineSummary(id: "env-mbp", name: "jun's MacBook Pro", transportLabel: "pen", status: .online, activeThreadCount: 1),
         ]
+        XCTAssertFalse(MobileWireFeedBridge.isNoReplySuppressed("HEARTBEAT_OK"))
+        XCTAssertFalse(MobileWireFeedBridge.isNoReplySuppressed("- `NO_REPORT`"))
+        XCTAssertFalse(GoatBotPageProjection.isPlaceholder("(NO_REPORT)"))
+        XCTAssertEqual(BotStatusLine.sanitizedRosterExcerpt("(NO_REPORT)"), "(NO_REPORT)")
+        XCTAssertTrue(GoatBotPageProjection.isPlaceholder(":mark[NO_REPLY]{rank=1}"))
         let suppressedExcerpts = [
+            "HEARTBEAT_OK", "**HEARTBEAT_OK**", "(`HEARTBEAT_OK`)", "- `NO_REPLY`", "- `NO_REPORT`", "`NO_REPORT`",
             "NO_REPLY",
             "  NO_REPLY  ",
             "`NO_REPLY`",

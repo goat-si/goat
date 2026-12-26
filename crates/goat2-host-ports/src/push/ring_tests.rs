@@ -347,6 +347,16 @@ fn a_routine_rings_when_it_fails_or_has_an_important_update() {
         rings(&thread, Ok(None), true),
         vec![(PushKind::TurnCompleted, None)]
     );
+    assert_eq!(
+        rings(
+            &bot,
+            Ok(Some(
+                "NO_REPLY\n<USER_REQUEST>internal</USER_REQUEST>\nThe report is ready."
+            )),
+            true
+        ),
+        said(PushKind::BotReply, "The report is ready.")
+    );
     assert!(rings(&thread, Ok(Some("All good.")), false).is_empty());
     let mut archived = card("user");
     archived.archived_at = Some("2026-12-12T10:00:00Z".into());
@@ -373,4 +383,35 @@ fn a_run_a_person_joined_and_a_routine_shares_rings_once() {
     };
     ring_for_routine(&doorbell, &top, end, 3);
     assert_eq!(rang.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn silent_bot_notices_and_routines_never_ring() {
+    let bot = card("bot");
+    for text in [
+        ":mark[NO_REPLY]{rank=1}",
+        "NO_REPLY",
+        " `HEARTBEAT_OK` ",
+        "**NO_REPLY**",
+    ] {
+        let rang = Rang::default();
+        let bell = Doorbell::recording_previews(rang.clone());
+        let notice = line(
+            1,
+            json!({"type":"user.notified", "kind":"result", "runId":null, "text":text}),
+        );
+        ring_for_lines(&bell, &bot.id, &bot, &[notice], false, |_| false);
+        ring_for_routine(
+            &bell,
+            &bot,
+            RoutineEnd {
+                title: "Check",
+                run_id: None,
+                result: Ok(Some(text)),
+                important_updates: true,
+            },
+            2,
+        );
+        assert!(rang.lock().unwrap().is_empty(), "{text}");
+    }
 }

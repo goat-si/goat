@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botIdOfSessionThread, botRows, botSessionThreadIdOf, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads, runningCardCounts } from "./cardSelectors.ts";
+import { botPreviewLine, botIdOfSessionThread, botRows, botSessionThreadIdOf, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads, runningCardCounts } from "./cardSelectors.ts";
 import { publishCardRevision } from "./cardRevisions.ts";
 import { emptyState, type HostState } from "./store.ts";
 import type { ThreadCard } from "./wire.ts";
@@ -488,4 +488,14 @@ it("keeps standalone sessions local and exact on cold and incremental reads", ()
   const bots = { main: { botId: "main", sessionThreadId: "missing", name: "Home", purpose: "", role: "main" as const, face: { shape: "circle", color: "zinc", goat: false }, defaultModelSelection: { instanceId: "codex", model: "test" } } };
   expect(botRows({ ...state, bots })[0]?.card).toBeNull();
   expect(botRows({ ...state, cards: { [key]: remote } })).toEqual([]);
+});
+
+it("hides old silent bot excerpts before Markdown formatting and keeps real prose and requests", () => {
+  const bot = makeCard("b", { kind: "bot" });
+  for (const latestAnswerExcerpt of ["NO_REPLY", "`NO_REPLY`", "**HEARTBEAT_OK**", "[SILENT] quiet"]) {
+    expect(botPreviewLine({ ...bot, latestAnswerExcerpt })).toBe("");
+    expect(botPreviewLine({ ...bot, latestAnswerExcerpt, needsYou: {kind: "question", summary: "Choose a file"} })).toBe("Choose a file");
+  }
+  expect(botPreviewLine({ ...bot, latestAnswerExcerpt: "NO_REPLY\n<USER_REQUEST>Check</USER_REQUEST>\nBuild passed" })).toBe("Build passed");
+  expect(botPreviewLine({ ...bot, latestAnswerExcerpt: "Use `NO_REPLY` for silence" })).toBe("Use NO_REPLY for silence");
 });

@@ -23,6 +23,7 @@ pub use bot_colors::{
     BOT_PALETTE, BotColorSource, BotPaletteColor, ResolvedBotColor, bot_color_foreground,
     resolve_bot_color,
 };
+pub(crate) use feed_rules::is_bot_only_control;
 pub use feed_rules::{
     BOT_NO_REPLY_HOLD_MAX_BYTES, FeedReadReceiptRow, FeedRowDeliveryState,
     could_be_no_reply_suppressed_prefix, is_no_reply_suppressed, join_assistant_turn_segments,

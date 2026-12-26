@@ -121,11 +121,6 @@ fn is_attachment_only_bootstrap_prompt(text: &str) -> bool {
         || trimmed == "See attached."
 }
 
-fn is_bot_no_reply_placeholder(text: &str) -> bool {
-    let trimmed = text.trim();
-    trimmed == "NO_REPLY" || trimmed == "No response."
-}
-
 fn normalize_bot_bubble_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut prev_ws = false;
@@ -601,7 +596,7 @@ impl ThreadFindAccumulator {
                         if self.post_result_runs.contains(&ev.run_id) {
                             return;
                         }
-                        if !*streaming && is_bot_no_reply_placeholder(text) {
+                        if !*streaming && crate::fold::silence::is_no_reply_placeholder(text) {
                             return;
                         }
                         if !*streaming {
@@ -645,9 +640,7 @@ impl ThreadFindAccumulator {
                 {
                     return;
                 }
-                if !self.is_bot()
-                    || (ev.kind == NotifyKind::Result && is_bot_no_reply_placeholder(&ev.text))
-                {
+                if !self.is_bot() || crate::fold::silence::is_no_reply_placeholder(&ev.text) {
                     return;
                 }
                 if let Some(ref run_id) = ev.run_id {

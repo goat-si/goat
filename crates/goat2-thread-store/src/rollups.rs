@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use goat2_contracts::{
     Epoch, GroupKind, GroupPageFilter, GroupRollupCounts, GroupRollupSummary, LogEvent, LogLine,
-    ThreadCard, ThreadId, TurnItemBody,
+    ThreadCard, ThreadId, ThreadKind, TurnItemBody,
 };
 use tokio::sync::watch;
 
@@ -39,6 +39,31 @@ pub fn is_news(line: &LogLine) -> bool {
         LogEvent::InputAccepted(input) => !input.from.is_human(),
         _ => false,
     }
+}
+
+/// Bot tools, internal wakes and working notes are not conversation messages.
+pub fn is_news_for(line: &LogLine, bot: bool) -> bool {
+    if !bot {
+        return is_news(line);
+    }
+    let text = match &line.event {
+        LogEvent::ItemCompleted(done) => match &done.item.body {
+            TurnItemBody::AssistantMessage { text, phase, .. }
+                if !crate::fold::is_working_note(phase.as_ref()) =>
+            {
+                text
+            }
+            _ => return false,
+        },
+        LogEvent::UserNotified(n) => &n.text,
+        LogEvent::RequestOpened(_) => return true,
+        _ => return false,
+    };
+    let text = goat2_contracts::leaf_directives::strip_leaf_directives(text, false);
+    crate::fold::silence::visible_bot_reply(&goat2_contracts::inline_marks::strip_inline_marks(
+        &text,
+    ))
+    .is_some()
 }
 
 /// Milliseconds since the Unix epoch of an RFC 3339 time (0 when unreadable, so it sorts oldest).
@@ -288,7 +313,17 @@ impl RollupIndex {
         let entry = Entry {
             group,
             share: Share::of(card),
-            updated: activity_ms(&card.updated_at),
+            updated: if card.kind == ThreadKind::Bot {
+                activity_ms(
+                    card.last_activity_at
+                        .as_deref()
+                        .or_else(|| card.created_at.as_ref().map(|at| at.0.as_str()))
+                        .unwrap_or(&card.updated_at),
+                )
+            } else {
+                activity_ms(&card.updated_at)
+            },
+            bot: card.kind == ThreadKind::Bot,
             applied: card.applied_seq,
             epoch: card.epoch.clone(),
             marks,
@@ -339,7 +374,12 @@ impl RollupIndex {
         let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
             return;
         };
-        let news = lines.iter().rev().find(|l| is_news(l)).map(|l| l.seq);
+        let bot = self.is_bot(id);
+        let news = lines
+            .iter()
+            .rev()
+            .find(|l| is_news_for(l, bot))
+            .map(|l| l.seq);
         let (first, last, stamp) = (first.seq, last.seq, self.seq + 1);
         self.change(id, |e| {
             if first <= e.marks.through + 1 {
@@ -367,6 +407,18 @@ impl RollupIndex {
         }
         self.announce();
         moved
+    }
+
+    pub(crate) fn is_bot(&self, id: &str) -> bool {
+        self.entries.get(id).is_some_and(|entry| entry.bot)
+    }
+
+    /// At initial load only, a complete replay can disprove a cached news sequence.
+    pub(crate) fn replace_news(&mut self, id: &str, news: u64, through: u64) {
+        self.change(id, |e| {
+            e.marks.news = news;
+            e.marks.through = through;
+        });
     }
 
     /// The history up to `through` was scanned and its newest news line is `news` (0: none).

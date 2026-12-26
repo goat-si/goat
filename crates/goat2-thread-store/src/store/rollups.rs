@@ -7,7 +7,7 @@ use goat2_contracts::{GroupPageFilter, GroupReadResult, GroupRollupSummary};
 use tokio::sync::watch;
 
 use super::*;
-use crate::rollups::{GroupReadRefusal, Key, ReadState, RollupRows, is_news};
+use crate::rollups::{GroupReadRefusal, Key, ReadState, RollupRows, is_news_for};
 
 /// The file goat2-host-ports keeps read marks in; read here at open, never written.
 const READ_MARKS_FILE: &str = "ui-state.json";
@@ -139,12 +139,13 @@ impl Store {
     }
 
     fn newest_news(&self, id: &ThreadId, head: u64) -> u64 {
+        let bot = lock(&self.shared).cards.rollups.is_bot(id.as_str());
         let mut before = head + 1;
         for _ in 0..SCAN_PAGES {
             let Ok(page) = self.read_page(id, before, SCAN_PAGE) else {
                 return 0;
             };
-            if let Some(line) = page.lines.iter().rev().find(|line| is_news(line)) {
+            if let Some(line) = page.lines.iter().rev().find(|line| is_news_for(line, bot)) {
                 return line.seq;
             }
             match page.first_seq {

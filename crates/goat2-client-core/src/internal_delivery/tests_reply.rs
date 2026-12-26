@@ -332,3 +332,18 @@ fn leaked_directives_never_show() {
         false
     ));
 }
+
+#[test]
+fn new_silent_controls_have_control_meaning_only_in_bot_chat() {
+    for text in [
+        "HEARTBEAT_OK",
+        " **HEARTBEAT_OK** ",
+        "(`HEARTBEAT_OK`)",
+        "- `NO_REPORT`",
+        ":mark[NO_REPLY]{rank=1}",
+        "HEARTBEAT_OK\n::browser-complete{title=\"Done\"}",
+    ] {
+        assert!(!is_suppressed_assistant_message(text, false), "{text}");
+        assert!(clean_view(text, false).hidden, "{text}");
+    }
+}

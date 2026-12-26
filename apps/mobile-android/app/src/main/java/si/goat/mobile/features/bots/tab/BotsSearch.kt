@@ -13,6 +13,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import si.goat.mobile.R
+import si.goat.mobile.features.bots.botRosterExcerpt
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.GoatBotRosterClient
@@ -26,7 +27,7 @@ internal const val BOT_SEARCH_MIN_BOTS = 2
 internal fun botSearchSections(tab: RosterSections, query: String): RosterSections {
     val needle = query.trim()
     val found = (tab.pinned + tab.unpinned + tab.hidden)
-        .filter { it.name.contains(needle, ignoreCase = true) || it.latestAnswer?.contains(needle, ignoreCase = true) == true }
+        .filter { it.name.contains(needle, ignoreCase = true) || botRosterExcerpt(it.latestAnswer)?.contains(needle, ignoreCase = true) == true }
     return RosterSections(
         defaultPinnedIds = emptyList(), pinned = emptyList(), unpinned = found, visibleUnpinned = found,
         hiddenCount = 0, canPinMore = false, collapsible = false,

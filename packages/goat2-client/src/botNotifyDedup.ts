@@ -3,7 +3,9 @@
 // Shared pure helpers for bot thread `user.notified` multi-bubble dedup and user request message ids.
 // Lives in @goat2/client so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
 // share identical logic without going through the web surfaces barrel.
-import type { LogLine } from "@goat2/contracts-rs";
+import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
+import { stripLeafDirectives } from "./leafDirectives.ts";
+import { stripInlineMarks } from "./shared/inlineMarkText.ts";
 import { utf8ByteLength } from "./utf8.ts";
 
 export const USER_REQUEST_MESSAGE_ID_PREFIX = "req:";
@@ -18,7 +20,7 @@ export function normalizeBotBubbleText(text: string): string {
 }
 
 const SILENT_PREFIX = "[SILENT]";
-const SILENT_EXACT_LIST = ["nothing_to_do", "[nothing_to_do]", "no_report", "no_reply"] as const;
+const SILENT_EXACT_LIST = ["nothing_to_do", "[nothing_to_do]", "no_report", "no_reply", "heartbeat_ok"] as const;
 const SILENT_EXACT = new Set<string>(SILENT_EXACT_LIST);
 const SILENT_EXACT_MAX_LENGTH = Math.max(...SILENT_EXACT_LIST.map((marker) => marker.length));
 const NO_REPLY_PHRASE_LIST = [
@@ -32,12 +34,12 @@ const NO_REPLY_PHRASE_LIST = [
   "답변 없음",
 ] as const;
 const NO_REPLY_PHRASES = new Set<string>(NO_REPLY_PHRASE_LIST);
-// Brackets, emphasis, quotes and closing punctuation; never backticks (a marker quoted as code is ordinary text).
+// Brackets, emphasis, inline code, quotes and closing punctuation may be nested around a control.
 // One character of that class; non-global, so `test` keeps no lastIndex. Every member is one BMP unit.
-const NO_REPLY_WRAPPING_CHAR = /[\s()[\]<>*_"'.!…\-—–。]/u;
-const NO_REPLY_LEADING_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]+/u;
-const NO_REPLY_ALL_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]*$/u;
-const NO_REPLY_NON_SEP_WRAPPING = /[()[\]<>*."'!…—–。]/u;
+const NO_REPLY_WRAPPING_CHAR = /[\s()[\]<>*`~_"'.!…\-—–。]/u;
+const NO_REPLY_LEADING_WRAPPING = /^[\s()[\]<>*`~_"'.!…\-—–。]+/u;
+const NO_REPLY_ALL_WRAPPING = /^[\s()[\]<>*`~_"'.!…\-—–。]*$/u;
+const NO_REPLY_NON_SEP_WRAPPING = /[()[\]<>*`~."'!…—–。]/u;
 const NO_REPLY_TRAILING_SEP = /[\s_-]$/u;
 /**
  * Non-space code points in the longest phrase. Stripping wrapping, turning `_`/`-` into spaces, lowercasing and
@@ -122,7 +124,7 @@ function unwrapWholeCodeMarker(trimmed: string): string {
 }
 
 /** Quotes and emphasis that may wrap a silent marker ("[SILENT]", **NO_REPLY**); brackets stay ([SILENT] keeps its own). */
-const MARKER_QUOTE_CHARS = new Set(['"', "'", "*", "\u201c", "\u201d", "\u2018", "\u2019"]);
+const MARKER_QUOTE_CHARS = new Set(['"', "'", "*", "~", "_", ">", "`", "\u201c", "\u201d", "\u2018", "\u2019"]);
 /** Closing punctuation after a silent marker (NO_REPLY.). */
 const MARKER_CLOSING_CHARS = new Set([".", "!", "\u3002", "\u2026"]);
 /** The longest text (in characters) {@link unquoteMarker} looks at: a quoted marker is short. */
@@ -174,7 +176,11 @@ function isWholeNoReplyPlaceholder(text: string): boolean {
   const unquoted = unquoteMarker(trimmed);
   if (unquoted.length !== trimmed.length && isExactSilentMarker(unquoted)) return true;
   if (exceedsNoReplyCoreBudget(trimmed)) return false;
-  return NO_REPLY_PHRASES.has(noReplyCore(stripNoReplyWrapping(trimmed)));
+  const bare = stripNoReplyWrapping(trimmed);
+  // Markdown can be nested under a list or parentheses. Keep plain "(NO_REPORT)" literal.
+  return bare.toLowerCase() === "heartbeat_ok" ||
+    ((trimmed.includes("`") || trimmed.includes("~") || trimmed.includes("*")) && isExactSilentMarker(bare)) ||
+    NO_REPLY_PHRASES.has(noReplyCore(bare));
 }
 
 // A leaked turn echo (bug report 2026-12-18): a model ends its turn with NO_REPLY and goes on writing its prompt
@@ -460,7 +466,10 @@ function firstUnitAndRest(text: string): readonly [string, string] | null {
  * response from the server yet." is an answer). Host twin: goat2-host-kit `push::silence::is_no_reply_placeholder`;
  * both run the shared vectors in botNotifyDedup.parity.json.
  */
-export function isBotNoReplyPlaceholder(text: string): boolean {
+export function isBotNoReplyPlaceholder(raw: string): boolean {
+  const cleaned = stripLeafDirectives(raw);
+  if (!cleaned.trim() && raw.trim()) return true;
+  const text = stripInlineMarks(cleaned);
   if (isWholeNoReplyPlaceholder(text)) return true;
   const split = firstUnitAndRest(text);
   return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1], false) === "internal";
@@ -476,7 +485,7 @@ export function isBotNoReplyPlaceholder(text: string): boolean {
  */
 export function botNoReplyEchoAnswerStart(text: string): number {
   const split = firstUnitAndRest(text);
-  if (split === null || !isWholeNoReplyPlaceholder(split[0])) return 0;
+  if (split === null || !isWholeNoReplyPlaceholder(stripInlineMarks(split[0]))) return 0;
   const [kind, at] = classifyTurnEchoAt(split[1], true);
   return kind === "no" && at !== null ? text.length - split[1].length + at : 0;
 }
@@ -547,6 +556,7 @@ function couldBeNoReplyPhrasePrefix(text: string): boolean {
     if (!NO_REPLY_ALL_WRAPPING.test(tail)) return false;
     return NO_REPLY_PHRASES.has(noReplyCore(body));
   }
+  if (couldBeSilentPrefix(rest)) return true;
   const coreTrimmed = noReplyCore(rest);
   if (NO_REPLY_PHRASES.has(coreTrimmed)) return true;
   const normalized = NO_REPLY_TRAILING_SEP.test(rest) ? `${coreTrimmed} ` : coreTrimmed;
@@ -602,7 +612,8 @@ function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
  * diverges or completes so the placeholder never flashes in chat.
  * Host twin: goat2-host-kit `push::silence::could_be_no_reply_placeholder_prefix`.
  */
-export function couldBeBotNoReplyPlaceholderPrefix(text: string): boolean {
+export function couldBeBotNoReplyPlaceholderPrefix(raw: string): boolean {
+  const text = stripInlineMarks(stripLeafDirectives(raw, true), true);
   if (isBotNoReplyPlaceholder(text) || couldBeMarkerThenEchoPrefix(text)) return true;
   if (utf8ByteLength(text, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
   return (
@@ -818,7 +829,7 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
           }
           break;
         case "user.notified":
-          if (line.runId !== null && line.kind === "result" && line.source === "session" && line.text.trim().length > 0) {
+          if (line.runId !== null && line.kind === "result" && line.source === "session" && line.text.trim().length > 0 && !isBotNoReplyPlaceholder(line.text)) {
             const entry = run(line.runId);
             const key = line.at + "\u0000" + line.text.trim();
             if (entry.results.has(key)) break;
@@ -938,5 +949,18 @@ export function createBotNotifyDeduper(): BotNotifyDeduper {
       }
       return true;
     },
+  };
+}
+
+/** Old hosts can send the closing control as a fresh answer. Keep only a known answer from this conversation. */
+export function visibleBotCard(card: ThreadCard, previous?: ThreadCard): ThreadCard {
+  if (card.kind !== "bot" || !card.latestAnswerExcerpt || !isBotNoReplyPlaceholder(card.latestAnswerExcerpt)) return card;
+  const prior = previous?.kind === "bot" && previous.epoch === card.epoch && previous.botId === card.botId &&
+    previous.latestAnswerExcerpt && !isBotNoReplyPlaceholder(previous.latestAnswerExcerpt) ? previous : undefined;
+  return {
+    ...card,
+    latestAnswerExcerpt: prior?.latestAnswerExcerpt ?? "",
+    lastActivityAt: prior?.lastActivityAt ?? prior?.createdAt ?? prior?.updatedAt ?? null,
+    unread: card.needsYou || card.openAsks || card.openResends ? card.unread === true : prior?.unread === true && card.unread === true,
   };
 }

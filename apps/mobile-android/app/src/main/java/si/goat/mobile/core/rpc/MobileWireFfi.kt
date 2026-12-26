@@ -2,6 +2,7 @@ package si.goat.mobile.core.rpc
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.core.ffi.DirectHostRpcUniFfi
 import si.goat.mobile.core.ffi.DirectMobileWireUniFfi
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
@@ -117,7 +118,7 @@ internal object MobileWireFfi {
     private val WIRE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
     // Matches both canonical lowercase Pen 2 node IDs (`id_space.rs`) and uppercase base32 fixtures.
     private val PEN_NODE_ID_REGEX = Regex("^([a-z2-7]{26}|[A-Z2-7]{26})$")
-    private val EXACT_SILENT_MARKERS = setOf("nothing_to_do", "[nothing_to_do]", "no_report", "no_reply")
+    internal val EXACT_SILENT_MARKERS = setOf("nothing_to_do", "[nothing_to_do]", "no_report", "no_reply", "heartbeat_ok")
     private val NO_REPLY_PHRASES = setOf(
         "no response", "no reply", "no final message", "no further response",
         "no response needed", "no reply needed", "응답 없음", "답변 없음",
@@ -225,7 +226,14 @@ internal object MobileWireFfi {
         return t.isEmpty() || t == "assistant_text"
     }
 
-    fun isNoReplySuppressed(text: String): Boolean {
+    fun isNoReplySuppressed(raw: String, bot: Boolean = false): Boolean {
+        val text = if (bot) InlineMarkScanner.strip(LeafDirectives.strip(raw, streaming = false)) else raw
+        // Unlike generic no-answer placeholders, heartbeats belong only to bot conversations.
+        val bare = text.trim { it.isWhitespace() || it in NO_REPLY_WRAPPING }
+        if (bare.equals("HEARTBEAT_OK", ignoreCase = true)) return bot
+        if (bare.equals("NO_REPORT", ignoreCase = true) && !text.trim { it.isWhitespace() || it in "`~*_'\"“”‘’.!…。>" }.equals(bare, ignoreCase = true)) {
+            return bot && text.any { it in "`~*" }
+        }
         testAdapter?.isNoReplySuppressed(text)?.let { return it }
         DirectMobileWireUniFfi.isNoReplySuppressed(text)?.let { return it }
         val t = text.trim()

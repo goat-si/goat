@@ -8,7 +8,7 @@ import type {
   PromptSuggestion,
 } from "@goat2/contracts-rs";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
-import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
+import { botResultWatermarkSeed, visibleBotCard, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
 import {
   advanceReplayGap,
   appendStream as sharedAppendStream,
@@ -468,7 +468,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const key = threadKey(frame.card.id, frame.card.machine);
       const prev = state.cards[key];
       if (isStaleCardUpdate(prev, frame.card)) return none(state);
-      const presented = presentFenced(frame.card);
+      const presented = presentFenced(visibleBotCard(frame.card, prev));
       const nextCard = prev !== undefined && sameCardValue(prev, presented) ? prev : presented;
       if (prev === nextCard) {
         return none(isEndedCardStatus(nextCard.status) ? clearEndedThreadTransient(state, key, nextCard) : state);

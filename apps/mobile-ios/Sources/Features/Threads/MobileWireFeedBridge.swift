@@ -85,14 +85,17 @@ struct WireHistoryBackfillApplyResult: Sendable, Equatable {
 /// Thin Swift facade over Rust `R-17C` (`wire_project_thread_page_json`), `LANE-RS-9`
 /// (`wire_classify_log_line`, `wire_project_thread_caught_up_json`), and `LANE-RS-8` feed rules.
 enum MobileWireFeedBridge {
-    static func isNoReplySuppressed(_ text: String) -> Bool {
+    static func isNoReplySuppressed(_ raw: String, bot: Bool = false) -> Bool {
         #if canImport(GoatClientCore)
-        return GoatClientCore.isNoReplySuppressed(text: text)
+        // Coding threads can contain literal bot controls. Use their own body rule there.
+        return GoatClientCore.isNoReplySuppressed(text: raw)
+            && (bot || GoatClientCore.isSuppressedAssistantMessage(text: raw, streaming: false))
         #else
+        let text = bot ? InlineMarkScanner.strip(ThreadLeafDirectives.strip(raw, streaming: false)) : raw
         let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !stripped.isEmpty else { return false }
         let upper = stripped.uppercased()
-        return upper == "NO_REPLY" || upper == "NOTHING_TO_DO" || upper == "[SILENT]"
+        return ThreadAssistantReplyFallback.isWholePlaceholder(text, bot: bot) || upper == "[SILENT]"
             || upper.hasPrefix("[SILENT]") || stripped == "No response." || stripped == "(응답 없음)"
         #endif
     }
@@ -101,10 +104,11 @@ enum MobileWireFeedBridge {
         #if canImport(GoatClientCore)
         return GoatClientCore.couldBeNoReplySuppressedPrefix(text: text)
         #else
-        if isNoReplySuppressed(text) { return true }
+        if isNoReplySuppressed(text, bot: true) { return true }
         let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines)).uppercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "*~>`\"'“”‘’ "))
         guard !stripped.isEmpty, stripped.utf8.count <= 64 else { return false }
-        return ["NO_REPLY", "[SILENT]", "NOTHING_TO_DO", "NO RESPONSE.", "(응답 없음)"].contains { $0.hasPrefix(stripped) }
+        return ["NO_REPLY", "HEARTBEAT_OK", "NO_REPORT", "[SILENT]", "NOTHING_TO_DO", "NO RESPONSE.", "(응답 없음)"].contains { $0.hasPrefix(stripped) }
         #endif
     }
 

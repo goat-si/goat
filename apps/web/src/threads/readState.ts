@@ -12,6 +12,7 @@
 // The open thread is read. Answers are remembered as excerptKey (a short hash), so ui-state stays small; ids the host no
 // longer sends are pruned after each full card sync, and a thread's first-seen answer goes once a read of it is confirmed
 // (threads/useReadBaselines.ts, ThreadMode).
+import { isSuppressedBotAssistantReply } from "../bot-home/botReplySanitizer.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
 /** The one key of a thread's read state (positions, first-seen answers, manual unread): the store's card key, so a
@@ -137,7 +138,7 @@ export interface ReadMarks {
 }
 
 export function isThreadUnread(
-  card: { readonly id: string; readonly machine?: { readonly nodeId: string } | null | undefined; readonly appliedSeq: number; readonly latestAnswerExcerpt: string; readonly unread?: boolean | undefined },
+  card: { readonly id: string; readonly kind?: string; readonly machine?: { readonly nodeId: string } | null | undefined; readonly appliedSeq: number; readonly latestAnswerExcerpt: string; readonly unread?: boolean | undefined },
   activeThreadId: string | null,
   marks: ReadMarks,
 ): boolean {
@@ -145,6 +146,7 @@ export function isThreadUnread(
   if (key === activeThreadId) return false;
   const read = marks.positions[key];
   if (marks.hostReadState) return card.unread === true && (read === undefined || card.appliedSeq > read.seq);
+  if (card.kind === "bot" && isSuppressedBotAssistantReply(card.latestAnswerExcerpt)) return false;
   const baseline = read?.excerpt ?? marks.firstSeen[key];
   return baseline !== undefined && !sameAnswer(baseline, card.latestAnswerExcerpt);
 }

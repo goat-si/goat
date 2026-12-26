@@ -348,6 +348,13 @@ async fn silent_run_on_a_bot_thread_posts_nothing_in_the_bot_chat() {
         .unwrap();
     wait_turn(&fake, &thread).await;
     assert!(fake.finish_turn(&thread, "[SILENT]"));
+    let first = wait_settled(svc, &created.scheduled_task_id).await;
+    assert_eq!(first.last_run.unwrap().nothing_to_do, Some(true));
+    svc.run_now(&host, &created.scheduled_task_id, None)
+        .await
+        .unwrap();
+    wait_turn(&fake, &thread).await;
+    assert!(fake.finish_turn(&thread, "`HEARTBEAT_OK`"));
     let view = wait_settled(svc, &created.scheduled_task_id).await;
     assert_eq!(
         notified_texts(&host, &thread),
