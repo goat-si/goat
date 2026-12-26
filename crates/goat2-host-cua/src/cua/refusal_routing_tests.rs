@@ -190,6 +190,30 @@ fn two_tier_classification_matrix_and_os_neutral_save_panel() {
 }
 
 #[test]
+fn goat7_panel_and_user_busy_refusals_are_tier2_with_safe_guidance() {
+    for code in ["panel_key_not_bound", "user_busy"] {
+        assert_eq!(
+            classify_refusal_tier(Some(code), "driver_refused"),
+            RefusalTier::PassThrough,
+            "{code} must remain an operational Tier 2 refusal"
+        );
+        let guidance = pass_through_guidance(code);
+        assert_eq!(guidance.next_call, Some("await app.observe()"), "{code}");
+        assert_ne!(guidance.recovery_action, RecoveryAction::AskUser, "{code}");
+        assert_ne!(guidance.recovery_action, RecoveryAction::Stop, "{code}");
+    }
+    let panel = pass_through_guidance("panel_key_not_bound");
+    assert!(
+        panel
+            .next_step
+            .contains("Do not replay raw Return or Escape")
+    );
+    assert_eq!(panel.playbook, Some("xpc-sheets-dialogs"));
+    let busy = pass_through_guidance("user_busy");
+    assert!(busy.next_step.contains("retry the step once"));
+}
+
+#[test]
 fn driver_boundary_refusal_codes_route_to_expected_tiers_and_guidance() {
     assert_eq!(
         classify_refusal_tier(Some("security_prompt_active"), "security_prompt"),
