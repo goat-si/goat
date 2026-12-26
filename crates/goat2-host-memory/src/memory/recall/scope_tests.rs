@@ -427,3 +427,162 @@ fn p0_2_c_gate_r1_blocks_indented_spoofing_unverified_frontmatter_and_short_hija
         "unverified frontmatter shard must be skipped on semantic hits and short `- ok` must not hijack"
     );
 }
+
+#[tokio::test]
+async fn vuln3_projectless_thread_with_matching_cwd_basename_cannot_recall_project_episodic_or_page()
+ {
+    use chrono::Utc;
+    use goat2_contracts::{ThreadId, ThreadKind};
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    // Confirm the cwd basename actually resolves to `"alpha"` as a ranking hint.
+    assert_eq!(
+        resolve_project_hint(None, Some("/tmp/alpha")).as_deref(),
+        Some("alpha")
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let svc = crate::memory::MemoryService::open(temp.path().to_path_buf(), "mbp-hub", true, false)
+        .unwrap();
+
+    let shard_abs = svc.memory_root().join("episodic/2026-12-26/mbp-hub.md");
+    std::fs::create_dir_all(shard_abs.parent().unwrap()).unwrap();
+    std::fs::write(
+        &shard_abs,
+        concat!(
+            "# Episodic Log — 2026-12-26 (device: mbp-hub)\n\n",
+            "## 09:00 UTC · thread:thr-alpha-origin · project:alpha\n",
+            "<!-- e:01JVULN3ALPHA0000000000001 src:user observed:2026-12-26 scope:project -->\n",
+            "- Alpha project vuln3_secret_alpha_token must stay strictly private to project alpha.\n\n",
+            "## 09:30 UTC · scope:shared · path:projects/alpha/part-2.md\n",
+            "<!-- e:01JVULN3PART00000000000002 src:user observed:2026-12-26 scope:shared path:projects/alpha/part-2.md -->\n",
+            "- Alpha part page vuln3_secret_alpha_part must stay strictly private to project alpha.\n\n",
+            "## 10:00 UTC · thread:thr-alpha-origin\n",
+            "<!-- e:01JVULN3SHARED000000000003 src:user observed:2026-12-26 scope:shared -->\n",
+            "- Shared vuln3_shared_visible_token is legitimately visible across threads.\n",
+        ),
+    )
+    .unwrap();
+
+    let project_page = svc.memory_root().join("projects/alpha.md");
+    std::fs::create_dir_all(project_page.parent().unwrap()).unwrap();
+    std::fs::write(
+        &project_page,
+        "---\nid: project-alpha\nobserved: 2026-12-26\n---\n# Project Alpha\n\n## Current\n- Alpha page vuln3_secret_alpha_page must stay private to project alpha.\n",
+    )
+    .unwrap();
+
+    svc.rebuild_index().await.unwrap();
+
+    let make_req = |msg: &str, project_key: Option<&str>, cwd: Option<&str>| TurnRecallRequest {
+        thread_id: ThreadId::from("thr-projectless-caller"),
+        turn_id: Some("turn-1".into()),
+        memory_enabled: true,
+        thread_kind: ThreadKind::User,
+        ceiling: crate::memory::access::LaunchMemoryCeiling::KindDefault,
+        incognito: false,
+        is_continuation: false,
+        is_bare_slash_command: false,
+        bot_id: None,
+        exclude_shared_memory: false,
+        current_user_message: msg.to_owned(),
+        previous_user_message: None,
+        project_key: project_key.map(str::to_owned),
+        cwd: cwd.map(str::to_owned),
+        prior_recall_turns: 0,
+        brief_included_bot_notes: false,
+    };
+
+    // 1. Projectless thread in `/tmp/alpha` MUST NOT recall project:alpha episodic entry.
+    let mut injected = HashSet::new();
+    let out_episodic = recall_for_turn_with_backend(
+        svc.as_ref(),
+        &make_req(
+            "Tell me about vuln3_secret_alpha_token",
+            None,
+            Some("/tmp/alpha"),
+        ),
+        &mut injected,
+        Utc::now(),
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        out_episodic.is_none(),
+        "cwd basename matching project key must never unlock project:<key> episodic entry: {out_episodic:?}"
+    );
+
+    // 2. Projectless thread in `/tmp/alpha` MUST NOT recall path:projects/alpha/... entry.
+    let out_part = recall_for_turn_with_backend(
+        svc.as_ref(),
+        &make_req(
+            "Tell me about vuln3_secret_alpha_part",
+            None,
+            Some("/tmp/alpha"),
+        ),
+        &mut injected,
+        Utc::now(),
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        out_part.is_none(),
+        "cwd basename matching project key must never unlock path:projects/<key>/... episodic entry: {out_part:?}"
+    );
+
+    // 3. Projectless thread in `/tmp/alpha` MUST NOT recall projects/alpha.md page.
+    let out_page = recall_for_turn_with_backend(
+        svc.as_ref(),
+        &make_req(
+            "Tell me about vuln3_secret_alpha_page",
+            None,
+            Some("/tmp/alpha"),
+        ),
+        &mut injected,
+        Utc::now(),
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(
+        out_page.is_none(),
+        "cwd basename matching project key must never unlock projects/<key>.md: {out_page:?}"
+    );
+
+    // 4. Same projectless thread in `/tmp/alpha` STILL recalls `scope:shared` from the same shard.
+    let out_shared = recall_for_turn_with_backend(
+        svc.as_ref(),
+        &make_req(
+            "Tell me about vuln3_shared_visible_token",
+            None,
+            Some("/tmp/alpha"),
+        ),
+        &mut injected,
+        Utc::now(),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("scope:shared episodic entry must still recall for projectless thread");
+    assert!(
+        out_shared
+            .rendered_block
+            .contains("vuln3_shared_visible_token")
+    );
+
+    // 5. Authoritative `project_key: Some("alpha")` DOES recall `project:alpha` episodic entry.
+    let mut injected_auth = HashSet::new();
+    let out_auth = recall_for_turn_with_backend(
+        svc.as_ref(),
+        &make_req(
+            "Tell me about vuln3_secret_alpha_token",
+            Some("alpha"),
+            Some("/tmp/unrelated-dir"),
+        ),
+        &mut injected_auth,
+        Utc::now(),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("authoritative project_key must recall its own project:<key> episodic entry");
+    assert!(out_auth.rendered_block.contains("vuln3_secret_alpha_token"));
+}

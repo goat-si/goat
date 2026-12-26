@@ -21,7 +21,9 @@ const MAX_VIRTUAL_EPISODIC_SHARDS: usize = 16;
 /// Maximum total bytes read across all shards for a single virtual episodic date.
 const MAX_VIRTUAL_EPISODIC_TOTAL_BYTES: usize = MEMORY_EPISODIC_SHARD_MAX_BYTES * 4;
 
-/// Returns true if `query` contains any English or Korean temporal cue unlocking `## History`.
+/// Derives an optional project hint from `project_key` or the `cwd` basename for search ranking
+/// metadata ONLY. Callers MUST NEVER pass a `cwd`-derived hint into `in_session`,
+/// `enrich_shared_hit`, or episodic visibility checks (use authoritative `req.project_key` only).
 pub(super) fn resolve_project_hint(project_key: Option<&str>, cwd: Option<&str>) -> Option<String> {
     if let Some(pk) = project_key.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(pk.to_owned());
@@ -400,7 +402,8 @@ struct EnrichCtx<'a> {
     semantic_cosine_bps: Option<u32>,
     substantive_terms: &'a [String],
     temporal_cue: bool,
-    project_hint: Option<&'a str>,
+    /// Authoritative project slug derived strictly from `req.project_key` (never `cwd` basename).
+    authoritative_project: Option<&'a str>,
     thread: Option<&'a str>,
 }
 
@@ -415,7 +418,7 @@ fn enrich_single_markdown_doc(
     let semantic_cosine_bps = ctx.semantic_cosine_bps;
     let substantive_terms = ctx.substantive_terms;
     let temporal_cue = ctx.temporal_cue;
-    let project_hint = ctx.project_hint;
+    let authoritative_project = ctx.authoritative_project;
     let thread = ctx.thread;
     let fm = parse_frontmatter(raw);
     if fm.is_unverified() {
@@ -453,7 +456,7 @@ fn enrich_single_markdown_doc(
         fm.body_start_offset,
         substantive_terms,
         shard,
-        |heading, meta| !shard || visible_entry(heading, meta, project_hint, thread),
+        |heading, meta| !shard || visible_entry(heading, meta, authoritative_project, thread),
     );
     if !section_matches.is_empty() {
         let mut out = Vec::new();
@@ -462,7 +465,7 @@ fn enrich_single_markdown_doc(
                 continue;
             }
             let mut score = hit.score;
-            if let Some(pk) = project_hint
+            if let Some(pk) = authoritative_project
                 && doc_path == format!("projects/{pk}.md")
             {
                 score += 500;
@@ -500,7 +503,7 @@ fn enrich_single_markdown_doc(
             && !visible_entry(
                 m.section.as_deref(),
                 m.entry_meta.as_ref(),
-                project_hint,
+                authoritative_project,
                 thread,
             )
         {
@@ -510,7 +513,7 @@ fn enrich_single_markdown_doc(
             return Vec::new();
         }
         let mut score = hit.score;
-        if let Some(pk) = project_hint
+        if let Some(pk) = authoritative_project
             && doc_path == format!("projects/{pk}.md")
         {
             score += 500;
@@ -548,7 +551,7 @@ fn find_virtual_semantic_match_in_shard(
     raw: &str,
     target_entry_id: Option<&str>,
     excerpt_body: &str,
-    project_hint: Option<&str>,
+    authoritative_project: Option<&str>,
     thread: Option<&str>,
 ) -> Option<SectionLineMatch> {
     let fm = parse_frontmatter(raw);
@@ -613,7 +616,7 @@ fn find_virtual_semantic_match_in_shard(
         if !visible_entry(
             current_section.as_deref(),
             current_meta.as_ref(),
-            project_hint,
+            authoritative_project,
             thread,
         ) {
             continue;
@@ -675,7 +678,7 @@ fn enrich_legacy_jsonl_shard(
     let hit = ctx.hit;
     let semantic_cosine_bps = ctx.semantic_cosine_bps;
     let substantive_terms = ctx.substantive_terms;
-    let project_hint = ctx.project_hint;
+    let authoritative_project = ctx.authoritative_project;
     let thread = ctx.thread;
     let allow_semantic =
         hit.match_kind == MemoryMatchKind::Semantic || semantic_cosine_bps.is_some();
@@ -690,7 +693,7 @@ fn enrich_legacy_jsonl_shard(
         else {
             continue;
         };
-        if !visible_jsonl_record(&rec, project_hint, thread) {
+        if !visible_jsonl_record(&rec, authoritative_project, thread) {
             continue;
         }
         let obs = rec
@@ -776,13 +779,14 @@ fn enrich_legacy_jsonl_shard(
 ///
 /// Virtual merged episodic paths (`episodic/YYYY-MM-DD.md`) are resolved against their on-disk
 /// per-device shards (`episodic/YYYY-MM-DD/*.md` and legacy `*.jsonl`) with fail-closed scope
-/// isolation.
+/// isolation. `authoritative_project` MUST come strictly from `req.project_key` (never from a
+/// `cwd` basename hint).
 pub(super) fn enrich_shared_hit(
     memory_root: Option<&Path>,
     recall_hit: &RecallSearchHit,
     substantive_terms: &[String],
     temporal_cue: bool,
-    project_hint: Option<&str>,
+    authoritative_project: Option<&str>,
     thread: Option<&str>,
 ) -> Vec<RecalledChunk> {
     let hit = &recall_hit.hit;
@@ -792,7 +796,7 @@ pub(super) fn enrich_shared_hit(
         semantic_cosine_bps,
         substantive_terms,
         temporal_cue,
-        project_hint,
+        authoritative_project,
         thread,
     };
     let shard = hit.path.starts_with("episodic/");
@@ -841,7 +845,7 @@ pub(super) fn enrich_shared_hit(
                 raw,
                 target_entry_id.as_deref(),
                 excerpt_body,
-                project_hint,
+                authoritative_project,
                 thread,
             ) {
                 if m.is_history && !temporal_cue {
