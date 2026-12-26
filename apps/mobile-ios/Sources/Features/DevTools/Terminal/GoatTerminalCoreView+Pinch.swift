@@ -23,6 +23,19 @@ extension GoatTerminalCoreView: UIGestureRecognizerDelegate {
     gestureRecognizer === pinchGesture && other === scrollPanGesture
   }
 
+  /// A one-finger scroll that starts on the leading screen edge is the system's swipe back, not a terminal scroll.
+  override public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard gestureRecognizer === scrollPanGesture, let window else {
+      return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+    let startX = scrollPanGesture.location(in: window).x - scrollPanGesture.translation(in: window).x
+    return !GoatTerminalEdgeSwipe.yieldsToBackSwipe(
+      startX: startX,
+      windowWidth: window.bounds.width,
+      isRightToLeft: effectiveUserInterfaceLayoutDirection == .rightToLeft
+    )
+  }
+
   @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
     pinch(scale: gesture.scale, state: gesture.state)
   }

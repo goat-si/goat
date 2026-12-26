@@ -246,17 +246,14 @@ extension NativeChartCardView {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        selectedIndex = GoatScatterPlotMath.nearestDatumIndex(
-                            to: value.location,
-                            data: data,
-                            bounds: bounds,
-                            plotRect: plotRect
-                        )
-                    }
-            )
+            .nativeChartScrub { location in
+                selectedIndex = GoatScatterPlotMath.nearestDatumIndex(
+                    to: location,
+                    data: data,
+                    bounds: bounds,
+                    plotRect: plotRect
+                )
+            }
         }
         .frame(height: 196)
         .accessibilityElement(children: .ignore)

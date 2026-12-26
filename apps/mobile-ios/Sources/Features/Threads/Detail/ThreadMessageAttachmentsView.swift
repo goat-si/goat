@@ -127,8 +127,11 @@ public struct ThreadMessageAttachmentsView: View {
 
     @ViewBuilder private func gallery(_ item: ThreadMessageAttachment) -> some View {
         if let thread = resolvedThreadRef, let loader = sentAttachmentLoader {
-            let pages = item.kind == .image ? attachments.filter { $0.kind == .image } : [item]
-            SentMediaGallery(thread: thread, items: pages, loader: loader, selected: item.id)
+            if item.kind == .image {
+                SentImageViewer(attachments: attachments, selected: item.id, loader: loader, thread: thread)
+            } else {
+                SentMediaGallery(thread: thread, items: [item], loader: loader, selected: item.id)
+            }
         }
     }
 

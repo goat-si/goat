@@ -450,7 +450,7 @@ private struct ThreadMediaGenPreview: View {
     }
 
     private func gallery(_ attachment: ThreadMessageAttachment, _ loader: any SentAttachmentLoading, _ thread: GoatThreadRef) -> some View {
-        SentMediaGallery(thread: thread, items: [attachment], loader: loader, selected: attachment.id)
+        SentImageViewer(attachments: [attachment], selected: attachment.id, loader: loader, thread: thread)
     }
 
     private func workspacePreview(_ path: String) -> some View {

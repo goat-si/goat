@@ -565,15 +565,11 @@ public struct NativeChartCardView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            let localX = value.location.x - yAxisWidth
-                            guard count > 0, localX >= 0, localX <= plotWidth else { return }
-                            let idx = min(count - 1, max(0, Int(localX / stepX)))
-                            selectedIndex = idx
-                        }
-                )
+                .nativeChartScrub { location in
+                    let localX = location.x - yAxisWidth
+                    guard count > 0, localX >= 0, localX <= plotWidth else { return }
+                    selectedIndex = min(count - 1, max(0, Int(localX / stepX)))
+                }
             }
             .frame(height: 196)
             .accessibilityElement(children: .ignore)

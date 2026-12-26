@@ -118,4 +118,34 @@ public enum RemoteBrowserL10n {
         }
         return string(.closeTabFailed, locale: locale)
     }
+
+    /// The thread float's close mark: it hides the preview on this phone only.
+    public static func hidePreview(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Hide browser preview", ko: "브라우저 미리보기 숨기기", locale: locale)
+    }
+
+    /// VoiceOver value of the float's "+N" badge.
+    public static func floatMoreTabs(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
+        count == 1
+            ? pick("1 more agent tab", ko: "에이전트 탭 1개 더 있음", locale: locale)
+            : pick("\(count) more agent tabs", ko: "에이전트 탭 \(count)개 더 있음", locale: locale)
+    }
+
+    /// The confirmation before a tab closes on the computer.
+    public static func closeTabConfirmTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("Close this tab on the computer?", ko: "컴퓨터에서 이 탭을 닫을까요?", locale: locale)
+    }
+
+    public static func closeTabConfirmMessage(
+        machineName: String?,
+        locale: Locale = GoatL10n.activeLocale
+    ) -> String {
+        let trimmed = machineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let machine = (trimmed?.isEmpty == false) ? trimmed! : defaultMachineLabel(locale: locale)
+        return pick(
+            "The agent's tab closes in the browser on \(machine). Its page cannot be brought back from here.",
+            ko: "\(machine)의 브라우저에서 에이전트 탭이 닫혀요. 여기서는 그 페이지를 다시 열 수 없어요.",
+            locale: locale
+        )
+    }
 }

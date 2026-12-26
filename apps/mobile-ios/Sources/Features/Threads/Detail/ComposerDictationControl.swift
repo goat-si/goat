@@ -17,17 +17,25 @@ struct ComposerDictationControl: View {
 
     var body: some View {
         let presentation = voice.presentation
-        HStack(spacing: 0) {
+        let showsBoth = presentation.leadingAction == .cancel && presentation.trailingAction == .confirm
+        HStack(spacing: showsBoth ? ComposerDictationLayout.cancelConfirmSpacing : 0) {
             if presentation.leadingAction == .cancel {
-                iconButton("xmark", label: GoatL10n.sourceText("Cancel dictation", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: onCancel)
+                iconButton(
+                    "xmark", label: GoatL10n.sourceText("Cancel dictation", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                    tint: palette.iconMuted.color, action: onCancel
+                )
             }
             if presentation.trailingAction == .confirm {
                 Button(action: onConfirm) {
                     ZStack {
+                        // Filled ink disc: Confirm reads as the action, Cancel as a quiet mark beside it.
+                        Circle()
+                            .fill(presentation.confirmationEnabled ? palette.foreground.color : palette.groupedCard.color)
+                            .frame(width: ComposerDictationLayout.confirmDiameter, height: ComposerDictationLayout.confirmDiameter)
                         if presentation.confirmationEnabled {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(palette.icon.color)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.screen.color)
                         } else {
                             ProgressView().controlSize(.small)
                         }
@@ -56,17 +64,24 @@ struct ComposerDictationControl: View {
         }
     }
 
-    private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, label: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(palette.icon.color)
+                .foregroundStyle(tint ?? palette.icon.color)
                 .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
+}
+
+/// The recording pair's geometry. Cancel throws the recording away and Confirm keeps it, so their 44 pt touch areas never
+/// touch: a slip of a point or two lands in the gap, not on the other button.
+enum ComposerDictationLayout {
+    static let cancelConfirmSpacing: CGFloat = 12
+    static let confirmDiameter: CGFloat = 32
 }
 
 /// Dictation status above the capsule: "Preparing", "Recording m:ss on this device", "Transcribing…", or the error
