@@ -189,8 +189,10 @@ struct GoatBotComposerBar: View {
                 if hasAttachments {
                     GoatBotAttachmentStrip(
                         attachments: viewModel.attachments, imports: viewModel.pendingAttachmentImports, staticLayout: staticLayout,
-                        onRemove: { viewModel.removeAttachment(id: $0) }, onCancelImport: { viewModel.unsentFiles.imports.cancel($0) }
+                        onRemove: { viewModel.removeAttachment(id: $0) }, onCancelImport: { viewModel.unsentFiles.imports.cancel($0) },
+                        onPreview: { viewModel.previewAttachment(id: $0) }
                     )
+                    .composerAttachmentPreview(viewModel.attachmentPreview)
                     .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
                     .padding(.top, 10)
                     .padding(.bottom, 2)

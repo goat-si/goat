@@ -111,15 +111,15 @@ public enum ComposerAttachmentPresentation {
 
 /// Composer attachment strip matching RN `ComposerAttachmentStrip`:
 /// - Image attachments (`image/*` or `.png/.jpg/.jpeg/.heic/.heif/.webp/.gif`) render as crisp
-///   `72pt × 72pt` rounded-square (`16pt`) thumbnail previews with a top-trailing `×` remove badge.
-/// - Non-image documents keep the compact recessed file pill.
+///   `72pt × 72pt` rounded-square (`16pt`) thumbnail previews with a top-trailing `×` remove badge. A tap on the
+///   thumbnail opens the full-screen viewer; only the `28pt` corner square of the badge removes it.
+/// - Non-image documents keep the compact recessed file pill; its name opens a PDF or audio file in the viewer.
 struct ComposerAttachmentStripView: View {
-    @Environment(\.locale) private var locale
-    @Environment(\.goatPalette) private var palette
     let attachments: [ComposerAttachmentItem]
     var imports: [ComposerAttachmentImports.Item] = []
     let onRemove: (String) -> Void
     var onCancelImport: (UUID) -> Void = { _ in }
+    var onPreview: (String) -> Void = { _ in }
 
     static let thumbnailSize: CGFloat = 72
     static let thumbnailCornerRadius: CGFloat = 16
@@ -130,11 +130,11 @@ struct ComposerAttachmentStripView: View {
             HStack(spacing: 10) {
                 ForEach(attachments) { item in
                     if ComposerAttachmentPresentation.isImageAttachment(item) {
-                        ComposerImageThumbnailTile(item: item) {
+                        ComposerImageThumbnailTile(item: item, onPreview: { onPreview(item.id) }) {
                             onRemove(item.id)
                         }
                     } else {
-                        filePill(item)
+                        ComposerAttachmentFilePill(item: item, onPreview: onPreview, onRemove: onRemove)
                     }
                 }
                 ForEach(imports) { item in
@@ -146,19 +146,30 @@ struct ComposerAttachmentStripView: View {
             .padding(.bottom, 2)
         }
     }
+}
 
-    private func filePill(_ item: ComposerAttachmentItem) -> some View {
+/// The recessed pill of a staged non-media file. Its icon and name open a PDF or audio file in the viewer; the `×` is a
+/// separate target beside them.
+struct ComposerAttachmentFilePill: View {
+    @Environment(\.locale) private var locale
+    @Environment(\.goatPalette) private var palette
+    let item: ComposerAttachmentItem
+    let onPreview: (String) -> Void
+    let onRemove: (String) -> Void
+
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
+    var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "doc")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.iconMuted.color)
-                .accessibilityHidden(true)
-            Text(item.fileName)
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foreground.color)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 160, alignment: .leading)
+            if ComposerAttachmentPreview.isPreviewable(item) {
+                Button { onPreview(item.id) } label: {
+                    nameLabel.frame(minHeight: GoatTokens.Layout.minTouchTarget).contentShape(Rectangle())
+                }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .accessibilityLabel(GoatL10n.sourceText("Preview \(item.fileName)", locale: copyLocale))
+            } else {
+                nameLabel
+            }
             Button {
                 onRemove(item.id)
             } label: {
@@ -168,7 +179,7 @@ struct ComposerAttachmentStripView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(GoatL10n.sourceText("Remove \(item.fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+            .accessibilityLabel(GoatL10n.sourceText("Remove \(item.fileName)", locale: copyLocale))
         }
         .padding(.leading, 10)
         .padding(.trailing, 2)
@@ -180,12 +191,28 @@ struct ComposerAttachmentStripView: View {
                 .strokeBorder(palette.border.color.opacity(0.6), lineWidth: GoatTokens.Layout.hairlineWidth)
         )
     }
+
+    private var nameLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "doc")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.iconMuted.color)
+                .accessibilityHidden(true)
+            Text(item.fileName)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foreground.color)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 160, alignment: .leading)
+        }
+    }
 }
 
 private struct ComposerImageThumbnailTile: View {
     @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     let item: ComposerAttachmentItem
+    let onPreview: () -> Void
     let onRemove: () -> Void
     @State private var thumbnail: CGImage?
     @State private var loadedURI: String?
@@ -195,45 +222,32 @@ private struct ComposerImageThumbnailTile: View {
     }
 
     var body: some View {
+        let copyLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         ZStack(alignment: .topTrailing) {
-            thumbnailBody
-                .frame(
-                    width: ComposerAttachmentStripView.thumbnailSize,
-                    height: ComposerAttachmentStripView.thumbnailSize
-                )
-                .background(palette.recessedTray.color)
-                .clipShape(tileShape)
-                .overlay(
-                    tileShape.strokeBorder(
-                        palette.border.color.opacity(0.6),
-                        lineWidth: GoatTokens.Layout.hairlineWidth
+            Button(action: onPreview) {
+                thumbnailBody
+                    .frame(
+                        width: ComposerAttachmentStripView.thumbnailSize,
+                        height: ComposerAttachmentStripView.thumbnailSize
                     )
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(item.fileName)
-                .accessibilityAddTraits(.isImage)
-
-            Button(action: onRemove) {
-                ZStack(alignment: .topTrailing) {
-                    Color.clear
-                        .frame(
-                            width: GoatTokens.Layout.minTouchTarget,
-                            height: GoatTokens.Layout.minTouchTarget
+                    .background(palette.recessedTray.color)
+                    .clipShape(tileShape)
+                    .overlay(
+                        tileShape.strokeBorder(
+                            palette.border.color.opacity(0.6),
+                            lineWidth: GoatTokens.Layout.hairlineWidth
                         )
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .frame(
-                            width: ComposerAttachmentStripView.removeBadgeSize,
-                            height: ComposerAttachmentStripView.removeBadgeSize
-                        )
-                        .background(Color.black.opacity(0.62), in: Circle())
-                        .padding(4)
-                }
-                .contentShape(Rectangle())
+                    )
+                    .contentShape(tileShape)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(GoatL10n.sourceText("Remove \(item.fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+            .buttonStyle(GoatPlainChromeButtonStyle())
+            .accessibilityLabel(GoatL10n.sourceText("Preview \(item.fileName)", locale: copyLocale))
+            .accessibilityAddTraits(.isImage)
+
+            ComposerThumbnailRemoveBadge(
+                accessibilityLabel: GoatL10n.sourceText("Remove \(item.fileName)", locale: copyLocale),
+                action: onRemove
+            )
         }
         .task(id: item.localURI) {
             let uri = item.localURI

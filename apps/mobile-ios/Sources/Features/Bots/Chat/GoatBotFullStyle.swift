@@ -39,7 +39,6 @@ enum GoatBotFullMetrics {
     /// ComposerAttachmentStrip.tsx:404-450 (72pt tiles, radius 16, gap 10, 22pt remove).
     static let attachmentTile: CGFloat = 72
     static let attachmentRadius: CGFloat = 16
-    static let attachmentRemove: CGFloat = 22
     /// MobileBotLiveStatusFooter.tsx (5pt dots).
     static let liveDot: CGFloat = 5
 }

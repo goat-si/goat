@@ -118,6 +118,8 @@ public final class NewTaskDraftViewModel {
     @ObservationIgnored let onOpenThread: @MainActor (GoatThreadRef) -> Void
     @ObservationIgnored let makeID: @Sendable () -> String
     @ObservationIgnored let now: @Sendable () -> Date
+    /// The full-screen viewer a tap on a staged photo or video opens.
+    let attachmentPreview = ComposerAttachmentPreviewModel()
 
     /// True when opened from Add project with `cloning == "1"`, before the project appears in the snapshot.
     public var isCloningHandoff: Bool
