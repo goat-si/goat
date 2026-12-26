@@ -521,6 +521,7 @@ impl Actor {
     pub(super) async fn on_session_request(
         &mut self,
         key: String,
+        named_item: Option<goat2_contracts::ItemId>,
         kind: RequestKind,
         summary: String,
         item: Option<Box<goat2_contracts::TurnItem>>,
@@ -532,6 +533,7 @@ impl Actor {
             return;
         }
         let request_id = RequestId::new(new_id("req"));
+        let cardless = item.is_none() && named_item.is_none();
         // The synthetic item id marks the request as a runless engine request across a restart.
         let item_id =
             goat2_contracts::ItemId::new(format!("{SESSION_REQUEST_ITEM_PREFIX}{request_id}"));
@@ -600,6 +602,9 @@ impl Actor {
                 }
             }
             return;
+        }
+        if cardless {
+            self.cardless_session_requests.insert(request_id.clone());
         }
         self.session_requests.push((key, request_id));
     }

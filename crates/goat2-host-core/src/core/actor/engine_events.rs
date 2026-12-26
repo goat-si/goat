@@ -685,11 +685,14 @@ impl Actor {
             // Engine work outside a GOAT-started turn (Muse, Pi, OpenCode background turns).
             EngineEvent::SessionRequestOpened {
                 key,
+                item_id,
                 kind,
                 summary,
                 item,
-                ..
-            } => self.on_session_request(key, kind, summary, item).await,
+            } => {
+                self.on_session_request(key, item_id, kind, summary, item)
+                    .await
+            }
             EngineEvent::ContinuationRequested { key, text } => {
                 self.on_continuation(key, text).await;
             }

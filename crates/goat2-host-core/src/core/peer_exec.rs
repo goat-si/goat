@@ -228,6 +228,7 @@ impl Host {
             let mut check_log = true;
             let mut closed = false;
             loop {
+                let went_idle = self.idle_signal(target);
                 let quiet = closed || (!busy() && live.is_empty());
                 if std::mem::take(&mut check_log) || quiet {
                     for line in self.log_after(target, watch.last_seq()).await? {
@@ -255,7 +256,12 @@ impl Host {
                         }
                     }
                 }
-                match live.recv().await {
+                let update = tokio::select! {
+                    biased;
+                    update = live.recv() => update,
+                    () = went_idle => continue,
+                };
+                match update {
                     // A gap (a line published before this one was missed): read the log instead.
                     Ok(ThreadLive::Line(line)) if line.seq > watch.last_seq() + 1 => {
                         check_log = true
@@ -410,6 +416,7 @@ impl Host {
             let follow = watch_host.follow(&watch_target);
             loop {
                 follow.providers.failover_decided(&watch_target).await;
+                let went_idle = watch_host.idle_signal(&watch_target);
                 let idle = !busy() && live.is_empty();
                 if std::mem::take(&mut check_log) || idle {
                     let lines = watch_host.whole_log(&watch_target).await.ok();
@@ -418,7 +425,12 @@ impl Host {
                         return logged;
                     }
                 }
-                match live.recv().await {
+                let update = tokio::select! {
+                    biased;
+                    update = live.recv() => update,
+                    () = went_idle => continue,
+                };
+                match update {
                     Ok(crate::api::ThreadLive::Line(line)) => {
                         match follow.run(&mut watch, &line.event).await {
                             Some(finished) => return Some(finished),
