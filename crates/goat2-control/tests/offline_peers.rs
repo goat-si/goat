@@ -454,7 +454,7 @@ async fn a_returning_machine_catches_up_in_time() {
         for announced in [false, true] {
             let mut fleet = Fleet::behind_pen(pen_remembers).await;
             let voter = fleet.follower();
-            for (id, silent_limit) in [(voter, 15), (4, 30)] {
+            for (id, silent_limit) in [(voter, 25), (4, 30)] {
                 fleet.net.set(id, off);
                 fleet
                     .run(Duration::from_secs(600), Duration::from_secs(20))

@@ -4,7 +4,6 @@
 // - apps/desktop/src/app/DesktopClerk.ts:138-145,270-290 (open-url, second-instance, open-file)
 import { resolve } from "node:path";
 import { isSameOriginRendererNavigation } from "../window/rendererNavigation.ts";
-import { ownCustomSchemeOf } from "./oauthCallbackGate.ts";
 
 export const GOAT_THREAD_LINK_PROTOCOL = "goat-thread";
 export const GOAT_THREAD_LINK_PREFIX = `${GOAT_THREAD_LINK_PROTOCOL}://v1/`;
@@ -12,6 +11,21 @@ const DESKTOP_PRODUCTION_SCHEME = "goat2";
 const DESKTOP_DEVELOPMENT_SCHEME = "goat2-dev";
 export const DESKTOP_OAUTH_CALLBACK_SCHEMES = ["goat2", "goat2-dev", "goat2-nightly", "goat2-preview"] as const;
 export type OAuthCallbackScheme = (typeof DESKTOP_OAUTH_CALLBACK_SCHEMES)[number];
+const STANDARD_NON_CUSTOM_PROTOCOLS = new Set(["http:", "https:", "file:", "about:", "data:"]);
+
+export function ownCustomSchemeOf(applicationUrl: string): OAuthCallbackScheme | null {
+  try {
+    const parsed = new URL(applicationUrl);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return "goat2-dev";
+    if (STANDARD_NON_CUSTOM_PROTOCOLS.has(parsed.protocol)) return null;
+    const scheme = parsed.protocol.slice(0, -1).toLowerCase();
+    return (DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme)
+      ? (scheme as OAuthCallbackScheme)
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 const CONTROL_OR_WHITESPACE = /[\s\u0000-\u001f\u007f]/;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
@@ -52,11 +66,6 @@ export interface DesktopOAuthCallbackDeepLink {
   readonly url: string;
 }
 
-export interface DesktopAppDeepLink {
-  readonly kind: "app";
-  readonly url: string;
-}
-
 /**
  * #5621: `<own scheme>://settings[/<page>...]`, or an app link to `/settings[/<page>...]` with no query or fragment.
  * Opens Settings in the running page at `path` (the renderer's resolveSettingsRoute maps `/settings` to General).
@@ -71,8 +80,7 @@ export type ClassifiedIncomingLink =
   | DesktopThreadDeepLink
   | DesktopOAuthCallbackDeepLink
   | DesktopSettingsDeepLink
-  | { readonly kind: "focus"; readonly url: string }
-  | DesktopAppDeepLink;
+  | { readonly kind: "focus"; readonly url: string };
 
 /** What main hands the renderer on goat2:deep-link, queued until the page says it listens (DEEP_LINK_READY). */
 export type DesktopRendererDeepLink = DesktopThreadDeepLink | DesktopSettingsDeepLink;
@@ -334,11 +342,6 @@ export function classifyIncomingDeepLink(
   if (settings !== null) {
     return settings;
   }
-  if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl: rawUrl })) {
-    // An app-route thread link the thread parser refused (extra parameters, more segments) opens nothing.
-    if (/^\/threads(?:\/|$)/i.test(new URL(rawUrl).pathname)) return null;
-    return { kind: "app", url: rawUrl };
-  }
   return null;
 }
 
@@ -381,7 +384,7 @@ export function describeIncomingDeepLink(
           ? "oauth callback"
           : classified.kind === "settings"
             ? "settings"
-            : classified.kind === "focus" ? "focus" : "app page";
+            : "focus";
   return `deep link ${scheme}://${LOGGED_HOST.test(host) ? host : "?"}: ${decision}`;
 }
 

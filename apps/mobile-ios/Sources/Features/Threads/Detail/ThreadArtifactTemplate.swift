@@ -43,16 +43,16 @@ public struct ThreadArtifactTemplate: Equatable, Sendable {
     /// RN `codexArtifactTemplatePresentationLabel`.
     public var presentationLabel: String {
         switch kind {
-        case .document: return "Document template"
-        case .presentation: return "Presentation template"
-        case .spreadsheet: return "Spreadsheet template"
-        case .site: return "Site template"
-        case .googleDocs: return "Google Doc template"
-        case .googleSlides: return "Google Slides template"
-        case .googleSheets: return "Google Sheet template"
-        case .image: return "Image template"
-        case .email: return "Email template"
-        case .slack: return "Slack template"
+        case .document: return GoatL10n.sourceText("Document template")
+        case .presentation: return GoatL10n.sourceText("Presentation template")
+        case .spreadsheet: return GoatL10n.sourceText("Spreadsheet template")
+        case .site: return GoatL10n.sourceText("Site template")
+        case .googleDocs: return GoatL10n.sourceText("Google Doc template")
+        case .googleSlides: return GoatL10n.sourceText("Google Slides template")
+        case .googleSheets: return GoatL10n.sourceText("Google Sheet template")
+        case .image: return GoatL10n.sourceText("Image template")
+        case .email: return GoatL10n.sourceText("Email template")
+        case .slack: return GoatL10n.sourceText("Slack template")
         }
     }
 
@@ -208,6 +208,7 @@ extension EnvironmentValues {
 /// layers badge, the bold display name over the template label, and Use template when the screen can use it.
 struct ThreadArtifactTemplateCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.threadUseArtifactTemplate) private var onUse
     let template: ThreadArtifactTemplate
 
@@ -234,7 +235,7 @@ struct ThreadArtifactTemplateCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if let onUse {
                 Button { onUse(template) } label: {
-                    Text("Use template")
+                    Text(GoatL10n.sourceText("Use template", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 14)
@@ -242,7 +243,7 @@ struct ThreadArtifactTemplateCard: View {
                         .background(Capsule().fill(palette.recessedTray.color))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Use \(template.displayName) template")
+                .accessibilityLabel(GoatL10n.sourceText("Use \(template.displayName) template", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
         }
         .padding(12)

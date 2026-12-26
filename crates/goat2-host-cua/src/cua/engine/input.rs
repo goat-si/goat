@@ -62,15 +62,28 @@ impl CuaAppEngine {
         let mut foreground_granted = if wants_foreground || active_foreground_lease {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             // Explicit (non-full-access) foreground approval is relinquished for the rest of the
-            // run when `end_foreground` is called. In a person-started FullAccess turn,
-            // `end_foreground` releases the active foreground lease/focus hold without stripping
-            // the turn's ability to re-enter foreground on a later `bring_to_front`, while still
-            // respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
+            // run when `end_foreground` is called. In a FullAccess run, whoever started it (owner
+            // 2026-12-26), `end_foreground` releases the active foreground lease/focus hold without
+            // stripping the run's ability to re-enter foreground on a later `bring_to_front`, while
+            // still respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
             let explicit_foreground = !inner.foreground_ended.contains(&run_key)
                 && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
-            let full_access_foreground = self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
-                && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
-            explicit_foreground || full_access_foreground
+            if explicit_foreground {
+                true
+            } else if self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await {
+                false
+            } else if self.desk.full_access_run(&ctx.thread, &ctx.run_id).await {
+                true
+            } else {
+                let unattended = self
+                    .desk
+                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                    .await;
+                if unattended {
+                    inner.raised_unattended.insert(target_pid);
+                }
+                unattended
+            }
         } else {
             false
         };

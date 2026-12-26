@@ -22,6 +22,7 @@
   "ux.runtime.askAnswer.dismissed": "Dismissed",
   "ux.runtime.askAnswer.dropped": "Dropped",
   "ux.runtime.askAnswer.resent": "Resent",
+  "ux.runtime.askAnswer.withNote": "{answer} · Note: {note}",
   "ux.runtime.askResolved": "Asked: {question} · {answer}",
   "ux.runtime.askWaiting": "Asked: {question} · waiting",
   "ux.runtime.commandDeclined": "Declined {command}",

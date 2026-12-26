@@ -522,6 +522,25 @@ impl Supervisor {
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
+        // A cancelled cell can still be returning a tab to its original state.
+        // Do not run the next cell under an inherited script policy.
+        let cleanup = ticket
+            .thread
+            .cleanup
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| SupervisorError::ScreenBusy)?;
+        if !ticket.thread.bindings.locked().script_overrides.is_empty() {
+            super::super::tabs::reset_cell_emulation(
+                self.tab_port.as_deref(),
+                &ticket.thread_id,
+                &ticket.thread.bindings,
+            )
+            .await;
+            if !ticket.thread.bindings.locked().script_overrides.is_empty() {
+                return Err(SupervisorError::ScreenBusy);
+            }
+        }
         let mut child = {
             let mut state = ticket.thread.state.locked();
             let mut child = state.child.take();
@@ -621,6 +640,7 @@ impl Supervisor {
                 // Emulation is cell-scoped, a stopped cell included; detached so a stop is never delayed.
                 let (port, thread, bindings) = (self.tab_port.clone(), ticket.thread_id.clone(), ticket.thread.bindings.clone());
                 tokio::spawn(async move {
+                    let _cleanup = cleanup;
                     super::super::tabs::reset_cell_routes(port.as_deref(), &thread, &bindings).await;
                     super::super::tabs::reset_cell_emulation(port.as_deref(), &thread, &bindings).await
                 });

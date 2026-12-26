@@ -191,7 +191,18 @@ impl Harness {
             .count()
     }
 
-    /// All three ways to an app are open and no card was written.
+    fn foreground_cards(&self, thread: &ThreadId) -> usize {
+        let lines = self.host.store().read_after(thread, 0).unwrap();
+        lines
+            .iter()
+            .filter(|l| {
+                matches!(&l.event, LogEvent::RequestOpened(o)
+                    if o.summary == "Allow GOAT foreground computer use?")
+            })
+            .count()
+    }
+
+    /// Every way to an app and to the foreground is open and no card was written.
     async fn assert_no_card(&self, caller: &Caller, what: &str) {
         let app = "com.apple.finder";
         assert_eq!(self.launch_app_code(caller, app).await, ADMITTED, "{what}: engine");
@@ -205,6 +216,13 @@ impl Harness {
             "{what}: live preview"
         );
         assert_eq!(self.app_cards(&caller.thread_id), 0, "{what}: cards");
+        let foreground = self.mcp_cua_foreground(caller).await;
+        assert!(is_granted(&foreground), "{what}: foreground: {foreground:?}");
+        assert!(
+            self.desk.full_access_foreground_run(&caller.thread_id, &caller.run_id).await,
+            "{what}: foreground in the engine"
+        );
+        assert_eq!(self.foreground_cards(&caller.thread_id), 0, "{what}: foreground cards");
     }
 
     async fn assert_asks(&self, caller: &Caller, what: &str) {
@@ -221,6 +239,15 @@ impl Harness {
             "{what}: computer_use.request: {request:?}"
         );
         assert_eq!(self.app_cards(&caller.thread_id), 1, "{what}: cards");
+        assert!(
+            !self.desk.full_access_foreground_run(&caller.thread_id, &caller.run_id).await,
+            "{what}: foreground in the engine"
+        );
+        let foreground = self.mcp_cua_foreground(caller).await;
+        assert!(
+            matches!(foreground, SurfaceResult::NeedsHuman { .. }),
+            "{what}: foreground: {foreground:?}"
+        );
     }
 }
 
@@ -754,7 +781,7 @@ async fn a_retry_or_a_late_approval_does_not_hide_an_outsider() {
     h.assert_no_card(&again, "a clean retry").await;
 }
 
-/// Only the per-app card goes: on the same unattended full-access run everything else holds.
+/// Only the app and foreground cards go: on the same unattended full-access run everything else holds.
 #[tokio::test]
 async fn every_other_guard_holds_on_an_unattended_full_access_run() {
     let h = Harness::open().await;
@@ -764,13 +791,9 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
     let tid = run.thread_id.clone();
     h.assert_no_card(&run, "guards").await;
 
-    // Foreground control and the control gates still need a person behind the run.
+    // A saved secret typed in the foreground and the control gates still need a person behind the run.
     assert!(!h.desk.full_access_run(&tid, &run.run_id).await);
     assert!(!crate::grants::full_access_person_run(&h.host, &run).await);
-    assert!(matches!(
-        h.mcp_cua_foreground(&run).await,
-        SurfaceResult::NeedsHuman { .. }
-    ));
     // Password managers and GOAT itself are never controllable.
     for app in ["com.1password.1password", "si.goat.goat2.dev"] {
         assert_eq!(h.launch_app_code(&run, app).await, "app_excluded", "{app}");
@@ -792,7 +815,29 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
         SurfaceResult::Error { ref error, .. } if error.reason == "app_denied"
     ));
     assert_eq!(h.launch_app_code(&run, "com.apple.finder").await, ADMITTED);
+    // The card a saved secret opens is the run's foreground card, opened once. Until the person answers,
+    // ordinary foreground control stays allowed. Their Decline then wins over full access.
+    for _ in 0..2 {
+        h.desk.ask_foreground(&tid, &run.run_id, "type a saved secret").await.unwrap();
+    }
+    assert_eq!(h.foreground_cards(&tid), 1);
+    assert!(is_granted(&h.mcp_cua_foreground(&run).await));
+    h.host
+        .command(Harness::cmd(serde_json::json!({
+            "type": "resolve_request", "reqId": "deny-fg", "clientRequestId": "deny-fg",
+            "threadId": tid,
+            "requestId": foreground_request_id(&tid, &run.run_id),
+            "outcome": "decline"
+        })))
+        .await
+        .unwrap();
+    assert!(h.desk.foreground_denied(&tid, &run.run_id).await);
+    assert!(matches!(
+        h.mcp_cua_foreground(&run).await,
+        SurfaceResult::Error { ref error, .. } if error.reason == "foreground_denied"
+    ));
     // A run the log does not show is nobody's.
+    assert!(!h.desk.full_access_foreground_run(&tid, &RunId::new("run_unknown")).await);
     assert!(!h.desk.full_access_app_run(&tid, &RunId::new("run_unknown"), "com.apple.finder").await);
 
     h.host
@@ -807,4 +852,9 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
         "plan_mode_read_only"
     );
     assert_eq!(h.desk.active_run_full_access_app(&tid, "com.apple.finder").await, Some(false));
+    assert!(!h.desk.full_access_foreground_run(&tid, &run.run_id).await);
+    assert!(matches!(
+        h.mcp_cua_foreground(&run).await,
+        SurfaceResult::Error { ref error, .. } if error.reason == "plan_mode_read_only"
+    ));
 }

@@ -112,6 +112,7 @@ public enum ThreadMessageContextAction: String, Sendable, Equatable, Hashable, C
     case moveQueuedUp
     case moveQueuedDown
     case cancelQueued
+    case report
 }
 
 /// Pure policy resolving which menu actions apply to a thread message.
@@ -152,6 +153,7 @@ public enum ThreadMessageContextMenuSpec {
         } else {
             if hasFork { result.append(.fork) }
             if canRead && hasText { result.append(.read) }
+            if hasText, role == .assistant { result.append(.report) }
         }
         return result
     }
@@ -181,6 +183,7 @@ public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.threadMessageBranchHost) private var branchHost
     @State private var selectedTextForSheet: String?
     @State private var isReadingFromMenu = false
+    @Environment(\.problemReporter) private var problemReporter
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
@@ -526,6 +529,11 @@ public struct ThreadMessageCardView: View, Equatable {
                 }
             case .read:
                 Button(localized("Read"), systemImage: "book") { isReadingFromMenu = true }
+            case .report:
+                let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                Button(AppStoreComplianceL10n.report(language), systemImage: "flag") {
+                    Task { await problemReporter?.start(.reply(actionText, provider: branchHost?.aiDataRecipient.provider), locale: language) }
+                }
             case .editQueued:
                 if let editQueuedAction {
                     Button(localized("Edit pending message"), systemImage: "pencil") {

@@ -10,7 +10,8 @@ public enum ConnectHubIntent: String, Sendable, Equatable {
     public static func resolve(requested: ConnectHubIntent?, routeFor: String?, savedEnvironmentCount: Int) -> ConnectHubIntent {
         if routeFor != nil { return .addRoute }
         if let requested, requested != .addRoute { return requested }
-        return savedEnvironmentCount == 0 ? .hub : .changeHub
+        // Replacing the current computer has to be asked for. Nothing else may remove it.
+        return savedEnvironmentCount == 0 ? .hub : .addServer
     }
 }
 

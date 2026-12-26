@@ -73,14 +73,12 @@ private struct ThreadMcpAppRouteScreen: View {
         if let server = resolvedReference?.server, !server.isEmpty {
             return server
         }
-        return GoatL10n.isKoreanLocale(effectiveLocale) ? "앱" : "App"
+        return GoatL10n.sourceText("App", locale: effectiveLocale)
     }
 
     var body: some View {
         let vm = detailViewModel
-        let unavailableText = GoatL10n.isKoreanLocale(effectiveLocale)
-            ? "이 앱을 표시할 수 없습니다."
-            : "This app cannot be shown."
+        let unavailableText = GoatL10n.sourceText("This app cannot be shown.", locale: effectiveLocale)
         let closeLabel = GoatL10n.string(.actionClose, locale: effectiveLocale)
 
         VStack(spacing: 0) {

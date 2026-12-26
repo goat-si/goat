@@ -114,9 +114,12 @@ public enum ComposerAttachmentPresentation {
 ///   `72pt × 72pt` rounded-square (`16pt`) thumbnail previews with a top-trailing `×` remove badge.
 /// - Non-image documents keep the compact recessed file pill.
 struct ComposerAttachmentStripView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     let attachments: [ComposerAttachmentItem]
+    var imports: [ComposerAttachmentImports.Item] = []
     let onRemove: (String) -> Void
+    var onCancelImport: (UUID) -> Void = { _ in }
 
     static let thumbnailSize: CGFloat = 72
     static let thumbnailCornerRadius: CGFloat = 16
@@ -133,6 +136,9 @@ struct ComposerAttachmentStripView: View {
                     } else {
                         filePill(item)
                     }
+                }
+                ForEach(imports) { item in
+                    ComposerImportingTile(isVideo: item.isVideo) { onCancelImport(item.id) }
                 }
             }
             .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
@@ -162,7 +168,7 @@ struct ComposerAttachmentStripView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Remove \(item.fileName)")
+            .accessibilityLabel(GoatL10n.sourceText("Remove \(item.fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
         .padding(.leading, 10)
         .padding(.trailing, 2)
@@ -177,6 +183,7 @@ struct ComposerAttachmentStripView: View {
 }
 
 private struct ComposerImageThumbnailTile: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     let item: ComposerAttachmentItem
     let onRemove: () -> Void
@@ -226,7 +233,7 @@ private struct ComposerImageThumbnailTile: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Remove \(item.fileName)")
+            .accessibilityLabel(GoatL10n.sourceText("Remove \(item.fileName)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
         .task(id: item.localURI) {
             let uri = item.localURI

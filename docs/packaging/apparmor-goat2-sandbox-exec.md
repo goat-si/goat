@@ -7,7 +7,7 @@ profile does not cover. Only sandboxed project scripts can use the copy below, w
 Ubuntu 23.10 and later stop ordinary programs from creating user namespaces
 (`kernel.apparmor_restrict_unprivileged_userns=1`). GOAT's sandbox launcher needs one for two things:
 
-- the Vault fence, which will hide GOAT's credentials from agents with full access. No agent uses it yet
+- the Vault fence, which hides GOAT's credentials from agents with full access. It is off by default
 - the ordinary sandbox when it may write to a workspace
 
 Without the profile, a full-access agent will still start, but without the fence. GOAT then reports

@@ -363,6 +363,13 @@ public enum GoatAppDestinations {
     /// with their intent params, the account menu's Pair a machine, the Machines sheet, empty states) opens this
     /// route directly or through `WorkspaceViewModel.presentPairing(route:)`, so one page draws them all.
     static func registerAddEnvironment(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
+        // Sample data cannot pair: every way to the pairing form ends the demo and opens the real one.
+        if (workspace.client as? PreviewGoatCoreClient)?.demoMode != nil {
+            for name in [GoatRouteName.settingsEnvironmentNew, .pair, .connectionsNew] {
+                registry.register(name) { _ in DemoModePairingGate() }
+            }
+            return
+        }
         registry.register(.settingsEnvironmentNew) { [weak workspace] route in
             if let workspace {
                 let params = route.pairingParams?.values ?? [:]
@@ -398,6 +405,12 @@ public enum GoatAppDestinations {
         }
     }
 
+    /// Pair a machine as a sheet. With a computer saved on this phone it adds another one and never replaces the first.
+    static func openPairingSheet(for workspace: WorkspaceViewModel) {
+        let hasMachines = workspace.snapshot?.machines.isEmpty == false
+        workspace.navigator.navigate(.connectionsNew(hasMachines ? GoatRouteParams(AddEnvironmentRoute(intent: .addServer).settingsParams) : .none))
+    }
+
     /// The Environments sheet's model, started from the workspace's machines when it has them; + opens Pair a machine
     /// over it (RN `navigate("ConnectionsNew")`).
     static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
@@ -407,7 +420,7 @@ public enum GoatAppDestinations {
             showsRouting: PullRequestRoutingSwitch.showsSection(for: workspace.client),
             editor: LiveConnectionsEnvironmentEditor(client: workspace.client),
             onRemoved: { [weak workspace] in await workspace?.refresh() },
-            onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
+            onAdd: { [weak workspace] in workspace.map(openPairingSheet) }
         )
         if let machines = workspace.snapshot?.machines { model.adopt(machines) }
         return model

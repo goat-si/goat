@@ -160,11 +160,8 @@ impl Scratch {
         use std::hash::{BuildHasher, Hasher};
         let mut random = std::collections::hash_map::RandomState::new().build_hasher();
         random.write_u64(NEXT.fetch_add(1, Ordering::Relaxed));
-        let name = format!(
-            "goat2-codex-text-{}-{:016x}",
-            std::process::id(),
-            random.finish()
-        );
+        // Not a name of a [HostFolder], because Codex may run behind the fence and reads this.
+        let name = format!("goat2-text-{}-{:016x}", std::process::id(), random.finish());
         let dir = std::env::temp_dir().join(name);
         #[cfg(unix)]
         let builder = {
@@ -534,6 +531,17 @@ fn read_answer(path: &Path) -> Result<serde_json::Value, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex may run behind the fence, which hides whatever has the name of a folder of GOAT's helpers.
+    #[test]
+    fn its_folder_has_no_name_that_the_fence_hides() {
+        let scratch = Scratch::create().unwrap();
+        let hidden = goat2_engine_api::vault_fence::host_folder_names();
+        assert!(!hidden.is_empty());
+        let own = scratch.0.to_str().unwrap();
+        let is_hidden = |name: &PathBuf| own.starts_with(name.to_str().unwrap());
+        assert!(!hidden.iter().any(is_hidden), "{own}");
+    }
 
     fn s(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()

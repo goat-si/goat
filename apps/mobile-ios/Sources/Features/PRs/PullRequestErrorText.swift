@@ -18,6 +18,11 @@ enum PullRequestErrorText {
         return translated(raw.trimmingCharacters(in: .whitespacesAndNewlines), locale)
     }
 
+    /// The same for an error that arrives as text only.
+    static func known(_ text: String, locale: Locale? = nil) -> String {
+        translated(text.trimmingCharacters(in: .whitespacesAndNewlines), locale)
+    }
+
     private static func connectionText(_ error: any Error, _ locale: Locale?) -> String? {
         switch error as? GoatCoreError {
         case .environmentOffline(let id):
@@ -44,12 +49,24 @@ enum PullRequestErrorText {
         // The computer sends some of its sentences in lower case and without a full stop.
         let sentence = text.prefix(1).uppercased() + text.dropFirst() + (text.hasSuffix(".") ? "" : ".")
         if knownSentences.contains(sentence) { return GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: sentence), locale: locale) }
-        let start = "The environment ", end = " did not respond to the PR request."
-        if text.hasPrefix(start), text.hasSuffix(end), text.count > start.count + end.count {
-            let id = String(text.dropFirst(start.count).dropLast(end.count))
+        if let id = value(in: text, between: "The environment ", and: " did not respond to the PR request.") {
             return GoatL10n.sourceText("\(GoatMachineNameDirectory.shared.name(for: id) ?? id) did not respond to the PR request.", locale: locale)
         }
+        if let name = value(in: text, between: "Pair directly with ", and: " to list its pull requests.") {
+            return GoatL10n.sourceText("Pair directly with \(name) to list its pull requests.", locale: locale)
+        }
+        if let name = value(in: text, between: "Your session with ", and: " expired. Pair again or sign in to reconnect.") {
+            return GoatL10n.sourceText("Your session with \(name) expired. Pair again or sign in to reconnect.", locale: locale)
+        }
+        if let name = value(in: text, between: "", and: " is offline.") {
+            return GoatL10n.sourceText("\(name) is offline.", locale: locale)
+        }
         return text
+    }
+
+    private static func value(in text: String, between start: String, and end: String) -> String? {
+        guard text.hasPrefix(start), text.hasSuffix(end), text.count > start.count + end.count else { return nil }
+        return String(text.dropFirst(start.count).dropLast(end.count))
     }
 
     /// Sentences of the computer (crates/goat2-host-forge) and of this app's own client.
@@ -68,5 +85,7 @@ enum PullRequestErrorText {
         "Editing review summaries is not supported by the forge wire contract.",
         "Reply was posted, but the updated discussion could not be reloaded.", "Check run has no log URL.",
         "At least one assignee is required.", "Base branch name must not be empty.",
+        "This machine is offline.", "Your session with this machine expired. Pair again or sign in to reconnect.",
+        "Connection is busy right now. Please try again in a moment.", "The remote machine needs an update.",
     ]
 }

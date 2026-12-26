@@ -583,7 +583,7 @@ public enum ThreadBoardWakeParser {
     }
 
     public static func parse(_ rawText: String, locale: Locale = GoatL10n.activeLocale) -> ThreadBoardWakePresentation? {
-        let title = GoatSupportedLocale.resolve(from: locale) == .ko ? "보드 업데이트" : "Board update"
+        let title = GoatL10n.sourceText("Board update", locale: locale)
         let text = ThreadInternalDeliveryClassifier.stripLeadingRuntimeNotes(rawText.trimmingCharacters(in: .whitespacesAndNewlines))
         #if canImport(GoatClientCore)
         guard let ffi = GoatClientCore.parseBoardWake(text: text) else { return nil }

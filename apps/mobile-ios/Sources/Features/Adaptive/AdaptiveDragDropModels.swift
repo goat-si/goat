@@ -126,15 +126,15 @@ public struct AdaptiveDropBatchResult: Equatable, Sendable {
         if !rejected.isEmpty, let first = rejected.first {
             switch first.reason {
             case .exceedsAttachmentSlotLimit:
-                return "Attachment limit reached."
+                return GoatL10n.sourceText("Attachment limit reached.")
             case .exceedsByteLimit:
-                return "One or more dropped items exceed the maximum size limit."
+                return GoatL10n.sourceText("One or more dropped items exceed the maximum size limit.")
             case .blockedFileExtension, .unsupportedMIMEType, .invalidImageSignature:
-                return "One or more dropped items use an unsupported file type."
+                return GoatL10n.sourceText("One or more dropped items use an unsupported file type.")
             case .nonFileURL, .notRegularFile, .symlinkNotAllowed:
-                return "Only local regular files can be attached."
+                return GoatL10n.sourceText("Only local regular files can be attached.")
             case .emptyPayload, .invalidFileName:
-                return "Could not attach empty or invalid dropped item."
+                return GoatL10n.sourceText("Could not attach empty or invalid dropped item.")
             }
         }
         return nil

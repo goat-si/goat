@@ -31,11 +31,11 @@ public enum ServerThreadEnvMode: String, CaseIterable, Sendable, Hashable, Ident
     case local
     case worktree
     public var id: String { rawValue }
-    public var label: String { self == .local ? "Local" : "New worktree" }
+    public var label: String { self == .local ? GoatL10n.sourceText("Local") : GoatL10n.sourceText("New worktree") }
     public var detail: String {
         self == .local
-            ? "Start new threads in the existing workspace."
-            : "Give each new thread a separate checkout."
+            ? GoatL10n.sourceText("Start new threads in the existing workspace.")
+            : GoatL10n.sourceText("Give each new thread a separate checkout.")
     }
 }
 
@@ -46,16 +46,16 @@ public enum ServerWorktreeSubmodules: String, CaseIterable, Sendable, Hashable, 
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .recursive: "Recursive"
-        case .topLevel: "Top level only"
-        case .none: "Skip"
+        case .recursive: GoatL10n.sourceText("Recursive")
+        case .topLevel: GoatL10n.sourceText("Top level only")
+        case .none: GoatL10n.sourceText("Skip")
         }
     }
     public var detail: String {
         switch self {
-        case .recursive: "Initialize nested submodules too."
-        case .topLevel: "Skip submodules declared inside other submodules."
-        case .none: "Leave submodules empty for a setup script."
+        case .recursive: GoatL10n.sourceText("Initialize nested submodules too.")
+        case .topLevel: GoatL10n.sourceText("Skip submodules declared inside other submodules.")
+        case .none: GoatL10n.sourceText("Leave submodules empty for a setup script.")
         }
     }
 }
@@ -79,9 +79,9 @@ public enum ServerCodexTurnSurvival: String, CaseIterable, Sendable, Hashable, I
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .off: "Off"
-        case .restart: "Restarts and updates (default)"
-        case .always: "Also after quitting the app"
+        case .off: GoatL10n.sourceText("Off")
+        case .restart: GoatL10n.sourceText("Restarts and updates (default)")
+        case .always: GoatL10n.sourceText("Also after quitting the app")
         }
     }
 }
@@ -91,7 +91,7 @@ public enum ServerCodexIsolation: String, CaseIterable, Sendable, Hashable, Iden
     case shared
     public var id: String { rawValue }
     public var label: String {
-        self == .thread ? "One per thread (default)" : "Shared"
+        self == .thread ? GoatL10n.sourceText("One per thread (default)") : GoatL10n.sourceText("Shared")
     }
 }
 
@@ -102,16 +102,16 @@ public enum ServerBranchNamingMode: String, CaseIterable, Sendable, Hashable, Id
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .staticPrefix: "Static prefix"
-        case .semantic: "Semantic prefix"
-        case .custom: "Custom instructions"
+        case .staticPrefix: GoatL10n.sourceText("Static prefix")
+        case .semantic: GoatL10n.sourceText("Semantic prefix")
+        case .custom: GoatL10n.sourceText("Custom instructions")
         }
     }
     public var detail: String {
         switch self {
-        case .staticPrefix: "Add your prefix to the generated branch name."
-        case .semantic: "Let the model choose feat/, fix/, refactor/, or another prefix."
-        case .custom: "Generate the complete name with no added prefix or suffix."
+        case .staticPrefix: GoatL10n.sourceText("Add your prefix to the generated branch name.")
+        case .semantic: GoatL10n.sourceText("Let the model choose feat/, fix/, refactor/, or another prefix.")
+        case .custom: GoatL10n.sourceText("Generate the complete name with no added prefix or suffix.")
         }
     }
 }
@@ -120,11 +120,11 @@ public enum ServerResponseStreamingMode: String, CaseIterable, Sendable, Hashabl
     case turn
     case paragraph
     public var id: String { rawValue }
-    public var label: String { self == .turn ? "After the turn" : "Finished paragraphs" }
+    public var label: String { self == .turn ? GoatL10n.sourceText("After the turn") : GoatL10n.sourceText("Finished paragraphs") }
     public var detail: String {
         self == .turn
-            ? "Show the answer when the agent finishes."
-            : "Show each paragraph or code block as it completes."
+            ? GoatL10n.sourceText("Show the answer when the agent finishes.")
+            : GoatL10n.sourceText("Show each paragraph or code block as it completes.")
     }
 }
 
@@ -135,16 +135,16 @@ public enum ServerAgentToolListing: String, CaseIterable, Sendable, Hashable, Id
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .core: "Core (default)"
-        case .full: "All tools"
-        case .coreEval: "Core + goat_eval"
+        case .core: GoatL10n.sourceText("Core (default)")
+        case .full: GoatL10n.sourceText("All tools")
+        case .coreEval: GoatL10n.sourceText("Core + goat_eval")
         }
     }
     public var detail: String {
         switch self {
-        case .core: "Two GOAT tools that look up and run the rest."
-        case .full: "Every tool up front. Can make each agent's first prompt much larger."
-        case .coreEval: "Core, plus goat_eval to run several GOAT calls as one program. Opt-in while measured."
+        case .core: GoatL10n.sourceText("Two GOAT tools that look up and run the rest.")
+        case .full: GoatL10n.sourceText("Every tool up front. Can make each agent's first prompt much larger.")
+        case .coreEval: GoatL10n.sourceText("Core, plus goat_eval to run several GOAT calls as one program. Opt-in while measured.")
         }
     }
 }
@@ -156,9 +156,9 @@ public enum ServerWorkspaceAccess: String, CaseIterable, Sendable, Hashable, Ide
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .off: "Off"
-        case .read: "Read"
-        case .readWrite: "Read and write"
+        case .off: GoatL10n.sourceText("Off")
+        case .read: GoatL10n.sourceTextInContext("access", "Read")
+        case .readWrite: GoatL10n.sourceText("Read and write")
         }
     }
 }
@@ -170,9 +170,9 @@ public enum ServerTerminalAccess: String, CaseIterable, Sendable, Hashable, Iden
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .off: "Off"
-        case .read: "Read"
-        case .operate: "Operate"
+        case .off: GoatL10n.sourceText("Off")
+        case .read: GoatL10n.sourceTextInContext("access", "Read")
+        case .operate: GoatL10n.sourceText("Operate")
         }
     }
 }
@@ -194,28 +194,28 @@ public enum ServerBuiltInSkillName: String, CaseIterable, Sendable, Hashable, Id
 
     public var title: String {
         switch self {
-        case .goatDiscipline: "Development discipline skill"
-        case .goatDocs: "GOAT Docs skill"
-        case .computerUse: "Computer Use skill"
-        case .screenCode: "Screen Code skill"
+        case .goatDiscipline: GoatL10n.sourceText("Development discipline skill")
+        case .goatDocs: GoatL10n.sourceText("GOAT Docs skill")
+        case .computerUse: GoatL10n.sourceText("Computer Use skill")
+        case .screenCode: GoatL10n.sourceText("Screen Code skill")
         }
     }
 
     public var compactSubtitle: String {
         switch self {
-        case .goatDiscipline: "$goat-discipline · Code-change guidance"
-        case .goatDocs: "$goat-docs · GOAT user guide answers"
-        case .computerUse: "Built in. Teaches agents to work one window at a time: look, act once, check the result, and hand sign-ins and other private steps to you. Off keeps the tools without the skill."
-        case .screenCode: "Built in. Teaches agents to run bounded screen cells on attached browser or desktop targets. Off keeps the tools without this guide."
+        case .goatDiscipline: GoatL10n.sourceText("$goat-discipline · Code-change guidance")
+        case .goatDocs: GoatL10n.sourceText("$goat-docs · GOAT user guide answers")
+        case .computerUse: GoatL10n.sourceText("Built in. Teaches agents to work one window at a time: look, act once, check the result, and hand sign-ins and other private steps to you. Off keeps the tools without the skill.")
+        case .screenCode: GoatL10n.sourceText("Built in. Teaches agents to run bounded screen cells on attached browser or desktop targets. Off keeps the tools without this guide.")
         }
     }
 
     public var fullDescription: String {
         switch self {
         case .goatDiscipline:
-            "Built in. On a turn whose message names $goat-discipline, agents get GOAT's longer guidance for code changes. Off keeps it out of the $ menu and out of turns."
+            GoatL10n.sourceText("Built in. On a turn whose message names $goat-discipline, agents get GOAT's longer guidance for code changes. Off keeps it out of the $ menu and out of turns.")
         case .goatDocs:
-            "Built in. On a turn whose message names $goat-docs, agents answer questions about GOAT from its user guides and cite them. Off keeps it out of the $ menu and out of turns."
+            GoatL10n.sourceText("Built in. On a turn whose message names $goat-docs, agents answer questions about GOAT from its user guides and cite them. Off keeps it out of the $ menu and out of turns.")
         case .computerUse, .screenCode:
             compactSubtitle
         }
@@ -232,10 +232,10 @@ public enum ServerControlsStrictGuardsDisplay: Equatable, Sendable {
 
     public var label: String {
         switch self {
-        case .on: "On"
-        case .off: "Off"
-        case .mixed: "Mixed"
-        case .unavailable: "Managed on host desktop"
+        case .on: GoatL10n.sourceText("On")
+        case .off: GoatL10n.sourceText("Off")
+        case .mixed: GoatL10n.sourceText("Mixed")
+        case .unavailable: GoatL10n.sourceText("Managed on host desktop")
         }
     }
 }
@@ -556,7 +556,7 @@ public enum ServerControlsBlockedHostValidator {
         var trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         while trimmed.hasSuffix(".") { trimmed.removeLast() }
         guard !trimmed.isEmpty else {
-            return .failure("Enter a hostname such as example.com.")
+            return .failure(GoatL10n.sourceText("Enter a hostname such as example.com."))
         }
         guard !trimmed.contains("://"),
               !trimmed.contains("/"),
@@ -565,7 +565,7 @@ public enum ServerControlsBlockedHostValidator {
               !trimmed.contains("#"),
               !trimmed.contains("@"),
               !trimmed.contains(":") else {
-            return .failure("Enter a bare hostname without a scheme, port, or path.")
+            return .failure(GoatL10n.sourceText("Enter a bare hostname without a scheme, port, or path."))
         }
         let labels = trimmed.split(separator: ".", omittingEmptySubsequences: false)
         guard !labels.isEmpty,
@@ -579,10 +579,10 @@ public enum ServerControlsBlockedHostValidator {
                           return (v >= 0x30 && v <= 0x39) || (v >= 0x61 && v <= 0x7A) || s == "-"
                       }
               }) else {
-            return .failure("Enter a valid hostname such as example.com.")
+            return .failure(GoatL10n.sourceText("Enter a valid hostname such as example.com."))
         }
         if existing.contains(trimmed) {
-            return .failure("\(trimmed) is already blocked.")
+            return .failure(GoatL10n.sourceText("\(trimmed) is already blocked."))
         }
         return .ok(existing + [trimmed])
     }

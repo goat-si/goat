@@ -11,6 +11,10 @@ import AppKit
 
 /// The scrollable diff body. It has no `ScrollView`, `TextField` or `TextEditor`, so `ImageRenderer` can draw it.
 public struct PRInlineReviewDiffContent: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     public nonisolated static func fileAnchorID(for path: String) -> String { "pr-diff-file::\(path)" }
     public nonisolated static func lineAnchorID(path: String, lineIndex: Int) -> String { "pr-diff-line::\(path)::\(lineIndex)" }
 
@@ -95,7 +99,7 @@ public struct PRInlineReviewDiffContent: View {
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(summary.path)
-                .accessibilityHint(isCollapsed ? "Expand file diff" : "Collapse file diff")
+                .accessibilityHint(isCollapsed ? localized("Expand file diff") : localized("Collapse file diff"))
             } else {
                 fileHeaderIdentity(summary, showChevron: false, isCollapsed: false)
             }
@@ -108,7 +112,7 @@ public struct PRInlineReviewDiffContent: View {
                         Image(systemName: isViewed ? "checkmark.square.fill" : "square")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(isViewed ? palette.statusOnline.color : palette.iconMuted.color)
-                        Text("Viewed")
+                        Text(localized("Viewed"))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(isViewed ? palette.foreground.color : palette.foregroundMuted.color)
                     }
@@ -117,7 +121,7 @@ public struct PRInlineReviewDiffContent: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isViewed ? "Viewed, \(summary.path)" : "Mark \(summary.path) as viewed")
+                .accessibilityLabel(isViewed ? localized("Viewed, \(summary.path)") : localized("Mark \(summary.path) as viewed"))
             }
         }
         .padding(.horizontal, 12)

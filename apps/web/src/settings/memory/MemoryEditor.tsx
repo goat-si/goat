@@ -134,7 +134,8 @@ export function MemoryEditor({
   // oxlint-disable-next-line goat/react-effect-budget -- sync TipTap editable flag with saving state while write is in flight
   useEffect(() => {
     if (editor && editor.isEditable !== !saving) {
-      editor.setEditable(!saving);
+      // Without its update event: nobody typed, and a question that came with the end of the save has to stay.
+      editor.setEditable(!saving, false);
     }
   }, [editor, saving]);
 

@@ -189,7 +189,7 @@ final class LiveBlindSpot3MediaPreviewConnTests: XCTestCase {
         )
     }
 
-    // MARK: - 2. P0-14 & P2-04: Media Studio timeout <= 120_000, canonical MIME extension, FileAssetState.revised file:// guard
+    // MARK: - 2. P0-14 & P2-04: Media Studio timeout, canonical MIME extension, FileAssetState.revised file:// guard
 
     func testP014AndP204MediaStudioTimeoutAndFileExtensionsAndFileAssetStateGuard() async throws {
         let (client, bridge, _) = try await Self.makeConnectedHubClient()
@@ -213,12 +213,7 @@ final class LiveBlindSpot3MediaPreviewConnTests: XCTestCase {
 
         XCTAssertEqual(bridge.recordedPenHttpRequests.count, 3)
         for req in bridge.recordedPenHttpRequests {
-            XCTAssertGreaterThan(req.timeoutMs, 0)
-            XCTAssertLessThanOrEqual(
-                req.timeoutMs,
-                120_000,
-                "Media Studio timeoutMs (\(req.timeoutMs)) must not exceed Rust MAX_HTTP_TIMEOUT_MS (120_000)"
-            )
+            XCTAssertEqual(req.timeoutMs, 300_000, "a longer limit is refused by Rust MAX_HTTP_TIMEOUT_MS, a shorter one loses slow results")
         }
 
         let cases: [(path: String, contentType: String, expectedExt: String)] = [

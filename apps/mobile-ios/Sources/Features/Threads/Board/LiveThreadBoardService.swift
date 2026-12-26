@@ -322,7 +322,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
     ) async throws -> ThreadBoardPost {
         let live = try await mobileLiveClient(client)
         guard let boardRoute = live.frames.botSettings.boardEvents.boardRoute(forBoardID: boardID) else {
-            throw GoatCoreError.rpcFailure(message: "Board '\(boardID)' is not bound to an active host; reload the board first.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Board '\(boardID)' is not bound to an active host; reload the board first."))
         }
         let wireKind: String = switch draft.kind {
         case .update: "progress"
@@ -379,7 +379,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
     public func resolvePost(boardID: String, postID: String) async throws -> ThreadBoardPost {
         let live = try await mobileLiveClient(client)
         guard let boardRoute = live.frames.botSettings.boardEvents.boardRoute(forBoardID: boardID) else {
-            throw GoatCoreError.rpcFailure(message: "Board '\(boardID)' is not bound to an active host; reload the board first.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Board '\(boardID)' is not bound to an active host; reload the board first."))
         }
         _ = try await live.performCanonicalRPC(
             environmentID: boardRoute.transportEnvironmentID,
@@ -485,7 +485,7 @@ extension LiveGoatCoreClientFrames {
 extension LiveThreadBoardService: ThreadBoardPlanEditing {
     private static func boundRoute(_ live: LiveGoatCoreClient, boardID: String) throws -> LiveBoardEventBroker.BoardRoute {
         guard let route = live.frames.botSettings.boardEvents.boardRoute(forBoardID: boardID) else {
-            throw GoatCoreError.rpcFailure(message: "Board '\(boardID)' is not bound to an active host; reload the board first.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Board '\(boardID)' is not bound to an active host; reload the board first."))
         }
         return route
     }

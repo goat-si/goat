@@ -312,6 +312,112 @@ it("keeps the human-readable decision answer and hides cross-thread updates and 
   expect(text).not.toMatch(/Decision (id|answered)|Answered by|GOAT:|goat_skill|internal update/);
 });
 
+// The bot is told about it in a message of its own, which used to replace the line by "Question closed".
+it.each([
+  [{ outcome: "expired", text: "expired unanswered" }, "Decision expired", "Expired"],
+  [{ outcome: "withdrawn" }, "Decision withdrawn", "Withdrawn"],
+  [{ outcome: "cancel" }, "Decision withdrawn", "Dismissed"],
+  [{ outcome: "cancel", text: "The host restarted before this request was answered." }, "Decision withdrawn", "Question closed"],
+  // The host tells the bot this one as an answer.
+  [{ outcome: "decline" }, "Decision answered", "Declined"],
+  [{ outcome: "from_the_future" }, "Decision withdrawn", "Question closed"],
+])("says in Bot chat how a question ended without an answer: %j", async (resolved, told, words) => {
+  teardown.push(installTimelineDomShims());
+  const card = makeBotCard(THREAD);
+  const { transport, client } = connectedClient(card);
+  const mounted = mountWithHost(client, <BotChat bot={botRow(card)} onOpenTask={vi.fn()} />);
+  teardown.push(mounted.unmount);
+  await flush();
+  const asked = [
+    makeLine(1, at(1), { type: "request.opened", requestId: "ask_1", runId: null, itemId: null, kind: "question", origin: "agent", summary: "Which channel?" } as never),
+    makeLine(2, at(2), { type: "request.resolved", requestId: "ask_1", ...resolved } as never),
+  ];
+  act(() => emitLines(transport, THREAD, asked));
+  await flush();
+  expect(mounted.host.textContent).toContain("Asked: Which channel? · " + words);
+  act(() => emitLines(transport, THREAD, [
+    ...asked,
+    { ...accepted(3, "a", told + ": Which channel?\nDecision id: pending:t:ask_1\n" + (told === "Decision answered" ? "Answer: decline\nAnswered by: the person" : "A withdrawn item means no."), { kind: "system" }), clientRequestId: "answer:ask_1" } as LogLine,
+    started(4, "r1", ["a"]),
+    answer(5, "r1", "a1", "Then I stop here."),
+    finished(6, "r1"),
+  ]));
+  await flush();
+  const text = mounted.host.textContent ?? "";
+  expect(text).toContain("Then I stop here.");
+  expect(text.split("Asked: Which channel? · " + words)).toHaveLength(2);
+  if (words !== "Question closed") expect(text).not.toContain("Question closed");
+  expect(text).not.toMatch(/Decision (id|expired|withdrawn|answered)|Answered/);
+});
+
+/** What the bot is told about a request, in the words of the host (delivery_text in goat2-host-ports bot/asks.rs). */
+const told = (seq: number, requestId: string, title: string, words: string) => {
+  const ended = /^(?:expired|withdrawn)$/.exec(words);
+  const rest = ended ? "\nAn " + words + " item means no." : "\nAnswer: " + words + "\nAnswered by: the person";
+  return { ...accepted(seq, "told-" + requestId, "Decision " + (ended ? words : "answered") + ": " + title + "\nDecision id: pending:t:" + requestId + rest, { kind: "system" }), clientRequestId: "answer:" + requestId } as LogLine;
+};
+async function botChatOf(lines: LogLine[]) {
+  teardown.push(installTimelineDomShims());
+  const card = makeBotCard(THREAD);
+  const { transport, client } = connectedClient(card);
+  const mounted = mountWithHost(client, <BotChat bot={botRow(card)} onOpenTask={vi.fn()} />);
+  teardown.push(mounted.unmount);
+  await flush();
+  act(() => emitLines(transport, THREAD, lines));
+  await flush();
+  return mounted.host.textContent ?? "";
+}
+
+// It used to be replaced by "Answered · accept" or "Answered · decline".
+it.each([["accept", "Approved"], ["acceptForSession", "Approved for this session"], ["decline", "Declined"]])("keeps the line of an agent's own approval in Bot chat: %s", async (outcome, words) => {
+  const text = await botChatOf([
+    makeLine(1, at(1), { type: "request.opened", requestId: "ask_2", runId: null, itemId: null, kind: "approval", origin: "agent", summary: "Ship the canary?" } as never),
+    makeLine(2, at(2), { type: "request.resolved", requestId: "ask_2", outcome } as never),
+    told(3, "ask_2", "Ship the canary?", outcome.toLowerCase()),
+    started(4, "r1", ["told-ask_2"]),
+    answer(5, "r1", "a1", "I go on."),
+    finished(6, "r1"),
+  ]);
+  expect(text).toContain("I go on.");
+  expect(text.split("Approval request: Ship the canary? · " + words)).toHaveLength(2);
+  expect(text).not.toContain("Answered");
+});
+
+it("keeps an answer that is the word decline, in Bot chat", async () => {
+  const text = await botChatOf([
+    makeLine(1, at(1), { type: "request.opened", requestId: "ask_4", runId: null, itemId: null, kind: "question", origin: "agent", summary: "Accept or decline the offer?" } as never),
+    makeLine(2, at(2), { type: "request.resolved", requestId: "ask_4", outcome: "answered", text: "decline" } as never),
+    told(3, "ask_4", "Accept or decline the offer?", "decline"),
+    started(4, "r1", ["told-ask_4"]),
+    answer(5, "r1", "a1", "I go on."),
+    finished(6, "r1"),
+  ]);
+  expect(text).toContain("Answered · decline");
+  expect(text).not.toContain("Question closed");
+});
+
+// The page starts after the question. The host writes how it ended and what the bot is told together.
+it.each([
+  ["declined", { outcome: "decline" }, "decline", "Question closed"],
+  ["declined with a reason", { outcome: "decline", text: "Too early" }, "Too early", "Question closed"],
+  ["declined, and the page starts after that too", null, "decline", "Question closed"],
+  ["withdrawn", { outcome: "cancel" }, "withdrawn", "Question closed"],
+  ["expired, and the page starts after that too", null, "expired", "Question closed"],
+  ["answered with that very word", { outcome: "answered", text: "decline" }, "decline", "Answered · decline"],
+  ["answered", { outcome: "answered", text: "Canary" }, "Canary", "Answered · Canary"],
+])("says in Bot chat how a question ended that is not loaded: %s", async (_name, resolved, words, shown) => {
+  const text = await botChatOf([
+    ...(resolved ? [makeLine(2, at(2), { type: "request.resolved", requestId: "ask_3", ...resolved } as never)] : []),
+    told(3, "ask_3", "Which channel?", words),
+    started(4, "r1", ["told-ask_3"]),
+    answer(5, "r1", "a1", "I go on."),
+    finished(6, "r1"),
+  ]);
+  expect(text).toContain("I go on.");
+  expect(text).toContain(shown);
+  if (shown === "Question closed") expect(text).not.toMatch(/Answered|Too early/);
+});
+
 it("suppresses NO_REPLY followed by leaked user/<USER_REQUEST>/<ADDITIONAL_METADATA> watchdog echo and strips trailing leaked XML blocks from real replies", async () => {
   teardown.push(installTimelineDomShims());
   const card = makeBotCard(THREAD);

@@ -23,13 +23,15 @@ settings:
     SUPPORTS_MACCATALYST: NO
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "32"
+    CURRENT_PROJECT_VERSION: "33"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
   configs:
     Release:
       SWIFT_OPTIMIZATION_LEVEL: -Osize
       SWIFT_COMPILATION_MODE: wholemodule
       DEAD_CODE_STRIPPING: YES
+      # The app's dSYM also covers the Rust core, which is linked into the app's binary.
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
       STRIP_INSTALLED_PRODUCT: YES
       STRIP_SWIFT_SYMBOLS: YES
       # Nothing links against an app, so its export table (3.7 MB) is left out.
@@ -52,6 +54,7 @@ targets:
       - path: Extensions/LiveActivityIntents
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
+      - path: Resources/InfoPlist.xcstrings
       - path: Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
       - path: Resources/LinkIcons
@@ -66,6 +69,8 @@ targets:
       # and provisioning profiles are provisioned for `si.goat.goat2.native.widgets`,
       # `si.goat.goat2.native.share`, and `si.goat.goat2.native.watchkitapp` so main-app
       # TestFlight `xcodebuild archive / -exportArchive` automatic signing stays unblocked.
+      # With GOAT2NativeWidgets, put NSSupportsLiveActivities = true back into SupportingFiles/Info.plist: that extension draws
+      # the Live Activities, and without the key the app starts none.
       # - target: GOAT2NativeWidgets
       #   embed: true
       # - target: GOAT2NativeShareExtension
@@ -98,6 +103,7 @@ targets:
       - path: Extensions/LiveActivityIntents
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
+      - path: Resources/InfoPlist.xcstrings
       - path: Resources/LinkIcons
         type: folder
       - path: Resources/FileIcons
@@ -126,6 +132,7 @@ targets:
       - path: Extensions/LiveActivityIntents
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
+      - path: Resources/InfoPlist.xcstrings
       - path: Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
       - path: Resources/LinkIcons
@@ -156,6 +163,7 @@ targets:
       - path: Extensions/LiveActivityIntents
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
+      - path: Resources/InfoPlist.xcstrings
       - path: Resources/LinkIcons
         type: folder
       - path: Resources/FileIcons

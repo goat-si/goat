@@ -88,12 +88,22 @@ pub fn state_file_path(data_dir: &Path) -> PathBuf {
 /// A line the person did not write: what makes a thread unread.
 pub use goat2_host_store::is_news;
 
-/// The higher of the mark here and the store's: a group read moves the store's first.
-fn read_mark(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
+/// The store's persisted read mark and, when `thread_marks.through >= applied_seq`, its
+/// authoritative newest news seq (avoiding a disk `scan_news` on cold threads).
+fn stored_read_and_news(
+    store: &dyn ThreadStore,
+    thread: &ThreadId,
+    applied_seq: u64,
+) -> (u64, Option<u64>) {
     store
         .rollups()
         .and_then(|rollups| rollups.read_state(thread))
-        .map_or(0, |state| state.read)
+        .map_or((0, None), |state| {
+            (
+                state.read,
+                (state.through >= applied_seq).then_some(state.news),
+            )
+        })
 }
 
 /// Read marks to make, and whether a person was there ([crate::push::dismiss::ThreadRead]).
@@ -367,7 +377,7 @@ pub fn serve_with(
     mut card: ThreadCard,
 ) -> ThreadCard {
     // Before the attention lock, which every append takes: the store's lock is held through its writes.
-    let stored = read_mark(store, &card.id);
+    let (stored, stored_news) = stored_read_and_news(store, &card.id, card.applied_seq);
     let mut a = held(attention);
     load_at(data_dir, &mut a);
     let own = a.read.get(&card.id).copied().unwrap_or(0);
@@ -384,9 +394,13 @@ pub fn serve_with(
         card.unread = false;
         return card;
     }
-    let news = match a.news.get(&card.id) {
-        Some(seq) => *seq,
-        None => {
+    let news = match (a.news.get(&card.id).copied(), stored_news) {
+        (Some(seq), Some(mark)) => seq.max(mark),
+        (Some(seq), None) => seq,
+        // Use `thread_marks.news` directly without inserting into `a.news`, so an in-place epoch
+        // rewrite (which resets `RollupIndex.through = 0`) is never shadowed by stale `a.news`.
+        (None, Some(mark)) => mark,
+        (None, None) => {
             // The log scan reads disk: never under the attention lock, which every append
             // (Host::publish -> noted) takes.
             a.scanning.insert(card.id.clone());
@@ -414,12 +428,17 @@ pub fn serve_snapshot_with(
     store: &dyn ThreadStore,
     mut card: ThreadCard,
 ) -> (ThreadCard, bool) {
-    let stored = read_mark(store, &card.id);
+    let (stored, stored_news) = stored_read_and_news(store, &card.id, card.applied_seq);
     let a = attention.lock().expect("attention");
     let read = a.read.get(&card.id).copied().unwrap_or(0).max(stored);
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
     let known = read >= card.applied_seq || card.applied_seq <= 1;
-    let news = a.news.get(&card.id).copied();
+    let news = match (a.news.get(&card.id).copied(), stored_news) {
+        (Some(cached), Some(mark)) => Some(cached.max(mark)),
+        (Some(cached), None) => Some(cached),
+        (None, Some(mark)) => Some(mark),
+        (None, None) => None,
+    };
     card.unread = news.is_some_and(|seq| seq > read) && !known;
     (card, !known && news.is_none())
 }

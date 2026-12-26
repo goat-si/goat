@@ -86,7 +86,7 @@ final class LiveMemoryStore: @unchecked Sendable {
             return current
         }
         if type == "error" {
-            observer?.fail(GoatCoreError.rpcFailure(message: root["message"] as? String ?? "Memory subscription failed."))
+            observer?.fail(GoatCoreError.rpcFailure(message: root["message"] as? String ?? GoatL10n.sourceText("Memory subscription failed.")))
         } else {
             observer?.receive(root)
         }
@@ -102,7 +102,7 @@ final class LiveMemoryStore: @unchecked Sendable {
             guard observers[id]?.deadline != nil else { return nil }
             return observers.removeValue(forKey: id)
         }
-        observer?.fail(GoatCoreError.rpcFailure(message: "The host did not respond to the memory subscription."))
+        observer?.fail(GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The host did not respond to the memory subscription.")))
     }
 
     func subscribe<Value: Sendable>(

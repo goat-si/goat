@@ -269,7 +269,7 @@ struct GoatBotChatTabs: View {
         .sheet(item: $renameChat) { chat in
             GoatBotRenameChatTabSheet(chat: chat) { title in
                 let renamed = await viewModel.renameChatTab(chat.id, title: title)
-                return renamed ? nil : (viewModel.banner ?? GoatBotHomeL10n.chatTabRenameFailed("The host refused the change.", GoatL10n.activeLocale))
+                return renamed ? nil : (viewModel.banner ?? GoatBotHomeL10n.chatTabRenameFailed(GoatL10n.sourceText("The host refused the change."), GoatL10n.activeLocale))
             }
             .environment(\.goatPalette, palette)
         }

@@ -3,6 +3,178 @@
 use super::shot_map::captured_size;
 use super::*;
 use crate::screen::image_ingest::ingest_or_keep;
+use crate::screen::screenshot_save::Destination;
+
+pub(super) struct Output {
+    pub full_page: bool,
+    pub destination: Option<Destination>,
+    pub include_image: bool,
+}
+
+impl Output {
+    pub fn parse(args: &Value, options: &ShotOptions) -> Result<Self, Value> {
+        let bad = || {
+            invalid_arg(
+                "Invalid screenshot options.",
+                "Use fullPage without crop. Saving needs a new .png path. includeImage: false requires path.",
+            )
+        };
+        let flag = |key: &str, default| {
+            args.get(key)
+                .map_or(Ok(default), |v| v.as_bool().ok_or_else(bad))
+        };
+        let full_page = flag("fullPage", false)?;
+        let include_image = flag("includeImage", true)?;
+        if (full_page && options.region.is_some()) || (!include_image && args.get("path").is_none())
+        {
+            return Err(bad());
+        }
+        let destination = if let Some(raw) = args.get("path") {
+            if options.format == Some(goat2_contracts::screen_relay::ScreenTabImageFormat::Jpeg)
+                || options.quality.is_some()
+                || options.dedupe
+            {
+                return Err(bad());
+            }
+            Some(Destination::resolve(raw.as_str().ok_or_else(bad)?).ok_or_else(denied)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            full_page,
+            destination,
+            include_image,
+        })
+    }
+}
+
+fn denied() -> Value {
+    refused(
+        "permission_denied",
+        "Cannot create this screenshot.",
+        "Use a new .png file under an existing workspace or thread scratch directory in a local full-access thread. Links and overwrites are refused.",
+    )
+}
+
+/// Prepare optional inline bytes before writing, without exposing them to the
+/// cell's last-image fallback if the save fails.
+pub(super) async fn deliver(
+    value: &Value,
+    images: &Mutex<Vec<AppImage>>,
+    ctx: &TabCallCtx<'_>,
+    generation: u64,
+    options: &ShotOptions,
+    output: Output,
+) -> Result<(Value, Option<ShotMap>), (Value, bool)> {
+    if output.full_page != (value["fullPage"] == true)
+        || (output.destination.is_some() && value["nativePixels"] != true)
+    {
+        return Err((
+            refused(
+                "unsupported_op",
+                "The browser did not confirm the requested capture mode.",
+                "Update the GOAT browser backend and retry.",
+            ),
+            false,
+        ));
+    }
+    let mut meta = json!({});
+    let mut map = None;
+    let staged = Mutex::new(Vec::new());
+    if output.include_image {
+        let (held, budget) = if output.destination.is_some() {
+            let used = images
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|i| i.bytes.len())
+                .sum();
+            (&staged, ctx.image_bytes.saturating_sub(used))
+        } else {
+            (images, ctx.image_bytes)
+        };
+        let shot = store_screenshot_image(
+            value,
+            held,
+            budget,
+            crate::util::new_id("obs"),
+            generation,
+            options,
+        )
+        .map_err(|e| (e, false))?;
+        meta = shot.meta;
+        if output.full_page {
+            meta.as_object_mut().unwrap().remove("regionId");
+            meta["fullPage"] = json!(true);
+            meta["clickable"] = json!(false);
+        } else {
+            map = Some(shot.map);
+        }
+    }
+    if let Some(dest) = output.destination {
+        let Some(bytes) = value["base64"]
+            .as_str()
+            .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        else {
+            return Err((unusable("Missing PNG data."), false));
+        };
+        let Some((width, height)) = png_dimensions(&bytes).filter(|&(w, h)| {
+            w > 0
+                && h > 0
+                && w <= 16384
+                && h <= 16384
+                && u64::from(w) * u64::from(h) <= 64 * 1024 * 1024
+        }) else {
+            return Err((unusable("Invalid PNG dimensions."), false));
+        };
+        if value["pixelWidth"] != width
+            || value["pixelHeight"] != height
+            || image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).is_err()
+        {
+            return Err((
+                unusable("The screenshot is not a valid PNG of the reported size."),
+                false,
+            ));
+        }
+        meta["path"] = json!(dest.path());
+        meta["bytes"] = json!(bytes.len());
+        if output.include_image {
+            meta["savedWidth"] = json!(width);
+            meta["savedHeight"] = json!(height);
+        } else {
+            meta["width"] = json!(width);
+            meta["height"] = json!(height);
+        }
+        if Instant::now() >= ctx.deadline {
+            return Err((
+                refused(
+                    "expired",
+                    "The screenshot deadline passed.",
+                    "Retry with a longer deadline.",
+                ),
+                false,
+            ));
+        }
+        match tokio::task::spawn_blocking(move || dest.write(&bytes)).await {
+            Ok(Ok(())) => images
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(staged.into_inner().unwrap_or_else(|e| e.into_inner())),
+            Ok(Err(())) => return Err((denied(), false)),
+            Err(_) => {
+                return Err((
+                    possibly_landed(
+                        "unknown_outcome",
+                        "Screenshot save interrupted.",
+                        "Check the destination before retrying.",
+                    ),
+                    true,
+                ));
+            }
+        }
+    }
+    Ok((meta, map))
+}
 
 pub(super) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 || bytes.get(..8)? != PNG_SIGNATURE || bytes.get(12..16)? != b"IHDR" {

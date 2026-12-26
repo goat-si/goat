@@ -119,12 +119,11 @@ struct ComposerAttachmentPickers: ViewModifier {
         base
             .sheet(isPresented: $isPhotoPickerPresented) {
                 ComposerPhotoLibraryPicker(
-                    selectionLimit: Self.photosPickerSelectionLimit(staged: viewModel.stagedAttachments.count),
+                    selectionLimit: Self.photosPickerSelectionLimit(staged: viewModel.attachmentSlotsInUse),
                     includesVideos: Self.allowsVideoSelection(for: viewModel.attachmentCapabilities)
                 ) { results in
+                    importPicked(results) { Self.pickedFile($0.itemProvider) }
                     isPhotoPickerPresented = false
-                    guard !results.isEmpty else { return }
-                    Task { await stagePickerResults(results) }
                 }
                 .ignoresSafeArea()
             }
@@ -141,7 +140,7 @@ struct ComposerAttachmentPickers: ViewModifier {
             .photosPicker(
                 isPresented: $isPhotoPickerPresented,
                 selection: $photoSelection,
-                maxSelectionCount: Self.photosPickerSelectionLimit(staged: viewModel.stagedAttachments.count),
+                maxSelectionCount: Self.photosPickerSelectionLimit(staged: viewModel.attachmentSlotsInUse),
                 matching: Self.allowsVideoSelection(for: viewModel.attachmentCapabilities)
                     ? .any(of: [.images, .videos])
                     : .images
@@ -149,167 +148,26 @@ struct ComposerAttachmentPickers: ViewModifier {
             .onChange(of: photoSelection) { _, picked in
                 guard !picked.isEmpty else { return }
                 photoSelection = []
-                Task { await stagePhotos(picked) }
+                importPicked(picked, as: Self.pickedFile)
             }
         #endif
     }
 
-    #if os(iOS)
-    private func stagePickerResults(_ results: [PHPickerResult]) async {
-        let allowed = ComposerAttachmentMenuModel.remainingSlots(staged: viewModel.stagedAttachments.count)
-        guard allowed > 0 else {
-            attachmentLimitAlert = ComposerAlert(
-                title: ComposerAttachmentMenuModel.photoLibraryLimitAlertTitle,
-                message: ComposerAttachmentMenuModel.attachmentLimitMessage()
-            )
-            return
-        }
-        let capped = Array(results.prefix(allowed))
-        if results.count > allowed {
+    /// Called before the picker closes, so Send already waits when the composer can be tapped again.
+    private func importPicked<Pick>(_ picks: [Pick], as file: (Pick) -> ComposerPickedFile) {
+        let allowed = ComposerAttachmentMenuModel.remainingSlots(staged: viewModel.attachmentSlotsInUse)
+        if picks.count > allowed {
             attachmentLimitAlert = ComposerAlert(
                 title: ComposerAttachmentMenuModel.photoLibraryLimitAlertTitle,
                 message: ComposerAttachmentMenuModel.attachmentLimitMessage()
             )
         }
-        var pickedURLs: [URL] = []
-        for result in capped {
-            do {
-                if let url = try await Self.copyPickerItemToTemp(result.itemProvider) {
-                    pickedURLs.append(url)
-                }
-            } catch {
-                viewModel.sendErrorMessage = error.localizedDescription
-            }
-        }
-        if !pickedURLs.isEmpty {
-            viewModel.stageImportedFileURLs(pickedURLs)
-            await viewModel.waitForPendingAttachmentStaging()
-            let toRemove = pickedURLs
-            Task.detached(priority: .utility) {
-                let fm = FileManager.default
-                for url in toRemove {
-                    try? fm.removeItem(at: url)
-                }
-            }
-        }
-    }
-
-    static func copyPickerItemToTemp(_ provider: NSItemProvider) async throws -> URL? {
-        let resolved: (type: UTType, isVideo: Bool, mimeHint: String?) = {
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                return (.image, false, nil)
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.mpeg4Movie.identifier) {
-                return (.mpeg4Movie, true, "video/mp4")
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.quickTimeMovie.identifier) {
-                return (.quickTimeMovie, true, "video/quicktime")
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-                return (.movie, true, "video/mp4")
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.video.identifier) {
-                return (.video, true, "video/mp4")
-            }
-            if let webmID = provider.registeredTypeIdentifiers.first(where: { $0.lowercased().contains("webm") }),
-               let webmType = UTType(webmID)
-            {
-                return (webmType, true, "video/webm")
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.audiovisualContent.identifier) {
-                return (.audiovisualContent, true, "video/mp4")
-            }
-            return (.item, false, nil)
-        }()
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-composer-picks", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        Self.sweepStaleTempPicks(in: dir)
-        return try await withCheckedThrowingContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier: resolved.type.identifier) { url, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                guard let url else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let ext = DraftAttachmentMediaMIME.preferredFileExtension(
-                    forMimeType: resolved.mimeHint ?? resolved.type.preferredMIMEType,
-                    isVideoHint: resolved.isVideo,
-                    existingExtension: url.pathExtension
-                )
-                let dest = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
-                do {
-                    try FileManager.default.copyItem(at: url, to: dest)
-                    continuation.resume(returning: dest)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-
-    private static func sweepStaleTempPicks(in dir: URL, olderThan seconds: TimeInterval = 300) {
-        let cutoff = Date().addingTimeInterval(-seconds)
-        Task.detached(priority: .utility) {
-            let fm = FileManager.default
-            guard let files = try? fm.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            ) else { return }
-            for file in files {
-                if let modDate = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-                   modDate < cutoff
-                {
-                    try? fm.removeItem(at: file)
-                }
-            }
-        }
-    }
-    #endif
-
-    private func stagePhotos(_ items: [PhotosPickerItem]) async {
-        let allowed = ComposerAttachmentMenuModel.remainingSlots(staged: viewModel.stagedAttachments.count)
-        guard allowed > 0 else {
-            attachmentLimitAlert = ComposerAlert(
-                title: ComposerAttachmentMenuModel.photoLibraryLimitAlertTitle,
-                message: ComposerAttachmentMenuModel.attachmentLimitMessage()
-            )
-            return
-        }
-        let capped = Array(items.prefix(allowed))
-        if items.count > allowed {
-            attachmentLimitAlert = ComposerAlert(
-                title: ComposerAttachmentMenuModel.photoLibraryLimitAlertTitle,
-                message: ComposerAttachmentMenuModel.attachmentLimitMessage()
-            )
-        }
-        for item in capped {
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self) else { continue }
-                let contentType = item.supportedContentTypes.first
-                let isVideo = DraftAttachmentMediaMIME.isPickedVideoContentTypes(item.supportedContentTypes)
-                let ext = DraftAttachmentMediaMIME.preferredFileExtension(
-                    forMimeType: contentType?.preferredMIMEType,
-                    isVideoHint: isVideo,
-                    existingExtension: contentType?.preferredFilenameExtension ?? ""
-                )
-                stage(data: data, fileExtension: ext)
-            } catch {
-                viewModel.sendErrorMessage = error.localizedDescription
-            }
-        }
+        viewModel.importPickedFiles(picks.prefix(allowed).map(file))
     }
 
     private func stage(data: Data, fileExtension: String) {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-composer-picks", isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let url = dir.appendingPathComponent("\(UUID().uuidString).\(fileExtension)")
-            try data.write(to: url, options: .atomic)
-            viewModel.stageImportedFileURLs([url])
+            viewModel.stageImportedFileURLs([try Self.writeToTemp(data, fileExtension: fileExtension)])
         } catch {
             viewModel.sendErrorMessage = error.localizedDescription
         }

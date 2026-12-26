@@ -30,6 +30,8 @@ pub struct Seen {
     pub relay: String,
     /// When, Unix ms (0: never).
     pub at_ms: i64,
+    /// Monotonic count of online sightings so an older failing dial cannot clear a newer sighting.
+    pub sightings: u64,
 }
 
 /// Why the gate closes a live handle.
