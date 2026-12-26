@@ -178,7 +178,8 @@ final class Build25MenuComposerApprovalsSurfaceTests: XCTestCase {
         )
         XCTAssertEqual(ThreadComputerUseActivity.current(feed: ThreadFeedSource(entries: [.activity(cell)])), .init(itemID: "cell", target: "Notes"))
         XCTAssertEqual(ThreadComputerUseL10n.controlling("Notes", Self.en), "Controlling Notes")
-        XCTAssertTrue(try Self.detailSource("FloatingWorkingStatus.swift").contains("ThreadComputerUseStopStrip(viewModel: viewModel)"))
+        // Emergency Stop is on the one status pill above the composer (JUN, 2026-12-26), not a bar of its own.
+        XCTAssertTrue(try Self.detailSource("ThreadStatusLineView.swift").contains("ThreadComputerUseProbe(viewModel: viewModel)"))
     }
 
     func testTheStopReachesTheThreadsComputer() async throws {

@@ -6,6 +6,8 @@ struct ThreadStatusLineView: View {
     static let bottomGap: CGFloat = 8
 
     let line: ThreadStatusLine
+    /// Why Emergency Stop failed, under the line.
+    var note: String? = nil
     let onOpen: () -> Void
     let onStop: () -> Void
     @Environment(\.goatPalette) private var palette
@@ -14,12 +16,33 @@ struct ThreadStatusLineView: View {
 
     var body: some View {
         let copy = ThreadStatusCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+        VStack(alignment: .leading, spacing: 0) {
+            row(copy)
+            if let note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
+            }
+        }
+        // The sheet has it all at every size. Larger than this, two lines cannot hold the state and the agents.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+        .padding(.horizontal, 16)
+        .padding(.bottom, Self.bottomGap)
+        .threadFeedTapExcluded()
+    }
+
+    private func row(_ copy: ThreadStatusCopy) -> some View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
                 HStack(spacing: 8) {
                     Image(systemName: line.symbol.rawValue)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(line.symbol == .attention ? palette.foreground.color : palette.foregroundMuted.color)
+                        .foregroundStyle(line.symbol == .attention || line.symbol == .computer ? palette.foreground.color : palette.foregroundMuted.color)
                         .accessibilityHidden(true)
                     words.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -31,7 +54,9 @@ struct ThreadStatusLineView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(line.text())
             .accessibilityHint(copy.opens)
-            if let stop = line.stop {
+            if line.stop == .computerUse {
+                emergencyStop
+            } else if let stop = line.stop {
                 Button(action: onStop) {
                     Group {
                         // The word would leave no room for the agents. VoiceOver reads it either way.
@@ -60,13 +85,33 @@ struct ThreadStatusLineView: View {
             .buttonStyle(.plain)
             .accessibilityHidden(true)
         }
-        // The sheet has it all at every size. Larger than this, two lines cannot hold the state and the agents.
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
-        .padding(.horizontal, 16)
-        .padding(.bottom, Self.bottomGap)
-        .threadFeedTapExcluded()
+    }
+
+    /// One tap, always in the danger ink, never behind the sheet.
+    private var emergencyStop: some View {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return Button(action: onStop) {
+            HStack(spacing: 6) {
+                if line.isStopping {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "stop.fill").font(.system(size: 11)).accessibilityHidden(true)
+                }
+                if !typeSize.isAccessibilitySize {
+                    Text(line.isStopping ? ThreadComputerUseL10n.stopping(locale) : ThreadComputerUseL10n.emergencyStop(locale))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.danger.color)
+            .padding(.horizontal, 10)
+            .frame(minWidth: Self.height, minHeight: Self.height)
+            .contentShape([.interaction, .accessibility], Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(line.isStopping)
+        .accessibilityLabel(line.isStopping ? ThreadComputerUseL10n.stopping(locale) : ThreadComputerUseL10n.emergencyStop(locale))
     }
 
     /// The most that fits. The last form is cut at its end.
@@ -90,7 +135,8 @@ struct ThreadStatusLineView: View {
     }
 }
 
-/// Puts the line above the composer and opens its sheet. An open request takes its room, as it did for the background status.
+/// Puts the line above the composer and opens its sheet. It stays beside an open approval or question, so their Stops do too.
+/// While the thread loads, is a draft or is a provider's sub-agent, only computer use and its Emergency Stop show.
 struct ThreadStatusLineMount: View {
     let viewModel: ThreadDetailViewModel
     let floating: ThreadFloatingControlModel
@@ -99,21 +145,42 @@ struct ThreadStatusLineMount: View {
     let destinations: ThreadChromeDestinations
     @Environment(\.locale) private var locale
     @State private var showsSheet = false
+    @State private var computer = ThreadComputerUseStopModel()
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
-        let facts = Self.facts(viewModel: viewModel, floating: floating, thread: thread, isDraft: isDraft)
-        let line = facts.flatMap { ThreadStatusLine.resolve($0, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) }
+        let probe = ThreadComputerUseProbe(viewModel: viewModel)
+        let computerState = probe.state
+        let computerUse = computer.status(activity: probe.activity, state: computerState)
+        let facts = Self.facts(
+            viewModel: viewModel, floating: floating, thread: thread, isDraft: isDraft, entries: destinations.floating,
+            computerUse: computerUse, isStoppingComputer: computer.isStopping
+        )
+        let line = facts.flatMap { ThreadStatusLine.resolve($0, locale: effectiveLocale) }
         let goal = viewModel.turnControl.control.goal
         VStack(spacing: 0) {
             if let line {
-                ThreadStatusLineView(line: line, onOpen: open) { Task { await stop(line.stop) } }
+                ThreadStatusLineView(line: line, note: computerUse == nil ? nil : computer.errorMessage, onOpen: open) {
+                    Task { await stop(line.stop) }
+                }
             }
         }
         .onChange(of: goal, initial: true) { _, goal in
             ThreadFinishedGoals.shared.note(goal, thread: thread.threadId, lastMessage: Self.lastMessage(of: viewModel))
         }
+        .onChange(of: computerState.hostStopped, initial: true) { _, stopped in computer.observe(hostStopped: stopped) }
+        .onChange(of: probe.isRunning) { _, running in if !running { computer.forget() } }
+        .onChange(of: viewModel.threadID) { _, _ in computer.forget() }
         .sheet(isPresented: $showsSheet) {
-            ThreadStatusSheet(viewModel: viewModel, floating: floating, thread: thread, destinations: destinations)
+            ThreadStatusSheet(
+                viewModel: viewModel, floating: floating, thread: thread, destinations: destinations,
+                live: .init(
+                    computerUse: computerUse, isStoppingComputer: computer.isStopping, computerError: computer.errorMessage,
+                    browserTabs: facts?.browserTabs ?? 0, devices: facts?.devices ?? 0
+                ),
+                onEmergencyStop: { Task { await probe.stop(computer, locale: effectiveLocale) } }
+            )
         }
     }
 
@@ -127,6 +194,7 @@ struct ThreadStatusLineMount: View {
         case .agents: await floating.stopAgents(thread: thread, client: viewModel.client)
         case .tasks: await floating.stopTasks(thread: thread, client: viewModel.client, turnRuns: viewModel.turnRunsOrStarts)
         case .choose: open()
+        case .computerUse: await ThreadComputerUseProbe(viewModel: viewModel).stop(computer, locale: effectiveLocale)
         case nil: break
         }
     }
@@ -136,12 +204,14 @@ struct ThreadStatusLineMount: View {
     }
 
     static func facts(
-        viewModel: ThreadDetailViewModel, floating: ThreadFloatingControlModel, thread: GoatThreadRef, isDraft: Bool
+        viewModel: ThreadDetailViewModel, floating: ThreadFloatingControlModel, thread: GoatThreadRef, isDraft: Bool,
+        entries: ThreadFloatingControlDestinations = .init(), computerUse: ThreadStatusLine.ComputerUse? = nil, isStoppingComputer: Bool = false
     ) -> ThreadStatusLine.Facts? {
-        guard !isDraft, case .loaded = viewModel.loadState, !viewModel.turnControl.control.isProviderSubagent,
-              ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty, ThreadPendingRequests.questions(in: viewModel.messages).isEmpty
-        else { return nil }
         var facts = ThreadStatusLine.Facts()
+        facts.computerUse = computerUse
+        facts.isStoppingComputer = isStoppingComputer
+        guard !isDraft, case .loaded = viewModel.loadState, !viewModel.turnControl.control.isProviderSubagent
+        else { return computerUse == nil ? nil : facts }
         facts.goal = viewModel.turnControl.control.goal
         facts.isWorking = viewModel.isStreamingActive
         facts.showsFinishedGoal = ThreadFinishedGoals.shared.shows(facts.goal, thread: thread.threadId, lastMessage: lastMessage(of: viewModel))
@@ -152,6 +222,9 @@ struct ThreadStatusLineMount: View {
         facts.persistence = viewModel.persistenceState
         facts.stop = viewModel.isMachineOffline || (floating.statusStop == .tasks && viewModel.turnRunsOrStarts) ? nil : floating.statusStop
         facts.isStopping = floating.isStopping(thread: thread)
+        let surfaces = ThreadFloatingControlLogic.state(ThreadFloatingControlInput(floating: floating, entries: entries, isDraft: isDraft))
+        facts.browserTabs = surfaces.browserTabCount
+        facts.devices = surfaces.devicePreviewCount
         return facts
     }
 }

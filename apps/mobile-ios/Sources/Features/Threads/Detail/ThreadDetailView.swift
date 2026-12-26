@@ -122,7 +122,6 @@ public struct ThreadDetailView: View {
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
             ThreadTurnNoticesView(viewModel: viewModel)
-            ThreadRunStopBannerView(viewModel: viewModel)
             ThreadRewoundBranchBannerView(viewModel: viewModel)
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
@@ -135,7 +134,9 @@ public struct ThreadDetailView: View {
                 ThreadTasksProgressBannerView(snapshot: tasks)
             }
         } composer: {
-            // The goal, the agents and the background work in one line, outside the cards' scroll so it never scrolls away.
+            // Force stop and the one status pill (computer use with Emergency Stop, goal, agents, background work, tabs, devices)
+            // sit outside the cards' capped scroll, so no card or keyboard can push a stop out of view.
+            ThreadRunStopBannerView(viewModel: viewModel)
             ThreadStatusLineMount(
                 viewModel: viewModel, floating: floating, thread: floatingThread, isDraft: chrome.snapshot.isDraft,
                 destinations: resolvedDestinations
@@ -363,18 +364,13 @@ public struct ThreadDetailView: View {
     }
 
     private var floatingState: FloatingControlState {
-        let entries = resolvedDestinations.floating
-        var input = ThreadFloatingControlInput()
-        input.isDraft = chrome.snapshot.isDraft
+        var input = ThreadFloatingControlInput(floating: floating, entries: resolvedDestinations.floating, isDraft: chrome.snapshot.isDraft)
         // RN `contentPresentationKind === "ready"` means the thread detail loaded, with or without messages
         // (threadContentPresentation.ts:22-25); the background status uses the same rule.
         input.isReady = ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState)
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
-        input.devicePreviewCount = floating.devicePreviewCount
-        input.browserTabCount = floating.browserTabCount
-        input.canOpenDevicePreview = entries.openDevicePreview != nil
-        input.canOpenBrowserPreview = entries.openBrowserPreview != nil
-        return ThreadFloatingControlLogic.state(input)
+        // The tabs and devices are on the status line above the composer, so the band keeps only scroll-to-end.
+        return ThreadFloatingControlLogic.bandState(input)
     }
 
     /// RN dismisses the keyboard before each segment opens its screen (`ThreadDetailScreen.tsx:330-361,1652-1664`).
