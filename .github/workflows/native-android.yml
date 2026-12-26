@@ -93,7 +93,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || (!(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && ((github.event.action == 'labeled' && (github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
     runs-on: ubuntu-latest
     # A run needs more than 50 minutes: three test variants, and the terminal library is built here too.
-    timeout-minutes: 75
+    timeout-minutes: 100
     defaults:
       run:
         working-directory: apps/mobile-android
