@@ -44,12 +44,18 @@ headless shell (build 1259) and Electron 45.7.0.
   shaders then run as generated code on the CPU. The renderer sandbox stays on, and pages an agent opens need WebGL.
 - A surface whose size cannot be checked is not used when masks have to be placed on it (plan audit, P1).
 - `imageMetadata` takes the CSS size from the screenshot object the cell returned, and leaves it out otherwise.
+- The CSS size of a surface picture counts the scrollbars it shows. It was read without them, which also moved masks
+  near the right edge (code review, P1).
+- Only a screen cell's result (`cellId`, entries with `imageRef`) loses metadata entries (code review, P1).
 - `mcp_over_acp.rs` is unchanged: over its limit the whole call fails, so no metadata arrives without its picture.
 
 ## Open
 
 - `crates/goat2-host-screen/src/screen/tabs/images.rs:315` copies the capture's `dpr` after the host resized the
   picture, so the screenshot object can state a stale `dpr`. Another change owns that file. `imageMetadata` is right.
+
+- Masks on a pinch-zoomed page are placed as if it were not zoomed. This is so at the baseline too: `redactPng` gets no
+  visual viewport offset or scale. The mask call belongs to another change.
 
 ## Proof
 

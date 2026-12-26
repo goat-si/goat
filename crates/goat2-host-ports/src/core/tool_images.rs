@@ -263,17 +263,24 @@ fn pictures_kept(blocks: &[Value]) -> Option<Vec<bool>> {
     kept.contains(&false).then_some(kept)
 }
 
-/// Takes the `imageMetadata` entries of missing pictures out of a tool result. Its entries are in the order of the
+/// Takes the `imageMetadata` entries of missing pictures out of a screen cell's result. Its entries are in the order of the
 /// picture blocks; when the counts differ nothing says which entry is whose, so none stays.
 fn sync_metadata(result: &mut Value, kept: &[bool]) -> bool {
-    let at = if result["value"].is_object() {
-        "/value/imageMetadata"
+    let cell = if result["value"].is_object() {
+        &mut result["value"]
     } else {
-        "/imageMetadata"
+        result
     };
-    let Some(Value::Array(entries)) = result.pointer_mut(at) else {
+    // Another tool may have a field of this name that says something else.
+    if !cell["cellId"].is_string() {
+        return false;
+    }
+    let Some(Value::Array(entries)) = cell.get_mut("imageMetadata") else {
         return false;
     };
+    if !entries.iter().all(|entry| entry["imageRef"].is_string()) {
+        return false;
+    }
     let aligned = entries.len() == kept.len();
     let mut kept = kept.iter();
     entries.retain(|_| aligned && kept.next() == Some(&true));
@@ -286,10 +293,11 @@ fn sync_text(block: &mut Value, kept: &[bool]) {
         return;
     };
     if text.contains("\"imageMetadata\"")
-        && let Ok(mut result) = serde_json::from_str::<Value>(text)
+        && let body = goat2_contracts::untrusted::untrusted_tool_json_text(text)
+        && let Ok(mut result) = serde_json::from_str::<Value>(body)
         && sync_metadata(&mut result, kept)
     {
-        *text = result.to_string();
+        *text = text.replacen(body, &result.to_string(), 1);
     }
 }
 
@@ -492,6 +500,27 @@ mod tests {
             assert_eq!(metadata_refs(&output), [kept.clone(), kept]);
             assert_eq!(output["structuredContent"]["value"]["cellId"], "c");
         }
+
+        // The text may sit in the frame that marks it as untrusted.
+        let mut framed = cell_output(&["a", "b"], vec![png.clone(), svg.clone()]);
+        let inner = framed["content"][0]["text"].as_str().unwrap().to_owned();
+        framed["content"][0]["text"] = json!(format!(
+            "<untrusted_tool_output_0123456789ab tool=\"screen.run\">\n{inner}\n</untrusted_tool_output_0123456789ab>"
+        ));
+        ingest_tool_output_value(&assets, &id, &mut framed);
+        let text = framed["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("<untrusted_tool_output_") && text.ends_with("_0123456789ab>"));
+        assert!(text.contains("\"a\"") && !text.contains("\"b\""), "{text}");
+
+        // Another tool's field of the same name is its own.
+        let other = json!({"imageMetadata": [{"title": "x"}, {"title": "y"}, {"title": "z"}]});
+        let mut output = json!({
+            "content": [{"type": "text", "text": other.to_string()}, png.clone(), svg.clone()],
+            "structuredContent": other,
+        });
+        ingest_tool_output_value(&assets, &id, &mut output);
+        assert_eq!(output["structuredContent"], other);
+        assert_eq!(output["content"][0]["text"], other.to_string());
 
         // Without a way to tell the entries apart, none is kept beside a missing picture.
         let mut output = cell_output(&["a", "b"], vec![svg]);

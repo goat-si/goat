@@ -400,7 +400,10 @@ impl Rendition {
         let facts = [
             ("width", json!(self.width)),
             ("height", json!(self.height)),
+            ("pixelWidth", json!(self.width)),
+            ("pixelHeight", json!(self.height)),
             ("mimeType", json!("image/jpeg")),
+            ("mediaType", json!("image/jpeg")),
             ("byteLen", json!(self.jpeg.len() / 4 * 3 - padding)),
         ];
         let ratio = css_width.map(|css| (f64::from(self.width) / css * 1000.0).round() / 1000.0);
@@ -612,6 +615,28 @@ mod tests {
             );
             assert_eq!(sent["images"][1], request["images"][1]);
             assert!(sent["images"][2].get("width").is_none(), "nothing is added");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_muse_part_keeps_its_own_names_for_the_new_picture() {
+        let source = picture(900, 600);
+        let request = json!({"input": [{
+            "type": "image", "mediaType": "image/png", "base64Data": source["data"],
+            "imageMetadata": {"mediaType": "image/png", "pixelWidth": 900, "pixelHeight": 600},
+        }]});
+        let mut recovery = Recovery::default();
+        let mut sent = request;
+        for _ in 0..MAX_EPOCHS {
+            sent = recovery.shrink(sent, "HTTP 413").await.unwrap();
+            let part = &sent["input"][0];
+            let (width, height) = dimensions(&json!({"data": part["base64Data"]}));
+            assert!(width < 900);
+            assert_eq!(part["mediaType"], "image/jpeg");
+            assert_eq!(
+                part["imageMetadata"],
+                json!({"mediaType": "image/jpeg", "pixelWidth": width, "pixelHeight": height})
+            );
         }
     }
 

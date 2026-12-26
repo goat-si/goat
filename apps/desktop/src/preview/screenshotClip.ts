@@ -43,11 +43,11 @@ export function screenshotClip(raw: unknown, viewport: EmulatedViewport | undefi
 
 const VIEWPORT_TIMEOUT_MS = 1_000;
 
-/** The viewport of the page in device pixels, scrollbars included, or null when the page does not say in time. */
+/** The viewport of the page in device and in CSS pixels, scrollbars included, or null when the page does not say in time. */
 async function pageViewport(
   debuggee: Pick<Electron.Debugger, "sendCommand">,
   timers: Pick<PreviewPort, "setTimeout" | "clearTimeout">,
-): Promise<{ readonly width: number; readonly height: number; readonly ratio: number } | null> {
+): Promise<{ readonly width: number; readonly height: number; readonly ratio: number; readonly css: PixelSize } | null> {
   const read = async () => {
     const tree = (await debuggee.sendCommand("Page.getFrameTree")) as { frameTree?: { frame?: { id?: unknown } } } | undefined;
     const frameId = tree?.frameTree?.frame?.id;
@@ -58,14 +58,14 @@ async function pageViewport(
     if (typeof world?.executionContextId !== "number") return null;
     const reply = (await debuggee.sendCommand("Runtime.evaluate", {
       // A page zoomed out to fit counts more CSS pixels than the screen shows; zooming in leaves innerWidth as it was.
-      expression: "[innerWidth * Math.min(1, visualViewport.scale), innerHeight * Math.min(1, visualViewport.scale), devicePixelRatio]",
+      expression: "[innerWidth, innerHeight, devicePixelRatio, Math.min(1, visualViewport.scale)]",
       contextId: world.executionContextId,
       returnByValue: true,
     })) as { result?: { value?: unknown } } | undefined;
     const size: unknown = reply?.result?.value;
-    if (!Array.isArray(size) || size.length !== 3 || !size.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)) return null;
-    const [width, height, ratio] = size as [number, number, number];
-    return { width: width * ratio, height: height * ratio, ratio };
+    if (!Array.isArray(size) || size.length !== 4 || !size.every((n) => typeof n === "number" && Number.isFinite(n) && n > 0)) return null;
+    const [width, height, ratio, scale] = size as [number, number, number, number];
+    return { width: width * ratio * scale, height: height * ratio * scale, ratio, css: { width, height } };
   };
   let timer: unknown;
   const expired = new Promise<null>((resolve) => {
@@ -93,4 +93,20 @@ export async function surfaceMissesViewport(
     !!picture && Math.abs(picture.width - viewport.width) <= slack && Math.abs(picture.height - viewport.height) <= slack;
   // getSize may count DIPs; the PNG header settles it before the picture is taken again.
   return !shows(size) && !shows(encodedSize());
+}
+
+/**
+ * The CSS size of the area a surface picture shows. The layout viewport leaves out scrollbars that the picture shows, so
+ * it stands in only when the page does not answer and no mask is placed by it.
+ */
+export async function surfaceCssSize(
+  debuggee: Pick<Electron.Debugger, "sendCommand">,
+  timers: Pick<PreviewPort, "setTimeout" | "clearTimeout">,
+  layout: { readonly clientWidth?: number; readonly clientHeight?: number } | undefined,
+  placesMasks: boolean,
+): Promise<{ readonly width: number | undefined; readonly height: number | undefined }> {
+  const viewport = await pageViewport(debuggee, timers);
+  if (viewport) return viewport.css;
+  const known = (size: number | undefined) => (!placesMasks && typeof size === "number" && size > 0 ? size : undefined);
+  return { width: known(layout?.clientWidth), height: known(layout?.clientHeight) };
 }

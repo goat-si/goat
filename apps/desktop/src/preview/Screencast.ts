@@ -15,7 +15,7 @@
 // right before capturePage; captures of one tab run one at a time. v1's SynchronizedRef over the session map is
 // one AsyncLock here.
 import * as path from "node:path";
-import { screenshotClip, surfaceMissesViewport, type CaptureClip } from "./screenshotClip.ts";
+import { screenshotClip, surfaceCssSize, surfaceMissesViewport, type CaptureClip } from "./screenshotClip.ts";
 import type { EmulatedViewport } from "../screen/ScreenTabEmulate.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { captureWithExponentialBackoff } from "./captureBackoff.ts";
@@ -675,9 +675,9 @@ export const createScreencast = (deps: {
               readonly cssVisualViewport?: { readonly offsetX?: number; readonly offsetY?: number; readonly clientWidth?: number; readonly clientHeight?: number; readonly scale?: number };
               readonly visualViewport?: { readonly offsetX?: number; readonly offsetY?: number; readonly clientWidth?: number; readonly clientHeight?: number; readonly scale?: number };
             } | null;
-            const viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
-            if (typeof viewport?.clientWidth === "number" && viewport.clientWidth > 0) attemptCssWidth = viewport.clientWidth;
-            if (typeof viewport?.clientHeight === "number" && viewport.clientHeight > 0) attemptCssHeight = viewport.clientHeight;
+            const layout = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
+            const shown = await surfaceCssSize(control.debugger, port, layout, redaction.hasRects());
+            [attemptCssWidth, attemptCssHeight] = [shown.width, shown.height];
             const vv = metrics?.cssVisualViewport ?? metrics?.visualViewport;
             if (vv && typeof vv.scale === "number" && Number.isFinite(vv.scale) && vv.scale > 0) {
               attemptPageScaleFactor = vv.scale;

@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
 import { calls, flush } from "../test-fixtures/previewTestkit.ts";
 import { createPreviewManager } from "./Manager.ts";
+import { decodePngRgba, encodePngRgba } from "./pngRedaction.ts";
 
 const makePngHeader = (width: number, height: number): Buffer => {
   const buf = Buffer.alloc(33);
@@ -44,10 +45,15 @@ const register = async (
 
 describe("still capture viewport", () => {
   /** A guest whose surface keeps its own size while the page is laid out for `viewport`. */
-  const guestWithViewport = (surface: readonly [number, number], viewport: readonly [number, number, number]) => {
+  const guestWithViewport = (
+    surface: readonly [number, number],
+    viewport: readonly [number, number, number],
+    page: { readonly frame?: typeof TOP_FRAME; readonly layoutMetrics?: Record<string, unknown>; readonly png?: Uint8Array } = {},
+  ) => {
     const [width, height, ratio] = viewport;
     const cdp = makeFakeCdp({
-      frames: [TOP_FRAME],
+      frames: [page.frame ?? TOP_FRAME],
+      ...(page.layoutMetrics ? { layoutMetrics: page.layoutMetrics } : {}),
       captureScreenshot: () => ({ data: makePngHeader(width * ratio, height * ratio).toString("base64") }),
     });
     const answer = cdp.debuggee.sendCommand;
@@ -55,10 +61,10 @@ describe("still capture viewport", () => {
       ...cdp.debuggee,
       sendCommand: async (method: string, params?: Record<string, unknown>, sessionId?: string) =>
         method === "Runtime.evaluate" && String(params?.["expression"]).startsWith("[innerWidth")
-          ? { result: { value: [width, height, ratio] } }
+          ? { result: { value: [width, height, ratio, 1] } }
           : answer(method, params, sessionId),
     };
-    const png = makePngHeader(...surface);
+    const png = page.png ?? makePngHeader(...surface);
     return makeCaptureGuest({
       cdp: { ...cdp, debuggee } as unknown as typeof cdp,
       capturePage: async () => ({ toPNG: () => png, getSize: () => ({ width: surface[0], height: surface[1] }) }),
@@ -85,6 +91,24 @@ describe("still capture viewport", () => {
     await register(kit, "tab_whole", guest);
     await kit.manager.captureScreenshot("tab_whole");
     assert.ok(!guest.cdp.commands.some((c) => c.method === "Page.captureScreenshot"));
+  });
+
+  it("counts the scrollbar in the CSS size, so a mask at the right edge stays on its field", async () => {
+    const kit = makeManager();
+    const [width, height] = [1280, 800];
+    const field = { x: 1200, y: 100, width: 40, height: 20 };
+    const guest = guestWithViewport([width, height], [width, height, 1], {
+      frame: { ...TOP_FRAME, verify: [{ ok: true, forced: 0, failures: 0, rects: [field], childFrameRects: {}, dpr: 1, viewportWidth: width, viewportHeight: height }] },
+      layoutMetrics: { cssLayoutViewport: { clientWidth: 1265, clientHeight: 800 } },
+      png: encodePngRgba(width, height, new Uint8Array(width * height * 4).fill(255)),
+    });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_scrollbar", guest);
+    const shot = await kit.manager.screencast.captureRedactedPng("tab_scrollbar");
+    assert.deepEqual([shot.width, shot.cssWidth, shot.cssHeight, shot.dpr], [1280, 1280, 800, 1]);
+    const { rgba } = decodePngRgba(shot.png);
+    const gray = (x: number) => rgba[(110 * width + x) * 4] === 128;
+    assert.deepEqual([gray(field.x), gray(field.x + field.width - 1), gray(field.x + field.width + 8)], [true, true, false]);
   });
 
   it("reports the pixel ratio of the delivered picture after every resize", async () => {
