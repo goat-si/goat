@@ -361,11 +361,12 @@ pub(super) fn can_appear(path: &Path) -> bool {
     };
     let (disk, real) = (Disk::default(), resolved(above));
     // Below a file nothing can be made, unless somebody puts a folder in its place.
-    if real.is_dir() {
-        disk.is_changeable(&real) && !is_read_only_disk(&real)
+    let can_change = if real.is_dir() {
+        disk.is_changeable(&real)
     } else {
         disk.can_be_replaced(&real)
-    }
+    };
+    can_change && !is_read_only_disk(&real)
 }
 
 #[cfg(unix)]

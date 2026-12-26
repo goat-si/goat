@@ -611,3 +611,6 @@ is not there no longer stops every fenced start. Limit there: when such a disk c
 A check of those fixes (Opus 5.6, high) at 6894e52d24 found one P1, which is fixed. To answer for short commands GOAT takes the answer of a process for those that it made, because they have its
 fence. macOS names a debugger as the parent of the program it is attached to, so a program with a weaker fence could hide behind one with a stronger fence. GOAT now compares numbers that the kernel gives to one process
 only, and those do not change. A test attaches a real debugger behind the fence. On Linux what a person's own link leads to is made now when it is missing, and a disk that is mounted read-only stops no start.
+
+The same reviewer read that fix at 568d7be2f1 and found no P0, no P1 and no P2. Limit on Linux: when a settings folder is a link to something that is not there yet, such as a disk that is not mounted or a
+folder of settings that was not fetched, the host makes it. An agent could make it otherwise. Mounting the disk or fetching the folder may then complain that something is there.

@@ -698,9 +698,14 @@ fn a_debugger_is_not_the_one_that_made_its_target() {
     let ready = second.data.join("worktrees/w1/ready");
     let leave =
         |arguments: &str| format!("{program} {arguments} </dev/null >/dev/null 2>&1 & echo $!");
-    let target = left_running(&first, &leave("wait"));
-    let attach = format!("attach {target} {}", ready.display());
+    // The debugger is the older one, as a parent always is.
+    let number = second.data.join("worktrees/w1/target");
+    let attach = format!("attach {} {}", number.display(), ready.display());
     let debugger = left_running(&second, &leave(&attach));
+    let target = left_running(&first, &leave("wait"));
+    let written = number.with_extension("new");
+    write(&written, &format!("{target}."));
+    std::fs::rename(&written, &number).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !ready.exists() && Instant::now() < deadline {
         // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
@@ -721,7 +726,9 @@ fn a_debugger_is_not_the_one_that_made_its_target() {
         debugger.to_string(),
         "what macOS says of the parent"
     );
-    assert!(!find(target).is_child_of(find(debugger)));
+    let (target, debugger) = (find(target), find(debugger));
+    assert!(target.identity().1 >= debugger.identity().1);
+    assert!(!target.is_child_of(debugger));
 }
 
 #[test]
