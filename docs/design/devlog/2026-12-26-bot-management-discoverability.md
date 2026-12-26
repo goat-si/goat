@@ -86,12 +86,12 @@ an active chat to the main bot after successful deletion.
 - `pnpm check:ratchets` -> exit 0. React Compiler bailouts are 0 / 0 on `a8c16e01c1`.
 - `git diff --check` -> exit 0.
 - `pnpm -C apps/web test:browser src/bot-home/BotSidebarPinnedWidth.browser.test.tsx src/bot-home/BotSidebarSignals.browser.test.tsx` with the installed Chromium 1255 shell -> 2 files, 23 tests passed.
-- `pnpm --filter @goat2/web build` -> production Vite build completed successfully, transforming 9256 modules.
+- `pnpm --filter @goat2/web build` -> production Vite build completed successfully on the visual-equivalent source head `0febd30686`, transforming 9256 modules. The final source tip build was NOT RUN because the primary host overload hold remained active.
 - Real built-app Chromium evidence from the same post-#7433/#7435 visual state covers EN-light and KO-dark sidebar More and right-click menus, ShelfTile and HomeRow More and right-click menus, the main-bot menu, the multi-bot group row without lifecycle actions, delete confirmation, the 168px-sidebar viewport, and an actual inspector resize drag to 441px. The final lifecycle fixes are command/roster timing changes with no visual surface changes. The current final Vite build remains a separate follow-up because the overloaded primary host held heavy work.
 - `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings on `a8c16e01c1`.
-- `scripts/pr-assets.ts upload ...` -> NOT RUN because the script is absent on this base. `scripts/pr-evidence-upload.sh` uploaded 14 images in evidence commit `195f358542883613627fa150a6848a5c70a232fb`; each raw URL returned HTTP 200.
+- `scripts/pr-assets.ts upload ...` -> NOT RUN because the script is absent on this base. `scripts/pr-evidence-upload.sh` uploaded 14 images in evidence commit `de8d1b8396879b25aa2723ac1450edde51d50749`; each raw URL returned HTTP 200.
 - Independent C-Gate first round found four P1 blockers. Fresh reviews found three additional P1 races, followed by remote Undo timing, resolver-null, delete cleanup and scoped navigation fixes. The final C-Gate review is PASS on `a8c16e01c1`, with 0 P0/P1 blockers.
-- The previous C-Gate PASS covered the pre-#7433 implementation. A fresh final C-Gate review is required for this rebased behavior fix.
+- The parent source head received the fresh final C-Gate PASS, and the docs-only final tip was independently confirmed with no production changes.
 - PR #7443 remains Draft against `goat2` with no `ci:*` labels. Real-build evidence is uploaded and linked from the PR body.
 
 ## Open Gaps
