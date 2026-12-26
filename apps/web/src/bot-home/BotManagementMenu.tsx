@@ -313,7 +313,7 @@ export function useBotManagementController({
   const execute = async (action: BotManagementAction, bot: BotRowData, pinned: boolean, onTogglePin: () => void, allowLifecycle: boolean) => {
     const target = currentBot(bot);
     if (action === "pin") {
-      onTogglePin();
+      if (target && target.role !== "main" && target.card !== null && botRosterSettled(target, client)) onTogglePin();
       return;
     }
     if (!target) {
