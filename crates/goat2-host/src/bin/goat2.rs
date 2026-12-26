@@ -8,8 +8,7 @@
 mod version;
 
 fn main() {
-    goat2_host_kit::build_info::set(version::version());
-    goat2_host_cli::cli::run_main(|| {
+    goat2_host_cli::cli::run_main(version::version(), || {
         goat2_host_cli::cli::run_args(std::env::args().skip(1).collect())
     })
 }

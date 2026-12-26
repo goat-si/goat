@@ -79,7 +79,7 @@ fn collect(dir: &Path, name: &str, files: &mut Vec<(String, String)>) {
         let name = format!("{name}/{file}");
         if path.is_dir() {
             collect(&path, &name, files);
-        } else {
+        } else if name.ends_with(".json") || name.ends_with(".ts") {
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
             files.push((name, text));
