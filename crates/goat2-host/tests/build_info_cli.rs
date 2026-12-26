@@ -1,23 +1,18 @@
-//! PART_HOT_W2 section 3 rule 6: the `goat2` CLI's facade entry (`server::run_cli`, which
-//! `bin/goat2.rs` reaches through `server::run_cli_from_env`) stamps goat2-host-kit's build info
-//! before it runs the CLI. This file is its own test binary, so its own process:
-//! `build_info::is_set` is process-global, and nothing else here may stamp it first.
+//! PART_HOT_W2 section 3 rule 6: the `goat2` binary stamps goat2-host-kit's build info before it runs the CLI, with
+//! the version goat2-host has. It does not link the goat2_host library (bin/goat2.rs), so the binary itself is asked.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use goat2_host::cli::EXIT_OK;
-use goat2_host_kit::build_info;
-
-#[tokio::test]
-async fn cli_entry_stamps_the_build_info_first() {
-    assert!(
-        !build_info::is_set(),
-        "nothing in this process has stamped the build info yet"
-    );
-    // `--help` answers before the CLI resolves a data folder or reaches a host.
-    let out = goat2_host::server::run_cli(vec!["--help".to_owned()]).await;
-    assert_eq!(out.exit_code, EXIT_OK, "{out:?}");
-    assert!(build_info::is_set(), "the CLI entry stamps the build info");
-    assert_eq!(build_info::version(), goat2_host::server::version());
+#[test]
+fn the_binary_prints_the_version_of_the_host() {
+    // `--version` answers before the CLI resolves a data folder or reaches a host.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_goat2"))
+        .args(["--version", "--json"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let shown: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(shown["version"], goat2_host::server::version(), "{shown}");
 }
