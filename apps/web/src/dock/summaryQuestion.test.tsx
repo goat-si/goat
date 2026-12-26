@@ -73,6 +73,17 @@ it("stays closed when the question has an item that is not loaded, or questions 
   }
 });
 
+it("never asks the summary when the request carries an item of another type", () => {
+  const item = {
+    id: "cmd-1", threadId: "t-1", runId: null, parentItemId: null, ordinal: 1, status: "completed", title: null,
+    startedAt: AT, completedAt: AT, updatedAt: AT, type: "command_execution", input: "ls", output: "", exitCode: 0,
+  } as unknown as NonNullable<Goat2OpenRequest["item"]>;
+  const dock = dockRequests([{ ...ASK, item }], {});
+  expect([...dock.unloaded]).toEqual(["ask_1"]);
+  expect(dock.userInputs).toMatchObject([{ responseCapability: "not_resumable", questions: [{ allowCustomAnswer: false }] }]);
+  expect(resolveBody("ask_1", { ask_1: "Canary" }, dock)).toBeNull();
+});
+
 it("takes the person's words in the dock and sends them as text and as the answer", async () => {
   const sent: Goat2ResolveRequest[] = [];
   let dock!: V1RequestDock;
