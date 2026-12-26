@@ -142,6 +142,13 @@ pub trait BotRuntime: Send + Sync + 'static {
     async fn check_promise(&self, host: &Host, thread: &ThreadId, run: &RunId, answer: &str);
     fn held_results_stopped(&self, host: &Host, thread: &ThreadId);
     fn held_results_asked(&self, host: &Host, thread: &ThreadId, run: &RunId);
+    fn withdrawn_held_wakes(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        queued: &[goat2_contracts::QueuedInput],
+    ) -> Vec<InputId>;
+    fn held_wake_is_stale(&self, host: &Host, client_request_id: &str) -> bool;
     fn watch_child_report(
         &self,
         host: &Host,

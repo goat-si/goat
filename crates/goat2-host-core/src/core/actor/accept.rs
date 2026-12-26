@@ -423,6 +423,14 @@ impl Actor {
                 "promise guard superseded by a human message",
             ));
         }
+        if matches!(input.from, InputSource::System)
+            && crate::bot::guards::held_wake_is_stale(&self.host, &input.client_request_id)
+        {
+            return Err(Refusal::passing(
+                Reason::NotAllowed,
+                "the results this wake asks for were told meanwhile",
+            ));
+        }
         // A mode this build does not know never reaches the log, from any sender.
         if matches!(input.mode, Some(InputMode::Unknown(_))) {
             return Err(unknown_send_mode());

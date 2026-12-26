@@ -20,14 +20,23 @@ Stacked on the work-notice change (`2026-12-26-bot-work-notice-grouping.md`). Cl
   for each result, with `work` and without any text of the report.
 - Upper bound for work that never ends: 30 minutes. It is longer than the watchdog's stall alert (20 minutes), so a hanging worker is dealt with first.
 - Failed and stopped results do not wait behind other work: the wake goes out after the usual 120 s, or after 5 minutes when the bot is busy.
-- An answer settles the reports its run carries. When the run read a worker's report, its answer also settles every other report the bot had read. Any
-  other answer (to the person, another bot, a routine, a pull request update) does not, because it may be about something else. The cost is that the
-  bot can be asked once more about something it already said there; the wake lets it answer that in one sentence.
+- An answer settles the reports its run carries. When the run read a worker's report, its answer also settles every other completed report the bot
+  had read: that is how a bot sums up chained work. It never settles another worker's failed or stopped result. Any other answer (to the person,
+  another bot, a routine, a pull request update) settles only what its run carries. The cost is that the bot can be asked once more about
+  something it already said there; the wake lets it answer that in one sentence.
+- A question the bot asks settles only the reports its run carries.
+- A wake that still waits in the queue is taken back when its results are settled: by an answer, by the short line, or by the person's Stop. The
+  thread checks before it takes its queue and right after a line was written; a wake still on its way is refused. When only some of its results are
+  settled, the wake is taken back and a new one names the rest.
 - Stop: the bot is not woken again. The lines go out at once.
 - An engine that fails on a report, or inputs that no run takes, give the line without a wake. The line replaces the fixed failure line of that run.
-- Restart: the log decides what was told. A wake the thread never took is sent again.
+- Restart: the log decides what was told. A wake the thread never took is sent again. One that waits in the queue counts its time from the start of
+  the host, and is taken back when nothing it asks for is left.
 - The answer to the wake rings the phone as the answer to a worker's report does.
 - While another machine of the Pool speaks for the bot, nothing is written here and the result stays held for a day.
+- The bot is woken only when the thread was quiet at two looks in a row: a worker that just ended may be about to report.
+- iOS showed a result that asks the person something as a plain message. With the short line that hid the question. It is now a result of its own that
+  starts open, as on Android.
 - Android read the opened report only from the line's text. It now reads the bot's log, redacted, as web does.
 
 ## Not part of this

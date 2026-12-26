@@ -23,6 +23,10 @@ use super::reply_sink::{load_json, save_json};
 pub const HELD_RESULTS_FILE: &str = "bot-held-results.json";
 /// Prefix of the `client_request_id` of a wake that asks a bot to report held results.
 pub const HELD_WAKE_KEY: &str = "held-results:";
+/// How a wake's text starts. A queued input does not keep its `client_request_id`, so this tells
+/// a queued wake.
+pub const HELD_WAKE_HEAD: &str =
+    "[GOAT] The person has not heard about these results of your background work yet:";
 /// Results one wake names; the rest are counted.
 const WAKE_NAMES_MAX: usize = 20;
 
@@ -112,6 +116,9 @@ pub struct ThreadNow {
     pub stuck: bool,
     /// Inputs wait to be taken.
     pub queued: bool,
+    /// The thread was still busy at the last look: a worker that just ended may be about to
+    /// report.
+    pub settling: bool,
     /// Work the bot handed on is still running.
     pub work_left: bool,
 }
@@ -230,17 +237,60 @@ impl HeldResults {
         self.held.iter().any(|h| h.read_by(run))
     }
 
-    /// `run` gave the person a real answer on `thread`. It settles the results the run carries.
-    /// An answer about the bot's own work (`own_work`: the run read a worker's report) also
-    /// settles every other result the bot had read by then. Any other answer does not: it may be
-    /// about anything.
+    /// `run` gave the person its word on `thread`. It settles the results the run carries. An
+    /// answer about the bot's own work (`own_work`: the run read a worker's report) also settles
+    /// every other completed result the bot had read by then: that is how it sums up chained
+    /// work. It never settles another worker's failure, which the person has to hear about.
     pub fn answered(&mut self, thread: &ThreadId, run: &RunId, own_work: bool) -> bool {
-        let all_read = own_work || self.read_by(run);
+        self.settle_where(|h| {
+            &h.thread_id == thread
+                && (h.read_by(run) || (own_work && h.reader.is_some() && !h.is_urgent()))
+        })
+    }
+
+    /// Drop the results `told` picks. A wake that names one of them and was not read yet is
+    /// taken back from the others too ([Self::owns_wake]): they get a new one that names only what
+    /// is left.
+    fn settle_where(&mut self, told: impl Fn(&HeldResult) -> bool) -> bool {
+        let unread: Vec<String> = (self.held.iter().filter(|h| told(h)))
+            .filter_map(|h| h.wake.as_ref())
+            .filter(|w| w.reader.is_none())
+            .map(|w| w.key.clone())
+            .collect();
         let before = self.held.len();
-        self.held.retain(|h| {
-            &h.thread_id != thread || !(h.read_by(run) || (all_read && h.reader.is_some()))
-        });
+        self.held.retain(|h| !told(h));
+        for h in self.held.iter_mut().filter(|h| !h.line_due) {
+            if (h.wake.as_ref()).is_some_and(|w| unread.contains(&w.key)) {
+                h.wake = None;
+            }
+        }
         self.held.len() != before
+    }
+
+    /// Whether the wake with this key still asks for something.
+    pub fn owns_wake_key(&self, key: &str) -> bool {
+        (self.held.iter()).any(|h| !h.line_due && h.wake.as_ref().is_some_and(|w| w.key == key))
+    }
+
+    /// Whether the queued wake `input` on `thread` still asks for something. While a wake's input
+    /// is not known yet, any queued one may be it.
+    pub fn owns_wake(&self, thread: &ThreadId, input: &InputId) -> bool {
+        (self.on(thread).filter(|h| !h.line_due))
+            .filter_map(|h| h.wake.as_ref())
+            .any(|w| w.input_id.as_ref().is_none_or(|i| i == input))
+    }
+
+    /// After a restart, a wake that still waits in the queue counts from now: the time the host
+    /// was down is not the bot's.
+    pub fn wakes_wait_from(&mut self, queued: &[InputId], now_ms: i64) -> bool {
+        let mut changed = false;
+        for w in self.held.iter_mut().filter_map(|h| h.wake.as_mut()) {
+            if w.reader.is_none() && w.input_id.as_ref().is_some_and(|i| queued.contains(i)) {
+                w.sent_at_ms = now_ms;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// The bot will not report these: a line is due.
@@ -255,9 +305,7 @@ impl HeldResults {
 
     /// Results of these inputs are settled.
     pub fn settle(&mut self, inputs: &[InputId]) -> bool {
-        let before = self.held.len();
-        self.held.retain(|h| !inputs.contains(&h.input_id));
-        self.held.len() != before
+        self.settle_where(|h| inputs.contains(&h.input_id))
     }
 
     /// One wake goes out for these results.
@@ -317,7 +365,7 @@ impl HeldResults {
         if !lines.is_empty() {
             return Next::Lines(lines);
         }
-        let idle = state.active_run.is_none() && !state.queued;
+        let idle = state.active_run.is_none() && !state.queued && !state.settling;
         let due = |h: &HeldResult| {
             let age = now_ms - h.reported_at_ms;
             let longest = if h.is_urgent() {
@@ -353,9 +401,7 @@ impl HeldResults {
 
 /// The wake's text. `recaps` tells what workers did that ended without a word.
 pub fn wake_text(results: &[HeldResult], work_left: bool, recaps: &[String]) -> String {
-    let mut out = String::from(
-        "[GOAT] The person has not heard about these results of your background work yet:",
-    );
+    let mut out = HELD_WAKE_HEAD.to_owned();
     for h in results.iter().take(WAKE_NAMES_MAX) {
         let state = match h.status {
             ChildResultStatus::Completed => "completed",

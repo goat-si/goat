@@ -438,6 +438,19 @@ impl BotRuntime for BotService {
         guards::held_results::asked(host, thread, run)
     }
 
+    fn withdrawn_held_wakes(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        queued: &[goat2_contracts::QueuedInput],
+    ) -> Vec<InputId> {
+        guards::held_results::withdrawn_wakes(host, thread, queued)
+    }
+
+    fn held_wake_is_stale(&self, host: &Host, client_request_id: &str) -> bool {
+        guards::held_results::wake_is_stale(host, client_request_id)
+    }
+
     fn watch_child_report(
         &self,
         host: &Host,

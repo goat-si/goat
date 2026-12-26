@@ -79,7 +79,7 @@ fn an_answer_about_its_own_work_settles_what_the_bot_had_read() {
     book.hold(result("three", 50, ChildResultStatus::Completed));
     read(&mut book, "three", "run-3");
     book.hold(result("unread", 60, ChildResultStatus::Completed));
-    assert!(book.answered(&thread(), &RunId::new("run-3"), false));
+    assert!(book.answered(&thread(), &RunId::new("run-3"), true));
     assert_eq!(book.held.len(), 1);
     assert_eq!(book.held[0].input_id, InputId::new("unread"));
 }
@@ -210,4 +210,53 @@ fn the_wake_names_every_result_and_never_quotes_a_report() {
     assert!(text.contains("- 하나 (completed, worker-하나)"), "{text}");
     assert!(text.contains("- 둘 (failed, worker-둘)"), "{text}");
     assert!(text.contains("Other work is still running"), "{text}");
+}
+
+#[test]
+fn an_answer_about_other_work_never_settles_a_failure() {
+    for own_work in [true, false] {
+        let mut book = HeldResults::default();
+        book.hold(result("alpha", 0, ChildResultStatus::Failed));
+        read(&mut book, "alpha", "run-1");
+        book.hold(result("beta", 10, ChildResultStatus::Completed));
+        read(&mut book, "beta", "run-2");
+        assert!(book.answered(&thread(), &RunId::new("run-2"), own_work));
+        assert_eq!(book.held.len(), 1);
+        assert_eq!(book.held[0].input_id, InputId::new("alpha"));
+    }
+}
+
+/// A wake asks only for what is still owed: one of its results was told before it was read.
+#[test]
+fn a_wake_that_names_a_told_result_is_replaced() {
+    let mut book = HeldResults::default();
+    book.hold(result("alpha", 0, ChildResultStatus::Failed));
+    read(&mut book, "alpha", "run-1");
+    book.hold(result("beta", 0, ChildResultStatus::Completed));
+    read(&mut book, "beta", "run-2");
+    book.wake(&ids(&["alpha", "beta"]), "held-results:k", 100);
+    assert!(
+        book.owns_wake(&thread(), &InputId::new("wake")),
+        "it is on its way"
+    );
+    assert!(book.woken("held-results:k", &InputId::new("wake")));
+    assert!(!book.owns_wake(&thread(), &InputId::new("other")));
+    assert!(book.settle(&ids(&["beta"])));
+    assert!(!book.owns_wake(&thread(), &InputId::new("wake")));
+    assert!(!book.owns_wake_key("held-results:k"));
+    assert_eq!(
+        book.next(&thread(), 130_000, LIMITS, &ThreadNow::default()),
+        Next::Wake(ids(&["alpha"]))
+    );
+}
+
+#[test]
+fn a_result_whose_line_is_due_owns_no_wake() {
+    let mut book = HeldResults::default();
+    book.hold(result("alpha", 0, ChildResultStatus::Failed));
+    book.wake(&ids(&["alpha"]), "held-results:k", 100);
+    book.woken("held-results:k", &InputId::new("wake"));
+    assert!(book.owns_wake(&thread(), &InputId::new("wake")));
+    book.give_up(|_| true);
+    assert!(!book.owns_wake(&thread(), &InputId::new("wake")));
 }

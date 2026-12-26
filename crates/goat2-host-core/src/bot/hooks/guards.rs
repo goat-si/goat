@@ -72,6 +72,22 @@ pub fn held_results_asked(host: &Host, thread: &ThreadId, run: &RunId) {
     host.bot_runtime().held_results_asked(host, thread, run)
 }
 
+/// The queued wakes for held results that ask for nothing any more.
+pub fn withdrawn_held_wakes(
+    host: &Host,
+    thread: &ThreadId,
+    queued: &[goat2_contracts::QueuedInput],
+) -> Vec<InputId> {
+    host.bot_runtime()
+        .withdrawn_held_wakes(host, thread, queued)
+}
+
+/// Whether this input is a wake whose results were settled while it was on its way.
+pub fn held_wake_is_stale(host: &Host, client_request_id: &str) -> bool {
+    host.bot_runtime()
+        .held_wake_is_stale(host, client_request_id)
+}
+
 pub fn watch_child_report(
     host: &Host,
     thread: &ThreadId,

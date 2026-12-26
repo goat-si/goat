@@ -284,3 +284,184 @@ async fn an_engine_that_fails_on_the_report_leaves_the_line_alone() {
     let told = results(&t, &id);
     assert_short_lines(&told[before..], &[&workers[0]]);
 }
+
+/// Settings under which a busy bot gets its wake soon and has plenty of time for it, on an engine
+/// that takes no steers: the wake waits in the queue.
+fn eager(o: &mut HostOptions) {
+    fast(o);
+    o.bot_guards.child_result_fallback_after = Duration::from_secs(20);
+    o.bot_guards.child_result_hold_max = Duration::from_millis(500);
+    o.bot_guards.child_failure_hold_max = Duration::from_millis(500);
+}
+
+fn queued_wakes(t: &T, id: &ThreadId) -> usize {
+    (t.host.store().fold(id).unwrap().queued_inputs.iter())
+        .filter(|q| q.text.starts_with("[GOAT] The person has not heard"))
+        .count()
+}
+
+/// ALPHA fails and the bot reads it in silence; BETA's report then starts a run that goes on until
+/// the wake for ALPHA waits in the queue.
+async fn wake_queued(t: &T) -> (ThreadId, Vec<ThreadId>) {
+    let (id, workers) = delegated(t, &["ALPHA", "BETA"]).await;
+    t.fake.crash(&workers[0], "engine died");
+    eventually("the failure wakes the bot", || running(t, &id)).await;
+    eventually("the wake is queued", || queued_wakes(t, &id) == 1).await;
+    (id, workers)
+}
+
+/// The queue drains and nothing starts the bot again.
+async fn stays_quiet(t: &T, id: &ThreadId) {
+    eventually("the wake is withdrawn", || queued_wakes(t, id) == 0).await;
+    let runs = finished(t, id).len();
+    past_the_fallback().await;
+    assert!(!running(t, id), "the bot is woken again");
+    assert_eq!(finished(t, id).len(), runs);
+}
+
+#[tokio::test]
+async fn an_answer_about_one_worker_keeps_anothers_failure() {
+    let t = setup_opts(fast).await;
+    let (id, workers) = delegated(&t, &["ALPHA", "BETA"]).await;
+    t.fake.crash(&workers[0], "engine died");
+    eventually("the failure wakes the bot", || running(&t, &id)).await;
+    ends_turn(&t, &id, "NO_REPLY").await;
+    reports(&t, &id, &workers[1]).await;
+    ends_turn(&t, &id, "BETA는 끝났어요.").await;
+    eventually("the answer settles BETA", || {
+        held(&t.host, &id).iter().all(|h| h.worker_id != workers[1])
+    })
+    .await;
+    assert_eq!(held(&t.host, &id).len(), 1, "ALPHA's failure is still owed");
+    eventually("woken for the failure", || !wakes(&t, &id).is_empty()).await;
+    let wake = wakes(&t, &id).remove(0);
+    assert!(wake.contains(workers[0].as_str()), "{wake}");
+    assert!(!wake.contains(workers[1].as_str()), "{wake}");
+}
+
+#[tokio::test]
+async fn a_question_about_one_worker_keeps_what_else_is_held() {
+    let t = setup_opts(fast).await;
+    let (id, workers) = delegated(&t, &["ALPHA", "BETA", "GAMMA"]).await;
+    reports(&t, &id, &workers[0]).await;
+    ends_turn(&t, &id, "NO_REPLY").await;
+    reports(&t, &id, &workers[1]).await;
+    let me = caller(&t, &id).await;
+    let asked = t
+        .host
+        .mcp()
+        .request_ask(&me, ask_args("BETA를 배포할까요?", None))
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let left: Vec<ThreadId> = (held(&t.host, &id).into_iter())
+        .map(|h| h.worker_id)
+        .collect();
+    assert_eq!(left, vec![workers[0].clone()]);
+}
+
+#[tokio::test]
+async fn an_answer_withdraws_the_queued_wake() {
+    let t = setup_steering_opts(false, eager).await;
+    let (id, _) = wake_queued(&t).await;
+    ends_turn(&t, &id, "ALPHA가 실패했어요.").await;
+    stays_quiet(&t, &id).await;
+    assert_eq!(results(&t, &id).last().unwrap().text, "ALPHA가 실패했어요.");
+}
+
+#[tokio::test]
+async fn the_short_line_withdraws_the_queued_wake() {
+    let t = setup_steering_opts(false, |o| {
+        eager(o);
+        o.bot_guards.child_result_fallback_after = Duration::from_millis(1_500);
+    })
+    .await;
+    let (id, workers) = wake_queued(&t).await;
+    eventually("the line", || held(&t.host, &id).is_empty()).await;
+    let line = results(&t, &id).pop().unwrap();
+    assert_short_lines(&[line], &[&workers[0]]);
+    ends_turn(&t, &id, "NO_REPLY").await;
+    stays_quiet(&t, &id).await;
+}
+
+#[tokio::test]
+async fn a_stop_withdraws_the_queued_wake() {
+    let t = setup_steering_opts(false, eager).await;
+    let (id, workers) = wake_queued(&t).await;
+    command(&t, serde_json::json!({"type":"stop_thread", "reqId":"stop", "clientRequestId":"stop", "threadId":id})).await.unwrap();
+    eventually("the line", || held(&t.host, &id).is_empty()).await;
+    let line = results(&t, &id).pop().unwrap();
+    assert_short_lines(&[line], &[&workers[0]]);
+    // The person's next message releases the queue: only that message runs.
+    eventually("stopped", || !running(&t, &id)).await;
+    say(&t, &id, "after-stop", "다른 얘기 하자").await;
+    eventually("bot running", || running(&t, &id)).await;
+    ends_turn(&t, &id, "좋아요.").await;
+    stays_quiet(&t, &id).await;
+}
+
+/// The wake waits in the queue while the host restarts: it is delivered once, and the bot has its
+/// full time to answer although the host was down.
+#[tokio::test]
+async fn a_queued_wake_survives_a_restart_and_is_told_once() {
+    let t = setup_steering_opts(false, eager).await;
+    let (id, workers) = wake_queued(&t).await;
+    let before = results(&t, &id).len();
+    let t = reopen_opts(t, |o| {
+        eager(o);
+        // The woken bot has time to answer on a loaded machine.
+        o.bot_guards.child_failure_hold_max = Duration::from_secs(20);
+    })
+    .await;
+    t.fake.without_steering();
+    let start = Instant::now();
+    // The bot answers whatever wakes it.
+    while !held(&t.host, &id).is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(30), "never told");
+        if running(&t, &id) {
+            t.fake.finish_turn(&id, "ALPHA가 실패했어요.");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await; // discipline-allow: test-fixed-sleep poll interval of a loop bounded by 30 s
+    }
+    eventually("idle", || {
+        !running(&t, &id) || t.fake.finish_turn(&id, "NO_REPLY")
+    })
+    .await;
+    let alpha = |n: &&UserNotified| {
+        (n.work.as_ref()).is_some_and(|w| w.thread_id.as_ref() == Some(&workers[0]))
+    };
+    let told = results(&t, &id);
+    assert!(
+        told[before..]
+            .iter()
+            .any(|n| n.text == "ALPHA가 실패했어요."),
+        "{told:?}"
+    );
+    assert_eq!(told[before..].iter().filter(alpha).count(), 0, "{told:?}");
+    eventually("no wake is left", || queued_wakes(&t, &id) == 0).await;
+}
+
+/// Its result was told, but the wake was still queued when the host went down.
+#[tokio::test]
+async fn a_restart_withdraws_a_wake_whose_result_is_settled() {
+    let t = setup_steering_opts(false, eager).await;
+    let (id, _) = wake_queued(&t).await;
+    let queue = t.host.store().fold(&id).unwrap().queued_inputs;
+    let wake = queue[0].input_id.clone();
+    let t = reopen_opts(t, |o| {
+        eager(o);
+        let file = o.data_dir.join("bot-held-results.json");
+        std::fs::write(file, "{\"held\": []}").unwrap();
+    })
+    .await;
+    eventually("the wake is withdrawn", || queued_wakes(&t, &id) == 0).await;
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::RunStarted(r) if r.input_ids.contains(&wake))),
+        "nothing was left to ask"
+    );
+}

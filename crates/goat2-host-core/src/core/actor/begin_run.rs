@@ -68,6 +68,7 @@ impl Actor {
                 return;
             }
         };
+        self.withdraw_held_wakes();
         let batch = self.batch_after_continuation_rule(&self.pending());
         // A queued start's pick is consumed by this start, whatever happens to it.
         let selected = self.start_only.is_some();

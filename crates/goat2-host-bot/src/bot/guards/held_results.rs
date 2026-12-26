@@ -10,16 +10,18 @@
 //! work ([UserNotified::work]) and never quotes the report.
 //!
 //! A real answer settles results ([answered]); an acknowledgement or a placeholder never does.
+//! An answer about one worker never settles another worker's failure. A wake that still waits when
+//! its results are settled is taken back ([withdrawn_wakes]).
 //! When the person stops the bot, the bot is not woken again: the lines go out at once
 //! ([person_stopped]).
 
 use goat2_contracts::{
-    ChildResultStatus, InputId, LogEvent, LogLine, NotificationSource, NotifiedWork,
+    ChildResultStatus, InputId, InputSource, LogEvent, LogLine, NotificationSource, NotifiedWork,
     NotifiedWorkKind, NotifyKind, RunId, ThreadId, UserNotified,
 };
 use goat2_host_ports::bot::held_results::{
-    HELD_RESULTS_FILE, HELD_WAKE_KEY, HeldResult, HeldResults, HoldLimits, Next, Reader, ThreadNow,
-    wake_text,
+    HELD_RESULTS_FILE, HELD_WAKE_HEAD, HELD_WAKE_KEY, HeldResult, HeldResults, HoldLimits, Next,
+    Reader, ThreadNow, wake_text,
 };
 
 use super::super::receipt_lang::ReceiptLang;
@@ -151,8 +153,9 @@ pub(super) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
 }
 
 /// `run` gave the person a real answer (written to the log). It settles what the run carries, and
-/// everything else the bot had read when the run read a worker's report too. Any other answer
-/// (to the person, another bot, a routine) may be about something else and settles nothing more.
+/// every other completed result the bot had read when the run read a worker's report too. Any
+/// other answer (to the person, another bot, a routine) may be about something else and settles
+/// nothing more, and none settles another worker's failure.
 pub(super) fn answered(host: &Host, thread: &ThreadId, run: &RunId) {
     let (others, carried) = with_held(host, |b| {
         (
@@ -189,15 +192,14 @@ fn read_a_report(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
     }
     lines.iter().any(|line| {
         matches!(&line.event, LogEvent::InputAccepted(i)
-            if matches!(i.from, goat2_contracts::InputSource::Child { .. }) && taken.contains(&&i.input_id))
+            if matches!(i.from, InputSource::Child { .. }) && taken.contains(&&i.input_id))
     })
 }
 
-/// The bot asked the person something in `run`: that is its word on the results the run carries.
+/// The bot asked the person something in `run`: that is its word on the results the run carries,
+/// and on no other.
 pub fn asked(host: &Host, thread: &ThreadId, run: &RunId) {
-    with_held(host, |b| {
-        (b.read_by(run) && b.answered(thread, run, false), ())
-    });
+    with_held(host, |b| (b.answered(thread, run, false), ()));
 }
 
 /// The engine failed in `run`. Returns whether the run carried held results: their lines tell the
@@ -236,6 +238,37 @@ pub(super) fn observe_inputs(host: &Host, lines: &[LogLine]) {
     }
 }
 
+/// Hook (before the thread takes its queued inputs): the wakes among them that ask for nothing any
+/// more, because the bot or the host told their results or the person stopped the bot.
+pub(crate) fn withdrawn_wakes(
+    host: &Host,
+    thread: &ThreadId,
+    queued: &[goat2_contracts::QueuedInput],
+) -> Vec<InputId> {
+    let wakes: Vec<&InputId> = queued
+        .iter()
+        .filter(|q| q.source == InputSource::System && q.text.starts_with(HELD_WAKE_HEAD))
+        .map(|q| &q.input_id)
+        .collect();
+    if wakes.is_empty() {
+        return Vec::new();
+    }
+    with_held(host, |b| {
+        let stale = (wakes.into_iter())
+            .filter(|id| !b.owns_wake(thread, id))
+            .cloned()
+            .collect();
+        (false, stale)
+    })
+}
+
+/// Hook (an input is about to be accepted): whether it is a wake whose results were settled while
+/// it was on its way.
+pub(crate) fn wake_is_stale(host: &Host, client_request_id: &str) -> bool {
+    client_request_id.starts_with(HELD_WAKE_KEY)
+        && with_held(host, |b| (false, !b.owns_wake_key(client_request_id)))
+}
+
 /// Results held on `thread` (tests).
 #[doc(hidden)]
 pub fn held(host: &Host, thread: &ThreadId) -> Vec<HeldResult> {
@@ -246,7 +279,15 @@ pub fn held(host: &Host, thread: &ThreadId) -> Vec<HeldResult> {
 pub(super) fn start(host: &Host) {
     for thread in with_held(host, |b| (false, b.threads())) {
         match host.store().read_after(&thread, 0) {
-            Ok(lines) => with_held(host, |b| (reconcile(b, &thread, &lines), ())),
+            Ok(lines) => {
+                let queued: Vec<InputId> = (host.store().fold(&thread))
+                    .map(|f| f.queued_inputs.into_iter().map(|q| q.input_id).collect())
+                    .unwrap_or_default();
+                with_held(host, |b| {
+                    let told = reconcile(b, &thread, &lines);
+                    (b.wakes_wait_from(&queued, now_ms()) || told, ())
+                });
+            }
             Err(err) => {
                 tracing::warn!(target: "goat2_host_core::bot::guards", %thread, %err, "held results not checked against the log")
             }
@@ -282,7 +323,7 @@ fn reconcile(book: &mut HeldResults, thread: &ThreadId, lines: &[LogLine]) -> bo
                                 .is_some_and(answers)
                     });
                     if told {
-                        book.answered(thread, run, false);
+                        book.answered(thread, run, true);
                     }
                 }
             }
@@ -309,10 +350,10 @@ fn watch(host: &Host, thread: &ThreadId) {
     let (h, thread) = (host.clone(), thread.clone());
     let task = tokio::spawn(async move {
         let every = h.options().bot_guards.check_every;
-        let mut waited = false;
+        let mut last = LastLook::default();
         loop {
             tokio::time::sleep(every).await;
-            match look(&h, &thread, &mut waited).await {
+            match look(&h, &thread, &mut last).await {
                 Look::Again => {}
                 Look::Fenced => tokio::time::sleep(every * FENCED_CHECKS).await,
                 Look::Done => {
@@ -336,8 +377,17 @@ enum Look {
     Fenced,
 }
 
-/// One look at `thread`'s held results. `waited`: inputs already waited without a run last time.
-async fn look(host: &Host, thread: &ThreadId, waited: &mut bool) -> Look {
+/// What the last look at a thread saw.
+#[derive(Default)]
+struct LastLook {
+    /// Inputs waited without a run.
+    waiting: bool,
+    /// Nothing ran, waited or was left.
+    quiet: bool,
+}
+
+/// One look at `thread`'s held results.
+async fn look(host: &Host, thread: &ThreadId, last: &mut LastLook) -> Look {
     // Under the thread's fence, as every other line of the bot: an answer being written settles
     // its results first.
     let fence = host.fence_lock(thread);
@@ -355,14 +405,20 @@ async fn look(host: &Host, thread: &ThreadId, waited: &mut bool) -> Look {
     };
     let queued = !fold.queued_inputs.is_empty();
     let waiting = queued && fold.active_run_id.is_none();
+    let work_left = super::work_handed_on(host, thread);
+    let quiet = !queued && fold.active_run_id.is_none();
     let state = ThreadNow {
         active_run: fold.active_run_id.clone(),
         streaming: host.is_streaming(thread),
-        stuck: waiting && *waited,
+        stuck: waiting && last.waiting,
         queued,
-        work_left: super::work_handed_on(host, thread),
+        settling: !work_left && !last.quiet,
+        work_left,
     };
-    *waited = waiting;
+    *last = LastLook {
+        waiting,
+        quiet: quiet && !work_left,
+    };
     let (now, limits) = (now_ms(), limits(host));
     let next = with_held(host, |b| (false, b.next(thread, now, limits, &state)));
     if matches!(next, Next::Wake(_) | Next::Lines(_))
@@ -383,6 +439,8 @@ async fn look(host: &Host, thread: &ThreadId, waited: &mut bool) -> Look {
         Next::Wait => Look::Again,
         Next::Lines(inputs) => {
             write_lines(host, thread, &inputs);
+            // The thread takes a wake for them back now, not only before its next run.
+            host.send(thread, Msg::Tick);
             Look::Again
         }
         Next::Wake(inputs) => {
@@ -408,6 +466,7 @@ fn person_lang(host: &Host, thread: &ThreadId) -> Option<ReceiptLang> {
 
 /// One short line for each of these results. A line that cannot be written stays due.
 fn write_lines(host: &Host, thread: &ThreadId, inputs: &[InputId]) {
+    with_held(host, |b| (b.give_up(|h| inputs.contains(&h.input_id)), ()));
     let lang = person_lang(host, thread);
     let due: Vec<HeldResult> = held(host, thread)
         .into_iter()
@@ -441,9 +500,8 @@ fn write_lines(host: &Host, thread: &ThreadId, inputs: &[InputId]) {
 
 /// Wake the bot once to report these results in its own words.
 async fn send_wake(host: &Host, thread: &ThreadId, inputs: &[InputId], work_left: bool) {
-    let give_up = |b: &mut HeldResults| (b.give_up(|h| inputs.contains(&h.input_id)), ());
     if crate::bot::registry::bot_of_thread(host, thread).is_none_or(|b| b.archived_at.is_some()) {
-        with_held(host, give_up);
+        with_held(host, |b| (b.give_up(|h| inputs.contains(&h.input_id)), ()));
         return;
     }
     let key = format!("{HELD_WAKE_KEY}{}", crate::util::new_id("w"));
@@ -465,10 +523,14 @@ async fn send_wake(host: &Host, thread: &ThreadId, inputs: &[InputId], work_left
         .filter_map(|h| super::super::silent_recap::build_silent_recap(host, &h.worker_id))
         .map(|recap| recap.format_for_bot())
         .collect();
-    let wake = NewInput::system(wake_text(&results, work_left, &recaps), key);
+    let wake = NewInput::system(wake_text(&results, work_left, &recaps), key.clone());
     if let Err(err) = crate::core::commands::ask(host, thread, |tx| Msg::Input(wake, tx)).await {
         tracing::warn!(target: "goat2_host_core::bot::guards", %thread, err = %err.message, "wake for held results not sent; the host writes their lines");
-        with_held(host, give_up);
+        // Only what this wake still stands for: a result settled meanwhile took it back.
+        with_held(host, |b| {
+            let own = |h: &HeldResult| h.wake.as_ref().is_some_and(|w| w.key == key);
+            (b.give_up(own), ())
+        });
     }
 }
 
