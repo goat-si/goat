@@ -64,9 +64,10 @@ calls, child starts, wakes and routines.
 2. **Committed grant, overtaken rank (row 10).** The leader answers `adopt` for the desktop its record
    already granted, and accepts the identical grant again without comparing ranks. The staging step
    still compares them and keeps the owner's bots if they are newer. Because of decision 1 the owner now
-   accepts messages while the desktop is away, and a cleared chat ranks as never used. So the owner notes
-   the time of its first write under a grant (`AH/transfer/adoption.rs`, slot `granted`), and from then on a
-   person's clear counts as activity and a routine's fresh session hides nothing a person did before it.
+   accepts messages while the desktop is away, and a cleared chat ranks as never used. So before its
+   first write under a grant the owner notes where each chat's log ends (`AH/transfer/adoption.rs`, slot
+   `granted`). Anything a person does past that point, a clear included, ranks above every other computer's
+   bots, whatever the two clocks say. A routine's fresh session past it neither counts nor hides anything.
 3. **Seal without a grant, overtaken rank (row 10).** With a leader that follows decision 2 (new hello
    capability `hub/adoption_receipt/1`), `adopt: false` proves that no grant is committed, so the desktop
    joins as any other. With an older leader it stays closed, as today. The leader remembers that answer and
@@ -120,7 +121,10 @@ Observed on macOS, on this branch before its commit:
   the Hub, and `a_grant_that_arrives_after_its_refusal_is_not_committed` failed because the late grant was
   committed. Both pass now. The third finding was a test that depended on timing; the limits are now
   checked without a clock.
-- `cargo test -p goat2-host-bot --lib auto_hub`: 147 passed, before the merge of `goat2`.
+- Code review round 2 found one P1 and one P2. The first version of the fix above compared times of two
+  computers. `what_a_person_does_after_a_grant_outranks_its_bots_whatever_the_clocks_say` failed on it and
+  passes now that the order of the owner's log decides. The text for an unavailable Hub no longer claims
+  that the computer is disconnected.
 - The results on the final commit are in the pull request.
 
 NOT RUN: a real two-computer join over Pen, Linux, the full workspace suite and the opt-in CI jobs.

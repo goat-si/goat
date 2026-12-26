@@ -518,34 +518,48 @@ async fn an_older_seal_never_replaces_what_the_owner_accepted_and_cleared_since(
     stop(second).await;
 }
 
+/// The desktop's clock may run ahead of the owner's, so its older bots can carry a later time than a
+/// message the owner accepted after the grant. The order of the owner's own log decides.
 #[tokio::test]
-async fn only_a_person_makes_a_hub_with_a_pending_grant_more_active() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = solo(dir.path(), "first", false).await;
-    let roster = state(&host).await.unwrap().roster;
-    let latest = async |since| {
-        let rank = rank::activity_since(&host, roster.clone(), since).await;
-        rank.unwrap().latest
+async fn what_a_person_does_after_a_grant_outranks_its_bots_whatever_the_clocks_say() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let first = solo(a.path(), "first", true).await;
+    let second = solo(b.path(), "second", false).await;
+    let record = assign(&first, &second).await;
+    pool_brain::keep_auto(&second, node(&second).unwrap()).await;
+    person_writes(&second, "before the grant");
+    clears(&second, goat2_contracts::Actor::User);
+    *first.bot_services().auto_hub.lose_reply.lock().unwrap() = Some("grant");
+    let link = mesh(&first, &second);
+    join(&first, &link, &record, "second").await.unwrap_err();
+    let ahead = pool_brain::now_ms() + goat2_control::state::MAX_BRAIN_SKEW_MS;
+    let sealed = rank::Rank {
+        latest: ahead + 60_000,
+        main: ahead + 60_000,
+        members: 9,
     };
+    let incumbent = async || {
+        let hub = state(&second).await.unwrap();
+        transfer::incumbent_rank(&second, &hub).await.unwrap()
+    };
+
+    assert!(sealed > incumbent().await, "nothing was written since");
+    drop(transfer::begin(&second).await.unwrap());
     let system = goat2_contracts::Actor::System;
-    person_writes(&host, "before the grant");
-    clears(&host, system.clone());
-    let granted = pool_brain::now_ms() + 1;
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    clears(&host, system.clone());
-    assert_eq!(latest(Some(granted)).await, 0, "a routine is no person");
-    person_writes(&host, "after the grant");
-    clears(&host, system);
-    assert!(latest(Some(granted)).await >= granted);
-    assert_eq!(latest(None).await, 0);
-    clears(&host, goat2_contracts::Actor::User);
-    assert!(latest(Some(granted)).await >= granted);
-    assert_eq!(
-        latest(None).await,
-        0,
-        "without a grant a clear still counts"
-    );
-    stop(host).await;
+    clears(&second, system.clone());
+    assert!(sealed > incumbent().await, "a routine is no person");
+    person_writes(&second, "after the grant");
+    assert!(incumbent().await > sealed);
+    clears(&second, system);
+    assert!(incumbent().await > sealed, "a routine hides no person");
+    clears(&second, goat2_contracts::Actor::User);
+    assert!(incumbent().await > sealed, "a person's clear is an act too");
+    // The mark is of the first write. A later one does not move it.
+    drop(transfer::begin(&second).await.unwrap());
+    assert!(incumbent().await > sealed);
+    stop(first).await;
+    stop(second).await;
 }
 
 /// The leader told the desktop to join without its bots. A Grant it sent before that answer arrives

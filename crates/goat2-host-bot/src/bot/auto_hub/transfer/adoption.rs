@@ -276,31 +276,39 @@ fn grant_key(hub: &HubState) -> Option<String> {
     Some(format!("{}:{}", grant.generation, grant.operation))
 }
 
-/// Remembers, before the first write under a pending grant, when that was (see [granted_at]).
+/// Remembers, before the first write under a pending grant, where the logs of the bots here ended.
+/// The caller holds the admission lock.
 pub(super) async fn mark_granted(host: &Host, hub: &HubState) -> Outcome<()> {
     let Some(key) = grant_key(hub) else {
         return Ok(());
     };
-    let now = crate::bot::pool_brain::now_ms().to_be_bytes();
+    let h = host.clone();
+    let roster = hub.roster.clone();
     spool(host, move |db| {
         if db.meta(GRANTED, &key)?.is_none() {
-            db.replace(GRANTED, &key, &now, b"v1")?;
+            let ends = encode(&rank::ends(&h, &roster))?;
+            db.replace(GRANTED, &key, &ends, b"v1")?;
         }
         Ok(())
     })
     .await
 }
 
-/// When this Hub first wrote under its pending grant. What a person did since then is newer than the
-/// bots that grant brings, whatever was cleared afterwards.
-pub(super) async fn granted_at(host: &Host, hub: &HubState) -> Outcome<Option<u64>> {
-    let Some(key) = grant_key(hub) else {
-        return Ok(None);
+/// How active this Hub's own bots are, for the copy a joining computer compares its bots with. The
+/// grant committed after that computer closed its bots, so what a person did here since is newer.
+pub(in crate::bot::auto_hub) async fn incumbent_rank(
+    host: &Host,
+    hub: &HubState,
+) -> Outcome<rank::Rank> {
+    let granted = match grant_key(hub) {
+        Some(key) => spool(host, move |db| db.meta(GRANTED, &key)).await?,
+        None => None,
     };
-    let meta = spool(host, move |db| db.meta(GRANTED, &key)).await?;
-    meta.map(|m| m.try_into().map(u64::from_be_bytes))
+    let granted = granted
+        .map(|ends| serde_json::from_slice(&ends))
         .transpose()
-        .map_err(|_| "corrupt Hub grant time".into())
+        .map_err(|_| "corrupt Hub grant record")?;
+    rank::activity_since(host, hub.roster.clone(), granted).await
 }
 
 pub(super) async fn verified(

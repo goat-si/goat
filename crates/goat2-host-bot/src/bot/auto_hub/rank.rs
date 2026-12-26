@@ -17,11 +17,20 @@ pub(super) fn winner<'a>(founder: &str, ranks: &[(&'a str, Rank)]) -> Option<&'a
         .map(|(id, _)| *id)
 }
 
-/// since: when this Hub first wrote under a pending grant. A person's clear from then on is activity
-/// itself, and a routine's fresh session hides nothing a person did from then on. Otherwise the older
-/// bots the grant brings would replace messages that were accepted after it.
-fn last_activity(host: &Host, thread: &ThreadId, now: u64, since: Option<u64>) -> Result<u64> {
+/// Where each chat's log ended when this Hub first wrote under a pending grant.
+pub(super) type Granted = BTreeMap<ThreadId, u64>;
+
+/// What a person did past granted ranks above any other computer's bots, whatever its clock says, and
+/// a clear is one of those acts. A routine's fresh session past it hides none of them. Otherwise the
+/// older bots the grant brings would replace messages that were accepted after it.
+fn last_activity(
+    host: &Host,
+    thread: &ThreadId,
+    now: u64,
+    granted: Option<&Granted>,
+) -> Result<u64> {
     let store = host.store();
+    let granted = granted.map_or(u64::MAX, |ends| ends.get(thread).copied().unwrap_or(0));
     let mut cleared = false;
     let mut before = store.last_seq(thread).ok_or("missing bot history")? + 1;
     while before > 1 {
@@ -34,6 +43,10 @@ fn last_activity(host: &Host, thread: &ThreadId, now: u64, since: Option<u64>) -
         }
         before = first;
         for line in lines.into_iter().rev() {
+            let since = line.seq > granted;
+            if cleared && !since {
+                return Ok(0);
+            }
             let genuine = match line.event {
                 LogEvent::InputAccepted(input) => input.from.is_human(),
                 LogEvent::UserNotified(note) => {
@@ -41,25 +54,21 @@ fn last_activity(host: &Host, thread: &ThreadId, now: u64, since: Option<u64>) -
                         && note.source == Some(NotificationSource::Session)
                 }
                 // The prior context is deliberately cleared, including for ranking.
-                LogEvent::SessionCleared(_) if since.is_none() => return Ok(0),
+                LogEvent::SessionCleared(_) if !since => return Ok(0),
                 LogEvent::SessionCleared(clear) => {
-                    let person = clear.cleared_by != Some(Actor::System);
-                    cleared |= !person;
-                    person
+                    cleared = true;
+                    clear.cleared_by != Some(Actor::System)
                 }
                 _ => false,
             };
-            if genuine || cleared {
+            if genuine && since {
+                return Ok(u64::MAX);
+            }
+            if genuine {
                 let timestamp = chrono::DateTime::parse_from_rfc3339(&line.at)
                     .map_err(|_| "invalid bot activity timestamp")?
                     .timestamp_millis();
                 let ms = u64::try_from(timestamp).map_err(|_| "invalid bot activity clock")?;
-                if cleared && since.is_some_and(|since| ms < since) {
-                    return Ok(0);
-                }
-                if !genuine {
-                    continue;
-                }
                 if ms > now.saturating_add(goat2_control::state::MAX_BRAIN_SKEW_MS) {
                     return Err("bot activity clock is ahead".into());
                 }
@@ -68,6 +77,21 @@ fn last_activity(host: &Host, thread: &ThreadId, now: u64, since: Option<u64>) -
         }
     }
     Ok(0)
+}
+
+fn threads(bot: &goat2_contracts::BotProfile) -> impl Iterator<Item = &ThreadId> {
+    std::iter::once(&bot.session_thread_id).chain(bot.chat_tabs.iter().map(|tab| &tab.thread_id))
+}
+
+/// Where the logs of these bots end now.
+pub(super) fn ends(host: &Host, roster: &BTreeMap<String, String>) -> Granted {
+    let bots = roster
+        .values()
+        .filter_map(|id| host.bot(&goat2_contracts::BotId::new(id.clone())));
+    let store = host.store();
+    bots.flat_map(|bot| threads(&bot).cloned().collect::<Vec<_>>())
+        .filter_map(|thread| store.last_seq(&thread).map(|seq| (thread, seq)))
+        .collect()
 }
 
 pub(super) fn roster(host: &Host, me: &str) -> BTreeMap<String, String> {
@@ -86,7 +110,7 @@ pub(super) async fn activity(host: &Host, roster: BTreeMap<String, String>) -> R
 pub(super) async fn activity_since(
     host: &Host,
     roster: BTreeMap<String, String>,
-    since: Option<u64>,
+    granted: Option<Granted>,
 ) -> Result<Rank> {
     let h = host.clone();
     tokio::task::spawn_blocking(move || {
@@ -103,10 +127,8 @@ pub(super) async fn activity_since(
             if !main {
                 rank.members += 1;
             }
-            for thread in std::iter::once(&bot.session_thread_id)
-                .chain(bot.chat_tabs.iter().map(|tab| &tab.thread_id))
-            {
-                let ms = last_activity(&h, thread, now, since)?;
+            for thread in threads(&bot) {
+                let ms = last_activity(&h, thread, now, granted.as_ref())?;
                 rank.latest = rank.latest.max(ms);
                 if main {
                     rank.main = rank.main.max(ms);

@@ -428,11 +428,10 @@ pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8
     gates.export.record(v.hub.roster.clone(), &exported);
     let (body, boards) = exported?;
     capacity(host, body.len())?;
-    let since = adoption::granted_at(host, &v.hub).await?;
     let manifest = Manifest {
         cluster: v.node.lineage().id.clone(),
         owner: v.me.clone(),
-        rank: rank::activity_since(host, v.hub.roster.clone(), since).await?,
+        rank: adoption::incumbent_rank(host, &v.hub).await?,
         revision: v.hub.revision,
         dirty: v.hub.dirty.clone().ok_or("missing Hub revision")?,
         bytes: body.len(),

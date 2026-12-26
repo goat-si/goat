@@ -31,6 +31,8 @@ pub(super) mod store;
 pub(super) mod tests;
 mod wire;
 
+#[cfg(test)]
+pub(super) use adoption::incumbent_rank;
 pub(super) use adoption::{Adoption, grant, seal, verify_grant};
 use migration::*;
 pub(super) use migration::{adopt, cancel, switch};

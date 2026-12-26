@@ -13,8 +13,7 @@ pub const HUB_NO_ANSWER: &str = "the Hub leader did not confirm the lease in tim
 /// their words (moving, unavailable, locked), so each text says only its own.
 pub const HUB_MOVING: &str =
     "The Hub is moving to another computer. Try again when the transfer ends.";
-pub const HUB_AWAY: &str =
-    "The Hub is unavailable: this computer is not connected to it. Check the connection and retry.";
+pub const HUB_AWAY: &str = "The Hub is unavailable: it did not confirm that this computer may answer. Keep your computers online and retry.";
 pub const HUB_LOCKED: &str = "The Hub is locked on this computer: its bots stay frozen until it finishes joining. Keep your computers online and retry.";
 pub const HUB_REFUSED: &str =
     "The Hub could not accept this message. Check the connection and retry.";
@@ -178,10 +177,10 @@ mod tests {
         for (text, own) in [
             (HubNow::Locked.refusal(""), ["locked", "frozen"]),
             (HubNow::Moving.refusal(""), ["moving", "transfer"]),
-            (HubNow::Away.refusal(""), ["unavailable", "not connected"]),
+            (HubNow::Away.refusal(""), ["unavailable", "did not confirm"]),
             (
                 HubNow::Ready.refusal(&no_answer),
-                ["unavailable", "not connected"],
+                ["unavailable", "did not confirm"],
             ),
         ] {
             assert!(text.contains("Hub"), "{text}");
@@ -191,7 +190,7 @@ mod tests {
                 "moving",
                 "transfer",
                 "unavailable",
-                "not connected",
+                "did not confirm",
             ] {
                 assert_eq!(text.contains(word), own.contains(&word), "{word}: {text}");
             }
