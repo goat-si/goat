@@ -482,6 +482,28 @@ mod full_access_run_gate {
         let raised = plain_secret().await.expect_err("raised without a person");
         assert_eq!(raised.code(), "foreground_not_approved");
         assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
+        // So does any other run that finds the window in front.
+        let args = Map::new();
+        let mut other = bound();
+        other.thread = ThreadId::new("thr_other_child");
+        other.run_id = RunId::new("run_other_child");
+        engine
+            .call(
+                call_ctx(&other.thread, &other.run_id, None, None),
+                AppMethod::BindApp,
+                json!({"window_id": 7001}),
+            )
+            .await
+            .expect("bind in the other thread");
+        {
+            let mut inner = engine.inner.lock().await;
+            let refused = engine
+                .prepare_secret_fill_context(&mut inner, &other, &args)
+                .await
+                .expect_err("raised by another run");
+            assert_eq!(refused.code(), "foreground_not_approved");
+        }
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
         // The earlier endForeground gave up no approval, so the person's answer now counts.
         desk.foreground_allowed.store(true, SeqCst);
         secret().await.expect("approved by the person");
@@ -493,9 +515,9 @@ mod full_access_run_gate {
             .expect("end");
         let ended = secret().await.expect_err("the approval was given up");
         assert_eq!(ended.code(), "foreground_not_approved");
-        assert!(format!("{ended:?}").contains("given up"), "{ended:?}");
+        assert!(format!("{ended:?}").contains("gave up"), "{ended:?}");
         front().await.expect("full access keeps the foreground");
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
 
         // A Decline beats full access for both, and nothing asks again.
         desk.foreground_allowed.store(false, SeqCst);
@@ -508,7 +530,7 @@ mod full_access_run_gate {
             secret().await.expect_err("declined").code(),
             "foreground_not_approved"
         );
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
         desk.foreground_denied.store(false, SeqCst);
 
         // A person's own full-access run may fill the window whoever raised it.
@@ -530,7 +552,7 @@ mod full_access_run_gate {
             plain_secret().await.expect_err("raised without a person").code(),
             "foreground_not_approved"
         );
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
         // There endForeground gives the foreground up for the run, also before an approval comes.
         let lower = || {
             let mut ctx = bound();
@@ -547,6 +569,18 @@ mod full_access_run_gate {
             .await
             .expect_err("given up");
         assert_eq!(given_up.code(), "foreground_not_approved");
+        // Raised to full access afterwards, that run gets no card that could not help it.
+        desk.foreground_allowed.store(false, SeqCst);
+        *desk.foreground_run.lock().unwrap() = Some(true);
+        {
+            let mut inner = engine.inner.lock().await;
+            let refused = engine
+                .prepare_secret_fill_context(&mut inner, &lower(), &Map::new())
+                .await
+                .expect_err("given up");
+            assert!(format!("{refused:?}").contains("gave up"), "{refused:?}");
+        }
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
         drop(engine);
         server_task.abort();
     }

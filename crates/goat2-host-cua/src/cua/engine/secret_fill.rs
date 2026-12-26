@@ -506,10 +506,10 @@ impl CuaAppEngine {
         if !denied && self.desk.full_access_run(thread, run).await {
             return Ok(());
         }
-        if approved {
+        if approved || (ended && !denied) {
             return Err(not_sent(
                 "foreground_not_approved",
-                "The foreground approval of this run was given up with endForeground.",
+                "This run gave up foreground control with endForeground.",
                 "It does not come back in this run. Ask the person to enter the secret.",
             ));
         }

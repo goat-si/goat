@@ -36,6 +36,9 @@ First round (independent, Opus 5.6, high) on `c755cec478`: P0 0, P1 1, P2 1, P3 
   that the approval does not come back.
 - P3: a log read error during `endForeground` could keep an approval in a lower mode, two test texts, this entry. Fixed.
 
+Second round on `a549115166`: P0 0, P1 0, P2 0, P3 2, both fixed. A run that gave the foreground up gets no card that could
+not help it, and a test covers a fill from another thread and run.
+
 ## Verification
 - RED: with the new check in place and no gate asking it, 12 tests fail because the foreground card still opens. The
   tests for lower modes and outside senders pass.
@@ -44,4 +47,7 @@ First round (independent, Opus 5.6, high) on `c755cec478`: P0 0, P1 1, P2 1, P3 
 
 ## Open
 - A foreground card that was open before this change stays visible until it is answered. The run no longer waits for it.
+- A window raised by a person's run or with a person's approval is not remembered, so a later fill into it that names no
+  foreground delivery is not checked (as before). Neither is an app that something other than computer use brought to
+  the front, for example a shell command.
 - The limits listed in the per-app entry apply here too, because the rule is the same.
