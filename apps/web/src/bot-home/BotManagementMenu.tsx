@@ -53,6 +53,15 @@ function botManagementReady(bot: BotRowData, machine: MachineRef | null): boolea
   return !isRemotePoolBot(bot) || machine !== null;
 }
 
+function botRosterSettled(bot: BotRowData, client: ReturnType<typeof useClient>): boolean {
+  if (!bot.avatarMachineId || !bot.poolKey) return true;
+  const reader = poolMainReaderFor(client);
+  const pool = reader.snapshot();
+  if (reader.refreshing() || pool === "waiting" || !pool || pool.key !== bot.poolKey) return false;
+  const profile = pool.members?.find((candidate) => candidate.botId === bot.botId);
+  return Boolean(profile && profile.name === bot.name && profile.archivedAt === bot.poolProfile?.archivedAt);
+}
+
 function archiveState(bot: BotRowData, client: ReturnType<typeof useClient>): boolean {
   if (bot.poolProfile) return Boolean(bot.poolProfile.archivedAt);
   const live = client.getSnapshot().state.bots[bot.botId];
@@ -80,7 +89,7 @@ function botIsBusy(bot: BotRowData, client: ReturnType<typeof useClient>): boole
   }
   if (!profile) return false;
   const machine = botMachine(bot);
-  const openThreads = [profile.sessionThreadId, ...(profile.chatTabs ?? []).filter((tab) => !tab.closedAt).map((tab) => tab.threadId)];
+  const openThreads = [profile.sessionThreadId, ...(profile.chatTabs ?? []).map((tab) => tab.threadId)];
   return openThreads.some((threadId) => {
     const candidate = snapshot.cards[threadKey(threadId, machine)];
     // A roster can name a live chat before its card arrives. Treat that unknown
@@ -271,7 +280,16 @@ export function useBotManagementController({
       return;
     }
     const currentMachine = botMachine(current);
-    const activeTarget: DeleteTarget = { bot: current, machine: currentMachine, archived: archiveState(current, client) };
+    const currentArchived = archiveState(current, client);
+    if (!botRosterSettled(current, client) || current.name !== target.bot.name || currentArchived !== target.archived) {
+      setDeleteArchiveTarget(null);
+      setDeleteTarget({ bot: current, machine: currentMachine, archived: currentArchived });
+      setDeleteNeedsArchiveConfirmation(target.archived && !currentArchived);
+      setDeleteError(t("settings.bot.lifecycle.deleteFailed"));
+      setDeleteBusy(false);
+      return;
+    }
+    const activeTarget: DeleteTarget = { bot: current, machine: currentMachine, archived: currentArchived };
     try {
       if (!activeTarget.archived) {
         onArchiveStarted?.(activeTarget.bot.botId, activeTarget.machine);
@@ -306,6 +324,11 @@ export function useBotManagementController({
     }
     const currentMachine = botMachine(current);
     const currentArchived = archiveState(current, client);
+    if (!botRosterSettled(current, client)) {
+      setDeleteError(t("settings.bot.lifecycle.deleteFailed"));
+      setDeleteBusy(false);
+      return;
+    }
     if (current.name !== target.bot.name || currentArchived !== target.archived) {
       setDeleteTarget({ bot: current, machine: currentMachine, archived: currentArchived });
       setDeleteNeedsArchiveConfirmation(target.archived && !currentArchived);
