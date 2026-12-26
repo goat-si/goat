@@ -3,7 +3,6 @@ package si.goat.mobile.features.secrets
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -72,6 +71,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.sheet
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretProvider
+import si.goat.mobile.features.media.viewer.ZoomableImagePreview
 
 private val SecretSheetRadius = 28.dp
 private const val SCRIM_ALPHA = 0.32f
@@ -482,7 +482,7 @@ internal fun SecretLineIcon(icon: ImageVector, tint: Color) {
 }
 
 @Composable
-private fun SecretPagePreview(dataUrl: String) {
+internal fun SecretPagePreview(dataUrl: String) {
     val text = rememberSecretVaultText()
     val colors = GoatTheme.colors
     val preview by produceState<ImageBitmap?>(null, dataUrl) {
@@ -492,10 +492,13 @@ private fun SecretPagePreview(dataUrl: String) {
     val shape = RoundedCornerShape(GoatRadius.SegmentedTrack)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(text.previewCaption, style = GoatTheme.type.caption, color = colors.foregroundMuted)
-        Image(
+        // Tapping opens it full screen, where the address bar in the picture can be zoomed and read. The full-screen window
+        // keeps the sheet's secure flag.
+        ZoomableImagePreview(
             bitmap = image,
             contentDescription = text.previewDescription,
             contentScale = ContentScale.Fit,
+            secure = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 220.dp)

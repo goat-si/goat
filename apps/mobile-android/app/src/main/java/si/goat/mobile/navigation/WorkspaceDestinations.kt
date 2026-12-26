@@ -110,7 +110,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             ) { navigator.goBack() }
         }
     }
-    registerRichContentDestinations(coreClient)
+    registerRichContentDestinations(coreClient, workspace = coreClient.workspace)
     registerDevToolsDestinations(coreClient, draftStore)
     registerThreadAgentsForClient(coreClient)
     registerThreadSheetDestinations(coreClient, draftStore)

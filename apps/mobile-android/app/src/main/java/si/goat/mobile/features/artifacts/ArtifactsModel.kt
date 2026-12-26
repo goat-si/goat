@@ -304,6 +304,8 @@ fun artifactVersionSummaryLine(
     strings: ArtifactStrings,
 ): String {
     val versionOf = strings.versionOf(version, versionCount)
+    // A blank [machineLabel] leaves the machine out: the header names it already, or there is no name to show.
+    if (machineLabel.isBlank()) return if (version == latestVersion) strings.versionSummary(versionOf, strings.latest()) else versionOf
     return if (version == latestVersion) {
         strings.versionSummaryLatest(versionOf, strings.latest(), machineLabel)
     } else {
@@ -311,12 +313,35 @@ fun artifactVersionSummaryLine(
     }
 }
 
+/** How a version was made (the host's open `ArtifactChange` enum, goat2-contracts artifact.rs), in words for the person. */
+enum class ArtifactVersionChange { CREATE, PATCH, REPLACE, RESTORE, UPDATE, RENAME, OTHER }
+
+/** Maps the wire word of a version's change; a word this app does not know yet is [ArtifactVersionChange.OTHER]. */
+fun artifactVersionChange(change: String): ArtifactVersionChange = when (change.trim().lowercase()) {
+    "create" -> ArtifactVersionChange.CREATE
+    "patch" -> ArtifactVersionChange.PATCH
+    "replace" -> ArtifactVersionChange.REPLACE
+    "restore" -> ArtifactVersionChange.RESTORE
+    "update" -> ArtifactVersionChange.UPDATE
+    "rename" -> ArtifactVersionChange.RENAME
+    else -> ArtifactVersionChange.OTHER
+}
+
+/**
+ * The machine name the artifact viewer shows: the one its link carried, else the paired machine's own name. A label that
+ * only repeats [environmentId] is no name. Null when nothing names the machine.
+ */
+fun resolveArtifactMachineName(routeLabel: String?, environmentId: String, knownName: String?): String? {
+    fun named(value: String?) = value?.trim()?.takeIf { it.isNotEmpty() && it != environmentId.trim() }
+    return named(routeLabel) ?: named(knownName)
+}
+
 /** Current version detail line matching RN `ScopedArtifacts` (ArtifactsBrowser.tsx:621-625). */
 fun artifactVersionDetailLine(
     version: ArtifactVersionRecord,
     strings: ArtifactStrings,
     formattedDate: String = formatArtifactTimestamp(version.createdAtMs),
-): String = strings.versionDetail(version.version, version.change, formattedDate)
+): String = strings.versionDetail(version.version, strings.versionChange(artifactVersionChange(version.change)), formattedDate)
 
 /** RN delete confirmation prompt (ArtifactsBrowser.tsx:706). */
 fun artifactDeleteConfirmMessage(title: String, versionCount: Int, strings: ArtifactStrings): String =

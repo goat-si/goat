@@ -25,6 +25,14 @@
     <string name="artifacts_version_a11y">버전 %1$d</string>
     <string name="artifacts_version_of">v%1$d / %2$d</string>
     <string name="artifacts_version_detail">버전 %1$d · %2$s · %3$s</string>
+    <string name="artifacts_change_create">생성</string>
+    <string name="artifacts_change_patch">수정</string>
+    <string name="artifacts_change_replace">교체</string>
+    <string name="artifacts_change_restore">복원</string>
+    <string name="artifacts_change_update">업데이트</string>
+    <string name="artifacts_change_rename">이름 변경</string>
+    <string name="artifacts_change_other">변경</string>
+    <string name="artifacts_machine_fallback">컴퓨터</string>
     <string name="artifacts_pin_version_a11y">이 버전 고정</string>
     <string name="artifacts_unpin_version_a11y">이 버전 고정 해제</string>
     <string name="artifacts_version_offline_unavailable">이 버전은 이 휴대폰에서 연 적이 없어요. 읽으려면 %1$s에 연결해 주세요.</string>

@@ -95,6 +95,7 @@ class WaveParityAndroid3Test {
         override fun versionSummaryLatest(versionOf: String, latest: String, machine: String) = "$versionOf ($latest) · $machine"
         override fun versionSummary(versionOf: String, machine: String) = "$versionOf · $machine"
         override fun versionDetail(version: Int, change: String, formattedDate: String) = "v$version · $change · $formattedDate"
+        override fun versionChange(change: si.goat.mobile.features.artifacts.ArtifactVersionChange) = change.name.lowercase()
         override fun deleteConfirm(title: String, versionCount: Int) = "Delete $title ($versionCount)?"
         override fun deletedNotice() = "Deleted"
         override fun pinLimitError(limit: Int) = "Pin limit $limit"

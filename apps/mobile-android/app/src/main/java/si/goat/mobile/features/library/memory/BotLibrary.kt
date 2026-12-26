@@ -1,7 +1,6 @@
 package si.goat.mobile.features.library.memory
 
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
@@ -15,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -27,10 +27,12 @@ import si.goat.mobile.features.bots.BotLibraryFile
 import si.goat.mobile.features.bots.BotLibraryListing
 import si.goat.mobile.features.bots.GoatBotLibraryClient
 import si.goat.mobile.features.media.studio.decodeBoundedMediaBitmap
+import si.goat.mobile.features.media.viewer.ImageLightboxDialog
+import si.goat.mobile.features.media.viewer.LightboxImageItem
+import si.goat.mobile.features.media.viewer.LightboxImageSource
 import si.goat.mobile.designsystem.components.GoatFilterPill
 import si.goat.mobile.designsystem.components.GoatLibraryRow
 import si.goat.mobile.designsystem.components.GoatLibrarySectionHeader
-import si.goat.mobile.designsystem.components.GoatLibrarySheet
 import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/goat-bot/MobileBotLibrary.tsx:41-213. */
@@ -117,28 +119,34 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
         }
     }
     preview?.let { (file, content) ->
-        GoatLibrarySheet(onDismiss = { preview = null }) {
-            Column {
-                Row { TextButton(onClick = { preview = null }) { Text(libraryText("Close")) }
-                    TextButton(onClick = { try { shareBotLibraryFile(context, file.relativePath, content) } catch (_: Exception) { message = "Could not open the share sheet. Try again." } }) { Text(libraryText("Share")) } }
-                var decoded by remember(content) { mutableStateOf<ImageBitmap?>(null) }
-                var decodeFinished by remember(content) { mutableStateOf(false) }
-                LaunchedEffect(content) {
-                    decoded = null
-                    decodeFinished = false
-                    decoded = withContext(Dispatchers.Default) {
-                        decodeBoundedMediaBitmap(content.bytes, targetWidthPx = 2048)?.image
-                            ?: runCatching { BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size)?.asImageBitmap() }.getOrNull()
-                    }
-                    decodeFinished = true
-                }
-                val image = decoded
-                when {
-                    image != null -> Image(image, contentDescription = file.relativePath.substringAfterLast('/'), modifier = Modifier.fillMaxWidth())
-                    decodeFinished -> Text(libraryText("Image unavailable"))
-                    else -> CircularProgressIndicator(modifier = Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp)
-                }
+        // A picture opens full screen, where it zooms and pans, and its share button sends the file itself.
+        var decoded by remember(content) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(content) {
+            decoded = null
+            val image = withContext(Dispatchers.Default) {
+                decodeBoundedMediaBitmap(content.bytes, targetWidthPx = 2048)?.image
+                    ?: runCatching { BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size)?.asImageBitmap() }.getOrNull()
             }
+            if (image == null) {
+                preview = null
+                message = "Image unavailable"
+            } else {
+                decoded = image
+            }
+        }
+        val name = file.relativePath.substringAfterLast('/')
+        val image = decoded
+        if (image == null) {
+            Dialog(onDismissRequest = { preview = null }) {
+                CircularProgressIndicator(modifier = Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp)
+            }
+        } else {
+            val item = remember(image, file.relativePath, content.mimeType) {
+                LightboxImageItem(id = file.relativePath, title = name, contentDescription = name, mimeType = content.mimeType, source = LightboxImageSource.BitmapSource(image))
+            }
+            ImageLightboxDialog(item = item, onDismiss = { preview = null }, onShare = {
+                try { shareBotLibraryFile(context, file.relativePath, content) } catch (_: Exception) { message = "Could not open the share sheet. Try again." }
+            })
         }
     }
 }

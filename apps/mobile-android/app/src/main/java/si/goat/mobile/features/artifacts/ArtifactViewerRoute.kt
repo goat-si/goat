@@ -16,6 +16,8 @@ data class ArtifactViewerRouteArgs(
     val artifactId: String,
     val version: Int? = null,
     val showActions: Boolean = false,
+    /** The machine's own name for headers, null while nothing names it. [machineLabel] then holds words for sentences. */
+    val machineName: String? = null,
 )
 
 /**

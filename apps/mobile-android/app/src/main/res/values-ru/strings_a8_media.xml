@@ -79,6 +79,7 @@
     <string name="a8_media_delete_message">Это действие нельзя отменить.</string>
     <string name="a8_media_delete">Удалить</string>
     <string name="a8_media_close">Закрыть</string>
+    <string name="a8_media_open_full_screen">Открыть на весь экран</string>
     <string name="a8_media_info">Информация</string>
     <string name="a8_media_before">До</string>
     <string name="a8_media_after">После</string>

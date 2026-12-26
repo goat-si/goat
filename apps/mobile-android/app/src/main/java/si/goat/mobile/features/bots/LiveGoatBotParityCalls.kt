@@ -92,6 +92,7 @@ internal object LiveGoatBotParityCalls {
         sizeLabel = attachment.sizeLabel,
         isImage = attachment.kind == AttachmentKind.IMAGE || attachment.mimeType?.startsWith("image/", ignoreCase = true) == true,
         sizeBytes = attachment.sizeBytes ?: 0L,
+        localUri = attachment.uriString?.takeIf(String::isNotBlank),
     )
 
     /** A page the bot made with html.render, found with the thread view's own rule (GoatBotHtmlRender.tsx). */

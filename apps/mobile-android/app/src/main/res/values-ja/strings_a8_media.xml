@@ -79,6 +79,7 @@
     <string name="a8_media_delete_message">元に戻せません。</string>
     <string name="a8_media_delete">削除</string>
     <string name="a8_media_close">閉じる</string>
+    <string name="a8_media_open_full_screen">全画面で開く</string>
     <string name="a8_media_info">情報</string>
     <string name="a8_media_before">前</string>
     <string name="a8_media_after">後</string>
