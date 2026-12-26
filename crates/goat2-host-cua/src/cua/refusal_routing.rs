@@ -169,7 +169,15 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: Some("multi-window-appkit"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
+        "panel_key_not_bound" => PassThroughGuidance {
+            reason: "The requested key could not be bound to the active sheet; nothing was sent.",
+            next_step: "Call await app.observe(), then use a control the sheet exposes by element number or id. Do not replay raw Return or Escape until the sheet's control is observed.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("xpc-sheets-dialogs"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "input_busy"
+        | "user_busy"
         | "desktop_busy"
         | "desktop_lease_unavailable"
         | "lock_timeout"
@@ -177,8 +185,8 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         | "hit_test_unstable"
         | "temporary_unavailable"
         | "session_cleanup_pending" => PassThroughGuidance {
-            reason: "Desktop input was momentarily busy; nothing was sent.",
-            next_step: "Wait briefly (or retryAfterMs if given), re-observe, and retry the step.",
+            reason: "Desktop input or user activity was momentarily busy; nothing was sent.",
+            next_step: "Yield briefly (or wait retryAfterMs if given), re-observe, and retry the step once. Preserve any user changes and never replay an input whose effect is uncertain.",
             next_call: Some("await app.observe()"),
             playbook: None,
             recovery_action: RecoveryAction::Retry,
@@ -440,7 +448,7 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
 pub fn host_next_call_preferred(code: &str) -> bool {
     matches!(
         code.trim().to_ascii_lowercase().as_str(),
-        "window_not_key" | "focused_window_mismatch" | "menu_item_disabled"
+        "window_not_key" | "panel_key_not_bound" | "focused_window_mismatch" | "menu_item_disabled"
     )
 }
 
@@ -512,6 +520,7 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "desktop_pointer_busy"
             | "desktop_busy"
             | "input_busy"
+            | "user_busy"
             | "user_interacting"
             | "user_actively_typing"
             | "recent_hid_keydown_would_misdirect"

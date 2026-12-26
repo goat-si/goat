@@ -472,6 +472,9 @@ impl CuaAppEngine {
                 let window_id = ctx.binding.map(|binding| binding.window_id);
                 let person_inputs = self.window_yield.person_inputs();
                 let mut reply = self.observe(inner, &ctx, &args, false).await?;
+                if Self::result_names_sheet(&reply.value) {
+                    self.invalidate_foreground_lease(inner, &ctx);
+                }
                 // A person who used the window meanwhile may have changed it without a notification.
                 if answered_from_notifications(&reply.value)
                     && (self.refuse_window_yield(window_id).is_err()
@@ -496,6 +499,9 @@ impl CuaAppEngine {
                     .refuse_window_yield(ctx.binding.map(|binding| binding.window_id))
                     .is_err();
                 let reply = self.observe(inner, &ctx, &args, true).await?;
+                if Self::result_names_sheet(&reply.value) {
+                    self.invalidate_foreground_lease(inner, &ctx);
+                }
                 // A picture lets input go on after a person used the window, but places nothing anew.
                 if used_by_person
                     && let Some(bound) =

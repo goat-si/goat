@@ -2,7 +2,7 @@
 //! through a shared frame file.
 //!
 //! The daemon names the ones it has in `capabilities` of its metadata answer. No released driver names any
-//! (0.79.2-goat.4 leaves the field out), so both are off with every driver the host pins. This is the
+//! (0.79.2-goat.7 leaves the field out), so both are off with every driver the host pins. This is the
 //! contract a driver must keep to turn one on:
 //!
 //! - `two_lane/1`: the daemon also listens at its endpoint with `.ctl` added and speaks the same protocol there.
