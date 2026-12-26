@@ -602,8 +602,9 @@ final class Build12RealPhoneFixesTests: XCTestCase {
         let page = try await client.searchThreads(query: ThreadSearchQuery(query: "", limit: 60))
         let rawIDs = page.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }
         XCTAssertEqual(page.items.count, 60)
-        XCTAssertEqual(rawIDs[0], "thr-running-design", "Running thread must sit at the front of browse page 1")
-        XCTAssertEqual(rawIDs[1], "thr-pinned-goat2goat", "Pinned unsettled thread must precede active and settled rows on page 1")
+        // Beta feedback 2026-12-26: Pinned sits above Priority, so the pinned thread leads the page.
+        XCTAssertEqual(rawIDs[0], "thr-pinned-goat2goat", "Pinned thread must sit at the front of browse page 1")
+        XCTAssertEqual(rawIDs[1], "thr-running-design", "Running thread must precede active and settled rows on page 1")
         XCTAssertEqual(rawIDs[2], "thr-active-newest", "Unsettled active thread must precede old settled rows on page 1")
 
         // C-Gate P0-1 & P1-3 regression: 70 unread finished local subagents + a side chat + a locally-read
@@ -654,8 +655,8 @@ final class Build12RealPhoneFixesTests: XCTestCase {
 
         let pageAfterNoise = try await client.searchThreads(query: ThreadSearchQuery(query: "", limit: 60))
         let noisyRawIDs = pageAfterNoise.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }
-        XCTAssertEqual(noisyRawIDs[0], "thr-running-design")
-        XCTAssertEqual(noisyRawIDs[1], "thr-pinned-goat2goat", "Unread subagents and read expired snoozes must NEVER evict Pinned rows")
+        XCTAssertEqual(noisyRawIDs[0], "thr-pinned-goat2goat", "Unread subagents and read expired snoozes must NEVER evict Pinned rows")
+        XCTAssertEqual(noisyRawIDs[1], "thr-running-design")
         XCTAssertEqual(noisyRawIDs[2], "thr-active-newest", "Unread subagents must NEVER evict Active rows")
         XCTAssertFalse(noisyRawIDs.prefix(3).contains("thr-read-expired-snooze"), "Locally read expired-snooze thread must not jump ahead of Pinned/Active")
     }

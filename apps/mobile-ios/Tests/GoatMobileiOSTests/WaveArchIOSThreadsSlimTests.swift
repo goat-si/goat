@@ -343,7 +343,10 @@ final class WaveArchIOSThreadsSlimTests: XCTestCase {
         var input = ThreadListPartitionInput(threads: [olderPinned, newerUnpinned])
         input.now = Date(timeIntervalSince1970: 2_500)
         let layout = ThreadListPartition.build(input)
-        XCTAssertEqual(layout.priorityThreadIDs, ["env-1::thr-new", "env-1::thr-old"])
+        // Beta feedback 2026-12-26: the pinned working thread sits in Pinned above Priority, never also in Priority.
+        XCTAssertEqual(layout.priorityThreadIDs, ["env-1::thr-new"])
+        XCTAssertEqual(layout.rows.map(\.id), ["env-1::thr-old", "env-1::thr-new"])
+        XCTAssertEqual(layout.rows.first?.pinned, true)
     }
 
     @MainActor
