@@ -38,12 +38,17 @@ const answeredWith = (words: string, note: string) => (words ? "Answered: " + wo
 
 /** The transcript's record of an answer: the chosen option or text, or what the person did with an approval. */
 export function askAnswer(opened: RequestOpened | undefined, resolved: LineOf<"request.resolved">): string {
+  const isQuestion = opened?.kind === "question" || opened?.kind === "decision";
   switch (resolved.outcome) {
     case "accept": return "Approved";
     case "acceptForSession": return "Approved for this session";
     case "acceptAlways": return "Always allowed";
     case "decline": return "Declined";
-    case "cancel": return "Dismissed";
+    // No client sends a text with it. The host does when it closes the question itself: its run ended, the engine closed it
+    // or the host restarted (HOST_CLOSES in crates/goat2-host-ports/src/bot/decisions.rs). Nobody dismissed it then.
+    case "cancel": return isQuestion && resolved.text?.trim() ? "Question closed" : "Dismissed";
+    case "expired": return isQuestion ? "Expired" : "Closed";
+    case "withdrawn": return isQuestion ? "Withdrawn" : "Closed";
     case "resend": return "Resent";
     case "dropped": return "Dropped";
     case "decided": {
@@ -64,6 +69,6 @@ export function askAnswer(opened: RequestOpened | undefined, resolved: LineOf<"r
     }
     default:
       // An outcome from a newer host (contracts read it as an open string): record it neutrally, never as approved.
-      return "Closed";
+      return isQuestion ? "Question closed" : "Closed";
   }
 }

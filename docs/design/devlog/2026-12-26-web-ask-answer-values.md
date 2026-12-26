@@ -21,6 +21,26 @@ answered, the reason was never shown.
   shows once.
 - The host's mark for a note becomes a translated "Note" (`ux.runtime.askAnswer.withNote`).
 
+## How a question ended without an answer
+
+Every `cancel` read "Dismissed", and `expired` and `withdrawn` read "Closed". No client sends a text with `cancel`. The host does
+when a run ends, an engine closes the question or after a restart (`HOST_CLOSES` in
+`crates/goat2-host-ports/src/bot/decisions.rs`).
+
+| Outcome of a question or decision | Words |
+|---|---|
+| `expired` | Expired |
+| `withdrawn` | Withdrawn |
+| `cancel` without a text | Dismissed |
+| `cancel` with a text | Question closed |
+| `decline` | Declined |
+| one this client does not know | Question closed |
+
+- The words exist in all nine languages (`handoff.status.*`, `botChat.questionClosed`). Every other kind of request reads as before.
+- In the bot chat the message that tells the bot about it replaced the line by "Question closed", or by "Answered · decline"
+  for a declined question. The line of a question without an answer now stays as it is.
+- When the question is not in the loaded part of the log, the bot chat still says "Question closed".
+
 ## Limits
 
 - The log does not say who answered. Every other text beside an answer is shown as a note.

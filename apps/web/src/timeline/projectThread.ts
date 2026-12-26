@@ -487,7 +487,7 @@ export function projectGoat2Lines(
     if (!resolved) return webT(approval ? "ux.runtime.approvalWaiting" : "ux.runtime.askWaiting", { question });
     return webT(approval ? "ux.runtime.approvalResolved" : "ux.runtime.askResolved", { question, answer: localizeAskAnswer(askAnswer(r, resolved)) });
   };
-  const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
+  const asks = new Map<string, { opened: RequestOpened; entry: Encoded; endedUnanswered?: boolean }>();
   // Same open set as deriveThread: a checkpoint adds its fold, request.opened adds, request.resolved removes.
   // A later checkpoint does not clear the set. Fold-only resend requests have no line here and are omitted.
   const openByRequestId = new Map<string, { itemId: string | null; runId: string | null }>();
@@ -554,6 +554,8 @@ export function projectGoat2Lines(
     });
     const prior = notice.kind !== "update" && clientRequestId?.startsWith("answer:")
       ? asks.get(clientRequestId.slice("answer:".length)) : undefined;
+    // A question that ended without an answer says how already. What the bot is told says less, or calls it an answer.
+    if (prior?.endedUnanswered) return true;
     if (prior) {
       prior.entry["message"] = message;
       prior.entry["updatedAt"] = at;
@@ -887,6 +889,7 @@ export function projectGoat2Lines(
         const a = asks.get(line.requestId);
         if (a) {
           a.entry["message"] = formatAskNotice(a.opened, line);
+          a.endedUnanswered = line.outcome !== "answered" && line.outcome !== "decided";
           a.entry["updatedAt"] = line.at;
         }
         break;

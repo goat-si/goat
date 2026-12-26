@@ -12,6 +12,9 @@ const ANSWER_KEYS: ReadonlyMap<string, WebTranslationKey> = new Map([
   ["Dropped", "ux.runtime.askAnswer.dropped"],
   ["Answered", "ux.runtime.askAnswer.answered"],
   ["Closed", "ux.runtime.askAnswer.closed"],
+  ["Expired", "handoff.status.expired"],
+  ["Withdrawn", "handoff.status.withdrawn"],
+  ["Question closed", "botChat.questionClosed"],
 ]);
 const ANSWERED_WITH = "Answered: ";
 

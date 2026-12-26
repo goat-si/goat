@@ -47,6 +47,36 @@ describe("the words of an answer", () => {
   });
 });
 
+describe("a question without an answer", () => {
+  const ended = (opened: RequestOpened | undefined, outcome: string, text?: string) =>
+    askAnswer(opened, { type: "request.resolved", requestId: "ask_1", outcome, text } as unknown as LineOf<"request.resolved">);
+  it.each([
+    ["expired", "expired unanswered", "Expired"],
+    ["expired", undefined, "Expired"],
+    ["withdrawn", "The MCP server no longer waits for this.", "Withdrawn"],
+    ["withdrawn", undefined, "Withdrawn"],
+    ["cancel", undefined, "Dismissed"],
+    ["cancel", " ", "Dismissed"],
+    // No client sends a text here. The host does when a run ends, an engine closes the question or after a restart.
+    ["cancel", "the run ended", "Question closed"],
+    ["cancel", "closed by the engine", "Question closed"],
+    ["cancel", "The host restarted before this request was answered.", "Question closed"],
+    ["decline", undefined, "Declined"],
+    ["from_the_future", undefined, "Question closed"],
+  ])("%s with the text %j reads %s", (outcome, text, words) => {
+    for (const opened of [WITH_IDS, SUMMARY, MERGE]) expect(ended(opened, outcome, text)).toBe(words);
+  });
+
+  it("changes nothing for other requests", () => {
+    for (const kind of ["approval", "secret", "handoff", "signin", "usage_limit", "resend"]) {
+      const opened = { ...SUMMARY, kind } as RequestOpened;
+      expect([ended(opened, "expired"), ended(opened, "withdrawn"), ended(opened, "cancel", "the run ended"), ended(opened, "decline"), ended(opened, "from_the_future")])
+        .toEqual(["Closed", "Closed", "Dismissed", "Declined", "Closed"]);
+    }
+    expect(ended(undefined, "from_the_future")).toBe("Closed");
+  });
+});
+
 describe("the reason", () => {
   it("stands as a note beside the answer of a question with ids, never in its place", () => {
     expect(answered(WITH_IDS, { n: 7 }, "Seven are free")).toBe("Answered: 7\n- note: Seven are free");

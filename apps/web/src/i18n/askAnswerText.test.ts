@@ -31,6 +31,27 @@ it("translates the answered line of a question and keeps the answer itself", asy
   expect(await noticeOf("ko", "question", { outcome: "cancel" })).toBe("질문: Run the e2e suite? · 답하지 않고 닫음");
 });
 
+it.each([
+  [{ outcome: "expired", text: "expired unanswered" }, "Expired", "만료됨"],
+  [{ outcome: "withdrawn" }, "Withdrawn", "철회됨"],
+  [{ outcome: "cancel" }, "Dismissed", "답하지 않고 닫음"],
+  [{ outcome: "cancel", text: "the run ended" }, "Question closed", "질문 종료됨"],
+  [{ outcome: "decline" }, "Declined", "거절함"],
+  [{ outcome: "from_the_future" }, "Question closed", "질문 종료됨"],
+])("says how a question ended without an answer: %j", async (resolved, en, ko) => {
+  for (const kind of ["question", "decision"]) {
+    expect(await noticeOf("en", kind, resolved)).toBe("Asked: Run the e2e suite? · " + en);
+    expect(await noticeOf("ko", kind, resolved)).toBe("질문: Run the e2e suite? · " + ko);
+  }
+});
+
+it("leaves an approval, a secret and a handoff as they were", async () => {
+  expect(await noticeOf("en", "approval", { outcome: "expired" })).toBe("Approval request: Run the e2e suite? · Closed");
+  expect(await noticeOf("en", "approval", { outcome: "cancel", text: "the run ended" })).toBe("Approval request: Run the e2e suite? · Dismissed");
+  expect(await noticeOf("en", "secret", { outcome: "expired" })).toContain("expired");
+  expect(await noticeOf("en", "handoff", { outcome: "cancel", text: "the run ended" })).toContain("cancelled");
+});
+
 it("shows a number as the answer and the reason as a note", async () => {
   // Question with ids: the reason stood in the place of the answer.
   const n = { outcome: "answered", answers: { n: 7 }, text: "Seven are free" };
@@ -43,7 +64,7 @@ it("shows a number as the answer and the reason as a note", async () => {
 it("has every answer in every language", async () => {
   for (const locale of SUPPORTED_WEB_LOCALES.filter((name) => name !== "en")) {
     await loadWebLocale(locale);
-    for (const answer of ["Approved", "Approved for this session", "Always allowed", "Declined", "Dismissed", "Resent", "Dropped", "Answered", "Closed", "Answered: x", "Answered\n- note: x", "Answered: x\n- note: y"]) {
+    for (const answer of ["Approved", "Approved for this session", "Always allowed", "Declined", "Dismissed", "Resent", "Dropped", "Answered", "Closed", "Expired", "Withdrawn", "Question closed", "Answered: x", "Answered\n- note: x", "Answered: x\n- note: y"]) {
       expect(localizeAskAnswer(answer, locale), locale + " " + answer).not.toBe(answer);
       expect(localizeAskAnswer(answer, "en")).toBe(answer.replace("\n- note: ", " · Note: "));
       expect(localizeAskAnswer(answer, locale)).not.toContain("- note:");
