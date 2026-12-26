@@ -1,0 +1,37 @@
+# Bot chat: a worker's raw report is no longer posted as the bot's message
+
+Stacked on the work-notice change (`2026-12-26-bot-work-notice-grouping.md`). Class C4 (persisted state, results a person is owed).
+
+## Cause
+
+- A worker's report wakes its bot. `watch_child_report` then ran one timer for each report: after 120 s without an answer in that same run, the host
+  wrote the title, a state word and the first 240 characters of the report as a result of the bot.
+- A bot that ends the wake with `NO_REPLY` because more work is running looked the same as a bot that forgot. Two workers and a third one that merges
+  their results gave two raw lines, and then the real answer.
+- An answer settled only the reports of its own run, so a later answer that covered everything did not settle the earlier reports.
+- The reports were kept in memory. A restart lost them. A person's Stop, and any question the bot asked, dropped them without a word.
+
+## Decisions
+
+- Results are held in `<dataDir>/bot-held-results.json` (`goat2_host_ports::bot::held_results`, pure rules; `guards/held_results.rs`, the host side).
+  One task for each thread looks at them every check interval while something is held.
+- Completed results wait while the bot has work left (`work_handed_on`: children, the work ledger with remote and launched work, questions to the
+  person, pull request watches). Then the bot is woken once for all of them. Only without an answer to that wake does the host write one short line
+  for each result, with `work` and without any text of the report.
+- Upper bound for work that never ends: 30 minutes. It is longer than the watchdog's stall alert (20 minutes), so a hanging worker is dealt with first.
+- Failed and stopped results do not wait behind other work: the wake goes out after the usual 120 s, or after 5 minutes when the bot is busy.
+- An answer settles the reports its run carries. An answer about the bot's own work (no message of the person in the run, not a schedule) also
+  settles every report the bot had read. An answer to the person's message alone does not, because it may be about something else.
+- Stop: the bot is not woken again. The lines go out at once.
+- An engine that fails on a report, or inputs that no run takes, give the line without a wake. The line replaces the fixed failure line of that run.
+- Restart: the log decides what was told. A wake the thread never took is sent again.
+- The answer to the wake rings the phone as the answer to a worker's report does.
+- While another machine of the Pool speaks for the bot, nothing is written here and the result stays held for a day.
+- Android read the opened report only from the line's text. It now reads the bot's log, redacted, as web does.
+
+## Not part of this
+
+- Results of threads started with `thread.launch` and of workers on other machines reach the bot as a wake without this safety net, as before. They
+  count as work that is left. If the bot stays silent on them, no line follows.
+- The scheduler's own line for a routine is unchanged.
+- A crash between the log line of a report and the write of the file (one call later) loses the hold. The report still wakes the bot.

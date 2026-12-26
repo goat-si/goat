@@ -430,12 +430,12 @@ impl BotRuntime for BotService {
         guards::check_promise(host, thread, run, answer).await
     }
 
-    fn child_reports_answered_by_thread(&self, host: &Host, thread: &ThreadId) {
-        guards::child_reports_answered_by_thread(host, thread)
+    fn held_results_stopped(&self, host: &Host, thread: &ThreadId) {
+        guards::held_results::person_stopped(host, thread)
     }
 
-    fn child_reports_stopped(&self, host: &Host, run: &RunId) {
-        guards::child_reports_stopped(host, run)
+    fn held_results_asked(&self, host: &Host, thread: &ThreadId, run: &RunId) {
+        guards::held_results::asked(host, thread, run)
     }
 
     fn watch_child_report(
@@ -459,8 +459,8 @@ impl BotRuntime for BotService {
         guards::may_send(host, run, kind)
     }
 
-    fn sent(&self, host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
-        guards::sent(host, run, kind, text)
+    fn sent(&self, host: &Host, thread: &ThreadId, run: &RunId, kind: NotifyKind, text: &str) {
+        guards::sent(host, thread, run, kind, text)
     }
 
     fn claim_wake_fence(

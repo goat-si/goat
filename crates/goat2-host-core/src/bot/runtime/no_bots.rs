@@ -191,8 +191,8 @@ impl BotRuntime for NoBots {
     fn schedule_created(&self, _: &Host, _: &RunId) {}
     fn schedule_finished(&self, _: &Host, _: &RunId) {}
     async fn check_promise(&self, _: &Host, _: &ThreadId, _: &RunId, _: &str) {}
-    fn child_reports_answered_by_thread(&self, _: &Host, _: &ThreadId) {}
-    fn child_reports_stopped(&self, _: &Host, _: &RunId) {}
+    fn held_results_stopped(&self, _: &Host, _: &ThreadId) {}
+    fn held_results_asked(&self, _: &Host, _: &ThreadId, _: &RunId) {}
 
     fn watch_child_report(
         &self,
@@ -211,7 +211,7 @@ impl BotRuntime for NoBots {
         true
     }
 
-    fn sent(&self, _: &Host, _: &RunId, _: NotifyKind, _: &str) {}
+    fn sent(&self, _: &Host, _: &ThreadId, _: &RunId, _: NotifyKind, _: &str) {}
 
     fn claim_wake_fence(
         &self,
