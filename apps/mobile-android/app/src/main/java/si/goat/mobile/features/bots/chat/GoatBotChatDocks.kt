@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,6 +19,24 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.threads.detail.threadBarsMaxHeight
 
 internal const val BOT_CHAT_DOCKS_TAG = "goat-bot-chat-docks"
+internal const val BOT_CHAT_TOP_BANNERS_TAG = "goat-bot-chat-top-banners"
+
+/** The most the banners above the transcript (pool failover, briefing) may take together; the rest of them scrolls. */
+private const val TOP_BANNERS_SCREEN_FRACTION = 0.3f
+
+/**
+ * The banners above the bot's transcript, in one scrolling block of at most [TOP_BANNERS_SCREEN_FRACTION] of the screen.
+ * The docks below measure what is left after them ([GoatBotChatDocksColumn]), so together they still leave the transcript
+ * its room.
+ */
+@Composable
+internal fun GoatBotChatTopBanners(content: @Composable ColumnScope.() -> Unit) {
+    val maxHeight = LocalConfiguration.current.screenHeightDp.dp * TOP_BANNERS_SCREEN_FRACTION
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()).testTag(BOT_CHAT_TOP_BANNERS_TAG),
+        content = content,
+    )
+}
 
 /**
  * Everything between the bot's transcript and its composer, in one height budget, as ThreadBarsColumn does for a thread:

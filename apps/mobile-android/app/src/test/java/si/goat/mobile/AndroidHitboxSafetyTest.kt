@@ -24,7 +24,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.BOT_CHAT_DOCKS_TAG
+import si.goat.mobile.features.bots.chat.BOT_CHAT_TOP_BANNERS_TAG
 import si.goat.mobile.features.bots.chat.GoatBotChatDocksColumn
+import si.goat.mobile.features.bots.chat.GoatBotChatTopBanners
 import si.goat.mobile.features.liveview.overlay.BrowserFloatHiddenCards
 import si.goat.mobile.features.media.studio.MEDIA_MASK_CANVAS_TAG
 import si.goat.mobile.features.media.studio.MediaMaskCanvasOverlay
@@ -299,6 +301,27 @@ class AndroidHitboxSafetyTest {
             val docks = boundsOfTag(BOT_CHAT_DOCKS_TAG)
             assertTrue("transcript ${transcript.height}dp", transcript.height >= 120f)
             assertTrue("docks ${docks.height}dp", docks.height <= 800f - 120f - 100f)
+        }
+    }
+
+    @Test
+    fun bannersAboveAndDocksBelowTogetherStillLeaveTheTranscriptItsRoom() {
+        show({
+            Column(Modifier.width(411.dp).height(800.dp)) {
+                GoatBotChatTopBanners { Box(Modifier.fillMaxWidth().height(500.dp)) }
+                Box(Modifier.weight(1f).fillMaxWidth().testTag("transcript"))
+                GoatBotChatDocksColumn(
+                    hasOpenRequest = false,
+                    notices = { repeat(6) { Box(Modifier.fillMaxWidth().height(160.dp)) } },
+                    footer = { Box(Modifier.fillMaxWidth().height(60.dp)) },
+                )
+                Box(Modifier.fillMaxWidth().height(100.dp))
+            }
+        }) {
+            val banners = boundsOfTag(BOT_CHAT_TOP_BANNERS_TAG)
+            val transcript = boundsOfTag("transcript")
+            assertTrue("banners ${banners.height}dp", banners.height <= 891f * 0.3f + 0.5f)
+            assertTrue("transcript ${transcript.height}dp", transcript.height >= 120f)
         }
     }
 }

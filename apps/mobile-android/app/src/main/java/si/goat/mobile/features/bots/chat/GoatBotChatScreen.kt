@@ -375,8 +375,10 @@ private fun GoatBotChatScreenContent(
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
         }
-        BotPoolFailoverBanner(snapshot)
-        BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+        GoatBotChatTopBanners {
+            BotPoolFailoverBanner(snapshot)
+            BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (!transcript.hasAnyRows) {
                 PullToRefreshBox(
