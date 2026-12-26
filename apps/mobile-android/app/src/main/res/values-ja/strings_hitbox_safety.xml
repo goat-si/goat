@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_browser_hide_preview">プレビューを隠す</string>
+    <string name="hb_browser_close_tab_title">コンピューターでこのタブを閉じますか?</string>
+    <string name="hb_browser_close_tab_message">このページを実行しているコンピューターで閉じます。まだ使用中のエージェントはページを失います。</string>
+    <string name="hb_queue_remove_title">キュー内のメッセージを削除しますか?</string>
+    <string name="hb_queue_remove_message">このメッセージは送信されません。</string>
+    <string name="hb_queue_remove">削除</string>
+    <string name="hb_swipe_stop_title">このスレッドを停止しますか?</string>
+    <string name="hb_swipe_stop_message">エージェントは今すぐ作業を止めます。済んだ作業は残ります。</string>
+    <string name="hb_swipe_stop">停止</string>
+    <string name="hb_swipe_discard_draft_title">この下書きを破棄しますか?</string>
+    <string name="hb_swipe_delete_unsent_title">未送信のこのメッセージを削除しますか?</string>
+    <string name="hb_swipe_discard_message">ほかの場所には保存されていません。</string>
+    <string name="hb_swipe_discard">破棄</string>
+    <string name="hb_swipe_delete">削除</string>
+</resources>

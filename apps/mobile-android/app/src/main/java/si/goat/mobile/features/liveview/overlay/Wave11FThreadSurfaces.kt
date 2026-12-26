@@ -455,12 +455,13 @@ fun Wave11FPreviewDockStrip(
 ) {
     val navigator = LocalGoatNavigator.current
     val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
+    val hiddenCards by BrowserFloatHiddenCards.keys.collectAsStateWithLifecycle()
     val primaryBrowserCard = wave11fBrowserFloatCards(
         environmentId = surfaces.environmentId,
         threadId = surfaces.threadId,
         tabs = browserTabs,
         canOpenBrowserPreview = navigator.canOpen(GoatRouteName.ThreadBrowserPreview),
-    ).firstOrNull { navigator.canDraw(it.route) }
+    ).firstOrNull { navigator.canDraw(it.route) && !BrowserFloatHiddenCards.isHidden(hiddenCards, surfaces.scopedThreadKey, it.tabId) }
 
     if (primaryBrowserCard == null && chips.isEmpty()) return
 
@@ -473,7 +474,7 @@ fun Wave11FPreviewDockStrip(
                 card = primaryBrowserCard,
                 live = watchBrowserTab(surfaces, primaryBrowserCard.tabId),
                 onOpen = { navigator.navigate(primaryBrowserCard.route) },
-                onClose = surfaces.services.remoteBrowserSource?.let { source -> { source.client.closeTab(surfaces.scopedThreadKey, primaryBrowserCard.tabId) } },
+                onHide = { BrowserFloatHiddenCards.hide(surfaces.scopedThreadKey, primaryBrowserCard.tabId) },
                 modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp, vertical = 2.dp),
             )
         }
