@@ -23,9 +23,14 @@ final class Build32BotFeedGuardTests: XCTestCase {
 
     func testOnlyTheKeeperMovesTheChat() throws {
         let writers = ["scrollTo(", "ScrollViewReader", ".contentOffset.y =", ".contentOffset.y +=", "setContentOffset(", "scrollPosition("]
-        let found = try code().filter { line in writers.contains { line.line.contains($0) } }.map(\.file)
-        // The row of chat tabs brings the open one into view. The cards above the composer keep a focused answer in view
-        // inside their own scroll, never the feed's.
-        XCTAssertEqual(Set(found).subtracting(["GoatBotFeedOffsetKeeper.swift", "GoatBotChatChromeViews.swift", "GoatBotSharedDock.swift"]), [])
+        let lines = try code().filter { line in writers.contains { line.line.contains($0) } }
+        // The row of chat tabs brings the open one into view.
+        XCTAssertEqual(Set(lines.map(\.file)).subtracting(["GoatBotFeedOffsetKeeper.swift", "GoatBotChatChromeViews.swift", "GoatBotSharedDock.swift"]), [])
+        // The cards above the composer keep a focused answer in view inside their own scroll, never the feed's: exactly
+        // their reader and its one reveal.
+        XCTAssertEqual(lines.filter { $0.file == "GoatBotSharedDock.swift" }.map(\.line), [
+            "ScrollViewReader { proxy in",
+            "withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(revealID, anchor: .center) }",
+        ])
     }
 }
