@@ -280,7 +280,7 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
         _ = stop.stopped() => return,
         // the program left while the dial ran (or sent more than the node keeps): nobody takes the stream
         () = watch_early(&mut reader, &mut early) => return,
-        r = opener.open(request) => Some(r),
+        r = opener.open_with_offline(request, mode == Mode::Any) => Some(r),
     };
     let opened = match opened {
         Some(Ok(o)) => o,
