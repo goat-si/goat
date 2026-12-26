@@ -364,7 +364,8 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
       });
     };
     root.addEventListener("beforematch", onBeforeMatch, true);
-    observer.observe(root, { childList: true, subtree: true });
+    // A dismissed unread divider joins two groups by a row's data-bot-group alone, and an answer's actions depend on it.
+    observer.observe(root, { childList: true, subtree: true, attributeFilter: ["data-bot-group"] });
     return () => {
       disposed = true;
       if (scheduled && frame !== 0) cancelAnimationFrame(frame);

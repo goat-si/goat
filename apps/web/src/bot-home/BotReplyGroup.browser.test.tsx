@@ -142,3 +142,101 @@ it("copies and replies to an earlier reply from its menu, with the mouse and the
   await expect.poll(popup).toBeNull();
   expect(document.activeElement?.closest("[data-goat2-composer]")).not.toBeNull();
 });
+
+const LONG_NAME = "quarterly-infrastructure-cost-and-capacity-review-for-every-region-final-version-2026-12-26.zip";
+const TABLE = REPLIES.find(([id]) => id === "table")![1];
+interface Reply { readonly id: string; readonly text: string; readonly file?: string }
+
+/** A pane of its own for a few replies. Returns a function that adds more. */
+async function openReplies(thread: string, width: number, replies: readonly Reply[]) {
+  await page.viewport(1240, 800);
+  setWebLocaleForTest("en");
+  const card = makeBotCard(thread, { status: "idle" } as never);
+  const { transport, client } = connectedClient(card);
+  const mounted = mountWithHost(client, createElement("div", { "data-shot": "", style: { background: "var(--surface-well)", width: width + "px", height: "640px", display: "flex" } },
+    createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn(), onOpenWork: vi.fn() })));
+  cleanup.push(() => act(() => mounted.unmount()));
+  await expect.poll(() => threadSubId(transport)).not.toBe("");
+  const subId = threadSubId(transport);
+  let seq = 0;
+  const add = (more: readonly Reply[]) => {
+    for (const { id, text, file } of more) {
+      seq += 1;
+      const attachments = file === undefined ? {} : { attachments: [{ type: "file", id: "att-" + id, name: file, mimeType: "application/zip", sizeBytes: 2048 }] };
+      transport.emit({ type: "thread_event", subId, threadId: thread, line: { v: 1, seq, at: at(seq), type: "item.completed", runId: "r-p", engineLocator: null,
+        item: makeItem(thread, "r-p", id, at(seq), { type: "assistant_message", messageId: id, text, streaming: false, ...attachments } as never) } as never });
+    }
+  };
+  add(replies);
+  transport.emit({ type: "thread_caught_up", subId, threadId: thread, cursor: { epoch: "e1", seq } });
+  await expect.poll(() => actions(replies.at(-1)!.id)).not.toBeNull();
+  return add;
+}
+
+const overlap = (a: DOMRect, b: DOMRect) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+const buttonNames = (id: string) => [...actions(id).querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+
+/** Waits until the chat's elements have not changed for a moment, so a pass that is already due cannot hide a missing one. */
+async function quiet() {
+  let last = performance.now();
+  const observer = new MutationObserver(() => { last = performance.now(); });
+  observer.observe(document.querySelector("[data-goat2-timeline-root]")!, { childList: true, subtree: true, attributes: true });
+  await expect.poll(() => performance.now() - last, { interval: 100 }).toBeGreaterThan(500);
+  observer.disconnect();
+}
+
+it.each([["words", "Checking both hosts now."], ["a table", TABLE]] as const)("gives the reply above the New divider the menu of a middle reply once the divider is dismissed (%s)", async (label, text) => {
+  const older = Array.from({ length: 16 }, (_, i) => ({ id: "old-" + i, text: "Older answer " + i }));
+  const add = await openReplies("t-group-dismiss-" + label.length, 320, [...older, { id: "above", text }]);
+  await quiet();
+  const scroller = document.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+  await userEvent.wheel(scroller, { delta: { y: -100 } });
+  await expect.poll(() => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight).toBeGreaterThan(60);
+  await quiet();
+  add([{ id: "below", text: "Both hosts are up." }, { id: "end", text: "Nothing else." }]);
+  await expect.poll(() => document.querySelector("[data-bot-unread-pill]")).not.toBeNull();
+  // The divider starts a group, so the reply above it ends one.
+  await expect.poll(() => row("above").dataset.botGroup).toBe("last");
+  await expect.poll(() => buttonNames("above")).toEqual(["Copy this message", "Reply to this message"]);
+  await quiet();
+
+  await userEvent.click(document.querySelector('[data-bot-unread-pill] button[aria-label="Dismiss new messages"]')!);
+  await expect.poll(() => row("above").dataset.botGroup, { interval: 16 }).toBe("middle");
+  // At once: any later change in the chat would place the actions again and hide a pass that never ran.
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+  expect(buttonNames("above")).toEqual(["Message actions"]);
+  expect(actions("above").querySelector("[data-bot-time]")).toBeNull();
+  await userEvent.hover(bubble("above"));
+  await expect.poll(() => opacity(actions("above"))).toBe(1);
+  expect(overlap(box(menuButton("above")), box(bubble("above")))).toBe(false);
+  expect(box(actions("above")).right).toBeLessThanOrEqual(box(row("above").closest(".chat-content-lane")!).right + 1);
+});
+
+it.each([860, 320])("keeps a reply's menu beside its words, clear of the file under them (%ipx)", async (width) => {
+  await openReplies("t-group-file-" + width, width, [{ id: "with-file", text: "The report is ready.", file: "report.zip" }, { id: "after", text: "Anything else?" }]);
+  await userEvent.hover(bubble("with-file"), { position: { x: 20, y: 12 } });
+  await expect.poll(() => opacity(actions("with-file"))).toBe(1);
+  const menu = box(menuButton("with-file"));
+  const words = box(bubble("with-file"));
+  expect(menu.left).toBeGreaterThanOrEqual(words.right);
+  expect(menu.top).toBeGreaterThanOrEqual(words.top - 1);
+  expect(menu.bottom).toBeLessThanOrEqual(words.bottom + 1);
+  const file = [...row("with-file").querySelectorAll("button")].filter((button) => button.closest("[data-bot-slot]") === null && button.closest("[data-bot-v1-meta]") === null);
+  expect(file.length).toBeGreaterThan(0);
+  for (const button of file) expect(overlap(menu, box(button)), button.getAttribute("aria-label")!).toBe(false);
+});
+
+it.each([["words and a file", "The report is ready."], ["only a file", ""]] as const)("keeps a long file name inside a 320px pane (%s)", async (label, text) => {
+  await openReplies("t-group-long-" + (text === "" ? "only" : "words"), 320, [{ id: "long", text, file: LONG_NAME }, { id: "after", text: "Anything else?" }]);
+  const lane = box(row("long").closest(".chat-content-lane")!);
+  const name = [...row("long").querySelectorAll("span")].find((span) => span.textContent === LONG_NAME)!;
+  const line = name.closest("button")!.parentElement!;
+  expect(box(line).width, label).toBeGreaterThan(150);
+  expect(box(line).right, label).toBeLessThanOrEqual(lane.right + 1);
+  // Only a reply with words has actions.
+  if (text === "") return;
+  await userEvent.hover(name);
+  await expect.poll(() => opacity(actions("long"))).toBe(1);
+  expect(box(menuButton("long")).right).toBeLessThanOrEqual(lane.right + 1);
+  expect(overlap(box(menuButton("long")), box(line)), label).toBe(false);
+});

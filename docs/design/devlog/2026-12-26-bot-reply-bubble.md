@@ -33,3 +33,11 @@ Base `goat2` @ `3f3d868795f`.
   keyboard focus and while its menu is open. A touch pointer cannot hover, so there it always shows. The menu has Copy, Reply and the
   time, like the message menu of the phone apps.
 - Group boundaries, the 28px between speakers and the unread divider are unchanged.
+
+### Review fixes
+
+- Dismissing the unread divider joins two groups by changing only `data-bot-group`. The overlay watched added and removed elements, so the
+  reply above the divider kept the full action row. It now watches that attribute too.
+- The menu button's grid area ended at the bottom of the answer, over a file under the bubble. It now ends with the bubble's row.
+- A long file name widened the grid. Every part of an answer can now shrink to the lane.
+- An answer with only a file has no words to copy or quote, so it has no actions. That was so before.
