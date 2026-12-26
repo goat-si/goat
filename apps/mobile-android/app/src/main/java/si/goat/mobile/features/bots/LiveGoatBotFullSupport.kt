@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots
 
 import si.goat.mobile.features.threads.RequestResponseCapability
+import si.goat.mobile.features.threads.SIGN_IN_NAME
 import si.goat.mobile.features.threads.shownAnswer
 import si.goat.mobile.features.threads.optionAt
 import si.goat.mobile.features.threads.answerValue
@@ -171,6 +172,7 @@ internal object LiveGoatBotFullSupport {
             requiresBiometric = true,
             isTextCut = request?.isTextCut == true,
             canLoadWhole = request?.canLoadWhole == true,
+            codeCell = request?.codeCell,
         )
     }
 
@@ -198,9 +200,9 @@ internal object LiveGoatBotFullSupport {
         return mapPendingApproval(pending)
     }
 
-    /** The host's own answers, or for an app the bot wants to control those the thread's card offers (GP-11). */
+    /** The host's own answers, or for a sign-in and an app the bot wants to control those the thread's card offers (GP-11). */
     private fun offeredOptions(pending: PendingApproval): List<ProviderApprovalOption>? =
-        pending.options?.takeIf { it.isNotEmpty() } ?: pending.takeIf { it.computerUseApp != null }?.let { resolveApprovalPresentation(it).options }
+        pending.options?.takeIf { it.isNotEmpty() } ?: pending.takeIf { it.computerUseApp != null || it.appName == SIGN_IN_NAME }?.let { resolveApprovalPresentation(it).options }
 
     private fun mapPendingApproval(pending: PendingApproval): GoatBotApprovalRequest {
         val summary = pending.detail?.takeIf { it.isNotBlank() }
@@ -217,6 +219,7 @@ internal object LiveGoatBotFullSupport {
             requiresBiometric = true,
             isTextCut = pending.isTextCut,
             canLoadWhole = pending.canLoadWhole,
+            codeCell = pending.codeCell,
         )
     }
 

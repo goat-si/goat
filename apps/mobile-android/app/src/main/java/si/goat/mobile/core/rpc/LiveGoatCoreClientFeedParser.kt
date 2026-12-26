@@ -20,6 +20,7 @@ import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.usageLimitContext
 import si.goat.mobile.features.threads.detail.withDelivery
+import si.goat.mobile.features.threads.isAnotherRequestThan
 import si.goat.mobile.features.threads.joinedRequest
 import si.goat.mobile.features.threads.openedApproval
 import si.goat.mobile.features.threads.questionDetails
@@ -247,8 +248,11 @@ internal object LiveGoatCoreClientFeedParser {
         val reqId = obj.optNonNullString("requestId").trim()
         if (reqId.isEmpty()) return
         val outcome = obj.optNonNullString("outcome").lowercase()
+        val seq = obj.optLong("seq", 0L)
         for (j in target.indices) {
             val existing = target[j]
+            // The answer to an older request that had the same id.
+            if (seq > 0L && (existing.seq ?: 0L) > seq) continue
             if (existing.approval?.approvalId == reqId) {
                 val decision = when (outcome) {
                     "accept", "acceptforsession", "acceptalways", "approved", "saved", "resend" -> InlineDecisionState.APPROVED
@@ -323,8 +327,18 @@ internal object LiveGoatCoreClientFeedParser {
         return mine.itemId != null && mine.itemId.removeSuffix("@$runId") == theirs.itemId?.removeSuffix("@$runId")
     }
 
+    /** Another request can have the id of [item]. The older one of the two goes, and this is false when that is [item]. */
+    private fun MutableList<ThreadFeedItem>.makeRoomFor(item: ThreadFeedItem, prepend: Boolean, hasItsId: (ThreadFeedItem) -> Boolean): Boolean {
+        val at = indexOfFirst { hasItsId(it) && it.isAnotherRequestThan(item) }
+        if (at < 0) return true
+        if (prepend || (item.seq ?: 0L) in 1L until (this[at].seq ?: 0L)) return false
+        removeAt(at)
+        return true
+    }
+
     fun insertOrDeduplicateDecisionItem(item: ThreadFeedItem, target: MutableList<ThreadFeedItem>, prepend: Boolean) {
         item.approval?.approvalId?.let { apprId ->
+            if (!target.makeRoomFor(item, prepend) { it.approval?.approvalId == apprId }) return
             val idx = target.indexOfFirst { it.approval?.approvalId == apprId || it.approvesSameAs(item) }
             if (idx >= 0) {
                 val existing = target[idx]
@@ -353,6 +367,7 @@ internal object LiveGoatCoreClientFeedParser {
             }
         }
         item.ask?.askId?.let { askId ->
+            if (!target.makeRoomFor(item, prepend) { it.ask?.askId == askId }) return
             val idx = target.indexOfFirst { it.ask?.askId == askId || it.asksSameAs(item) }
             if (idx >= 0) {
                 val existing = target[idx]
@@ -555,6 +570,7 @@ internal object LiveGoatCoreClientFeedParser {
                         approval = InlineApprovalPayload(
                             approvalId = reqId, title = summary.ifEmpty { "Approval requested" }, command = cmd,
                             riskLabel = providerReqKind.ifEmpty { "Review required" }, decisionState = InlineDecisionState.PENDING,
+                            requestKind = if (reqKind == "signin") "sign-in" else "permission",
                             request = obj.openedApproval(reqId), itemId = obj.optNonNullString("itemId").trim().ifEmpty { null },
                         ),
                         runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,

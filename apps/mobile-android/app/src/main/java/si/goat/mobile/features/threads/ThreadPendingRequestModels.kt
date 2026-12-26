@@ -37,6 +37,8 @@ data class PendingApproval(
     val isTextCut: Boolean = false,
     /** One blocked call of a script (`codeCellApproval`), which can only be allowed once. */
     val isSingleCall: Boolean = false,
+    /** Which call of the script that is, and with what. */
+    val codeCell: CodeCellApproval? = null,
 ) {
     /** The computer still has all of the text (`get_turn_item`). */
     val canLoadWhole: Boolean get() = isItemMissing || isItemShortened

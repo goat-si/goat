@@ -574,7 +574,129 @@ class ApprovalFullTextTest {
         }
     }
 
+    /** The computer names an item for every sign-in and never writes one (engine_events.rs). It must not wait for it. */
+    private val signIn = line(5, "request.opened").put("runId", "run-1").put("requestId", "req-s").put("itemId", "signin:req-s").put("kind", "signin").put("summary", "Claude needs a sign-in")
+
+    @Test
+    fun aSignInDoesNotWaitForAnItem() {
+        page(signIn)
+        card(client()) {
+            assertTrue("${texts()}", settleUntil { has("Continue") })
+            assertTrue("${texts()}", has("Sign-in required") && has("Cancel") && !has(CUT) && !has(LOAD) && !has("Decline"))
+            click("Continue")
+            assertEquals("req-s" to "accept", answers().single().let { it.getString("requestId") to it.getString("outcome") })
+        }
+    }
+
+    @Test
+    fun aSignInInTheBotChatDoesNotWaitForAnItem() {
+        page(signIn)
+        botChat {
+            assertTrue("${texts()}", settleUntil { has("Continue") })
+            assertTrue("${texts()}", has("Cancel") && !has(CUT) && !has(LOAD))
+        }
+    }
+
+    /** Outside a turn the request has a made-up item id and the item in itself (steer.rs). */
+    @Test
+    fun aRequestOutsideATurnBringsItsItem() {
+        page(request(5).put("itemId", "session-request:req-1").put("item", item(1).getJSONObject("item")).apply { remove("runId") })
+        card(client()) { assertWhole(); assertFalse("${texts()}", has(CUT)) }
+    }
+
+    /** Without a turn the computer takes the newest item of that id, which can be the one of another request. */
+    @Test
+    fun aRequestOutsideATurnLoadsOnlyItsOwnItem() {
+        page(request(5).apply { remove("runId") })
+        turnItem = item(1).getJSONObject("item").put("requestId", "codex:9")
+        card(client()) {
+            assertNothingToAllow()
+            click(LOAD)
+            assertTrue("${texts()}", settleUntil { has("The whole request could not be loaded. Open it on your computer.") })
+            assertNothingToAllow()
+            turnItem = item(1).getJSONObject("item").put("requestId", "req-1")
+            click(LOAD)
+            assertWhole()
+            assertFalse(JSONObject(bridge.sentRpcs.last { it.method == "get_turn_item" }.paramsJson).has("runId"))
+        }
+    }
+
+    /** A gate of the computer inside a script (grants.rs): the text says that one call is asked for, and only codeCellApproval which one. */
+    private fun scriptCall(arguments: String): JSONObject {
+        val reason = "The agent wants to write. Approve: this exact single call only. Decline: not in this run."
+        return line(5, "request.opened").put("runId", "run-1").put("requestId", "grant_1").put("kind", "approval").put("summary", "Allow this agent to write?").put("context", reason)
+            .put("codeCellApproval", JSONObject().put("cellId", "c1").put("blockedStep", 1).put("blockedPath", "github.create_issue").put("blockedLine", 7).put("blockedArgsSummary", arguments))
+            .put(
+                "item",
+                JSONObject().put("id", "grant_1").put("type", "approval_request").put("requestKind", "permission").put("prompt", "Allow this agent to write?").put("reason", reason)
+                    .put("options", JSONArray(listOf("accept" to "Approve", "decline" to "Decline").map { (decision, label) -> JSONObject().put("decision", decision).put("label", label) })),
+            )
+    }
+
+    private fun Beta25TestScreen.assertCall(arguments: String, isCut: Boolean) {
+        assertTrue("${texts()}", settleUntil { has("github.create_issue") })
+        assertTrue("${texts()}", texts().containsAll(listOf("Blocked call, line 7", arguments, "Approve", "Decline")))
+        assertEquals("${texts()}", isCut, has(ARGUMENTS_CUT))
+        assertFalse("${texts()}", has(CUT))
+    }
+
+    @Test
+    fun theCallOfAScriptIsShownWithItsArguments() {
+        for ((arguments, isCut) in listOf("title: Bug" to false, "title: Bug, body: The build… (truncated)" to true, "title: Bug, body: The build... (truncated)" to true)) {
+            ThreadLogFactsStore.clearAllForTests()
+            pages.clear()
+            page(scriptCall(arguments))
+            card(client()) { assertCall(arguments, isCut) }
+            ThreadLogFactsStore.clearAllForTests()
+            botChat { assertCall(arguments, isCut) }
+        }
+    }
+
+    /** The computer can use the id of a request again. Its turn and its item then tell the two apart. */
+    private val older = arrayOf(item(1, prompt = "git push --force"), request(2, prompt = "git push --force"))
+    private val olderAnswer = line(3, "request.resolved").put("requestId", "req-1").put("outcome", "accept")
+    private fun Beta25TestScreen.assertOnlyTheNewer() {
+        assertWhole()
+        assertFalse("${texts()}", texts().any { "git push" in it })
+    }
+
+    @Test
+    fun aNewerRequestWithTheSameIdTakesThePlaceOfTheOlder() {
+        for (answered in listOf(false, true)) {
+            val before = if (answered) older + olderAnswer else older
+            ThreadLogFactsStore.clearAllForTests()
+            pages.clear()
+            page(*before)
+            val client = client()
+            live(item(6, run = "run-2"), request(7, run = "run-2"))
+            card(client) { assertOnlyTheNewer() }
+            ThreadLogFactsStore.clearAllForTests()
+            pages.clear()
+            page(*before, item(6, run = "run-2"), request(7, run = "run-2"))
+            card(client()) { assertOnlyTheNewer() }
+        }
+    }
+
+    @Test
+    fun aCheckpointWithTheSameIdTakesThePlaceOfTheOlder() {
+        page(*older)
+        val client = client()
+        val open = request(7, run = "run-2").put("item", item(6, run = "run-2").getJSONObject("item"))
+        live(line(9, "checkpoint").put("fold", JSONObject().put("openRequests", JSONArray().put(open))))
+        card(client) { assertOnlyTheNewer() }
+    }
+
+    @Test
+    fun aFreshPageTakesNoTextFromAnOlderRequestWithTheSameId() {
+        fun parsed(vararg lines: JSONObject) = LiveGoatCoreClientFeedParser.parseThreadPage(JSONObject().put("threadId", "thr-1").put("lines", JSONArray(lines.toList())).put("hasMore", true).toString())
+        val shown = parsed(*older).items
+        val fresh = parsed(request(7, run = "run-2"))
+        val approval = ThreadPageMerge.items(fresh, shown, fresh.items.mapTo(HashSet()) { it.id }, "thr-1") { false }.mapNotNull { it.approval }.single()
+        assertEquals(command.take(200).trim() to true, approval.request?.detail to approval.request?.isTextCut)
+    }
+
     private companion object {
+        const val ARGUMENTS_CUT = "The arguments are cut short. The call may hold more than what is shown here."
         const val CUT = "This text may be incomplete. You can approve it once the whole request is shown."
         const val LOAD = "Load the whole request"
     }

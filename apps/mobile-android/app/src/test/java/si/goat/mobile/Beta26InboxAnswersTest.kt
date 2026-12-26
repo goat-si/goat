@@ -293,6 +293,31 @@ class Beta26InboxAnswersTest {
         assertTrue("rm -r build" in "${pc.item().detail} ${pc.item().approvalReason}")
     }
 
+    /** The computer names an item for a sign-in that it never writes. */
+    @Test
+    fun a3_aSignInDoesNotWaitForItsItem() = runTest {
+        val pc = opened(
+            "signin", "Claude needs a sign-in",
+            line(5, "request.opened") { put("requestId", "sig-1").put("itemId", "signin:sig-1").put("kind", "signin").put("runId", "run-1").put("summary", "Claude needs a sign-in") },
+        )
+        assertEquals("sig-1" to InboxResponseCapability.LIVE, pc.item().requestId to pc.item().responseCapability)
+        assertTrue("${pc.item().handoffActions}", InboxHandoffAction.COMPLETED in pc.item().handoffActions)
+        assertFalse(pc.item().isTextCut)
+    }
+
+    /** The computer can use an id again. The list of a checkpoint then stands for the newer request. */
+    @Test
+    fun a3_theOpenListReplacesAnOlderRequestWithTheSameId() {
+        fun asked(run: String, text: String, seq: Long) = line(seq, "request.opened") { put("requestId", "req-1").put("kind", "approval").put("runId", run).put("itemId", "item-1").put("summary", text) }
+        fun known() = DirectInboxUniFfi.openRequests(ThreadLogNotes.openRequestLines("thr-r")).single().texts.first()
+        ThreadLogNotes.record("thr-r", listOf(asked("run-1", "Push", 2)))
+        assertEquals("Push", known())
+        ThreadLogNotes.recordFold("thr-r", JSONObject().put("openRequests", JSONArray().put(asked("run-2", "List the files", 7))), 9)
+        assertEquals("List the files", known())
+        ThreadLogNotes.record("thr-r", listOf(asked("run-1", "Push", 2)))
+        assertEquals("an older page changes nothing", "List the files", known())
+    }
+
     @Test
     fun a3_anApprovalWithAContextAndNoItemCannotBeAllowed() = runTest {
         val pc = opened(

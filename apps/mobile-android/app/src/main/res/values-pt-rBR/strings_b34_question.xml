@@ -9,4 +9,5 @@
     <string name="b34_approval_cut">Este texto pode estar incompleto. Você poderá aprovar quando a solicitação inteira for exibida.</string>
     <string name="b34_approval_load">Carregar a solicitação inteira</string>
     <string name="b34_approval_load_failed">Não foi possível carregar a solicitação completa. Abra-a no computador.</string>
+    <string name="b34_cell_arguments_cut">Os argumentos estão cortados. A chamada pode conter mais do que aparece aqui.</string>
 </resources>

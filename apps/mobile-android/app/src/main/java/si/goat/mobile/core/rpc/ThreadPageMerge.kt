@@ -4,6 +4,7 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.isAnotherRequestThan
 import si.goat.mobile.features.threads.joinedRequest
 
 /** Puts a fresh newest page over the rows a thread already shows, when the two touch. */
@@ -21,7 +22,7 @@ internal object ThreadPageMerge {
         val oldest = page.oldestSeq ?: page.minSeq
         val newer = rest.filter { row -> row.seq?.takeIf { it > 0L }?.let { it > page.maxSeq } ?: stays(row) }
         val older = rest.filter { row -> (row.seq ?: 0L) in 1L until oldest }
-        val rows = withoutCopies(newer + withKnownText(page.items, shown) + older).toMutableList()
+        val rows = withoutCopies(newer + withKnownText(page.items, shown) + older).withoutAskedAnew(threadId).toMutableList()
         // An older request can be answered on the new page.
         ThreadLogFactsStore.outcomesFor(threadId).resolutions.forEach { LiveGoatCoreClientFeedParser.applyRequestResolution(it, rows) }
         return rows
@@ -30,10 +31,11 @@ internal object ThreadPageMerge {
     /** A page can begin between the item of an approval and its request. The text that a row showed already stays. */
     private fun withKnownText(page: List<ThreadFeedItem>, shown: List<ThreadFeedItem>): List<ThreadFeedItem> {
         if (page.none { it.approval?.request?.canLoadWhole == true }) return page
-        val known = shown.mapNotNull { it.approval }.filter { it.request?.canLoadWhole == false }.associateBy { it.approvalId }
+        val known = shown.filter { it.approval?.request?.canLoadWhole == false }.associateBy { it.approval?.approvalId }
         return page.map { row ->
             val approval = row.approval?.takeIf { it.request?.canLoadWhole == true } ?: return@map row
-            known[approval.approvalId]?.let { row.copy(approval = approval.copy(request = approval.joinedRequest(it))) } ?: row
+            val text = known[approval.approvalId]?.takeUnless { it.isAnotherRequestThan(row) }?.approval ?: return@map row
+            row.copy(approval = approval.copy(request = approval.joinedRequest(text)))
         }
     }
 

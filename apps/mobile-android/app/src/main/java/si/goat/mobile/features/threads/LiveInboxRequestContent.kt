@@ -63,6 +63,7 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
                 detail = body.detail, approvalReason = reason, approvalOptions = body.offered().answerable(facts),
                 approvalAppName = body.computerUseApp?.let { "Computer use: ${it}" } ?: body.appName?.ifBlank { null } ?: card.approvalAppName,
                 approvalRequestKind = InboxApprovalRequestKind.valueOf(body.kind.name),
+                codeCell = line.codeCellApproval(),
                 isTextCut = isApprovalTextCut(
                     line.raw("summary"), line.raw("context"), item?.raw("prompt").orEmpty(), item?.raw("reason").orEmpty(),
                     isItemMissing = item == null && line.text("itemId").isNotEmpty(),

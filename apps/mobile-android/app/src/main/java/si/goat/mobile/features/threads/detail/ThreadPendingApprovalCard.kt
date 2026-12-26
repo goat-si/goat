@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.runtime.remember
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -152,7 +151,7 @@ internal fun ThreadPendingApprovalCard(
                 approval.detail?.takeIf { it.isNotBlank() }?.let { detail ->
                     SelectionContainer { Text(detail, style = PendingBodyStyle, color = colors.foregroundMuted) }
                 }
-                remember(approval.requestId) { CodeCellApprovals.of(approval.requestId) }?.let { ThreadCodeCellApprovalDetails(it) }
+                approval.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
                 approval.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = PendingNoteStyle, color = colors.warning) }
                 if (!canRespond) {
                     Text(
@@ -163,6 +162,7 @@ internal fun ThreadPendingApprovalCard(
                 }
                 warning?.let { Text(it, style = PendingNoteStyle, color = colors.warning) }
             }
+            if (approval.codeCell?.isArgumentsCut == true && !closed) CutArgumentsNote()
             if (approval.isTextCut && !closed) CutApprovalNote(approval.requestId, onLoadWhole.takeIf { approval.canLoadWhole })
             if (closed) {
                 Column(

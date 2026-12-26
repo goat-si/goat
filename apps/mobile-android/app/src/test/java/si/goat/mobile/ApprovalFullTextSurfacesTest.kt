@@ -185,6 +185,29 @@ class ApprovalFullTextSurfacesTest {
         try { screen.settle(); screen.verify() } finally { screen.close() }
     }
 
+    /** The list never says that a script waits, or for which call. The open card reads the thread, and until then nothing can be allowed. */
+    @Test
+    fun theInboxShowsTheCallOfAScript() = runTest {
+        val asked = "Allow this agent to write?"
+        val reason = "The agent wants to write. Approve: this exact single call only. Decline: not in this run."
+        val (pc, item) = listed(asked, context = reason)
+        assertNull("Allow in a notification", item.notificationRequestKind())
+        assertEquals(listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
+        pc.pages["thr-w"] = Beta26Computer.page(
+            "thr-w",
+            JSONObject().put("type", "request.opened").put("seq", 5).put("at", Beta26Computer.AT).put("requestId", "req-1").put("runId", "run-1").put("kind", "approval")
+                .put("summary", asked).put("context", reason)
+                .put("codeCellApproval", JSONObject().put("blockedPath", "github.create_issue").put("blockedLine", 7).put("blockedArgsSummary", "title: Bug… (truncated)"))
+                .put("item", JSONObject().put("id", "req-1").put("type", "approval_request").put("requestKind", "permission").put("prompt", asked).put("reason", reason)),
+        )
+        card(pc, focus = true) {
+            assertTrue("${texts()}", settleUntil { pc.pump(); has("github.create_issue") })
+            assertTrue("${texts()}", texts().containsAll(listOf("Blocked call, line 7", "title: Bug… (truncated)", ARGUMENTS_CUT)))
+            assertTrue("the person can still allow it: ${texts()}", has("Allow once") && !has(CUT))
+        }
+        workerCard(pc.client.inboxQueue.value.items.single()) { assertTrue("${texts()}", has("github.create_issue") && has(ARGUMENTS_CUT) && has("Allow once")) }
+    }
+
     @Test
     fun aWholeContextInTheListCanBeAllowed() = runTest {
         val marked = command.take(165).trimEnd() + "…"
@@ -247,6 +270,7 @@ class ApprovalFullTextSurfacesTest {
     }
 
     private companion object {
+        const val ARGUMENTS_CUT = "The arguments are cut short. The call may hold more than what is shown here."
         val ANY_ANSWER = listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("acceptForSession", "Allow session"), InboxApprovalOption("decline", "Decline"))
         const val CUT = "This text may be incomplete. You can approve it once the whole request is shown."
     }

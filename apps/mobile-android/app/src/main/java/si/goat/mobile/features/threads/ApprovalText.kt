@@ -13,6 +13,9 @@ private const val CONTEXT_MAX_CHARS = 4_000
 private const val MARKED_CONTEXT_MIN_CHARS = 2_000
 private const val MARK = "…"
 
+/** What an approval is called that waits for a sign-in. The cards know it by this name. */
+internal const val SIGN_IN_NAME = "Sign in"
+
 /** Text for an approval that names nothing itself. */
 internal const val APPROVAL_WITHOUT_TEXT = "Approval requested"
 
@@ -96,11 +99,15 @@ internal fun JSONObject.openedApproval(id: String): PendingApproval {
     // What an agent asks stands in the summary, and the context explains it. A newer computer puts all of a long summary in front of that.
     val asked = if (item == null && context.isNotEmpty()) askedBeside(summary, rawContext) else null
     val command = prompt.takeIf { it.isNotEmpty() && context.isNotEmpty() && it !in context }
-    val namesItem = words("itemId").isNotBlank()
+    // The computer names an item for every sign-in and never writes one (engine_events.rs, "signin:<request id>").
+    val isSignIn = words("kind").trim().equals("signin", ignoreCase = true)
+    val namesItem = !isSignIn && words("itemId").isNotBlank()
     return details.copy(
+        appName = if (isSignIn) SIGN_IN_NAME else details.appName,
         reason = listOfNotNull(details.reason ?: asked, command).distinct().joinToString("\n\n").ifEmpty { null },
         computerUseApp = details.computerUseApp ?: optJSONObject("computerUseApp")?.words("app")?.trim()?.ifEmpty { null },
         isSingleCall = details.isSingleCall || optJSONObject("codeCellApproval") != null,
+        codeCell = codeCellApproval(),
         isItemMissing = item == null && namesItem,
         isItemShortened = namesItem && (hasLogGap(rawPrompt) || hasLogGap(rawReason)),
         hasOwnText = context.isNotEmpty(),
@@ -119,6 +126,7 @@ internal fun PendingApproval.withItem(item: PendingApproval): PendingApproval {
         reason = listOf(item.reason, itemText).filter { !it.isNullOrBlank() && it != shown }.distinct().joinToString("\n\n").ifEmpty { null },
         responseCapability = if (responseCapability == RequestResponseCapability.LIVE) item.responseCapability else responseCapability,
         computerUseApp = computerUseApp ?: item.computerUseApp, isSingleCall = isSingleCall || item.isSingleCall,
+        codeCell = codeCell ?: item.codeCell,
         isItemMissing = false, isItemShortened = item.isItemShortened, hasOwnText = hasOwnText, isContextCut = isContextCut,
         isSummaryCut = isSummaryCut, isTextCut = isContextCut || item.isTextCut || itemText == null && isSummaryCut,
     )

@@ -160,7 +160,7 @@ internal class BotTypedChatApprovalSender(
         val current = LiveGoatCoreClientProjections.parseThreadPage(page).items
             .firstOrNull { it.approval?.approvalId == shown.requestId }?.approval
             ?.let(LiveGoatBotFullSupport::mapApprovalPayload)
-        if (current == null || current.appName != shown.appName || current.detail != shown.detail) return refuse(cardChanged(), onError)
+        if (current == null || current.appName != shown.appName || current.detail != shown.detail || current.codeCell != shown.codeCell) return refuse(cardChanged(), onError)
         val binding = BotChatApprovalCodec.binding(opened) ?: return refuse(tapTheCard(), onError)
         if (word == ChatApprovalWord.ACCEPT) {
             if (shown.isTextCut || current.isTextCut) return refuse(tapTheCard(), onError)

@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.features.threads.detail.CutArgumentsNote
+import si.goat.mobile.features.threads.detail.ThreadCodeCellApprovalDetails
 import si.goat.mobile.features.threads.responseCapability
 import si.goat.mobile.features.bots.string
 import si.goat.mobile.features.secrets.InboxSecretRequest
@@ -61,6 +63,8 @@ fun InboxRequestBody(
                     if (expanded) Text(tr.phrase(inboxFullAccessExplanation(reason)), style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted)
                 }
+                item.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
+                if (item.codeCell?.isArgumentsCut == true) CutArgumentsNote()
                 if (item.isTextCut) Text(stringResource(R.string.b34_approval_cut), style = MaterialTheme.typography.bodySmall, color = colors.attention)
                 val capability = item.isApprovalLive(grouped = !focus)
                 val options = if (focus) inboxFocusApprovalOptions(item) else item.groupedApprovalOptions

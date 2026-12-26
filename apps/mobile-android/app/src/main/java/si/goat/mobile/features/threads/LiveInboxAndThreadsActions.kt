@@ -27,6 +27,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.LoggedRequest
 import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.core.rpc.optNullableString
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
@@ -85,7 +86,7 @@ internal class LiveInboxAndThreadsActions(
         openedHandoffs: Map<String, OpenedHandoff>,
         cards: Map<String, InboxCard>,
         access: ThreadHostAccessSnapshot,
-        namingAnItem: Set<Pair<String, String>>,
+        logged: Map<Pair<String, String>, LoggedRequest>,
     ): InboxQueueSnapshot {
         if (snap.inboxItems.isEmpty()) return InboxQueueSnapshot(items = emptyList(), isLoading = snap.isLoading)
         val hostsById = snap.hosts.associateBy { it.id }
@@ -155,7 +156,10 @@ internal class LiveInboxAndThreadsActions(
             val phase = card?.track?.phase ?: InboxPhase.READY
             val rawThreadId = row?.threadId?.ifBlank { null } ?: parsed.threadId.ifBlank { item.threadId }
             // The computer did not find the item. Its row looks like an agent's own approval, which has none, and only the thread tells the two apart.
-            val isItemMissing = kind == InboxQueueKind.APPROVAL && meta?.isItemListed == false && (rawThreadId to row?.requestId.orEmpty()) in namingAnItem
+            val known = if (kind == InboxQueueKind.APPROVAL) logged[rawThreadId to row?.requestId.orEmpty()] else null
+            val isItemMissing = meta?.isItemListed == false && known?.lacksItem == true
+            // One call of a script may wait here. Only the thread says which one, and an open card reads it.
+            val isCallUnknown = meta?.isSingleCall == true && known == null
             InboxQueueItem(
                 id = item.id,
                 kind = kind,
@@ -170,7 +174,8 @@ internal class LiveInboxAndThreadsActions(
                 routing = meta?.routing ?: InboxRouting(),
                 approvalOptions = row?.let { meta?.approvalOptions?.answerable(it.facts) },
                 approvalReason = meta?.approvalReason,
-                isTextCut = meta?.isTextCut == true || isItemMissing,
+                isTextCut = meta?.isTextCut == true || isItemMissing || isCallUnknown,
+                codeCell = known?.codeCell,
                 approvalRequestKind = meta?.approvalRequestKind,
                 questions = meta?.questions.orEmpty(),
                 routedToAgent = row?.routedToParent == true,
@@ -211,17 +216,17 @@ internal class LiveInboxAndThreadsActions(
         openedSecretIds,
         openedHandoffsById,
         cards.cards,
-        combine(ThreadHostAccessStore.snapshot, ThreadLogNotes.version.map { ThreadLogNotes.requestsNamingAnItem() }.distinctUntilChanged()) { access, naming -> access to naming },
-    ) { snap, openedSecrets, openedHandoffs, cards, (access, namingAnItem) ->
+        combine(ThreadHostAccessStore.snapshot, ThreadLogNotes.version.map { ThreadLogNotes.loggedRequests() }.distinctUntilChanged()) { access, logged -> access to logged },
+    ) { snap, openedSecrets, openedHandoffs, cards, (access, logged) ->
         val liveIds = snap.inboxItems.mapTo(HashSet(snap.inboxItems.size * 2)) { it.id }
         if (openedHandoffs.keys.any { it !in liveIds }) {
             openedHandoffsById.update { it.filterKeys { id -> id in liveIds } }
         }
-        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds }, cards, access, namingAnItem)
+        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds }, cards, access, logged)
     }.stateInWhileSubscribedOnDemand(runtime.scope, InboxQueueSnapshot()) {
         buildInboxQueueSnapshot(
             runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffsById.value, cards.cards.value, ThreadHostAccessStore.snapshot.value,
-            ThreadLogNotes.requestsNamingAnItem(),
+            ThreadLogNotes.loggedRequests(),
         )
     }
 

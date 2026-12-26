@@ -25,6 +25,7 @@ import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.core.rpc.withoutAskedAnew
 import si.goat.mobile.core.rpc.withoutRows
 
 /**
@@ -205,7 +206,7 @@ internal class LiveGoatBotThreadPages(
             val olderRows = if (keepsOlder) LiveGoatBotPageMerge.olderRows(page, base.items) else emptyList()
             val rows = LiveGoatBotFrameBuilders.mergeThreadPageWithSessionCleared(
                 base.items, page.items, lines, cachedMarkers, nowMs, newerRows, olderRows,
-            ).toMutableList()
+            ).withoutAskedAnew(rawTid).toMutableList()
             // The page can ask again what was answered while it was on its way.
             ThreadLogFactsStore.outcomesFor(rawTid).resolutions.forEach { LiveGoatCoreClientProjections.applyRequestResolution(it, rows) }
             base.copy(

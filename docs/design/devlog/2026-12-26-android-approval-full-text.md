@@ -100,3 +100,28 @@ client, because the shared core then reads the thread first.
 The approvals in `Beta21BotsWiringTest` named an item that never came, which no computer sends. They got it.
 
 NOT RUN: every Android test on this commit, and the emulator. The tests were not seen to fail before the change either.
+
+## Sign-ins, calls of a script, and ids that come again
+
+- The rule about a missing item holds for approvals and not for sign-ins. The computer names an item for every sign-in ("signin:<request id>",
+  `engine_events.rs`) and never writes one. A sign-in is parsed by `openedApproval` too, so the rule of the section above had taken "Continue" away
+  in the thread and the bot chat. Both offer "Continue" and "Cancel" now, in place of "Allow once" and "Decline".
+- A request outside a turn brings its item in itself, and that is used. When it has to be loaded, the item must name the request, as on the web.
+- A blocked call of a script (`codeCellApproval`) shows the call, its line, its arguments and what the script did before on every card. Until now
+  only the card of a thread did. When the computer cut the arguments, a line beside the answers says so. They can still be allowed, until the
+  computer sends them whole.
+- The list of the Inbox does not have `codeCellApproval`. The text of every such request says "this exact single call only", which some requests
+  outside a script say as well. For those the phone offers no Allow until it knows the line of the request. An open card of the Inbox reads the thread
+  for it. The card of a worker does not, and has the way into the worker.
+- The call was kept by the id of the request alone. It belongs to the request itself now.
+
+The computer can use the id of a request again. Turn and item then tell the two apart (`isAnotherRequest`):
+
+- The newer request takes the place of the older one in the rows of a thread and a bot chat, live and on a page.
+- An answer that is older than the request does not close it.
+- The list of a checkpoint replaces an older line in `ThreadLogNotes`, which the Inbox reads, and the row of the older request goes.
+- A fresh page takes over loaded text only from the same request. So does an item that was read while the request changed.
+
+Limit: a request without a turn and without an item cannot be told apart from an older one with its id.
+
+NOT RUN: every Android test on this commit, and the emulator.

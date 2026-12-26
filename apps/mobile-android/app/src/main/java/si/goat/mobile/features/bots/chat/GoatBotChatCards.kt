@@ -26,6 +26,8 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.threads.ThreadRequestCalls
 import si.goat.mobile.features.threads.detail.CutApprovalNote
+import si.goat.mobile.features.threads.detail.CutArgumentsNote
+import si.goat.mobile.features.threads.detail.ThreadCodeCellApprovalDetails
 
 @Composable
 internal fun GoatBotApprovalCard(
@@ -65,6 +67,7 @@ internal fun GoatBotApprovalCard(
                 color = colors.foregroundMuted,
             )
         }
+        request.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
         if (closed) {
             Text(
                 text = GoatBotApprovalCopy.CLOSED_TITLE,
@@ -84,6 +87,7 @@ internal fun GoatBotApprovalCard(
                     color = colors.foregroundMuted,
                 )
             }
+            if (request.codeCell?.isArgumentsCut == true) CutArgumentsNote()
             if (request.isTextCut) {
                 val host = LocalRichContentScope.current?.host as? ThreadRequestCalls
                 CutApprovalNote(

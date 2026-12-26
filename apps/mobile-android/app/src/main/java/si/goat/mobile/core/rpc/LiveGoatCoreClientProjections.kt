@@ -341,6 +341,7 @@ internal object LiveGoatCoreClientProjections {
             approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt") ?: askedInTheTitle(obj).takeIf { kind == InboxItemKind.APPROVAL },
             isTextCut = kind == InboxItemKind.APPROVAL && isListedTextCut(obj, approvalObj),
             isItemListed = approvalObj != null,
+            isSingleCall = kind == InboxItemKind.APPROVAL && SINGLE_CALL in summary,
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),
@@ -348,6 +349,9 @@ internal object LiveGoatCoreClientProjections {
             remoteMachineName = remoteMachineName,
         )
     }
+
+    /** Every gate of the computer writes this for a call that is approved alone, inside a script or not (gate.rs, grants.rs, cua desk/open.rs). */
+    private const val SINGLE_CALL = "this exact single call only"
 
     /** What is asked, when the text of the card is only its explanation. */
     private fun askedInTheTitle(obj: JSONObject): String? {

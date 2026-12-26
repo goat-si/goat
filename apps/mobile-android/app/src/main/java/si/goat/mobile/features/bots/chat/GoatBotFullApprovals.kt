@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.CodeCellApproval
+
 enum class GoatBotApprovalKind(val title: String) {
     COMMAND("Run a command"),
     FILE_READ("Read a file"),
@@ -36,6 +38,8 @@ data class GoatBotApprovalRequest(
     val isTextCut: Boolean = false,
     /** The rest can be read from the computer. */
     val canLoadWhole: Boolean = false,
+    /** The call of a script that waits, when it is one. */
+    val codeCell: CodeCellApproval? = null,
 ) {
     val presentation: GoatBotApprovalPresentation
         get() = GoatBotApprovalOptions.presentation(this)

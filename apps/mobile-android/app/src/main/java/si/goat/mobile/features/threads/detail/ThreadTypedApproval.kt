@@ -8,6 +8,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.bots.work.BotChatApprovalCodec
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.PendingApproval
+import si.goat.mobile.features.threads.codeCellApproval
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 
 /** What became of a "yes" or "no" typed over an open approval. */
@@ -57,6 +58,7 @@ internal object ThreadTypedApproval {
 
     /** The card draws the request's own text or, for an engine's request, the one of its item. */
     private fun isWhatIsShown(shown: PendingApproval, opened: JSONObject, page: String): Boolean {
+        if (opened.codeCellApproval() != shown.codeCell) return false
         val item = opened.optJSONObject("item")
         val parsed = LiveGoatCoreClientProjections.parseThreadPage(page).items.firstOrNull { it.approval?.approvalId == shown.requestId }?.approval
         val texts = listOf(opened.optString("context"), opened.optString("summary"), item?.optString("prompt"), item?.optString("detail"), parsed?.request?.detail, parsed?.command)

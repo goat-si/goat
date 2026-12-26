@@ -29,6 +29,8 @@ internal data class InboxResolutionMeta(
     val approvalRequestKind: InboxApprovalRequestKind? = null, val approvalReason: String? = null, val isTextCut: Boolean = false, val routing: InboxRouting = InboxRouting(),
     /** The list has the item of the approval. Without it nothing in the list says whether the request names one. */
     val isItemListed: Boolean = true,
+    /** Its text says that one call is approved. That can be a call of a script, and the list never says which. */
+    val isSingleCall: Boolean = false,
     val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP, val handoffLocation: String? = null,
     val secretKind: InboxSecretKind = InboxSecretKind.SECRET, val secretPlaceholder: String? = null, val secretPendingHandoff: Boolean = false,
     val remoteMachineNodeId: String? = null, val remoteMachineName: String? = null,

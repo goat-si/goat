@@ -32,7 +32,7 @@ fun resolveApprovalPresentation(approval: PendingApproval): ApprovalPresentation
             approval.computerUseApp, "Computer use approval",
             if (approval.isSingleCall) listOf(once, decline) else listOf(once, alwaysThisSession, decline),
         )
-        name == "Sign in" -> ApprovalPresentation(
+        name == SIGN_IN_NAME -> ApprovalPresentation(
             "Sign in", "Sign-in required",
             listOf(
                 option(ProviderApprovalDecision.ACCEPT, "Continue"), option(ProviderApprovalDecision.CANCEL, "Cancel"),

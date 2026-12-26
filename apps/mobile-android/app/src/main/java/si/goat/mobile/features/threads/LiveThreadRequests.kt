@@ -27,6 +27,18 @@ internal fun InlineAskPayload.asRequest() = PendingUserInput(
     itemOnlyId = itemOnlyId,
 )
 
+/** The id of a request can come again. Then its turn or its item is another one. What one side does not say decides nothing. */
+internal fun isAnotherRequest(runId: String?, itemId: String?, otherRunId: String?, otherItemId: String?): Boolean {
+    if (!runId.isNullOrEmpty() && !otherRunId.isNullOrEmpty() && runId != otherRunId) return true
+    val item = itemId?.removeSuffix("@$runId").orEmpty()
+    val other = otherItemId?.removeSuffix("@$otherRunId").orEmpty()
+    return item.isNotEmpty() && other.isNotEmpty() && item != other
+}
+
+internal val ThreadFeedItem.requestItemId: String? get() = approval?.itemId ?: ask?.itemId
+
+internal fun ThreadFeedItem.isAnotherRequestThan(other: ThreadFeedItem): Boolean = isAnotherRequest(runId, requestItemId, other.runId, other.requestItemId)
+
 /** What answers this option: its value, and its label only without one. As in the Inbox. */
 internal fun UserInputOption.answerValue(): String = InboxQuestionOption(label, value).answerValue()
 

@@ -9,4 +9,5 @@
     <string name="b34_approval_cut">Возможно, текст показан не полностью. Одобрить можно будет, когда запрос отобразится целиком.</string>
     <string name="b34_approval_load">Загрузить запрос целиком</string>
     <string name="b34_approval_load_failed">Не удалось загрузить запрос полностью. Откройте его на компьютере.</string>
+    <string name="b34_cell_arguments_cut">Аргументы показаны не полностью. Вызов может содержать больше, чем видно здесь.</string>
 </resources>

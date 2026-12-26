@@ -50,6 +50,8 @@ import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.threads.contextHasAll
+import si.goat.mobile.features.threads.detail.CutArgumentsNote
+import si.goat.mobile.features.threads.detail.ThreadCodeCellApprovalDetails
 import si.goat.mobile.features.threads.mayBeCutSummary
 import si.goat.mobile.features.threads.withoutAllowing
 
@@ -220,6 +222,8 @@ private fun ChildApprovalCard(approval: BotChildApproval, answers: ChildApproval
         listOfNotNull(item.detail, item.approvalReason).map { it.trim() }.filter { it.isNotEmpty() && it != item.title }.distinct().forEach {
             Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
+        item.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
+        if (item.codeCell?.isArgumentsCut == true) CutArgumentsNote()
         if (item.isTextCut) {
             Text(stringResource(if (promptWasCut(item.detail)) R.string.b22_bot_prompt_cut else R.string.b34_approval_cut), style = MaterialTheme.typography.bodySmall, color = colors.warning)
         }

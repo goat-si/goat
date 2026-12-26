@@ -238,6 +238,7 @@ private fun InboxQueueItem.toPendingApproval(ref: InboxRequestRef): PendingAppro
         detail = detail,
         reason = approvalReason?.takeIf { it != detail },
         isTextCut = isTextCut,
+        codeCell = codeCell,
     )
     val offered = approvalOptions?.mapNotNull { option ->
         decisionOf(option.decision)?.let { ProviderApprovalOption(it, option.label, option.warning) }
