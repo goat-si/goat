@@ -68,11 +68,13 @@ object ThreadFeedSourceResolver {
             val ask = item.ask
             if (item.approval != null) continue
             if (ask != null) {
-                val answer = ask.shownAnswer()?.text ?: continue
+                val answer = ask.shownAnswer()?.text
+                if (answer == null && ask.closing == null) continue
                 entries.add(ThreadFeedSourceEntry.Activity(ThreadFeedActivity(
                     id = item.id, createdAt = at, runId = item.runId,
                     kind = ThreadFeedItemKind.USER_INPUT_REQUEST, lifecycle = ThreadFeedLifecycle.COMPLETED,
-                    label = "Answered questions", questionAnswer = answer, detail = ask.question,
+                    label = if (ask.closing != null) ask.question else "Answered questions",
+                    questionAnswer = answer, questionClosing = ask.closing, detail = ask.question,
                 )))
                 continue
             }

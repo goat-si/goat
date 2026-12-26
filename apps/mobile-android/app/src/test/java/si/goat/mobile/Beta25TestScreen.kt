@@ -105,6 +105,7 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label }
 
     fun states(): List<String> = nodes().mapNotNull { it.config.getOrNull(SemanticsProperties.StateDescription) }
+    fun spoken(): List<String> = nodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
     fun texts(): List<String> = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }
 
     /** The size of the control named [label], in dp. */

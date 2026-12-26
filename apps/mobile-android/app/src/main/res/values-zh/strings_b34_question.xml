@@ -9,4 +9,6 @@
     <string name="b34_decision_answered">已回答</string>
     <string name="b34_decision_answered_words">已回答 · %1$s</string>
     <string name="b34_decision_closed">问题已关闭</string>
+    <string name="b34_question_dismissed">已忽略</string>
+    <string name="b34_question_declined">已拒绝</string>
 </resources>

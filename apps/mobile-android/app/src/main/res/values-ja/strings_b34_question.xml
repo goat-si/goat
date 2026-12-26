@@ -9,4 +9,6 @@
     <string name="b34_decision_answered">回答済み</string>
     <string name="b34_decision_answered_words">回答済み · %1$s</string>
     <string name="b34_decision_closed">質問は終了しました</string>
+    <string name="b34_question_dismissed">回答せずに終了</string>
+    <string name="b34_question_declined">拒否済み</string>
 </resources>

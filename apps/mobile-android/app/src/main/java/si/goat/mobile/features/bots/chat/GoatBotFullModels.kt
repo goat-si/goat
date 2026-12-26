@@ -13,6 +13,7 @@ import si.goat.mobile.features.bots.GoatBotHostLink
 import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.QuestionClosing
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderReference
 import si.goat.mobile.features.threads.find.ConversationFindEntry
@@ -149,13 +150,13 @@ sealed interface GoatBotEntry {
         /** The turn and the item of a question that was here before its request. The request brings a new [id], and what was chosen has to stay. */
         val questionKey: String? = null,
         /** Closed without an answer. */
-        val isWithdrawn: Boolean = false,
+        val closing: QuestionClosing? = null,
         val failure: GoatBotFailure? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
         override val rowKey: String get() = questionKey ?: id
         val isQuestionOpen: Boolean
-            get() = isQuestion && !isWithdrawn && answerIndex == null && answeredText.isNullOrBlank()
+            get() = isQuestion && closing == null && answerIndex == null && answeredText.isNullOrBlank()
         val isQuestion: Boolean get() = options.isNotEmpty() || form != null
     }
 

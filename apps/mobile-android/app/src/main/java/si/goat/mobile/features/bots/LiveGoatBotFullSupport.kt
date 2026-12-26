@@ -326,7 +326,7 @@ internal object LiveGoatBotFullSupport {
                                 questionId = ask?.questionId,
                                 answeredText = answer?.text?.takeIf { answer.row == null },
                                 isOwnAnswer = answer?.isOwnWords != false,
-                                isWithdrawn = ask?.isWithdrawn == true,
+                                closing = ask?.closing,
                                 allowsOwnAnswer = request?.questions?.first()?.allowCustomAnswer != false,
                                 isAwaited = request?.responseCapability != RequestResponseCapability.NOT_RESUMABLE,
                                 isRequestHere = request?.isItemOnly != true,

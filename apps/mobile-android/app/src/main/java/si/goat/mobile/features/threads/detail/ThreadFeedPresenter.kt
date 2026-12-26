@@ -86,7 +86,7 @@ object ThreadFeedPresenter {
                 entry.message.item.kind == ThreadMessageKind.USER
             val matchesRun = run == activeRun && (activeRun != null || source.runlessWorkActive)
             val outside = entry is ThreadFeedGroupedEntry.Group && entry.group.activities.any { activity ->
-                activity.isProminent || activity.questionAnswer != null ||
+                activity.isProminent || activity.isQuestionRecord ||
                     activity.kind in OUTSIDE_WORKING_KINDS || activity.subagent?.status?.isActive == true
             }
             if (isPrompt && matchesRun) workingReady = true

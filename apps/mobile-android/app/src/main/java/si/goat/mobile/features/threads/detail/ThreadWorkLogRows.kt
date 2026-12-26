@@ -153,6 +153,7 @@ internal fun ThreadWorkActivityRow(
     val copy = threadCopy()
     val label = when {
         screenRun != null -> screenStepLabel(screenRun, hostLabel)
+        activity.questionClosing != null -> "${stringResource(activity.questionClosing.word)} · $hostLabel"
         activity.kind == ThreadFeedItemKind.REASONING || activity.isUsageLimit -> copy.phrase(hostLabel)
         else -> hostLabel
     }

@@ -70,6 +70,8 @@ data class ThreadFeedActivity(
     val isProminentItem: Boolean = false,
     val isUsageLimit: Boolean = false,
     val questionAnswer: String? = null,
+    /** How a question was closed that nobody answered. [label] is then the question. */
+    val questionClosing: QuestionClosing? = null,
     val inlineAppItemId: String? = null,
     val inlineAppRevision: String? = null,
     val subagent: ThreadFeedSubagent? = null,
@@ -82,6 +84,8 @@ data class ThreadFeedActivity(
     val wasInterrupted: Boolean = false,
 ) {
     val isSevereProviderError get() = kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED
+    /** The record of a question. It is never folded away. */
+    val isQuestionRecord get() = questionAnswer != null || questionClosing != null
     val isProminent get() = isProminentItem || isSevereProviderError
     val outcome: ThreadFeedActivityOutcome? get() = when {
         kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED ->

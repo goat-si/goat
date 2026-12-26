@@ -21,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,7 +33,13 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.ThreadFeedSourceEntry
+import si.goat.mobile.features.settings.SettingsToolCallVisibility
+import si.goat.mobile.features.threads.ThreadFeedItemKind
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
+import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.ThreadToolCallVisibility
+import si.goat.mobile.features.threads.detail.ThreadWorkActivityRow
+import si.goat.mobile.features.threads.detail.ThreadWorkGlyph
 import si.goat.mobile.features.threads.openQuestions
 
 /** What an answer of the thread card is on its way to the computer. An engine takes a list only from a question that takes several. */
@@ -55,13 +62,13 @@ class ThreadAnswerWireTest {
         page.put(line(3, "request.opened").put("requestId", "ask").put("kind", "decision").put("summary", "Ship it?").put("options", options))
     }
 
-    private fun client(): LiveGoatCoreClient {
+    private fun client(open: Int = 1): LiveGoatCoreClient {
         bridge.rpcResponder = { rpc -> true to if (rpc.method == "read_page") JSONObject().put("lines", page).put("hasMore", false).toString() else "{}" }
         val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
         bridge.emitInboundFrame("env-1", "sock-1", JSONObject().put("type", "phone_hello").put("environmentId", "env-1").toString())
         client.observeThread(thread)
         repeat(20) { ShadowLooper.idleMainLooper() }
-        assertEquals("the question is loaded", 1, client.observeThread(thread).value?.openQuestions()?.size)
+        assertEquals("the question is loaded", open, client.observeThread(thread).value?.openQuestions()?.size)
         return client
     }
 
@@ -151,6 +158,49 @@ class ThreadAnswerWireTest {
     fun aRequestClosedByTheComputerIsNoAnswer() {
         asks(question("track", options("Beta" to "b")))
         assertNull(answeredLine(client()) { put("outcome", "cancel").put("text", "the run ended") })
+    }
+
+    /** The line of a closed question, as it is read and spoken. */
+    private fun LiveGoatCoreClient.assertLine(line: String) {
+        val activity = ThreadFeedSourceResolver.resolve(observeThread(thread).value!!).entries
+            .filterIsInstance<ThreadFeedSourceEntry.Activity>().map { it.activity }.singleOrNull { it.kind == ThreadFeedItemKind.USER_INPUT_REQUEST }
+        assertNotNull("the thread has a line for it", activity)
+        assertTrue(SettingsToolCallVisibility.entries.all { ThreadToolCallVisibility.shows(activity!!, it) })
+        val screen = Beta25TestScreen {
+            GoatNativeTheme { ThreadWorkActivityRow(activity!!, ThreadWorkGlyph.entries.first(), expanded = false, live = false, copied = false, onTap = null, onLongPress = {}) }
+        }
+        try {
+            screen.settle()
+            assertTrue("${screen.texts()}", line in screen.texts())
+            assertTrue("${screen.spoken()}", line in screen.spoken())
+        } finally { screen.close() }
+    }
+
+    private fun threadSays(word: String, outcome: String, text: String? = null) {
+        asks(question("track", options("Beta" to "b")))
+        val resolution = line(4, "request.resolved").put("requestId", "ask").put("outcome", outcome).putOpt("text", text)
+        val client = client()
+        bridge.emitInboundFrame("env-1", "sock-1", JSONObject().put("type", "thread_event_batch").put("threadId", "thr-1").put("lines", JSONArray().put(resolution)).toString())
+        repeat(20) { ShadowLooper.idleMainLooper() }
+        client.assertLine("$word · Which?")
+        page.put(resolution)
+        ThreadLogFactsStore.clearAllForTests()
+        client(open = 0).assertLine("$word · Which?")
+    }
+
+    @Test fun theThreadSaysExpired() = threadSays("Expired", "expired")
+    @Test fun theThreadSaysWithdrawn() = threadSays("Withdrawn", "withdrawn")
+    @Test fun theThreadSaysDismissed() = threadSays("Dismissed", "cancel")
+    @Test fun theThreadSaysDeclined() = threadSays("Declined", "decline")
+    @Test fun theThreadSaysClosedWhenTheRunEnded() = threadSays("Question closed", "cancel", "the run ended")
+    @Test fun theThreadSaysClosedForAnUnknownOutcome() = threadSays("Question closed", "superseded")
+
+    @Test
+    fun aQuestionDismissedHereSaysSoAtOnce() {
+        asks(question("track", options("Beta" to "b")))
+        val client = client()
+        assertEquals(CoreActionResult.Accepted, runBlocking { client.dismissInlineAsk(thread, "ask") })
+        client.assertLine("Dismissed · Which?")
     }
 
     @Test

@@ -42,7 +42,7 @@ internal fun InlineAskPayload.optionAt(index: Int): UserInputOption? {
  * else gave another one first, and null when the log has none.
  */
 internal fun ThreadDetailSnapshot?.isMyAnswerInLog(requestId: String, params: JSONObject): Boolean? {
-    val logged = this?.items.orEmpty().firstOrNull { it.ask?.askId == requestId && it.ask.selectedAnswer != null && !it.ask.isWithdrawn }?.ask ?: return null
+    val logged = this?.items.orEmpty().firstOrNull { it.ask?.askId == requestId && it.ask.selectedAnswer != null && it.ask.closing == null }?.ask ?: return null
     val outcome = params.optString("outcome")
     if (outcome != "answered" && outcome != "decided") return false
     return logged.copy(selectedAnswer = LiveGoatCoreClientFeedParser.formatResolvedAnswer(params, outcome, logged)).shownAnswer() == logged.shownAnswer()
@@ -56,7 +56,7 @@ internal data class ShownAnswer(val text: String, val row: Int?, val isOwnWords:
 
 /** The log keeps the values. An answer is matched by value first, then by label, so the value decides between two equal labels. */
 internal fun InlineAskPayload.shownAnswer(): ShownAnswer? {
-    val answer = selectedAnswer?.trim()?.takeIf { !isWithdrawn } ?: return null
+    val answer = selectedAnswer?.trim()?.takeIf { closing == null } ?: return null
     if (questions.size <= 1) {
         val rows = options.indices.map { optionAt(it) }
         val row = rows.indexOfFirst { it?.value?.trim() == answer }.takeIf { it >= 0 }

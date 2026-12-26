@@ -41,6 +41,8 @@ class BotDecisionNoteTest {
 
     @After fun tearDown() = scope.cancel()
 
+    private val CLOSED_WORDS = setOf("Expired", "Withdrawn", "Dismissed", "Declined", "Question closed")
+
     private fun line(type: String) = JSONObject().put("v", 1).put("seq", ++seq).put("at", "2026-12-22T00:%02d:00Z".format(seq)).put("type", type)
     private fun option(label: String, value: String) = JSONObject().put("label", label).put("description", label).put("value", value)
     private fun question(id: String, text: String, vararg options: JSONObject) =
@@ -132,7 +134,7 @@ class BotDecisionNoteTest {
         asks(track)
         resolved("cancel")
         told(withdrawn)
-        chat { assertNoEnvelope(); assertNoLine(); assertLine("Withdrawn") }
+        chat { assertNoEnvelope(); assertNoLine(); assertLine("Dismissed") }
     }
 
     @Test
@@ -146,13 +148,41 @@ class BotDecisionNoteTest {
         asks(track)
         resolved("expired")
         told(expired)
-        chat { assertNoEnvelope(); assertNoLine(); assertLine("Withdrawn") }
+        chat { assertNoEnvelope(); assertNoLine(); assertLine("Expired") }
     }
 
     @Test
     fun withoutItsQuestionAnExpiredOneIsClosed() {
         told(expired)
         chat { assertNoEnvelope(); assertLine("Question closed") }
+    }
+
+    /** The chat is opened after the question was closed. BotQuestionAnswerTest has the same while it is open. */
+    private fun cardSays(word: String, outcome: String, text: String? = null) {
+        asks(track)
+        resolved(outcome) { putOpt("text", text) }
+        chat {
+            assertLine(word)
+            assertEquals("${texts()}", listOf(word), texts().filter { it in CLOSED_WORDS })
+            assertFalse("${texts()}", texts().any { it == text } || has("You answered: $word") || has("Send answer"))
+        }
+    }
+
+    @Test fun nobodyAnsweredInTime() = cardSays("Expired", "expired")
+    @Test fun theAgentTookTheQuestionBack() = cardSays("Withdrawn", "withdrawn")
+    @Test fun thePersonDismissedTheQuestion() = cardSays("Dismissed", "cancel")
+    @Test fun cancelledIsTheSameAsCancel() = cardSays("Dismissed", "cancelled")
+    @Test fun dismissedIsTheSameAsCancel() = cardSays("Dismissed", "dismissed")
+    @Test fun thePersonDeclinedTheQuestion() = cardSays("Declined", "decline")
+    @Test fun theRunEndedBeforeAnAnswer() = cardSays("Question closed", "cancel", "the run ended")
+    @Test fun anOutcomeThisAppDoesNotKnowIsClosed() = cardSays("Question closed", "superseded", "by a newer question")
+
+    @Test
+    @Config(qualifiers = "ko-w411dp-h891dp-xhdpi")
+    fun theCardSaysItInTheLanguageOfThePhone() {
+        asks(track)
+        resolved("expired")
+        chat { assertLine("만료됨") }
     }
 
     /** The card has no place for the reason, so the line stays. */

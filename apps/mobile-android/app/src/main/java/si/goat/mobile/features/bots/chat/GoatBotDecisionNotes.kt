@@ -44,7 +44,7 @@ internal object GoatBotDecisionNotes {
         val trimmed = text.trim().replace("\r\n", "\n")
         val note = if (trimmed.startsWith("Decision ")) trimmed else ThreadInternalDeliveryClassifier.stripEnvelope(trimmed).body.trim()
         fun askOf(itemId: String) = asks.firstOrNull { itemId.trim().endsWith(":" + it.askId) }
-        CLOSED.find(note)?.let { return if (askOf(it.groupValues[1])?.isWithdrawn == true) null else GoatBotDecisionNote.Closed }
+        CLOSED.find(note)?.let { return if (askOf(it.groupValues[1])?.closing != null) null else GoatBotDecisionNote.Closed }
 
         val full = ANSWERED.find(note) ?: return GoatBotDecisionNote.Answered(line(told(ANSWERED_SHORT.find(note)?.groupValues?.get(1).orEmpty(), byAgent = true), null, byAgent = true))
         val (itemId, answer, by) = full.destructured
@@ -81,7 +81,7 @@ internal object GoatBotDecisionNotes {
 
     private fun InlineAskPayload.shows(told: Told): Boolean {
         val here = shownAnswer()?.text ?: return false
-        val there = copy(selectedAnswer = told.answers.filter { it != NO_ANSWER }.joinToString(", "), isWithdrawn = false).shownAnswer()?.text ?: return false
+        val there = copy(selectedAnswer = told.answers.filter { it != NO_ANSWER }.joinToString(", "), closing = null).shownAnswer()?.text ?: return false
         return here.replace(SPACES, " ").trim() == there.replace(SPACES, " ").trim()
     }
 
@@ -89,7 +89,7 @@ internal object GoatBotDecisionNotes {
     private fun InlineAskPayload.label(answer: String, index: Int): String {
         val question = questions.getOrNull(index)
         val one = if (question == null) this else copy(questions = listOf(question), options = question.options.map { it.label })
-        return one.copy(selectedAnswer = answer, isWithdrawn = false).shownAnswer()?.text ?: answer
+        return one.copy(selectedAnswer = answer, closing = null).shownAnswer()?.text ?: answer
     }
 
     private fun line(told: Told, ask: InlineAskPayload?, byAgent: Boolean): String {

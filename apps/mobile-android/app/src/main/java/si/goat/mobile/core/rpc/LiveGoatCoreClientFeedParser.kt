@@ -6,6 +6,7 @@ import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.InlineApprovalPayload
 import si.goat.mobile.features.threads.InlineAskPayload
 import si.goat.mobile.features.threads.InlineDecisionState
+import si.goat.mobile.features.threads.QuestionClosing
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -258,15 +259,14 @@ internal object LiveGoatCoreClientFeedParser {
             }
             if (existing.ask?.askId == reqId) {
                 // A text that comes with such an outcome says why it was closed. Nobody answered it.
-                val isWithdrawn = outcome in WITHDRAWN_OUTCOMES
-                val answer = if (isWithdrawn) DISMISSED else formatResolvedAnswer(obj, outcome, existing.ask)
-                if (answer != null) target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = answer, isWithdrawn = isWithdrawn))
+                val closing = QuestionClosing.of(outcome, obj.optNonNullString("text"))
+                val answer = if (closing != null) DISMISSED else formatResolvedAnswer(obj, outcome, existing.ask)
+                if (answer != null) target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = answer, closing = closing))
             }
         }
     }
 
     const val DISMISSED = "Dismissed"
-    private val WITHDRAWN_OUTCOMES = setOf("cancel", "cancelled", "withdrawn", "expired", "dismissed")
 
     fun formatResolvedAnswer(obj: JSONObject, outcome: String, ask: InlineAskPayload? = null): String? {
         obj.optJSONObject("answers")?.takeIf { it.length() > 0 }?.let { answersObj ->
@@ -292,7 +292,6 @@ internal object LiveGoatCoreClientFeedParser {
         }
         obj.optNonNullString("text").trim().takeIf(String::isNotEmpty)?.let { return it }
         return when (outcome) {
-            in WITHDRAWN_OUTCOMES -> DISMISSED
             "saved" -> "Saved"
             "resend" -> "Resent"
             "dropped" -> "Dropped"
@@ -358,7 +357,7 @@ internal object LiveGoatCoreClientFeedParser {
                     question = if (nextAsk.question.length > (existingAsk?.question?.length ?: 0) && nextAsk.question != "Input requested") nextAsk.question else existingAsk?.question ?: nextAsk.question,
                     options = if (nextAsk.options.size >= (existingAsk?.options?.size ?: 0)) nextAsk.options else existingAsk?.options.orEmpty(),
                     selectedAnswer = nextAsk.selectedAnswer ?: existingAsk?.selectedAnswer,
-                    isWithdrawn = if (nextAsk.selectedAnswer != null) nextAsk.isWithdrawn else existingAsk?.isWithdrawn == true,
+                    closing = if (nextAsk.selectedAnswer != null) nextAsk.closing else existingAsk?.closing,
                     questionId = nextAsk.questionId.takeIf { it.isNotBlank() && it != askId && it != requestId } ?: existingAsk?.questionId ?: askId,
                     allowCustomAnswer = (existingAsk?.takeIf { it.questions.isNotEmpty() || nextAsk.questions.isEmpty() } ?: nextAsk).allowCustomAnswer,
                     dismissible = (existingAsk?.dismissible == true) || nextAsk.dismissible,

@@ -9,4 +9,6 @@
     <string name="b34_decision_answered">답변함</string>
     <string name="b34_decision_answered_words">답변함 · %1$s</string>
     <string name="b34_decision_closed">질문 종료됨</string>
+    <string name="b34_question_dismissed">답하지 않고 닫음</string>
+    <string name="b34_question_declined">거절함</string>
 </resources>

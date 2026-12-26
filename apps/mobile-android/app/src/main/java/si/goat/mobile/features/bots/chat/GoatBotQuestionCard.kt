@@ -81,8 +81,8 @@ internal fun GoatBotQuestionCard(
     val choices = stringResource(R.string.b34_question_choices)
 
     GoatBotInsetCard(modifier = if (open) Modifier.semantics { contentDescription = choices } else Modifier) {
-        if (entry.isWithdrawn) {
-            WithdrawnRow()
+        if (entry.closing != null) {
+            ClosedRow(stringResource(entry.closing.word))
         } else if (answerIndex != null && picked != null) {
             AnsweredRow(GoatBotQuestionCopy.choiceLetter(answerIndex), picked, sendingLabel.takeIf { isSending })
         } else if (customAnswered != null) {
@@ -135,9 +135,9 @@ internal fun GoatBotQuestionCard(
 }
 
 @Composable
-private fun WithdrawnRow() {
+private fun ClosedRow(word: String) {
     Row(Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.review_decisions_status_withdrawn), style = MaterialTheme.typography.bodyLarge, color = GoatTheme.colors.foregroundMuted)
+        Text(word, style = MaterialTheme.typography.bodyLarge, color = GoatTheme.colors.foregroundMuted)
     }
 }
 

@@ -113,7 +113,7 @@ fun deriveRunFolds(
         val terminalId = terminals[runId]
         val context = mutableSetOf<String>()
         entries.forEachIndexed { index, entry ->
-            if (entry.group?.activities?.none { it.questionAnswer != null } != false) return@forEachIndexed
+            if (entry.group?.activities?.none { it.isQuestionRecord } != false) return@forEachIndexed
             val start = group.steers.lastOrNull { it.first <= index }?.first ?: 0
             for (previous in index - 1 downTo start) {
                 val candidate = entries[previous]
@@ -128,7 +128,7 @@ fun deriveRunFolds(
                 (message.phase == null && !message.item.isStreaming &&
                     message.lifecycle == ThreadFeedLifecycle.COMPLETED && isSubstantiveReply(message.item.body)))
             val prominent = entry.group?.activities?.any {
-                it.isProminent || it.questionAnswer != null || it.kind == ThreadFeedItemKind.NOTIFICATION ||
+                it.isProminent || it.isQuestionRecord || it.kind == ThreadFeedItemKind.NOTIFICATION ||
                     it.kind == ThreadFeedItemKind.HANDOFF || it.subagent?.status?.isActive == true
             } == true
             entry.id != terminalId && !retained && entry.id !in context && entry.id != visibleCompaction && !prominent

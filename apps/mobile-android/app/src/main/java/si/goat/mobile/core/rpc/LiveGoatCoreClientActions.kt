@@ -39,6 +39,7 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.usage.UsageSnapshotData
 import si.goat.mobile.features.usage.UsageWindowRequest
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.threads.QuestionClosing
 
 /**
  * Path 4/5 composer, usage summary, Inbox & inline request resolution actions extracted from
@@ -127,7 +128,7 @@ internal class LiveGoatCoreClientActions(
         val result = settled(scoped.compositeId, params, resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params))
         if (result == CoreActionResult.Accepted) {
             updateThreadItems(scoped.compositeId) { item ->
-                if (item.ask?.askId == askId && item.ask.selectedAnswer == null) item.copy(ask = item.ask.copy(selectedAnswer = LiveGoatCoreClientFeedParser.DISMISSED, isWithdrawn = true)) else item
+                if (item.ask?.askId == askId && item.ask.selectedAnswer == null) item.copy(ask = item.ask.copy(selectedAnswer = LiveGoatCoreClientFeedParser.DISMISSED, closing = QuestionClosing.DISMISSED)) else item
             }
         }
         return result

@@ -9,4 +9,6 @@
     <string name="b34_decision_answered">Resposta enviada</string>
     <string name="b34_decision_answered_words">Resposta enviada · %1$s</string>
     <string name="b34_decision_closed">Pergunta encerrada</string>
+    <string name="b34_question_dismissed">Dispensada</string>
+    <string name="b34_question_declined">Recusada</string>
 </resources>

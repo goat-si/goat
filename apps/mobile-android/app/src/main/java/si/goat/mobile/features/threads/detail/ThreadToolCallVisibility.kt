@@ -40,7 +40,7 @@ internal object ThreadToolCallVisibility {
     }
 
     fun shows(activity: ThreadFeedActivity, visibility: SettingsToolCallVisibility): Boolean {
-        val keptAlways = activity.isProminent || activity.questionAnswer != null || activity.inlineAppItemId != null ||
+        val keptAlways = activity.isProminent || activity.isQuestionRecord || activity.inlineAppItemId != null ||
             activity.outcome == ThreadFeedActivityOutcome.FAILURE || ThreadHtmlRenderDetector.detect(activity) != null
         if (keptAlways) return true
         return when (visibility) {

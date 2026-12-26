@@ -9,4 +9,6 @@
     <string name="b34_decision_answered">Ответ отправлен</string>
     <string name="b34_decision_answered_words">Ответ отправлен · %1$s</string>
     <string name="b34_decision_closed">Вопрос закрыт</string>
+    <string name="b34_question_dismissed">Закрыто без ответа</string>
+    <string name="b34_question_declined">Отклонено</string>
 </resources>

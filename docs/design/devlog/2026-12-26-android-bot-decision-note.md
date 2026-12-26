@@ -14,8 +14,7 @@ of the option.
 |---|---|---|
 | Answered with an option, own words or a form | The card alone | "Answered · <answer>" |
 | Answered by an agent with a reason | The card, and "Answered · <label> · <reason>" | "Answered · <answer> · <reason>" |
-| Withdrawn | The card alone ("Withdrawn") | "Question closed" |
-| Expired | The card alone when it shows the question as closed | "Question closed" |
+| Closed without an answer | The card alone, with the word for how it was closed | "Question closed" |
 
 - `GoatBotDecisionNotes` reads the note. With the question known it splits the answers by the words of the questions, and shows labels for values.
 - The card and the note are compared. The note is left out only when the card shows the same answer.
@@ -33,6 +32,27 @@ of the option.
   the text alone (`GoatBotPageProjection+Helpers.swift`), so by reading it hides such a text from a person too. Not changed here.
 - The reason for a decision with options is not in the note of the computer, so neither the web nor Android shows it.
 
+## How a question was closed
+
+The card said "Withdrawn" for every question that nobody answered. `QuestionClosing` now keeps how it ended. The card in the bot chat and
+the line in a thread show the same word, and TalkBack reads it.
+
+| Outcome in the log | Word | Web, for a question |
+|---|---|---|
+| `expired` | Expired | Closed |
+| `withdrawn` | Withdrawn | Closed |
+| `cancel` without a text, `cancelled`, `dismissed` | Dismissed | Dismissed for `cancel` |
+| `cancel` with a text of the computer, such as "the run ended" | Question closed | Dismissed |
+| `decline` | Declined | Declined |
+| Any other | Question closed | Closed |
+
+- The web has "expired" and "withdrawn" for secrets and handoffs (`projectThread.ts`), and not for questions (`askAnswer.ts`).
+- The computer closes a question with `cancel` too, when a run ends, an engine closes it or after a restart. It writes the reason as text. The
+  person did not dismiss it then, so the card does not say so.
+- A thread showed nothing for a question without an answer. It has a line now, for example "Expired · Which track?".
+- A question with an outcome that the app did not know stayed open, with its buttons. It is closed now.
+- The history of the Inbox takes its word from the computer, which calls a dismissed question withdrawn. Not changed here.
+
 ## Settings
 
 The filter button and its two submenu rows had English names for TalkBack in every language. The translations existed and were not used.
@@ -43,7 +63,9 @@ The filter button and its two submenu rows had English names for TalkBack in eve
   Of the first 16, 15 failed before the change. The other one guards a person's own copy. The 17th, an expired question whose card is in the chat,
   came later and fails when the rule for closed questions is taken out. `SettingsScopeSpokenNameTest` failed before its change.
 - Full Android unit suite on 72871a1e981: 6669 tests, 0 failures, 31 skipped. That is 5942 in `testPreviewDebugUnitTest` (30 skipped) and 727 in
-  `testPreviewDebugComposeUnitTest` (1 skipped). After it came only this file and the 17th case, which was run with its class.
+  `testPreviewDebugComposeUnitTest` (1 skipped). What came later is not in that run. The 17th case was run with its class.
+- For how a question was closed: 21 tests failed first, on the card and in the thread, while it is open and after it is opened again. 786 tests of the
+  classes concerned were run. 783 passed together, and 3 of classes that need a JVM of their own passed alone. NOT RUN: the full suite and the emulator.
 - `pnpm check:parity` and `pnpm check:ratchets` pass.
 - Emulator with a scratch host, the same log before and after: an option with a value, and a withdrawn question, English light and Korean dark. With the
   new app also own words, a decision by option, and the name of the filter button in Korean.

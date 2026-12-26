@@ -47,7 +47,7 @@ fun groupAdjacentActivities(entries: List<ThreadFeedSourceEntry>): List<ThreadFe
                 if (item.kind == ThreadFeedItemKind.DYNAMIC_TOOL && item.runId != null &&
                     item.lifecycle in setOf(ThreadFeedLifecycle.IN_PROGRESS, ThreadFeedLifecycle.COMPLETED) &&
                     !item.indicatesFailure && item.delegatedChildId != null && children[item.runId]?.contains(item.delegatedChildId) == true) return@forEach
-                val standalone = item.questionAnswer != null || item.kind in setOf(ThreadFeedItemKind.COMPACTION, ThreadFeedItemKind.HANDOFF, ThreadFeedItemKind.NOTIFICATION) || item.isProminent
+                val standalone = item.isQuestionRecord || item.kind in setOf(ThreadFeedItemKind.COMPACTION, ThreadFeedItemKind.HANDOFF, ThreadFeedItemKind.NOTIFICATION) || item.isProminent
                 val first = open.firstOrNull()
                 if (first != null && (standalone || first.runId != item.runId ||
                     (first.kind == ThreadFeedItemKind.SUBAGENT) != (item.kind == ThreadFeedItemKind.SUBAGENT) ||

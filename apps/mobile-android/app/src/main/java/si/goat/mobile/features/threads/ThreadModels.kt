@@ -117,8 +117,8 @@ data class InlineAskPayload(
     val question: String,
     val options: List<String>,
     val selectedAnswer: String? = null,
-    /** The question was closed without an answer. [selectedAnswer] then holds no words of the person. */
-    val isWithdrawn: Boolean = false,
+    /** How the question was closed without an answer. [selectedAnswer] then holds no words of the person. */
+    val closing: QuestionClosing? = null,
     val questionId: String = askId,
     val allowCustomAnswer: Boolean = true,
     val dismissible: Boolean = false,

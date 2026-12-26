@@ -207,7 +207,7 @@ class BotQuestionAnswerTest {
         chat {
             assertTrue(settleUntil { has("Beta") })
             resolved("ended") { put("outcome", "cancel").put("text", "the run ended") }
-            assertTrue("${texts()}", settleUntil { has("Withdrawn") })
+            assertTrue("${texts()}", settleUntil { has("Question closed") })
             assertFalse(has("the run ended"))
             assertFalse(has("You answered: the run ended"))
         }
@@ -420,6 +420,20 @@ class BotQuestionAnswerTest {
             assertFalse(has(send))
         }
     }
+
+    private fun closesWhileOpen(word: String, outcome: String) {
+        asks("open-$outcome", question("track", "Which track?", option("Beta")))
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            resolved("open-$outcome") { put("outcome", outcome) }
+            assertTrue("${texts()}", settleUntil { has(word) })
+            assertFalse(has(send) || has(submitForm) || has("You answered: $word"))
+        }
+    }
+
+    @Test fun anOpenQuestionExpires() = closesWhileOpen("Expired", "expired")
+    @Test fun anOpenQuestionIsDismissedOnAnotherDevice() = closesWhileOpen("Dismissed", "cancel")
+    @Test fun anOpenQuestionEndsInAWayThisAppDoesNotKnow() = closesWhileOpen("Question closed", "superseded")
 
     private fun asksInSummary(id: String) {
         page.put(line(3, "request.opened").put("requestId", id).put("kind", "question").put("origin", "agent").put("summary", "What should it be called?"))
