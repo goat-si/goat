@@ -15,6 +15,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.w3c.dom.Element
 import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.rpc.RpcUserCopy
 import si.goat.mobile.core.storage.BiometricApprovalAuthorizer
 import si.goat.mobile.core.storage.BiometricAuthorizationResult
@@ -55,6 +57,30 @@ class L10nAuditCopySourcesTest {
     fun aFailedSendNamesNoMethod() {
         val text = LiveGoatCoreClientRpc.formatUserFacingRpcTransportError(IllegalStateException("socket closed"), "git_push", Locale.US)
         assertFalse(text, "git_push" in text || "socket closed" in text)
+    }
+
+    /** Review round 1, P1: the log keeps the method and the class of a native error, never its message. */
+    @Test
+    fun aFailedSendLogsNoWordOfTheRequest() {
+        val bridge = object : FakeNativeClientBridge() {
+            override fun sendRpcRequest(
+                environmentId: String, method: String, paramsJson: String, socketId: String, attachmentEpoch: Long,
+                clientRequestId: String?, timeoutMs: Long?, sendViaPen: Boolean, nowMs: Long,
+            ): NativeRpcOutboundFrame = throw IllegalStateException("token=secret-123 in $paramsJson")
+        }
+        val attached = LiveGoatCoreClientRuntime.AttachedSocket("env-1", "sock-1", 1L)
+        val rpc = LiveGoatCoreClientRpc(bridge, { attached }, { 1_000L })
+        val logged = mutableListOf<String>()
+        GoatCoreLog.testSink = { _, line -> logged += line }
+        val failure = try {
+            runBlocking { rpc.performCanonicalRpc("env-1", "git_push", JSONObject().put("note", "private words"), "crq-2") }
+        } finally {
+            GoatCoreLog.testSink = null
+        }
+        assertTrue(failure is CoreValueResult.Failure)
+        assertTrue(logged.toString(), logged.any { "git_push" in it && "IllegalStateException" in it })
+        assertFalse(logged.toString(), logged.any { "secret-123" in it || "private words" in it })
+        assertFalse((failure as CoreValueResult.Failure).message, "secret-123" in failure.message)
     }
 
     @Test

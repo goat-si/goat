@@ -223,7 +223,7 @@ internal class LiveGoatCoreClientSurfaces :
             backend.setStickyModelSelection(selection)
             CoreActionResult.Accepted
         }.getOrElse { err ->
-            GoatCoreLog.w("composer drafts: could not set the sticky model selection", err)
+            GoatCoreLog.w("composer drafts: could not set the sticky model selection (" + err::class.java.name + ")")
             CoreActionResult.Rejected(RpcUserCopy.modelNotSaved())
         }
     }
@@ -234,7 +234,7 @@ internal class LiveGoatCoreClientSurfaces :
             backend.flushDrafts()
             CoreActionResult.Accepted
         }.getOrElse { err ->
-            GoatCoreLog.w("composer drafts: could not flush the drafts", err)
+            GoatCoreLog.w("composer drafts: could not flush the drafts (" + err::class.java.name + ")")
             CoreActionResult.Rejected(RpcUserCopy.draftsNotSaved())
         }
     }
@@ -527,7 +527,8 @@ internal class LiveGoatCoreClientSurfaces :
                     backend.clearDraft(parsed.environmentId, parsed.threadId, false, nowMs)
                 }
                 if (cleared.isFailure) {
-                    GoatCoreLog.w("composer drafts: could not clear a draft", cleared.exceptionOrNull())
+                    // Only the class: a draft error can quote what the person typed.
+                    GoatCoreLog.w("composer drafts: could not clear a draft (" + cleared.exceptionOrNull()?.let { it::class.java.name } + ")")
                     return CoreActionResult.Rejected(RpcUserCopy.draftNotDiscarded())
                 }
             }

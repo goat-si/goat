@@ -185,7 +185,8 @@ internal class LiveGoatCoreClientRpc(
                 clientRequestId = clientRequestId, timeoutMs = timeoutMs, sendViaPen = true, nowMs = clockMs(),
             )
         } catch (error: Throwable) {
-            GoatCoreLog.w("rpc $canonicalMethod could not be sent", error)
+            // Only the class: the message of a native error can quote the request.
+            GoatCoreLog.w("rpc $canonicalMethod could not be sent (" + error::class.java.name + ")")
             return null to CoreValueResult.Failure(formatUserFacingRpcTransportError(error, canonicalMethod), isUnavailable = true)
         }
         val reqId = outbound.requestId?.takeIf { it.isNotBlank() }

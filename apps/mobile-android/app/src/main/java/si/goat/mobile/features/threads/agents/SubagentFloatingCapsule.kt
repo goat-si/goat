@@ -173,7 +173,7 @@ fun SubagentFloatingCapsule(
         modifier = modifier,
     )
     state.stopAlert?.let { alert ->
-        AgentAlertDialog(alert.copy(title = stopCopy(alert.title), message = alert.message?.let(stopCopy)), viewModel::dismissStopMessage)
+        AgentAlertDialog(alert.copy(title = stopCopy(alert.title), message = alert.message?.let { localizedStopMessage(stopCopy, it) }), viewModel::dismissStopMessage)
     }
     state.pendingForceStopId?.let { runId ->
         AlertDialog(
@@ -211,3 +211,14 @@ fun SubagentFloatingCapsule(
         )
     }
 }
+
+/**
+ * The message of a failed Stop in the phone's language. Only the sentences [CapsuleStopPolicy.stopFailureSummary] writes
+ * itself are translated; a single failure is the computer's own reason and stays exactly as it came.
+ */
+internal fun localizedStopMessage(copy: (String) -> String, message: String): String =
+    if (message == STOP_TRY_AGAIN || message.startsWith(STOP_SUMMARY_PARTIAL) || message.startsWith(STOP_SUMMARY_NONE)) copy(message) else message
+
+private const val STOP_TRY_AGAIN = "Try again."
+private const val STOP_SUMMARY_PARTIAL = "Stopped "
+private const val STOP_SUMMARY_NONE = "Could not stop "
