@@ -275,7 +275,7 @@ class ArtifactsModelTest {
             artifactVersionSummaryLine(version = 2, versionCount = 3, latestVersion = 3, machineLabel = "Mac Studio", strings = strings),
         )
         assertEquals(
-            "Version 2 · patch · Dec 19",
+            "Version 2 · Edited · Dec 19",
             artifactVersionDetailLine(version(2, change = "patch"), strings, "Dec 19"),
         )
         assertEquals("Delete Design doc and its 3 versions?", artifactDeleteConfirmMessage("Design doc", 3, strings))

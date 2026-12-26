@@ -74,7 +74,8 @@ internal object GoatLinkMatcher {
                 val values = LinkedHashMap<String, String>(query)
                 values["environmentId"] = environmentId
                 values["artifactId"] = artifactId
-                values.putIfAbsent("machineLabel", query["machineLabel"]?.takeIf { it.isNotBlank() } ?: environmentId)
+                // Without a name in the link the viewer looks the machine up. Its id is no name to show.
+                if (values["machineLabel"].isNullOrBlank()) values.remove("machineLabel")
                 GoatRoute.ArtifactViewer(GoatRouteParams(values))
             }
             GoatRouteName.MediaStudio -> p["environmentId"]?.let { GoatRoute.MediaStudio(it) }

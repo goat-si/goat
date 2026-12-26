@@ -81,14 +81,18 @@ internal fun decodeReferenceChip(item: String): ReferenceChip =
 /** A thread chip's words. A message can hold any character, and one with the mark would read as an artifact's chip. */
 internal fun threadChipItem(label: String): String = label.replace("$ARTIFACT_CHIP_MARK", "")
 
-/** Appends an artifact's chip: its own title once this phone knows it, the link's [label] until then. */
+/**
+ * Appends an artifact's chip: its own title once this phone knows it, the link's [label] until then. With neither, the
+ * chip's label stays blank and the chip draws the localized word for an artifact: its id is no name to show.
+ */
 internal fun appendArtifactChip(builder: AnnotatedString.Builder, href: String, link: ArtifactLink, label: String) {
     val known = KnownArtifacts[link.artifactId]
-    val title = (known?.first ?: label).filterNot { it.isISOControl() }.ifBlank { link.artifactId }
+    val title = (known?.first ?: label).filterNot { it.isISOControl() }.trim()
     val item = listOf("", known?.second.orEmpty(), link.version?.toString().orEmpty(), title).joinToString("$ARTIFACT_CHIP_MARK")
     builder.pushStringAnnotation(LINK_TAG, href)
     builder.pushStringAnnotation(THREAD_CHIP_TAG, item)
-    builder.appendInlineContent(THREAD_CHIP_ID_PREFIX + item, title)
+    // An inline content's alternate text may not be empty; U+FFFD is its own default for no words.
+    builder.appendInlineContent(THREAD_CHIP_ID_PREFIX + item, title.ifEmpty { "\uFFFD" })
     builder.pop()
     builder.pop()
 }
