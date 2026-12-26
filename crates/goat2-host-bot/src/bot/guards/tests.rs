@@ -232,6 +232,8 @@ async fn child_fallback_retries_after_a_transient_append_failure() {
         &InputId::new("wake"),
         None,
     );
+    // No wake: the line is due at once, and its first write fails.
+    held_results::person_stopped(&host, &thread);
     let work = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let work = host

@@ -94,6 +94,7 @@ fn assert_short_lines(lines: &[UserNotified], workers: &[&ThreadId]) {
 async fn results_the_bot_holds_for_chained_work_never_reach_the_person_raw() {
     let t = setup_opts(fast).await;
     let (id, workers) = delegated(&t, &["OpenGame 이식", "논문 조사"]).await;
+    eventually("the first answer", || !results(&t, &id).is_empty()).await;
     let before = results(&t, &id).len();
     reports(&t, &id, &workers[0]).await;
     ends_turn(&t, &id, "NO_REPLY").await;
@@ -122,6 +123,7 @@ async fn results_the_bot_holds_for_chained_work_never_reach_the_person_raw() {
 async fn several_held_results_get_one_wake_and_one_answer() {
     let t = setup_opts(fast).await;
     let (id, workers) = delegated(&t, &["OpenGame 이식", "논문 조사"]).await;
+    eventually("the first answer", || !results(&t, &id).is_empty()).await;
     let before = results(&t, &id).len();
     for worker in &workers {
         reports(&t, &id, worker).await;
@@ -147,6 +149,7 @@ async fn several_held_results_get_one_wake_and_one_answer() {
 async fn a_wake_without_an_answer_leaves_one_short_line_for_each_result() {
     let t = setup_opts(fast).await;
     let (id, workers) = delegated(&t, &["OpenGame 이식", "논문 조사"]).await;
+    eventually("the first answer", || !results(&t, &id).is_empty()).await;
     let before = results(&t, &id).len();
     for worker in &workers {
         reports(&t, &id, worker).await;
@@ -208,7 +211,12 @@ async fn an_answer_to_a_message_in_between_does_not_swallow_a_held_result() {
     say(&t, &id, "between", "지금 몇 시야?").await;
     eventually("bot running", || running(&t, &id)).await;
     ends_turn(&t, &id, "세 시예요.").await;
-    assert_eq!(results(&t, &id).last().unwrap().text, "세 시예요.");
+    eventually("the answer", || {
+        results(&t, &id)
+            .last()
+            .is_some_and(|n| n.text == "세 시예요.")
+    })
+    .await;
     assert_eq!(held(&t.host, &id).len(), 1);
     // The next answer about its own work covers it.
     reports(&t, &id, &workers[1]).await;
@@ -220,6 +228,7 @@ async fn an_answer_to_a_message_in_between_does_not_swallow_a_held_result() {
 async fn a_restart_keeps_held_results() {
     let t = setup_opts(fast).await;
     let (id, workers) = delegated(&t, &["이식", "조사"]).await;
+    eventually("the first answer", || !results(&t, &id).is_empty()).await;
     let before = results(&t, &id).len();
     reports(&t, &id, &workers[0]).await;
     ends_turn(&t, &id, "NO_REPLY").await;
@@ -250,6 +259,7 @@ async fn a_restart_keeps_held_results() {
 async fn a_stop_tells_held_results_without_waking_the_bot() {
     let t = setup_opts(fast).await;
     let (id, workers) = delegated(&t, &["이식", "조사"]).await;
+    eventually("the first answer", || !results(&t, &id).is_empty()).await;
     let before = results(&t, &id).len();
     reports(&t, &id, &workers[0]).await;
     ends_turn(&t, &id, "NO_REPLY").await;
@@ -264,6 +274,7 @@ async fn a_stop_tells_held_results_without_waking_the_bot() {
 async fn an_engine_that_fails_on_the_report_leaves_the_line_alone() {
     let t = setup_opts(fast).await;
     let (id, workers) = delegated(&t, &["이식"]).await;
+    eventually("the first answer", || !results(&t, &id).is_empty()).await;
     let before = results(&t, &id).len();
     reports(&t, &id, &workers[0]).await;
     t.fake.crash(&id, "engine died");
