@@ -91,6 +91,16 @@ export function useWorkspaceBotManagement({
     selectedManagementKeyRef.current = selectedManagementKey;
     modeRef.current = mode;
   }, [rows, selectedBotId, selectedManagementKey, mode]);
+  const mainRowForScope = (machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((row) => row.role === "main" && rowMachineKey(row) === machineKey(machine));
+  const selectionCanFollowOperation = (key: string, operation: LifecycleOperation): boolean => {
+    if (!operation.shouldReturn || modeRef.current !== "bots") return false;
+    const mainRow = mainRowForScope(operation.machine);
+    const mainKey = mainRow ? managementKey(mainRow.botId, { nodeId: rowMachineKey(mainRow), name: rowMachineKey(mainRow) }) : null;
+    return mainKey !== null && (
+      selectedManagementKeyRef.current === key ||
+      selectedManagementKeyRef.current === mainKey || selectedManagementKeyRef.current === null
+    );
+  };
   useEffect(() => {
     for (const [key, target] of archiveTargets.current) {
       const operation = lifecycleOperations.current.get(key);
@@ -146,16 +156,6 @@ export function useWorkspaceBotManagement({
       settingsSearch: { botId: target.botId, ...(machineId ? { scopeMachine: machineId } : {}) },
       returnTo: state.mode === "bots" ? { botId: target.botId } : state.returnTo ?? null,
     }));
-  };
-  const mainRowForScope = (machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((row) => row.role === "main" && rowMachineKey(row) === machineKey(machine));
-  const selectionCanFollowOperation = (key: string, operation: LifecycleOperation): boolean => {
-    if (!operation.shouldReturn || modeRef.current !== "bots") return false;
-    const mainRow = mainRowForScope(operation.machine);
-    const mainKey = mainRow ? managementKey(mainRow.botId, { nodeId: rowMachineKey(mainRow), name: rowMachineKey(mainRow) }) : null;
-    return mainKey !== null && (
-      selectedManagementKeyRef.current === key ||
-      selectedManagementKeyRef.current === mainKey || selectedManagementKeyRef.current === null
-    );
   };
   const onDeleted = (deletedId: string, machine: MachineRef | null) => {
     const key = managementKey(deletedId, machine);
