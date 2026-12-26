@@ -187,6 +187,43 @@ pub fn words_without_questions(answers: &serde_json::Map<String, Value>) -> Opti
     (!words.is_empty()).then(|| words.join(", "))
 }
 
+const NOTE: &str = "\n- note: ";
+
+/// What an answerer added to an answer, on its own line.
+fn note_line(note: Option<&str>) -> String {
+    note.filter(|n| !n.trim().is_empty())
+        .map(|n| format!("{NOTE}{n}"))
+        .unwrap_or_default()
+}
+
+/// The words that answer a question without questions, and what the answerer added to them.
+pub fn words_with_note(words: &str, note: Option<&str>) -> String {
+    format!("{words}{}", note_line(note))
+}
+
+/// A recorded answer to a question without questions, for the history: the words and what was added,
+/// each once. The text holds both, or the same words when a phone sent them twice. In a log from
+/// before that, an agent's text is its reason alone.
+pub fn recorded_words(
+    answers: &serde_json::Map<String, Value>,
+    text: Option<&str>,
+) -> Option<String> {
+    let Some(words) = words_without_questions(answers) else {
+        return text.map(str::to_owned);
+    };
+    match text {
+        Some(text)
+            if text.trim() == words.trim()
+                || text
+                    .strip_prefix(words.as_str())
+                    .is_some_and(|rest| rest.starts_with(NOTE)) =>
+        {
+            Some(text.to_owned())
+        }
+        _ => Some(words_with_note(&words, text)),
+    }
+}
+
 /// The answer input's text: one line per question, in the order asked.
 pub fn answers_text(
     questions: &[UserInputQuestion],
@@ -203,9 +240,7 @@ pub fn answers_text(
             format!("\n- {}: {}", q.question, answer)
         })
         .collect();
-    if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
-        lines.push(format!("\n- note: {note}"));
-    }
+    lines.push(note_line(note));
     lines.concat()
 }
 
@@ -359,5 +394,27 @@ mod tests {
         ] {
             assert_eq!(words(empty), None);
         }
+    }
+
+    #[test]
+    fn a_recorded_answer_without_questions_shows_words_and_note_once() {
+        let answers = serde_json::json!({"name": ["Canary", "Nightly"]});
+        let recorded = |text| recorded_words(answers.as_object().unwrap(), text);
+        let both = words_with_note("Canary, Nightly", Some("Both are free"));
+        assert_eq!(both, "Canary, Nightly\n- note: Both are free");
+        assert_eq!(recorded(Some(&both)).as_deref(), Some(both.as_str()));
+        // An agent's answer in a log from before the note.
+        assert_eq!(
+            recorded(Some("Both are free")).as_deref(),
+            Some(both.as_str())
+        );
+        for same in [None, Some(" "), Some("Canary, Nightly")] {
+            assert_eq!(recorded(same).as_deref(), Some("Canary, Nightly"));
+        }
+        let none = serde_json::json!({"name": " "});
+        assert_eq!(
+            recorded_words(none.as_object().unwrap(), Some("Ask the person")).as_deref(),
+            Some("Ask the person")
+        );
     }
 }

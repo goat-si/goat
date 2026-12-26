@@ -3235,6 +3235,13 @@ async fn an_answer_to_a_question_without_questions_reaches_the_agent_as_words() 
             Some("  "),
             "Canary",
         ),
+        // Phones that send both send the same words: they are read once.
+        (
+            "both",
+            serde_json::json!({own_id: "Canary"}),
+            Some("Canary"),
+            "Canary",
+        ),
         // Text stays first.
         (
             "text",
@@ -3297,10 +3304,108 @@ async fn an_answer_to_a_question_without_questions_reaches_the_agent_as_words() 
         let card = t.host.store().card(&id).unwrap();
         let history = goat2_host::bot::decisions::closed(&t.host, &card).unwrap();
         let item = history.iter().find(|i| i.title == summary).unwrap();
-        // Released clients send the same words in both. Where they differ the history keeps the
-        // answers, as the clients' timelines do.
-        let shown = if key == "text" { "Canary" } else { words };
+        // No released client sends different words in the two. The history then keeps both.
+        let shown = if key == "text" {
+            "Canary\n- note: Canary, please"
+        } else {
+            words
+        };
         assert_eq!(item.answer.as_deref(), Some(shown), "{key}: the history");
+    }
+}
+
+/// A parent agent answers its worker's question that is only its summary with decision.answer. The
+/// worker, the thread log and the decision history get the answer, and the reason as a note.
+#[tokio::test]
+async fn a_parents_answer_to_a_question_without_questions_brings_the_words_and_the_reason() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pa-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Name the build").await;
+    let cases = [
+        // (key, answer, reason, what everybody reads)
+        (
+            "reason",
+            serde_json::json!({"name": "Canary"}),
+            "It is the first one",
+            "Canary\n- note: It is the first one",
+        ),
+        (
+            "several",
+            serde_json::json!({"name": ["Canary", "Nightly"]}),
+            "Both are free",
+            "Canary, Nightly\n- note: Both are free",
+        ),
+        // The tool refuses a blank reason. A caller inside the host may have none.
+        (
+            "no-reason",
+            serde_json::json!({"name": "Canary"}),
+            "",
+            "Canary",
+        ),
+        // Without words the reason is all there is.
+        (
+            "no-words",
+            serde_json::json!({"name": " "}),
+            "Ask the person",
+            "Ask the person",
+        ),
+    ];
+    for (key, answers, reason, words) in cases {
+        eventually("worker running", || running(&t, &worker)).await;
+        let wme = caller(&t, &worker).await;
+        let summary = format!("What should it be called ({key})?");
+        let mut ask = ask_args(&summary, None);
+        ask.kind = goat2_host::api::AskKind::Question;
+        ask.options = Vec::new();
+        let request_id = match t.host.mcp().request_ask(&wme, ask).await {
+            SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+            other => panic!("{other:?}"),
+        };
+        let item_id = format!("pending:{worker}:{request_id}");
+        let done = t
+            .host
+            .mcp()
+            .decision_answer(
+                &me,
+                goat2_contracts::DecisionAnswerInput {
+                    id: item_id.clone(),
+                    host: None,
+                    option_id: None,
+                    text: None,
+                    answers: Some(answers.as_object().unwrap().clone()),
+                    decision: None,
+                    reason: reason.into(),
+                },
+            )
+            .await;
+        assert!(done.is_ok(), "{key}: {done:?}");
+        t.fake.finish_turn(&worker, "asked");
+        let told = format!(
+            "Decision answered: {summary}\nDecision id: {item_id}\nAnswer: {words}\nAnswered by: GOAT"
+        );
+        eventually(&format!("the worker is told {told:?}"), || {
+            t.fake.turn_texts(&worker).iter().any(|x| x.contains(&told))
+        })
+        .await;
+        let card = t.host.store().card(&worker).unwrap();
+        let history = goat2_host::bot::decisions::closed(&t.host, &card).unwrap();
+        let item = history.iter().find(|i| i.id == item_id).unwrap();
+        assert_eq!(item.answer.as_deref(), Some(words), "{key}: the history");
+        let logged = t
+            .host
+            .store()
+            .read_after(&worker, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestResolved(r) if r.request_id.as_str() == request_id => Some(r),
+                _ => None,
+            })
+            .expect("resolved");
+        assert_eq!(logged.text.as_deref(), Some(words), "{key}: the thread log");
     }
 }
 
