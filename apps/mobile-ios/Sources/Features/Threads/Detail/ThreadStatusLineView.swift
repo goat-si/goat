@@ -136,7 +136,8 @@ struct ThreadStatusLineView: View {
 }
 
 /// Puts the line above the composer and opens its sheet. It stays beside an open approval or question, so their Stops do too.
-/// While the thread loads, is a draft or is a provider's sub-agent, only computer use and its Emergency Stop show.
+/// While the thread loads, is a draft or is a provider's sub-agent, only computer use with its Emergency Stop and the live views
+/// the band showed then (`ThreadFloatingControlLogic.state`: a draft keeps its devices, never tabs) are on it.
 struct ThreadStatusLineMount: View {
     let viewModel: ThreadDetailViewModel
     let floating: ThreadFloatingControlModel
@@ -210,8 +211,11 @@ struct ThreadStatusLineMount: View {
         var facts = ThreadStatusLine.Facts()
         facts.computerUse = computerUse
         facts.isStoppingComputer = isStoppingComputer
+        let surfaces = ThreadFloatingControlLogic.state(ThreadFloatingControlInput(floating: floating, entries: entries, isDraft: isDraft))
+        facts.browserTabs = surfaces.browserTabCount
+        facts.devices = surfaces.devicePreviewCount
         guard !isDraft, case .loaded = viewModel.loadState, !viewModel.turnControl.control.isProviderSubagent
-        else { return computerUse == nil ? nil : facts }
+        else { return computerUse == nil && facts.browserTabs == 0 && facts.devices == 0 ? nil : facts }
         facts.goal = viewModel.turnControl.control.goal
         facts.isWorking = viewModel.isStreamingActive
         facts.showsFinishedGoal = ThreadFinishedGoals.shared.shows(facts.goal, thread: thread.threadId, lastMessage: lastMessage(of: viewModel))
@@ -222,9 +226,6 @@ struct ThreadStatusLineMount: View {
         facts.persistence = viewModel.persistenceState
         facts.stop = viewModel.isMachineOffline || (floating.statusStop == .tasks && viewModel.turnRunsOrStarts) ? nil : floating.statusStop
         facts.isStopping = floating.isStopping(thread: thread)
-        let surfaces = ThreadFloatingControlLogic.state(ThreadFloatingControlInput(floating: floating, entries: entries, isDraft: isDraft))
-        facts.browserTabs = surfaces.browserTabCount
-        facts.devices = surfaces.devicePreviewCount
         return facts
     }
 }

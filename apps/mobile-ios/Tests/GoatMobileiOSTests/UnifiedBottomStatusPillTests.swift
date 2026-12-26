@@ -134,6 +134,27 @@ final class UnifiedBottomStatusPillTests: XCTestCase {
         XCTAssertTrue(banner.lowerBound > composer.lowerBound && banner.lowerBound < line.lowerBound, "Force stop is not in the dock above the line")
     }
 
+    /// The band showed a device in a draft, and tabs and devices while a thread loads or is a provider's sub-agent. The line does too.
+    func testLiveViewsStayOnTheLineWhereTheBandShowedThem() async {
+        let floating = ThreadFloatingControlModel(stopStore: ThreadBackgroundStopStore())
+        floating.receiveTabs([RemoteBrowserTab(id: "tab", owner: .agent)])
+        floating.receiveDevices(DeviceServiceSnapshot(hosts: [], devices: [], sessions: [
+            DeviceSessionRecord(threadId: "thr-keychain", hostId: "h", deviceId: "d", platform: .ios, openedAt: "0"),
+        ]), threadId: "thr-keychain")
+        let entries = ThreadFloatingControlDestinations(openDevicePreview: { _ in }, openBrowserPreview: { _ in })
+        let vm = ThreadDetailViewModel(threadID: "thr-keychain", machineID: "mac-studio", client: PreviewGoatCoreClient())
+        let ref = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain")
+        func facts(draft: Bool) -> Line.Facts? {
+            ThreadStatusLineMount.facts(viewModel: vm, floating: floating, thread: ref, isDraft: draft, entries: entries)
+        }
+        XCTAssertEqual(facts(draft: false), Line.Facts(browserTabs: 1, devices: 1), "while it loads")
+        XCTAssertEqual(facts(draft: true), Line.Facts(devices: 1), "a draft has no browser, as on the band")
+        await vm.load()
+        vm.turnControl.control.isProviderSubagent = true
+        XCTAssertEqual(facts(draft: false), Line.Facts(browserTabs: 1, devices: 1), "a provider's sub-agent")
+        XCTAssertNil(ThreadStatusLineMount.facts(viewModel: vm, floating: floating, thread: ref, isDraft: false), "no screen to open, no row")
+    }
+
     func testTheComputerShowsOnlyWhileItCanBeStopped() {
         let model = ThreadComputerUseStopModel(), click = ThreadComputerUseActivity(itemID: "a", target: "Notes")
         XCTAssertEqual(model.status(activity: click, state: .init(canStop: true, hostStopped: false)), .active(target: "Notes"))
