@@ -646,7 +646,8 @@ struct ComposerVideoThumbnailTile: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let item: ComposerAttachmentItem
-    var onPreview: () -> Void = {}
+    /// Opens the full-screen viewer; without it (the photo picker sheet) the tile is not a button.
+    var onPreview: (() -> Void)?
     let onRemove: () -> Void
     @State private var posterImage: CGImage?
     @State private var loadedURI: String?
@@ -658,11 +659,17 @@ struct ComposerVideoThumbnailTile: View {
     var body: some View {
         let copyLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         ZStack(alignment: .topTrailing) {
-            Button(action: onPreview) {
+            if let onPreview {
+                Button(action: onPreview) {
+                    videoBody
+                }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .accessibilityLabel(GoatL10n.sourceText("Video \(item.fileName)", locale: copyLocale))
+            } else {
                 videoBody
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(GoatL10n.sourceText("Video \(item.fileName)", locale: copyLocale))
             }
-            .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel(GoatL10n.sourceText("Video \(item.fileName)", locale: copyLocale))
 
             ComposerThumbnailRemoveBadge(
                 accessibilityLabel: GoatL10n.sourceText("Remove \(item.fileName)", locale: copyLocale),
