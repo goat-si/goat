@@ -1,6 +1,4 @@
-use super::{
-    PermissionRequest, external_directory_rules, permission_kind, permission_reply, session_rules,
-};
+use super::{PermissionRequest, permission_kind, permission_reply, session_rules};
 use goat2_contracts::{RequestOutcome, RuntimeMode};
 use serde_json::json;
 
@@ -128,6 +126,8 @@ fn plan_and_runtime_modes_preserve_thread_and_screen_boundaries() {
 #[cfg(unix)]
 #[test]
 fn granted_folders_open_only_themselves_and_never_edits_in_plan() {
+    use super::external_directory_rules;
+
     let granted = external_directory_rules(&["/work/extra/".into(), "/work/extra".into()]);
     let resources: Vec<&str> = granted.iter().map(|rule| rule.resource.as_str()).collect();
     assert_eq!(resources, ["/work/extra", "/work/extra/**"]);
