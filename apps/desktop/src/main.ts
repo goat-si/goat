@@ -99,8 +99,7 @@ import {
 import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
-import { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
-import { createIdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
+import type { IdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
 import { startMainCompileCache } from "./runtime/compileCache.ts";
 import { PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, PREVIEW_PERMISSION_DOCK_READY_CHANNEL, PREVIEW_PERMISSION_LIST_CHANNEL, PREVIEW_PERMISSION_RESPOND_CHANNEL, PREVIEW_PROMPT_READY_CHANNEL } from "./preview/mainChannels.ts";
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
@@ -158,6 +157,7 @@ let browserDownloads!: ReturnType<Subsystems["createBrowserDownloadManager"]>;
 let browserSessions!: ReturnType<typeof lazy.createBrowserSessionManager<Electron.Session>>;
 let desktopRuntime: ReturnType<Subsystems["buildLateDesktopSubsystems"]>["desktopRuntime"] | undefined;
 let docViewerIsolation: ReturnType<Subsystems["createDocViewerIsolation"]> | undefined;
+let idleReclaim!: IdleMemoryReclaim<Electron.IpcMainEvent>;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLATFORM = process.platform;
@@ -720,10 +720,7 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     ...bench?.hostInfo(),
   };
 });
-// Perf-R1: idle memory reclaim of app windows, fed only by trusted top frames (window/idleMemoryReclaimWindow.ts).
-const idleReclaim = createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
-  sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request),
-  onFullReclaim: () => desktopRuntime?.idleHeapReclaim.noteCandidate("renderer-reclaimed") });
+// Perf-R1: idle memory reclaim of app windows (installSubsystems makes it, before any window), fed only by trusted top frames.
 ipcMain.on(IPC_CHANNELS.RENDERER_ACTIVITY, (event, payload: unknown) => idleReclaim.activity(event, payload));
 ipcMain.on(IPC_CHANNELS.BENCH_RENDERER, (event, payload: unknown) => bench?.report(event, payload, trustedInvoke));
 ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, (event, payload: unknown) => idleReclaim.sample(event, payload));
@@ -751,7 +748,7 @@ const mainIpc = createMainIpcHandlers({
   windowLoader: () => windowLoader,
   threadPopoutWindow: { preload: join(HERE, "preload.cjs"), windowBackgroundFile, safeMode: isSafeModeLaunch(process.argv),
     icon: PLATFORM !== "darwin" ? appIcon : undefined,
-    isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, PLATFORM), idleReclaim },
+    isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, PLATFORM), idleReclaim: { attach: (win) => idleReclaim.attach(win) } },
   revealReturn, reveal,
   exitFullscreen: (target) => fullscreenExit.exitAllFullscreen(target),
   subsystemsInstalled: () => subsystemsInstalled,
@@ -797,6 +794,9 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
 
 function installSubsystems(m: Subsystems): void {
   lazy = m;
+  idleReclaim = m.createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: m.idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
+    sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request),
+    onFullReclaim: () => desktopRuntime?.idleHeapReclaim.noteCandidate("renderer-reclaimed") });
   const deps = subsystemInstallDeps();
   const early = m.buildEarlyDesktopSubsystems(m, deps);
   agentTabHost = early.agentTabHost;

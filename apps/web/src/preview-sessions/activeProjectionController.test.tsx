@@ -100,8 +100,8 @@ it("opens zero background transcript watches even when 12 threads run with brows
   }
 });
 
-it("does not falsely arm emergency stop for unwatched non-CUA background runs when MAX_RUN_WATCHES is 0", async () => {
-  const host = watchingClient(MAX_RUN_WATCHES);
+it("keeps the emergency stop armed while a running thread is unwatched, and only there", async () => {
+  const host = watchingClient(0);
   let stop = false;
   let preview = false;
   function Stop() { stop = useComputerUseSessions({ trackPreviewExpiry: false }).desktopActive; return null; }
@@ -111,27 +111,36 @@ it("does not falsely arm emergency stop for unwatched non-CUA background runs wh
     expect([stop, preview]).toEqual([false, false]);
   } finally { await act(async () => host.root.unmount()); }
 
-  const crowded = watchingClient(MAX_RUN_WATCHES + 1);
+  const background = watchingClient(1);
   try {
-    await crowded.render(<><Stop /><Preview /></>);
-    expect(crowded.watched.has("t0")).toBe(false);
+    // The host sends a cursor only to a thread's subscribers, so none can arrive here: the run may control the desktop unseen.
+    await background.render(<><Stop /><Preview /></>);
+    expect(background.watched.has("t0")).toBe(false);
+    expect([stop, preview]).toEqual([true, false]);
+    // Its own timeline watches it now, so nothing is unknown.
+    await background.view("t0", { subId: "timeline", caughtUp: true });
     expect([stop, preview]).toEqual([false, false]);
-    // A live desktop cursor arms emergency stop even without a background transcript watch.
-    await crowded.cursor("t0");
-    expect([stop, preview]).toEqual([true, true]);
-  } finally { await act(async () => crowded.root.unmount()); }
+    // The timeline goes away: the stored view looks the same but no longer follows the thread.
+    await background.view("t0", { subId: null });
+    expect([stop, preview]).toEqual([true, false]);
+    await background.end("t0");
+    expect([stop, preview]).toEqual([false, false]);
+  } finally { await act(async () => background.root.unmount()); }
 });
 
-it("arms emergency stop when a live open timeline view runs a desktop screen call", async () => {
-  const host = watchingClient(1, { catchesUp: false });
+it("follows a live timeline's screen calls once it has caught up", async () => {
+  const host = watchingClient(1);
   let armed = false;
   function Stop() { armed = useComputerUseSessions({ trackPreviewExpiry: false }).desktopActive; return null; }
   try {
     await host.render(<Stop />);
-    expect(armed).toBe(false);
-    await host.view("t0", { subId: "timeline", caughtUp: true, running: screenCall("t0") });
+    await host.view("t0", { subId: "timeline", caughtUp: false });
     expect(armed).toBe(true);
-    await host.view("t0", { subId: "timeline", caughtUp: true, running: {} });
+    await host.view("t0", { caughtUp: true });
+    expect(armed).toBe(false);
+    await host.view("t0", { running: screenCall("t0") });
+    expect(armed).toBe(true);
+    await host.view("t0", { running: {} });
     expect(armed).toBe(false);
   } finally { await act(async () => host.root.unmount()); }
 });
