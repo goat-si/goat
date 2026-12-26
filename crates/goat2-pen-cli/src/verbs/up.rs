@@ -645,11 +645,10 @@ fn start_config(
     bad.map_or(Ok(out), Err)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn raise_open_file_limit_raises_toward_cap_without_lowering() {
         let (soft_before, hard_before) = open_file_limits().unwrap();
