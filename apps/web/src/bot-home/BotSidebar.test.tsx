@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Bot Home's left side: the main and pinned bots on a shelf of three with Show more, every conversation in one list, an
 // explicit Pin / Unpin button kept on the host, an undoable pin offer after New bot, search over what is already here,
-// both App Connections buttons, and the owner line whose settings page leads back to the bot chat.
+// one App Connections launcher, and the computer button whose settings page leads back to the bot chat.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -107,7 +107,7 @@ function syntheticRows(count: number): BotRowData[] {
   }));
 }
 
-function renderSidebar(rows: BotRowData[], ui: UiState, callbacks?: { onNewBot?: () => void; onOpenPalette?: () => void; onOpenRoom?: (threadId: string) => void }) {
+function renderSidebar(rows: BotRowData[], ui: UiState, callbacks?: { connection?: string; onNewBot?: () => void; onOpenPalette?: () => void; onOpenRoom?: (threadId: string) => void }) {
   const host = new FakeHost(demoWorld());
   const client = new HostClient(host, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
   const container = document.createElement("div");
@@ -120,7 +120,7 @@ function renderSidebar(rows: BotRowData[], ui: UiState, callbacks?: { onNewBot?:
   };
   const draw = () => act(() => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => HARNESS_NOW }}>
-      <BotSidebar rows={rows} ui={state} setUi={setUi} connection="open" onNewBot={callbacks?.onNewBot ?? (() => {})} onOpenPalette={callbacks?.onOpenPalette ?? (() => {})} owner={null} onOpenRoom={callbacks?.onOpenRoom ?? (() => {})} />
+      <BotSidebar rows={rows} ui={state} setUi={setUi} connection={callbacks?.connection ?? "open"} onNewBot={callbacks?.onNewBot ?? (() => {})} onOpenPalette={callbacks?.onOpenPalette ?? (() => {})} owner={null} onOpenRoom={callbacks?.onOpenRoom ?? (() => {})} />
     </HostProvider>,
   ));
   draw();
@@ -219,6 +219,7 @@ describe("new bot pin offer (A3)", () => {
     // Not pinned silently.
     expect(hostPins(client)).not.toContain(botId);
     expect(offer.textContent).toContain("Pin Helper?");
+    expect(qa(offer, '[data-v1] [data-slot="button"]')).toHaveLength(2);
 
     await click(q(offer, "[data-pin-suggestion-accept]"), "Pin");
     const done = await waitFor(() => q(container, '[data-pin-suggestion="pinned"]'), "the pin");
@@ -226,6 +227,7 @@ describe("new bot pin offer (A3)", () => {
     expect(store.get().pinSuggestion).toBeNull();
     expect(done.getAttribute("role")).toBe("status");
     expect(done.textContent).toContain("Helper is pinned.");
+    expect(q(done, '[data-v1] [data-slot="button"]')?.textContent).toBe("Undo");
 
     await click([...done.querySelectorAll("button")].find((b) => b.textContent === "Undo") ?? null, "Undo");
     await waitFor(() => !hostPins(client).includes(botId ?? ""), "the pin to go");
@@ -247,7 +249,7 @@ describe("the owner line, App Connections and the way back", () => {
     const { container, store } = await mountBotHome();
     const owner = await waitFor(() => {
       const line = q(container, "[data-bot-home-owner]");
-      return line?.textContent?.includes("1 of 1 online") ? line : null;
+      return line?.getAttribute("aria-label")?.includes("1 of 1 online") ? line : null;
     }, "the computer count");
     expect(owner.getAttribute("aria-label")).toBe("This computer, 1 of 1 online. Open Machines settings");
 
@@ -256,9 +258,12 @@ describe("the owner line, App Connections and the way back", () => {
     const banner = await waitFor(() => q(document.body, '[data-return-banner="reviewer"]'), "the return banner");
     expect(banner.getAttribute("role")).toBe("navigation");
     expect(banner.textContent).toContain("Back to Reviewer");
+    await waitFor(() => q(container, "[data-bot-home-computers]")?.textContent?.includes("1 of 1 online"), "the Machines summary");
+    expect(q(container, "[data-bot-home-computers]")?.textContent).toContain("This computer");
     // Moving between settings pages keeps the trip.
     act(() => store.set({ settingsPath: "/settings/general" }));
     expect(store.get().returnTo).toEqual({ botId: "reviewer" });
+    await waitFor(() => !q(container, "[data-bot-home-computers]"), "no Machines summary in General");
 
     await click(q(document.body, "[data-return-banner-back]"), "Back to Reviewer");
     expect(store.get()).toMatchObject({ mode: "bots", botId: "reviewer", returnTo: null });
@@ -280,10 +285,47 @@ describe("the owner line, App Connections and the way back", () => {
     expect(q(document.body, "[data-return-banner]")).toBeNull();
   });
 
-  it("has App Connections on top beside New bot and at the bottom beside the search", async () => {
+  it("starts with the roster and has a single dock with the four controls in keyboard order", async () => {
     const { container } = await mountBotHome();
-    expect(q(container, '[data-bot-sidebar-header] [data-app-connections-open="header"]')?.getAttribute("aria-label")).toBe("App connections");
-    expect(q(container, '[data-bot-home-dock] [data-app-connections-open="dock"]')?.getAttribute("aria-label")).toBe("App connections");
+    const sidebar = q(container, "[data-bot-sidebar]")!;
+    expect(sidebar.firstElementChild?.hasAttribute("data-bot-roster")).toBe(true);
+    expect(q(sidebar, "header, [data-bot-sidebar-header]")).toBeNull();
+    expect(qa(sidebar, "[data-bot-home-dock]")).toHaveLength(1);
+    const dock = sidebar.lastElementChild!;
+    expect(dock.matches("footer[data-bot-home-dock]")).toBe(true);
+    expect(qa(container, "[data-app-connections-open]")).toHaveLength(1);
+    expect(qa(dock, "input, button").map((el) => el.getAttribute("aria-label"))).toEqual([
+      expect.stringContaining("Open Machines settings"), "Search bots and chats", "App connections", "New bot",
+    ]);
+    expect(qa(dock, '[data-app-connections-open="dock"] svg rect')).toHaveLength(4);
+    expect(q(dock, "[data-app-needs-login]")).toBeNull();
+  });
+
+  it("shows just one offline notice for an empty roster and none while initially connecting", () => {
+    for (const connection of ["connecting", "closed"]) {
+      const view = renderSidebar([], DEFAULT_UI, { connection });
+      try {
+        const sidebar = q(view.container, "[data-bot-sidebar]")!;
+        expect(qa(sidebar, '[role="status"]')).toHaveLength(1);
+        expect(qa(sidebar, "[data-bot-sidebar-offline]")).toHaveLength(connection === "closed" ? 1 : 0);
+      } finally {
+        view.close();
+      }
+    }
+  });
+
+  it("announces a lost connection just above the dock until the host returns", async () => {
+    const { container, host } = await mountBotHome();
+    const dock = q(container, "[data-bot-home-dock]")!;
+    expect(q(container, "[data-bot-sidebar-offline]")).toBeNull();
+    act(() => host.drop());
+    const notice = await waitFor(() => q(container, "[data-bot-sidebar-offline]"), "the offline notice");
+    expect(notice.nextElementSibling).toBe(dock);
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toBe("Host offline");
+    expect(q(dock, "[data-bot-home-owner]")?.getAttribute("aria-label")).toContain("Host offline");
+    act(() => host.reconnect());
+    await waitFor(() => !q(container, "[data-bot-sidebar-offline]"), "the notice to clear");
   });
 
   it("opens what several bots share as its thread, with the board beside it", async () => {
@@ -300,18 +342,18 @@ describe("New bot and search", () => {
     { botId: "ci", threadId: null, name: "CI Watch", purpose: "", face: null, role: "member", state: "working", line: "Checking build logs", updatedAt: null, card: null },
   ];
 
-  it("has an icon-only New bot button on top and a search at the bottom", () => {
+  it("keeps New bot icon-only alongside search in the dock", () => {
     const onNewBot = vi.fn();
     const view = renderSidebar(sampleRows, DEFAULT_UI, { onNewBot });
     try {
-      const header = q(view.container, "[data-bot-sidebar-header]")!;
+      const dock = q(view.container, "[data-bot-home-dock]")!;
       const search = q(view.container, '[data-bot-home-dock] input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
       expect(search).not.toBeNull();
       expect(search.placeholder).toBe("Search");
       expect(search.getAttribute("aria-label")).toBe("Search bots and chats");
       expect(q(view.container, "[data-bot-sidebar-search-clear]")).toBeNull();
 
-      const newBotBtn = q(header, "button[data-new-bot-button]")!;
+      const newBotBtn = q(dock, "button[data-new-bot-button]")!;
       expect(newBotBtn.getAttribute("aria-label")).toBe("New bot");
       expect(newBotBtn.hasAttribute("title")).toBe(false);
       expect(newBotBtn.textContent).toBe("");

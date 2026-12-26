@@ -584,3 +584,87 @@ pub(in crate::bot::auto_hub) async fn race_idle_copy(owner: &Host, learner: &Hos
     assert_eq!(receipt.replica, "second");
     assert_eq!(receipt.revision, v.hub.revision + 1);
 }
+
+#[test]
+fn block_wire_codec_compresses_for_capable_peers_stays_legacy_compatible_and_rejects_bombs() {
+    // Highly compressible JSON-like 64 KiB archive block.
+    let sample = br#"{"type":"user.notified","text":"hello world repeated payload "}"#;
+    let mut payload = Vec::with_capacity(CHUNK);
+    while payload.len() < CHUNK {
+        let take = (CHUNK - payload.len()).min(sample.len());
+        payload.extend_from_slice(&sample[..take]);
+    }
+    let digest = hash(&payload);
+
+    // Capable peer: BlockEncoded with zstd+base64 is vastly smaller than legacy JSON int array.
+    let encoded_req = encode_block("op".into(), 0, digest.clone(), &payload, true);
+    let legacy_req = encode_block("op".into(), 0, digest.clone(), &payload, false);
+    let encoded_json = serde_json::to_vec(&encoded_req).unwrap();
+    let legacy_json = serde_json::to_vec(&legacy_req).unwrap();
+    assert!(
+        encoded_json.len() * 20 < legacy_json.len(),
+        "expected >=20x reduction on compressible 64 KiB JSON block (encoded={} B, legacy={} B)",
+        encoded_json.len(),
+        legacy_json.len()
+    );
+    match encoded_req {
+        Request::BlockEncoded {
+            encoding, data_b64, ..
+        } => {
+            assert_eq!(encoding, BlockEncoding::Zstd);
+            assert_eq!(decode_block(encoding, &data_b64).unwrap(), payload);
+        }
+        _ => panic!("expected BlockEncoded for capable peer"),
+    }
+    match legacy_req {
+        Request::Block {
+            data: Some(raw), ..
+        } => assert_eq!(raw, payload),
+        _ => panic!("expected legacy Block for older peer"),
+    }
+
+    // Incompressible payload falls back to BlockEncoding::Raw (still base64, ~2.6x smaller than JSON int array).
+    let mut prng: u64 = 0x9e37_79b9_7f4a_7c15;
+    let random_chunk: Vec<u8> = (0..CHUNK)
+        .map(|_| {
+            prng ^= prng << 13;
+            prng ^= prng >> 7;
+            prng ^= prng << 17;
+            prng as u8
+        })
+        .collect();
+    let raw_req = encode_block("op".into(), 1, hash(&random_chunk), &random_chunk, true);
+    let raw_json = serde_json::to_vec(&raw_req).unwrap();
+    let legacy_rand_json = serde_json::to_vec(&encode_block(
+        "op".into(),
+        1,
+        hash(&random_chunk),
+        &random_chunk,
+        false,
+    ))
+    .unwrap();
+    assert!(
+        raw_json.len() * 2 < legacy_rand_json.len(),
+        "raw base64 must beat legacy JSON int array by >2x (raw={}, legacy={})",
+        raw_json.len(),
+        legacy_rand_json.len()
+    );
+    match raw_req {
+        Request::BlockEncoded {
+            encoding, data_b64, ..
+        } => {
+            assert_eq!(encoding, BlockEncoding::Raw);
+            assert_eq!(decode_block(encoding, &data_b64).unwrap(), random_chunk);
+        }
+        _ => panic!("expected BlockEncoded::Raw"),
+    }
+
+    // Oversized base64 rejected before decode.
+    let huge_b64 = "A".repeat(CHUNK.div_ceil(3) * 4 + 4);
+    assert!(decode_block(BlockEncoding::Raw, &huge_b64).is_err());
+
+    // Zstd decompression bomb (> CHUNK decompressed from tiny compressed frame) rejected.
+    let bomb = zstd::bulk::compress(&vec![0u8; CHUNK + 1], 3).unwrap();
+    let bomb_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bomb);
+    assert!(decode_block(BlockEncoding::Zstd, &bomb_b64).is_err());
+}
