@@ -274,8 +274,9 @@ public struct ThreadMessageCardView: View, Equatable {
         // RN `renderMessageEntry.tsx:178-280`: `<remote_reports>` and internal/cross-thread/bot
         // delivery notices render as neutral collapsible recessed cards, NEVER raw tags or bare text.
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let own = message.withoutLegacyQuote
         switch ThreadMessageClassificationCache.shared.classify(
-            message: message,
+            message: own,
             locale: effectiveLocale,
             taskTitle: resolvedScheduledTaskTitle,
             senderBot: senderBot
@@ -312,7 +313,7 @@ public struct ThreadMessageCardView: View, Equatable {
         case .standard(let sanitizedBody):
             switch ThreadMessageSurfaceTier.tier(for: message.role) {
             case .l2UserBubble:
-                userBubbleBody(displayBody: ThreadUserMessageText.display(sanitizedBody), messageText: ThreadUserMessageText.plain(message.body))
+                userBubbleBody(displayBody: ThreadUserMessageText.display(sanitizedBody), messageText: ThreadUserMessageText.plain(own.body))
             case .l1FlatCanvas:
                 flatCanvasBody(sanitizedBody: sanitizedBody)
             }
@@ -326,6 +327,13 @@ public struct ThreadMessageCardView: View, Equatable {
                 fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
             ) {
                 VStack(alignment: .leading, spacing: 0) {
+                    if let quote = message.quotedText.quote {
+                        GoatSentQuoteView(
+                            quote: quote, ink: palette.foreground, fill: ThreadRNFeedStyle.userBubble(for: palette),
+                            onTap: branchHost.map { host in { host.openQuote(quote) } }
+                        )
+                        .padding(.bottom, displayBody.isEmpty && message.attachments.isEmpty ? 0 : 8)
+                    }
                     messageBodyContent(displayBody: displayBody, isMutedProse: false, insideBorderedSurface: true)
                         .environment(\.messageSelectionQuote, selectionQuote(of: messageText))
                     SentSecretChipsView(message: message)
@@ -432,7 +440,7 @@ public struct ThreadMessageCardView: View, Equatable {
         GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
-    private var canQuote: Bool { branchHost != nil && editQueuedAction == nil && cancelQueuedAction == nil }
+    private var canQuote: Bool { branchHost?.canQuoteReply == true && editQueuedAction == nil && cancelQueuedAction == nil }
 
     private var quoteTitle: String {
         GoatBotBubbleAction.quoteReply.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
@@ -442,10 +450,10 @@ public struct ThreadMessageCardView: View, Equatable {
     private func selectionQuote(of text: String) -> MessageSelectionQuote? {
         guard canQuote, let branchHost, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return MessageSelectionQuote(
-            title: quoteTitle, message: InlineMarkScanner.strip(text), chat: ObjectIdentifier(branchHost)
-        ) { [weak branchHost, haptics] words, limit in
+            title: quoteTitle, messageID: message.quotableID ?? message.id, message: InlineMarkScanner.strip(text), chat: ObjectIdentifier(branchHost)
+        ) { [weak branchHost, haptics, message] whole, selected in
             haptics?.selectionTick()
-            branchHost?.quoteReply(words, limit: limit)
+            branchHost?.quoteReply(to: message, text: whole, selected: selected)
         }
     }
 
@@ -493,7 +501,7 @@ public struct ThreadMessageCardView: View, Equatable {
             case .quoteReply:
                 Button(quoteTitle, systemImage: "quote.bubble") {
                     haptics?.selectionTick()
-                    branchHost?.quoteReply(actionText)
+                    branchHost?.quoteReply(to: message, text: actionText)
                 }
             case .readAloud:
                 ThreadReadAloudMenuButton(messageID: message.id, threadID: branchHost?.threadID, text: actionText)
@@ -505,7 +513,7 @@ public struct ThreadMessageCardView: View, Equatable {
                 if let editRunID {
                     Button(ThreadBranchL10n.edit(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), systemImage: "pencil") {
                         haptics?.selectionTick()
-                        branchHost?.beginRewindEdit(targetRunID: editRunID, originalText: message.body)
+                        branchHost?.beginRewindEdit(targetRunID: editRunID, message: message)
                     }
                 }
             case .fork:

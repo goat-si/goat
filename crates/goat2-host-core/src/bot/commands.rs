@@ -1460,6 +1460,7 @@ mod tests {
                     workspace_strategy: None,
                     expected_pool_owner: None,
                     model_override: None,
+                    quoted_message: None,
                 },
             ),
             (
@@ -1730,6 +1731,7 @@ mod tests {
                     workspace_strategy: None,
                     expected_pool_owner: None,
                     model_override: None,
+                    quoted_message: None,
                 },
             ),
         ] {

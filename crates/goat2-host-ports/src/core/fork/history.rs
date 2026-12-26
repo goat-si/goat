@@ -39,6 +39,34 @@ pub fn incomplete_history() -> InheritedHistory {
     }
 }
 
+/// The threads `child` continues, nearest first, each with the last line of it that belongs to
+/// `child`'s history. Empty for a thread that is no fork; None when a link no longer holds (a thread is
+/// gone, was made again, or its boundary line is missing).
+pub fn ancestors(store: &dyn ThreadStore, child: &ThreadId) -> Option<Vec<ForkedFrom>> {
+    let mut next = store.card(child)?.forked_from;
+    let mut seen = HashSet::from([child.clone()]);
+    let mut lineage = Vec::new();
+    while let Some(link) = next {
+        if lineage.len() == MAX_ANCESTORS || !seen.insert(link.thread_id.clone()) {
+            return None;
+        }
+        let source = store.card(&link.thread_id)?;
+        if link.epoch.as_ref() != Some(&source.epoch)
+            || link.seq == 0
+            || link.seq > source.applied_seq
+        {
+            return None;
+        }
+        let (boundary, _) = store.read_page(&link.thread_id, link.seq + 1, 1).ok()?;
+        if boundary.last().is_none_or(|line| line.seq != link.seq) {
+            return None;
+        }
+        lineage.push(link);
+        next = source.forked_from;
+    }
+    Some(lineage)
+}
+
 /// Read one bounded page without modifying the child's log or invoking an engine.
 pub fn inherited_page(
     store: &dyn ThreadStore,
@@ -49,40 +77,16 @@ pub fn inherited_page(
     limit: usize,
 ) -> Result<Option<InheritedHistory>, &'static str> {
     let card = store.card(child).ok_or("thread not found")?;
-    let Some(mut link) = card.forked_from.clone() else {
+    if card.forked_from.is_none() {
         return if cursor.is_some() {
             Err("invalid inherited cursor")
         } else {
             Ok(None)
         };
-    };
-    let mut seen = HashSet::from([child.clone()]);
-    let mut lineage = Vec::new();
-    loop {
-        if lineage.len() == MAX_ANCESTORS || !seen.insert(link.thread_id.clone()) {
-            return Ok(Some(incomplete_history()));
-        }
-        let Some(source) = store.card(&link.thread_id) else {
-            return Ok(Some(incomplete_history()));
-        };
-        if link.epoch.as_ref() != Some(&source.epoch)
-            || link.seq == 0
-            || link.seq > source.applied_seq
-        {
-            return Ok(Some(incomplete_history()));
-        }
-        let Ok((boundary, _)) = store.read_page(&link.thread_id, link.seq + 1, 1) else {
-            return Ok(Some(incomplete_history()));
-        };
-        if boundary.last().is_none_or(|line| line.seq != link.seq) {
-            return Ok(Some(incomplete_history()));
-        }
-        lineage.push(link);
-        match source.forked_from {
-            Some(next) => link = next,
-            None => break,
-        }
     }
+    let Some(mut lineage) = ancestors(store, child) else {
+        return Ok(Some(incomplete_history()));
+    };
     lineage.reverse();
     let hash = format!(
         "{:x}",
@@ -482,17 +486,19 @@ fn render_segment(
     segment_id: &ThreadId,
     selected: &[&LogLine],
 ) -> ForkResult<()> {
-    let mut accepted: HashMap<goat2_contracts::InputId, String> = HashMap::new();
+    type Accepted<'a> = (String, Option<&'a goat2_contracts::QuotedMessage>);
+    let mut accepted: HashMap<goat2_contracts::InputId, Accepted<'_>> = HashMap::new();
     for line in selected {
         match &line.event {
             LogEvent::InputAccepted(input) => {
-                accepted.insert(input.input_id.clone(), input.text.clone());
+                let said = (input.text.clone(), input.quoted_message.as_deref());
+                accepted.insert(input.input_id.clone(), said);
             }
             LogEvent::InputChanged(change) => {
                 if let Some(text) = &change.text
                     && let Some(accepted) = accepted.get_mut(&change.input_id)
                 {
-                    *accepted = text.clone();
+                    accepted.0 = text.clone();
                 }
             }
             _ => {}
@@ -504,9 +510,10 @@ fn render_segment(
             LogEvent::InputDelivered(delivered)
                 if delivered.outcome == goat2_contracts::DeliveryOutcome::Accepted =>
             {
-                if let Some(text) = accepted.get(&delivered.input_id) {
+                if let Some((text, quote)) = accepted.get(&delivered.input_id) {
                     delivered_user_texts.insert((delivered.run_id.clone(), text.clone()));
-                    renderer.render_text("User", text, None)?;
+                    let said = goat2_contracts::transcript_text(*quote, text);
+                    renderer.render_text("User", &said, None)?;
                 }
             }
             LogEvent::ItemCompleted(completed) => {

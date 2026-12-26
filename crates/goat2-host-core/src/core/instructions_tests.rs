@@ -1194,6 +1194,7 @@ fn sender_note_attributes_slack_messages_escapes_literals_and_ignores_leading_sk
         creation_source: None,
         sender_thread_id: None,
         model_override: None,
+        quoted_message: None,
     };
     let sender = MessageSender::from_queued(&queued);
     assert_eq!(
@@ -1231,6 +1232,7 @@ fn sender_note_attributes_discord_and_telegram_messages_and_escapes_literals() {
         creation_source: None,
         sender_thread_id: None,
         model_override: None,
+        quoted_message: None,
     };
     let sender = MessageSender::from_queued(&discord_guild);
     let framed = with_message_sender_note(&sender, &discord_guild.text);
@@ -1291,6 +1293,7 @@ fn sender_note_attributes_sidecar_messages_and_escapes_literals() {
         creation_source: None,
         sender_thread_id: None,
         model_override: None,
+        quoted_message: None,
     };
     let sender = MessageSender::from_queued(&queued);
     assert_eq!(

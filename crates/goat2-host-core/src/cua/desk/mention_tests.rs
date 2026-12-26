@@ -25,6 +25,7 @@ fn issue_4443_mentioned_app_admitted_in_respects_person_authoring_revokes_and_ex
             source: None,
             request_hash: None,
             model_override: None,
+            quoted_message: None,
             starts_run: true,
         })
     };
@@ -51,6 +52,7 @@ fn issue_4443_mentioned_app_admitted_in_respects_person_authoring_revokes_and_ex
             source: None,
             request_hash: None,
             model_override: None,
+            quoted_message: None,
             starts_run: true,
         })
     };
@@ -262,6 +264,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -302,6 +305,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -360,6 +364,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -464,6 +469,7 @@ fn issue_4443_compaction_never_resurrects_revoked_mention_in_multi_app_or_non_re
         source: None,
         request_hash: None,
         model_override: None,
+        quoted_message: None,
         starts_run: true,
     });
     let (rev_open_a, rev_res_a) = mk_revoke("com.example.AppA");
@@ -506,6 +512,7 @@ fn issue_4443_compaction_never_resurrects_revoked_mention_in_multi_app_or_non_re
         source: None,
         request_hash: None,
         model_override: None,
+        quoted_message: None,
         starts_run: true,
     });
     let (rev_open_2, rev_res_2) = mk_revoke("com.example.AppA");

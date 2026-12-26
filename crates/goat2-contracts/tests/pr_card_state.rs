@@ -432,6 +432,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         pull_request_methods: Vec::new(),
         bot_model_policy: false,
         bot_chat_tabs: false,
+        quoted_reply: false,
         remote_bot_revision: None,
     };
     let status_json = serde_json::to_value(&status).unwrap();

@@ -720,6 +720,7 @@ async fn a_remote_force_stop_tears_down_only_the_named_live_run_inside_its_fence
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             },
         )
         .await

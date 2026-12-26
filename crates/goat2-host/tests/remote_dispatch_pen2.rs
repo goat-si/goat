@@ -1515,6 +1515,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1570,6 +1571,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2429,6 +2431,7 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     peer_b
         .host
@@ -5374,6 +5377,7 @@ async fn create_bot_thread(host: &Host, fake: &FakeEngine, key: &str) -> Caller 
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -5463,6 +5467,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -5783,6 +5788,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                         attachments: Vec::new(),
                         context_records: Vec::new(),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                         run_id: RunId::new("run-seed-1"),
@@ -7543,6 +7549,7 @@ async fn narrowing_cancels_a_remote_thread_and_holds_its_queue() {
             client_request_id: "queued-after".into(),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
             thread_id: tid.clone(),
             text: "and then this".into(),
             mode: InputMode::Followup,
@@ -7763,6 +7770,7 @@ async fn an_older_peer_is_stopped_again_until_its_queue_is_quiet() {
             client_request_id: "queued-old".into(),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
             thread_id: tid.clone(),
             text: "and then this".into(),
             mode: InputMode::Followup,

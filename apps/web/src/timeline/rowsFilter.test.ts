@@ -409,6 +409,11 @@ function withoutAdaptation(source: string): string {
     "  const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);\n",
   );
   s = cut(s, "    threadRef: citationThreadRef,\n    panelThreadRef,\n", "    threadRef: citationThreadRef,\n");
+  // Quoted replies: a click on a sent message's quote scrolls to the quoted message (quote/revealMessage.ts).
+  s = cut(s, 'import { revealMessage } from "../../quote/revealMessage.ts";\n', "");
+  s = cut(s, "  type AssistantCitation,\n  type QuotedMessageView,\n", "  type AssistantCitation,\n");
+  s = cut(s, "  const stableRevealMessage = useStableCallback((quote: QuotedMessageView) =>\n    revealMessage({ rows, quote, threadId: citationThreadRef?.threadId, list: listRef.current, container: timelineViewportElement, onNavigate: navigateTimeline, viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET }));\n", "");
+  s = cut(s, "    onRevealMessage: stableRevealMessage,\n", "");
   // Wave 1 frontend-layer cleanup: openPullRequestLink moved from L2-kit (src/lib) to web:shell (src/forge).
   s = cut(
     s,

@@ -201,6 +201,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
         ),
         (
@@ -222,6 +223,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
         ),
         (
@@ -245,6 +247,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
         ),
     ];

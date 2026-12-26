@@ -36,7 +36,7 @@ import { useBotChatRowsFilter } from "../bot-home/useBotChatRowsFilter.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
 import { botTargetRecord, chatAddressesBots, isSessionCommand, otherBotTarget, outboxBotTarget } from "../composer/botTargetRecord.ts";
 import { ComposerBotTargetBar } from "../composer/ComposerBotTargetBar.tsx";
-import { BotChatReadError, BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "../bot-home/BotChatPolish.tsx";
+import { BotChatReadError, BotChatTranscriptLayer, useBotChatPolish } from "../bot-home/BotChatPolish.tsx"; import { ComposerQuote } from "../quote/ComposerQuote.tsx"; import { toastManager } from "../components/ui/toast.tsx"; import { quoteMessage } from "../quote/quotedMessage.ts"; import { fallbackText } from "@goat2/client/quoted-reply";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEmptyState.tsx";
 import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
@@ -176,8 +176,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   // rows scale with the loaded history, renders in the deferred render right after, so a bot click paints immediately.
   const timelineMounted = useDeferredMount();
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
-  // W3-Chat S2g: message Reply/Copy with a quote chip, table copy, the unread jump pill and the document viewer.
-  const polish = useBotChatPolish({ threadId: chatKey, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, focusComposer: () => inputRef.current?.focusAtEnd() });
+  // W3-Chat S2g: message Reply (a quote on the composer) and Copy, table copy, the unread jump pill and the document viewer.
+  const polish = useBotChatPolish({ threadId: chatKey, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, onReply: (answer) => { if (editing !== null || dock.active === "question") { toastManager.add({ type: "warning", title: webTForLocale(editing !== null ? "threadView.quoteFinishEdit" : "threadView.answerQuestionFirst", undefined, locale) }); return; } composer.setQuotedMessage(quoteMessage({ markdown: answer.text, messageId: answer.key, authorKind: "bot", authorLabel: bot.name, authorBotId: bot.botId })); inputRef.current?.focusAtEnd(); } });
   const botCardSeq = bot.card?.appliedSeq ?? null;
   const botCardMachine = bot.card?.machine ?? null;
   const markBotRead = useStableCallback(() => {
@@ -238,7 +238,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const composer = useV1ThreadComposerState({
     botTargets: canAddressBots,
     threadId: bot.threadId,
-    draftKey: botDraftKey,
+    draftKey: botDraftKey, chatKey,
     timelinePrompts,
     editorRef: inputRef,
     suspended: editing !== null,
@@ -267,7 +267,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     openRequests: thread.openRequests,
     requestItems: thread.requestItems,
     hasOlder: thread.hasOlder,
-    draft,
+    draft, messageDraftKey: composer.draftKey,
     setDraft,
     suspended: editing !== null,
     pendingList: true,
@@ -416,6 +416,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     if (target && (answering || !canAddressBots)) return setError(answering ? webTForLocale("context.answerRequest", undefined, locale) : webTForLocale("composer.botTarget.finishFirst", { name: target.name }, locale));
     stopEditing();
     replaceDraft(collapsed, target);
+    composer.setQuotedMessage(entry.quotedMessage ?? null);
     requestAnimationFrame(() => {
       inputRef.current?.focusAtEnd();
     });
@@ -513,7 +514,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       return;
     }
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
-    const inlineRefusal = pastedTextInlineSendRefusal(polish.quoteOutgoing(outgoingText, expanded), snapshot.largePastes, uploadedPasteChipIds, locale); if (inlineRefusal) { setError(inlineRefusal); return; }
+    const inlineRefusal = pastedTextInlineSendRefusal(snapshot.quotedMessage ? fallbackText(snapshot.quotedMessage, outgoingText) : outgoingText, snapshot.largePastes, uploadedPasteChipIds, locale); if (inlineRefusal) { setError(inlineRefusal); return; }
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
     if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
@@ -526,12 +527,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       if ((target === null && !(await dock.beforeSend(outgoingText))) || !botCanSend(client, bot)) return;
       if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
       setError(null);
-      // The reply chosen when Enter was pressed (this render's), even if the person picks another during the await.
-      const quotedReply = polish.reply;
-      const sendText = polish.quoteOutgoing(outgoingText, expanded);
       client.sendMessage(
         botSendTarget(bot),
-        sendText,
+        outgoingText,
         // This bot's running turn says nothing about the other bot's: a routed message waits its turn there.
         target ? "followup" : followUpModeOf(bot.card, {
           followUpBehavior,
@@ -540,12 +538,14 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         }),
         sentAttachments.length > 0 ? sentAttachments : undefined,
         sentRecords.length > 0 ? sentRecords : undefined,
+        undefined,
+        snapshot.quotedMessage ?? undefined,
       );
       signalFace("send");
-      polish.afterSend(sendText !== outgoingText ? quotedReply : null);
+      polish.afterSend();
       // Text typed while the approval was being declined stays.
       if (expanded) composer.recordSent(expanded, undefined, target === null);
-      composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
     })().finally(() => endSend?.());
   };
@@ -858,7 +858,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           </div>
         )}
         {dock.arrival}
-        {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
           providerUsage={providerUsage}
@@ -954,7 +953,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           triggerMenu={<V1ComposerTriggerMenu issueSearchAvailable={triggers.issueSearchAvailable} open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={
+          input={<>{editing === null && dock.active !== "question" ? <ComposerQuote quote={composer.quotedMessage} onRemove={() => { composer.setQuotedMessage(null); inputRef.current?.focusAtEnd(); }} /> : null}
             <V1ComposerEditor
               draftIdentity={`${botDraftKey}:${editing ?? "draft"}`}
               ref={inputRef}
@@ -976,7 +975,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
               {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
               {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: uploads.available, onRetryPasteUpload: uploads.retry } : {})}
             />
-          }
+          </>}
           dropTargetKey={`bot:${bot.botId}`}
           editorRef={canDropThreadContext ? inputRef : undefined} pinnedSkills={triggers.pinnedSkills} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}

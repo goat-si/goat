@@ -461,6 +461,7 @@ impl Actor {
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             })
         } else if late_card_answer
             || (crate::bot::asks::is_agent_ask(&request)

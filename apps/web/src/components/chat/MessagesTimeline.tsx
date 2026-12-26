@@ -31,6 +31,7 @@ import type { WorktreeSetupSnapshot } from "@goat2/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
   type AssistantCitation,
+  type QuotedMessageView,
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2TurnItem,
@@ -81,6 +82,7 @@ import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
+import { revealMessage } from "../../quote/revealMessage.ts";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
@@ -1214,6 +1216,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const stableForkFromRun = useStableCallback((...args: Parameters<NonNullable<typeof onForkFromRun>>) => onForkFromRun!(...args));
   const stableRollbackCheckpoint = useStableCallback(onRollbackCheckpoint);
   const stableRetryWorkspacePreparation = useStableCallback((...args: Parameters<NonNullable<typeof onRetryWorkspacePreparation>>) => onRetryWorkspacePreparation!(...args));
+  const stableRevealMessage = useStableCallback((quote: QuotedMessageView) =>
+    revealMessage({ rows, quote, threadId: citationThreadRef?.threadId, list: listRef.current, container: timelineViewportElement, onNavigate: navigateTimeline, viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET }));
   const sharedState: TimelineRowSharedState = {
     citationRequest: readyCitationRequest,
     listRef,
@@ -1230,6 +1234,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onRevertToTurnCount: stableRevertToTurnCount,
     onRunShellCommand,
     findActive,
+    onRevealMessage: stableRevealMessage,
     onImageExpand,
     onFileOpen,
     onUseArtifactTemplate,
