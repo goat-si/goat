@@ -85,7 +85,7 @@ data class SettingsMemoryV2Config(
     val memoryEnabled: Boolean = true,
     val retention: SettingsMemoryV2Retention = SettingsMemoryV2Retention.DAYS_90,
     val dreamEnabled: Boolean = false,
-    val dreamRequireL1Approval: Boolean = true,
+    val dreamRequireL1Approval: Boolean = false,
     /** The saved `memoryDreamAuthorizedProviders` rules ([MemoryDreamConsent]); null until the host reports its settings. */
     val dreamAuthorizedProviders: List<String>? = null,
     val syncEnabled: Boolean = false,
@@ -147,7 +147,7 @@ internal object SettingsMemoryV2Parsers {
             memoryEnabled = hostSettings?.optBoolean("memoryEnabled", true) ?: true,
             retention = SettingsMemoryV2Retention.fromWire(rawRetention),
             dreamEnabled = hostSettings?.optBoolean("memoryDreamEnabled", false) ?: false,
-            dreamRequireL1Approval = hostSettings?.optBoolean("memoryDreamRequireL1Approval", true) ?: true,
+            dreamRequireL1Approval = hostSettings?.optBoolean("memoryDreamRequireL1Approval", false) ?: false,
             dreamAuthorizedProviders = hostSettings?.let { MemoryDreamConsent.parse(it.optJSONArray(MemoryDreamConsent.WIRE_KEY)) },
             syncEnabled = status?.syncEnabled ?: hostSettings?.optBoolean("memorySyncEnabled", false) ?: false,
             fileCount = status?.fileCount ?: 0,

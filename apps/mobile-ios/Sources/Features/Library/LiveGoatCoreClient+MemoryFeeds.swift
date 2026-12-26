@@ -61,7 +61,7 @@ extension LiveGoatCoreClient {
             // HostSettings omits default fields. Match goat2MemorySettingsFrom in memoryMethods.ts.
             return .init(state: session.settingsAccess, settings: .init(
                 memoryEnabled: values.memoryEnabled ?? true, episodicRetention: values.memoryEpisodicRetention ?? "90d",
-                dreamEnabled: values.memoryDreamEnabled ?? true, dreamRequireL1Approval: values.memoryDreamRequireL1Approval ?? true,
+                dreamEnabled: values.memoryDreamEnabled ?? true, dreamRequireL1Approval: values.memoryDreamRequireL1Approval ?? false,
                 dreamAuthorizedProviders: values.memoryDreamAuthorizedProviders ?? []
             ))
         }

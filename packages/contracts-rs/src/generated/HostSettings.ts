@@ -290,7 +290,8 @@ memoryEpisodicRetention?: MemoryEpisodicRetention,
  */
 memoryDreamEnabled?: boolean,
 /**
- * Whether memory dreaming proposals affecting L1 require user approval (default true).
+ * Whether memory dreaming proposals affecting L1 require user approval (default false;
+ * dreaming auto-applies L1 changes unless the person explicitly opts in to manual review).
  */
 memoryDreamRequireL1Approval?: boolean,
 /**

@@ -110,7 +110,7 @@ export class FakeMemory {
   private semantic: MemorySemanticStatus;
   private episodicRetention: MemoryEpisodicRetention = "90d";
   private dreamEnabled = true;
-  private dreamRequireL1Approval = true;
+  private dreamRequireL1Approval = false;
   private dreamLeaderDevice: string | null = "Mac Studio";
   private dreamPendingSessions = 7;
   private dreamLastRunAt: string | null = "2026-12-02T04:00:00Z";

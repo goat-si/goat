@@ -613,8 +613,8 @@ impl Host {
 
     pub(crate) fn start_memory_v2_subsystems(&self) {
         use crate::memory::dream::{
-            DreamActiveProviderHint, await_memory_inventory, memory_inventory,
-            memory_probes_current,
+            DreamActiveProviderHint, await_memory_inventory_for, memory_inventory,
+            memory_probes_current_for,
         };
         use goat2_engine_api::{ProbeOptions, ProviderTarget};
         use tokio::time::{Duration, Instant};
@@ -625,29 +625,44 @@ impl Host {
                 let Some(inner) = self.0.upgrade() else {
                     return;
                 };
-                let mut last = self.1.lock().await;
-                if last.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
-                    return;
-                }
+                let pinned_id = match inner.secrets.memory().dream_model_config() {
+                    goat2_contracts::MemoryDreamModelConfig {
+                        mode: goat2_contracts::MemoryDreamModelMode::Pinned,
+                        selection: Some(sel),
+                    } if !sel.instance_id.as_str().trim().is_empty() => {
+                        Some(sel.instance_id.as_str().trim().to_owned())
+                    }
+                    _ => None,
+                };
                 let host = Host { inner };
                 let providers = &host.inner.providers;
                 if providers
                     .current()
-                    .is_some_and(|rows| memory_probes_current(&rows))
+                    .is_some_and(|rows| memory_probes_current_for(&rows, pinned_id.as_deref()))
                 {
                     return;
                 }
-                *last = Some(Instant::now());
-                let deadline = Instant::now() + Duration::from_secs(10);
-                let probe = ProbeOptions::default().with_refresh_models(true);
-                if providers
-                    .refresh_for_command(&host, None, probe, deadline, deadline)
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!("Memory provider refresh unavailable");
+                let should_refresh = {
+                    let mut last = self.1.lock().await;
+                    if last.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+                        false
+                    } else {
+                        *last = Some(Instant::now());
+                        true
+                    }
+                };
+                if should_refresh {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    let probe = ProbeOptions::default().with_refresh_models(true);
+                    if providers
+                        .refresh_for_command(&host, None, probe, deadline, deadline)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!("Memory provider refresh unavailable");
+                    }
                 }
-                await_memory_inventory(providers.subscribe()).await;
+                await_memory_inventory_for(providers.subscribe(), pinned_id.as_deref()).await;
             }
             fn list_provider_statuses(&self) -> Vec<goat2_contracts::ServerProviderEntry> {
                 memory_inventory(self.0.upgrade().and_then(|h| h.providers.current()))

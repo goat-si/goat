@@ -84,7 +84,7 @@ impl MemoryService {
             })
             .collect();
         let watcher = self.watcher_handle();
-        let res = self
+        let (res, new_episodic_sessions) = self
             .run_blocking(move |s| {
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 let outcome = s.apply_remote_ops(&ops, now)?;
@@ -94,8 +94,32 @@ impl MemoryService {
                 if let Some(guard) = mutation.as_ref() {
                     guard.record_batch(&outcome.written_paths, &outcome.removed_paths);
                 }
+                let non_pruned_episodic: BTreeSet<&str> = outcome
+                    .written_paths
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|p| p.starts_with("episodic/"))
+                    .filter(|p| {
+                        s.read_file(p, false).ok().is_some_and(|doc| {
+                            !goat2_memory::episodic::is_pruned_stub(&doc.content)
+                        })
+                    })
+                    .collect();
+                let episodic_sessions = if non_pruned_episodic.is_empty() {
+                    0u32
+                } else {
+                    let append_ops = ops
+                        .iter()
+                        .filter(|op| {
+                            op.kind == MemoryOpKind::AppendEpisodic
+                                && non_pruned_episodic.contains(op.path.as_str())
+                        })
+                        .count();
+                    let count = append_ops.max(non_pruned_episodic.len()).min(32);
+                    u32::try_from(count).unwrap_or(32)
+                };
                 let vec = s.version_vector()?;
-                Ok((outcome, vec))
+                Ok(((outcome, vec), episodic_sessions))
             })
             .await?;
         if !forget_targets.is_empty() {
@@ -136,6 +160,29 @@ impl MemoryService {
             self.model_manager
                 .mark_files_stale(u32::try_from(changed_count).unwrap_or(u32::MAX));
             self.schedule_vector_sync();
+        }
+        if new_episodic_sessions > 0
+            && self.is_enabled()
+            && self.dream.leader_status().await.is_leader
+        {
+            let cursor_store = self.dream.cursor_store();
+            let rec_res = tokio::task::spawn_blocking(move || {
+                cursor_store.record_completed_sessions(new_episodic_sessions)
+            })
+            .await;
+            match rec_res {
+                Ok(Ok(_)) => {
+                    if self.is_dream_enabled() {
+                        self.dream.request_auto_check();
+                    }
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!(%err, "failed to record remote synced episodic session(s)");
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "remote synced episodic cursor task failed");
+                }
+            }
         }
         self.mark_status_dirty();
         Ok(res)
@@ -252,7 +299,7 @@ impl MemoryService {
             .collect();
         let watcher = self.watcher_handle();
         // Scopes that already hold what this chunk brings are left out (see [scope_versions]).
-        let (outcome, changed_files, vec) = self
+        let (outcome, changed_files, new_episodic_shards, vec) = self
             .run_blocking(move |s| {
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
                 let applied = scope_versions::apply_snapshot_chunk(
@@ -267,8 +314,24 @@ impl MemoryService {
                 if let Some(guard) = mutation.as_ref() {
                     guard.record_batch(&outcome.written_paths, &outcome.removed_paths);
                 }
+                let episodic_count = outcome
+                    .written_paths
+                    .iter()
+                    .filter(|p| p.starts_with("episodic/"))
+                    .filter(|p| {
+                        s.read_file(p, false).ok().is_some_and(|doc| {
+                            !goat2_memory::episodic::is_pruned_stub(&doc.content)
+                        })
+                    })
+                    .count()
+                    .min(32);
                 let vec = s.version_vector()?;
-                Ok((outcome, applied.changed_files, vec))
+                Ok((
+                    outcome,
+                    applied.changed_files,
+                    u32::try_from(episodic_count).unwrap_or(32),
+                    vec,
+                ))
             })
             .await?;
         if !snapshot_tombstones.is_empty() {
@@ -307,11 +370,42 @@ impl MemoryService {
                 self.record_peer_tombstone_ack_for_id(&st.tombstone_id, &st.origin);
             }
         }
+        if new_episodic_shards > 0
+            && self.is_enabled()
+            && self.dream.leader_status().await.is_leader
+        {
+            let cursor_store = self.dream.cursor_store();
+            match tokio::task::spawn_blocking(move || {
+                cursor_store.record_completed_sessions(new_episodic_shards)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {
+                    self.snapshot_episodic_received
+                        .store(true, Ordering::SeqCst);
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!(%err, "failed to record snapshot episodic session(s)");
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "snapshot episodic cursor task failed");
+                }
+            }
+        }
         if is_final {
             // Of every chunk, also of one applied before a restart.
             if changed_files > 0 {
                 self.model_manager.mark_files_stale(changed_files);
                 self.schedule_vector_sync();
+            }
+            if self
+                .snapshot_episodic_received
+                .swap(false, Ordering::SeqCst)
+                && self.is_enabled()
+                && self.is_dream_enabled()
+                && self.dream.leader_status().await.is_leader
+            {
+                self.dream.request_auto_check();
             }
             self.mark_status_dirty();
         }

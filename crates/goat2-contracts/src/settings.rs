@@ -605,8 +605,9 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub memory_dream_enabled: bool,
-    /// Whether memory dreaming proposals affecting L1 require user approval (default true).
-    #[serde(default = "default_true")]
+    /// Whether memory dreaming proposals affecting L1 require user approval (default false;
+    /// dreaming auto-applies L1 changes unless the person explicitly opts in to manual review).
+    #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub memory_dream_require_l1_approval: bool,
     /// Model selection policy for Agentic Memory Dreaming (default `Auto`).
@@ -946,7 +947,7 @@ impl Default for HostSettings {
             memory_sync_enabled: true,
             memory_episodic_retention: MemoryEpisodicRetention::Days90,
             memory_dream_enabled: true,
-            memory_dream_require_l1_approval: true,
+            memory_dream_require_l1_approval: false,
             memory_dream_model: MemoryDreamModelConfig::default(),
             memory_dream_authorized_providers: Vec::new(),
             memory_semantic_enabled: true,
@@ -1101,7 +1102,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_episodic_retention: MemoryEpisodicRetention,
         #[serde(default = "default_true")]
         memory_dream_enabled: bool,
-        #[serde(default = "default_true")]
+        #[serde(default)]
         memory_dream_require_l1_approval: bool,
         #[serde(default)]
         memory_dream_model: MemoryDreamModelConfig,

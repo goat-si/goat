@@ -859,3 +859,189 @@ async fn live_denial_blank_policy_is_not_a_fresh_install() {
     assert_eq!(out.report.status, MemoryDreamStatus::Failed);
     assert_eq!(out.entries_consumed, 0);
 }
+
+#[tokio::test]
+async fn p0_1_stale_pending_l1_older_than_7_days_expires_on_agentic_run() {
+    let (_dir, svc, _runner) = live_service("l1");
+    let now = chrono::Utc::now();
+    let old_at = (now - chrono::Duration::days(8)).to_rfc3339();
+    svc.dream_engine()
+        .write_pending_l1_approvals(
+            &[PendingL1Approval {
+                run_id: "dream-stuck-8d".into(),
+                at: old_at,
+                base_sha256: sha256_str_hex(""),
+                path: Some("MEMORY.md".into()),
+                proposed_content: "# Memory\n- Ancient stuck rule.\n".into(),
+                unified_diff: "+ ancient".into(),
+            }],
+            false,
+        )
+        .unwrap();
+    seed_live(&svc, 1);
+    let out = svc
+        .run_transactional_dream_at(
+            TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.report.status, MemoryDreamStatus::Completed);
+    let pending = svc.dream_engine().pending_l1_approvals().unwrap();
+    assert!(
+        pending.iter().all(|p| p.run_id != "dream-stuck-8d"),
+        "pending L1 older than 7 days must expire on agentic runs: {pending:?}"
+    );
+    assert_eq!(
+        out.entries_consumed, 1,
+        "after expiring >7d stuck pending L1, new agentic run must advance cursor"
+    );
+}
+
+#[tokio::test]
+async fn p0_1_mixed_agentic_dream_commits_l2_and_project_despite_existing_pending_l1() {
+    struct MixedL1AndL2Runner;
+    #[async_trait]
+    impl DreamAgenticRunner for MixedL1AndL2Runner {
+        async fn run_agentic_dream(
+            &self,
+            req: AgenticDreamRequest,
+        ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+            if let Some(key) = req.sandbox.project_key() {
+                req.sandbox
+                    .propose_edit(
+                        format!("projects/{key}.md"),
+                        "# Alpha\n\n## Current\n- Use cargo fmt for alpha.\n".into(),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                req.sandbox
+                    .propose_edit(
+                        "concepts/tools.md".into(),
+                        "# Tools\n\n## Current\n- Use signed tags for releases.\n".into(),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                req.sandbox
+                    .propose_edit(
+                        "USER.md".into(),
+                        "# User\n\n- Prefers signed release tags.\n".into(),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+            Ok(AgenticDreamOutput {
+                staged_edits: req.sandbox.snapshot_staged_edits(),
+                turns: 1,
+                tool_calls: 2,
+                duration_ms: 10,
+                input_tokens: Some(100),
+                output_tokens: Some(50),
+                summary: Some("consolidated project and shared".into()),
+            })
+        }
+    }
+
+    let (_dir, svc, _) = live_service("l1");
+    svc.dream_engine()
+        .set_agentic_runner(Arc::new(MixedL1AndL2Runner));
+    let root = svc.memory_root();
+    let now = chrono::Utc::now();
+    fs::create_dir_all(root.join("episodic/2026-12-26")).unwrap();
+    fs::write(
+        root.join("episodic/2026-12-26/home.md"),
+        "## 10:00 UTC · thread:t1 · project:alpha\n<!-- e:01JMIX01 src:user observed:2026-12-26 scope:project -->\n- Use cargo fmt for alpha.\n## 11:00 UTC · thread:t2\n<!-- e:01JMIX02 src:user observed:2026-12-26 scope:shared -->\n- Use signed tags for releases.\n",
+    )
+    .unwrap();
+    // Seed a fresh (<7d) pending USER.md approval.
+    svc.dream_engine()
+        .write_pending_l1_approvals(
+            &[PendingL1Approval {
+                run_id: "prior-fresh-user".into(),
+                at: (now - chrono::Duration::hours(2)).to_rfc3339(),
+                base_sha256: sha256_str_hex(""),
+                path: Some("USER.md".into()),
+                proposed_content: "# User\n- Prior user profile.\n".into(),
+                unified_diff: "+ prior".into(),
+            }],
+            false,
+        )
+        .unwrap();
+
+    let out = svc
+        .run_transactional_dream_at(
+            TransactionalDreamOptions {
+                force: true,
+                require_l1_approval: true,
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        out.report.status,
+        MemoryDreamStatus::Completed,
+        "mixed dream must NOT abort when an existing L1 approval is pending: {:?}",
+        out.note
+    );
+    assert!(
+        root.join("projects/alpha.md").exists(),
+        "project page must commit despite pending L1"
+    );
+    assert!(
+        root.join("concepts/tools.md").exists(),
+        "L2 topic page must commit despite pending L1"
+    );
+    let pending = svc.dream_engine().pending_l1_approvals().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].run_id, "prior-fresh-user");
+    let cursor = svc.dream_engine().cursor_store().load().unwrap();
+    assert!(
+        cursor.consumed_entry_ids.contains("01JMIX01"),
+        "project entry must advance cursor"
+    );
+}
+
+#[tokio::test]
+async fn p0_1_deterministic_dream_stages_user_md_when_approval_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "hub-mac", true, false).unwrap();
+    let shard_dir = svc.memory_root().join("episodic/2026-12-26");
+    fs::create_dir_all(&shard_dir).unwrap();
+    fs::write(
+        shard_dir.join("hub-mac.md"),
+        "# Episodic Log — 2026-12-26 (device: hub-mac)\n\n## 10:00 UTC · thread:t-user\n<!-- e:01JUSERSTG00000000000001 src:user observed:2026-12-26 scope:shared -->\n- I prefer concise objective reports with exact command proofs.\n",
+    )
+    .unwrap();
+
+    let out = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: true,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(out.report.status, MemoryDreamStatus::Completed);
+    assert!(
+        svc.read_file("USER.md".into(), false).await.is_err(),
+        "USER.md must not be silently written on disk when require_l1_approval=true"
+    );
+    let pending = svc.dream_engine().pending_l1_approvals().unwrap();
+    assert!(
+        pending.iter().any(|p| p.path.as_deref() == Some("USER.md")
+            && p.proposed_content
+                .contains("I prefer concise objective reports with exact command proofs.")),
+        "deterministic dream must stage USER.md into pending_l1_approvals instead of dropping it: {pending:?}"
+    );
+}

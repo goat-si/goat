@@ -109,7 +109,7 @@ const defaults = {
   memorySyncEnabled: true,
   memoryEpisodicRetention: "90d",
   memoryDreamEnabled: true,
-  memoryDreamRequireL1Approval: true,
+  memoryDreamRequireL1Approval: false,
   memoryDreamModel: { mode: "auto" },
   memorySemanticEnabled: true,
   automaticGitFetchInterval: 30_000,

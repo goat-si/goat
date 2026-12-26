@@ -422,3 +422,125 @@ fn live_fallback_concurrent_append_rearms_third_stall() {
     assert!(committed.backlog_remaining);
     assert!(committed.should_auto_dream(Utc::now() + chrono::Duration::days(2), true, 86400, 5));
 }
+
+#[tokio::test(start_paused = true)]
+async fn p1_2_pinned_antigravity_awaits_live_catalog_even_when_codex_already_fresh() {
+    use goat2_contracts::{CatalogFreshness, ServerProviderEntry, ServerProviderState};
+
+    let now = Utc::now().to_rfc3339();
+    let mut codex: ServerProviderEntry =
+        serde_json::from_value(entry_json("codex", "codex", &["gpt-6-luna"])).unwrap();
+    codex.probe.status = ServerProviderState::Ready;
+    codex.probe.checked_at = now.clone();
+    codex.probe.catalog_fetched_at = Some(now.clone());
+    codex.probe.catalog_freshness = Some(CatalogFreshness::Live);
+
+    let mut agy: ServerProviderEntry = serde_json::from_value(entry_json(
+        "antigravity",
+        "antigravity",
+        &["gemini-4-hydrogen"],
+    ))
+    .unwrap();
+    agy.probe.status = ServerProviderState::Warning;
+
+    let (tx, rx) = watch::channel(Some(vec![codex.clone(), agy.clone()]));
+    assert!(
+        !memory_probes_current(&[codex.clone(), agy.clone()]),
+        "memory_probes_current must be false while antigravity is still settling (Warning)"
+    );
+    let mut pending = Box::pin(await_memory_inventory(rx));
+    assert!(
+        futures_util::poll!(&mut pending).is_pending(),
+        "await_memory_inventory must NOT short-circuit on codex while antigravity is still Warning"
+    );
+
+    agy.probe.status = ServerProviderState::Ready;
+    agy.probe.checked_at = now.clone();
+    agy.probe.catalog_fetched_at = Some(now);
+    agy.probe.catalog_freshness = Some(CatalogFreshness::Cached);
+    tx.send_replace(Some(vec![codex.clone(), agy.clone()]));
+    assert!(
+        futures_util::poll!(&mut pending).is_pending(),
+        "await_memory_inventory must keep waiting while antigravity catalog is Cached"
+    );
+
+    agy.probe.catalog_freshness = Some(CatalogFreshness::Live);
+    tx.send_replace(Some(vec![codex.clone(), agy.clone()]));
+    assert!(
+        futures_util::poll!(&mut pending).is_ready(),
+        "await_memory_inventory must complete once antigravity publishes Live catalog"
+    );
+    assert!(memory_probes_current(&[codex, agy]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn p1_2_pinned_and_auto_inventory_edge_cases_error_unauth_and_dynamic_5s_cap() {
+    use goat2_contracts::{
+        CatalogFreshness, ServerProviderAuthStatus, ServerProviderEntry, ServerProviderState,
+    };
+
+    let now = Utc::now().to_rfc3339();
+    let mut codex: ServerProviderEntry =
+        serde_json::from_value(entry_json("codex", "codex", &["gpt-6-luna"])).unwrap();
+    codex.probe.status = ServerProviderState::Ready;
+    codex.probe.checked_at = now.clone();
+    codex.probe.catalog_fetched_at = Some(now.clone());
+    codex.probe.catalog_freshness = Some(CatalogFreshness::Live);
+
+    // 1. Pinned antigravity waits for live catalog even while codex is fresh, and settles immediately
+    //    when antigravity transitions to Error (even with stale Cached freshness) or Unauthenticated.
+    let mut agy: ServerProviderEntry = serde_json::from_value(entry_json(
+        "antigravity",
+        "antigravity",
+        &["gemini-4-hydrogen"],
+    ))
+    .unwrap();
+    agy.probe.status = ServerProviderState::Warning;
+    assert!(!memory_probes_current_for(
+        &[codex.clone(), agy.clone()],
+        Some("antigravity")
+    ));
+    assert!(
+        memory_probes_current_for(&[codex.clone(), agy.clone()], Some("codex")),
+        "pinning already-fresh codex must not wait on unrelated antigravity"
+    );
+    let (tx, rx) = watch::channel(Some(vec![codex.clone(), agy.clone()]));
+    let mut pinned_wait = Box::pin(await_memory_inventory_for(rx, Some("antigravity")));
+    assert!(futures_util::poll!(&mut pinned_wait).is_pending());
+    agy.probe.status = ServerProviderState::Error;
+    agy.probe.catalog_freshness = Some(CatalogFreshness::Cached);
+    tx.send_replace(Some(vec![codex.clone(), agy.clone()]));
+    assert!(
+        futures_util::poll!(&mut pinned_wait).is_ready(),
+        "Error + Cached must settle immediately and never stall"
+    );
+
+    // 2. Unauthenticated antigravity settles immediately.
+    agy.probe.status = ServerProviderState::Warning;
+    agy.probe.auth.status = ServerProviderAuthStatus::Unauthenticated;
+    let (_tx2, rx2) = watch::channel(Some(vec![codex.clone(), agy.clone()]));
+    let mut unauth_wait = Box::pin(await_memory_inventory_for(rx2, Some("antigravity")));
+    assert!(futures_util::poll!(&mut unauth_wait).is_ready());
+
+    // 3. Auto mode (pinned = None): if codex publishes fresh mid-wait while antigravity remains
+    //    stuck in Warning, Auto mode dynamically caps the remaining wait to 5s (not 20s).
+    let mut agy_warn: ServerProviderEntry = serde_json::from_value(entry_json(
+        "antigravity",
+        "antigravity",
+        &["gemini-4-hydrogen"],
+    ))
+    .unwrap();
+    agy_warn.probe.status = ServerProviderState::Warning;
+    let (tx3, rx3) = watch::channel(Some(vec![agy_warn.clone()]));
+    let mut auto_wait = Box::pin(await_memory_inventory_for(rx3, None));
+    assert!(futures_util::poll!(&mut auto_wait).is_pending());
+    // Codex arrives fresh after 1s -> remaining wait capped to 5s from now (total 6s < 20s).
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tx3.send_replace(Some(vec![codex, agy_warn]));
+    assert!(futures_util::poll!(&mut auto_wait).is_pending());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert!(
+        futures_util::poll!(&mut auto_wait).is_ready(),
+        "Auto mode must cap remaining wait to 5s once another provider publishes fresh"
+    );
+}

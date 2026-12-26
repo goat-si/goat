@@ -647,7 +647,7 @@ impl Default for TransactionalDreamOptions {
         Self {
             dry_run: false,
             force: false,
-            require_l1_approval: true,
+            require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Days90,
             max_entries_per_run: MEMORY_DREAM_MAX_ENTRIES_PER_RUN,
             auto_interval_secs: MEMORY_DREAM_INTERVAL_SECS,

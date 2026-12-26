@@ -401,8 +401,8 @@
           "description": "Model selection policy for Agentic Memory Dreaming (default `Auto`)."
         },
         "memoryDreamRequireL1Approval": {
-          "default": true,
-          "description": "Whether memory dreaming proposals affecting L1 require user approval (default true).",
+          "default": false,
+          "description": "Whether memory dreaming proposals affecting L1 require user approval (default false;\ndreaming auto-applies L1 changes unless the person explicitly opts in to manual review).",
           "type": "boolean"
         },
         "memoryEnabled": {
