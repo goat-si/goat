@@ -256,3 +256,130 @@
         server.abort();
     }
 
+    #[tokio::test]
+    async fn phone_ws_advertises_default_push_relay_without_push_relay_json() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use futures_util::StreamExt as _;
+        use goat2_host_core::push::sign::{PushSigner, SeedSigner, node_id};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let phone_id = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let phone_key = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+
+        std::fs::create_dir_all(data_dir.join("mesh")).unwrap();
+        std::fs::write(
+            data_dir.join("mesh/phones.json"),
+            serde_json::to_vec(&json!({
+                "phones": [{
+                    "id": phone_id,
+                    "noisePub": phone_key,
+                    "name": "Default Push Phone",
+                    "platform": "ios",
+                    "pairedAt": "2026-12-26T00:00:00Z"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let pen = goat2_host::pen_service::pen_node(&data_dir).dir;
+        std::fs::create_dir_all(&pen).unwrap();
+        std::fs::write(
+            pen.join("identity.json"),
+            json!({"signSeed": URL_SAFE_NO_PAD.encode([9; 32])}).to_string(),
+        )
+        .unwrap();
+        let node = node_id(&SeedSigner::new(&[9; 32]).public_key());
+        let claims =
+            URL_SAFE_NO_PAD.encode(json!({"nodeId": node, "accountId": "acct-live"}).to_string());
+        std::fs::write(pen.join("entitlement.token"), format!("e.{claims}.x")).unwrap();
+
+        let mut opts = goat2_host::core::HostOptions::new(
+            data_dir.clone(),
+            1,
+            "ui-token".into(),
+            "/tmp".into(),
+        );
+        opts.memory_sample = Duration::from_secs(3600);
+        let (store, _) = goat2_host::store::LaneAStore::open_unsynced(&data_dir).unwrap();
+        let fake = goat2_host::engine::fake::FakeEngine::new(
+            goat2_host::engine::fake::FakeScript::default(),
+        );
+        let stall = goat2_host::stall::StallRecorder::open(&data_dir).unwrap();
+        let host = Arc::new(
+            goat2_host::core::Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap(),
+        );
+        let machine: goat2_contracts::MachineRef = serde_json::from_value(json!({
+            "nodeId": "host-env-default-push",
+            "name": "Default Push Host"
+        }))
+        .unwrap();
+        host.set_machine(machine);
+
+        let phones = Arc::new(Phones::load(&data_dir));
+        let gate = PhoneGate::new();
+        let push_data = data_dir.clone();
+        let services = PhoneServices {
+            push_target: Some(Arc::new(move || {
+                goat2_host::pen_service::push_target(&push_data)
+            })),
+            ..PhoneServices::default()
+        };
+        let (stream_tx, stream_rx) = mpsc::channel(8);
+        let server = tokio::spawn(serve_phones(
+            stream_rx,
+            phone_router_with_services(
+                host.clone(),
+                phones,
+                gate.clone(),
+                WsOptions::default(),
+                services,
+            ),
+        ));
+
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        stream_tx
+            .send((
+                peer_io(Vec::new(), server_io),
+                ServiceClient {
+                    id: phone_id.into(),
+                    noise_pub: phone_key.into(),
+                    account_verified: false,
+                },
+            ))
+            .await
+            .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io)
+                .await
+                .expect("native phone connects");
+
+        let first = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("frame timeout")
+                .expect("stream open")
+                .expect("valid ws frame");
+            if let WsMsg::Text(text) = msg {
+                break serde_json::from_str::<serde_json::Value>(&text).unwrap();
+            }
+        };
+        assert_eq!(first["type"], "phone_hello");
+        let expected_url = goat2_host_mesh::phones::allowed_relays(
+            goat2_host::pen_service::pen_channel(&data_dir),
+        )
+        .into_iter()
+        .next()
+        .expect("release channel must define primary dedicated relay");
+        assert_eq!(
+            first["push"],
+            json!({"baseUrl": expected_url, "accountId": "acct-live"}),
+            "PhoneHello.push must advertise default relay when signed in without push-relay.json"
+        );
+
+        gate.close_all();
+        server.abort();
+    }
+

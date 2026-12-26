@@ -89,20 +89,26 @@ mod tests {
 
     #[test]
     fn urls() {
-        for s in [
-            "https://example.com/path/",
-            "http://localhost:23/",
-            "http://127.2.3.4",
-            "http://[::1]",
+        for (s, want) in [
+            ("https://example.com/path/", "https://example.com/path"),
+            (" https://example.com/ ", "https://example.com"),
+            ("http://localhost:23/", "http://localhost:23"),
+            ("http://127.2.3.4", "http://127.2.3.4"),
+            ("http://[::1]", "http://[::1]"),
         ] {
-            assert!(validate_base_url(s).is_some(), "{s}");
+            assert_eq!(validate_base_url(s).as_deref(), Some(want), "{s}");
         }
         for s in [
             "http://example.com",
             "https://user@host",
+            "https://@host",
             "https://host/?x",
             "https://host/#x",
             "https://",
+            "https://example.com//",
+            "https://example.com\n",
+            "https://example.com\\path",
+            "https://example.com/a b",
         ] {
             assert!(validate_base_url(s).is_none(), "{s}");
         }
