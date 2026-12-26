@@ -3,7 +3,7 @@
 
 use super::{SearchError, SearchIndex, SearchResult};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -59,6 +59,22 @@ pub(super) const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
 pub(super) const SEARCH_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
 pub(super) const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
 pub(super) const META_AUTO_VACUUM_MIGRATION_ATTEMPTED: &str = "auto_vacuum_migration_attempted";
+/// Unix seconds when `compact_storage` last finished FTS5 optimize + incremental vacuum.
+pub(super) const META_LAST_COMPACTED_AT: &str = "last_compacted_at";
+/// Default cadence for periodic background FTS5 optimize/compaction (daily).
+pub const PERIODIC_COMPACT_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Minimum idle quiet window since the last index write before periodic compaction runs.
+pub const PERIODIC_COMPACT_IDLE_QUIET: Duration = Duration::from_secs(30);
+/// Bounded wall-clock budget per periodic background compaction pass.
+pub const PERIODIC_COMPACT_BUDGET: Duration = Duration::from_secs(5);
+/// Cooldown after a periodic pass that did not finish (budget exhausted / busy) so it never spins.
+pub const PERIODIC_COMPACT_RETRY_BACKOFF: Duration = Duration::from_secs(60 * 60);
+
+pub(super) fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
 /// Configures `auto_vacuum = INCREMENTAL` synchronously for brand-new databases (`page_count == 0`).
 /// Returns `Ok(true)` if an existing database has `auto_vacuum != 2` so migration can run in the
@@ -261,6 +277,81 @@ struct Snapshot {
 }
 
 impl SearchIndex {
+    /// Records that a mutating index operation occurred now (used for the periodic compaction
+    /// idle guard).
+    pub(super) fn note_index_write(&self) {
+        self.last_index_write_at
+            .store(unix_now_secs(), Ordering::Relaxed);
+    }
+
+    /// Unix timestamp (seconds) of the last completed storage compaction, if any.
+    pub fn last_compacted_at(&self) -> Option<u64> {
+        match self.last_compacted_at.load(Ordering::Acquire) {
+            0 => None,
+            ts => Some(ts),
+        }
+    }
+
+    /// Bounded, non-blocking periodic FTS5 optimize/vacuum pass for background host schedulers.
+    ///
+    /// Returns `Ok(None)` without waiting or blocking live indexing/queries when:
+    /// - initial backfill or pair migration is still incomplete,
+    /// - the index had writes within `idle_quiet`,
+    /// - a completed compaction ran within `interval` (persisted in `meta` across restarts),
+    /// - an incomplete/busy periodic attempt ran within [`PERIODIC_COMPACT_RETRY_BACKOFF`], or
+    /// - the compaction or writer lock is currently held.
+    pub fn maybe_compact_periodically(
+        &self,
+        interval: Duration,
+        idle_quiet: Duration,
+        budget: Duration,
+    ) -> SearchResult<Option<SearchStorageCompaction>> {
+        self.maybe_compact_periodically_with_backoff(
+            interval,
+            idle_quiet,
+            budget,
+            PERIODIC_COMPACT_RETRY_BACKOFF,
+        )
+    }
+
+    pub(crate) fn maybe_compact_periodically_with_backoff(
+        &self,
+        interval: Duration,
+        idle_quiet: Duration,
+        budget: Duration,
+        retry_backoff: Duration,
+    ) -> SearchResult<Option<SearchStorageCompaction>> {
+        if !self.is_complete() || !self.pairs_complete() {
+            return Ok(None);
+        }
+        let now = unix_now_secs();
+        let last_write = self.last_index_write_at.load(Ordering::Relaxed);
+        if last_write != 0 && now.saturating_sub(last_write) < idle_quiet.as_secs() {
+            return Ok(None);
+        }
+        let last_compacted = self.last_compacted_at.load(Ordering::Acquire);
+        if last_compacted != 0 && now.saturating_sub(last_compacted) < interval.as_secs() {
+            return Ok(None);
+        }
+        let last_attempt = self.last_periodic_attempt.load(Ordering::Acquire);
+        if last_attempt != 0 && now.saturating_sub(last_attempt) < retry_backoff.as_secs() {
+            return Ok(None);
+        }
+        // Non-blocking idle check: if indexing or manual compaction holds either lock right now,
+        // skip cleanly without waiting or starving writers.
+        {
+            let Ok(_writer_idle) = self.write.try_lock() else {
+                return Ok(None);
+            };
+        }
+        self.last_periodic_attempt.store(now, Ordering::Release);
+        match self.compact_storage(budget) {
+            Ok(report) => Ok(Some(report)),
+            Err(SearchError::CompactionInProgress) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Run on a blocking worker. FTS and vacuum steps release the writer between
     /// transactions. SQLite deadlines are cooperative (a checkpoint or I/O may
     /// finish after the deadline). Readers retain their existing WAL snapshots.
@@ -369,6 +460,23 @@ impl Compactor<'_> {
                 None => return Ok(None),
             }
         }
+        // Persist `last_compacted_at` AFTER optimize + vacuum finish and BEFORE `truncate_wal`
+        // so unfinished vacuum passes still retry on backoff while `truncate_wal` leaves a 0-byte WAL.
+        let now = unix_now_secs();
+        if self
+            .step(self.budget, |conn| {
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    (META_LAST_COMPACTED_AT, now.to_string()),
+                )
+                .map(|_| ())
+            })?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        self.index.last_compacted_at.store(now, Ordering::Release);
         self.step(self.budget, truncate_wal)
     }
 

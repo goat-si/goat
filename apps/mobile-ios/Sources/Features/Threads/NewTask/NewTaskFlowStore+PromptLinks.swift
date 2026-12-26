@@ -24,7 +24,7 @@ extension NewTaskFlowStore {
         endPromptLinkWait()
         switch link {
         case .failure(let error):
-            alert = NewTaskFlowAlert(title: "Could not open link", message: error.message)
+            alert = NewTaskFlowAlert(title: GoatL10n.sourceText("Could not open link"), message: error.message)
         case .success(let parsed):
             resolve(parsed)
         }
@@ -79,7 +79,7 @@ extension NewTaskFlowStore {
         var actions: [NewTaskFlowAlert.Action] = [.cancel]
         if request.prompt != nil { actions.append(.useWithoutProject) }
         if canOpenAddProject() { actions.append(.clone) }
-        alert = NewTaskFlowAlert(title: "You don't have \(repository.fullName)", actions: actions)
+        alert = NewTaskFlowAlert(title: GoatL10n.sourceText("You don't have \(repository.fullName)"), actions: actions)
         // RN asks with a global dialog; here Choose project shows the choices, and is where the person goes next.
         openRoute(.newTaskProject(defaultMachine: true))
     }
@@ -116,8 +116,8 @@ extension NewTaskFlowStore {
     func openScratchDraft(_ request: NewTaskLinkedDraftRequest) async {
         guard let environmentId = scratchEnvironmentId() else {
             alert = NewTaskFlowAlert(
-                title: "Could not start without a project",
-                message: "No connected environment offers threads without a project."
+                title: GoatL10n.sourceText("Could not start without a project"),
+                message: GoatL10n.sourceText("No connected environment offers threads without a project.")
             )
             return
         }
@@ -132,8 +132,8 @@ extension NewTaskFlowStore {
         } catch {
             let message = error.localizedDescription
             alert = NewTaskFlowAlert(
-                title: "Could not start without a project",
-                message: message.isEmpty ? "The folder for threads without a project could not be created." : message
+                title: GoatL10n.sourceText("Could not start without a project"),
+                message: message.isEmpty ? GoatL10n.sourceText("The folder for threads without a project could not be created.") : message
             )
         }
     }
@@ -150,7 +150,7 @@ extension NewTaskFlowStore {
     private func clone(_ repository: PromptLinkRepository, request: NewTaskLinkedDraftRequest) {
         let connected = context?.environments.first { $0.isConnected }?.id
         guard let environmentId = activeRecord?.environmentId ?? connected else {
-            alert = NewTaskFlowAlert(title: "Could not clone", message: "Connect an environment first.")
+            alert = NewTaskFlowAlert(title: GoatL10n.sourceText("Could not clone"), message: GoatL10n.sourceText("Connect an environment first."))
             return
         }
         let name = repository.fullName
@@ -228,16 +228,18 @@ extension NewTaskFlowStore {
     func attachPullRequest(_ link: NewTaskPullRequestLink, draftId: String) {
         guard !isRelayed(link.environmentId) else {
             // Hosts answer pull request and checkout calls for a relayed machine only from one of its threads.
-            return startWithoutPullRequest(link, draftId: draftId, reason: "cannot be checked out on this machine")
+            return startWithoutPullRequest(
+                draftId: draftId,
+                notice: GoatL10n.sourceText("Pull request #\(link.number) cannot be checked out on this machine, so this task starts from your default branch.")
+            )
         }
         setPullRequestLink(link, draftId: draftId)
         resumePullRequestLookup(draftId: draftId)
     }
 
-    private func startWithoutPullRequest(_ link: NewTaskPullRequestLink, draftId: String, reason: String) {
+    private func startWithoutPullRequest(draftId: String, notice: String) {
         setPullRequestLink(nil, draftId: draftId)
-        let line = "Pull request #\(link.number) \(reason), so this task starts from your default branch."
-        setDraftNotice([draftNotices[draftId], line].compactMap { $0 }.joined(separator: "\n\n"), draftId: draftId)
+        setDraftNotice([draftNotices[draftId], notice].compactMap { $0 }.joined(separator: "\n\n"), draftId: draftId)
     }
 
     /// Starts the lookup of a link that has none yet (a new draft, or one restored after a restart).
@@ -262,7 +264,10 @@ extension NewTaskFlowStore {
         guard let entry, !entry.url.isEmpty, !entry.headBranch.isEmpty else {
             // An unreachable machine answers later; a connected one that cannot load it will not.
             if context?.environment(link.environmentId)?.isConnected == true {
-                startWithoutPullRequest(link, draftId: draftId, reason: "could not be loaded")
+                startWithoutPullRequest(
+                    draftId: draftId,
+                    notice: GoatL10n.sourceText("Pull request #\(link.number) could not be loaded, so this task starts from your default branch.")
+                )
             }
             return false
         }

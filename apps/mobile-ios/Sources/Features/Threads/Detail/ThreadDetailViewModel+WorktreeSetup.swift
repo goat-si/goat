@@ -249,7 +249,7 @@ public final class ThreadWorktreeSetupController {
             if ThreadDetailViewModel.isCancellation(error) { return false }
             cancelErrorMessage = GoatCoreError.userFacingMessage(
                 for: error,
-                fallback: "Could not cancel worktree setup."
+                fallback: GoatL10n.sourceText("Could not cancel worktree setup.")
             )
             return false
         }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -572,5 +573,42 @@ class Beta26InboxAnswersTest {
             "options",
             JSONArray(listOf(Triple("ship", "Ship", "Goes live"), Triple("wait", "Wait", "Stays in beta")).map { (oid, label, then) -> JSONObject().put("id", oid).put("label", label).put("consequence", then) }),
         )
+    }
+
+    /** An agent can ask with a summary and no question. The computer then reads the text, and an older one between them lets the text pass only with "answers". */
+    @Test
+    fun aSummaryWithoutAQuestionIsAnsweredWithWords() = runTest {
+        val pc = opened("question", "What should it be called?", line(5, "request.opened") { put("requestId", "ask-1").put("kind", "question").put("origin", "agent").put("summary", "What should it be called?") })
+        val item = pc.item()
+        val vm = viewModel(pc)
+        vm.custom(item, item.questions.single(), "Canary")
+        vm.submit(item)
+        pc.pump()
+        val sent = pc.sent("resolve_request").single()
+        assertEquals("answered", sent.getString("outcome"))
+        assertEquals("Canary", sent.optString("text"))
+        assertEquals("""{"ask-1":"Canary"}""", sent.optJSONObject("answers")?.toString())
+    }
+
+    @Test
+    fun aSummaryAnsweredByIdGetsTheWordsTwice() = runTest {
+        val pc = opened("question", "What should it be called?", line(5, "request.opened") { put("requestId", "ask-1").put("kind", "question").put("origin", "agent").put("summary", "What should it be called?") })
+        val id = pc.item().id
+        backgroundScope.launch { pc.client.answerInboxQuestion(id, "Canary") }
+        pc.pump()
+        val sent = pc.sent("resolve_request").single()
+        assertEquals("Canary", sent.optString("text"))
+        assertEquals("""{"ask-1":"Canary"}""", sent.optJSONObject("answers")?.toString())
+    }
+
+    @Test
+    fun anEmptyValueInTheListStaysAValue() = runTest {
+        val pc = Beta26Computer.start(this)
+        val options = JSONArray().put(JSONObject().put("label", "Submit empty value").put("value", "")).put(JSONObject().put("label", "Beta").put("value", "b"))
+        val row = own("question", "ask-9")
+        row.getJSONObject("pending").put("questions", JSONArray().put(JSONObject().put("id", "note").put("question", "Which note?").put("options", options)))
+        pc.inbox(row)
+        pc.pump()
+        assertEquals(listOf("", "b"), pc.items().single().questions.single().options.map { it.value })
     }
 }

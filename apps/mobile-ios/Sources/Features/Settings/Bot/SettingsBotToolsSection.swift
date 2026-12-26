@@ -35,7 +35,7 @@ struct SettingsBotToolsSection: View {
                 } else {
                     Text(BotL10n.toolsUpdateNeeded(locale)).font(.footnote)
                 }
-                if let error = model.saveError ?? model.error { Text(error).font(.footnote) }
+                if let error = model.saveError ?? model.error { Text(SettingsBotSentence.text(error, locale: locale)).font(.footnote) }
             }
             if snapshot.supportsCache {
                 Section {
@@ -56,7 +56,7 @@ struct SettingsBotToolsSection: View {
             }
         } else if let error = model.error {
             Section(BotL10n.toolsTitle(locale)) {
-                Text(error).font(.footnote)
+                Text(SettingsBotSentence.text(error, locale: locale)).font(.footnote)
                 Button(GoatL10n.string(.actionRetry, locale: locale)) { Task { await model.refresh() } }
             }
         } else {
@@ -165,7 +165,7 @@ struct SettingsBotToolsEditor: View {
                     } footer: { Text(problem ?? BotL10n.toolsOnePerLine(locale)) }
                 }
                 Text(BotL10n.toolsLimitNote(locale)).font(.footnote)
-                if let error = model.saveError { Text(error).font(.footnote) }
+                if let error = model.saveError { Text(SettingsBotSentence.text(error, locale: locale)).font(.footnote) }
             }
             .navigationTitle(bot.name)
             .toolbar {

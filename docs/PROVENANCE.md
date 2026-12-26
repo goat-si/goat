@@ -4916,3 +4916,10 @@ The per-repository fetch queue, bounded backoff and transaction barrier test are
 | `crates/goat2-host-assets/src/appearance/open_vsx.rs` | `apps/web/src/openVsxThemes.ts`, `openVsxThemeLibrary.ts` (lifted from GOAT 1 @ `916b5ccc1b2`) | ported to Rust: same limits, license list and theme ids; a theme that cannot be read is skipped and named, where the web client refuses the whole extension |
 | `crates/goat2-host-assets/src/appearance/css_guard.rs` | CSS Syntax Module Level 3, section 4 | written new from the specification |
 | `crates/goat2-host-assets/src/appearance/background_image.rs`, `crates/goat2-host-ws/src/theme_studio_http.rs`, `crates/goat2-contracts/src/theme_customization.rs` | none | written new; no T3 Code source was read or copied |
+
+## Browser screenshot geometry and delivery (2026-12-26)
+
+| GOAT 2 | GOAT 1 at `bd37d35b333b06b79ef3de8c69716730300e1510` | Treatment |
+|---|---|---|
+| `apps/desktop/src/preview/screenshotClip.ts`, `crates/goat2-host-screen/src/direct_cdp/ops_screenshot.rs` | `apps/server/src/preview/fullPageScreenshot.ts:20-39` | Adapted the CDP document clip. GOAT 2 verifies masks before and after capture and refuses oversized documents without silently clipping or lowering resolution. |
+| `crates/goat2-host-screen/src/screen/{screenshot_save.rs,tabs/images.rs}` | `apps/server/src/mcp/toolkits/preview/snapshotResult.ts:29-64`, `apps/server/src/mcp/previewScreenshotFile.ts:19-36` | Separate file and inline delivery. New caller-selected workspace and scratch paths use GOAT 2's guarded create. |

@@ -443,12 +443,16 @@ async fn permission_is_asked_and_answered() {
         } = next(&mut handle).await
         {
             assert_eq!(kind, RequestKind::Approval);
-            assert_eq!(summary, "`cat server/package.json`");
+            assert_eq!(summary, "cat server/package.json");
             match item.as_ref().map(|i| &i.body) {
                 Some(TurnItemBody::ApprovalRequest {
+                    prompt,
+                    reason,
                     options: Some(options),
                     ..
                 }) => {
+                    assert_eq!(prompt.as_deref(), Some("cat server/package.json"));
+                    assert_eq!(reason.as_deref(), Some("Read package metadata"));
                     assert_eq!(options.len(), 4, "cancel, decline, always, approve");
                 }
                 other => panic!("{other:?}"),

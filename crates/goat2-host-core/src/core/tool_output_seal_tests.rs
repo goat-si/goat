@@ -856,5 +856,5 @@ fn a_cards_scope_stays_when_a_removed_value_makes_it_longer() {
     );
     let text = host.approval_card_text(&"k9! ".repeat(980), scope);
     assert!(text.ends_with(&format!("… {scope}")) && !text.contains("k9!"));
-    assert_eq!(text.chars().count(), 4000);
+    assert_eq!(text.chars().count(), 3999);
 }

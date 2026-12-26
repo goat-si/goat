@@ -162,7 +162,7 @@ extension RemoteBrowserViewModel {
             blockedActionCount += 1
             return
         }
-        if key == .enter || key == .tab, !textDraft.isEmpty { sendText() }
+        if key == .enter || key == .tab, !textDraft.isEmpty { return sendText(then: key) }
         enqueueAction([.key(action: .down, key: key), .key(action: .up, key: key)])
     }
 

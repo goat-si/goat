@@ -2,6 +2,10 @@
 
 use super::*;
 use goat2_contracts::PromptSuggestion;
+use goat2_host_ports::core::queue_revision::{
+    AsyncPublishOrders, events_touch_queue, run_blocking_with_deadline,
+    spawn_debounced_revision_worker,
+};
 use goat2_host_ports::push::{dismiss::Settle, ring};
 
 fn send_live_text(
@@ -25,7 +29,10 @@ fn send_live_text(
 #[derive(Default)]
 pub(super) struct PublicationOrder {
     pub(super) threads: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    async_threads: AsyncPublishOrders,
     display_moves: Mutex<()>,
+    queue_rev_notify: Arc<tokio::sync::Notify>,
+    queue_rev_worker_started: std::sync::atomic::AtomicBool,
 }
 
 impl Host {
@@ -89,6 +96,17 @@ impl Host {
         self.append_with(id, events, None, true)
     }
 
+    /// Async counterpart to [Self::append] that offloads hot redaction, tool-output sealing,
+    /// store disk/SQLite I/O, and publication onto `tokio::task::spawn_blocking` while strictly
+    /// preserving per-thread FIFO ordering and cancellation safety.
+    pub async fn append_async(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.append_with_async(id, events, None, true).await
+    }
+
     pub fn set_doorbell(
         &self,
         doorbell: crate::push::doorbell::Doorbell,
@@ -127,57 +145,13 @@ impl Host {
 
     /// Called under the approval registry's publication guard, before store and live delivery.
     pub fn redact_approval_events(&self, events: &mut [LogEvent]) {
-        let values = self.inner.secrets.approval_values();
-        for event in &mut *events {
-            match event {
-                LogEvent::RequestOpened(opened)
-                    if opened.kind == goat2_contracts::RequestKind::Approval =>
-                {
-                    opened.summary = values.redact(&opened.summary);
-                    if let Some(context) = &mut opened.context {
-                        *context = values.redact(context);
-                    }
-                    if let Some(item) = &mut opened.item {
-                        actor::redact_approval_item(self, item);
-                    }
-                    if let Some(cell) = &mut opened.code_cell_approval
-                        && let Some(args) = &mut cell.blocked_args_summary
-                    {
-                        *args = values.redact(args);
-                    }
-                    if let Some(options) = &mut opened.options {
-                        for option in options {
-                            option.label = values.redact(&option.label);
-                            option.consequence = values.redact(&option.consequence);
-                        }
-                    }
-                }
-                LogEvent::ItemCompleted(done)
-                    if matches!(
-                        done.item.body,
-                        goat2_contracts::TurnItemBody::ApprovalRequest { .. }
-                    ) =>
-                {
-                    actor::redact_approval_item(self, &mut done.item);
-                }
-                // Tool output is kept in a blob: live MCP secret values never reach it. The
-                // output was sealed before the lock ([Self::seal_tool_outputs]), so this reads at
-                // most the kept size.
-                LogEvent::ItemCompleted(done) => {
-                    actor::redact_approval_item(self, &mut done.item);
-                    actor::redact_tool_output_values(self, &mut done.item.body);
-                }
-                _ => {}
-            }
-        }
-        goat2_host_kit::genui_sanitize::sanitize_log_events(events);
+        goat2_host_ports::core::redaction::redact_approval_events(
+            self.inner.secrets.approval_values(),
+            events,
+        );
     }
 
-    /// Tool output, before any lock: live MCP secret values removed from the whole output, then
-    /// sealed as the store keeps it (the shared ruleset, the 256 KiB cap), so the work under the
-    /// thread's publish order and the approval values' publication guard (which another thread's
-    /// append also takes) stays bounded by the kept size. The originals of outputs the seal
-    /// changed are kept for [Self::reseal_tool_outputs] ([Self::seal_tool_output]).
+    /// Seal tool outputs before taking `publish_order` / `approval_values` locks.
     pub fn seal_tool_outputs(&self, events: &mut [LogEvent]) -> SealedToolOutputs {
         let generation = self.inner.secrets.approval_values().generation();
         let mut originals = Vec::new();
@@ -195,103 +169,26 @@ impl Host {
         }
     }
 
-    /// Seal one tool item's output in place. The output is moved out of the item, never cloned;
-    /// live MCP secret values are removed into a copy only when one occurs in it; the store's rules
-    /// then seal from that text, borrowed. Returns the original whenever the kept output differs
-    /// from it (cut, or anything redacted): a value registered before the publication guard can
-    /// then have lost a piece to the cut, or been split by an earlier value or a ruleset token
-    /// redacted inside it, and the guarded exact-match pass cannot see a split value; only a reseal
-    /// from the original removes it (review r1 P1). An output the seal left unchanged still holds
-    /// such a value whole for the guarded pass, so its original is dropped here: the common path
-    /// keeps no original and never clones it (the store's redaction still writes the kept text
-    /// anew, and a live value that occurs adds one redacted copy).
     pub(super) fn seal_tool_output(
         &self,
         body: &mut goat2_contracts::TurnItemBody,
     ) -> Option<ToolOutput> {
-        use goat2_contracts::TurnItemBody;
-        let values = self.inner.secrets.approval_values();
-        match body {
-            TurnItemBody::CommandExecution {
-                output,
-                output_omitted,
-                ..
-            } if output.as_ref().is_some_and(|o| !o.is_empty()) => {
-                let original = output.take().expect("checked above");
-                let redacted = values
-                    .occurs_in(&original)
-                    .then(|| values.redact(&original));
-                match goat2_thread_store::seal_command_text(
-                    redacted.as_deref().unwrap_or(&original),
-                ) {
-                    Some((kept, cut)) => {
-                        let changed = cut || kept != original;
-                        *output = Some(kept);
-                        changed.then_some(ToolOutput::Command(original))
-                    }
-                    None => {
-                        *output_omitted = Some(true);
-                        None
-                    }
-                }
-            }
-            TurnItemBody::DynamicTool {
-                output,
-                output_omitted,
-                ..
-            } if output.as_ref().is_some_and(|o| !o.is_null()) => {
-                let original = output.take().expect("checked above");
-                let redacted = actor::json_values_occur(values, &original)
-                    .then(|| actor::json_values_redacted(values, &original));
-                match goat2_thread_store::seal_dynamic_copy(redacted.as_ref().unwrap_or(&original))
-                {
-                    Some((kept, cut)) => {
-                        let changed = cut || kept != original;
-                        *output = Some(kept);
-                        changed.then_some(ToolOutput::Dynamic(original))
-                    }
-                    None => {
-                        *output_omitted = Some(true);
-                        None
-                    }
-                }
-            }
-            TurnItemBody::FileChange {
-                patch,
-                patch_omitted,
-                ..
-            } if patch.as_ref().is_some_and(|p| !p.is_empty()) => {
-                let original = patch.take().expect("checked above");
-                let redacted = (!values.is_empty()).then(|| {
-                    goat2_thread_store::scrub_unified_patch_with(&original, |text| {
-                        values.redact(text)
-                    })
-                });
-                match goat2_thread_store::seal_file_change_patch_text(
-                    redacted.as_deref().unwrap_or(&original),
-                ) {
-                    Some((kept, ruleset_changed)) => {
-                        let changed = ruleset_changed || kept != original;
-                        *patch = Some(kept);
-                        changed.then_some(ToolOutput::FileChangePatch(original))
-                    }
-                    None => {
-                        *patch_omitted = Some(true);
-                        None
-                    }
-                }
-            }
-            _ => None,
-        }
+        use goat2_host_ports::core::redaction::{SealedOriginal, seal_tool_output_with};
+        seal_tool_output_with(
+            self.inner.secrets.approval_values(),
+            body,
+            goat2_thread_store::seal_command_text,
+            goat2_thread_store::seal_dynamic_copy,
+            goat2_thread_store::seal_file_change_patch_text,
+        )
+        .map(|orig| match orig {
+            SealedOriginal::Command(s) => ToolOutput::Command(s),
+            SealedOriginal::Dynamic(v) => ToolOutput::Dynamic(v),
+            SealedOriginal::FileChangePatch(s) => ToolOutput::FileChangePatch(s),
+        })
     }
 
-    /// Under the publication guard: when a value became live after [Self::seal_tool_outputs]
-    /// read the registrations, an output the seal changed may keep a piece of that value (at the
-    /// cut, or around an earlier redaction that split it), which the guarded exact-match pass
-    /// cannot see (review P0, r1 P1). Then those outputs are redacted and sealed again from their
-    /// originals, here, under the guard: a full pass over each changed output of the batch (up to
-    /// `TOOL_OUTPUT_READ_MAX_BYTES`, 64 MiB, about 0.3 s in release, each) while other threads'
-    /// appends wait, only when a registration races this append.
+    /// Under the publication guard: reseal any changed outputs if a secret registered concurrently.
     pub fn reseal_tool_outputs(&self, events: &mut [LogEvent], sealed: SealedToolOutputs) {
         if self.inner.secrets.approval_values().generation() == sealed.generation {
             return;
@@ -313,37 +210,54 @@ impl Host {
         self.append_with(id, events, None, true)
     }
 
+    pub(crate) async fn append_durable_async(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.append_with_async(id, events, None, true).await
+    }
+
+    pub(super) async fn append_with_async(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+        pause_selection: Option<goat2_contracts::ModelSelection>,
+        ring: bool,
+    ) -> StoreResult<Appended> {
+        let guard = self.async_publish_order(id).lock_owned().await;
+        let (host, id) = (self.clone(), id.clone());
+        run_blocking_with_deadline(guard, "append", move || {
+            host.append_with_blocking(&id, events, pause_selection.as_ref(), ring)
+        })
+        .await
+    }
+
     pub(super) fn append_with(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+        pause_selection: Option<&goat2_contracts::ModelSelection>,
+        ring: bool,
+    ) -> StoreResult<Appended> {
+        goat2_thread_store::off_async_workers(|| {
+            self.append_with_blocking(id, events, pause_selection, ring)
+        })
+    }
+
+    pub(super) fn append_with_blocking(
         &self,
         id: &ThreadId,
         mut events: Vec<LogEvent>,
         pause_selection: Option<&goat2_contracts::ModelSelection>,
         ring: bool,
     ) -> StoreResult<Appended> {
-        // Lane A syncs send-boundary batches (run.started) before append returns.
-        // Before sealing, so a long output moved to blobs/ is clean too.
         crate::secrets::redact_tool_outputs(&mut events);
         let sealed = self.seal_tool_outputs(&mut events);
-        self.ordered(id, || {
+        self.ordered_blocking(id, || {
             self.redact_for_store(&mut events, sealed);
-            let touches_queue = events.iter().any(|e| {
-                matches!(
-                    e,
-                    LogEvent::InputAccepted(_)
-                        | LogEvent::InputChanged(_)
-                        | LogEvent::InputDelivered(_)
-                        | LogEvent::InputSteering(_)
-                        | LogEvent::RunFinished(_)
-                ) || matches!(e, LogEvent::RunStarted(s) if !s.input_ids.is_empty())
-                    || matches!(
-                        e,
-                        LogEvent::RequestResolved(r)
-                            if r.outcome == goat2_contracts::RequestOutcome::Resend
-                    )
-            });
+            let touches_queue = events_touch_queue(&events);
             let appended = if let Some(expected) = pause_selection {
-                // A model change can race the engine's interruption. Decide the marker on the same
-                // locked card that receives the finish, retaining all normal publication effects.
                 self.inner
                     .store
                     .append_decided(id, &mut |card| {
@@ -361,10 +275,7 @@ impl Host {
                 self.inner.store.append(id, events)?
             };
             if touches_queue {
-                if let Ok(mut qs) = self.inner.held_queues.lock() {
-                    let _ =
-                        qs.bump_revision(&self.inner.opts.data_dir, id, appended.card.applied_seq);
-                }
+                self.bump_queue_revision_debounced(id, appended.card.applied_seq);
                 self.refresh_overlay_card(id);
             }
             self.publish_inner(id, &appended, ring);
@@ -372,15 +283,74 @@ impl Host {
         })
     }
 
+    fn bump_queue_revision_debounced(&self, id: &ThreadId, applied_seq: u64) {
+        use std::sync::atomic::Ordering;
+        let has_rt = tokio::runtime::Handle::try_current().is_ok();
+        {
+            let Ok(mut qs) = self.inner.held_queues.lock() else {
+                return;
+            };
+            if !has_rt
+                || self
+                    .inner
+                    .engine_lifecycle
+                    .shutting_down
+                    .load(Ordering::SeqCst)
+            {
+                let _ = qs.bump_revision(&self.inner.opts.data_dir, id, applied_seq);
+                return;
+            }
+            qs.bump_revision_in_memory(&self.inner.opts.data_dir, id);
+        }
+        self.inner.publish_order.queue_rev_notify.notify_one();
+        self.ensure_queue_rev_worker();
+    }
+
+    fn ensure_queue_rev_worker(&self) {
+        use std::sync::atomic::Ordering;
+        if self
+            .inner
+            .engine_lifecycle
+            .shutting_down
+            .load(Ordering::SeqCst)
+            || tokio::runtime::Handle::try_current().is_err()
+            || self
+                .inner
+                .publish_order
+                .queue_rev_worker_started
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+        let handle = spawn_debounced_revision_worker(
+            Arc::downgrade(&self.inner),
+            Arc::clone(&self.inner.publish_order.queue_rev_notify),
+            |inner| inner.engine_lifecycle.shutting_down.load(Ordering::SeqCst),
+            |inner| &inner.held_queues,
+        );
+        self.track(&handle);
+        if self
+            .inner
+            .engine_lifecycle
+            .shutting_down
+            .load(Ordering::SeqCst)
+        {
+            handle.abort();
+        }
+    }
+
     /// Runs `write` off the async workers under the thread's publish order (held across the sync
     /// and the publish: batches stay in order) and a ticket (`ApprovalValues::publishing`).
     pub(super) fn ordered<R>(&self, id: &ThreadId, write: impl FnOnce() -> R) -> R {
-        goat2_thread_store::off_async_workers(|| {
-            let order = self.publish_order(id);
-            let _ordered = order.lock().expect("publish order");
-            let _publishing = self.inner.secrets.approval_values().publishing();
-            write()
-        })
+        goat2_thread_store::off_async_workers(|| self.ordered_blocking(id, write))
+    }
+
+    pub(super) fn ordered_blocking<R>(&self, id: &ThreadId, write: impl FnOnce() -> R) -> R {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let _publishing = self.inner.secrets.approval_values().publishing();
+        write()
     }
 
     /// Redaction under the approval values' publication guard, released before the store's
@@ -404,14 +374,17 @@ impl Host {
             created.side_chat_of.as_ref(),
         );
         let is_made_behind = self.is_one_behind_fence(&makers);
-        self.ordered(id, || {
+        let out: StoreResult<Appended> = self.ordered(id, || {
             let appended = self.inner.store.create(id, created)?;
             if is_made_behind {
                 self.note_made_behind(id);
             }
             self.publish(id, &appended);
             Ok(appended)
-        })
+        });
+        let out = out?;
+        self.ensure_queue_rev_worker();
+        Ok(out)
     }
 
     pub(super) fn publish_order(&self, id: &ThreadId) -> Arc<Mutex<()>> {
@@ -425,23 +398,29 @@ impl Host {
             .clone()
     }
 
+    pub(super) fn async_publish_order(&self, id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner.publish_order.async_threads.get(id)
+    }
+
     /// Append and broadcast only if the thread is still at `expected` (the card a decision was
     /// made on, `crate::store::card_cursor`); `Ok(None)` when another write came first.
-    pub(crate) fn append_if(
+    pub fn append_if(
         &self,
         id: &ThreadId,
         expected: &ThreadCursor,
         mut events: Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        crate::secrets::redact_tool_outputs(&mut events);
-        let sealed = self.seal_tool_outputs(&mut events);
-        self.ordered(id, || {
-            self.redact_for_store(&mut events, sealed);
-            let appended = self.inner.store.append_if(id, expected, events)?;
-            if let Some(appended) = &appended {
-                self.publish(id, appended);
-            }
-            Ok(appended)
+        goat2_thread_store::off_async_workers(|| {
+            crate::secrets::redact_tool_outputs(&mut events);
+            let sealed = self.seal_tool_outputs(&mut events);
+            self.ordered_blocking(id, || {
+                self.redact_for_store(&mut events, sealed);
+                let appended = self.inner.store.append_if(id, expected, events)?;
+                if let Some(appended) = &appended {
+                    self.publish(id, appended);
+                }
+                Ok(appended)
+            })
         })
     }
 
@@ -455,53 +434,60 @@ impl Host {
         until: &str,
         event: LogEvent,
     ) -> StoreResult<Option<Appended>> {
-        let mut events = vec![event];
-        crate::secrets::redact_tool_outputs(&mut events);
-        let sealed = self.seal_tool_outputs(&mut events);
-        let (committed_wake, superseded_by_read, appended_out) = self.ordered(id, || {
-            self.redact_for_store(&mut events, sealed);
-            let Some(current) = self.inner.store.card(id) else {
-                return (false, false, Ok(None));
-            };
-            if current.applied_seq != expected.seq
-                || current.epoch != expected.epoch
-                || current.snoozed_until.as_deref() != Some(until)
-            {
-                return (false, false, Ok(None));
-            }
-            let expected_seq = expected.seq.saturating_add(1);
-            let (record_wake, previous_wake) =
-                crate::bot::attention::begin_timer_wake(self, id, expected_seq, until);
-            match self.inner.store.append_if(id, expected, events) {
-                Ok(Some(appended)) => {
-                    let mut committed = false;
-                    let mut superseded = false;
-                    if record_wake && let Some(actual_seq) = appended.lines.last().map(|l| l.seq) {
-                        if crate::bot::attention::commit_timer_wake(self, id, actual_seq, until) {
-                            committed = true;
-                        } else {
-                            superseded = true;
+        let (committed_wake, superseded_by_read, appended_out) =
+            goat2_thread_store::off_async_workers(|| {
+                let mut events = vec![event];
+                crate::secrets::redact_tool_outputs(&mut events);
+                let sealed = self.seal_tool_outputs(&mut events);
+                self.ordered_blocking(id, || {
+                    self.redact_for_store(&mut events, sealed);
+                    let Some(current) = self.inner.store.card(id) else {
+                        return (false, false, Ok(None));
+                    };
+                    if current.applied_seq != expected.seq
+                        || current.epoch != expected.epoch
+                        || current.snoozed_until.as_deref() != Some(until)
+                    {
+                        return (false, false, Ok(None));
+                    }
+                    let expected_seq = expected.seq.saturating_add(1);
+                    let (record_wake, previous_wake) =
+                        crate::bot::attention::begin_timer_wake(self, id, expected_seq, until);
+                    match self.inner.store.append_if(id, expected, events) {
+                        Ok(Some(appended)) => {
+                            let mut committed = false;
+                            let mut superseded = false;
+                            if record_wake
+                                && let Some(actual_seq) = appended.lines.last().map(|l| l.seq)
+                            {
+                                if crate::bot::attention::commit_timer_wake(
+                                    self, id, actual_seq, until,
+                                ) {
+                                    committed = true;
+                                } else {
+                                    superseded = true;
+                                }
+                            } else {
+                                crate::bot::attention::clear_acked_expired_snooze(self, id);
+                            }
+                            self.publish(id, &appended);
+                            (committed, superseded, Ok(Some(appended)))
                         }
-                    } else {
-                        crate::bot::attention::clear_acked_expired_snooze(self, id);
+                        Ok(None) => {
+                            if record_wake {
+                                crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                            }
+                            (false, false, Ok(None))
+                        }
+                        Err(err) => {
+                            if record_wake {
+                                crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
+                            }
+                            (false, false, Err(err))
+                        }
                     }
-                    self.publish(id, &appended);
-                    (committed, superseded, Ok(Some(appended)))
-                }
-                Ok(None) => {
-                    if record_wake {
-                        crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
-                    }
-                    (false, false, Ok(None))
-                }
-                Err(err) => {
-                    if record_wake {
-                        crate::bot::attention::rollback_timer_wake(self, id, previous_wake);
-                    }
-                    (false, false, Err(err))
-                }
-            }
-        });
+                })
+            });
         if superseded_by_read {
             self.note_read_refreshed(std::slice::from_ref(id));
             self.publish_refreshed(id);
@@ -516,9 +502,19 @@ impl Host {
     pub fn append_decided(
         &self,
         id: &ThreadId,
+        build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        goat2_thread_store::off_async_workers(|| self.append_decided_blocking(id, build))
+    }
+
+    /// Blocking core of [Self::append_decided] / [Self::append_decided_async]. Callers must
+    /// already be off Tokio async workers.
+    pub(super) fn append_decided_blocking(
+        &self,
+        id: &ThreadId,
         mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        self.ordered(id, || {
+        self.ordered_blocking(id, || {
             // Taken before the store's locks, dropped once the batch is redacted, before its sync.
             let mut publication = Some(self.inner.secrets.approval_values().publication());
             let mut safe_build = |card: &goat2_contracts::ThreadCard| {
@@ -534,6 +530,22 @@ impl Host {
             }
             Ok(appended)
         })
+    }
+
+    pub async fn append_decided_async<F>(
+        &self,
+        id: &ThreadId,
+        build: F,
+    ) -> StoreResult<Option<Appended>>
+    where
+        F: FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent> + Send + 'static,
+    {
+        let guard = self.async_publish_order(id).lock_owned().await;
+        let (host, id) = (self.clone(), id.clone());
+        run_blocking_with_deadline(guard, "append_decided", move || {
+            host.append_decided_blocking(&id, build)
+        })
+        .await
     }
 
     /// Atomically read all authoritative persisted PR links + active watches + the thread's

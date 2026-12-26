@@ -3,20 +3,27 @@
 use super::*;
 
 impl Actor {
-    /// Late computer use answers whose input starts `run` ([crate::cua::desk::carry_late_answers]):
-    /// the events for its `run.started` append, and the app Always allows for
-    /// [Actor::carry_always_allows] right after it.
-    pub(super) fn carry_cua_answers(
-        &mut self,
+    /// Non-mutating counterpart to [Self::carry_cua_answers] used when `run.started` is offloaded
+    /// to `spawn_blocking` and may still requeue under pressure/purge gates. Pair with
+    /// [Self::commit_cua_answers] once `run.started` is committed.
+    pub(super) fn peek_cua_answers(
+        &self,
         run: &RunId,
         inputs: &[InputId],
     ) -> crate::cua::desk::LateCarry {
-        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.carried_cua_answers)
-            .into_iter()
-            .partition(|(input, _, _)| inputs.contains(input));
-        self.carried_cua_answers = later;
-        let answers: Vec<_> = now.into_iter().map(|(_, card, o)| (card, o)).collect();
+        let answers: Vec<_> = self
+            .carried_cua_answers
+            .iter()
+            .filter(|(input, _, _)| inputs.contains(input))
+            .map(|(_, card, o)| (card.clone(), o.clone()))
+            .collect();
         crate::cua::desk::carry_late_answers(&self.id, run, &answers)
+    }
+
+    /// Drain carried computer-use answers whose inputs were committed into `run.started`.
+    pub(super) fn commit_cua_answers(&mut self, inputs: &[InputId]) {
+        self.carried_cua_answers
+            .retain(|(input, _, _)| !inputs.contains(input));
     }
 
     /// Late app Always allows carry into `run` as Allow once in their own append, decided on the
@@ -108,6 +115,83 @@ impl Actor {
         self.resolve(r).await.map(|()| outcome)
     }
 
+    /// Validates an approval resolution outcome against the stored approval card's offered
+    /// options (inline `request.item` or linked `ItemCompleted` by `request.item_id`) and
+    /// enforces `Accept`-only (no `AcceptForSession`) on code-cell, escalation, and sensitive
+    /// CUA approvals. Fails closed on unreadable logs, missing non-synthetic items, or unoffered
+    /// decisions before forwarding anything to the engine.
+    fn approval_outcome_allowed(&self, request: &RequestOpened, outcome: &RequestOutcome) -> bool {
+        if *outcome == RequestOutcome::Cancel {
+            return true;
+        }
+        let wanted = match outcome {
+            RequestOutcome::Accept => goat2_contracts::ApprovalDecision::Accept,
+            RequestOutcome::AcceptForSession => goat2_contracts::ApprovalDecision::AcceptForSession,
+            RequestOutcome::Decline => goat2_contracts::ApprovalDecision::Decline,
+            _ => return false,
+        };
+        let is_grant = matches!(
+            outcome,
+            RequestOutcome::Accept | RequestOutcome::AcceptForSession
+        );
+        let is_session = *outcome == RequestOutcome::AcceptForSession;
+        if is_session
+            && (request.code_cell_approval.is_some()
+                || crate::bot::escalation::is_request(&request.request_id)
+                || (crate::cua::desk::is_desk_request(&request.request_id)
+                    && !self.is_session_eligible_per_app_cua_card(request)))
+        {
+            return false;
+        }
+        let linked_item = if let Some(inline) = request.item.as_deref() {
+            Some(inline.clone())
+        } else if let Some(item_id) = request.item_id.as_ref() {
+            if item_id.as_str().starts_with(SESSION_REQUEST_ITEM_PREFIX) {
+                // Runless SessionRequestOpened had its inline item stripped (>64 KB) or absent.
+                return !is_grant;
+            }
+            let is_synthetic_engine_item = item_id.as_str().starts_with("engine-request_");
+            let Ok(lines) = self.host.inner.store.read_after(&self.id, 0) else {
+                return !is_grant;
+            };
+            match goat2_host_ports::bot::decisions::request_item(&lines, request) {
+                Some(done) => Some(done.item.clone()),
+                None if is_synthetic_engine_item => None,
+                None => return !is_grant,
+            }
+        } else {
+            None
+        };
+        match linked_item {
+            Some(item) => match item.body {
+                TurnItemBody::ApprovalRequest {
+                    options: Some(options),
+                    ..
+                } => options.iter().any(|opt| opt.decision == wanted),
+                TurnItemBody::ApprovalRequest { options: None, .. } => {
+                    // Per contract, engine-native approvals (`origin: None`) omit `options` to
+                    // denote the standard option set (including `AcceptForSession`); host-origin
+                    // approvals (`origin: Some(...)`) fail closed on `AcceptForSession` unless
+                    // explicitly offered.
+                    !is_session || request.origin.is_none()
+                }
+                _ => !is_grant,
+            },
+            None => !is_session || self.is_session_eligible_per_app_cua_card(request),
+        }
+    }
+
+    /// True only for a non-code-cell, non-ephemeral, non-excluded per-app CUA desk approval card
+    /// opened without an inline `TurnItem` (which legitimately offers Always allow for that app).
+    fn is_session_eligible_per_app_cua_card(&self, request: &RequestOpened) -> bool {
+        request.origin == Some(goat2_contracts::RequestOrigin::Engine)
+            && request.code_cell_approval.is_none()
+            && request.item.is_none()
+            && request.item_id.is_none()
+            && crate::cua::desk_log::approval_app(request, &self.id)
+                .is_some_and(|app| !crate::cua::approvals::is_ephemeral_pid_key(&app))
+    }
+
     #[inline(never)]
     pub(super) fn resolve(&mut self, r: Resolution) -> BoxFuture<'_, Result<(), Refusal>> {
         Box::pin(self.resolve_inner(r))
@@ -194,24 +278,7 @@ impl Actor {
                         RequestOutcome::Decided | RequestOutcome::Answered | RequestOutcome::Cancel
                     )
                 }
-                RequestKind::Approval => {
-                    if request.code_cell_approval.is_some() {
-                        matches!(
-                            r.outcome,
-                            RequestOutcome::Accept
-                                | RequestOutcome::Decline
-                                | RequestOutcome::Cancel
-                        )
-                    } else {
-                        matches!(
-                            r.outcome,
-                            RequestOutcome::Accept
-                                | RequestOutcome::AcceptForSession
-                                | RequestOutcome::Decline
-                                | RequestOutcome::Cancel
-                        )
-                    }
-                }
+                RequestKind::Approval => self.approval_outcome_allowed(&request, &r.outcome),
                 RequestKind::Signin => matches!(
                     r.outcome,
                     RequestOutcome::Accept
@@ -252,7 +319,7 @@ impl Actor {
                     resolved.outcome = RequestOutcome::Cancel;
                 }
             }
-            self.write_durable(events)?;
+            self.write_durable_async(events).await?;
             self.publish_wait(None);
             self.maybe_start();
             return Ok(());
@@ -537,7 +604,21 @@ impl Actor {
             let answered_engine_question = engine_key.is_some()
                 && request.kind == RequestKind::Question
                 && r.outcome == RequestOutcome::Answered;
-            self.write_on_card(|card| {
+            let refused_request_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let refused_flag = Arc::clone(&refused_request_closed);
+            let store = self.host.inner.store.clone();
+            let id = self.id.clone();
+            let resolved_owned = resolved.clone();
+            self.write_on_card_async(move |card| {
+                let still_open = store.fold(&id).is_some_and(|fold| {
+                    fold.open_requests
+                        .iter()
+                        .any(|q| q.request_id == resolved_owned.request_id)
+                });
+                if !still_open {
+                    refused_flag.store(true, std::sync::atomic::Ordering::Release);
+                    return Vec::new();
+                }
                 let mut events = Vec::new();
                 if answered_engine_question && card.snoozed_until.is_some() {
                     events.push(LogEvent::ThreadChanged(Box::new(
@@ -548,8 +629,16 @@ impl Actor {
                         },
                     )));
                 }
-                events.push(LogEvent::RequestResolved(resolved.clone()));
+                events.push(LogEvent::RequestResolved(resolved_owned.clone()));
                 events
+            })
+            .await
+            .map_err(|err| {
+                if refused_request_closed.load(std::sync::atomic::Ordering::Acquire) {
+                    Refusal::new(Reason::RequestNotFound, "request is not open")
+                } else {
+                    err
+                }
             })?;
         }
         if request.kind == RequestKind::Signin {
@@ -892,7 +981,7 @@ impl Actor {
                     cancelled: Some(true),
                     ..change(input_id.clone())
                 })];
-                self.write_command(events)?;
+                self.write_command_async(events).await?;
                 // A cancelled continuation is gone: its key is never started.
                 self.continuations.retain(|(id, _)| *id != input_id);
                 // Discarding the last held queued input clears the Stop hold so future wakes
@@ -966,7 +1055,7 @@ impl Actor {
                 return Ok(());
             }
         };
-        self.write_command(events)?;
+        self.write_command_async(events).await?;
         Ok(())
     }
 

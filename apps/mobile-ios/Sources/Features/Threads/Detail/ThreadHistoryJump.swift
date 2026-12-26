@@ -178,22 +178,17 @@ final class ThreadHistoryJumpController {
     }
 
     private static func message(_ failure: ThreadHistoryJumpOutcome.Failure, locale: Locale) -> String {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
         switch failure {
         case .notInHistory:
-            return isKorean
-                ? "메시지를 찾을 수 없습니다. 이 휴대폰이 보관하는 기록보다 오래되었거나 다른 브랜치에 있을 수 있습니다."
-                : "Couldn't reach that message. It may be older than the history this phone holds, or on another branch."
+            return GoatL10n.sourceText(
+                "Couldn't reach that message. It may be older than the history this phone holds, or on another branch.", locale: locale
+            )
         case .pageLimit:
-            return isKorean
-                ? "이전 기록 \(ThreadHistoryJumpLoader.maxPages)페이지를 불러왔지만 메시지를 찾지 못했습니다."
-                : "Couldn't reach that message within \(ThreadHistoryJumpLoader.maxPages) earlier pages."
+            return GoatL10n.sourceText("Couldn't reach that message within \(ThreadHistoryJumpLoader.maxPages) earlier pages.", locale: locale)
         case .loadFailed(let detail):
-            return (isKorean ? "이전 메시지를 불러올 수 없습니다. " : "Couldn't load earlier messages. ") + detail
+            return GoatL10n.sourceText("Couldn't load earlier messages. \(detail)", locale: locale)
         case .busy:
-            return isKorean
-                ? "이전 메시지를 아직 불러오는 중입니다. 다시 시도하세요."
-                : "Earlier messages are still loading. Try again."
+            return GoatL10n.sourceText("Earlier messages are still loading. Try again.", locale: locale)
         }
     }
 }
@@ -265,21 +260,20 @@ struct ThreadHistoryJumpModifier: ViewModifier {
 
     @ViewBuilder
     private var status: some View {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
         switch controller.phase {
         case .idle:
             EmptyView()
         case .loading:
             card {
                 ProgressView().controlSize(.small)
-                label(isKorean ? "메시지를 찾는 중…" : "Finding the message…")
-                action(isKorean ? "취소" : "Cancel") { controller.cancel() }
+                label(GoatL10n.sourceText("Finding the message…", locale: locale))
+                action(GoatL10n.sourceText("Cancel", locale: locale)) { controller.cancel() }
             }
         case .failed(let message):
             card {
                 label(message)
                 if let lastRequest {
-                    action(isKorean ? "다시 시도" : "Retry") { run(lastRequest) }
+                    action(GoatL10n.sourceText("Retry", locale: locale)) { run(lastRequest) }
                 }
                 Button {
                     controller.cancel()
@@ -291,7 +285,7 @@ struct ThreadHistoryJumpModifier: ViewModifier {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isKorean ? "닫기" : "Dismiss")
+                .accessibilityLabel(GoatL10n.sourceText("Dismiss", locale: locale))
             }
         }
     }

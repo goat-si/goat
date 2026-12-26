@@ -274,10 +274,12 @@ export interface DockDeferredCapProps {
   readonly onReview: () => void;
   /** Says that a request arrived while the dock was folded. */
   readonly mark?: ReactNode;
+  /** What a message does while the request is folded. It wraps, so that a narrow box shows all of it. */
+  readonly note?: string;
   readonly t: Translate;
 }
 
-export function DockDeferredCap({ count, activeTypeLabel, onReview, mark, t }: DockDeferredCapProps) {
+export function DockDeferredCap({ count, activeTypeLabel, onReview, mark, note, t }: DockDeferredCapProps) {
   const label =
     count > 1
       ? t("dock.defer.capMany", { count, type: activeTypeLabel })
@@ -285,9 +287,9 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, mark, t }: D
   return (
     <div
       data-dock-deferred-cap=""
-      className="flex h-8 w-full min-w-0 items-center justify-between gap-2 px-3 text-xs text-muted-foreground"
+      className={cn("flex w-full min-w-0 items-center justify-between gap-2 px-3 text-xs text-muted-foreground", note ? "min-h-8 py-1" : "h-8")}
     >
-      <span className="flex min-w-0 items-center gap-2 truncate">
+      <span className={cn("flex min-w-0 items-center gap-2", note ? "flex-wrap gap-y-0" : "truncate")}>
         {mark ?? (
           <span
             aria-hidden="true"
@@ -295,7 +297,8 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, mark, t }: D
             style={{ backgroundColor: "var(--signal-needs)" }}
           />
         )}
-        <span className="truncate font-medium text-foreground/90">{label}</span>
+        <span className={"truncate font-medium text-foreground/90"}>{label}</span>
+        {note ? <span className="min-w-0">{note}</span> : null}
       </span>
       <button
         type="button"

@@ -141,7 +141,7 @@ impl Host {
         const MAX: usize = goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS;
         let mut detail = self.approval_values().redact(detail);
         let choices = format!(" {choices}");
-        if detail.chars().count() + choices.chars().count() > MAX {
+        if detail.chars().count() + choices.chars().count() >= MAX {
             detail = self.redact_card_words(&detail);
         }
         goat2_contracts::text::words_before_tail(&detail, &choices, MAX)

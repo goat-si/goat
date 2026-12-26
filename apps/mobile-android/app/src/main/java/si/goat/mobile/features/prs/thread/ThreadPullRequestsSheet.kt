@@ -5,8 +5,6 @@ import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +52,7 @@ import si.goat.mobile.features.prs.ui.PullRequestCircleButton
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
 import si.goat.mobile.features.prs.ui.PullRequestMenuItem
 import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -110,7 +109,7 @@ fun ThreadPullRequestsSheet(
             when (actionId) {
                 ThreadPullRequestsStateHolder.ACTION_COPY -> copyToClipboard(context, link.url)
                 ThreadPullRequestsStateHolder.ACTION_BROWSER -> {
-                    if (!openExternalUrl(context, link.url)) holder.showOpenError(link)
+                    if (!RichContentWebLinks.openBrowser(context, link.url)) holder.showOpenError(link)
                 }
                 ThreadPullRequestsStateHolder.ACTION_WATCH -> holder.toggleWatch(link)
                 ThreadPullRequestsStateHolder.ACTION_UNLINK -> holder.unlinkPullRequest(link)
@@ -319,14 +318,4 @@ private fun LinkPullRequestDialog(
 private fun copyToClipboard(context: Context, text: String) {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     manager.setPrimaryClip(ClipData.newPlainText("Pull request link", text))
-}
-
-private fun openExternalUrl(context: Context, url: String): Boolean = try {
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    context.startActivity(intent)
-    true
-} catch (_: Throwable) {
-    false
 }

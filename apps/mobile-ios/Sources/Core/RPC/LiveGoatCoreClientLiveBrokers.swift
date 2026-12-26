@@ -4,6 +4,9 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
 
 /// Thread-safe broker delivering live `HostFrame::BoardUpdate` (`type: "board_update"`) frames
 /// to `LiveThreadBoardService`, scoped by `environmentID` with exact board-to-host ownership tracking.
@@ -319,10 +322,10 @@ final class LiveGitProgressBroker: @unchecked Sendable {
         switch kind {
         case "action_started":
             let phases = (eventObj["phases"] as? [String]) ?? []
-            let firstLabel = phases.first.map { $0.capitalized } ?? "Starting…"
+            let firstLabel = phases.first.map { $0.capitalized } ?? GoatL10n.sourceText("Starting…")
             event = .phaseStarted(label: firstLabel)
         case "phase_started":
-            let label = (eventObj["label"] as? String) ?? (eventObj["phase"] as? String) ?? "Working…"
+            let label = (eventObj["label"] as? String) ?? (eventObj["phase"] as? String) ?? GoatL10n.sourceText("Working…")
             event = .phaseStarted(label: label)
         case "hook_started":
             let name = (eventObj["hookName"] as? String) ?? (eventObj["hook"] as? String) ?? "hook"
@@ -344,8 +347,21 @@ final class LiveGitProgressBroker: @unchecked Sendable {
 /// Ephemeral IPv4 loopback-only (`127.0.0.1:0`) HTTP server for serving Pen-fetched MCP app HTML
 /// documents to `WKWebView` via `http://127.0.0.1:<port>/mcp-app/<token>/<filename>`, satisfying
 /// `ThreadMcpAppDocument.acceptsAsset` without ever writing HTML to disk or exposing a LAN socket.
+///
+/// iOS takes the sockets of a suspended app, so the listener closes in the background and opens again when it is needed, on the
+/// same port when that is still free. Addresses on screen then keep working.
 final class LiveLoopbackAssetServer: @unchecked Sendable {
-    static let shared = LiveLoopbackAssetServer()
+    static let shared: LiveLoopbackAssetServer = {
+        let server = LiveLoopbackAssetServer()
+        #if canImport(UIKit) && !os(watchOS)
+        // Before the first window is active: a web view that iOS ended in the background asks for its page again at once.
+        _ = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak server] _ in
+            server?.resume()
+        }
+        #endif
+        return server
+    }()
+    private static let pathPrefix = "/mcp-app/"
 
     private struct Entry {
         let environmentID: String
@@ -358,7 +374,15 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "si.goat.native.loopback-asset-server", qos: .userInitiated, attributes: .concurrent)
     private var listenerFD: Int32 = -1
     private var port: UInt16 = 0
+    /// The port of the last listener, which the addresses handed out so far name.
+    private var lastPort: UInt16 = 0
+    private var isSuspended = false
+    private var openedAt = ContinuousClock.now
+    /// A listener that failed sooner than this is opened again only when it is needed, so a failure cannot repeat in a loop.
+    var steadyAfter: Duration = .seconds(1)
     private var entriesByPath: [String: Entry] = [:]
+    /// 0 while nothing listens.
+    var openPortForTesting: Int { lock.withLock { Int(port) } }
 
     func register(
         environmentID: String,
@@ -367,13 +391,13 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
         filename: String,
         expiresAt: Date
     ) throws -> URL {
-        let boundPort = try ensureStarted()
+        let boundPort = try lock.withLock { try ensureStartedLocked() }
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let safeFile = filename
             .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-")).inverted)
             .joined()
         let resolvedFile = safeFile.isEmpty ? "app.html" : safeFile
-        let path = "/mcp-app/\(token)/\(resolvedFile)"
+        let path = "\(Self.pathPrefix)\(token)/\(resolvedFile)"
         let now = Date()
         lock.withLock {
             entriesByPath = entriesByPath.filter { $0.value.expiresAt > now }
@@ -410,31 +434,87 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
         }
     }
 
-    private func ensureStarted() throws -> UInt16 {
-        lock.lock()
-        if listenerFD >= 0, port > 0 {
-            let p = port
-            lock.unlock()
-            return p
+    // MARK: - Listener
+
+    /// Closes the listener before iOS suspends the app. Pages that are being sent finish.
+    func suspend() {
+        let retired: UInt16? = lock.withLock {
+            isSuspended = true
+            guard listenerFD >= 0 else { return nil }
+            defer { listenerFD = -1; port = 0 }
+            return port
         }
+        // The accept loop owns the descriptor and closes it. A connection wakes it, as Darwin has no other safe way.
+        if let retired { queue.async { Self.connectOnce(to: retired) } }
+    }
+
+    /// The app is in front again. Pages that are still valid can be asked for at any moment, without a new registration.
+    func resume(now: Date = Date()) {
+        lock.withLock { isSuspended = false }
+        openIfPagesRemain(now: now)
+    }
+
+    private func openIfPagesRemain(now: Date = Date()) {
+        lock.withLock {
+            if !isSuspended, entriesByPath.values.contains(where: { $0.expiresAt > now }) { _ = try? ensureStartedLocked() }
+        }
+    }
+
+    /// Where the page at `url` is served now: the same address, or the one on the new port when the listener had to move.
+    /// Nil when the page is gone. Addresses of other servers come back as they are.
+    func currentURL(for url: URL, now: Date = Date()) -> URL? {
+        guard url.scheme == "http", url.host == "127.0.0.1", url.path.hasPrefix(Self.pathPrefix) else { return url }
+        return lock.withLock {
+            guard !isSuspended else { return url }
+            guard let entry = entriesByPath[url.path], entry.expiresAt > now else { return nil }
+            guard let current = try? ensureStartedLocked(), url.port != Int(current),
+                  var moved = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+            moved.port = Int(current)
+            return moved.url
+        }
+    }
+
+    /// Must be called while holding `lock`.
+    private func ensureStartedLocked() throws -> UInt16 {
+        if listenerFD >= 0, port > 0 { return port }
+        let listener: (fd: Int32, port: UInt16)
+        if lastPort > 0, let same = try? Self.openListener(on: lastPort) { listener = same } else { listener = try Self.openListener(on: 0) }
+        listenerFD = listener.fd
+        port = listener.port
+        lastPort = listener.port
+        openedAt = .now
+        queue.async { [weak self] in
+            self?.acceptLoop(listenFD: listener.fd)
+        }
+        return listener.port
+    }
+
+    private static func streamSocket() -> Int32 {
         #if canImport(Darwin)
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        return Darwin.socket(AF_INET, SOCK_STREAM, 0)
         #else
-        let fd = Glibc.socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        return Glibc.socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #endif
-        guard fd >= 0 else {
-            lock.unlock()
-            throw GoatCoreError.mcpAppRefused(reason: "loopback-socket-failed")
-        }
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    private static func loopbackAddress(port: UInt16) -> sockaddr_in {
         var addr = sockaddr_in()
         #if canImport(Darwin)
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         #endif
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
+        addr.sin_port = port.bigEndian
         addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        return addr
+    }
+
+    /// Port 0 takes any free one.
+    private static func openListener(on requested: UInt16) throws -> (fd: Int32, port: UInt16) {
+        let fd = streamSocket()
+        guard fd >= 0 else { throw GoatCoreError.mcpAppRefused(reason: "loopback-socket-failed") }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var addr = loopbackAddress(port: requested)
         let bindRes = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -442,7 +522,6 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
         }
         guard bindRes == 0, listen(fd, 16) == 0 else {
             close(fd)
-            lock.unlock()
             throw GoatCoreError.mcpAppRefused(reason: "loopback-bind-failed")
         }
         var boundAddr = sockaddr_in()
@@ -454,20 +533,24 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
         }
         guard nameRes == 0 else {
             close(fd)
-            lock.unlock()
             throw GoatCoreError.mcpAppRefused(reason: "loopback-port-failed")
         }
-        let assignedPort = UInt16(bigEndian: boundAddr.sin_port)
-        self.listenerFD = fd
-        self.port = assignedPort
-        lock.unlock()
-
-        queue.async { [weak self] in
-            self?.acceptLoop(listenFD: fd)
-        }
-        return assignedPort
+        return (fd, UInt16(bigEndian: boundAddr.sin_port))
     }
 
+    private static func connectOnce(to port: UInt16) {
+        let fd = streamSocket()
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var addr = loopbackAddress(port: port)
+        _ = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+    }
+
+    /// Runs until the listener is retired or `accept` fails, which it does for good once iOS took the socket.
     private func acceptLoop(listenFD: Int32) {
         while true {
             var clientAddr = sockaddr_in()
@@ -481,10 +564,24 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
                 if errno == EINTR { continue }
                 break
             }
+            guard lock.withLock({ listenerFD == listenFD }) else {
+                close(clientFD)
+                break
+            }
             queue.async { [weak self] in
                 self?.handleClient(fd: clientFD)
             }
         }
+        // Forgotten before it is closed, so a new listener never shares its number with a dead one.
+        let failedWhileInUse = lock.withLock { () -> Bool in
+            guard listenerFD == listenFD else { return false }
+            listenerFD = -1
+            port = 0
+            return !isSuspended && steadyAfter < openedAt.duration(to: .now)
+        }
+        close(listenFD)
+        // iOS took a listener that was opened in the background, and the app is in front: pages on screen need a new one.
+        if failedWhileInUse { openIfPagesRemain() }
     }
 
     private func handleClient(fd: Int32) {

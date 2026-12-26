@@ -1,9 +1,9 @@
 import Foundation
 
-/// EN/KO copy for hunk actions, the staged section and diff context (WEB/i18n changes.hunks.*).
+/// Copy for hunk actions, the staged section and diff context.
 public enum ThreadReviewHunkL10n {
-    private static func pick(_ en: String, ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func menuLabel(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -92,8 +92,30 @@ public enum ThreadReviewHunkL10n {
         )
     }
 
+    static func displayedError(_ message: String, locale: Locale) -> String {
+        let labels: [(Locale) -> String] = [
+            { alreadyStaged(locale: $0) },
+            { stagedTooLarge(locale: $0) },
+            { stagedUnavailable(locale: $0) },
+            { contextStale(locale: $0) },
+            { contextFailed(locale: $0) },
+            { GitInitPatchL10n.patchStale(locale: $0) },
+        ]
+        return message.split(separator: "\n", omittingEmptySubsequences: false).map { part in
+            let line = String(part)
+            for label in labels {
+                if GoatSupportedLocale.allCases.contains(where: { label(Locale(identifier: $0.rawValue)) == line }) {
+                    return label(locale)
+                }
+            }
+            return line
+        }.joined(separator: "\n")
+    }
+
     public static func showLines(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Show \(count) line\(count == 1 ? "" : "s")", ko: "\(count)줄 표시", locale)
+        count == 1
+            ? pick("Show \(count) line", ko: "\(count)줄 표시", locale)
+            : pick("Show \(count) lines", ko: "\(count)줄 표시", locale)
     }
 
     public static func showAbove(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {

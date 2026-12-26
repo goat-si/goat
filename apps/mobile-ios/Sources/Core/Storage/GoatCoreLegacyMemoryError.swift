@@ -37,7 +37,10 @@ public struct GoatCoreLegacyMemoryError: Error, Codable, Equatable, Sendable, Lo
         self.capacity = capacity; self.guidance = guidance; self.upgradeRequiredMembers = upgradeRequiredMembers
     }
     public var errorDescription: String? {
-        guidance?.rawValue ?? (code == .threadLineageIncomplete ? Guidance.legacyLineage.rawValue : "Memory request failed (\(code.rawValue)).")
+        guard let guidance = guidance ?? (code == .threadLineageIncomplete ? .legacyLineage : nil) else {
+            return GoatL10n.sourceText("Memory request failed (\(code.rawValue)).")
+        }
+        return GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: guidance.rawValue))
     }
     private enum CodingKeys: String, CodingKey, CaseIterable { case tag = "_tag", code, memoryId, operationId, capacity, guidance, upgradeRequiredMembers }
     private struct AnyKey: CodingKey {

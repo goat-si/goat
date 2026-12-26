@@ -248,11 +248,23 @@ public struct GoatNoteWorkModelOption: Identifiable, Sendable, Equatable, Hashab
     public let id: String
     public let label: String
     public let providerLabel: String
+    /// Who gets the note, for the question before it is sent (`ComposerModelOption`).
+    public let providerDriver: String?
+    public let providerInstanceID: String?
 
-    public init(id: String, label: String, providerLabel: String) {
+    public init(id: String, label: String, providerLabel: String, providerDriver: String? = nil, providerInstanceID: String? = nil) {
         self.id = id
         self.label = label
         self.providerLabel = providerLabel
+        self.providerDriver = providerDriver
+        self.providerInstanceID = providerInstanceID
+    }
+
+    init(_ model: ComposerModelOption) {
+        self.init(
+            id: model.id, label: model.displayName, providerLabel: model.providerLabel,
+            providerDriver: model.providerDriver, providerInstanceID: model.providerInstanceID
+        )
     }
 }
 

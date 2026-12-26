@@ -1,8 +1,14 @@
 import Foundation
 
-private let providerUnavailable = GoatCoreError.rpcFailure(message: "Provider accounts are unavailable on this machine.")
-private let providerAuthDesktopOnly = GoatCoreError.rpcFailure(message: "Provider sign-in and log-out can only be changed from GOAT on desktop.")
-private let expiredSignIn = GoatCoreError.rpcFailure(message: "This provider sign-in is no longer current.")
+private var providerUnavailable: GoatCoreError {
+    .rpcFailure(message: GoatL10n.sourceText("Provider accounts are unavailable on this machine."))
+}
+private var providerAuthDesktopOnly: GoatCoreError {
+    .rpcFailure(message: GoatL10n.sourceText("Provider sign-in and log-out can only be changed from GOAT on desktop."))
+}
+private var expiredSignIn: GoatCoreError {
+    .rpcFailure(message: GoatL10n.sourceText("This provider sign-in is no longer current."))
+}
 private var providerAccountsDesktopOnly: GoatCoreError {
     .rpcFailure(message: ProviderAccountL10n.text("Provider accounts can only be changed from GOAT on desktop.", "공급자 계정은 데스크톱의 GOAT에서만 변경할 수 있습니다."))
 }
@@ -453,7 +459,7 @@ extension LiveGoatCoreClient {
         } catch {
             try Task.checkCancellation()
             // Host errors for terminal input, credentials and callback URLs can echo secrets.
-            throw GoatCoreError.rpcFailure(message: "Could not update provider sign-in.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not update provider sign-in."))
         }
         try Task.checkCancellation()
         let after = try providerSnapshot(environmentID)

@@ -5,9 +5,12 @@ import SwiftUI
 /// (PR #6859 / #6753), GOAT Tools Listing, and Standing Instructions.
 struct SettingsServerControlsAgentSections: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsServerControlsModel
     @State private var blockedHostInput = ""
     @State private var standingInstructionsDraft = ""
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         workspaceAndTerminalSections
@@ -36,7 +39,7 @@ struct SettingsServerControlsAgentSections: View {
             HStack {
                 sectionHeader("Agent workspace access")
                 Spacer()
-                Button("Reset") {
+                Button(GoatL10n.sourceText("Reset", locale: effectiveLocale)) {
                     Task { await model.setAgentWorkspaceAccess(.off) }
                 }
                 .font(.footnote.weight(.medium))
@@ -45,7 +48,7 @@ struct SettingsServerControlsAgentSections: View {
                 .disabled(model.isWriteDisabled)
             }
         } footer: {
-            Text("Explicit agent consent is also required. Off blocks new workspace calls.")
+            Text(GoatL10n.sourceText("Explicit agent consent is also required. Off blocks new workspace calls.", locale: effectiveLocale))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -66,7 +69,7 @@ struct SettingsServerControlsAgentSections: View {
             HStack {
                 sectionHeader("Agent terminal access")
                 Spacer()
-                Button("Reset") {
+                Button(GoatL10n.sourceText("Reset", locale: effectiveLocale)) {
                     Task { await model.setAgentTerminalAccess(.off) }
                 }
                 .font(.footnote.weight(.medium))
@@ -75,7 +78,7 @@ struct SettingsServerControlsAgentSections: View {
                 .disabled(model.isWriteDisabled)
             }
         } footer: {
-            Text("Operate permits shell execution with the server's OS file and network authority. Off blocks new calls but does not stop running terminals.")
+            Text(GoatL10n.sourceText("Operate permits shell execution with the server's OS file and network authority. Off blocks new calls but does not stop running terminals.", locale: effectiveLocale))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -99,11 +102,11 @@ struct SettingsServerControlsAgentSections: View {
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.vertical, 4)
                             SettingsMarkedChoiceRow(
-                                choice: SettingsMarkedChoice(id: "on", label: "On", detail: "Enable for this project.", isSelected: isOn == true)
+                                choice: SettingsMarkedChoice(id: "on", label: GoatL10n.sourceText("On", locale: effectiveLocale), detail: GoatL10n.sourceText("Enable for this project.", locale: effectiveLocale), isSelected: isOn == true)
                             ) { Task { await model.setBuiltInSkill(skill, enabled: true) } }
                             .disabled(model.isWriteDisabled)
                             SettingsMarkedChoiceRow(
-                                choice: SettingsMarkedChoice(id: "off", label: "Off", detail: "Keep it out of the $ menu and turns.", isSelected: isOn == false)
+                                choice: SettingsMarkedChoice(id: "off", label: GoatL10n.sourceText("Off", locale: effectiveLocale), detail: GoatL10n.sourceText("Keep it out of the $ menu and turns.", locale: effectiveLocale), isSelected: isOn == false)
                             ) { Task { await model.setBuiltInSkill(skill, enabled: false) } }
                             .disabled(model.isWriteDisabled)
                         } label: {
@@ -120,7 +123,7 @@ struct SettingsServerControlsAgentSections: View {
                                         .foregroundStyle(palette.foregroundMuted.color)
                                 }
                                 Spacer()
-                                Text(isOn == nil ? "Mixed" : (isOn == true ? "On" : "Off"))
+                                Text(isOn == nil ? GoatL10n.sourceText("Mixed", locale: effectiveLocale) : (isOn == true ? GoatL10n.sourceText("On", locale: effectiveLocale) : GoatL10n.sourceText("Off", locale: effectiveLocale)))
                                     .font(.caption)
                                     .foregroundStyle(palette.foregroundMuted.color)
                             }
@@ -130,7 +133,7 @@ struct SettingsServerControlsAgentSections: View {
                         SettingsSymbolToggle(
                             symbol: "hammer",
                             label: skill.title,
-                            subtitle: isOn == nil ? "Mixed · \(skill.compactSubtitle)" : skill.compactSubtitle,
+                            subtitle: isOn == nil ? GoatL10n.sourceText("Mixed · \(skill.compactSubtitle)", locale: effectiveLocale) : skill.compactSubtitle,
                             isOn: Binding(
                                 get: { isOn ?? false },
                                 set: { value in Task { await model.setBuiltInSkill(skill, enabled: value) } }
@@ -150,8 +153,8 @@ struct SettingsServerControlsAgentSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "checkmark.shield",
-                label: "Final confirmation before external actions",
-                subtitle: "Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.",
+                label: GoatL10n.sourceText("Final confirmation before external actions", locale: effectiveLocale),
+                subtitle: GoatL10n.sourceText("Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformFinalConfirm ?? false },
                     set: { value in Task { await model.setFinalConfirm(value) } }
@@ -184,8 +187,8 @@ struct SettingsServerControlsAgentSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "globe",
-                label: "Agent browser access",
-                subtitle: "Allow agents to use the in-app preview browser.",
+                label: GoatL10n.sourceText("Agent browser access", locale: effectiveLocale),
+                subtitle: GoatL10n.sourceText("Allow agents to use the in-app preview browser.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformEnableAgentBrowserAccess ?? true },
                     set: { value in Task { await model.setEnableAgentBrowserAccess(value) } }
@@ -194,16 +197,16 @@ struct SettingsServerControlsAgentSections: View {
             .disabled(model.isWriteDisabled)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Blocked browser hosts")
+                Text(GoatL10n.sourceText("Blocked browser hosts", locale: effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
 
                 if !model.supportsBlockedBrowserHosts {
-                    Text("This computer does not block browser hosts for agents yet. Turn off Agent browser access to keep agents out of the browser.")
+                    Text(GoatL10n.sourceText("This computer does not block browser hosts for agents yet. Turn off Agent browser access to keep agents out of the browser.", locale: effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 } else {
-                    Text("Agents cannot use these hosts or their subdomains. Select one environment to edit its list.")
+                    Text(GoatL10n.sourceText("Agents cannot use these hosts or their subdomains. Select one environment to edit its list.", locale: effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
 
@@ -214,13 +217,13 @@ struct SettingsServerControlsAgentSections: View {
                                     .font(.subheadline.monospaced())
                                     .foregroundStyle(palette.foreground.color)
                                 Spacer()
-                                Button("Remove", role: .destructive) {
+                                Button(GoatL10n.sourceText("Remove", locale: effectiveLocale), role: .destructive) {
                                     Task { await model.removeBlockedBrowserHost(host) }
                                 }
                                 .font(.footnote.weight(.medium))
                                 .buttonStyle(.settingsRowAction)
                                 .disabled(model.isWriteDisabled || model.projectSelected)
-                                .accessibilityLabel("Remove \(host)")
+                                .accessibilityLabel(GoatL10n.sourceText("Remove \(host)", locale: effectiveLocale))
                             }
                         }
 
@@ -231,7 +234,7 @@ struct SettingsServerControlsAgentSections: View {
                                 .textInputAutocapitalization(.never)
                                 .keyboardType(.URL)
                                 #endif
-                                .accessibilityLabel("Host to block")
+                                .accessibilityLabel(GoatL10n.sourceText("Host to block", locale: effectiveLocale))
                                 .padding(.horizontal, 10)
                                 .frame(minHeight: 40)
                                 .background(palette.screen.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -240,7 +243,7 @@ struct SettingsServerControlsAgentSections: View {
                                         .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                                 )
                                 .disabled(model.isWriteDisabled || model.projectSelected)
-                            Button("Add host") {
+                            Button(GoatL10n.sourceText("Add host", locale: effectiveLocale)) {
                                 let candidate = blockedHostInput
                                 Task {
                                     if await model.addBlockedBrowserHost(candidate) {
@@ -274,8 +277,8 @@ struct SettingsServerControlsAgentSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "desktopcomputer",
-                label: "Computer use",
-                subtitle: "Allow agents to see and use apps on the selected environments' computers. By default every app and foreground action is allowed without asking. A Mac also needs Accessibility and Screen Recording.",
+                label: GoatL10n.sourceText("Computer use", locale: effectiveLocale),
+                subtitle: GoatL10n.sourceText("Allow agents to see and use apps on the selected environments' computers. By default every app and foreground action is allowed without asking. A Mac also needs Accessibility and Screen Recording.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformEnableCua ?? true },
                     set: { value in Task { await model.setEnableCua(value) } }
@@ -337,11 +340,11 @@ struct SettingsServerControlsAgentSections: View {
 
             if !model.projectSelected {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Allowed apps")
+                    Text(GoatL10n.sourceText("Allowed apps", locale: effectiveLocale))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                     if model.allowedAppsEntries.isEmpty {
-                        Text("No apps always allowed.")
+                        Text(GoatL10n.sourceText("No apps always allowed.", locale: effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                     } else {
@@ -359,13 +362,13 @@ struct SettingsServerControlsAgentSections: View {
                                         .foregroundStyle(palette.foregroundMuted.color)
                                 }
                                 Spacer()
-                                Button("Remove", role: .destructive) {
+                                Button(GoatL10n.sourceText("Remove", locale: effectiveLocale), role: .destructive) {
                                     Task { await model.removeAllowedApp(environmentID: item.environmentID, app: item.app) }
                                 }
                                 .font(.footnote.weight(.medium))
                                 .buttonStyle(.settingsRowAction)
                                 .disabled(model.isWriteDisabled)
-                                .accessibilityLabel("Remove \(item.app)")
+                                .accessibilityLabel(GoatL10n.sourceText("Remove \(item.app)", locale: effectiveLocale))
                             }
                             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                         }
@@ -375,7 +378,7 @@ struct SettingsServerControlsAgentSections: View {
                 .listRowBackground(palette.card.color)
             }
 
-            DisclosureGroup("Advanced", isExpanded: $model.computerUseAdvancedExpanded) {
+            DisclosureGroup(GoatL10n.sourceText("Advanced", locale: effectiveLocale), isExpanded: $model.computerUseAdvancedExpanded) {
                 SettingsSymbolToggle(
                     symbol: "desktopcomputer",
                     label: ServerBuiltInSkillName.computerUse.title,
@@ -424,12 +427,12 @@ struct SettingsServerControlsAgentSections: View {
 
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Put in front of the first message of every thread an agent launches here. Projects can replace them.")
+                Text(GoatL10n.sourceText("Put in front of the first message of every thread an agent launches here. Projects can replace them.", locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
-                TextField("Use sol for subagents. One topic per PR.", text: $standingInstructionsDraft, axis: .vertical)
+                TextField(GoatL10n.sourceText("Use sol for subagents. One topic per PR.", locale: effectiveLocale), text: $standingInstructionsDraft, axis: .vertical)
                     .lineLimit(3...8)
-                    .accessibilityLabel("Standing instructions")
+                    .accessibilityLabel(GoatL10n.sourceText("Standing instructions", locale: effectiveLocale))
                     .padding(10)
                     .background(palette.screen.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
@@ -437,7 +440,7 @@ struct SettingsServerControlsAgentSections: View {
                             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                     )
                     .disabled(model.isWriteDisabled)
-                Button("Save standing instructions") {
+                Button(GoatL10n.sourceText("Save standing instructions", locale: effectiveLocale)) {
                     Task { await model.setStandingInstructions(standingInstructionsDraft) }
                 }
                 .font(.footnote.weight(.semibold))
@@ -456,8 +459,8 @@ struct SettingsServerControlsAgentSections: View {
         }
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        Text(text)
+    private func sectionHeader(_ text: GoatL10nSourceText) -> some View {
+        Text(GoatL10n.sourceText(text, locale: effectiveLocale))
             .font(.footnote.weight(.medium))
             .foregroundStyle(palette.foregroundMuted.color)
             .textCase(nil)

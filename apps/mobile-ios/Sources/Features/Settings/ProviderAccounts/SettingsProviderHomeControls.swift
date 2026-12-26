@@ -3,6 +3,7 @@ import SwiftUI
 /// OpenCodex Home status and guarded route changes (apps/mobile/src/features/settings/CodexHomeRouteStatus.tsx:152-416, origin/goat2).
 struct SettingsProviderHomeControls: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let environment: SettingsProviderEnvironment
     let provider: SettingsProviderAccount
     let client: any GoatCoreClientProtocol
@@ -21,6 +22,8 @@ struct SettingsProviderHomeControls: View {
         _model = State(initialValue: SettingsProviderHomeControlsModel(environment: environment, instanceID: provider.instanceID,
             source: SettingsProviderConfigurationClient(client: client), onChange: onChange))
     }
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
     private var instance: SettingsProviderJSONValue? { model.instance }
     private var config: [String: SettingsProviderJSONValue]? { model.config }
     private var codex: Bool { provider.driver == "codex" }
@@ -36,14 +39,15 @@ struct SettingsProviderHomeControls: View {
     private var summary: String? {
         SettingsProviderHomeStatus.summary(driver: provider.driver, modelRoute: provider.modelRoute, state: provider.routeState,
                                            endpoint: provider.routeEndpoint, label: provider.routeHomeLabel, reason: provider.routeReason,
-                                           machine: environment.label) ?? (usesHome ? (codex ? "OpenCodex Home status not checked. Check status." : "OpenCodex Home route not checked. Check status.") : nil)
+                                           machine: environment.label, locale: effectiveLocale)
+            ?? (usesHome ? localized(codex ? "OpenCodex Home status not checked. Check status." : "OpenCodex Home route not checked. Check status.") : nil)
     }
     var body: some View {
         if !(provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) && !usesHome && !canManage) {
             VStack(alignment: .leading, spacing: 8) {
                 if let summary { Text(summary).font(.subheadline).foregroundStyle(palette.foregroundMuted.color) }
                 if canManage {
-                    Button(usesHome ? "Stop using OpenCodex Home" : "Use OpenCodex Home", systemImage: usesHome ? "xmark" : "globe") {
+                    Button(localized(usesHome ? "Stop using OpenCodex Home" : "Use OpenCodex Home"), systemImage: usesHome ? "xmark" : "globe") {
                         model.captureForChange()
                         chosenPatch = ["modelRoute": .string(usesHome ? "default" : "opencodex")]
                         if !usesHome && codex { chosenPatch["opencodexAuth"] = .string(homeAuth) }
@@ -51,17 +55,17 @@ struct SettingsProviderHomeControls: View {
                         else { Task { await changeRoute() } }
                     }.disabled(!canWrite)
                     if environment.supportsProviderInstancePreconditions && !usesHome {
-                        Text("Uses Home's accounts and shared quota.").font(.footnote).foregroundStyle(palette.foregroundMuted.color)
+                        Text(localized("Uses Home's accounts and shared quota.")).font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                     }
                     if !environment.supportsProviderInstancePreconditions && instance != nil {
-                        Text("Update GOAT on this machine to change Home authentication.").font(.footnote).foregroundStyle(palette.foregroundMuted.color)
+                        Text(localized("Update GOAT on this machine to change Home authentication.")).font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
                 if SettingsProviderHomeRoutePlan.showHubDevices(usesHome: usesHome, needsSetup: needsSetup, canOpen: canOpen(.settingsHubNodes)) {
                     Button { if canOpen(.settingsHubNodes) { onOpen(SettingsRouteRequest(.settingsHubNodes)) } } label: {
                         Label { VStack(alignment: .leading) {
-                            Text("Open Hub devices")
-                            Text("Open Hub devices on your Home and add \(environment.label). GOAT installs OpenCodex there, links it, and verifies one request through Home.")
+                            Text(localized("Open Hub devices"))
+                            Text(localized("Open Hub devices on your Home and add \(environment.label). GOAT installs OpenCodex there, links it, and verifies one request through Home."))
                                 .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                         } } icon: { Image(systemName: "desktopcomputer") }
                     }
@@ -71,14 +75,14 @@ struct SettingsProviderHomeControls: View {
                         model.captureForChange(); authChoice = true
                     } label: {
                         Label { VStack(alignment: .leading) {
-                            Text("Home authentication")
-                            Text(environment.supportsProviderInstancePreconditions ? (homeAuth == "none" ? "None" : "OpenAI") : "Update GOAT on this machine to change Home authentication.")
+                            Text(localized("Home authentication"))
+                            Text(environment.supportsProviderInstancePreconditions ? (homeAuth == "none" ? localized("None") : "OpenAI") : localized("Update GOAT on this machine to change Home authentication."))
                                 .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                         } } icon: { Image(systemName: "person.crop.circle") }
                     }.disabled(!canWrite)
                 }
                 if usesHome {
-                    Button("Check status", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                    Button(localized("Check status"), systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                         .disabled(model.pending || !environment.canRefreshProviders)
                 }
                 if let error = model.errorMessage { SettingsProviderErrorLine(text: error) }
@@ -86,24 +90,24 @@ struct SettingsProviderHomeControls: View {
             }
             .buttonStyle(.settingsRowAction)
             .onChange(of: environment) { _, updated in model.updateEnvironment(updated) }
-            .alert(usesHome ? "Stop using OpenCodex Home" : "Use OpenCodex Home", isPresented: $routeConfirmation) {
-                Button("Cancel", role: .cancel) {}
-                Button(usesHome ? "Stop using OpenCodex Home" : "Use OpenCodex Home") { Task { await changeRoute() } }
+            .alert(localized(usesHome ? "Stop using OpenCodex Home" : "Use OpenCodex Home"), isPresented: $routeConfirmation) {
+                Button(localized("Cancel"), role: .cancel) {}
+                Button(localized(usesHome ? "Stop using OpenCodex Home" : "Use OpenCodex Home")) { Task { await changeRoute() } }
             } message: {
                 if usesHome {
-                    Text("This instance goes back to its provider's own settings and may need its own sign-in on \(environment.label). OpenCodex stays linked to Home; remove the device in Home's Hub devices to end the link.")
+                    Text(localized("This instance goes back to its provider's own settings and may need its own sign-in on \(environment.label). OpenCodex stays linked to Home; remove the device in Home's Hub devices to end the link."))
                 } else if homeAuth == "none" {
-                    Text("Codex on \(environment.label) will send model requests through OpenCodex Home and use its accounts and shared quota, without a sign-in on this machine. If Home is unavailable, this instance stops working instead of switching accounts.")
+                    Text(localized("Codex on \(environment.label) will send model requests through OpenCodex Home and use its accounts and shared quota, without a sign-in on this machine. If Home is unavailable, this instance stops working instead of switching accounts."))
                 } else {
-                    Text("Codex on \(environment.label) will send model requests through OpenCodex Home and use its accounts and shared quota. If Home is unavailable, this instance stops working instead of switching accounts.")
+                    Text(localized("Codex on \(environment.label) will send model requests through OpenCodex Home and use its accounts and shared quota. If Home is unavailable, this instance stops working instead of switching accounts."))
                 }
             }
-            .alert("Home authentication", isPresented: $authChoice) {
-                Button("None") { Task { await model.change(["opencodexAuth": .string("none")]) } }
+            .alert(localized("Home authentication"), isPresented: $authChoice) {
+                Button(localized("None")) { Task { await model.change(["opencodexAuth": .string("none")]) } }
                 if !managed { Button("OpenAI") { Task { await model.change(["opencodexAuth": .string("openai")]) } } }
-                Button("Cancel", role: .cancel) {}
+                Button(localized("Cancel"), role: .cancel) {}
             } message: {
-                Text(managed ? "Managed Codex uses Home without a sign-in. OpenAI authentication for Home needs an instance that uses your Codex CLI." : "None uses Home without a sign-in on this machine. OpenAI keeps this instance's own sign-in.")
+                Text(localized(managed ? "Managed Codex uses Home without a sign-in. OpenAI authentication for Home needs an instance that uses your Codex CLI." : "None uses Home without a sign-in on this machine. OpenAI keeps this instance's own sign-in."))
             }
         }
     }

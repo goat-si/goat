@@ -220,7 +220,8 @@ internal object LiveGoatCoreClientItemParser {
                         selectedAnswer = null, questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId,
                         allowCustomAnswer = q0?.optBoolean("allowCustomAnswer", true) ?: true,
                         dismissible = item.optBoolean("dismissible", false),
-                        questions = item.questionDetails(), capability = item.responseCapability(),
+                        questions = item.questionDetails(), capability = item.responseCapability(), itemId = id,
+                        isItemOnly = id !in hostRequestIdByItemId, isSummaryOnly = q0?.optNonNullString("id").isNullOrBlank(),
                     ),
                     runId = runId, createdAtEpochMs = tsMs,
                 )
@@ -535,7 +536,7 @@ internal object LiveGoatCoreClientItemParser {
                 askId = reqId, question = obj.optNonNullString("question").ifBlank { body },
                 options = LiveGoatCoreClientProjections.parseStringList(obj.optJSONArray("options")),
                 selectedAnswer = obj.optNonNullString("answer").ifBlank { null },
-                questionId = obj.optNonNullString("questionId").ifBlank { reqId },
+                questionId = obj.optNonNullString("questionId").ifBlank { reqId }, isSummaryOnly = obj.optNonNullString("questionId").isBlank(),
                 allowCustomAnswer = obj.optBoolean("allowCustomAnswer", true),
                 dismissible = obj.optBoolean("dismissible", false),
             )

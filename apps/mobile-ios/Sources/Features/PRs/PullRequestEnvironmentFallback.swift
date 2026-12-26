@@ -111,7 +111,7 @@ public enum PullRequestEnvironmentFallback {
                 return lower.contains("offline") || lower.contains("not connected") || lower.contains("socket closed")
             }
         }
-        let lower = error.localizedDescription.lowercased()
+        let lower = error.englishDescription.lowercased()
         return lower.contains("offline") || lower.contains("not connected") || lower.contains("socket closed")
     }
 

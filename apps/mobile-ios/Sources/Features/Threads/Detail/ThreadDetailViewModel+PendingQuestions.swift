@@ -64,6 +64,7 @@ extension ThreadDetailViewModel {
         guard !isDecisionBusy(decisionID), let ask = openQuestion(decisionID), ask.canRespond else { return false }
         // Every required question needs its answer; an optional one may be left out (RN `buildPendingUserInputAnswers`).
         guard ask.questions.allSatisfy({ !$0.required || answers[$0.id] != nil }) else { return false }
+        guard await agreesToAIData(in: SecretAnswerText.scope(decisionID, in: "thread")) else { return false }
         requestKeyboardDismissal()
         let wireAnswers = Self.normalizedQuestionAnswers(answers, for: ask)
         return await runDecision(decisionID) {
@@ -78,7 +79,7 @@ extension ThreadDetailViewModel {
                 try await self.client.answerDecision(decisionID: decisionID, answers: wireAnswers)
             }
         } failed: { error in
-            ThreadPendingRequestError(title: "Could not send answer", message: error.localizedDescription)
+            ThreadPendingRequestError(title: GoatL10n.sourceText("Could not send answer"), message: error.localizedDescription)
         }
     }
 
@@ -126,7 +127,7 @@ extension ThreadDetailViewModel {
             self.pendingQuestionDrafts.removeValue(forKey: decisionID)
             self.patchInlineAskAnswer(decisionID: decisionID, answer: "Dismissed")
         } failed: { error in
-            ThreadPendingRequestError(title: "Could not dismiss the question", message: error.localizedDescription)
+            ThreadPendingRequestError(title: GoatL10n.sourceText("Could not dismiss the question"), message: error.localizedDescription)
         }
     }
 

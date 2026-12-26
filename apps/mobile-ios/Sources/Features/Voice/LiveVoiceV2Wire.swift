@@ -147,7 +147,7 @@ public enum LiveVoiceV2Wire {
     }
 
     public static func decodeByokConfigSnapshot(body: String, status: Int) throws -> LiveVoiceByokConfigSnapshot {
-        try checkHttpStatus(body: body, status: status, fallback: "Live Voice provider request failed (\(status)).")
+        try checkHttpStatus(body: body, status: status, fallback: GoatL10n.sourceText("Live Voice provider request failed (\(status))."))
         let d = try decodeValidatedData(WireByokSnapshot.self, kind: "byok_config_snapshot", key: "snapshot", status: status, body: body, errorMsg: "Invalid Live Voice provider response.")
         guard !d.consumerOauthProxyingAllowed else { throw LiveVoiceV2Error.unsafeAuthPolicy }
         let providers = d.providers.compactMap(\.value).compactMap { i -> LiveVoiceProviderStatus? in
@@ -188,7 +188,7 @@ public enum LiveVoiceV2Wire {
 
     private static func checkHttpStatus(body: String, status: Int, fallback: String) throws {
         guard !(200..<300).contains(status) else { return }
-        if status == 403 { throw LiveVoiceV2Error.permissionDenied("This device does not have permission for Live Voice on this computer.") }
+        if status == 403 { throw LiveVoiceV2Error.permissionDenied(GoatL10n.sourceText("This device does not have permission for Live Voice on this computer.")) }
         let p = LiveGoatCoreClientProjections.parseJSONObject(body)
         throw LiveVoiceV2Error.serverError(code: trimmed(p?["code"] as? String) ?? "http_\(status)", message: trimmed(p?["message"] as? String) ?? fallback)
     }

@@ -306,7 +306,7 @@ public final class NewBotSheetModel: Identifiable {
         } catch {
             inFlight = nil
             busy = false
-            errorText = error.localizedDescription
+            errorText = GoatBotClientSentence.text(for: error) ?? error.localizedDescription
             if case NewBotError.computerChanged(let id, let name) = error { follow(MachineChoice(id: id, name: name, isHub: true)) }
             return .failure(error)
         }

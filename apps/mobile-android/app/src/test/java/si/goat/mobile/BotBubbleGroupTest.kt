@@ -53,7 +53,7 @@ class BotBubbleGroupTest {
         val screen = Beta33TouchScreen {
             GoatBotTranscript(
                 transcript = transcript, streamingFlow = stream, botName = "GOAT", focusedEntryId = null, onLoadOlderHistory = {},
-                loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> }, onRespond = { _, _ -> },
+                loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> }, onAnswerForm = { _, _ -> }, onRespond = { _, _ -> },
                 onResolve = { _, _ -> }, onRetryMessage = {}, onEditMessage = {}, onDiscardMessage = {}, quotes = quotes,
                 onCopyFeedback = {}, onActionError = {}, onRecordVisit = {}, stepsOpenState = GoatBotStepsOpenState(), conversationKey = "c",
             )

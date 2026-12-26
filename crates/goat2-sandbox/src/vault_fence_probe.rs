@@ -73,6 +73,7 @@ fn policy(launcher: &Path, folder: &Path) -> io::Result<VaultFencePolicy> {
         read_only_subdirs: Vec::new(),
         workspaces: Vec::new(),
         startup_paths: Vec::new(),
+        hidden_prefixes: Vec::new(),
     })
 }
 

@@ -329,6 +329,7 @@ public final class FileVideoPlaybackController {
 /// poster with play button, AVKit playback, URL re-resolution on play, one automatic retry with position
 /// restoration, and long-press media actions menu.
 public struct FileVideoPreview: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
 
@@ -406,25 +407,25 @@ public struct FileVideoPreview: View {
                     onFullscreenEnter: { controller.didEnterFullscreen() },
                     onFullscreenExit: { controller.didExitFullscreen() }
                 )
-                .accessibilityLabel(name.isEmpty ? "Video" : name)
+                .accessibilityLabel(name.isEmpty ? GoatL10n.sourceText("Video", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : name)
 
                 if controller.phase == .failed {
                     VStack(spacing: 10) {
-                        Text("Video unavailable")
+                        Text(GoatL10n.sourceText("Video unavailable", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                             .font(GoatTokens.Typography.body)
                             .foregroundStyle(Color.white.opacity(0.8))
                             .multilineTextAlignment(.center)
                         Button {
                             Task { await controller.manualRetry() }
                         } label: {
-                            Text("Retry")
+                            Text(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                                 .font(GoatTokens.Typography.pill)
                                 .foregroundStyle(Color.white)
                                 .padding(.horizontal, 16)
                                 .goatMinTouchTarget()
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Retry video")
+                        .accessibilityLabel(GoatL10n.sourceText("Retry video", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     }
                     .padding(16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -432,7 +433,7 @@ public struct FileVideoPreview: View {
                 } else if controller.phase == .loading {
                     ProgressView()
                         .tint(.white)
-                        .accessibilityLabel("Loading video")
+                        .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 }
             }
             .fileMediaActionsMenu(actions)
@@ -486,8 +487,8 @@ public struct FileVideoPreview: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Play \(name)")
-        .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: actions) ?? "")
+        .accessibilityLabel(GoatL10n.sourceText("Play \(name)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+        .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: actions, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) ?? "")
     }
 }
 

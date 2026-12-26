@@ -29,6 +29,16 @@ public enum WorktreeSetupStageID: String, CaseIterable, Sendable, Equatable, Has
         }
     }
 
+    func localizedLabel(locale: Locale) -> String {
+        switch self {
+        case .fetch: GoatL10n.sourceText("Fetch base branch", locale: locale)
+        case .checkout: GoatL10n.sourceText("Check out files", locale: locale)
+        case .submodules: GoatL10n.sourceText("Init submodules", locale: locale)
+        case .setupScript: GoatL10n.sourceText("Run setup script", locale: locale)
+        case .agent: GoatL10n.sourceText("Start agent", locale: locale)
+        }
+    }
+
     public static func fromWire(_ raw: String) -> WorktreeSetupStageID? {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return Self.allCases.first { $0.rawValue == normalized }
@@ -418,7 +428,7 @@ public enum WorktreeSetupLogic {
                 .suffix(4)
             let summaryText = activity.label.trimmingCharacters(in: .whitespacesAndNewlines)
             let errorMessage: String? = isFailed
-                ? (summaryText.isEmpty ? (activity.detail ?? "Workspace preparation failed") : summaryText)
+                ? (summaryText.isEmpty ? (activity.detail ?? GoatL10n.sourceText("Workspace preparation failed")) : summaryText)
                 : nil
             return WorktreeSetupSnapshot(
                 threadID: threadID,
@@ -428,7 +438,7 @@ public enum WorktreeSetupLogic {
                 branch: nil,
                 baseRef: nil,
                 worktreePath: detail.workspaceRoot,
-                setupScript: WorktreeSetupScriptInfo(name: summaryText.isEmpty ? "Setup script" : summaryText),
+                setupScript: WorktreeSetupScriptInfo(name: summaryText.isEmpty ? GoatL10n.sourceText("Setup script") : summaryText),
                 stages: [
                     WorktreeSetupStage(id: .fetch, status: .done),
                     WorktreeSetupStage(id: .checkout, status: .done),
@@ -438,7 +448,7 @@ public enum WorktreeSetupLogic {
                         status: isRunning ? .running : .failed,
                         startedAt: activity.createdAt,
                         endedAt: isRunning ? nil : activity.createdAt,
-                        detail: isFailed ? "failed" : nil,
+                        detail: isFailed ? GoatL10n.sourceText("failed") : nil,
                         tail: Array(tailLines)
                     ),
                 ],

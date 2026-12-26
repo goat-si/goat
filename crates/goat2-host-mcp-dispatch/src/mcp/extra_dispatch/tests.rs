@@ -5310,7 +5310,8 @@ fn assert_scope_stays(card: &RequestOpened, scope: &str) {
     for text in card_texts(card) {
         assert!(text.ends_with(scope), "{scope:?} is gone");
         assert!(text.contains('…'), "nothing says that the text was cut");
-        assert!(text.chars().count() <= REQUEST_CONTEXT_MAX_CHARS);
+        // At the limit the web app takes the end for missing and offers no Approve.
+        assert!(text.chars().count() < REQUEST_CONTEXT_MAX_CHARS);
         assert!(!text.contains("abcdefgh"), "part of a secret came through");
     }
 }

@@ -12,7 +12,7 @@ impl CommandEngine {
             let state = self.state.lock().await;
             state.sessions.get(device_id).map(|s| Arc::clone(&s.driver))
         }?;
-        let obs = driver.observe(device_id).await.ok()?;
+        let obs = driver.peek_observation(device_id).await.ok()?;
         let orientation = match obs.orientation {
             crate::protocol::Orientation::Portrait => "portrait",
             crate::protocol::Orientation::PortraitUpsideDown => "portrait_upside_down",
@@ -191,7 +191,7 @@ impl CommandEngine {
 
         // Require a live non-locked, non-secure observation of a known allowed foreground app so
         // app switches or lock transitions between observations never slip past `phone.openUrl`.
-        let live_obs = match driver.observe(device_id).await {
+        let live_obs = match driver.peek_observation(device_id).await {
             Ok(obs) => obs,
             Err(_) => {
                 return refused(
@@ -233,13 +233,16 @@ impl CommandEngine {
             return denial;
         }
 
-        // Re-check curtain epoch right before dispatch to close TOCTOU window across awaits.
-        let curtain_pre_dispatch = self.privacy_curtain.snapshot(device_id);
-        if curtain_pre_dispatch.active || curtain_pre_dispatch != curtain_before {
+        // Re-check curtain epoch and all state fences right before dispatch to close TOCTOU
+        // window across async driver awaits.
+        if let Err(code) = self
+            .recheck_pre_dispatch_fences(device_id, active_epoch, curtain_before, None)
+            .await
+        {
             return refused(
                 active_snapshot,
-                "privacy_curtain_active",
-                json!({ "method": method, "reason": "privacy curtain changed before openUrl" }),
+                code,
+                json!({ "method": method, "reason": "safety fence changed before openUrl" }),
             );
         }
 
@@ -404,7 +407,7 @@ impl CommandEngine {
 
         // Require a live non-locked, non-secure, non-password observation of an allowed foreground
         // app so app switches or password prompts after an earlier observe never leak clipboard data.
-        let live_obs = match driver.observe(device_id).await {
+        let live_obs = match driver.peek_observation(device_id).await {
             Ok(obs) => obs,
             Err(_) => {
                 return refused(
@@ -451,6 +454,9 @@ impl CommandEngine {
 
         match action {
             ClipboardAction::Read => {
+                if let Err(code) = self.recheck_read_fences(device_id, curtain_before).await {
+                    return refused(active_snapshot, code, json!({ "method": method }));
+                }
                 let read_res = driver.read_clipboard(device_id).await;
                 let curtain_after = self.privacy_curtain.snapshot(device_id);
                 if curtain_after.active || curtain_after != curtain_before {
@@ -503,13 +509,11 @@ impl CommandEngine {
                     "action": "write",
                     "textLength": payload.chars().count(),
                 });
-                let curtain_pre_dispatch = self.privacy_curtain.snapshot(device_id);
-                if curtain_pre_dispatch.active || curtain_pre_dispatch != curtain_before {
-                    return refused(
-                        active_snapshot,
-                        "privacy_curtain_active",
-                        json!({ "method": method }),
-                    );
+                if let Err(code) = self
+                    .recheck_pre_dispatch_fences(device_id, active_epoch, curtain_before, None)
+                    .await
+                {
+                    return refused(active_snapshot, code, json!({ "method": method }));
                 }
                 let res = driver
                     .write_clipboard(device_id, &payload, active_epoch)
@@ -536,6 +540,42 @@ impl CommandEngine {
                 .await
             }
         }
+    }
+
+    async fn recheck_read_fences(
+        &self,
+        device_id: &str,
+        curtain_before: crate::guards::CurtainSnapshot,
+    ) -> Result<(), &'static str> {
+        let curtain_now = self.privacy_curtain.snapshot(device_id);
+        if curtain_now.active || curtain_now != curtain_before {
+            return Err("privacy_curtain_active");
+        }
+        let state = self.state.lock().await;
+        if state.emergency_stopped
+            || state
+                .sessions
+                .get(device_id)
+                .is_some_and(|s| s.emergency_stopped)
+        {
+            return Err("emergency_stopped");
+        }
+        let Some(lock) = state.locks.get(device_id) else {
+            return Err("device_not_found");
+        };
+        if lock.paused {
+            return Err("control_paused");
+        }
+        let Some(session) = state.sessions.get(device_id) else {
+            return Err("device_not_found");
+        };
+        if session.taint.is_tainted() {
+            return Err("tainted_session");
+        }
+        if session.wait_auth.is_pending() {
+            return Err("wait_auth_pending");
+        }
+        Ok(())
     }
 
     fn check_bundle_denied(

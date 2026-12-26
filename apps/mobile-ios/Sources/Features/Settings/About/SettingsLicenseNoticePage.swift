@@ -3,6 +3,7 @@ import SwiftUI
 /// One license notice. RN SettingsOpenSourceLicenseRouteScreen (SettingsOpenSourceLicensesRouteScreen.tsx:209-273).
 public struct SettingsLicenseNoticePage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsLicensesViewModel
     private let entryKey: String
 
@@ -11,11 +12,13 @@ public struct SettingsLicenseNoticePage: View {
         self.entryKey = entryKey
     }
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     public var body: some View {
-        let notice = model.notice(for: entryKey)
+        let notice = model.notice(for: entryKey, locale: effectiveLocale)
         Group {
             if notice.isUnavailable {
-                Text(notice.unavailableText)
+                Text(GoatL10n.sourceText("This license notice is unavailable.", locale: effectiveLocale))
                     .font(.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
@@ -32,7 +35,7 @@ public struct SettingsLicenseNoticePage: View {
                         if let source = notice.projectSource {
                             Button { model.openProjectSource(source) } label: {
                                 HStack(spacing: 6) {
-                                    Text(notice.projectSourceLabel).font(.body.weight(.medium))
+                                    Text(GoatL10n.sourceText("Project source", locale: effectiveLocale)).font(.body.weight(.medium))
                                     Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold))
                                 }
                                 .frame(minHeight: 48, alignment: .leading)
@@ -41,7 +44,7 @@ public struct SettingsLicenseNoticePage: View {
                             .buttonStyle(.plain)
                             .foregroundStyle(palette.focus.color)
                             .accessibilityAddTraits(.isLink)
-                            .accessibilityHint(notice.projectSourceHint)
+                            .accessibilityHint(GoatL10n.sourceText("Opens the project website", locale: effectiveLocale))
                         }
                         Text(notice.noticeText)
                             .font(.body.monospaced())
@@ -58,7 +61,7 @@ public struct SettingsLicenseNoticePage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.screen.color)
-        .navigationTitle(SettingsRouteName.settingsOpenSourceLicense.title)
+        .navigationTitle(SettingsRouteName.settingsOpenSourceLicense.localizedTitle(locale: effectiveLocale))
         .modifier(SettingsDeviceIOSChrome())
     }
 }

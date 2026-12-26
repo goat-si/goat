@@ -22,7 +22,15 @@ pub(super) fn page_request(
             ScreenTabRequest::Screenshot {
                 tab_ref: tab_ref.clone(),
                 region: shot.region,
-                format: shot.format,
+                full_page: args.get("fullPage").and_then(Value::as_bool),
+                native_pixels: (args.get("path").is_some()
+                    || shot.detail == crate::screen::image_ingest::ImageDetail::High)
+                    .then_some(true),
+                format: if args.get("path").is_some() {
+                    Some(goat2_contracts::screen_relay::ScreenTabImageFormat::Png)
+                } else {
+                    shot.format
+                },
                 quality: shot.quality,
             }
         }
@@ -337,18 +345,7 @@ pub(super) fn page_request(
             }
         }
         TabMethod::Emulate => match emulate_request(args, tab_ref) {
-            Ok(request) => {
-                match &request {
-                    ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
-                        note_reset(tabs, tab_ref)
-                    }
-                    ScreenTabRequest::Emulate { emulation, .. } => {
-                        note_emulated(tabs, tab_ref, emulation)
-                    }
-                    _ => {}
-                }
-                request
-            }
+            Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),
         },
         TabMethod::ClearStorage => match clear_storage_request(args, tab_ref) {

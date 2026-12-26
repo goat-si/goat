@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 
 use super::{TEST_BRIDGE, apply};
 use crate::projects::vault_fence::{
-    FenceConfig, HostEnv, Running, SessionFence, SessionInput, VaultFence, mcp_cache_folder,
+    FenceConfig, HostEnv, Running, SessionFence, SessionInput, VaultFence, fence_servers,
+    has_fenced_servers, mcp_cache_folder,
 };
 
 fn spec(server: &str, command: &Path, env: BTreeMap<String, String>) -> SessionSpec {
@@ -264,6 +265,23 @@ fn a_server_behind_the_fence_answers_and_reads_no_other_sessions_folder() {
     let (seen, list) = run("sv6b-real-fenced", Some(request));
     assert_eq!(seen, "yes no no no");
     assert!(list.is_file() && list.parent() == Some(own.as_path()));
+
+    // A session without the fence, for example of Claude. Its servers see no more than a fenced agent.
+    let _installed = goat2_engine_api::vault_fence::fence_for_this_thread(Some(fence.clone()));
+    let env = BTreeMap::from([("LOOK".to_owned(), look.clone())]);
+    let mut open = spec("sv6b-real-open", &script, env);
+    open.engine.cwd = work.to_str().unwrap().into();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let held = runtime.block_on(fence_servers(&mut open, &work)).unwrap();
+    assert!(held.is_some() && has_fenced_servers("t1"));
+    apply(&data, &HostSettings::default(), "claudeAgent", &mut open);
+    assert_eq!(ask(&open, &work), "no no no no");
+    // The provider may start them again.
+    assert_eq!(ask(&open, &work), "no no no no");
+    drop(held);
+    assert!(!has_fenced_servers("t1"));
 
     let until = Instant::now() + Duration::from_secs(10);
     while events_of("sv6b-real-fenced").is_empty() && Instant::now() < until {

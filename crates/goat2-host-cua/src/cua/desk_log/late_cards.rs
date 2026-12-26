@@ -108,12 +108,13 @@ pub fn carry_late_answers(
         };
         let outcome = match outcome {
             RequestOutcome::Decline => RequestOutcome::Decline,
-            _ if base == foreground => RequestOutcome::Accept,
+            RequestOutcome::Accept if base == foreground => RequestOutcome::Accept,
             RequestOutcome::AcceptForSession
-                if card
-                    .computer_use_app
-                    .as_ref()
-                    .is_some_and(|a| !crate::cua::approvals::is_ephemeral_pid_key(&a.app)) =>
+                if base != foreground
+                    && card
+                        .computer_use_app
+                        .as_ref()
+                        .is_some_and(|a| !crate::cua::approvals::is_ephemeral_pid_key(&a.app)) =>
             {
                 RequestOutcome::AcceptForSession
             }

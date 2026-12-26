@@ -1,4 +1,4 @@
-(function() {
+(function(fullPage) {
   try {
     const fields = [], texts = [], opaque = [];
     const encoder = new TextEncoder(), limit = 256 * 1024;
@@ -83,7 +83,7 @@
         } else if (n.nodeType === 3 && n.parentElement && (n.nodeValue || '').trim()) {
           let el = n.parentElement, skip = false;
           while (el) {
-            if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA|OPTION|TITLE|DESC|METADATA)$/.test(el.tagName)) { skip = true; break; }
+            if (/^(SCRIPT|STYLE|TEMPLATE|TEXTAREA|OPTION|TITLE|DESC|METADATA)$/.test(el.tagName)) { skip = true; break; }
             const style = doc.defaultView.getComputedStyle(el);
             if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || Number(style.opacity) === 0) { skip = true; break; }
             el = el.parentElement;
@@ -102,8 +102,13 @@
       }
     }
     const viewportWidth = topWindow.innerWidth, viewportHeight = topWindow.innerHeight;
-    walk(topDocument, topDocument, 0, 0, {x:0,y:0,width:viewportWidth,height:viewportHeight});
     const de = topDocument.documentElement, body = topDocument.body;
-    return {ok:true,dpr:topWindow.devicePixelRatio,viewportWidth,viewportHeight,scrollX:topWindow.scrollX,scrollY:topWindow.scrollY,docWidth:Math.max(de.scrollWidth,de.clientWidth,body ? body.scrollWidth : 0),docHeight:Math.max(de.scrollHeight,de.clientHeight,body ? body.scrollHeight : 0),fields,texts,opaque,overflow};
+    const docWidth = Math.max(de.scrollWidth,de.clientWidth,body ? body.scrollWidth : 0);
+    const docHeight = Math.max(de.scrollHeight,de.clientHeight,body ? body.scrollHeight : 0);
+    const visual = topWindow.visualViewport;
+    if (!fullPage && visual && (visual.offsetLeft || visual.offsetTop)) return {ok:false};
+    const pageScale = visual ? visual.scale : 1;
+    walk(topDocument, topDocument, 0, 0, {x:0,y:0,width:fullPage ? docWidth : viewportWidth,height:fullPage ? docHeight : viewportHeight});
+    return {ok:true,dpr:topWindow.devicePixelRatio,viewportWidth,viewportHeight,pageScale,scrollX:topWindow.scrollX,scrollY:topWindow.scrollY,docWidth,docHeight,fields,texts,opaque,overflow};
   } catch (_) { return {ok:false}; }
 })

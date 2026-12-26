@@ -108,10 +108,11 @@ extension LiveGoatCoreClient {
         // The phone's clock and the host's may differ.
         let writtenAt = writtenAtMs > 0 ? Date(timeIntervalSince1970: Double(writtenAtMs) / 1000).addingTimeInterval(-600) : nil
         var before = UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
-        for _ in 0..<10 {
+        let limit = largestPage(environmentID: target.transportEnvironmentID)
+        for _ in 0..<(5_000 / limit) {
             let raw = try await performCanonicalRPC(
                 environmentID: target.transportEnvironmentID, method: "read_page",
-                paramsJSON: buildReadPageParamsJSON(target: target, before: before, limit: 500)
+                paramsJSON: buildReadPageParamsJSON(target: target, before: before, limit: limit)
             )
             let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
             guard let page = (root?["page"] as? [String: Any]) ?? root, let lines = page["lines"] as? [[String: Any]],
@@ -145,7 +146,7 @@ extension LiveGoatCoreClient {
     func confirmEditable(threadID: String, entryID: String, environmentID: String?) async throws -> Int {
         guard let record = try persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: environmentID),
               let attempts = outboxAttempts(entryID: entryID, environmentID: record.environmentID) else {
-            throw GoatCoreError.rpcFailure(message: "That queued message is no longer pending.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("That queued message is no longer pending."))
         }
         guard !isBeingSent(record) else { throw Self.beingSent }
         let arrived: Bool
@@ -156,11 +157,10 @@ extension LiveGoatCoreClient {
                     threadID: threadID, machineID: nil, clientRequestID: record.clientRequestID, writtenAtMs: record.createdAtMs
                 )
         } catch {
-            throw GoatCoreError.rpcFailure(message: GoatL10n.isKoreanLocale()
-                ? "이 메시지는 이미 전송되었을 수 있습니다. 호스트에 연결된 뒤 다시 수정하세요."
-                : "This message may already have been sent. Edit it again once the host is connected.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText(
+                "This message may already have been sent. Edit it again once the host is connected."))
         }
-        if arrived { throw GoatCoreError.rpcFailure(message: "That message was already sent.") }
+        if arrived { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("That message was already sent.")) }
         try requireUntouched(entryID: entryID, environmentID: record.environmentID, attempts: attempts)
         return attempts
     }
@@ -181,7 +181,7 @@ extension LiveGoatCoreClient {
     }
 
     static var beingSent: GoatCoreError {
-        .rpcFailure(message: GoatL10n.isKoreanLocale() ? "이 메시지를 지금 보내는 중입니다." : "This message is being sent right now.")
+        .rpcFailure(message: GoatL10n.sourceText("This message is being sent right now."))
     }
 }
 
@@ -196,9 +196,7 @@ extension ThreadDetailViewModel {
         }
         // After the queue holds the files.
         if let optimistic { withdrawSentMessage(optimistic, waits: true) }
-        sendErrorMessage = GoatL10n.isKoreanLocale()
-            ? "호스트의 응답이 없습니다. 연결되면 메시지를 다시 보냅니다."
-            : "The host did not answer. The message is sent again once it is connected."
+        sendErrorMessage = GoatL10n.sourceText("The host did not answer. The message is sent again once it is connected.")
     }
 
     /// The plan's answer waits in the outbox. The plan counts as answered while it does, so nobody answers it twice.

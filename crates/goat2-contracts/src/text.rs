@@ -23,17 +23,20 @@ pub fn clamp_bytes(s: &str, max_bytes: usize) -> String {
 /// How a text ends that was cut. The apps look for it and tell the person that something is missing.
 pub const CUT_MARK: &str = "… (truncated)";
 
-/// `words` and then `tail`, in at most `max_chars` characters. Only `words` gives way, with an ellipsis: an approval
-/// card's `tail` says what Approve covers, so an agent's long text must never push it out. Remove secrets from
-/// `words` first, since a cut through one leaves a part that no rule knows.
-pub fn words_before_tail(words: &str, tail: &str, max_chars: usize) -> String {
-    let room = max_chars.saturating_sub(tail.chars().count());
+/// `words` and then `tail`, in fewer than `limit` characters. Only `words` gives way, with an ellipsis: an approval
+/// card's `tail` says what Approve covers, so an agent's long text must never push it out. It stays under the limit
+/// because the web app takes a text that reaches it for one whose end is missing, and then offers no Approve
+/// (apps/web/src/dock/approvalText.ts). Remove secrets from `words` first, since a cut through one leaves a part that
+/// no rule knows.
+pub fn words_before_tail(words: &str, tail: &str, limit: usize) -> String {
+    let max = limit.saturating_sub(1);
+    let room = max.saturating_sub(tail.chars().count());
     if words.chars().nth(room).is_none() {
-        return format!("{words}{tail}");
+        return clamp_chars(&format!("{words}{tail}"), max);
     }
     let ellipsis = if room == 0 { "" } else { "…" };
     let words = clamp_chars(words, room.saturating_sub(1));
-    clamp_chars(&format!("{words}{ellipsis}{tail}"), max_chars)
+    clamp_chars(&format!("{words}{ellipsis}{tail}"), max)
 }
 
 /// Length in UTF-16 code units, the unit of `TextAppend.offset` (JavaScript `string.length`).
@@ -59,12 +62,12 @@ mod tests {
 
     #[test]
     fn only_the_words_before_a_tail_give_way() {
-        assert_eq!(words_before_tail("가나", " 끝", 4), "가나 끝");
-        assert_eq!(words_before_tail("가나다", " 끝", 4), "가… 끝");
-        assert_eq!(words_before_tail("가나다", " 끝", 3), "… 끝");
-        assert_eq!(words_before_tail("가나다", " 끝", 2), " 끝");
-        assert_eq!(words_before_tail("", " 끝", 2), " 끝");
-        assert_eq!(words_before_tail("가", "끝끝끝", 2), "끝끝");
+        assert_eq!(words_before_tail("가나", " 끝", 5), "가나 끝");
+        assert_eq!(words_before_tail("가나다", " 끝", 5), "가… 끝");
+        assert_eq!(words_before_tail("가나다", " 끝", 4), "… 끝");
+        assert_eq!(words_before_tail("가나다", " 끝", 3), " 끝");
+        assert_eq!(words_before_tail("", " 끝", 3), " 끝");
+        assert_eq!(words_before_tail("가", "끝끝끝", 3), "끝끝");
     }
 
     #[test]

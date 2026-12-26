@@ -587,8 +587,7 @@ pub(super) fn is_full_access_user_thread(host: &Host, thread_id: &ThreadId) -> b
     crate::cua::desk::is_full_access_cua_thread(host, thread_id)
 }
 
-/// Whether the caller's run may use every one of `apps` without the per-app card. Foreground control
-/// asks [caller_full_access_cua_run] instead.
+/// Whether the caller's run may use every one of `apps` without the per-app card.
 pub(super) async fn caller_full_access_app_run(
     host: &Host,
     caller: &Caller,
@@ -609,6 +608,8 @@ pub(super) async fn caller_full_access_app_run(
     !apps.is_empty()
 }
 
-pub(super) async fn caller_full_access_cua_run(host: &Host, caller: &Caller) -> bool {
-    crate::cua::desk::is_full_access_cua_run(host, &caller.thread_id, &caller.run_id).await
+/// Whether the caller's run may control the foreground without the card (owner 2026-12-26: always in
+/// full access, whoever started the run).
+pub(super) async fn caller_full_access_foreground_run(host: &Host, caller: &Caller) -> bool {
+    crate::cua::desk::is_full_access_app_run(host, &caller.thread_id, &caller.run_id, None).await
 }

@@ -164,6 +164,15 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
     if host.admit_into_thread(&parent, [&child]).is_err() {
         return;
     }
+    // Re-check that the request is still open (a worker may withdraw a non-blocking ask
+    // before this spawned task runs).
+    if !store.fold(&child).is_some_and(|f| {
+        f.open_requests
+            .iter()
+            .any(|r| r.request_id == request.request_id)
+    }) {
+        return;
+    }
     let id = super::decisions::item_id(&child, &request);
     let fresh = with(&host, |routes| {
         if routes.contains_key(&id) {

@@ -31,14 +31,18 @@ Approve covers is always on it.
 - The fingerprint was already made from the whole arguments. A test now holds that: two calls that differ only behind the
   cut are two calls, and an answer to one does not run the other.
 - `words_before_tail` shortens the words before a sentence that must stay, with an ellipsis. Both computer use cards, both
-  write gates and the project card use it.
+  write gates and the project card use it. The result stays under 4,000 characters, because the web takes a context at
+  that limit for one whose end is missing and then offers only Decline.
+- Merged `goat2` at `1dd6c5b8b8`. The redaction before the append had moved to `goat2-host-ports`, and the step for the
+  arguments moved with it.
 
 ## Open Gaps
 
 - A computer use card inside a script says "this exact single call only", but Approve allows the app for the rest of the
   run. A second call with another purpose is granted without a card. The base does the same.
 - Slack shows neither the arguments nor the name of a blocked script call, and Approve works there.
-- Above 16 KB the text is marked and not whole. The person can still allow the call.
+- Above 16 KB the text is marked and not whole. The person can still allow the call: the web's rule against approving a
+  cut text does not cover the arguments of a script's call yet. The same holds for a write gate's shortened detail.
 
 ## Verification Proofs
 

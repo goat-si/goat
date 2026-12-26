@@ -252,6 +252,24 @@ final class Build32ScrollWindowTests: XCTestCase {
         XCTAssertNotEqual(host, ThreadFeedRowHost(row: .thinking(id: "a", label: "Reading"), viewModel: model, actions: one))
     }
 
+    /// Equal is not enough for SwiftUI in the first thread of a process, so a row that stays the same gets the same object.
+    func testARowThatStaysTheSameKeepsItsObject() {
+        let model = ThreadDetailViewModel(threadID: "t", machineID: "m", client: PreviewGoatCoreClient())
+        let actions = ThreadFeedRowActions(disclose: { $0() }, openThread: nil, openTurnDiff: nil, openArtifact: nil, loadDeferredWork: { _ in })
+        func host(_ label: String) -> ThreadFeedRowHost { ThreadFeedRowHost(row: .thinking(id: "a", label: label), viewModel: model, actions: actions) }
+        weak var gone: ThreadFeedRowInput?
+        do {
+            let first = host("Thinking")
+            XCTAssertTrue(host("Thinking").input === first.input)
+            let next = host("Reading")
+            XCTAssertFalse(next.input === first.input)
+            gone = next.input
+            XCTAssertEqual(next.input.row, .thinking(id: "a", label: "Reading"))
+            XCTAssertTrue(host("Reading").input === next.input)
+        }
+        XCTAssertNil(gone, "only a row that is shown keeps it")
+    }
+
     /// Nobody observes the names of bots and other threads. A row that shows one is drawn again when the workspace has new ones.
     func testARowThatNamesABotFollowsTheWorkspace() {
         let model = ThreadDetailViewModel(threadID: "t", machineID: "m", client: PreviewGoatCoreClient())

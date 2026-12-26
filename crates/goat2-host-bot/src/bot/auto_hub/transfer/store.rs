@@ -25,6 +25,17 @@ pub(super) fn hash(bytes: &[u8]) -> String {
 
 pub(in crate::bot::auto_hub) struct Store(Connection);
 
+/// Outcome of a conditional slot clear in [`Store`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClearOutcome {
+    /// Slot existed and was deleted (and space reclaimed).
+    Cleared,
+    /// Slot did not exist; no write occurred.
+    Absent,
+    /// Slot existed but its `op` did not match the clear predicate; kept intact.
+    Kept,
+}
+
 fn db_error(error: rusqlite::Error) -> String {
     format!("hub transfer storage: {error}")
 }
@@ -136,6 +147,11 @@ fn reclaim(db: &Connection) {
 }
 
 impl Store {
+    /// Returns true if the spool file already exists on disk (avoiding creating it on idle checks).
+    pub(super) fn exists(root: &Path) -> bool {
+        root.join(DB_NAME).exists()
+    }
+
     pub(in crate::bot::auto_hub) fn open(root: &Path) -> Result<Self> {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         #[cfg(test)]
@@ -487,6 +503,74 @@ impl Store {
         tx.commit().map_err(db_error)?;
         reclaim(&self.0);
         Ok(())
+    }
+
+    /// Removes `slot` and its blocks unconditionally, then incrementally reclaims freed pages.
+    /// Returns `true` when a row was removed.
+    #[allow(dead_code)]
+    pub(super) fn clear(&mut self, slot: &str) -> Result<bool> {
+        Ok(self.clear_if_not_op(slot, None)? == ClearOutcome::Cleared)
+    }
+
+    /// Removes `slot` and its blocks unless its recorded `op` equals `keep_op`, then
+    /// incrementally reclaims freed pages. Performs zero writes when absent or kept.
+    pub(super) fn clear_if_not_op(
+        &mut self,
+        slot: &str,
+        keep_op: Option<&str>,
+    ) -> Result<ClearOutcome> {
+        let existing: Option<String> = self
+            .0
+            .query_row("SELECT op FROM streams WHERE slot=?", [slot], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(db_error)?;
+        let Some(op) = existing else {
+            return Ok(ClearOutcome::Absent);
+        };
+        if keep_op.is_some_and(|keep| keep == op) {
+            return Ok(ClearOutcome::Kept);
+        }
+        self.delete_slot(slot, &op)
+    }
+
+    /// Removes `slot` and its blocks only when its recorded `op` equals `expected_op`, then
+    /// incrementally reclaims freed pages. Performs zero writes when absent or mismatched.
+    pub(super) fn clear_if_op(&mut self, slot: &str, expected_op: &str) -> Result<ClearOutcome> {
+        let existing: Option<String> = self
+            .0
+            .query_row("SELECT op FROM streams WHERE slot=?", [slot], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(db_error)?;
+        let Some(op) = existing else {
+            return Ok(ClearOutcome::Absent);
+        };
+        if op != expected_op {
+            return Ok(ClearOutcome::Kept);
+        }
+        self.delete_slot(slot, &op)
+    }
+
+    fn delete_slot(&mut self, slot: &str, expected_op: &str) -> Result<ClearOutcome> {
+        let tx = self.0.transaction().map_err(db_error)?;
+        let removed = tx
+            .execute(
+                "DELETE FROM streams WHERE slot=? AND op=?",
+                params![slot, expected_op],
+            )
+            .map_err(db_error)?;
+        if removed == 0 {
+            tx.commit().map_err(db_error)?;
+            return Ok(ClearOutcome::Kept);
+        }
+        tx.execute("DELETE FROM blocks WHERE slot=?", [slot])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        reclaim(&self.0);
+        Ok(ClearOutcome::Cleared)
     }
 }
 

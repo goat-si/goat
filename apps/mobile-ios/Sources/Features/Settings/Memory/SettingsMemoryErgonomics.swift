@@ -9,6 +9,14 @@ public struct SettingsMemoryBatchForgetResult: Identifiable, Equatable, Sendable
         case forgotten = "Forgotten"
         case pendingSync = "Pending sync"
         case failed = "Failed"
+
+        var label: String {
+            switch self {
+            case .forgotten: GoatL10n.sourceText("Forgotten")
+            case .pendingSync: GoatL10n.sourceText("Pending sync")
+            case .failed: GoatL10n.sourceText("Failed")
+            }
+        }
     }
 
     public var id: String { request.memoryId }
@@ -26,7 +34,7 @@ public struct SettingsMemoryBatchForgetResult: Identifiable, Equatable, Sendable
 public enum SettingsMemoryErgonomicsHelpers {
     public static func hiddenSelectionLabel(memoryID: String) -> String {
         // packages/goat2-client/src/shared/memoryBrowsing.ts:32-34
-        "Memory \(memoryID.suffix(8)) · Text hidden"
+        GoatL10n.sourceText("Memory \(memoryID.suffix(8)) · Text hidden")
     }
 
     public static func selectionPreview(for item: GoatCoreLegacyMemoryItem?) -> String? {
@@ -147,13 +155,13 @@ public final class SettingsMemoryBatchViewModel {
                 if receipt.outcome != "rejected" {
                     nextResults.append(.init(request: entry.forget, status: receipt.pendingSync ? .pendingSync : .forgotten))
                 } else {
-                    let reason = receipt.failureCode?.replacingOccurrences(of: "_", with: " ") ?? "Request could not be confirmed"
+                    let reason = receipt.failureCode.map(SettingsMemoryScreenParts.codeLabel) ?? GoatL10n.sourceText("Request could not be confirmed")
                     nextResults.append(.init(request: entry.forget, status: .failed, reason: reason))
                 }
             } catch let legacy as GoatCoreLegacyMemoryError {
-                nextResults.append(.init(request: entry.forget, status: .failed, reason: legacy.code.rawValue.replacingOccurrences(of: "_", with: " ")))
+                nextResults.append(.init(request: entry.forget, status: .failed, reason: SettingsMemoryScreenParts.codeLabel(legacy.code.rawValue)))
             } catch {
-                nextResults.append(.init(request: entry.forget, status: .failed, reason: "Request could not be confirmed"))
+                nextResults.append(.init(request: entry.forget, status: .failed, reason: GoatL10n.sourceText("Request could not be confirmed")))
             }
         }
         guard filterKey == startKey else { return }
@@ -213,13 +221,13 @@ public final class SettingsMemorySuggestionsViewModel {
         do {
             let result = try await client.acceptLegacyMemorySuggestion(environmentID: environmentID, memorySpaceID: memorySpaceID, suggestionID: suggestionID)
             if result.status == .refused, let reason = result.reason {
-                notice = reason.rawValue.replacingOccurrences(of: "_", with: " ")
+                notice = SettingsMemoryScreenParts.codeLabel(reason.rawValue)
             } else {
-                if result.status == .accepted { notice = "Memory saved" }
+                if result.status == .accepted { notice = GoatL10n.sourceText("Memory saved") }
                 onSaved()
             }
         } catch {
-            notice = "Could not accept this suggestion."
+            notice = GoatL10n.sourceText("Could not accept this suggestion.")
         }
         await load()
     }
@@ -232,7 +240,7 @@ public final class SettingsMemorySuggestionsViewModel {
         do {
             try await client.dismissLegacyMemorySuggestion(environmentID: environmentID, memorySpaceID: memorySpaceID, suggestionID: suggestionID)
         } catch {
-            notice = "Could not dismiss this suggestion."
+            notice = GoatL10n.sourceText("Could not dismiss this suggestion.")
         }
         await load()
     }
@@ -267,14 +275,14 @@ public struct SettingsMemoryOriginPickerView: View {
 
     private var items: [OriginOption] {
         let linked = fromLink != nil && !conversations.contains(where: { $0.id == fromLink?.threadId })
-        var list: [OriginOption] = [.init(id: "all", title: "Any conversation")]
-        if linked, let fromLink { list.append(.init(id: fromLink.threadId, title: "This conversation")) }
-        list += conversations.map { .init(id: $0.id, title: $0.id == fromLink?.threadId ? "This conversation" : $0.title) }
+        var list: [OriginOption] = [.init(id: "all", title: GoatL10n.sourceText("Any conversation"))]
+        if linked, let fromLink { list.append(.init(id: fromLink.threadId, title: GoatL10n.sourceText("This conversation"))) }
+        list += conversations.map { .init(id: $0.id, title: $0.id == fromLink?.threadId ? GoatL10n.sourceText("This conversation") : $0.title) }
         return list
     }
 
     private var selectedTitle: String {
-        items.first(where: { $0.id == origin?.threadId })?.title ?? "Any conversation"
+        items.first(where: { $0.id == origin?.threadId })?.title ?? GoatL10n.sourceText("Any conversation")
     }
 
     public var body: some View {
@@ -291,12 +299,12 @@ public struct SettingsMemoryOriginPickerView: View {
                 }
             }
         } label: {
-            Text("Saved from conversation · \(selectedTitle)")
+            Text(GoatL10n.sourceText("Saved from conversation · \(selectedTitle)"))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
-        .accessibilityLabel("Saved from conversation · \(selectedTitle)")
+        .accessibilityLabel(GoatL10n.sourceText("Saved from conversation · \(selectedTitle)"))
         .listRowBackground(palette.groupedCard.color)
     }
 }
@@ -307,28 +315,28 @@ public struct SettingsMemorySuggestionsView: View {
     public init(model: SettingsMemorySuggestionsViewModel) { self.model = model }
 
     public var body: some View {
-        Section("Suggestions") {
+        Section(GoatL10n.sourceText("Suggestions")) {
             if let notice = model.notice { SettingsMemoryInlineCopy(notice) }
-            if model.loadFailed { SettingsMemoryInlineCopy("Could not load suggestions") }
+            if model.loadFailed { SettingsMemoryInlineCopy(GoatL10n.sourceText("Could not load suggestions")) }
             if model.suggestions.isEmpty {
-                if model.loaded { SettingsMemoryInlineCopy("No pending suggestions") }
-                SettingsMemoryActionRow(label: "Show suggestions") { Task { await model.load() } }
+                if model.loaded { SettingsMemoryInlineCopy(GoatL10n.sourceText("No pending suggestions")) }
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Show suggestions")) { Task { await model.load() } }
             } else {
                 ForEach(model.suggestions, id: \.suggestionId) { suggestion in
                     SettingsMemoryInlineCopy(suggestion.text)
                     SettingsMemoryInlineCopy(
                         suggestion.state == .accepting
-                            ? "Waiting for the memory hub"
-                            : suggestion.reason.rawValue.replacingOccurrences(of: "_", with: " ")
+                            ? GoatL10n.sourceText("Waiting for the memory hub")
+                            : SettingsMemoryScreenParts.codeLabel(suggestion.reason.rawValue)
                     )
                     SettingsMemoryActionRow(
-                        label: "Accept",
+                        label: GoatL10n.sourceText("Accept"),
                         disabled: !model.canAccept || model.busySuggestionID != nil || suggestion.state == .accepting
                     ) {
                         Task { await model.accept(suggestionID: suggestion.suggestionId) }
                     }
                     SettingsMemoryActionRow(
-                        label: "Dismiss",
+                        label: GoatL10n.sourceTextInContext("suggestion", "Dismiss"),
                         disabled: !model.canDismiss || model.busySuggestionID != nil || suggestion.state == .accepting
                     ) {
                         Task { await model.dismiss(suggestionID: suggestion.suggestionId) }
@@ -347,7 +355,7 @@ public struct SettingsMemoryProvenanceBadge: View {
     public init(item: GoatCoreLegacyMemoryItem) { self.item = item }
 
     public static func label(for item: GoatCoreLegacyMemoryItem) -> String? {
-        item.marks?.provenance == "unverified" ? "Provenance unverified" : nil
+        item.marks?.provenance == "unverified" ? GoatL10n.sourceText("Provenance unverified") : nil
     }
 
     public var body: some View {
@@ -384,7 +392,7 @@ public struct SettingsMemoryBatchSelectionRow: View {
             let preview = SettingsMemoryErgonomicsHelpers.selectionPreview(for: item)
             SettingsSymbolToggle(
                 symbol: "checkmark.circle",
-                label: preview == nil ? hidden : "Select memory \(memoryID.suffix(8))",
+                label: preview == nil ? hidden : GoatL10n.sourceText("Select memory \(memoryID.suffix(8))"),
                 subtitle: preview,
                 isOn: Binding(
                     get: { checked },
@@ -408,7 +416,7 @@ public struct SettingsMemoryBatchControlsView: View {
     public var body: some View {
         if batch.allowed {
             Group {
-                SettingsMemoryActionRow(label: batch.selecting ? "Done selecting" : "Select memories", disabled: batch.busy) {
+                SettingsMemoryActionRow(label: batch.selecting ? GoatL10n.sourceText("Done selecting") : GoatL10n.sourceText("Select memories"), disabled: batch.busy) {
                     batch.toggleSelecting()
                 }
                 if batch.selecting, let moveModel {
@@ -416,7 +424,7 @@ public struct SettingsMemoryBatchControlsView: View {
                 }
                 if batch.selecting {
                     SettingsMemoryActionRow(
-                        label: "Forget \(batch.selectedCount)",
+                        label: GoatL10n.sourceTextInContext("count", "Forget \(batch.selectedCount)"),
                         disabled: batch.selectedCount == 0 || batch.busy,
                         destructive: true
                     ) {
@@ -424,18 +432,18 @@ public struct SettingsMemoryBatchControlsView: View {
                     }
                 }
                 if !batch.results.isEmpty {
-                    Section("Forget results") {
+                    Section(GoatL10n.sourceText("Forget results")) {
                         ForEach(batch.results) { result in
                             let suffix = result.reason.map { " · \($0)" } ?? ""
-                            SettingsMemoryInlineCopy("Memory \(result.request.memoryId.suffix(8)) · \(result.status.rawValue)\(suffix)")
+                            SettingsMemoryInlineCopy(GoatL10n.sourceText("Memory \(result.request.memoryId.suffix(8))") + " · \(result.status.label)\(suffix)")
                         }
                     }
                 }
             }
             .modifier(SettingsMemoryConfirmationModifier(
-                title: "Forget \(batch.selectedCount) memories?",
-                message: "Forgotten memories will also be removed from other devices when they sync.",
-                confirmLabel: "Confirm forget",
+                title: GoatL10n.sourceText("Forget \(batch.selectedCount) memories?"),
+                message: GoatL10n.sourceText("Forgotten memories will also be removed from other devices when they sync."),
+                confirmLabel: GoatL10n.sourceText("Confirm forget"),
                 isPresented: $batch.showingConfirmation,
                 onConfirm: {
                     let entries = Array(batch.selected.values)
