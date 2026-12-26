@@ -198,6 +198,11 @@ public struct LiveVoiceV2OverlayView: View {
     /// Kept with the call, so minimizing does not lose what was typed.
     private var typedReply: LiveVoiceTypedReply { controller.typedReply }
 
+    private func followTranscript(_ proxy: ScrollViewProxy) {
+        guard transcriptFollow.follows, let lastID = controller.transcriptSegments.last?.id else { return }
+        proxy.scrollTo(lastID, anchor: .bottom)
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
@@ -226,12 +231,9 @@ public struct LiveVoiceV2OverlayView: View {
                 .onScrollPhaseChange { _, phase in
                     transcriptFollow.userScrollChanged(isScrolling: phase == .interacting || phase == .decelerating)
                 }
-                .onChange(of: controller.transcriptSegments.last?.text) { _, _ in
-                    // Someone who scrolled up to reread keeps their place.
-                    if transcriptFollow.follows, let lastID = controller.transcriptSegments.last?.id {
-                        proxy.scrollTo(lastID, anchor: .bottom)
-                    }
-                }
+                // A new line, a line that grows, or one put in before it: someone who scrolled up to reread keeps their place.
+                .onChange(of: controller.transcriptSegments.last) { _, _ in followTranscript(proxy) }
+                .onChange(of: controller.transcriptSegments.count) { _, _ in followTranscript(proxy) }
             }
 
             bottomControlDock
