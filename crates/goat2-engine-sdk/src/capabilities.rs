@@ -7,6 +7,8 @@
 //! - `muse.json`: `packages/provider-muse/src/server/capabilities.ts:3-97`
 //! - `pi.json`: `packages/provider-pi/src/server/piToolOutput.ts:7-103` (v1 Pi adapter returns it for
 //!   both the Pi and OmO profiles, `provider-pi/src/server/adapter.ts:138-139`)
+//!
+//! `omo.json` starts from `pi.json` and is GOAT 2's own.
 
 use goat2_contracts::{EngineDriver, ProviderCapabilities};
 
@@ -15,6 +17,8 @@ const OPENCODE: &str = include_str!("capabilities/opencode.json");
 const OPENCODE2: &str = include_str!("capabilities/opencode2.json");
 const MUSE: &str = include_str!("capabilities/muse.json");
 const PI: &str = include_str!("capabilities/pi.json");
+/// OmO asks before file reads in the modes whose preset does (GOAT 2; no v1 literal).
+const OMO: &str = include_str!("capabilities/omo.json");
 
 fn parse(json: &str) -> ProviderCapabilities {
     serde_json::from_str(json).expect("v1 capability literal matches ProviderCapabilities")
@@ -26,7 +30,8 @@ pub fn for_driver(driver: &EngineDriver) -> Option<ProviderCapabilities> {
         EngineDriver::Cursor => CURSOR,
         EngineDriver::Opencode => OPENCODE,
         EngineDriver::Muse => MUSE,
-        EngineDriver::Pi | EngineDriver::Omo | EngineDriver::Mhc => PI,
+        EngineDriver::Pi | EngineDriver::Mhc => PI,
+        EngineDriver::Omo => OMO,
         _ => return None,
     };
     Some(parse(json))
@@ -68,7 +73,7 @@ mod tests {
     /// The type adds only v1's own decoding defaults (`sessions.executionLocation` etc.).
     #[test]
     fn v1_literals_round_trip_unchanged() {
-        for json in [CURSOR, OPENCODE, OPENCODE2, MUSE, PI] {
+        for json in [CURSOR, OPENCODE, OPENCODE2, MUSE, PI, OMO] {
             let original: Value = serde_json::from_str(json).unwrap();
             let typed = parse(json);
             let back = serde_json::to_value(&typed).unwrap();
@@ -85,10 +90,17 @@ mod tests {
         let muse = for_driver(&EngineDriver::Muse).unwrap();
         assert!(muse.turns.supports_active_steering);
         assert!(!muse.turns.supports_steering_by_interrupt_restart);
-        assert_eq!(
-            for_driver(&EngineDriver::Pi),
-            for_driver(&EngineDriver::Omo)
-        );
         assert!(for_driver(&EngineDriver::Codex).is_none());
+    }
+
+    #[test]
+    fn omo_differs_from_pi_only_in_file_read_approval() {
+        let pi = for_driver(&EngineDriver::Pi).unwrap();
+        let mut omo = for_driver(&EngineDriver::Omo).unwrap();
+        assert!(omo.approvals.supports_file_read_approval);
+        assert!(!pi.approvals.supports_file_read_approval);
+        omo.approvals.supports_file_read_approval = false;
+        assert_eq!(omo, pi);
+        assert_eq!(for_driver(&EngineDriver::Mhc), Some(pi));
     }
 }

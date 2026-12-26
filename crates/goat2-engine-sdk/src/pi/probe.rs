@@ -1,5 +1,5 @@
 //! v1 provider-pi/src/server/status.ts:118-158,193-215,295-360,472-510; commands.ts:1-100.
-use super::session::{Client, PiProfile, base_launch, spawn, spawn_discovery};
+use super::session::{Client, PiProfile, base_launch, exit_when_idle, spawn, spawn_discovery};
 use crate::catalog::{
     ProbeCatalog, ProbeCatalogUpdate, ProviderSkill, ProviderSlashCommand, SlashCommandInput,
 };
@@ -507,7 +507,7 @@ fn discovery_launch(
     profile: PiProfile,
     env: &std::collections::BTreeMap<String, String>,
 ) -> crate::process::Launch {
-    let mut launch = base_launch(binary.to_path_buf(), profile);
+    let mut launch = base_launch(binary.to_path_buf());
     // As the session start (session.rs): a caller-provided GOAT_*, T3CODE_*, or host-runtime
     // name never reaches Pi, so no instance setting can stand in for GOAT's MCP credentials,
     // host wiring, or gates.
@@ -521,6 +521,7 @@ fn discovery_launch(
             })
             .map(|(k, v)| (k.into(), v.into())),
     );
+    exit_when_idle(&mut launch, profile);
     launch.args.extend([
         "--mode".into(),
         "rpc".into(),

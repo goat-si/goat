@@ -256,11 +256,22 @@ async fn busy_probe_waits_and_new_activity_invalidates_retry() {
     }
 }
 
+fn test_session_translator() -> Translator {
+    Translator::new(
+        ThreadId::from("test"),
+        "session".into(),
+        "mhc",
+        "mhc".into(),
+    )
+}
+
 fn mhc_permission_request(title: &str) -> UiRequest {
     UiRequest {
         runless: false,
         method: "select".into(),
-        permission: true,
+        form: test_session_translator()
+            .permission_prompt(&json!({"method":"select","title":title,"options":["Allow once","Allow always","Deny","Deny with feedback"]}))
+            .map(|prompt| Form::Permission(Box::new(prompt))),
         approval_key: (title.to_owned(), String::new()),
         token: "token".into(),
         deadline: None,
@@ -544,6 +555,9 @@ fn test_session_with_launch(
         abort_pending: false,
         abort_generation: 0,
         barriers: HashMap::new(),
+        goat_gate: false,
+        approved_calls: HashSet::new(),
+        denied: HashSet::new(),
         translator,
     };
     let (events, events_rx) = mpsc::unbounded_channel();
@@ -562,7 +576,9 @@ fn test_session_with_launch(
             command_lock: Mutex::new(()),
             baseline_model: None,
             baseline_thinking: None,
-            service_tier: Mutex::new(None),
+            service_tier: Mutex::default(),
+            profile: PiProfile::Pi,
+            host_capabilities: HashSet::new(),
             thread_id: ThreadId::from("test"),
             provider_instance_id: "pi".into(),
             pre_compaction: Arc::new(PreCompactionCoordinator::new()),
@@ -866,7 +882,7 @@ fn request(expiry: Option<tokio::task::AbortHandle>) -> UiRequest {
     UiRequest {
         runless: false,
         method: "select".into(),
-        permission: false,
+        form: None,
         approval_key: (String::new(), String::new()),
         token: "token".into(),
         deadline: None,
@@ -1024,6 +1040,9 @@ async fn uncertain_steer_releases_settlement_after_idle_probe() {
         abort_pending: false,
         abort_generation: 0,
         barriers: HashMap::new(),
+        goat_gate: false,
+        approved_calls: HashSet::new(),
+        denied: HashSet::new(),
         translator: Translator::new(ThreadId::from("test"), "engine".into(), "pi", "test".into()),
     }));
     let outcome = wait_steer(&shared, &client, &probe_tx, "steer", ack_rx, Duration::ZERO).await;
@@ -1095,7 +1114,7 @@ async fn start_ack_watch_preserves_open_dialog_and_ignores_late_timer_after_ack(
             UiRequest {
                 runless: false,
                 method: "input".into(),
-                permission: false,
+                form: None,
                 approval_key: (String::new(), String::new()),
                 token: "token".into(),
                 deadline: None,
@@ -1649,7 +1668,7 @@ async fn accept_for_session_does_not_cache_screen_or_goat_call_confirm() {
             UiRequest {
                 runless: false,
                 method: "confirm".into(),
-                permission: false,
+                form: None,
                 approval_key: screen_key.clone(),
                 token: "tok-1".into(),
                 deadline: None,
@@ -1662,7 +1681,7 @@ async fn accept_for_session_does_not_cache_screen_or_goat_call_confirm() {
             UiRequest {
                 runless: false,
                 method: "confirm".into(),
-                permission: false,
+                form: None,
                 approval_key: bash_key.clone(),
                 token: "tok-2".into(),
                 deadline: None,

@@ -113,15 +113,26 @@ pub(super) fn is_plan_engine_config(engine: &goat2_contracts::EngineConfig) -> b
     })
 }
 
-pub(in crate::pi) fn base_launch(binary: PathBuf, profile: PiProfile) -> Launch {
-    let mut launch = Launch::new(binary).without_host_identity();
+pub(in crate::pi) fn base_launch(binary: PathBuf) -> Launch {
+    Launch::new(binary).without_host_identity()
+}
+
+/// Make a one-shot process (probe, text generation, fork) leave as soon as it is idle, whatever
+/// the instance's environment says. A session keeps the engine's own limits: cut to 1 ms, its
+/// settle hooks and graceful shutdown would not finish.
+pub(in crate::pi) fn exit_when_idle(launch: &mut Launch, profile: PiProfile) {
+    const LIMITS: [&str; 2] = [
+        "SENPI_RPC_HOST_IDLE_EXIT_MS",
+        "SENPI_RPC_HOST_EMPTY_EXIT_MS",
+    ];
     if matches!(profile, PiProfile::Omo | PiProfile::Mhc) {
-        launch.env_set.extend([
-            ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
-            ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
-        ]);
+        launch
+            .env_set
+            .retain(|(name, _)| !LIMITS.iter().any(|limit| name == limit));
+        launch
+            .env_set
+            .extend(LIMITS.map(|limit| (limit.into(), "1".into())));
     }
-    launch
 }
 #[async_trait]
 impl EngineFactory for PiFactory {
@@ -167,22 +178,14 @@ impl EngineFactory for PiFactory {
             .as_ref()
             .and_then(|l| l.binary.clone())
             .unwrap_or_else(|| self.binary.clone());
-        let mut launch = base_launch(binary, self.profile);
+        let mut launch = base_launch(binary);
         launch.cwd = Some(PathBuf::from(&spec.target_engine.cwd));
         if let Some(config) = spec.target_instance.launch.as_ref() {
             launch
                 .env_set
                 .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
         }
-        if matches!(self.profile, PiProfile::Omo | PiProfile::Mhc) {
-            launch.env_set.retain(|(name, _)| {
-                name != "SENPI_RPC_HOST_IDLE_EXIT_MS" && name != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
-            });
-            launch.env_set.extend([
-                ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
-                ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
-            ]);
-        }
+        exit_when_idle(&mut launch, self.profile);
         launch.env_set.retain(|(k, _)| {
             let name = k.to_string_lossy();
             !name.starts_with("GOAT_")
@@ -265,6 +268,8 @@ impl EngineFactory for PiFactory {
             let (args, excluded) =
                 crate::pi::mhc::merge_exclude_tools(args, spec.native_subagent_limit);
             (args, Some(excluded))
+        } else if self.profile == PiProfile::Omo {
+            (omo::launch_args(args), None)
         } else {
             (args, None)
         };
@@ -272,21 +277,12 @@ impl EngineFactory for PiFactory {
             .launch()
             .and_then(|l| l.binary.clone())
             .unwrap_or_else(|| self.binary.clone());
-        let mut launch = base_launch(binary, self.profile);
+        let mut launch = base_launch(binary);
         launch.cwd = Some(PathBuf::from(&spec.engine.cwd));
         if let Some(config) = spec.launch() {
             launch
                 .env_set
                 .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
-        }
-        if matches!(self.profile, PiProfile::Omo | PiProfile::Mhc) {
-            launch.env_set.retain(|(name, _)| {
-                name != "SENPI_RPC_HOST_IDLE_EXIT_MS" && name != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
-            });
-            launch.env_set.extend([
-                ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
-                ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
-            ]);
         }
         // A caller-provided environment cannot replace this thread's MCP credentials or its
         // turn gates (v1 mcpInjection.ts:30-44 deletes inherited GOAT_* names, the subagent gate
@@ -385,6 +381,7 @@ impl EngineFactory for PiFactory {
         );
         if let (Some(ext), Some(subagent_gate)) = (ext, subagent_gate.as_ref()) {
             let mode = match spec.engine.runtime_mode {
+                RuntimeMode::Auto if self.profile == PiProfile::Omo => "auto",
                 RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
                     "approval-required"
                 }
@@ -431,13 +428,16 @@ impl EngineFactory for PiFactory {
         let spawned = spawn(&launch);
         drop(permit);
         let (mut process, client, mut inbound) = spawned?;
-        if self.profile == PiProfile::Omo
-            && let Err(error) = client
-                .call(json!({"type":"prompt","message":"/computer off"}))
-                .await
-        {
-            process.shutdown().await;
-            return Err(EngineError::StartFailed(call_reason(&error)));
+        let mut host_capabilities = HashSet::new();
+        if self.profile == PiProfile::Omo {
+            let plan = is_plan_engine_config(&spec.engine);
+            match omo::handshake(&client, &spec.engine.runtime_mode, plan).await {
+                Ok(capabilities) => host_capabilities = capabilities,
+                Err(error) => {
+                    process.shutdown().await;
+                    return Err(EngineError::StartFailed(call_reason(&error)));
+                }
+            }
         }
         let state = match client.call(json!({"type":"get_state"})).await {
             Ok(v) => v,
@@ -516,6 +516,9 @@ impl EngineFactory for PiFactory {
             abort_pending: false,
             abort_generation: 0,
             barriers: HashMap::new(),
+            goat_gate: false,
+            approved_calls: HashSet::new(),
+            denied: HashSet::new(),
             translator: Translator::new(
                 spec.thread_id.clone(),
                 engine_ref.clone(),
@@ -550,7 +553,9 @@ impl EngineFactory for PiFactory {
             command_lock: Mutex::new(()),
             baseline_model,
             baseline_thinking,
-            service_tier: Mutex::new(None),
+            service_tier: Mutex::default(),
+            profile: self.profile,
+            host_capabilities,
             thread_id: spec.thread_id,
             provider_instance_id,
             pre_compaction: Arc::clone(&self.pre_compaction),
@@ -575,18 +580,33 @@ impl EngineFactory for PiFactory {
             },
         })
     }
-    /// `pi --session <file>` for Pi on full access only (crate::terminal); OmO's interactive CLI
-    /// is not checked.
+    /// `pi --session <file>` or `omo --session <file>`, on full access only (crate::terminal):
+    /// the terminal UI runs without GOAT's approval gate.
     fn terminal_resume(
         &self,
         target: &ProviderTarget,
         session: &EngineRef,
         engine: &goat2_contracts::EngineConfig,
     ) -> Result<goat2_engine_api::TerminalLaunch, EngineError> {
-        if self.profile != PiProfile::Pi {
-            return Err(EngineError::Unsupported("terminal_resume".into()));
+        let unsupported = || EngineError::Unsupported("terminal_resume".into());
+        if self.profile == PiProfile::Pi {
+            return crate::terminal::pi_launch(&self.binary, target, session, engine);
         }
-        crate::terminal::pi_launch(&self.binary, target, session, engine)
+        if self.profile != PiProfile::Omo
+            || session.driver != EngineDriver::Omo
+            || engine.runtime_mode != RuntimeMode::FullAccess
+        {
+            return Err(unsupported());
+        }
+        let args = target.launch.as_ref().map(|launch| launch.args.as_slice());
+        resolve_launch_args(args.unwrap_or(&[]), self.profile.name())
+            .map_err(EngineError::StartFailed)?;
+        // OmO reopens a session file with the same command line as Pi.
+        let session = EngineRef {
+            driver: EngineDriver::Pi,
+            id: session.id.clone(),
+        };
+        crate::terminal::pi_launch(&self.binary, target, &session, engine)
     }
     fn capabilities(&self) -> ProviderCapabilities {
         crate::capabilities::for_driver(&self.profile.driver()).expect("Pi capabilities")

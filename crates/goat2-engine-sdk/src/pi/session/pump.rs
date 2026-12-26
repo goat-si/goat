@@ -1,5 +1,6 @@
 //! The inbound record pump of a Pi session and the Pi process spawn.
 use super::*;
+use crate::pi::events::{Unattended, asked_questions, gate_signal, take_call_id, unattended};
 
 pub(super) async fn pump(
     mut inbound: mpsc::UnboundedReceiver<Inbound>,
@@ -23,7 +24,7 @@ pub(super) async fn pump(
                 state.exit(reason, &tx);
                 return;
             }
-            Inbound::Record(record) => {
+            Inbound::Record(mut record) => {
                 let mut state = shared.lock().await;
                 if state.exited {
                     // Records Pi wrote before it was stopped are not events of this session.
@@ -31,6 +32,13 @@ pub(super) async fn pump(
                 }
                 if record.get("type").and_then(Value::as_str) == Some("response") {
                     let id = record.get("id").and_then(Value::as_str).unwrap_or("");
+                    if state.denied.remove(id) {
+                        // Prompts the engine wrote before this reply were refused with this one.
+                        if record.get("success").and_then(Value::as_bool) == Some(true) {
+                            state.close_refused_prompts(&tx);
+                        }
+                        continue;
+                    }
                     if (state.barriers.contains_key(id) || state.idle_probe.as_deref() == Some(id))
                         && record.get("success").and_then(Value::as_bool) == Some(true)
                         && changed_session(&state, &record["data"])
@@ -137,8 +145,9 @@ pub(super) async fn pump(
                         if let PendingPrompt::Steer(sender, _) = pending {
                             // Pi's error text is never passed on (fixed reason).
                             let reason = crate::pi::failure::safe(
+                                state.translator.name(),
                                 record.get("error").and_then(Value::as_str),
-                                "Pi rejected the steer.",
+                                "rejected the steer.",
                             );
                             let _ = sender.send(if success {
                                 Ok(())
@@ -158,8 +167,9 @@ pub(super) async fn pump(
                                     reason
                                 } else {
                                     crate::pi::failure::safe(
+                                        state.translator.name(),
                                         record.get("error").and_then(Value::as_str),
-                                        "Pi rejected the prompt.",
+                                        "rejected the prompt.",
                                     )
                                 };
                                 if state.written_compact_steers() {
@@ -259,8 +269,7 @@ pub(super) async fn pump(
                             let events = state.translator.translate(&settled, &turn);
                             state.cancel_unread(&tx);
                             state.turn = None;
-                            state.requests.retain(|_, request| request.runless);
-                            state.custom.clear();
+                            state.end_turn_requests();
                             for event in events {
                                 let _ = tx.send(event);
                             }
@@ -268,13 +277,58 @@ pub(super) async fn pump(
                         continue;
                     }
                 }
+                if let Some(on) = gate_signal(&record) {
+                    state.goat_gate = on;
+                    continue;
+                }
+                let approved_call = (record["type"] == "extension_ui_request")
+                    .then(|| take_call_id(&mut record))
+                    .flatten()
+                    .is_some_and(|call| state.approved_calls.remove(&call));
+                match state
+                    .answer_unattended(&record, approved_call, &client, &tx)
+                    .await
+                {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        let process = state.exit(error.to_string(), &tx);
+                        drop(state);
+                        if let Some(process) = process {
+                            process.lock().await.kill_group();
+                        }
+                        return;
+                    }
+                }
                 let record_type = record.get("type").and_then(Value::as_str).unwrap_or("");
+                match record_type {
+                    // Nothing here reads them, and a background wake must not buffer them.
+                    "extension_event" | "background_set" | "question_updated" => continue,
+                    "question_resolved" => {
+                        if let Some(id) = record.get("id").and_then(Value::as_str)
+                            && state.requests.remove(id).is_some()
+                            && let Some(event) = state.translator.close_request(id)
+                        {
+                            let _ = tx.send(event);
+                        }
+                        continue;
+                    }
+                    "tool_execution_end" => {
+                        if let Some(call) = record.get("toolCallId").and_then(Value::as_str) {
+                            state.approved_calls.remove(call);
+                        }
+                    }
+                    _ => {}
+                }
                 let dialog = record_type == "extension_ui_request"
                     && record
                         .get("method")
                         .and_then(Value::as_str)
                         .is_some_and(|method| {
-                            matches!(method, "confirm" | "select" | "input" | "editor")
+                            matches!(
+                                method,
+                                "confirm" | "select" | "input" | "editor" | "question"
+                            )
                         });
                 if state.turn.is_none() && record_type == "agent_start" && state.wake.is_none() {
                     let key = client.next_id();
@@ -357,7 +411,10 @@ pub(super) async fn pump(
                     }
                     continue;
                 }
-                let runless = state.turn.is_none() && dialog;
+                // A question the agent does not wait for outlives its turn.
+                let runless = dialog
+                    && (state.turn.is_none()
+                        || (record["method"] == "question" && record["waitForAnswer"] == false));
                 if let Some(turn) = state
                     .turn
                     .clone()
@@ -433,7 +490,7 @@ pub(super) async fn pump(
                             record.get("id").and_then(Value::as_str),
                             record.get("method").and_then(Value::as_str),
                         )
-                        && matches!(method, "select" | "input" | "editor" | "confirm")
+                        && dialog
                     {
                         if state.requests.contains_key(id) {
                             continue;
@@ -473,27 +530,29 @@ pub(super) async fn pump(
                                 continue;
                             }
                         }
-                        let approval_key = (
-                            record
-                                .get("title")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned(),
-                            record
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned(),
-                        );
-                        let permission = state.translator.mhc_permission(&record).is_some();
-                        if (method == "confirm" || permission)
-                            && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
-                            && state.approvals.contains(&approval_key)
-                        {
-                            let reply = if permission {
-                                json!({"type":"extension_ui_response","id":id,"value":MHC_ALLOW_ONCE})
-                            } else {
-                                json!({"type":"extension_ui_response","id":id,"confirmed":true})
+                        let permission = state.translator.permission_prompt(&record);
+                        let field = |name| record.get(name).and_then(Value::as_str).unwrap_or("");
+                        let approval_key = permission
+                            .as_ref()
+                            .map(|prompt| prompt.key.clone())
+                            .unwrap_or_else(|| {
+                                (field("title").to_owned(), field("message").to_owned())
+                            });
+                        let cacheable = match &permission {
+                            Some(prompt) => prompt.cacheable,
+                            None => {
+                                method == "confirm"
+                                    && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
+                            }
+                        };
+                        if cacheable && state.approvals.contains(&approval_key) {
+                            let reply = match &permission {
+                                Some(prompt) => {
+                                    json!({"type":"extension_ui_response","id":id,"value":prompt.allow})
+                                }
+                                None => {
+                                    json!({"type":"extension_ui_response","id":id,"confirmed":true})
+                                }
                             };
                             if let Err(error) = client.conn.send(&reply).await {
                                 let process = state.exit(error.to_string(), &tx);
@@ -503,10 +562,18 @@ pub(super) async fn pump(
                                 }
                                 return;
                             }
+                            state.approve_call(permission.and_then(|prompt| prompt.call));
                             continue;
                         }
+                        let form = match (permission, asked_questions(&record)) {
+                            (Some(prompt), _) => Some(Form::Permission(Box::new(prompt))),
+                            (None, Some(asked)) => Some(Form::Questions(asked)),
+                            (None, None) => None,
+                        };
+                        // The engine times its questions itself and reports the end.
                         let deadline = record
                             .get("timeout")
+                            .filter(|_| method != "question")
                             .and_then(Value::as_f64)
                             .filter(|n| *n != 0.0 && n.is_finite())
                             .and_then(|n| {
@@ -524,7 +591,7 @@ pub(super) async fn pump(
                             UiRequest {
                                 runless,
                                 method: method.to_owned(),
-                                permission,
+                                form,
                                 approval_key,
                                 token: token.clone(),
                                 deadline,
@@ -584,8 +651,7 @@ pub(super) async fn pump(
                         if matches!(event, EngineEvent::TurnFinished { .. }) {
                             state.cancel_unread(&tx);
                             state.turn = None;
-                            state.requests.retain(|_, request| request.runless);
-                            state.custom.clear();
+                            state.end_turn_requests();
                         }
                         let _ = tx.send(event);
                     }
@@ -594,6 +660,67 @@ pub(super) async fn pump(
         }
     }
 }
+impl Shared {
+    /// Answer what no card is shown for: a request GOAT cannot present, a confirm for a call
+    /// already approved, and the native prompt of a GOAT tool that GOAT's extension asks about
+    /// next, with its full arguments. True when the record is done with.
+    async fn answer_unattended(
+        &mut self,
+        record: &Value,
+        approved_call: bool,
+        client: &Client,
+        tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) -> Result<bool, CallError> {
+        if record["type"] != "extension_ui_request" {
+            return Ok(false);
+        }
+        let Some(id) = record.get("id").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        if let Some(Unattended { reply, notice }) = unattended(record, || client.next_id()) {
+            if let Some(reply) = reply {
+                client.conn.send(&reply).await?;
+            }
+            if let (Some(notice), Some(turn)) = (notice, self.turn.clone()) {
+                let _ = tx.send(self.translator.notice(&turn, id, notice));
+            }
+            return Ok(true);
+        }
+        let reply = if approved_call {
+            json!({"type":"extension_ui_response","id":id,"confirmed":true})
+        } else if self.goat_gate
+            && let Some(prompt) = self
+                .translator
+                .permission_prompt(record)
+                .filter(|prompt| prompt.goat_tool)
+        {
+            json!({"type":"extension_ui_response","id":id,"value":prompt.allow})
+        } else {
+            return Ok(false);
+        };
+        client.conn.send(&reply).await?;
+        Ok(true)
+    }
+
+    /// Close the cards of the native prompts a denial refused with it.
+    fn close_refused_prompts(&mut self, tx: &mpsc::UnboundedSender<EngineEvent>) {
+        let refused: Vec<String> = self
+            .requests
+            .iter()
+            .filter(|(_, request)| {
+                matches!(&request.form, Some(Form::Permission(prompt)) if prompt.deny_refuses_others)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in refused {
+            self.requests.remove(&id);
+            if let Some(event) = self.translator.close_request(&id) {
+                let _ = tx.send(event);
+            }
+        }
+    }
+}
+
 /// Streaming delta records whose finalized content is delivered by a subsequent `*_end` or
 /// `tool_execution_end` record; safe to compact when an unadopted background wake fills its buffer.
 fn is_wake_delta(record: &Value) -> bool {

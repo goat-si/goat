@@ -1,6 +1,6 @@
 //! Pi RPC process and session lifecycle, ported from v1 rpc.ts and adapter.ts.
 use super::{
-    events::{MHC_ALLOW_ONCE, MHC_DENY, Translator},
+    events::{PermissionPrompt, Translator},
     extension,
     pre_compaction::{PreCompactionCoordinator, PreCompactionPolicy},
     resolve_launch_args,
@@ -35,6 +35,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 mod engine;
 mod factory;
 mod image_retry;
+mod omo;
 mod prompt;
 mod pump;
 mod turn_control;
@@ -42,7 +43,7 @@ mod turn_control;
 #[cfg(test)]
 mod dialog_lifecycle_tests;
 
-pub(super) use factory::base_launch;
+pub(super) use factory::{base_launch, exit_when_idle};
 use prompt::*;
 use pump::*;
 pub(super) use pump::{spawn, spawn_discovery};
@@ -80,6 +81,7 @@ pub(super) fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
         "Allow Screen tool?" | "Allow mcp__goat__goat_screen_run?" | "Allow mcp__goat__goat_call?"
     ) || title.starts_with("Permission required: mcp_goat_goat_screen_run")
         || title.starts_with("Permission required: mcp_goat_goat_call")
+        || title.starts_with("Permission required: mcp__goat__")
         || (title.starts_with("Permission required: ")
             && title
                 .rsplit_once("\n\nPatterns:\n")
@@ -210,7 +212,7 @@ impl PiFactory {
         mut probe: ProviderProbeResult,
         catalog: &crate::catalog::ProbeCatalogUpdate,
     ) -> ProviderProbeResult {
-        if self.profile == PiProfile::Pi
+        if matches!(self.profile, PiProfile::Pi | PiProfile::Omo)
             && let crate::catalog::ProbeCatalogUpdate::Listed(catalog) = catalog
         {
             probe.slash_commands = Some(catalog.slash_commands.clone());
@@ -335,11 +337,15 @@ enum PendingPrompt {
         start: bool,
     },
 }
+enum Form {
+    Permission(Box<PermissionPrompt>),
+    Questions(Vec<goat2_contracts::UserInputQuestion>),
+}
 struct UiRequest {
     runless: bool,
     method: String,
-    /// An mhc permission prompt: a `select` answered as an approval.
-    permission: bool,
+    /// What the dialog is when its answer is not plain text: a permission prompt or a question set.
+    form: Option<Form>,
     approval_key: (String, String),
     token: String,
     deadline: Option<tokio::time::Instant>,
@@ -383,9 +389,32 @@ struct Shared {
     abort_pending: bool,
     abort_generation: u64,
     barriers: HashMap<String, oneshot::Sender<bool>>,
+    /// GOAT's extension reports its approval gate running in this session.
+    goat_gate: bool,
+    /// Tool calls whose native prompt was approved, until GOAT's own gate asks about them.
+    approved_calls: HashSet<String>,
+    /// Denied prompts whose reply is still to come; it settles the prompts the denial refused.
+    denied: HashSet<String>,
     translator: Translator,
 }
+/// More approved calls than one turn has open at once.
+const MAX_APPROVED_CALLS: usize = 256;
 impl Shared {
+    /// Forget what belonged to the turn that ended; session requests stay open.
+    fn end_turn_requests(&mut self) {
+        self.requests.retain(|_, request| request.runless);
+        self.custom.clear();
+        self.approved_calls.clear();
+        self.denied.clear();
+    }
+    /// Record that the prompt for a tool call was approved.
+    fn approve_call(&mut self, call: Option<String>) {
+        if let Some(call) = call
+            && self.approved_calls.len() < MAX_APPROVED_CALLS
+        {
+            self.approved_calls.insert(call);
+        }
+    }
     /// Ends the session: settle accepted steers, clear pending work, send the one Exited, and
     /// return Pi's process for the caller to stop. None when Exited was already sent.
     fn exit(
@@ -437,8 +466,7 @@ impl Shared {
         self.steer_inputs.clear();
         self.deferred_failure = None;
         self.turn = None;
-        self.requests.retain(|_, request| request.runless);
-        self.custom.clear();
+        self.end_turn_requests();
         for event in events {
             let _ = tx.send(event);
         }
@@ -491,7 +519,10 @@ struct PiSession {
     command_lock: Mutex<()>,
     baseline_model: Option<(String, String)>,
     baseline_thinking: Option<String>,
-    service_tier: Mutex<Option<String>>,
+    service_tier: Mutex<omo::AppliedTier>,
+    profile: PiProfile,
+    /// What the engine said it supports (get_protocol_info); empty when it was not asked.
+    host_capabilities: HashSet<String>,
     thread_id: ThreadId,
     provider_instance_id: String,
     pre_compaction: Arc<PreCompactionCoordinator>,

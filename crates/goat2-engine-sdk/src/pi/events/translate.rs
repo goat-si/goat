@@ -113,8 +113,9 @@ impl Translator {
                 let m = &record["message"];
                 if s(m, "stopReason") == Some("error") {
                     self.failure = Some(super::super::failure::safe_answer(
+                        self.name(),
                         s(m, "errorMessage"),
-                        "Pi reported a model error.",
+                        "reported a model error.",
                         self.progress,
                     ));
                 }
@@ -268,8 +269,9 @@ impl Translator {
                                 .unwrap_or_default()
                         );
                         Some(Value::String(super::super::failure::safe(
+                            self.name(),
                             Some(&detail),
-                            "Pi subagent failed.",
+                            "subagent failed.",
                         )))
                     } else {
                         tool_output(result, &name)
@@ -315,8 +317,9 @@ impl Translator {
                 let summary = s(result, "summary").map(str::to_owned).or_else(|| {
                     (status == TurnItemStatus::Failed).then(|| {
                         super::super::failure::safe(
+                            self.name(),
                             s(record, "errorMessage"),
-                            "Pi context compaction failed.",
+                            "context compaction failed.",
                         )
                     })
                 });
@@ -361,12 +364,12 @@ impl Translator {
             "extension_error" => {
                 // The extension path, event name and error text all come from Pi and can carry a
                 // credential: the item says only that an extension failed.
-                let name = "Pi extension";
-                let message = "Pi extension failed.".to_owned();
+                let name = format!("{} extension", self.name());
+                let message = format!("{name} failed.");
                 let id = format!("extension-error:{turn_id}:{}", self.ordinal);
                 let mut e = self.error(turn_id, &id, message);
                 if let EngineEvent::ItemCompleted { item, .. } = &mut e {
-                    item.title = Some(name.to_owned());
+                    item.title = Some(name);
                     if let TurnItemBody::Error { failure, .. } = &mut item.body {
                         failure.retryable = Some(false);
                     }
@@ -385,8 +388,9 @@ impl Translator {
                     .unwrap_or(attempt as u64)
                     .clamp(attempt as u64, u32::MAX as u64) as u32;
                 let safe_message = super::super::failure::safe(
+                    self.name(),
                     s(record, "errorMessage"),
-                    "Pi provider request failed.",
+                    "provider request failed.",
                 );
                 if super::super::failure::class_of(&safe_message).0
                     == goat2_contracts::ProviderFailureClass::UsageLimit
@@ -425,8 +429,9 @@ impl Translator {
                     self.failure = None;
                 } else {
                     let message = super::super::failure::safe_answer(
+                        self.name(),
                         s(record, "finalError"),
-                        "Pi auto-retry failed.",
+                        "auto-retry failed.",
                         self.progress,
                     );
                     let attempt = record
@@ -446,10 +451,11 @@ impl Translator {
             }
             "agent_error" => {
                 self.failure = Some(super::super::failure::safe_answer(
+                    self.name(),
                     s(record, "error")
                         .or_else(|| s(record, "message"))
                         .or_else(|| s(record, "errorMessage")),
-                    "Pi agent error.",
+                    "agent error.",
                     self.progress,
                 ));
             }

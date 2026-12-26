@@ -17,7 +17,7 @@ use goat2_engine_api::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::session::{PiFactory, PiProfile, base_launch, spawn};
+use super::session::{PiFactory, PiProfile, base_launch, exit_when_idle, spawn};
 use super::{LAUNCH_FLAG_OPTIONS, LAUNCH_VALUE_OPTIONS, resolve_launch_args};
 use crate::jsonl::Inbound;
 
@@ -271,7 +271,7 @@ async fn run(
         EngineError::StartFailed(format!("Failed to prepare temporary directory for {name}."))
     })?;
 
-    let mut launch = base_launch(binary, profile);
+    let mut launch = base_launch(binary);
     launch.cwd = Some(scratch.0.clone());
     launch.kill_grace = Duration::from_secs(1);
     if let Some(config) = &target.launch {
@@ -279,15 +279,7 @@ async fn run(
             .env_set
             .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
     }
-    if matches!(profile, PiProfile::Omo | PiProfile::Mhc) {
-        launch.env_set.retain(|(k, _)| {
-            k != "SENPI_RPC_HOST_IDLE_EXIT_MS" && k != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
-        });
-        launch.env_set.extend([
-            ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
-            ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
-        ]);
-    }
+    exit_when_idle(&mut launch, profile);
     launch.env_set.retain(|(k, _)| {
         let key = k.to_string_lossy();
         !key.starts_with("GOAT_") && !key.starts_with("T3CODE_")
@@ -333,18 +325,20 @@ async fn run_session(
                 "{name} model must use provider/model format."
             )));
         };
-        client
-            .call(json!({
-                "type": "set_model",
-                "provider": provider,
-                "modelId": model_id,
-            }))
-            .await
-            .map_err(|_| {
-                EngineError::Transport(format!(
-                    "{name} rejected the selected model for text generation."
-                ))
-            })?;
+        let mut set_model = json!({
+            "type": "set_model",
+            "provider": provider,
+            "modelId": model_id,
+        });
+        // As in a session (turn_control.rs): unscoped, it would replace the person's default.
+        if profile == PiProfile::Omo {
+            set_model["scope"] = json!("session");
+        }
+        client.call(set_model).await.map_err(|_| {
+            EngineError::Transport(format!(
+                "{name} rejected the selected model for text generation."
+            ))
+        })?;
     }
 
     if let Some(thinking) = request
@@ -354,9 +348,11 @@ async fn run_session(
         .filter(|level| THINKING_LEVELS.contains(level))
     {
         // Best-effort for thinking level: ignore unsupported on older Pi/OmO versions.
-        let _ = client
-            .call(json!({"type": "set_thinking_level", "level": thinking}))
-            .await;
+        let mut set_level = json!({"type": "set_thinking_level", "level": thinking});
+        if profile == PiProfile::Omo {
+            set_level["scope"] = json!("turn");
+        }
+        let _ = client.call(set_level).await;
     }
 
     client

@@ -1,9 +1,48 @@
-import { stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { ChildProcess } from "node:child_process";
-import { Type } from "typebox";
+
+// Only Node modules are imported: a standalone engine binary resolves neither Pi's package nor its
+// schema library. These are the parts of the extension API this file uses.
+type ToolInfo = { readonly name: string; readonly sourceInfo?: { readonly path?: string } };
+type ExtensionContext = {
+  readonly cwd: string;
+  readonly signal?: AbortSignal;
+  readonly model?: { readonly provider?: string; readonly api?: string };
+  readonly isProjectTrusted?: () => boolean;
+  readonly ui: {
+    notify(message: string, level?: "info" | "warning" | "error"): void;
+    confirm(title: string, message: string, options?: { signal?: AbortSignal }): Promise<boolean>;
+    setStatus?(key: string, text: string | undefined): void;
+  };
+};
+type ExtensionEvent = {
+  readonly text: string;
+  readonly images?: unknown;
+  readonly payload: unknown;
+  readonly toolName: string;
+  readonly toolCallId?: string;
+  readonly input: unknown;
+  readonly systemPrompt: string;
+  readonly systemPromptOptions?: { sections?: Record<string, string>; forceSystemPrompt?: unknown };
+};
+type ExtensionAPI = {
+  on(event: string, handler: (event: ExtensionEvent, ctx: ExtensionContext) => unknown): void;
+  registerCommand(
+    name: string,
+    command: { description: string; handler: (args: string) => Promise<void> },
+  ): void;
+  registerTool(tool: Record<string, unknown> & {
+    execute(id: string, params: unknown, signal?: AbortSignal): Promise<unknown>;
+  }): void;
+  getCommands(): ReadonlyArray<{ name: string; source: string; sourceInfo: { path: string } }>;
+  getAllTools?: () => ReadonlyArray<ToolInfo>;
+  getActiveTools(): string[];
+  setActiveTools(names: string[]): void;
+  getPermissionPreset?: () => string | undefined;
+  registerMcpServer?: unknown;
+};
 
 const URL_ENV = "GOAT_MCP_URL";
 const TOKEN_ENV = "GOAT_MCP_BEARER_TOKEN";
@@ -56,10 +95,15 @@ const PROTOCOL = "2025-06-18";
 const MAX_STDIO_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_TOOLS_LIST_PAGES = 100;
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
-const FILE_CHANGE_TOOLS = new Set(["edit","write"]);
-const OMO_SPAWN_TOOLS = new Set(["subagent","task","team_create","workpool","workflow"]);
+const FILE_CHANGE_TOOLS = new Set(["edit","write","apply_patch","multiedit","ast_grep_replace"]);
+const OMO_SPAWN_TOOLS = new Set(["subagent","task","task_send","task_cancel","task_create","task_update","team_create","team_delete","workpool","workflow","schedule_prompt"]);
+const isOmoSpawnTool = (name: string) => OMO_SPAWN_TOOLS.has(name) || name.startsWith("thread_");
 const PI_SPAWN_TOOLS = new Set(["subagent"]);
 const OMO_BLOCKED_TOOLS = new Set(["computer","computer_actions"]);
+
+// The driver (events/dialogs.rs) reads both: the status while this gate runs, and the call a confirm is about.
+const GATE_STATUS_KEY = "goat-approval-gate";
+const CALL_LINE = "\n\nGOAT call: ";
 
 type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
@@ -129,18 +173,22 @@ function parseSseOrJson(body: string, contentType: string): JsonRpcResponse {
   return JSON.parse(body) as JsonRpcResponse;
 }
 
-function jsonSchemaToTypebox(schema: Record<string, unknown> | undefined) {
-  const unsafe = (Type as { Unsafe?: (value: unknown) => unknown }).Unsafe;
-  if (typeof unsafe === "function" && schema !== undefined) {
-    // Zero-argument MCP tools may omit "properties", which some OpenAI-compatible
-    // servers reject. Declare it, as Pi does for its own MCP tools.
-    return unsafe({
-      ...schema,
-      type: schema.type ?? "object",
-      ...(schema.properties === undefined ? { properties: {} } : {}),
-    });
-  }
-  return Type.Object({}, { additionalProperties: true });
+function toolParameters(schema: Record<string, unknown> | undefined): Record<string, unknown> {
+  // Engines validate plain JSON Schema. Zero-argument MCP tools may omit "properties", which some
+  // OpenAI-compatible servers reject. Declare it, as Pi does for its own MCP tools.
+  return {
+    ...(schema ?? { additionalProperties: true }),
+    type: schema?.type ?? "object",
+    ...(schema?.properties === undefined ? { properties: {} } : {}),
+  };
+}
+
+// The skill body without its leading "---" block, as Pi's own loader cuts it.
+function stripFrontmatter(content: string): string {
+  const text = content.replace(/\r\n?/g, "\n");
+  if (!text.startsWith("---")) return text;
+  const end = text.indexOf("\n---", 3);
+  return end === -1 ? text : text.slice(end + 4).trim();
 }
 
 type ModelContent =
@@ -184,7 +232,7 @@ function mcpScriptResult(result: JsonValue | undefined) {
 }
 
 function mcpOutputSchema(tool: McpTool) {
-  return jsonSchemaToTypebox({
+  return toolParameters({
     type: "object",
     properties: {
       content: { type: "array", items: { type: "object" } },
@@ -660,7 +708,7 @@ async function registerExternalMcpServers(pi: ExtensionAPI): Promise<void> {
           label: name,
           description,
           promptSnippet: description.split("\n")[0] ?? name,
-          parameters: jsonSchemaToTypebox(tool.inputSchema),
+          parameters: toolParameters(tool.inputSchema),
           async execute(_toolCallId, params, callSignal) {
             const result = await extClient.callTool(
               name,
@@ -798,12 +846,19 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
   // replacement reruns this factory without project_trust, and GOAT drops notices outside a turn,
   // so check each session's first turn. An explicit --no-approve is deliberate and stays quiet.
   let projectTrustChecked = false;
+  const omoProfile = env(PROFILE_ENV) === "omo";
+  if (omoProfile) {
+    // The driver leaves GOAT's tools to the tool_call gate below only while this status is on.
+    pi.on("session_start", (_event, ctx) => ctx.ui.setStatus?.(GATE_STATUS_KEY, "on"));
+    pi.on("session_shutdown", (_event, ctx) => ctx.ui.setStatus?.(GATE_STATUS_KEY, undefined));
+  }
   pi.on("before_agent_start", (_event, ctx) => {
     if (projectTrustChecked) return;
     projectTrustChecked = true;
-    if (ctx.isProjectTrusted() || process.argv.some((arg) => arg === "--no-approve" || arg === "-na")) return;
+    // An engine without the trust check has nothing to report.
+    if (ctx.isProjectTrusted?.() !== false || process.argv.some((arg) => arg === "--no-approve" || arg === "-na")) return;
     ctx.ui.notify(
-      `Pi did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for ${ctx.cwd} because the folder is not trusted. To load them, run the configured Pi binary there with the same PI_CODING_AGENT_DIR (if set), trust the folder or its parent with /trust, then start a new thread in that same worktree. To trust every project, add --approve to Pi's launch arguments in GOAT settings; to keep them off without this notice, add --no-approve.`,
+      `${omoProfile ? "OmO" : "Pi"} did not load project settings, extensions, skills, prompts, MCP servers or system prompt files for ${ctx.cwd} because the folder is not trusted. To load them, run the configured ${omoProfile ? "OmO" : "Pi"} binary there with the same ${omoProfile ? "agent folder" : "PI_CODING_AGENT_DIR"} (if set), trust the folder or its parent with /trust, then start a new thread in that same worktree. To trust every project, add --approve to its launch arguments in GOAT settings; to keep them off without this notice, add --no-approve.`,
       "warning",
     );
   });
@@ -965,11 +1020,11 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
       : "Tool: goat.goat_call (screen.run)";
 
   pi.on("tool_call", async (event, ctx) => {
-    const omo = env(PROFILE_ENV) === "omo";
+    const omo = omoProfile;
     if (omo && OMO_BLOCKED_TOOLS.has(event.toolName)) {
       return { block: true, reason: "This native tool is disabled by GOAT." };
     }
-    if ((omo ? OMO_SPAWN_TOOLS : PI_SPAWN_TOOLS).has(event.toolName) && !(await subagentsOpen())) {
+    if ((omo ? isOmoSpawnTool(event.toolName) : PI_SPAWN_TOOLS.has(event.toolName)) && !(await subagentsOpen())) {
       return { block: true, reason: "This thread's GOAT permission profile allows no native subagents." };
     }
     const mode = runtimeMode();
@@ -992,6 +1047,17 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     if (!inPlanMode && mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {
       return;
     }
+    // Auto is the engine's own policy when it enforces it: it already let this call through or
+    // asked. In every other mode GOAT decides too, so the person's allow rules cannot widen it;
+    // the driver answers the confirm itself when the person already approved this same call.
+    if (
+      omo && !inPlanMode && mode === "auto" &&
+      !event.toolName.startsWith("mcp__goat__") &&
+      pi.getPermissionPreset?.() === "auto"
+    ) {
+      return;
+    }
+    const callLine = omo && event.toolCallId ? CALL_LINE + event.toolCallId : "";
     const approved = isGoatScreenToolCall(event.toolName, event.input)
       ? await ctx.ui.confirm(
           "Allow Screen tool?",
@@ -1000,7 +1066,7 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
         )
       : await ctx.ui.confirm(
           `Allow ${event.toolName}?`,
-          toolInputSummary(event.input),
+          toolInputSummary(event.input) + callLine,
           { signal: ctx.signal },
         );
     if (!approved) {
@@ -1056,7 +1122,7 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
         name: registeredName,
         label: name,
         description: tool.description ?? name,
-        parameters: jsonSchemaToTypebox(tool.inputSchema),
+        parameters: toolParameters(tool.inputSchema),
         ...(supportsExposure ? { outputSchema: mcpOutputSchema(tool) } : {}),
         ...(supportsExposure ? { exposure } : {}),
         async execute(_toolCallId, params, signal) {
@@ -1164,7 +1230,7 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
           label: name,
           description,
           promptSnippet: description.split("\n")[0] ?? name,
-          parameters: jsonSchemaToTypebox(tool.inputSchema),
+          parameters: toolParameters(tool.inputSchema),
           async execute(_toolCallId, params, signal) {
             if (!cuaOpen)
               return {

@@ -471,9 +471,12 @@ impl EngineSession for PiSession {
             return Err(EngineError::Transport("expired Pi UI request".into()));
         }
         let method = request.method.clone();
-        let permission = request.permission;
         let approval_key = request.approval_key.clone();
+        let mut cacheable = !is_non_cacheable_approval(&approval_key.0, &approval_key.1);
+        let mut approved_call = None;
+        let mut refuses_others = false;
         let route = request.route.clone();
+        let approval = method == "confirm" || matches!(request.form, Some(Form::Permission(_)));
         let mut body = json!({"type":"extension_ui_response","id":key});
         if method == "confirm" {
             match answer.outcome {
@@ -483,15 +486,27 @@ impl EngineSession for PiSession {
                 RequestOutcome::Decline => body["confirmed"] = json!(false),
                 _ => body["cancelled"] = json!(true),
             }
-        } else if permission {
-            // mhc's "Allow always" is stored on disk for the project, so a session-only approval
-            // answers "Allow once" and GOAT remembers it below.
+        } else if let Some(Form::Permission(prompt)) = &request.form {
+            // The engine's "Allow always" is stored on disk for the project, so a session-only
+            // approval answers "Allow once" and GOAT remembers it below.
+            cacheable = prompt.cacheable;
             match answer.outcome {
                 RequestOutcome::Accept | RequestOutcome::AcceptForSession => {
-                    body["value"] = json!(MHC_ALLOW_ONCE)
+                    body["value"] = json!(prompt.allow);
+                    approved_call = prompt.call.clone();
                 }
-                RequestOutcome::Decline => body["value"] = json!(MHC_DENY),
+                RequestOutcome::Decline => {
+                    body["value"] = json!(prompt.deny);
+                    refuses_others = prompt.deny_refuses_others;
+                }
                 _ => body["cancelled"] = json!(true),
+            }
+        } else if let Some(Form::Questions(asked)) = &request.form {
+            if let (Some(body), Value::Object(fields)) = (
+                body.as_object_mut(),
+                crate::pi::events::question_reply(asked, &answer),
+            ) {
+                body.extend(fields);
             }
         } else if let Some(value) = answer.text.or_else(|| {
             answer
@@ -541,10 +556,11 @@ impl EngineSession for PiSession {
             shared.custom.total += 1;
         }
         shared.requests.remove(key);
-        if (method == "confirm" || permission)
-            && matches!(answer.outcome, RequestOutcome::AcceptForSession)
-            && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
-        {
+        shared.approve_call(approved_call);
+        if refuses_others {
+            shared.denied.insert(key.to_owned());
+        }
+        if approval && cacheable && matches!(answer.outcome, RequestOutcome::AcceptForSession) {
             shared.approvals.insert(approval_key);
         }
         if let Some(event) = shared.translator.close_request(key) {

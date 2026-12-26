@@ -100,6 +100,10 @@ impl PiSession {
             .await;
         }
     }
+    /// An engine that predates the scope ignores the field.
+    fn scopes_model(&self) -> bool {
+        self.profile == PiProfile::Omo || self.host_capabilities.contains("session_model_scope")
+    }
     // v1 adapter.ts:2550-2621, match reported model pairs before slug splitting.
     pub(super) async fn apply_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
         if settings.runtime_mode != self.runtime_mode {
@@ -173,10 +177,12 @@ impl PiSession {
             .as_ref()
             .is_some_and(|(provider, id)| current_model != Some((provider.as_str(), id.as_str())));
         let reported_model = if model_changed && let Some((provider, id)) = selected {
-            self.client
-                .call(json!({"type":"set_model","provider":provider,"modelId":id}))
-                .await
-                .map_err(err)?
+            // Unscoped, the switch also becomes the person's default model for every new session.
+            let mut request = json!({"type":"set_model","provider":provider,"modelId":id});
+            if self.scopes_model() {
+                request["scope"] = json!("session");
+            }
+            self.client.call(request).await.map_err(err)?
         } else {
             live["model"].clone()
         };
@@ -204,10 +210,11 @@ impl PiSession {
             && (model_changed
                 || live.get("thinkingLevel").and_then(Value::as_str) != Some(level.as_str()))
         {
-            self.client
-                .call(json!({"type":"set_thinking_level","level":level}))
-                .await
-                .map_err(err)?;
+            let mut request = json!({"type":"set_thinking_level","level":level});
+            if self.scopes_model() {
+                request["scope"] = json!("turn");
+            }
+            self.client.call(request).await.map_err(err)?;
         }
         let tier = settings
             .model_selection
@@ -218,25 +225,6 @@ impl PiSession {
                 ProviderOptionSelectionValue::Text(v) if v != "default" => Some(v.clone()),
                 _ => None,
             });
-        let mut applied_tier = self.service_tier.lock().await;
-        if tier != *applied_tier {
-            let command = format!("/goat-service-tier {}", tier.as_deref().unwrap_or(""));
-            let response = self
-                .client
-                .call(json!({"type":"prompt","message":command.trim_end()}))
-                .await
-                .map_err(err)?;
-            if response
-                .get("disposition")
-                .and_then(Value::as_str)
-                .is_some_and(|v| v != "handled")
-            {
-                return Err(EngineError::Transport(
-                    "Pi extension did not apply the service tier".into(),
-                ));
-            }
-            *applied_tier = tier;
-        }
-        Ok(())
+        self.apply_service_tier(tier, model_changed).await
     }
 }
