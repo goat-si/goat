@@ -908,12 +908,8 @@ pub(super) fn send_child_keys(
         }
     }
     if !local_ids.is_empty() {
-        for card in host
-            .store()
-            .cards()
-            .into_iter()
-            .filter(|c| local_ids.contains(&c.id))
-        {
+        let ids: Vec<ThreadId> = local_ids.into_iter().collect();
+        for card in host.store().cards_by_ids(&ids) {
             let source = Arc::new(card);
             client.card_frame(tx, sub_id, host.serve_card((*source).clone()), &source);
         }
@@ -926,11 +922,10 @@ pub(super) fn send_child_keys(
         };
         if let Some(hub) = hub.or(fallback_hub.as_ref()) {
             for (node, ids) in remote_by_node {
-                if let Some(answer) = hub.answer_one(&node) {
-                    for change in &answer.changes {
-                        if matches!(change, CardChange::Changed(card) if ids.contains(&card.id)) {
-                            client.remote_change(tx, sub_id, &answer.machine, change);
-                        }
+                if let Some((machine, cards)) = hub.cards_by_ids(&node, &ids) {
+                    for card in cards {
+                        let change = CardChange::Changed(card);
+                        client.remote_change(tx, sub_id, &machine, &change);
                     }
                 }
             }
@@ -962,12 +957,8 @@ pub(super) fn send_child_keys_raw(
         }
     }
     if !local_ids.is_empty() {
-        for card in host
-            .store()
-            .cards()
-            .into_iter()
-            .filter(|c| local_ids.contains(&c.id))
-        {
+        let ids: Vec<ThreadId> = local_ids.into_iter().collect();
+        for card in host.store().cards_by_ids(&ids) {
             send(
                 tx,
                 HostFrame::CardChanged {
@@ -983,11 +974,10 @@ pub(super) fn send_child_keys_raw(
         None => host.remote_cards(),
     };
     for (node, ids) in remote_by_node {
-        if let Some(answer) = hub.as_ref().and_then(|hub| hub.answer_one(&node)) {
-            for change in &answer.changes {
-                if matches!(change, CardChange::Changed(card) if ids.contains(&card.id)) {
-                    send_remote_change(tx, sub_id, &answer.machine, change);
-                }
+        if let Some((machine, cards)) = hub.as_ref().and_then(|hub| hub.cards_by_ids(&node, &ids)) {
+            for card in cards {
+                let change = CardChange::Changed(card);
+                send_remote_change(tx, sub_id, &machine, &change);
             }
         }
     }

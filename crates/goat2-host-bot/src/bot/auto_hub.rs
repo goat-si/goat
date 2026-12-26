@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::api::WsHost as _;
 use goat2_control::ControlNode;
 use goat2_control::state::{HubCommand, HubState, LineageId, Response};
-use goat2_host_core::mcp::remote_dispatch::fleet_hub_rpc;
+use goat2_host_core::mcp::remote_dispatch::{FleetHubSession, fleet_hub_rpc};
 use goat2_host_core::pen_links::PenHubState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -61,6 +61,14 @@ pub(crate) struct Coordinator {
     lose_reply: std::sync::Mutex<Option<&'static str>>,
     #[cfg(test)]
     legacy_archive: std::sync::atomic::AtomicBool,
+    /// Tests: number of transfer sessions opened from this host (proves `send_copy` reuses 1).
+    #[cfg(test)]
+    transfer_dials: std::sync::atomic::AtomicUsize,
+    /// Tests: count of `BlockEncoded` vs legacy `Block` with data received on this host.
+    #[cfg(test)]
+    received_encoded_blocks: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    received_legacy_blocks: std::sync::atomic::AtomicUsize,
     /// Tests: this machine refuses every Hub copy it receives (a failing replica store).
     #[cfg(test)]
     refuse_copies: std::sync::atomic::AtomicBool,
@@ -215,6 +223,7 @@ impl Mesh {
             let features = FleetHubFeatures {
                 boards: current,
                 proactive: current,
+                transfer_zstd: current,
             };
             return Ok((
                 serde_json::from_value(response).map_err(|e| e.to_string())?,
@@ -229,6 +238,98 @@ impl Mesh {
             serde_json::from_value(response).map_err(|e| e.to_string())?,
             features,
         ))
+    }
+}
+
+enum TransferSessionInner {
+    Live(Box<FleetHubSession>),
+    #[cfg(test)]
+    TestFixture {
+        features: FleetHubFeatures,
+    },
+}
+
+/// A reusable transfer session to one bound Hub peer over a single Pen RPC stream.
+pub(super) struct TransferSession {
+    device: String,
+    cluster: String,
+    inner: TransferSessionInner,
+}
+
+impl TransferSession {
+    pub(super) async fn open(host: &Host, device_id: &str) -> Result<Self> {
+        let n = node(host)?;
+        let cluster = n.lineage().id.clone();
+        member(&n, device_id, &cluster)?;
+        let mesh = Mesh::current(host)?;
+        if !mesh.peers.contains_key(device_id) {
+            return Err("unbound Hub target".into());
+        }
+        #[cfg(test)]
+        host.bot_services()
+            .auto_hub
+            .transfer_dials
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        if let Some(peers) = &mesh.fixtures {
+            let destination = peers.get(device_id).ok_or("test peer unavailable")?;
+            let current = !destination
+                .bot_services()
+                .auto_hub
+                .legacy_archive
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let features = FleetHubFeatures {
+                boards: current,
+                proactive: current,
+                transfer_zstd: current,
+            };
+            return Ok(Self {
+                device: device_id.to_owned(),
+                cluster,
+                inner: TransferSessionInner::TestFixture { features },
+            });
+        }
+        let session = Box::pin(FleetHubSession::open(host, device_id)).await?;
+        Ok(Self {
+            device: device_id.to_owned(),
+            cluster,
+            inner: TransferSessionInner::Live(Box::new(session)),
+        })
+    }
+
+    pub(super) fn features(&self) -> FleetHubFeatures {
+        match &self.inner {
+            TransferSessionInner::Live(session) => session.features(),
+            #[cfg(test)]
+            TransferSessionInner::TestFixture { features } => *features,
+        }
+    }
+
+    pub(super) async fn call(&mut self, host: &Host, request: Value) -> Result<Value> {
+        let n = node(host)?;
+        member(&n, &self.device, &self.cluster)?;
+        let msg = Request::Transfer {
+            cluster: self.cluster.clone(),
+            data: request,
+        };
+        match &mut self.inner {
+            TransferSessionInner::Live(session) => {
+                let req = serde_json::to_value(msg).map_err(|e| e.to_string())?;
+                Box::pin(session.call(host, req)).await
+            }
+            #[cfg(test)]
+            TransferSessionInner::TestFixture { .. } => {
+                Mesh::current(host)?.ask(host, &self.device, msg).await
+            }
+        }
+    }
+
+    pub(super) async fn close(self) {
+        match self.inner {
+            TransferSessionInner::Live(session) => Box::pin(session.close()).await,
+            #[cfg(test)]
+            TransferSessionInner::TestFixture { .. } => {}
+        }
     }
 }
 
