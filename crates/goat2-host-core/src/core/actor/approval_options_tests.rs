@@ -808,3 +808,87 @@ async fn sensitive_cua_and_inline_approvals_enforce_accept_only_while_per_app_cu
         assert_eq!(err.reason, Reason::InvalidRequest.as_str());
     }
 }
+
+/// A runless request the engine raised with no card and no item id takes Accept or Decline, as one
+/// inside a run does, never a session grant. A card the engine named but did not send, and one the
+/// host left out for its size, still take no grant: what they offered is not known.
+#[tokio::test]
+async fn runless_approval_takes_accept_only_when_the_engine_named_no_card() {
+    let (_dir, host, fake, thread) = setup();
+    start_turn(&host, &fake, &thread, "runless").await;
+    let raise = |key: &str, item_id: Option<ItemId>, item: Option<TurnItem>| {
+        assert!(fake.emit(
+            &thread,
+            EngineEvent::SessionRequestOpened {
+                key: key.into(),
+                item_id,
+                kind: RequestKind::Approval,
+                summary: "Allow the background edit?".into(),
+                item: item.map(Box::new),
+            },
+        ));
+    };
+    let grants = [RequestOutcome::Accept, RequestOutcome::AcceptForSession];
+
+    raise("k-cardless", None, None);
+    eventually("cardless open", || open_approval(&host, &thread).is_some()).await;
+    let cardless = open_approval(&host, &thread).unwrap().request_id;
+    resolve(
+        &host,
+        &thread,
+        &cardless,
+        grants[1].clone(),
+        "cardless-sess",
+    )
+    .await
+    .expect_err("a session grant was never offered");
+    assert!(answer_calls(&fake, &thread, "k-cardless").is_empty());
+    resolve(&host, &thread, &cardless, grants[0].clone(), "cardless-ok")
+        .await
+        .expect("the engine named no options, so Accept fits");
+    assert_eq!(
+        answer_calls(&fake, &thread, "k-cardless"),
+        vec![RequestOutcome::Accept]
+    );
+
+    let mut large = approval_item(
+        &thread,
+        &ItemId::new("approval:large"),
+        "t",
+        Some(vec![opt(ApprovalDecision::Decline, "Not now")]),
+    );
+    if let TurnItemBody::ApprovalRequest { prompt, .. } = &mut large.body {
+        *prompt = Some("x".repeat(goat2_contracts::limits::BLOB_THRESHOLD_BYTES + 1024));
+    }
+    let unknown = [
+        ("k-named", Some(ItemId::new("approval:not-sent")), None),
+        ("k-large", None, Some(large)),
+    ];
+    for (key, item_id, item) in unknown {
+        raise(key, item_id, item);
+        eventually("open", || open_approval(&host, &thread).is_some()).await;
+        let request = open_approval(&host, &thread).unwrap();
+        assert!(request.item.is_none());
+        for (index, grant) in grants.iter().enumerate() {
+            resolve(
+                &host,
+                &thread,
+                &request.request_id,
+                grant.clone(),
+                &format!("{key}-{index}"),
+            )
+            .await
+            .expect_err("nothing is known about what this card offered");
+        }
+        assert!(answer_calls(&fake, &thread, key).is_empty());
+        resolve(
+            &host,
+            &thread,
+            &request.request_id,
+            RequestOutcome::Decline,
+            &format!("{key}-decline"),
+        )
+        .await
+        .expect("Decline grants nothing");
+    }
+}

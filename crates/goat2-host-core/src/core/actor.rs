@@ -723,6 +723,9 @@ struct Actor {
     /// Runless engine requests of this session (`SessionRequestOpened`): engine key -> request.
     /// Open until the person answers, the engine closes it, or the session ends.
     session_requests: Vec<(String, RequestId)>,
+    /// Those of [Actor::session_requests] the engine raised with neither a card nor an item id: it
+    /// named no options, so Accept and Decline fit. A card the host left out is never here.
+    cardless_session_requests: std::collections::HashSet<RequestId>,
     /// An end-of-turn settle the thread's own agent asked for (`thread.organize` settle during
     /// its turn; v1 ThreadSettlementAfterRun.ts). Kept in memory only, as v1 kept its fiber.
     settle_after: Option<SettleAfter>,

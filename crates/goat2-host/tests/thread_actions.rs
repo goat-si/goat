@@ -33,6 +33,8 @@ struct T {
     /// Calls that read a thread's log (pages, tails, checkpoints, blobs).
     body_reads: Reads,
     full_log_reads: Reads,
+    /// Pages read with `read_page_cursor` (the startup dedupe); plain `read_page` is not counted.
+    cursor_page_reads: Reads,
     /// Runs once, just before the next conditional append commits (forces an interleaving).
     before_append_if: Hook,
     /// Runs once, right after the next conditional append committed, before the host
@@ -67,6 +69,7 @@ struct CountingStore {
     inner: Arc<LaneAStore>,
     body_reads: Reads,
     full_log_reads: Reads,
+    cursor_page_reads: Reads,
     before_append_if: Hook,
     after_append_if: Hook,
     after_create: Hook,
@@ -244,6 +247,21 @@ impl ThreadStore for CountingStore {
     ) -> StoreResult<(Vec<LogLine>, bool)> {
         self.read(id);
         self.inner.read_page(id, before, limit)
+    }
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        self.read(id);
+        *self
+            .cursor_page_reads
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_default() += 1;
+        self.inner.read_page_cursor(id, before, limit)
     }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
         self.read(id);
@@ -865,6 +883,7 @@ fn prepare(
     });
     let body_reads: Reads = Arc::default();
     let full_log_reads: Reads = Arc::default();
+    let cursor_page_reads: Reads = Arc::default();
     let before_append_if: Hook = Arc::default();
     let after_append_if: Hook = Arc::default();
     let after_create: Hook = Arc::default();
@@ -879,6 +898,7 @@ fn prepare(
             inner: Arc::new(store),
             body_reads: body_reads.clone(),
             full_log_reads: full_log_reads.clone(),
+            cursor_page_reads: cursor_page_reads.clone(),
             before_append_if: before_append_if.clone(),
             after_append_if: after_append_if.clone(),
             after_create: after_create.clone(),
@@ -899,6 +919,7 @@ fn prepare(
             fake,
             body_reads,
             full_log_reads,
+            cursor_page_reads,
             before_append_if,
             after_append_if,
             after_create,
@@ -1354,10 +1375,15 @@ fn snooze_settle_and_auto_settle_survive_a_restart() {
         Box::new(move |t: T| {
             Box::pin(async move {
                 let started = now_ms();
-                // Startup dedupe reads each changed thread from sequence zero. Attention may
-                // concurrently page unread history, which is a separate store operation.
+                // Startup dedupe reads one bounded tail page of each changed thread and never a
+                // whole log. Attention may concurrently page unread history, which is a separate
+                // store operation.
                 assert_eq!(
                     *t.full_log_reads.lock().unwrap(),
+                    std::collections::HashMap::new(),
+                );
+                assert_eq!(
+                    *t.cursor_page_reads.lock().unwrap(),
                     std::collections::HashMap::from([(snoozed.clone(), 1), (settled.clone(), 1)]),
                 );
                 eventually("startup sweep", || {

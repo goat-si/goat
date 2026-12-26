@@ -172,6 +172,7 @@ pub(super) fn new_actor(
         live_subagents: std::collections::HashMap::new(),
         last_finished_turn: None,
         session_requests: Vec::new(),
+        cardless_session_requests: std::collections::HashSet::new(),
         settled_session_keys: std::collections::HashSet::new(),
         settle_after: None,
         last_run_end: None,
