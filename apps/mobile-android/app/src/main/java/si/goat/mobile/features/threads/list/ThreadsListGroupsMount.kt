@@ -158,16 +158,18 @@ internal class ThreadGroupsScope(
 }
 
 /**
- * Where the groups stand among the list's [entries]: after the bots fold and Priority and before the other threads, as
- * web puts a project's sections before its own threads.
+ * Where the groups stand among the list's [entries]: after Pinned, the bots fold and Priority and before the other
+ * threads, as web puts a project's sections before its own threads.
  */
 internal fun threadGroupsIndex(entries: List<ThreadListV2Entry>): Int {
-    val hasPriority = entries.any { it is ThreadListV2Entry.PriorityHeader }
+    val hasTopSection = entries.any { it is ThreadListV2Entry.PriorityHeader || it is ThreadListV2Entry.PinnedHeader }
     val index = entries.indexOfFirst { entry ->
         when (entry) {
-            is ThreadListV2Entry.BotsFoldHeader, is ThreadListV2Entry.BotsFoldRow, is ThreadListV2Entry.PriorityHeader -> false
+            is ThreadListV2Entry.BotsFoldHeader, is ThreadListV2Entry.BotsFoldRow, is ThreadListV2Entry.PinnedHeader,
+            is ThreadListV2Entry.PriorityHeader,
+            -> false
             is ThreadListV2Entry.ThreadsDivider, is ThreadListV2Entry.ShelfHeader, is ThreadListV2Entry.PendingRow, is ThreadListV2Entry.PastJobsRow -> true
-            else -> !hasPriority
+            else -> !hasTopSection
         }
     }
     return if (index >= 0) index else entries.size
