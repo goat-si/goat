@@ -47,14 +47,20 @@
     // The content box of an iframe and its plain scale, or null when it may be turned, skewed, mirrored or in 3D.
     function contentBox(frame, view) {
       const set = (value) => value !== undefined && value !== '' && value !== 'none';
+      let knownX = Number(frame.currentCSSZoom) || 1, knownY = knownX;
       for (let el = frame; el;) {
         const style = view.getComputedStyle(el);
         if (set(style.rotate) || set(style.offsetPath)) return null;
         if (set(style.translate) && style.translate.split(' ').length > 2) return null;
         if (set(style.scale) && (style.scale.split(' ').length > 2 || style.scale.split(' ').some(part => !(parseFloat(part) > 0)))) return null;
+        if (set(style.scale)) {
+          const parts = style.scale.split(' ').map(parseFloat);
+          knownX *= parts[0]; knownY *= parts.length > 1 ? parts[1] : parts[0];
+        }
         if (set(style.transform)) {
           const m = new DOMMatrix(style.transform);
           if (!m.is2D || Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6 || !(m.a > 0) || !(m.d > 0)) return null;
+          knownX *= m.a; knownY *= m.d;
         }
         const parent = el.assignedSlot || el.parentNode;
         el = parent && parent.nodeType === 11 ? parent.host : parent && parent.nodeType === 1 ? parent : null;
@@ -67,6 +73,8 @@
       if (!(width > 0) || !(height > 0) || Math.abs(fullWidth - frame.offsetWidth) > 1 || Math.abs(fullHeight - frame.offsetHeight) > 1) return null;
       const sx = r.width / fullWidth, sy = r.height / fullHeight;
       if (!(sx > 0) || !(sy > 0) || !Number.isFinite(sx) || !Number.isFinite(sy)) return null;
+      // A closed shadow root or an SVG may draw the frame through elements not seen here, which may also turn it.
+      if (Math.abs(sx / knownX - 1) > 0.02 || Math.abs(sy / knownY - 1) > 0.02) return null;
       const inside = frame.contentWindow;
       if ((Math.abs(sx - 1) > 1e-3 || Math.abs(sy - 1) > 1e-3) && (Math.abs(inside.innerWidth - width) > 1 || Math.abs(inside.innerHeight - height) > 1)) return null;
       return {left:r.left + edges.left * sx, top:r.top + edges.top * sy, width:width * sx, height:height * sy, sx, sy};

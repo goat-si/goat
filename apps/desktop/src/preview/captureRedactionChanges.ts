@@ -55,8 +55,8 @@ export interface CaptureChanges {
    */
   readonly early: (records: ReadonlyArray<MutationRecord>, reading: boolean) => ReadonlyArray<MutationRecord>;
   /**
-   * Whether a hidden empty field could take a secret. Its value can be set, copied and cleared in one step of the page,
-   * which leaves no trace, so changes from before the decision are not harmless then.
+   * Whether a field that is not drawn holds a secret, such as a form token, or is empty and could take one. A value can
+   * be set, copied and cleared in one step, which leaves no trace: changes from before the decision are not harmless then.
    */
   readonly couldTakeSecret: () => boolean;
   /** Whether changes are held back. A closed shadow root found after them may have hidden what they show. */
@@ -268,7 +268,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const lookForDots = (): void => {
     try { disguised ||= [document, ...knownRoots].some((root) => (root === document || (root as ShadowRoot).host.isConnected) && drawnAsDots(root)); } catch { disguised = true; }
   };
-  const couldTakeSecret = (): boolean => page.allFields().some((el) => page.hiddenEmptyShown.has(el) && !drawsNothing(el));
+  const couldTakeSecret = (): boolean => page.allFields().some((el) => page.hiddenEmptyShown.has(el) || (!shownElements.has(el) && !holdsNoText(el)));
   const seeFields = (root: Document | ShadowRoot): void => {
     for (const el of root.querySelectorAll(page.FIELDS)) if (!drawsNothing(el) && !holdsNoText(el) && page.valueOf(el) !== "") filled.add(el);
   };

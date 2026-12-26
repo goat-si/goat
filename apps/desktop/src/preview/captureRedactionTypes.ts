@@ -72,7 +72,7 @@ export interface FrameVerification {
   readonly masked?: boolean;
   /** Screenshots: the frame masks text or a field whose value it could show elsewhere. Absent counts as true. */
   readonly hides?: boolean;
-  /** Screenshots: a hidden empty field could take a secret for a moment. Absent counts as true. */
+  /** Screenshots: a field that is not drawn holds a secret, or could take one for a moment. Absent counts as true. */
   readonly couldTakeSecret?: boolean;
   /** Screenshots: every text run and shown field the page changed since the masks were first verified, to be judged. */
   readonly changed?: { readonly texts: ReadonlyArray<CollectedText>; readonly fields: ReadonlyArray<CollectedField> };

@@ -29,9 +29,9 @@ Baseline: `goat2` @ `9ec4b97e2f`, 2026-12-26. Observed in real Chrome unless mar
 - **Early changes are held back, and only released when nothing was hidden** (lane). Dropping the flag would be unsafe: a
   change before the decision can be a copy of a password that is gone by then. The helper notes such changes. They count as
   harmless only if no field, no text drawn as dots and no other frame was seen hiding anything up to the decision, and if
-  the text passes the same check as later changes. An empty secret field that is not displayed, such as the password of a
-  closed sign-in dialog, is enough to mask them: its value can be set, copied and cleared in one step, which leaves no
-  trace. Otherwise they are masked as before.
+  the text passes the same check as later changes. A secret field that is not displayed, such as the password of a closed
+  sign-in dialog or a form token, is enough to mask them: its value can be set, copied and cleared in one step, which
+  leaves no trace. Otherwise they are masked as before.
 - **What stays strict** (lane): a page that changes while it shows or hides a secret, a page with an iframe of another site
   that changes before it is read, and a closed shadow root found after a change.
 - **Only a plain scale is mapped** (lane). Rotated, skewed, mirrored and 3D iframes stay hidden whole in headless. On the
@@ -53,6 +53,9 @@ Linux, real Chrome.
 - An independent review of the first commit found two leaks that the baseline did not have. A password that was set, copied
   and cleared in one step before the decision was shown, and headless showed filled "private comment" fields. Four new
   desktop cases fail on that commit and pass now. The two Korean words are secret labels again.
+- A second review found that a copied form token was shown, and that headless put masks in the wrong place for an iframe
+  that hangs out of a rotated closed component. Both are fixed: headless now masks a frame whole when its measured scale is not
+  the one its ancestors explain.
 - Desktop: password fields in scaled, zoomed and nested scaled iframes are covered to the last pixel. Rotated and mirrored
   ones are refused. On the baseline a part of the field showed in the five scaled cases, and the other two were accepted.
 - Headless: the same scaled cases, five other transforms that stay hidden whole, and clean canvas pages without any mask.
@@ -63,8 +66,13 @@ The pull request lists the results on its final commit.
 ## Open Gaps
 
 - A page with a closed sign-in dialog that changes at every frame is still refused on the desktop, as on the baseline.
-- Text that is drawn as dots only within one step of the page, by a class or a style, is not noticed. It was never painted
-  that way.
+- A value that is set, copied to visible text and cleared in one step leaves no trace. After the decision the baseline
+  accepts such a copy from any field that is not drawn, a password field too (observed on the baseline), and so does this
+  change. Before the decision the baseline masked every change. This change still does so beside a secret field. A copy
+  from a field that is not a secret one, or of text drawn as dots only within that step, is now judged by its own text, as
+  it is after the decision. Next step: note values as they are set, which needs a hook in the page.
+- A same-site iframe that hangs out of a closed component which turns it without changing its size is not noticed in
+  headless, as on the baseline.
 - A page with an iframe of another site that changes text before it is read is still masked and then refused if it keeps
   changing. Nothing tells whether that iframe held a secret at the time.
 - A slotted iframe whose slot is in a closed shadow root is not mapped on the desktop: refused if it holds something.

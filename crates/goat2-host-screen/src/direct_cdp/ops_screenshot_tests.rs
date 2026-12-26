@@ -203,8 +203,15 @@ async fn an_iframe_that_is_turned_mirrored_or_in_3d_stays_hidden_whole() {
         "transform:scaleX(-1);margin-left:620px",
         "transform:skewX(20deg)",
         "transform:perspective(500px) rotateY(30deg)",
-    ] {
-        let Some((green, red, grey)) = colours(framed(style), FRAMED).await else {
+    ]
+    .map(framed)
+    .into_iter()
+    // Turned by a closed shadow root, and hanging out of the boxes that are masked for it.
+    .chain([format!(
+        "<div id=host><section style='width:0;height:0'>{}</section></div><script>host.attachShadow({{mode:'closed'}}).innerHTML = '<div style=\"margin:300px 0 0 800px;width:0;height:0;transform-origin:0 0;transform:rotate(180deg) scale(1.2)\"><slot></slot></div>'</script>",
+        framed("")
+    )]) {
+        let Some((green, red, grey)) = colours(style.clone(), FRAMED).await else {
             return;
         };
         assert_eq!((green, red), (0, 0), "{style}");
