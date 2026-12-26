@@ -240,6 +240,11 @@ class Beta21BotsWiringTest {
         .put("type", "request.opened").put("requestId", id).put("kind", "approval")
         .put("summary", "Run \"ls\" in a/b").put("context", "ls -la").put("runId", "run-1").put("itemId", "item-1")
 
+    /** The engine's item, which the computer logs in front of its request. */
+    private fun approvalItem() = JSONObject().put("seq", 6).put("at", "2026-12-22T00:30:00.100Z").put("type", "item.completed").put("runId", "run-1").put(
+        "item", JSONObject().put("id", "item-1").put("type", "approval_request").put("requestId", "codex:1").put("requestKind", "command").put("prompt", "ls -la"),
+    )
+
     // ---- A-6: stalled work dock and Bot API status ----
 
     @Test
@@ -515,7 +520,7 @@ class Beta21BotsWiringTest {
 
     @Test
     fun a24_typedNoAnswersTheOpenCardWithTheHostBindingInsteadOfSendingAMessage() {
-        lines.put(approvalLine())
+        lines.put(approvalItem()).put(approvalLine())
         openChat()
         typeInComposer("no")
         tap("Send message")
@@ -536,7 +541,7 @@ class Beta21BotsWiringTest {
 
     @Test
     fun a24_typedYesPassesTheBiometricCheckBeforeItApproves() {
-        lines.put(approvalLine())
+        lines.put(approvalItem()).put(approvalLine())
         var outcome: M4CBiometricOutcome = M4CBiometricOutcome.Cancelled
         var prompts = 0
         openChat { prompts++; outcome }
@@ -555,7 +560,7 @@ class Beta21BotsWiringTest {
 
     @Test
     fun a24_typedYesWithoutABiometricCheckApprovesNothing() {
-        lines.put(approvalLine())
+        lines.put(approvalItem()).put(approvalLine())
         openChat()
         typeInComposer("승인")
         tap("Send message")
@@ -566,7 +571,7 @@ class Beta21BotsWiringTest {
 
     @Test
     fun a24_aCardThatChangedAfterItWasDrawnIsNotAnswered() {
-        lines.put(approvalLine())
+        lines.put(approvalItem()).put(approvalLine())
         openChat()
         typeInComposer("no")
         // The feed keeps the longer command and the first title, so each of these looks unchanged on the card.
@@ -583,7 +588,7 @@ class Beta21BotsWiringTest {
 
     @Test
     fun a24_aCardChatCannotAnswerKeepsTheDraftAndAsksForATap() {
-        lines.put(approvalLine().put("computerUseApp", JSONObject().put("name", "Mail")))
+        lines.put(approvalItem()).put(approvalLine().put("computerUseApp", JSONObject().put("name", "Mail")))
         openChat { M4CBiometricOutcome.Authorized }
         typeInComposer("yes")
         assertTrue("Send approves the open request once." in texts())
@@ -596,7 +601,7 @@ class Beta21BotsWiringTest {
 
     @Test
     fun a24_aSecondOpenRequestKeepsTheDraftAndAsksForATap() {
-        lines.put(approvalLine()).put(approvalLine("req-q", 8).put("kind", "question").put("summary", "Which folder?"))
+        lines.put(approvalItem()).put(approvalLine()).put(approvalLine("req-q", 8).put("itemId", "item-q").put("kind", "question").put("summary", "Which folder?"))
         openChat { M4CBiometricOutcome.Authorized }
         typeInComposer("yes")
         tap("Send message")
@@ -607,7 +612,7 @@ class Beta21BotsWiringTest {
 
     @Test
     fun a24_otherTextStaysANormalMessageWhileACardIsOpen() {
-        lines.put(approvalLine())
+        lines.put(approvalItem()).put(approvalLine())
         openChat()
         typeInComposer("no, use the other folder")
         tap("Send message")

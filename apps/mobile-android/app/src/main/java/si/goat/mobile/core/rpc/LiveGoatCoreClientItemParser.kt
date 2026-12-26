@@ -32,9 +32,9 @@ import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
 import si.goat.mobile.features.threads.detail.parseWireInputIntent
-import si.goat.mobile.features.threads.hasLeftOutText
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
+import si.goat.mobile.features.threads.withGapsOf
 
 /**
  * Turn-item and flat-line parsers wired to Rust R-19C (`classifyInternalDelivery`,
@@ -205,7 +205,7 @@ internal object LiveGoatCoreClientItemParser {
                             approvalId = reqId, title = "Approval requested", command = prompt,
                             riskLabel = item.optNonNullString("requestKind").ifBlank { "Review required" },
                             decisionState = InlineDecisionState.PENDING,
-                            request = item.approvalDetails(reqId, prompt).let { if (hasLeftOutText(prompt)) it.copy(isItemShortened = true, isTextCut = true) else it },
+                            request = item.approvalDetails(reqId, prompt).withGapsOf(item),
                             itemId = id, isItemOnly = id !in hostRequestIdByItemId,
                         ),
                         runId = runId, createdAtEpochMs = tsMs,

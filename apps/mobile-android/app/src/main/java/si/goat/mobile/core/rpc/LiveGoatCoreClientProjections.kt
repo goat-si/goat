@@ -340,6 +340,7 @@ internal object LiveGoatCoreClientProjections {
             questions = parsedQuestions, approvalOptions = approvalOptions,
             approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt") ?: askedInTheTitle(obj).takeIf { kind == InboxItemKind.APPROVAL },
             isTextCut = kind == InboxItemKind.APPROVAL && isListedTextCut(obj, approvalObj),
+            isItemListed = approvalObj != null,
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),

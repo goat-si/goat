@@ -27,6 +27,8 @@ internal data class InboxResolutionMeta(
     val optionConsequences: Map<String, String> = emptyMap(), val recommended: String? = null, val questions: List<InboxQuestion> = emptyList(),
     val approvalOptions: List<InboxApprovalOption>? = null,
     val approvalRequestKind: InboxApprovalRequestKind? = null, val approvalReason: String? = null, val isTextCut: Boolean = false, val routing: InboxRouting = InboxRouting(),
+    /** The list has the item of the approval. Without it nothing in the list says whether the request names one. */
+    val isItemListed: Boolean = true,
     val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP, val handoffLocation: String? = null,
     val secretKind: InboxSecretKind = InboxSecretKind.SECRET, val secretPlaceholder: String? = null, val secretPendingHandoff: Boolean = false,
     val remoteMachineNodeId: String? = null, val remoteMachineName: String? = null,

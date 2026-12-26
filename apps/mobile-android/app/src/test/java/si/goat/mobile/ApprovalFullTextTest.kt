@@ -245,13 +245,112 @@ class ApprovalFullTextTest {
         assertFalse(approval.request!!.isTextCut)
     }
 
-    /** A short summary is the whole text, but nobody knows which answers the engine takes. */
+    /** A short summary says nothing of the reason, the folder and the engine's own answers. Those are only in the item. */
     @Test
-    fun aShortCommandWithoutItsItemOffersNoSession() {
-        page(request(5, prompt = "ls -la"))
+    fun aShortSummaryWithoutItsItemCannotBeAllowed() {
+        page(request(5).put("summary", "Screen tool"))
+        turnItem = item(1).getJSONObject("item")
+        val client = client()
+        val shown = client.observeThread(thread).value!!.openApprovals().single()
+        assertEquals(TypedApprovalAnswer.NeedsTap, runBlocking { ThreadTypedApproval.answer(client, thread, "yes", shown) { true } })
+        assertTrue(answers().isEmpty())
+        card(client) {
+            assertNothingToAllow("Screen tool")
+            click(LOAD)
+            assertWhole()
+            click("Yes, run it")
+            assertEquals("req-1", answers().single().getString("requestId"))
+        }
+    }
+
+    /** Not even when the context has all of the summary: the answers of the engine are still missing. */
+    @Test
+    fun aContextDoesNotStandInForTheItem() {
+        page(request(5).put("summary", marked).put("context", command))
         card(client()) {
-            assertTrue("${texts()}", texts().containsAll(listOf("ls -la", "Allow once", "Decline")))
-            assertFalse("${texts()}", has("Allow session") || has(CUT))
+            assertTrue("${texts()}", settleUntil { has(CUT) })
+            assertTrue("${texts()}", texts().none { it.startsWith("Allow") } && has("Decline") && has(LOAD))
+        }
+    }
+
+    @Test
+    fun theBotChatAllowsNothingWithoutTheItem() {
+        page(request(5).put("summary", "Screen tool"))
+        botChat {
+            assertTrue("${texts()}", settleUntil { has(CUT) })
+            assertTrue("${texts()}", texts().none { it.startsWith("Allow") } && has("Decline") && has(LOAD))
+        }
+    }
+
+    /** Pi ends a long tool input with this line (pi-goat-mcp-extension.ts, toolInputSummary). Nobody has the rest. */
+    private val piMark = "\n... 812 more characters not shown (sha256 " + "0f".repeat(32) + ")"
+    private val piCut = "{\n  \"command\": \"" + "make all && ".repeat(60).trimEnd() + piMark
+
+    @Test
+    fun aTextThatTheEngineCutCannotBeAllowed() {
+        page(item(1, prompt = piCut), request(2, prompt = piCut))
+        card(client()) {
+            assertNothingToAllow(piCut)
+            assertFalse("there is nothing to load: ${texts()}", has(LOAD))
+            click("No")
+            assertEquals("decline", answers().single().getString("outcome"))
+        }
+    }
+
+    @Test
+    fun theBotChatAllowsNothingThatTheEngineCut() {
+        page(item(1, prompt = piCut), request(2, prompt = piCut))
+        botChat {
+            assertTrue("${texts()}", settleUntil { has(CUT) })
+            assertNothingToAllow(piCut)
+            assertFalse("${texts()}", has(LOAD))
+        }
+    }
+
+    /** Loading shows what there is, once, and does not ask to load again. */
+    @Test
+    fun loadingATextThatTheEngineCutEndsThere() {
+        page(request(5).put("summary", "Screen tool"))
+        turnItem = item(1, prompt = piCut).getJSONObject("item")
+        card(client()) {
+            assertNothingToAllow("Screen tool")
+            click(LOAD)
+            assertTrue("${texts()}", settleUntil { piCut in texts() })
+            assertNothingToAllow(piCut)
+            assertFalse("${texts()}", has(LOAD) || has("The whole request could not be loaded. Open it on your computer."))
+            assertEquals(1, bridge.sentRpcs.count { it.method == "get_turn_item" })
+        }
+    }
+
+    /** The words count only as the last line. A command may print them. */
+    @Test
+    fun theLineOfTheEngineCountsOnlyAtTheEnd() {
+        val asked = "cat log.txt" + piMark + "\necho done"
+        page(item(1, prompt = asked), request(2, prompt = "cat log.txt"))
+        card(client()) { assertWhole(asked) }
+    }
+
+    @Test
+    fun aReasonWithAGapCannotBeAllowed() {
+        fun withReason(reason: String) = item(1).apply { getJSONObject("item").put("reason", reason) }
+        val gap = "The old release\n… [70000 bytes left out] …\nis in the way"
+        page(withReason(gap), request(2))
+        turnItem = withReason(gap).getJSONObject("item")
+        card(client()) {
+            assertNothingToAllow(command)
+            click(LOAD)
+            assertTrue("${texts()}", settleUntil { has("The whole request could not be loaded. Open it on your computer.") })
+            assertNothingToAllow(command)
+            turnItem = item(1).getJSONObject("item")
+            click(LOAD)
+            assertWhole()
+        }
+        ThreadLogFactsStore.clearAllForTests()
+        pages.clear()
+        page(withReason("Screen input" + piMark), request(2))
+        card(client()) {
+            assertNothingToAllow(command)
+            assertFalse("the engine cut it: ${texts()}", has(LOAD))
         }
     }
 

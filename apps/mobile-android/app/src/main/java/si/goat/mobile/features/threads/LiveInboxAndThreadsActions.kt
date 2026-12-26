@@ -4,6 +4,8 @@ import si.goat.mobile.core.rpc.LiveRequestWire.putAnswer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +27,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.core.rpc.optNullableString
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -82,6 +85,7 @@ internal class LiveInboxAndThreadsActions(
         openedHandoffs: Map<String, OpenedHandoff>,
         cards: Map<String, InboxCard>,
         access: ThreadHostAccessSnapshot,
+        namingAnItem: Set<Pair<String, String>>,
     ): InboxQueueSnapshot {
         if (snap.inboxItems.isEmpty()) return InboxQueueSnapshot(items = emptyList(), isLoading = snap.isLoading)
         val hostsById = snap.hosts.associateBy { it.id }
@@ -149,6 +153,9 @@ internal class LiveInboxAndThreadsActions(
                 null
             }
             val phase = card?.track?.phase ?: InboxPhase.READY
+            val rawThreadId = row?.threadId?.ifBlank { null } ?: parsed.threadId.ifBlank { item.threadId }
+            // The computer did not find the item. Its row looks like an agent's own approval, which has none, and only the thread tells the two apart.
+            val isItemMissing = kind == InboxQueueKind.APPROVAL && meta?.isItemListed == false && (rawThreadId to row?.requestId.orEmpty()) in namingAnItem
             InboxQueueItem(
                 id = item.id,
                 kind = kind,
@@ -158,12 +165,12 @@ internal class LiveInboxAndThreadsActions(
                 title = item.title,
                 environmentId = targetEnvId,
                 requestId = if (row != null) row.requestId else item.id,
-                threadId = row?.threadId?.ifBlank { null } ?: parsed.threadId.ifBlank { item.threadId },
+                threadId = rawThreadId,
                 detail = item.summary,
                 routing = meta?.routing ?: InboxRouting(),
                 approvalOptions = row?.let { meta?.approvalOptions?.answerable(it.facts) },
                 approvalReason = meta?.approvalReason,
-                isTextCut = meta?.isTextCut == true,
+                isTextCut = meta?.isTextCut == true || isItemMissing,
                 approvalRequestKind = meta?.approvalRequestKind,
                 questions = meta?.questions.orEmpty(),
                 routedToAgent = row?.routedToParent == true,
@@ -204,16 +211,17 @@ internal class LiveInboxAndThreadsActions(
         openedSecretIds,
         openedHandoffsById,
         cards.cards,
-        ThreadHostAccessStore.snapshot,
-    ) { snap, openedSecrets, openedHandoffs, cards, access ->
+        combine(ThreadHostAccessStore.snapshot, ThreadLogNotes.version.map { ThreadLogNotes.requestsNamingAnItem() }.distinctUntilChanged()) { access, naming -> access to naming },
+    ) { snap, openedSecrets, openedHandoffs, cards, (access, namingAnItem) ->
         val liveIds = snap.inboxItems.mapTo(HashSet(snap.inboxItems.size * 2)) { it.id }
         if (openedHandoffs.keys.any { it !in liveIds }) {
             openedHandoffsById.update { it.filterKeys { id -> id in liveIds } }
         }
-        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds }, cards, access)
+        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds }, cards, access, namingAnItem)
     }.stateInWhileSubscribedOnDemand(runtime.scope, InboxQueueSnapshot()) {
         buildInboxQueueSnapshot(
             runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffsById.value, cards.cards.value, ThreadHostAccessStore.snapshot.value,
+            ThreadLogNotes.requestsNamingAnItem(),
         )
     }
 

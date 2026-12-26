@@ -6,7 +6,7 @@ import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.detail.REQUEST_NOT_FOUND_REASON
-import si.goat.mobile.features.threads.hasLeftOutText
+import si.goat.mobile.features.threads.hasLogGap
 import si.goat.mobile.features.threads.joinedRequest
 
 /** Reads the item of an approval whose request came without it, so that the card shows all of what is asked. */
@@ -22,9 +22,10 @@ internal suspend fun LiveGoatCoreClientRuntime.loadWholeApproval(threadId: Strin
         is CoreValueResult.Failure -> return if (read.isUnavailable) CoreActionResult.Unavailable(read.message) else CoreActionResult.Rejected(read.message, reason = read.errorCode)
         is CoreValueResult.Success -> runCatching { JSONObject(read.value) }.getOrNull()
     }
-    // The reply names it "turnItem" (command_value_core.rs). It can still lack its middle.
-    val item = answer?.optJSONObject("turnItem")?.takeIf { it.optString("type") == "approval_request" && !hasLeftOutText(it.optString("prompt")) }
-        ?: return CoreActionResult.Rejected("The request could not be read.")
+    // The reply names it "turnItem" (command_value_core.rs). It can still lack a part. What the engine itself cut is all there is, and shows as cut.
+    val item = answer?.optJSONObject("turnItem")?.takeIf { read ->
+        read.optString("type") == "approval_request" && listOf("prompt", "reason").none { hasLogGap(read.optString(it)) }
+    } ?: return CoreActionResult.Rejected("The request could not be read.")
     val line = JSONObject().put("type", "item.completed").put("runId", runId).put("item", item.put("id", rowItemId))
     val whole = LiveGoatCoreClientFeedParser.parseLogLine(line, 0, mapOf(rowItemId to requestId))?.approval ?: return CoreActionResult.Rejected("The request could not be read.")
     threadFlows[scoped.compositeId]?.update { current ->

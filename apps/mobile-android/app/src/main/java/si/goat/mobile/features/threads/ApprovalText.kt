@@ -19,10 +19,17 @@ internal const val APPROVAL_WITHOUT_TEXT = "Approval requested"
 /** The log keeps the start and the end of a very long text and says what is missing between them (goat2-thread-store blob/fit.rs, head_and_tail). */
 private val LEFT_OUT = Regex("""\n… \[\d+ bytes left out] …\n""")
 
+/** Pi ends a long tool input with this line (pi-goat-mcp-extension.ts, toolInputSummary). The hash can be redacted. */
+private val ENGINE_CUT = Regex("""\n\.\.\. \d+ more characters not shown \(sha256 [^()\n]+\)\s*$""")
+
 /** [raw] as it came: the cut can leave a space at the end. Characters are counted as the computer does, and not in UTF-16 units. */
 internal fun mayBeCutSummary(raw: String): Boolean = isCut(raw, SUMMARY_MAX_CHARS, MARKED_SUMMARY_MIN_CHARS)
 
-internal fun hasLeftOutText(raw: String): Boolean = LEFT_OUT.containsMatchIn(raw)
+/** The log left something out. The computer still has it, so reading the item again can bring it. */
+internal fun hasLogGap(raw: String): Boolean = LEFT_OUT.containsMatchIn(raw)
+
+/** The log or the engine left something out. What the engine cut never reached the computer, so nobody can load it. */
+internal fun hasLeftOutText(raw: String): Boolean = hasLogGap(raw) || ENGINE_CUT.containsMatchIn(raw)
 
 private fun isCut(raw: String, max: Int, markedMin: Int): Boolean =
     raw.codePointCount(0, raw.length).let { it >= max || it >= markedMin && raw.trimEnd().endsWith(MARK) }
@@ -52,14 +59,25 @@ internal fun askedBeside(summary: String, context: String): String? {
 internal val ProviderApprovalDecision.approves: Boolean
     get() = this != ProviderApprovalDecision.DECLINE && this != ProviderApprovalDecision.CANCEL
 
+private fun isSummaryCut(summary: String, context: String): Boolean =
+    hasLeftOutText(summary) || mayBeCutSummary(summary) && !contextHasAll(summary, context)
+
 /**
- * Whether the end or the middle of what an approval asks for may be missing. All as the computer sent it. [prompt] is the text of the item and
- * blank without one.
+ * Whether a part of what an approval asks for may be missing. All as the computer sent it. [prompt] and [reason] are those of the item and blank
+ * without one. A request that names an item has its text, its reason and its answers there, so without it nothing here is all of it.
  */
-internal fun isApprovalTextCut(summary: String, context: String, prompt: String): Boolean = when {
-    isContextCut(context) || hasLeftOutText(context) -> true
+internal fun isApprovalTextCut(summary: String, context: String, prompt: String, reason: String = "", isItemMissing: Boolean = false): Boolean = when {
+    isItemMissing || isContextCut(context) || hasLeftOutText(context) || hasLeftOutText(reason) -> true
     prompt.isNotBlank() -> hasLeftOutText(prompt)
-    else -> hasLeftOutText(summary) || mayBeCutSummary(summary) && !contextHasAll(summary, context)
+    else -> isSummaryCut(summary, context)
+}
+
+private fun JSONObject.words(key: String) = if (isNull(key)) "" else optString(key, "")
+
+/** The approval of an [item], which says itself when a part of its text or of its reason is missing. */
+internal fun PendingApproval.withGapsOf(item: JSONObject): PendingApproval {
+    val texts = listOf(item.words("prompt"), item.words("reason"))
+    return if (texts.none(::hasLeftOutText)) this else copy(isItemShortened = texts.any(::hasLogGap), isTextCut = true)
 }
 
 /**
@@ -67,26 +85,28 @@ internal fun isApprovalTextCut(summary: String, context: String, prompt: String)
  * line then has only a summary. An agent's approval, and one outside a turn, is all in the line.
  */
 internal fun JSONObject.openedApproval(id: String): PendingApproval {
-    fun JSONObject.words(key: String) = if (isNull(key)) "" else optString(key, "")
     val item = optJSONObject("item")
     val summary = words("summary")
     val rawContext = words("context")
     val context = rawContext.trim()
     val rawPrompt = item?.words("prompt").orEmpty()
+    val rawReason = item?.words("reason").orEmpty()
     val prompt = rawPrompt.trim()
     val details = (item ?: this).approvalDetails(id, context.ifEmpty { prompt.ifEmpty { summary.trim() } })
     // What an agent asks stands in the summary, and the context explains it. A newer computer puts all of a long summary in front of that.
     val asked = if (item == null && context.isNotEmpty()) askedBeside(summary, rawContext) else null
     val command = prompt.takeIf { it.isNotEmpty() && context.isNotEmpty() && it !in context }
+    val namesItem = words("itemId").isNotBlank()
     return details.copy(
         reason = listOfNotNull(details.reason ?: asked, command).distinct().joinToString("\n\n").ifEmpty { null },
         computerUseApp = details.computerUseApp ?: optJSONObject("computerUseApp")?.words("app")?.trim()?.ifEmpty { null },
         isSingleCall = details.isSingleCall || optJSONObject("codeCellApproval") != null,
-        isItemMissing = item == null && words("itemId").isNotBlank(),
-        isItemShortened = hasLeftOutText(rawPrompt) && words("itemId").isNotBlank(),
+        isItemMissing = item == null && namesItem,
+        isItemShortened = namesItem && (hasLogGap(rawPrompt) || hasLogGap(rawReason)),
         hasOwnText = context.isNotEmpty(),
         isContextCut = isContextCut(rawContext) || hasLeftOutText(rawContext),
-        isTextCut = isApprovalTextCut(summary, rawContext, rawPrompt),
+        isSummaryCut = isSummaryCut(summary, rawContext),
+        isTextCut = isApprovalTextCut(summary, rawContext, rawPrompt, rawReason, isItemMissing = item == null && namesItem),
     )
 }
 
@@ -100,7 +120,7 @@ internal fun PendingApproval.withItem(item: PendingApproval): PendingApproval {
         responseCapability = if (responseCapability == RequestResponseCapability.LIVE) item.responseCapability else responseCapability,
         computerUseApp = computerUseApp ?: item.computerUseApp, isSingleCall = isSingleCall || item.isSingleCall,
         isItemMissing = false, isItemShortened = item.isItemShortened, hasOwnText = hasOwnText, isContextCut = isContextCut,
-        isTextCut = isContextCut || if (itemText == null) isTextCut else hasLeftOutText(itemText),
+        isSummaryCut = isSummaryCut, isTextCut = isContextCut || item.isTextCut || itemText == null && isSummaryCut,
     )
 }
 

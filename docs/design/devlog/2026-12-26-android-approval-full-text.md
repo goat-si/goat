@@ -14,8 +14,7 @@ of the details of its item. A command that ends in `&& rm -rf /tmp/release` lost
   thread again. An item alone is no open request, because the computer takes no answer under the id of an engine.
 - A request without its item says so. When its summary has 200 characters or more, the card says that the text may be cut, offers
   only Decline, and reads the item with `get_turn_item` on a tap. Allow comes back with the whole text.
-- A short summary without its item can be allowed once. The answer for the whole session is left out, because nobody knows whether the
-  engine takes it.
+- A short summary without its item could be allowed once at first. The last section below changes that.
 - An older page that brings the item, and a fresh page that begins between the item and its request, both keep the whole text.
 - The bot chat, the Inbox, the cards of a worker in its parent thread, an approval typed as a word and a notification follow the same
   rule. The Inbox also treats a text at the 4,000 characters of its list as cut, and offers the way into the thread.
@@ -40,8 +39,9 @@ Two older tests had an approval item without its request, which no computer send
 - New tests for what had none: the command of the turn that asks in the bot chat, no sending while only the item is here (thread and bot
   chat), and the answer of the log that stays when mine is taken. Each was seen to fail without its guard.
 
-Known: when neither the thread nor the Inbox knows the question, an engine that reads its own question id does not find the answer in either
-field. Only a request that is a summary is safe then. The phone cannot see the difference from the notification.
+Corrected after reading the host: a notification never offers a reply for an engine's question (`push/content.rs`, `takes_typed_answer`). What is left is an
+agent's form of one question without options. When neither the thread nor the Inbox knows it, the agent reads "(no answer)" and the words as a note.
+That is fixed in the host.
 
 ## The rule all apps share (third commit)
 
@@ -79,3 +79,24 @@ had the same wrong name. Loading the whole request would have failed on every co
 
 The approval card of a live call was only read. It shows the text of the voice request, which the computer shortens to 240 characters and 5 lines,
 and it refuses a longer one before it asks (`live_actions/dispatch.rs`, `prepare`). So nothing is cut there, and it was not changed.
+
+## Three points of the review of ead1a3f5a39
+
+- Pi ends a tool input over 4,000 characters with `... N more characters not shown (sha256 …)` (`pi-goat-mcp-extension.ts`, `toolInputSummary`). That
+  line at the end of a text counts as a gap now, in the thread, the bot chat, the Inbox, the cards of a worker and a notification. The computer
+  never had the rest, so the card offers no way to load it once the item is there. In the middle of a text the line means nothing.
+- A request that names an item can be allowed only when the item is there, whatever the length of its summary. Before, "Screen tool" alone could be
+  allowed once, without the reason, the folder and the engine's own answers. A context does not stand in for the item. A request that names no item,
+  such as an agent's own, stays as it was.
+- A gap in the reason counts as well. One of the log can be loaded like one in the command.
+
+A runless request of an engine gets a made-up item id, and the computer drops its card when that is too large (`actor/steer.rs`). Such a request can
+only be declined on the phone, because loading finds nothing.
+
+Known: the list of the Inbox does not say that the computer did not find an item. Such a row looks like an agent's own approval. The phone tells the
+two apart when it has read the thread, and otherwise still offers Allow for it. `truncated` on that row (`bot/decisions.rs`, `item`) would settle it for every
+client, because the shared core then reads the thread first.
+
+The approvals in `Beta21BotsWiringTest` named an item that never came, which no computer sends. They got it.
+
+NOT RUN: every Android test on this commit, and the emulator. The tests were not seen to fail before the change either.

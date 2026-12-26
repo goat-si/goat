@@ -34,6 +34,7 @@ import si.goat.mobile.core.push.NotificationReplyActionReceiver
 import si.goat.mobile.core.push.NotificationRequestKind
 import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.push.notificationRequestKind
+import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.features.inbox.InboxApprovalOption
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueViewModel
@@ -69,6 +70,7 @@ class ApprovalFullTextSurfacesTest {
 
     private fun reset() {
         ThreadLogFactsStore.clearAllForTests()
+        ThreadLogNotes.forget("thr-w")
         ThreadHostAccessStore.clearForTesting()
         NotificationReplyActionReceiver.clearTestOverrides()
     }
@@ -133,10 +135,35 @@ class ApprovalFullTextSurfacesTest {
     fun aMarkedTextInTheListOffersNothingToAllow() = runTest {
         val marked = command.take(165).trimEnd() + "…"
         val middleLeftOut = command.take(60) + "\n… [70000 bytes left out] …\n" + command.takeLast(60)
-        for (item in listOf(listed(null, title = marked).second, listed(null, title = marked, context = "The disk is full.").second, listed(middleLeftOut).second)) {
+        val cutByPi = "make all\n... 812 more characters not shown (sha256 " + "0f".repeat(32) + ")"
+        for (item in listOf(
+            listed(null, title = marked).second, listed(null, title = marked, context = "The disk is full.").second, listed(middleLeftOut).second, listed(cutByPi, title = "make all").second,
+        )) {
             assertNull(item.notificationRequestKind())
             assertEquals(listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
         }
+    }
+
+    /** The computer did not find the item. The list does not say so, but the thread on this phone names it. */
+    @Test
+    fun aListedApprovalWithoutItsItemOffersNothingToAllow() = runTest {
+        fun opened(itemId: String?) = JSONObject().put("type", "request.opened").put("seq", 5).put("at", Beta26Computer.AT).put("requestId", "req-1")
+            .put("kind", "approval").put("runId", "run-1").put("summary", "Screen tool").putOpt("itemId", itemId)
+        val (pc, _) = listed(null, title = "Screen tool")
+        fun now() = pc.client.inboxQueue.value.items.single()
+        ThreadLogNotes.record("thr-w", listOf(opened(itemId = null)))
+        assertEquals("an agent's own approval has no item", NotificationRequestKind.APPROVAL, now().notificationRequestKind())
+        card(pc, focus = true) {
+            assertTrue("${texts()}", settleUntil { has("Allow once") } && !has(CUT))
+            ThreadLogNotes.forget("thr-w")
+            ThreadLogNotes.record("thr-w", listOf(opened("approval:1")))
+            pc.pump()
+            assertTrue("${texts()}", settleUntil { has(CUT) })
+            assertTrue("${texts()}", texts().none { it.startsWith("Allow") } && has("Decline") && has("Open thread"))
+        }
+        assertNull("Allow in a notification", now().notificationRequestKind())
+        assertEquals("Allow in the parent thread", listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(now()))
+        workerCard(now()) { assertTrue("${texts()}", has(CUT) && has("Decline") && texts().none { it.startsWith("Allow") }) }
     }
 
     /** On the real card in the parent thread. No computer sends whether a request can still be answered, so the text alone has to decide. */
@@ -216,6 +243,7 @@ class ApprovalFullTextSurfacesTest {
         assertEquals("the summary of an older computer", emptyList<String>(), buttons("b", command.take(200), isCut = false))
         assertEquals("a newer one says so", emptyList<String>(), buttons("c", "ls", isCut = true))
         assertEquals("a marked summary", emptyList<String>(), buttons("d", command.take(165).trimEnd() + "…", isCut = false))
+        assertEquals("cut by the engine", emptyList<String>(), buttons("e", "ls\n... 812 more characters not shown (sha256 " + "0f".repeat(32) + ")", isCut = false))
     }
 
     private companion object {

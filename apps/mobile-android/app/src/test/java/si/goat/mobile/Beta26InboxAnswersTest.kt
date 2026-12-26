@@ -294,6 +294,31 @@ class Beta26InboxAnswersTest {
     }
 
     @Test
+    fun a3_anApprovalWithAContextAndNoItemCannotBeAllowed() = runTest {
+        val pc = opened(
+            "approval", "Run a command",
+            line(5, "request.opened") {
+                put("requestId", "req-9").put("itemId", "item-9").put("kind", "approval").put("runId", "run-1").put("summary", "Run a command").put("context", "The build folder is stale.")
+            },
+        )
+        fun canAllow() = pc.item().approvalOptions.orEmpty().any { it.decision == "accept" }
+        assertEquals("req-9" to true, pc.item().requestId to pc.item().isTextCut)
+        assertFalse("The command is not known", canAllow())
+        pc.lines(
+            "thr-r",
+            line(6, "item.completed") {
+                put("runId", "run-1").put(
+                    "item",
+                    JSONObject().put("id", "item-9").put("type", "approval_request").put("requestId", "codex:9").put("requestKind", "command").put("prompt", "rm -r build"),
+                )
+            },
+            machine = REMOTE,
+        )
+        assertTrue("rm -r build" in "${pc.item().detail} ${pc.item().approvalReason}")
+        assertTrue("Now it can be read", canAllow() && !pc.item().isTextCut)
+    }
+
+    @Test
     fun a3_afterAnAnswerTheNextRequestDoesNotSlideUnderTheFinger() = runTest {
         val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "ls", seq = 5), approval("req-2", "Run a command", "rm -r build", seq = 6))
         assertEquals("req-2", pc.item().requestId)

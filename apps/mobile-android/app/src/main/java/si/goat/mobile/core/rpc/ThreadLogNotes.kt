@@ -146,6 +146,15 @@ internal object ThreadLogNotes {
 
     fun hasNotes(rawThreadId: String): Boolean = synchronized(this) { rawThreadId in threads }
 
+    /** The open requests that name an item and do not have it in their own line, each by its thread and its id. */
+    fun requestsNamingAnItem(): Set<Pair<String, String>> = synchronized(this) {
+        val found = HashSet<Pair<String, String>>()
+        for ((threadId, notes) in threads) for ((requestId, opened) in notes.open) {
+            if (opened.line.text("itemId").isNotEmpty() && opened.line.optJSONObject("item") == null) found += threadId to requestId
+        }
+        found
+    }
+
     /** True once a list of all open requests was read, so one that is not here is closed. */
     fun knowsOpenRequests(rawThreadId: String): Boolean = synchronized(this) { (threads[rawThreadId]?.listSeq ?: -1L) >= 0L }
 
