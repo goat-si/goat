@@ -362,6 +362,7 @@ fn person_writes(host: &Host, id: &str) {
             &thread,
             vec![goat2_contracts::LogEvent::UserNotified(
                 goat2_contracts::UserNotified {
+                    work: None,
                     run_id: None,
                     kind: goat2_contracts::NotifyKind::Result,
                     text: id.into(),
