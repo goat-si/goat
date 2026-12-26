@@ -36,7 +36,7 @@ Baseline `33c5219cd400f4cd2278e080ebacff3fceaabffd` (`goat2`), Compose Foundatio
 ## Proof
 - `LinkTapHardeningTest`: 14 of its first 18 tests failed on the baseline sources. All 19 pass with the fix. They use real touches in
   a thread and in Bot Chat.
-- Full `:app:testPreviewDebugUnitTest` with JDK 17 on `c97965fb42`, the fix merged with `goat2` `a58ff678b5`: 5992 tests, 0 failures,
+- Full `:app:testPreviewDebugUnitTest` with JDK 17 on `c97965fb42`, the fix merged with `goat2` `a037d004f5`: 5992 tests, 0 failures,
   30 skipped. The four native ratchets pass.
 - Android 15 emulator, a throwaway screen with a paragraph, a list, a table header and a cell that start with a GitHub link: the app
   with the baseline `RichMarkdownText.kt` ended with `PlaceholderSpan is not laid out yet`, the fixed one drew all of them.
