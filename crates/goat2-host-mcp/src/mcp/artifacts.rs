@@ -67,6 +67,18 @@ mod tests {
                 "artifact.update",
                 json!({"artifactId":"a","expectedVersion":1,"oldText":"y","clientRequestId":key}),
             ),
+            (
+                "artifact.update",
+                json!({"artifactId":"a","expectedVersion":1,"text":"x","path":"/work/a.html","clientRequestId":key}),
+            ),
+            (
+                "artifact.update",
+                json!({"artifactId":"a","expectedVersion":1,"path":"/work/a.html","oldText":"y","newText":"z","clientRequestId":key}),
+            ),
+            (
+                "artifact.update",
+                json!({"artifactId":"a","expectedVersion":1,"path":"","clientRequestId":key}),
+            ),
             ("artifact.read", json!({"artifactId":"a","maxBytes":0})),
             ("artifact.read", json!({"artifactId":"a","maxBytes":32769})),
             ("artifact.read", json!({"artifactId":"a","startLine":0})),
@@ -79,12 +91,33 @@ mod tests {
                 json!({"title":"t","kind":"html","text":"x","clientRequestId":"has space"}),
             ),
             (
+                "artifact.create",
+                json!({"title":"t","kind":"html","clientRequestId":key}),
+            ),
+            (
+                "artifact.create",
+                json!({"title":"t","kind":"html","text":"x","path":"/work/a.html","clientRequestId":key}),
+            ),
+            (
+                "artifact.create",
+                json!({"title":"t","kind":"html","path":"","clientRequestId":key}),
+            ),
+            (
+                "artifact.create",
+                json!({"title":"t","kind":"markdown","path":"/work/a.md","capabilities":{"ai":true},"clientRequestId":key}),
+            ),
+            (
                 "artifact.delete",
                 json!({"artifactId":"a","expectedVersion":1,"clientRequestId":""}),
             ),
             (
                 "artifact.promote",
                 json!({"path":"/x","clientRequestId":"x".repeat(129)}),
+            ),
+            ("artifact.promote", json!({"path":"","clientRequestId":key})),
+            (
+                "artifact.promote",
+                json!({"path":"/x.html","capabilities":{"share":true},"clientRequestId":key}),
             ),
             ("artifact.list", json!({"bogus":1})),
         ] {
@@ -95,12 +128,28 @@ mod tests {
         }
         for (path, args) in [
             (
+                "artifact.create",
+                json!({"title":"t","kind":"html","text":"x","clientRequestId":key}),
+            ),
+            (
+                "artifact.create",
+                json!({"title":"t","kind":"html","path":"/work/a.html","capabilities":{"storage":true},"purpose":"app","clientRequestId":key}),
+            ),
+            (
                 "artifact.update",
                 json!({"artifactId":"a","expectedVersion":1,"text":"x","clientRequestId":key}),
             ),
             (
                 "artifact.update",
+                json!({"artifactId":"a","expectedVersion":1,"path":"/work/a.html","clientRequestId":key}),
+            ),
+            (
+                "artifact.update",
                 json!({"artifactId":"a","expectedVersion":1,"oldText":"y","newText":"","clientRequestId":key}),
+            ),
+            (
+                "artifact.promote",
+                json!({"path":"/work/a.html","capabilities":{"storage":true},"purpose":"app","clientRequestId":key}),
             ),
             (
                 "artifact.read",

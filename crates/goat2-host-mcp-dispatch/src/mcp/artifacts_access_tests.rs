@@ -192,6 +192,14 @@ async fn a_thread_without_history_reaches_only_its_own_artifacts() {
             json!({"artifactId":missing,"expectedVersion":1,"text":"x".repeat(1024 * 1024 + 1),"clientRequestId":"u2"}),
         ),
         (
+            "artifact.update",
+            json!({"artifactId":missing,"expectedVersion":1,"path":"/etc/passwd","clientRequestId":"u2-path"}),
+        ),
+        (
+            "artifact.update",
+            json!({"artifactId":theirs,"expectedVersion":1,"path":"/etc/passwd","clientRequestId":"u3-path"}),
+        ),
+        (
             "artifact.delete",
             json!({"artifactId":missing,"expectedVersion":1,"clientRequestId":"m"}),
         ),

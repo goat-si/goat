@@ -8,7 +8,7 @@ use goat2_contracts::{ChatAttachment, ThreadId};
 use goat2_host_ports::mcp::agent_attachments::{self as staging, AttachmentHost};
 pub use staging::KeyGuard;
 pub use staging::admit_in_thread;
-pub(crate) use staging::{admit_refusal, hold_roots, thread_root_candidates};
+pub(crate) use staging::{hold_roots, thread_root_candidates};
 
 use crate::api::{Caller, SurfaceResult};
 use crate::assets::agent_files::AdmittedFile;

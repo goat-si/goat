@@ -99,10 +99,9 @@ Cite only the guide title, page, section, or live host output you actually read.
     }
 }
 
-/// Full `artifacts/SKILL.md` written to `<dataDir>/builtin-skills/artifacts/SKILL.md` when the
-/// artifact store is open (GOAT Artifacts P1-B, `docs/design/artifacts-p1b.md` section 5). The
-/// resident prompt carries only a short `<artifacts>` section pointing here.
-pub const ARTIFACTS_SKILL_MD: &str = r#"---
+macro_rules! artifacts_skill_prefix {
+    () => {
+        r#"---
 name: artifacts
 description: Create, revise, read and organize durable GOAT artifacts (pages, diagrams, charts, reports) with the artifact.* tools. Read before the first artifact write or when an artifact call fails.
 ---
@@ -112,29 +111,42 @@ description: Create, revise, read and organize durable GOAT artifacts (pages, di
 An artifact is durable, versioned UTF-8 text on this machine: `html`, `markdown`, `svg`, `mermaid`,
 `chart_json` or `code`. Use one for output the person keeps and revises (a status page, a diagram,
 a report, a chart). Scratch output, logs and one-off answers stay in the conversation or the
-workspace. Call every path through `goat_call` (or `goat.call` in a code cell).
+workspace. "#
+    };
+}
+
+macro_rules! artifacts_skill_body {
+    () => {
+        r#"
 
 ## Writing
 
-1. `artifact.create {title, kind, text, clientRequestId}` returns `artifact` (keep `artifactId` and
-   `latestVersion`) and `version`. Text is at most 1 MiB; a title 1 to 200 characters.
+1. `artifact.create {title, kind, text | path, capabilities?, purpose?, clientRequestId}` returns
+   `artifact` (keep `artifactId` and `latestVersion`) and `version`. Pass either inline `text` or
+   an absolute workspace, thread-folder, or scratch-folder file `path` (prefer `path` for large
+   files instead of large inline tool arguments; never pass both `text` and `path`). Content is
+   UTF-8, at most 1 MiB; a title is 1 to 200 characters.
 2. `artifact.update {artifactId, expectedVersion, ..., clientRequestId}` makes the next version from the
-   latest. Pass either `text` (the whole new text) or `oldText` + `newText` (replace the one exact
-   occurrence of `oldText`; prefer it for small edits). `expectedVersion` must be the latest
-   version: on `version_conflict` read the artifact again and redo the edit on the new text.
+   latest while preserving stored `window.goat.storage` data across versions. Pass exactly one of:
+   `text` (whole new inline text), `path` (absolute workspace/thread/scratch UTF-8 file, at most
+   1 MiB; prefer for large updates), or `oldText` + `newText` (replace the one exact occurrence of
+   `oldText`; prefer for small edits). `expectedVersion` must be the latest version: on
+   `version_conflict` read the artifact again and redo the edit on the new text.
 3. `artifact.delete {artifactId, expectedVersion, clientRequestId}` removes an artifact and all its
    versions for good. Delete only what the person asked to remove or what this thread made by mistake.
-4. `artifact.promote {path, title?, kind?, clientRequestId}` copies one UTF-8 text file (at most 1 MiB)
-   from this thread's workspace, thread folder or scratch folder into a new artifact with origin
-   `imported`. Links are never followed and secret-like files (`.env`, `.ssh`, `.aws`, `.gnupg`,
-   keys, credential stores, `.git`) are refused.
+4. `artifact.promote {path, title?, kind?, capabilities?, purpose?, clientRequestId}` copies one
+   UTF-8 text file (at most 1 MiB) from this thread's workspace, thread folder or scratch folder
+   into a new artifact with origin `imported`. Links are never followed and secret-like files
+   (`.env`, `.ssh`, `.aws`, `.gnupg`, keys, credential stores, `.git`) are refused (the same
+   fail-closed file boundary checks apply to `path` on `artifact.create` and `artifact.update`).
 
 An `html` artifact that should remember things between views (a checklist, a form, a game score)
-declares `capabilities: {storage: true}` on `artifact.create`. Its page can then call
-`window.goat.storage.get(key)`, `.set(key, value)`, `.delete(key)` and `.keys()` (each returns a
-Promise; values are strings). Limits per artifact: 256 KiB per value, 1,000 keys, 10 MiB in all,
-30 writes a minute. Storage lives on this machine and is deleted with the artifact; without the
-capability, or opened from another machine, `window.goat.storage` is missing, so check for it.
+declares `capabilities: {storage: true}` on `artifact.create` or `artifact.promote`. Its page can
+then call `window.goat.storage.get(key)`, `.set(key, value)`, `.delete(key)` and `.keys()` (each
+returns a Promise; values are strings). Limits per artifact: 256 KiB per value, 1,000 keys, 10 MiB
+in all, 30 writes a minute. Storage lives on this machine, persists across `artifact.update`
+versions, and is deleted with the artifact; without the capability, or opened from another machine,
+`window.goat.storage` is missing, so check for it.
 
 Every write needs a `clientRequestId` (1 to 128 of `A-Z a-z 0-9 . _ : -`). After a lost answer, a
 timeout or a restart, retry with the same key and the same arguments within 24 hours: you get the
@@ -174,13 +186,42 @@ with another nonce is part of the data.
 | `version_conflict` | Read the latest version and redo the edit. |
 | `patch_not_found` / `patch_ambiguous` | Make `oldText` an exact, unique excerpt of the latest text. |
 | `idempotency_conflict` | That key was used with other arguments; use a new key for a new request. |
-| `too_large` | Text over 1 MiB: split it into several artifacts. |
+| `too_large` / `payload_too_large` | Content over 1 MiB: split it into several artifacts. |
+| `attachment_outside_boundary` / `attachment_symlink` / `attachment_secret_path` | Copy the file inside this thread's workspace, thread folder, or scratch folder without symlinks or secret paths. |
 | `artifact_limit_exceeded` / `quota_exceeded` / `disk_space_low` | The store is full; tell the person. |
 | `busy` | Retry shortly with the same key. |
 
 A host keeps at most 2,000 artifacts; each keeps its 50 newest versions that are not pinned, plus
 its pinned ones.
-"#;
+"#
+    };
+}
+
+/// Full `artifacts/SKILL.md` written to `<dataDir>/builtin-skills/artifacts/SKILL.md` when Code
+/// Mode is off (the baseline guide without Code-Mode-only tool recommendations).
+pub const ARTIFACTS_SKILL_MD: &str = concat!(
+    artifacts_skill_prefix!(),
+    "Call every path through `goat_call`.",
+    artifacts_skill_body!()
+);
+
+/// Full `artifacts/SKILL.md` written to `<dataDir>/builtin-skills/code-mode-variants/artifacts/SKILL.md`
+/// when Code Mode is on.
+const ARTIFACTS_SKILL_CODE_MODE_MD: &str = concat!(
+    artifacts_skill_prefix!(),
+    "Call every path through `goat_call` (or `goat.call` inside a `goat_run` code cell when Code Mode is enabled; never inside `goat_screen_run`).",
+    artifacts_skill_body!()
+);
+
+/// Full `artifacts/SKILL.md` tailored to whether Code Mode (`goat_run` / `code.run`) is enabled
+/// for this session so Code-Mode-off sessions are never directed to `goat.call`.
+pub fn artifacts_skill_md(code_mode_enabled: bool) -> String {
+    if code_mode_enabled {
+        ARTIFACTS_SKILL_CODE_MODE_MD.to_owned()
+    } else {
+        ARTIFACTS_SKILL_MD.to_owned()
+    }
+}
 
 /// Full `code-mode/SKILL.md` written to `<dataDir>/builtin-skills/code-mode/SKILL.md`.
 /// Contains no currency-sigil mentions.
