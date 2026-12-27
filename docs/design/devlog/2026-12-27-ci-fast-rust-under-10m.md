@@ -3,8 +3,8 @@
 ## Goal
 
 `Fast Rust check` and `Fast Windows Rust check` finish within 10 minutes on a pull request, and check no less than before.
-Work class C4. Follows P1 to P3 of the [CI speed research](./2026-12-27-ci-speed-research.md) and includes the commits of
-#7531 and #7533.
+Work class C4. Follows P3 of the [CI speed research](./2026-12-27-ci-speed-research.md). P1 (#7533) and P2 (#7531) landed while this
+was in work, and this builds on both.
 
 ## Baseline & Audit Evidence
 
@@ -18,6 +18,9 @@ Observed on GitHub: the check step of the last 108 successful pull request runs 
 | Fast Rust check | fewer than 60 | 44 | 634 | 820 | 901 |
 | Fast Windows Rust check | all | 64 | 1280 | 1867 | 2058 |
 | Fast Windows Rust check | fewer than 60 | 44 | 1149 | 1635 | 1853 |
+
+Observed after #7533 landed (09:32Z to 15:30Z, SDK entry restored, dependencies still cold): the Windows check of all crates took 962 at
+the median of 15 runs and 1070 with clippy (8 runs), against 756 for Linux (26 runs).
 
 What the causes named in the task turned out to be:
 
@@ -88,7 +91,8 @@ at most. With about 45 seconds of setup and the slowest part at 340 (412 with li
 | Windows, all crates | 8.2 min | 9.8 min | 11.6 min |
 | Windows, all crates, with lints | 9.8 min | 11.7 min | 13.9 min |
 
-Changes that select fewer crates are faster. Windows assumes that both caches are there and that it then runs like Linux.
+Changes that select fewer crates are faster. Windows assumes that both caches are there and that it then runs like Linux: the 200
+seconds between them above are about what the cold dependencies cost.
 
 NOT RUN:
 
@@ -99,10 +103,11 @@ NOT RUN:
 
 ## Open Gaps
 
-- goat2 does not compile at the base: `NewInput` misses `trigger` in a goat2-host-core test since #7392. #7570 fixes it. Until it
-  lands, every Rust pull request fails these checks. The timings above used that one line locally.
+- The base did not compile (`NewInput` without `trigger` in a goat2-host-core test), so the timings above used that one line of #7570
+  locally. #7570 has landed since.
+- No Gradle entry exists at the moment: the goat2 run that #7531 started (52087169918) failed its tests, and only a green run saves.
 - Without the SDK entry the Windows check still needs 6 to 13 minutes more. windows-sdk-cache.yml looks for it every six hours.
 - A slow runner can still pass 10 minutes. The remaining floor is the chain above, first of all goat2-contracts (R4 of the research).
 - Eight jobs start where two did. Each is shorter, but a Rust pull request holds more hosted runners at once.
-- After the merge: delete the old `native-android-gradle-Linux-*` entries first (see #7531), then run lane=warm-fast-cache if
-  fast-check-cache-refresh.yml has not started it.
+- The merge starts fast-check-cache-refresh.yml, which starts lane=warm-fast-cache because `fast-check-windows` is missing. Until that
+  run ends, Windows checks still build their dependencies.
