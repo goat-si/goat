@@ -63,6 +63,13 @@ pub(crate) struct IngestFrameReport {
 #[derive(Default, serde::Deserialize)]
 struct HostHello {
     #[serde(default)]
+    hello: HelloRange,
+}
+
+/// The part of goat2_contracts::MeshHello that matters here.
+#[derive(Default, serde::Deserialize)]
+struct HelloRange {
+    #[serde(default)]
     capabilities: Vec<String>,
 }
 
@@ -202,7 +209,7 @@ impl MegazordInner {
             if let Some(hello) = hello {
                 guard
                     .runtime
-                    .note_host_hello(environment_id, &hello.capabilities);
+                    .note_host_hello(environment_id, &hello.hello.capabilities);
             }
             let decision = guard
                 .runtime

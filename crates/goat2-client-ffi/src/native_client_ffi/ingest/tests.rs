@@ -237,8 +237,7 @@ fn a_reset_keeps_saved_cards_when_the_app_asks_for_it() {
         total_after(json!({"type": "cards_changed", "subId": "s1", "cards": cards})),
         2
     );
-    let hello =
-        |capabilities: &[&str]| json!({"type": "phone_hello", "capabilities": capabilities});
+    let hello = |capabilities: &[&str]| json!({"type": "phone_hello", "environmentId": "env-1", "label": "Mac", "phoneId": "p1", "hello": {"protocolVersion": 1, "minProtocolVersion": 1, "capabilities": capabilities}});
     let reset = |reason: &str| json!({"type": "cards_reset", "subId": "s1", "reason": reason, "epoch": "e2", "machine": machine});
     assert_eq!(
         total_after(hello(&["launch_pages/1", "zero_idle_bootstrap/1"])),
