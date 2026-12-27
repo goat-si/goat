@@ -422,7 +422,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
         {sourceMenu && activeGroup && activeProviderSource && (activeGroup.shown.probe.providerSources?.length ?? 0) > 0 ? (
           <ProviderSourceMenu
             provider={title(activeGroup.shown)}
-            sources={activeGroup.shown.probe.providerSources!}
+            sources={activeGroup.shown.probe.providerSources ?? []}
             activeId={activeProviderSource.id}
             buttonRef={sourcePill}
             onPick={(source) => {

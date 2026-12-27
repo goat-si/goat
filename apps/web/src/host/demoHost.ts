@@ -51,23 +51,25 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   // Providers of Paper board 1PBB-2 (fakeProviders.ts); demo flows only, never a real provider.
   const nowIso = () => (frozen ? DEMO_NOW : new Date()).toISOString();
   const baseDemoEntries = demoProviderEntries(nowIso());
-  const { displayName: _baseDisplayName, ...baseAsideTemplate } = baseDemoEntries[0]!;
+  const firstBaseEntry = baseDemoEntries[0];
   const providerEntries = scene === "2LEV-2"
     ? firstRunProviderEntries(nowIso())
     : scene === "new-machine"
       ? newMachineProviderEntries(nowIso())
-      : scene === "aside-picker"
+      : scene === "aside-picker" && firstBaseEntry
         ? [
             ...baseDemoEntries,
-            {
-              ...baseAsideTemplate,
-              instanceId: "aside",
-              driver: "aside",
-              enabled: true,
-              config: ["apiToken"],
-              setup: { canAuthenticate: false, canInstall: false },
-              probe: {
-                installed: true,
+            (() => {
+              const { displayName: _baseDisplayName, ...baseAsideTemplate } = firstBaseEntry;
+              return {
+                ...baseAsideTemplate,
+                instanceId: "aside",
+                driver: "aside",
+                enabled: true,
+                config: ["apiToken"],
+                setup: { canAuthenticate: false, canInstall: false },
+                probe: {
+                  installed: true,
                 version: "0.1.0",
                 cli: "present" as const,
                 status: "ready" as const,
@@ -211,7 +213,8 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
                 checkedAt: nowIso(),
                 catalogFreshness: "live" as const,
               },
-            },
+              };
+            })(),
           ]
         : demoProviderEntries(nowIso());
   world.providers = new FakeProviders(providerEntries, undefined, { now: nowIso });
