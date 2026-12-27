@@ -63,4 +63,5 @@ NOT RUN: macOS and Windows, a packaged desktop app, a signed extension build, th
 - The extension watches the page's own document. A person's press inside a frame of the page is not noticed, as before.
 - A closed shadow root cannot be read by the probe, as before.
 - The extension has no exemption for hints such as "do not write passwords here", so it refuses to type there.
-- One checkbox and radio case in the desktop suite fails on the baseline too.
+- The desktop case that chooses a file through a button in an iframe fails with full Chromium on the baseline too, 8 of 8
+  runs. With the headless shell the whole desktop suite passes.
