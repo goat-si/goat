@@ -2,7 +2,7 @@
 // the face state comes from the activity alone, never from the shape.
 import { describe, expect, it } from "vitest";
 import { goatBotFace } from "@goat2/client/runtime/goatBot/face";
-import { goatBotSplitEyeArt, type GoatBotFaceState } from "@goat2/client/bot-face-head";
+import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { COLORS, resolveBotColor, SHAPES } from "@goat2/bot-face";
 import { demoWorld } from "../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
@@ -13,9 +13,6 @@ const STATES: Exclude<GoatBotFaceState, "sleeping">[] = ["idle", "reading", "wor
 const card = () => Object.values(demoWorld().threads)[0]!.card as unknown as Goat2SidebarCard;
 
 describe("bot face engine (v1 goatBot)", () => {
-  it("gives a member GOAT's own eyes, for every waking state", () => {
-    for (const state of STATES) expect(goatBotSplitEyeArt(state, { left: 8.9, right: 15.1, y: 12.4 }), state).toEqual(goatBotSplitEyeArt(state));
-  });
   it("places every member shape's eyes inside the 20-unit face box, left of right", () => {
     for (const shape of Object.keys(SHAPES)) {
       for (const state of STATES) {

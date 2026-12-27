@@ -12,4 +12,18 @@ describe("mediaKindFromPath", () => {
     expect(mediaKindFromPath("noextension")).toBeNull();
     expect(mediaKindFromPath("https://[bad")).toBeNull();
   });
+
+  it.each([
+    ["shots/a.PNG", "image"],
+    ["shots/a.svg#icon", "image"],
+    ["C:\\media\\clip.mov", "video"],
+    ["file:///tmp/My%20Song.wav?download=1", "audio"],
+    ["100%.png", "image"],
+    ["archive.png.zip", null],
+    [".png", "image"],
+    ["folder.mp4/readme", null],
+    ["", null],
+  ])("reads %j as %s", (path, kind) => {
+    expect(mediaKindFromPath(path)).toBe(kind);
+  });
 });

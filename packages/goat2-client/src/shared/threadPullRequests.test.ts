@@ -9,4 +9,10 @@ describe("visibleThreadPullRequests", () => {
     expect(visibleThreadPullRequests(links).map((entry) => entry.number)).toEqual([1, 3]);
     expect(visibleThreadPullRequests([])).toEqual([]);
   });
+
+  it("keeps every other source", () => {
+    for (const source of ["manual", "stack", "branch", "agent", ""]) {
+      expect(visibleThreadPullRequests([link(1, source), link(2, "stack-dismissed")]), source).toEqual([link(1, source)]);
+    }
+  });
 });
