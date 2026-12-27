@@ -59,6 +59,7 @@ struct ThreadListPriorityHeader: View {
     let canClearRead: Bool
     let onMarkAllRead: () -> Void
     let onClearRead: () -> Void
+    var sort: Binding<ThreadListSort>?
 
     static func localizedHeaderTitle(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
         let base = MobileFeatureL10n.string(.threadsPriority, locale: locale)
@@ -82,6 +83,7 @@ struct ThreadListPriorityHeader: View {
                         .disabled(entry.disabled)
                     }
                 }
+                if let sort { ThreadListOrganizeChoices(locale: effectiveLocale, sort: sort) }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.caption.weight(.semibold))
