@@ -10,6 +10,7 @@ export type OfficePackBlobs = Readonly<Record<string, Blob>>;
 const urls = new Map<string, string>();
 const pending = new Map<string, Promise<void>>();
 let blobs: OfficePackBlobs = {};
+let damaged: PreviewError | undefined;
 
 (globalThis as { __goatOfficePackUrl?: (name: string) => URL }).__goatOfficePackUrl = (name) => {
   const url = urls.get(name);
@@ -22,12 +23,25 @@ export function useOfficePack(files: OfficePackBlobs): void {
   blobs = files;
 }
 
+function damage(): PreviewError {
+  damaged = new PreviewError({ code: "office-pack-damaged" });
+  return damaged;
+}
+
+/**
+ * Throws when a pack file turned out wrong. The engines treat a font that fails to load as a font they do not have and draw
+ * without it, so each worker asks here after every call instead of relying on the error to reach the page.
+ */
+export function assertOfficePackIntact(): void {
+  if (damaged) throw damaged;
+}
+
 async function prepare(name: string): Promise<void> {
   const blob = blobs[name];
-  if (!blob) throw new PreviewError({ code: "office-pack-damaged" });
+  if (!blob) throw damage();
   // Hash the very bytes the engine gets: the stored file could change between a check and a second read.
   const bytes = await verifiedPackBytes(officePackFile(name), blob).catch(() => undefined);
-  if (!bytes) throw new PreviewError({ code: "office-pack-damaged" });
+  if (!bytes) throw damage();
   const type = name.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
   urls.set(name, URL.createObjectURL(new Blob([bytes], { type })));
 }

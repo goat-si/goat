@@ -101,12 +101,12 @@ async function gunzip(packed: Uint8Array<ArrayBuffer>, limit: number): Promise<U
   }
 }
 
-/** Reads one chunk, or rejects when the server goes quiet for `stallMs`. */
-async function readChunk(reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>, stallMs: number) {
+/** The server's next answer, or a rejection when it goes quiet for `stallMs`. */
+async function beforeStall<T>(answer: Promise<T>, stallMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      reader.read(),
+      answer,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new OfficePackError("office-pack-interrupted")), stallMs);
       }),
@@ -133,6 +133,7 @@ async function download(
   onReceived: (bytes: number) => void,
 ): Promise<Download> {
   const { storage } = deps;
+  const stallMs = deps.stallMs ?? DEFAULT_STALL_MS;
   const limit = file.bytes + PACKED_SLACK_BYTES;
   let saved = storage !== undefined;
   const keep = async (offset: number, bytes: Uint8Array) => {
@@ -147,13 +148,22 @@ async function download(
   let chunks: Uint8Array[] = prefix ? [prefix] : [];
   let size = prefix?.length ?? 0;
 
-  const request = (offset: number) =>
-    deps
-      .fetch(file.asset, { headers: offset > 0 ? { range: `bytes=${offset}-` } : {}, signal })
-      .catch(() => {
-        signal.throwIfAborted();
-        throw new OfficePackError("office-pack-offline");
-      });
+  const request = async (offset: number) => {
+    const unanswered = new AbortController();
+    try {
+      return await beforeStall(
+        deps.fetch(file.asset, {
+          headers: offset > 0 ? { range: `bytes=${offset}-` } : {},
+          signal: AbortSignal.any([signal, unanswered.signal]),
+        }),
+        stallMs,
+      );
+    } catch {
+      unanswered.abort();
+      signal.throwIfAborted();
+      throw new OfficePackError("office-pack-offline");
+    }
+  };
 
   let response = await request(size);
   if (size > 0 && !resumesAt(response, size)) {
@@ -174,7 +184,7 @@ async function download(
   const reader = response.body.getReader();
   try {
     while (true) {
-      const { done, value } = await readChunk(reader, deps.stallMs ?? DEFAULT_STALL_MS).catch(() => {
+      const { done, value } = await beforeStall(reader.read(), stallMs).catch(() => {
         signal.throwIfAborted();
         throw new OfficePackError("office-pack-interrupted");
       });
@@ -205,6 +215,21 @@ async function download(
     throw new OfficePackError("office-pack-damaged");
   }
   return { bytes, saved };
+}
+
+/** How much of a pack is stored so far: what a window shows while another one downloads it. */
+export async function officePackProgress(
+  files: readonly OfficePackFileSpec[],
+  storage: OfficePackStorage,
+): Promise<{ readonly receivedBytes: number; readonly totalBytes: number }> {
+  let receivedBytes = 0;
+  let totalBytes = 0;
+  for (const file of files) {
+    totalBytes += file.downloadBytes;
+    if ((await storage.read(file.sha256).catch(() => undefined))?.size === file.bytes) receivedBytes += file.downloadBytes;
+    else receivedBytes += Math.min((await storage.read(partName(file)).catch(() => undefined))?.size ?? 0, file.downloadBytes);
+  }
+  return { receivedBytes, totalBytes };
 }
 
 /**

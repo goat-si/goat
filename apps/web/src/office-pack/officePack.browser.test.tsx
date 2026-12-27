@@ -8,6 +8,7 @@ import "../index.css";
 import { OfficeFilePreview } from "../components/files/OfficeFilePreview.tsx";
 import { V1I18n } from "../i18n.tsx";
 import { officePackFile, officePackFiles } from "./officePacks.ts";
+import { officePackSession } from "./officePackSession.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -92,4 +93,53 @@ describe("Office viewer pack in the browser", () => {
     act(() => retry?.click());
     await expect.poll(() => text(container), { timeout: 60_000 }).toContain("Pack check");
   }, 150_000);
+
+  it("reports a changed font instead of drawing the text without it, and repairs it on retry", async () => {
+    const src = await wordFile("Font check \uD55C\uAE00");
+    let container = open(src);
+    await expect.poll(() => text(container), { timeout: 60_000 }).toContain("Font check");
+    const folder = await packFolder();
+    const fonts = officePackFiles("office").filter((file) => !file.name.endsWith(".wasm"));
+    expect(fonts.length).toBeGreaterThan(0);
+    for (const font of fonts) {
+      const handle = await folder.getFileHandle(font.sha256);
+      const writable = await handle.createWritable({ keepExistingData: true });
+      await writable.write({ type: "write", position: 1_000_000, data: new Uint8Array([1, 2, 3, 4]) });
+      await writable.close();
+    }
+    container = open(src);
+    await expect.poll(() => text(container), { timeout: 30_000 }).toContain("Could not get the document viewer");
+    const retry = [...container.querySelectorAll("button")].find((button) => button.textContent === "Try again");
+    act(() => retry?.click());
+    await expect.poll(() => text(container), { timeout: 60_000 }).toContain("Font check");
+  }, 150_000);
+
+  it("shows progress and Cancel while another window downloads", async () => {
+    const src = await wordFile("Second window");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await new Promise<void>((started) => {
+      void navigator.locks.request("goat-office-packs", () => {
+        started();
+        return held;
+      });
+    });
+    const [file] = officePackFiles("office");
+    await (await packFolder()).removeEntry(file!.sha256);
+    // Makes this page look at the folder again, as a new window does.
+    officePackSession("office").reportDamaged();
+    const container = open(src);
+    await expect.poll(() => text(container), { timeout: 15_000 }).toContain("Could not get the document viewer");
+    const press = (label: string) =>
+      act(() => [...container.querySelectorAll("button")].find((button) => button.textContent === label)?.click());
+    press("Try again");
+    await expect.poll(() => text(container), { timeout: 10_000 }).toContain("Downloading the document viewer");
+    press("Cancel");
+    await expect.poll(() => text(container)).toContain("Download stopped");
+    release();
+    press("Download");
+    await expect.poll(() => text(container), { timeout: 60_000 }).toContain("Second window");
+  }, 120_000);
 });

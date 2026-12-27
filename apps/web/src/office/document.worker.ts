@@ -1,7 +1,7 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 // Import fonts FIRST so configureFontCdn({ baseUrl: false }) runs before any engine module loads.
 import "./fonts";
-import { prepareOfficePackFiles, useOfficePack } from "../office-pack/officePackFiles";
+import { assertOfficePackIntact, prepareOfficePackFiles, useOfficePack } from "../office-pack/officePackFiles";
 import { openWordDocument, pageSize } from "./word-document";
 import type { WordMethods } from "./word-protocol";
 import { serveWorker, Transfer } from "./worker-rpc";
@@ -35,7 +35,7 @@ serveWorker<WordMethods>({
   },
   text: (input) => required().text(input.index),
   bookmark: (input) => required().target(input.name),
-});
+}, assertOfficePackIntact);
 
 function required() {
   if (!opened.value) throw new Error("The worker holds no document");

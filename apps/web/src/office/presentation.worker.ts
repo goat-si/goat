@@ -1,7 +1,7 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 // Import fonts FIRST so configureFontCdn({ baseUrl: false }) runs before any engine module loads.
 import "./fonts";
-import { prepareOfficePackFiles, useOfficePack } from "../office-pack/officePackFiles";
+import { assertOfficePackIntact, prepareOfficePackFiles, useOfficePack } from "../office-pack/officePackFiles";
 import {
   initWasm,
   needsElementDecode,
@@ -77,7 +77,7 @@ serveWorker<SlideMethods>({
     return painted.kind === "painted" ? new Transfer(painted, [painted.bitmap]) : painted;
   },
   vectors: (input) => required().vectors(input),
-});
+}, assertOfficePackIntact);
 
 function required() {
   if (!state.deck) throw new Error("The worker holds no deck");
