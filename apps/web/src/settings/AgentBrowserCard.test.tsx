@@ -6,7 +6,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { AgentBrowserCard } from "./AgentBrowserCard.tsx";
-import { addBlockedBrowserHost, normalizeBlockedBrowserHost } from "./blockedBrowserHosts.ts";
+import { normalizeBlockedBrowserHost } from "@goat2/contracts";
+import { addBlockedBrowserHost } from "./blockedBrowserHosts.ts";
 import { DEFAULT_HOST_SETTINGS } from "./scopedHostSettings.ts";
 import type { HostSettingsUpdatePatch } from "./scopedHostSettings.ts";
 

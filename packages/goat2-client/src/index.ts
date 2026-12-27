@@ -38,18 +38,7 @@ export * from "./sandboxHardening.ts";
 export * from "./docViewerSandbox.ts";
 export * from "./usageLimitRecovery.ts";
 export * from "./proactive.ts";
-export type {
-  AppLifecycleState,
-  ClipboardPort,
-  HostTransportPort,
-  LifecyclePort,
-  MediaPort,
-  NetPort,
-  NetReachability,
-  PlatformHost,
-  StoragePort,
-  TimerPort,
-} from "./ports.ts";
+export type { HostTransportPort, StoragePort, TimerPort } from "./ports.ts";
 export * from "./threadGroups.ts";
 export * from "./queueRpc.ts";
 export * from "./goalControl.ts";

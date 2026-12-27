@@ -312,6 +312,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SecretProviderUse>(&mut files, "SecretProviderUse");
     schema_file::<SecretProvidersRequest>(&mut files, "SecretProvidersRequest");
     schema_file::<SecretProvidersReply>(&mut files, "SecretProvidersReply");
+    schema_file::<ProjectServerRef>(&mut files, "ProjectServerRef");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
     schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");

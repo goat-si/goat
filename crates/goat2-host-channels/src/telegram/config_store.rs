@@ -21,6 +21,9 @@ pub const TELEGRAM_LINK_MAX_ATTEMPTS: u32 = 5;
 pub const TELEGRAM_LINK_LOCKOUT_MS: u64 = 15 * 60 * 1000;
 /// Deduplication retention window for `update_id` and `callback_query_id` (24 hours).
 pub const TELEGRAM_DEDUP_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// Most expired dedup keys one clean-up deletes: it runs while an inbound message holds the store. More than the writes between
+/// two clean-ups, so a backlog still shrinks.
+pub(super) const DEDUP_PRUNE_LIMIT: i64 = 1_000;
 /// Default maximum outbox delivery attempts before `dead_letter`.
 pub const TELEGRAM_OUTBOX_DEFAULT_MAX_ATTEMPTS: u32 = 5;
 /// Retention window for terminal outbox entries (7 days).
@@ -183,6 +186,7 @@ pub struct TelegramConfigStore {
     pub(super) conn: Mutex<Connection>,
     pub(super) outbox_config: TelegramOutboxConfig,
     writes_since_maintenance: AtomicU64,
+    dedup_writes_since_prune: AtomicU64,
 }
 
 impl TelegramConfigStore {
@@ -207,6 +211,7 @@ impl TelegramConfigStore {
             conn: Mutex::new(conn),
             outbox_config: sanitize_outbox_config(outbox_config),
             writes_since_maintenance: AtomicU64::new(0),
+            dedup_writes_since_prune: AtomicU64::new(0),
         })
     }
 
@@ -224,6 +229,7 @@ impl TelegramConfigStore {
             conn: Mutex::new(conn),
             outbox_config: sanitize_outbox_config(outbox_config),
             writes_since_maintenance: AtomicU64::new(0),
+            dedup_writes_since_prune: AtomicU64::new(0),
         })
     }
 
@@ -465,16 +471,26 @@ impl TelegramConfigStore {
             )?;
         }
         tx.commit()?;
+        self.maybe_prune_expired_dedup_locked(&conn, now_ms);
         self.maybe_maintain_locked(&conn);
         Ok(())
     }
 
-    pub fn prune_expired_dedup(&self, now_ms: u64) -> Result<usize, TelegramConfigStoreError> {
-        let conn = self.lock();
-        Ok(conn.execute(
-            "DELETE FROM telegram_dedup_keys WHERE expires_at_ms <= ?1",
-            params![u64_to_i64(now_ms)],
-        )?)
+    /// Removes expired dedup keys once per [`super::TELEGRAM_MAINTENANCE_WRITE_INTERVAL`] dedup writes, as Slack does. Counted
+    /// apart from the other writes, so they cannot use up its turn. Best effort: a failure never blocks an update.
+    fn maybe_prune_expired_dedup_locked(&self, conn: &Connection, now_ms: u64) {
+        let prev = self
+            .dedup_writes_since_prune
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= super::TELEGRAM_MAINTENANCE_WRITE_INTERVAL {
+            let _ = conn.execute(
+                "DELETE FROM telegram_dedup_keys WHERE rowid IN (
+                    SELECT rowid FROM telegram_dedup_keys WHERE expires_at_ms <= ?1 LIMIT ?2
+                 )",
+                params![u64_to_i64(now_ms), DEDUP_PRUNE_LIMIT],
+            );
+            self.dedup_writes_since_prune.store(0, Ordering::Relaxed);
+        }
     }
 
     // -------------------------------------------------------------------------

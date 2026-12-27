@@ -12,7 +12,6 @@ import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 // resolved look; this file maps GOAT 2 data onto them.
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useThreadFindShortcut } from "./threadFindShortcut.ts";
-import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
@@ -97,16 +96,6 @@ function moveDraftToNewThread(threadId: string, unsent: string) {
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
 });
-
-/** The thread's provider mark (v1 SidebarThreadRow.tsx:1220 ProviderInstanceIcon; v1 :667 takes the running instance
- * before the selected model's, and engine.providerInstanceId is the instance the host runs). Before the host's provider
- * list arrives, a default instance id is its driver kind (codex, claudeAgent). */
-function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: number; opacity?: number }) {
-  const entries = useProviderEntries();
-  const instanceId = card.engine.providerInstanceId;
-  const driver = entries?.find((e) => e.instanceId === instanceId)?.driver ?? instanceId;
-  return <span data-provider-icon={driver} style={{ display: "inline-flex", flexShrink: 0, opacity }}><ProviderGlyph driver={driver} size={size} /></span>;
-}
 
 // Thread frame geometry lives in shell/TopBar.tsx (RAIL_WIDTH = 44; on macOS the toggle's left edge follows the page
 // zoom and native full screen through useTitlebarLeftLayout, TITLEBAR_CONTROLS_LEFT = 94 at 100% on Tahoe),

@@ -2,6 +2,7 @@
 // shows it on the provider's page and the add-account dialog shows it as its second step.
 import "../i18n/groups/providers.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { localizeHostError } from "../i18n/hostErrors";
 import { useWebT } from "../i18n/index.ts";
 import { ProtectedSecretValue } from "../components/ProtectedSecretValue.tsx";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
@@ -234,6 +235,15 @@ export function AccountSection({ e, onAddAccount, autoSignIn = 0, autoSignInMeth
     </div>);
   } else if (a.action) {
     body = <Row label={tr("providers.auth.account")} actions={<Button primary onClick={() => void acceptUrl()} disabled={act.busy !== null}>{tr("providers.auth.continue")}</Button>}>{tr("providers.auth.notSignedIn")}</Row>;
+  } else if (e.driver === "aside" && (!canAuth || a.status === "unknown" || a.status === "unauthenticated")) {
+    body = (
+      <Row label={tr("providers.auth.account")}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <span>{tr("providers.aside.usesCliOrToken")}</span>
+          {e.probe.message ? <span style={text(12, MUTED)}>{localizeHostError(e.probe.message)}</span> : null}
+        </div>
+      </Row>
+    );
   } else if (a.status === "unauthenticated") {
     body = <div style={{ display: "flex", flexDirection: "column", gap: 6 }}><Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr("providers.auth.signIn")}</Button> : null}>{tr("providers.auth.notSignedIn")}</Row>{canAuth && flow?.methods ? <FailedAuthAlternatives methods={flow.methods} busy={act.busy !== null} onSelect={(id) => void start(id)} /> : null}</div>;
   } else if (a.status === "unknown" && canAuth && e.enabled && e.probe.installed && e.probe.status !== "error" && e.probe.status !== "disabled") {

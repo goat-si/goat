@@ -159,7 +159,7 @@ afterEach(() => {
 
 beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("BotModelCard multi-provider selection", () => {
-  it("allows picking across Codex, Claude, Antigravity, Grok, Cursor, OpenCode, and Pi without any provider lock", () => {
+  it("allows picking across Codex, Claude, Antigravity, Grok, OpenCode, and Pi without any provider lock", () => {
     const entries = allSevenProviders();
     const onChange = vi.fn();
 
@@ -190,7 +190,6 @@ describe("BotModelCard multi-provider selection", () => {
       { railLabel: "Claude", modelText: "Claude Opus 5.5", expected: { instanceId: "claudeAgent", model: "claude-opus-5-5" } },
       { railLabel: "Antigravity", modelText: "Gemini 3.5 Pro", expected: { instanceId: "antigravity", model: "gemini-3.5-pro" } },
       { railLabel: "Grok", modelText: "Grok Code", expected: { instanceId: "grok", model: "grok-code" } },
-      { railLabel: "Cursor", modelText: "Auto", expected: { instanceId: "cursor", model: "auto" } },
       { railLabel: "OpenCode", modelText: "GPT-5 (OpenAI)", expected: { instanceId: "opencode", model: "openai/gpt-5" } },
       { railLabel: "Pi", modelText: "Pi settings model", expected: { instanceId: "pi", model: "default" } },
       { railLabel: "Codex", modelText: "GPT-6.1 Terra", expected: { instanceId: "codex", model: "gpt-6.1-terra" } },

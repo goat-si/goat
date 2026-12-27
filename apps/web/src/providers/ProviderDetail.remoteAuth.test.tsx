@@ -233,40 +233,40 @@ describe("ProviderDetail remote & headless authentication UX", () => {
     const port = makePort(async (method, payload) => {
       calls.push({ method, payload });
       if (method === "providerAuth.start" && !(payload as { methodId?: string }).methodId) {
-        throw new Error("Could not obtain the Cursor sign-in URL.");
+        throw new Error("Could not obtain the Grok sign-in URL.");
       }
       return {};
     });
 
-    const cursorEntry: ServerProviderEntry = {
+    const grokEntry: ServerProviderEntry = {
       ...claudeBase(),
-      instanceId: "cursor",
-      driver: "cursor",
+      instanceId: "grok",
+      driver: "grok",
       probe: {
         ...claudeBase().probe,
         status: "warning",
         auth: { ...claudeBase().probe.auth, status: "unauthenticated" },
       },
       authFlow: {
-        instanceId: "cursor",
+        instanceId: "grok",
         phase: "idle",
         flowId: null,
         authorizationUrl: null,
         expiresAt: null,
         message: null,
         methods: [
-          { id: "browser", name: "Sign in with Cursor", description: null, type: "agent" },
-          { id: "api-key", name: "Use Cursor API key", description: null, type: "credentials" },
+          { id: "browser", name: "Sign in with Grok", description: null, type: "agent" },
+          { id: "api-key", name: "Use Grok API key", description: null, type: "credentials" },
         ],
         interaction: null,
       },
     };
 
-    const container = mountDetail(cursorEntry, port);
+    const container = mountDetail(grokEntry, port);
     const alt = container.querySelector("[data-failed-auth-alternatives]");
     expect(alt).not.toBeNull();
     const apiKeyBtn = Array.from(alt!.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Use Cursor API key"),
+      b.textContent?.includes("Use Grok API key"),
     )!;
     expect(apiKeyBtn).toBeTruthy();
 
@@ -276,37 +276,37 @@ describe("ProviderDetail remote & headless authentication UX", () => {
 
     expect(calls).toContainEqual({
       method: "providerAuth.start",
-      payload: { instanceId: "cursor", methodId: "api-key" },
+      payload: { instanceId: "grok", methodId: "api-key" },
     });
   });
 
   it("shows failure message and alternative methods when Change account fails asynchronously on an authenticated provider", () => {
     const port = makePort(async () => ({}));
-    const cursorEntry: ServerProviderEntry = {
+    const grokEntry: ServerProviderEntry = {
       ...claudeBase(),
-      instanceId: "cursor",
-      driver: "cursor",
+      instanceId: "grok",
+      driver: "grok",
       probe: {
         ...claudeBase().probe,
         status: "ready",
         auth: { ...claudeBase().probe.auth, status: "authenticated", email: "user@example.com" },
       },
       authFlow: {
-        instanceId: "cursor",
+        instanceId: "grok",
         phase: "failed",
-        flowId: "cursor-switch-failed",
+        flowId: "grok-switch-failed",
         authorizationUrl: null,
         expiresAt: null,
-        message: "Cursor exited without confirming authentication.",
+        message: "Grok exited without confirming authentication.",
         methods: [
-          { id: "browser", name: "Sign in with Cursor", description: null, type: "agent" },
-          { id: "api-key", name: "Use Cursor API key", description: null, type: "credentials" },
+          { id: "browser", name: "Sign in with Grok", description: null, type: "agent" },
+          { id: "api-key", name: "Use Grok API key", description: null, type: "credentials" },
         ],
         interaction: null,
       },
     };
-    const container = mountDetail(cursorEntry, port);
-    expect(container.textContent).toContain("Cursor exited without confirming authentication.");
+    const container = mountDetail(grokEntry, port);
+    expect(container.textContent).toContain("Grok exited without confirming authentication.");
     expect(container.querySelector("[data-failed-auth-alternatives]")).not.toBeNull();
   });
 });

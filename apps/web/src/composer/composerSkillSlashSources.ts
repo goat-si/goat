@@ -4,11 +4,7 @@ import { webT, type WebLocale } from "../i18n/index.ts";
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts and
 // composerSlashCommandSearch.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import type { BuiltInSkillName, GlobalSkillEntry } from "@goat2/contracts-rs";
-import type {
-  ComposerSkillEntry,
-  MentionUsageMetadata,
-  SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, MentionUsageMetadata, SkillSourceKind } from "@goat2/client";
 import {
   mergeCatalogAndProviderSkills,
   rankSkillsTwoZone,
@@ -28,7 +24,7 @@ import {
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@goat2/contracts";
-import { formatProviderSkillDisplayName } from "./inlineSkills.ts";
+import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
 import { BUILTIN_SKILL_ITEMS } from "../skillsMcpLogic.ts";
 import type { ComposerTrigger } from "./composerTriggerEngine.ts";
 import {

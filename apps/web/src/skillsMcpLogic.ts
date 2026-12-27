@@ -39,7 +39,6 @@ export const GOAT_MCP_SERVER_SUPPORT: Readonly<
 > = {
   codex: ["stdio", "http"],
   claudeAgent: ["stdio", "http"],
-  cursor: ["stdio", "http"],
   opencode: ["stdio", "http"],
   muse: ["stdio", "http"],
   pi: ["stdio", "http"],
@@ -54,7 +53,6 @@ export const GOAT_MCP_SERVER_SUPPORT: Readonly<
 export type McpSdkBadgeId =
   | "codex"
   | "claudeAgent"
-  | "cursor"
   | "opencode"
   | "muse"
   | "pi"
@@ -74,7 +72,6 @@ const DIRECT_SDK_BADGES: ReadonlyArray<{
 }> = [
   { id: "codex", labelKey: "settings.skillsMcp.sdk.codex" },
   { id: "claudeAgent", labelKey: "settings.skillsMcp.sdk.agentSdk" },
-  { id: "cursor", labelKey: "settings.skillsMcp.sdk.cursor" },
   { id: "opencode", labelKey: "settings.skillsMcp.sdk.opencode" },
   { id: "muse", labelKey: "settings.skillsMcp.sdk.muse" },
   { id: "pi", labelKey: "settings.skillsMcp.sdk.pi" },

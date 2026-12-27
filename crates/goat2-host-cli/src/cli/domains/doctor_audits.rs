@@ -242,30 +242,14 @@ fn instruction_files(places: &Places) -> Vec<InstructionFile> {
 
 /// Where administrators put hook configs on this system.
 fn machine_paths() -> Vec<(Tool, PathBuf)> {
-    let (claude, cursor, gemini) = if cfg!(target_os = "macos") {
-        (
-            "/Library/Application Support/ClaudeCode/managed-settings.json",
-            "/Library/Application Support/Cursor/hooks.json",
-            "/Library/Application Support/GeminiCli/settings.json",
-        )
+    let claude = if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode/managed-settings.json"
     } else if cfg!(windows) {
-        (
-            r"C:\Program Files\ClaudeCode\managed-settings.json",
-            r"C:\ProgramData\Cursor\hooks.json",
-            r"C:\ProgramData\gemini-cli\settings.json",
-        )
+        r"C:\Program Files\ClaudeCode\managed-settings.json"
     } else {
-        (
-            "/etc/claude-code/managed-settings.json",
-            "/etc/cursor/hooks.json",
-            "/etc/gemini-cli/settings.json",
-        )
+        "/etc/claude-code/managed-settings.json"
     };
-    let mut paths = vec![
-        (Tool::Claude, claude.into()),
-        (Tool::Cursor, cursor.into()),
-        (Tool::Gemini, gemini.into()),
-    ];
+    let mut paths = vec![(Tool::Claude, claude.into())];
     if cfg!(unix) {
         paths.push((Tool::Codex, "/etc/codex/hooks.json".into()));
     }
@@ -367,7 +351,7 @@ fn time_interpreter(name: &str, untrusted: Option<&Path>) -> Option<InterpreterS
     })
 }
 
-/// The config files of the four CLIs that are there, broadest first.
+/// The config files of both CLIs that are there, broadest first.
 fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
     let codex_config = config(&places.codex.join("config.toml"));
     let codex_state = CodexState(match &codex_config {
@@ -383,15 +367,11 @@ fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
         user(Tool::Claude, &places.claude, "settings.json"),
         user(Tool::Codex, &places.codex, "hooks.json"),
         user(Tool::Codex, &places.codex, "config.toml"),
-        user(Tool::Cursor, &places.home, ".cursor/hooks.json"),
-        user(Tool::Gemini, &places.home, ".gemini/settings.json"),
     ]);
     if let Some(workspace) = places.workspace() {
         for (tool, name) in [
             (Tool::Claude, ".claude/settings.json"),
             (Tool::Claude, ".claude/settings.local.json"),
-            (Tool::Cursor, ".cursor/hooks.json"),
-            (Tool::Gemini, ".gemini/settings.json"),
         ] {
             files.push((tool, Scope::Workspace, workspace.join(name)));
         }
@@ -459,7 +439,6 @@ fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
 struct Switches {
     claude_all: bool,
     claude_unmanaged: bool,
-    gemini_all: bool,
 }
 
 impl Switches {
@@ -472,8 +451,7 @@ impl Switches {
                 self.claude_unmanaged |=
                     all || (scope == Scope::Managed && is(&config["allowManagedHooksOnly"], true));
             }
-            Tool::Gemini => self.gemini_all |= is(&config["hooksConfig"]["enabled"], false),
-            Tool::Codex | Tool::Cursor => {}
+            Tool::Codex => {}
         }
     }
 
@@ -482,8 +460,7 @@ impl Switches {
             Tool::Claude => {
                 self.claude_all || (self.claude_unmanaged && source.scope != Scope::Managed)
             }
-            Tool::Gemini => self.gemini_all,
-            Tool::Codex | Tool::Cursor => false,
+            Tool::Codex => false,
         }
     }
 }

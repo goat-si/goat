@@ -12,7 +12,7 @@ import { ProjectId, type SourceControlProviderKind } from "@goat2/contracts";
 import { pullRequestTabReference } from "./pullRequestTabReference";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { useProject, useServerConfig, useThreadShells } from "~/state/entities";
-import { visibleThreadPullRequests } from "../forge/visibleThreadPullRequests";
+import { visibleThreadPullRequests } from "@goat2/client/thread-pull-requests";
 import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";
 import { threadPullRequestKeysEqual } from "@goat2/client/runtime/threadPullRequests";
 import type {
@@ -53,7 +53,7 @@ import { cn } from "~/lib/utils";
 import type { PrewarmElementHandlers } from "~/lib/perceivedPerfPrewarm";
 import { AndroidIcon, AppleIcon } from "~/components/Icons";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { faviconUrlForOrigin } from "~/lib/favicon";
+import { faviconUrlForOrigin } from "@goat2/client/favicon";
 import { useDeviceState } from "~/state/device";
 import { useSharedPullRequestSummary } from "~/state/pullRequests";
 

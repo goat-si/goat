@@ -16,6 +16,7 @@ async fn add_account(host: &Host, id: &str) {
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await
@@ -319,6 +320,7 @@ async fn unnamed_work_waits_for_a_default_that_is_being_checked() {
                 config: serde_json::from_value(serde_json::json!({"homePath": "/tmp/another"}))
                     .unwrap(),
                 environment: Vec::new(),
+                create_only: false,
                 machine: None,
             })
             .await

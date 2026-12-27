@@ -47,8 +47,8 @@ async function seedLiveUsageData(page: Page) {
         { id: "claude-weekly", kind: "weekly", label: "Claude Models · Weekly", usedPercent: 12, resetsAt: iso(5 * 86400_000), windowDurationMins: 10080 },
       ],
     });
-    host.setProviderUsage("cursor", {
-      providerInstanceId: "cursor",
+    host.setProviderUsage("opencode", {
+      providerInstanceId: "opencode",
       checkedAt,
       windows: [
         { id: "totalPercentUsed", kind: "monthly", label: "Overall", usedPercent: 42, resetsAt: iso(14 * 86400_000) },
@@ -142,7 +142,7 @@ async function openSeededUsage(page: Page, theme: "light" | "dark") {
   await expect(antigravity).toContainText("Gemini Models");
   await expect(antigravity).not.toContainText("Claude Models");
   await expect(antigravity).toContainText("81% left");
-  await expect(usage.locator('[data-usage-fleet-provider="cursor"]')).toContainText("58% left");
+  await expect(usage.locator('[data-usage-fleet-provider="opencode"]')).toContainText("58% left");
   return usage;
 }
 

@@ -393,6 +393,19 @@ impl CdpTransport for ChooserPage {
         Ok(match method {
             "DOM.describeNode" => json!({"node": {"nodeName": "BUTTON", "attributes": []}}),
             "DOM.getContentQuads" => json!({"quads": [[0, 0, 10, 0, 10, 10, 0, 10]]}),
+            "Input.dispatchMouseEvent" if params["type"] == "mouseMoved" => {
+                let browser = self.browser.get().and_then(Weak::upgrade).unwrap();
+                page_event(
+                    &browser,
+                    "Page.fileChooserOpened",
+                    json!({"frameId":"main-frame-1","backendNodeId":8,"mode":"selectSingle"}),
+                );
+                json!({})
+            }
+            "DOM.setFileInputFiles" => {
+                assert_eq!(params["backendNodeId"], 9);
+                json!({})
+            }
             "Input.dispatchMouseEvent" if params["type"] == "mouseReleased" => {
                 let browser = self.browser.get().and_then(Weak::upgrade).unwrap();
                 if self.navigates {
@@ -401,6 +414,12 @@ impl CdpTransport for ChooserPage {
                 let chooser =
                     json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"});
                 page_event(&browser, "Page.fileChooserOpened", chooser);
+                // A different child can report its own chooser before the click RPC returns.
+                page_event(
+                    &browser,
+                    "Page.fileChooserOpened",
+                    json!({"frameId":"sibling","backendNodeId":10,"mode":"selectSingle"}),
+                );
                 json!({})
             }
             _ => json!({}),

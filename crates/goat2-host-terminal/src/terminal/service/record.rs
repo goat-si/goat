@@ -124,6 +124,10 @@ pub(super) struct Owner {
 impl Owner {
     pub(super) fn thread_of_labels(&self, labels: Option<&Value>) -> Option<String> {
         let labels = labels?;
+        // A project's server is no terminal of a thread, whatever else its labels say.
+        if super::server_ops::server_labels(Some(labels)) {
+            return None;
+        }
         if labels.get(LABEL_DATA).and_then(Value::as_str) != Some(&*self.data_label) {
             return None;
         }

@@ -17,7 +17,7 @@ const NOW = Date.parse("2026-11-30T12:00:00.000Z");
 const AT = "2026-11-30T11:55:00.000Z";
 
 function entryWithUsage(usage?: ServerProviderEntry["usage"]): ServerProviderEntry {
-  const base = demoProviderEntries(AT).find((entry) => entry.instanceId === "cursor")!;
+  const base = demoProviderEntries(AT).find((entry) => entry.instanceId === "opencode")!;
   if (usage === undefined) {
     const { usage: _removed, ...rest } = base;
     return rest;

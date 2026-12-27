@@ -2,29 +2,16 @@
 
 use super::*;
 
-/// The Pen binary of a channel: the copy beside the running goat2-host first (every release bundle ships
-/// goat2-pen there: the server archive root, the desktop's resources/bin, the macOS app's Contents/Resources/bin),
-/// then PATH, then `~/.local/bin`. On Windows the file is `goat2-pen.exe` (pen/install/install.ps1 puts a
-/// standalone one in %LOCALAPPDATA%\Programs\goat2-pen, on PATH) and HOME is usually unset, so the name carries
-/// EXE_SUFFIX and the home comes from the native profile.
-///
-/// It follows `GOAT_PEN_IMPL` ([goat2_mesh::pen::impl_selection], D5): with `rust` it finds `goat2-pen-rust` in the same
-/// places and never Go instead, so all four consumers (supervisor, service transport, Raft dialer, child links) run
-/// one implementation; a missing Rust executable is None (no Pen), never a quiet Go.
+/// The Pen binary of a channel (`goat2-pen-rust`): the copy beside the running goat2-host first (every release bundle ships
+/// it there: the server archive root, the desktop's resources/bin, the macOS app's Contents/Resources/bin),
+/// then PATH, then `~/.local/bin`. On Windows HOME is usually unset, so the
+/// name carries EXE_SUFFIX and the home comes from the native profile.
 pub fn pen_binary(channel: PenChannel) -> Option<PathBuf> {
-    pen_binary_for(channel, goat2_mesh::pen::impl_selection())
-}
-
-/// [pen_binary] for an explicit selection.
-pub fn pen_binary_for(
-    channel: PenChannel,
-    selection: &goat2_mesh::pen::ImplSelection,
-) -> Option<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let program = resolve_pen_binary(
-        &selection.binary_name(channel),
+        &goat2_mesh::pen::binary_name(channel),
         exe_dir.as_deref(),
         std::env::var_os("PATH"),
         home_dir(),
@@ -40,12 +27,6 @@ fn check_pen(program: &Path) -> std::io::Result<PathBuf> {
             goat2_host_kit::fenced_start::log_refusal("pen", error);
             tracing::warn!(program = %program.display(), %error, "Pen is not used");
         })
-}
-
-/// The Pen executable's file name for a channel and this process's `GOAT_PEN_IMPL`: `goat2-pen`, `goat2-dev-pen` by
-/// default, `goat2-pen-rust`, `goat2-dev-pen-rust` with `rust`, plus `.exe` on Windows.
-pub fn pen_binary_name(channel: PenChannel) -> String {
-    goat2_mesh::pen::impl_selection().binary_name(channel)
 }
 
 /// Whether `path` (following symlinks) is an existing regular file that is executable on Unix.
@@ -97,8 +78,8 @@ pub(super) fn home_dir() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-#[path = "transport_impl_tests.rs"]
-mod impl_tests;
+#[path = "transport_tests.rs"]
+mod tests;
 
 /// Transport opening one authenticated Pen 2 service stream to a mesh member.
 /// Production uses [PenServiceTransport] (the Pen node's `service.dial`, else `goat2-pen pipe`); tests inject an

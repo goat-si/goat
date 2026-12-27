@@ -95,7 +95,7 @@ fn everything() -> (Host, PathBuf) {
     };
     program.write(&node);
     link(&brew.join("bin/node"), &node);
-    let package = brew.join("lib/node_modules/@google/gemini-cli");
+    let package = brew.join("lib/node_modules/@acme/agent-cli");
     file(&package.join("package.json"), "{}");
     file(&package.join("dist/index.js"), "#!/usr/bin/env node\n");
     files(&package.join("node_modules"), 4000, "js");

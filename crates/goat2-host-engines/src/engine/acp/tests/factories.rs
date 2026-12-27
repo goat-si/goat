@@ -847,6 +847,7 @@ fn checked_row_forwards_minimax_usage_to_sink_and_clears_on_sign_out() {
             )
         },
         models: Vec::new(),
+        provider_sources: None,
         catalog_freshness: None,
         catalog_fetched_at: None,
         checked_at: "2026-11-30T00:00:00Z".into(),

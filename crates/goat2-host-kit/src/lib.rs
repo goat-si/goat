@@ -43,9 +43,6 @@ pub mod http_guard;
 pub mod idle_reclaim;
 pub mod inline_marks;
 pub mod keep_awake;
-pub mod keychain_write;
-#[cfg(test)]
-mod keychain_write_tests;
 pub mod lan_switch;
 // The lightweight background model catalog and the Auto ranker Dreaming and text generation share.
 pub mod lightweight_model;

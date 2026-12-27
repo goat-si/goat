@@ -1,5 +1,5 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
-import { parseUrl } from "@goat2/shared/parseUrl";
+import { parseUrl } from "@goat2/client/runtime/shared/parseUrl";
 
 import type { WordLink } from "./word-protocol";
 

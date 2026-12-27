@@ -11,7 +11,7 @@ The packager looked for the release tag as one piece of text inside the binary. 
 `goat2-v0.1.0` into two instructions (8 and 4 bytes), and the linker drops the unused text. Shown on lidge with a
 small program that has the form of `version.rs`: it prints the right version and the text is not found, at opt-level s
 and 3. The longer Nightly tag stays in one piece, and so does the short one on arm64. The compiler writes the same two
-instructions for x86_64-pc-windows-msvc. The failed host itself was already deleted from the runner and could not be run.
+instructions for x86_64-pc-windows-msvc. The failed host itself was not run: the author has no read access to the runner's files.
 
 ## Fix
 
@@ -26,4 +26,11 @@ instructions for x86_64-pc-windows-msvc. The failed host itself was already dele
 A signed release builds Windows in a run that must start on the release commit, so it uses that commit's own check. To
 release `9089167fca00` with this fix, `GOAT2_SIGNPATH_ENABLED` has to be off for that run.
 
-NOT RUN: a release run with this change, Windows, packaging of a real x64 host.
+## Result
+
+Run 52097809198 built and published `9089167fca00` with this check on 2026-12-27. Linux x64 and Windows x64 passed the
+packaging step. The first publish attempt then failed after the release was public: `feeds/host-latest.json` was read
+back within two seconds of being written, and GitHub most likely still answered with the old content. A rerun of the job
+completed it. `publish-release.ts` now reads again for up to 30 s before it gives up.
+
+NOT RUN: a real publish with the longer read-back.

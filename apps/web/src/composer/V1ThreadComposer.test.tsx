@@ -539,9 +539,6 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
       "auto-accept-edits",
       "full-access",
     ]);
-    expect(resolveProviderSupportedRuntimeModes({ providerDriver: "cursorCloud" })).toEqual([
-      "full-access",
-    ]);
     expect(resolveProviderSupportedRuntimeModes({ providerDriver: "claudeCloud" })).toEqual([
       "approval-required",
     ]);
@@ -618,14 +615,6 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(pi.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Full access"]);
     const omo = renderModeDropdown({ runtimeMode: "auto-accept-edits", providerDriver: "omo" });
     expect(omo.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Auto", "Full access"]);
-
-    // cursorCloud in "full-access" -> only Full access
-    const cursorCloud = renderModeDropdown({
-      runtimeMode: "full-access",
-      providerDriver: "cursorCloud",
-    });
-    expect(cursorCloud.triggerText).toBe("Full access");
-    expect(cursorCloud.optionLabels).toEqual(["Full access"]);
 
     // P1 regression guard: when a thread is ALREADY running in "full-access" (or another mode outside
     // the provider's supported list, e.g. forked thread), NEVER disguise it as "Supervised" — display

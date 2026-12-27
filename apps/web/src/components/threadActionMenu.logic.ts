@@ -1,5 +1,4 @@
 import type { ContextMenuItem } from "@goat2/contracts";
-import { threadRuntimeCanArchive } from "@goat2/client/runtime/state/models";
 import type { SnoozePreset } from "@goat2/client/snooze-presets";
 import "../i18n/groups/threadMenu.ts";
 import { webT } from "../i18n/index.ts";
@@ -195,38 +194,6 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-thread",
     "copy-thread-id",
   ].includes(action);
-}
-
-/**
- * The server marks unread against the latest run's completion, and a stopped run never reads as
- * unread, so only a run that finished on its own can be marked unread.
- */
-export function canMarkLatestRunUnread(
-  run: { readonly status: string; readonly completedAt?: string | null } | null | undefined,
-): boolean {
-  return run?.completedAt != null && run.status !== "interrupted" && run.status !== "cancelled";
-}
-
-export function buildBulkMarkUnreadContextMenu<
-  T extends {
-    readonly latestRun?: { readonly status: string; readonly completedAt?: string | null } | null;
-    readonly runtime: Parameters<typeof threadRuntimeCanArchive>[0];
-  },
->(
-  threads: readonly T[],
-): {
-  readonly threads: readonly T[];
-  readonly items: readonly ContextMenuItem<"mark-unread">[];
-} {
-  // Same rule as the single-thread menu: only a settled, completed run can be marked unread.
-  const eligible = threads.filter(
-    (thread) => canMarkLatestRunUnread(thread.latestRun) && threadRuntimeCanArchive(thread.runtime),
-  );
-  return {
-    threads: eligible,
-    items:
-      eligible.length > 0 ? [{ id: "mark-unread", label: webT("threadMenu.markUnreadCount", { count: eligible.length }) }] : [],
-  };
 }
 
 export function buildThreadActionMenuItems(

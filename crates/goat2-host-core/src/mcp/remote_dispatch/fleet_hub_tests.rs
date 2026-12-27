@@ -1,5 +1,5 @@
 //! What the other machine has to say before a Fleet Hub request goes to it.
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::HostFrame;
 use tokio_tungstenite::tungstenite::Message;
 

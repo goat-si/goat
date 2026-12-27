@@ -20,13 +20,13 @@ const local = {
   runtimes: [
     runtime("local", "local", "travel-mac", "codex", "0.177.0", "0.178.0"),
     runtime("local", "local", "travel-mac", "agy", "1.5.32", "1.5.32"),
-    runtime("local", "local", "travel-mac", "cursor", "2026.12.10", "2026.12.15"),
+    runtime("local", "local", "travel-mac", "opencode", "1.0.180", "1.0.200"),
   ],
   autoUpdate: [{
     host: "local",
     state: {
       runtimes: true, servers: true, outcome: "updated", detail: "Antigravity 1.5.31 → 1.5.32", at: "2026-12-16T09:40:00.000Z",
-      needsPerson: "Cursor: Not signed in on that machine: sign in there first (Cursor Agent: agent login), then update it again",
+      needsPerson: "OpenCode: Not signed in on that machine: sign in there first, then update it again",
     },
   }],
 };
@@ -85,7 +85,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.locator('[data-fleet-tab="runtimes"]').click();
     const here = dialog.locator('[data-fleet-machine="local"]');
     await here.locator("[data-fleet-machine-toggle]").click();
-    await expect(here.locator("[data-fleet-auto-update-needs-person]")).toContainText("Waiting for you: Cursor");
+    await expect(here.locator("[data-fleet-auto-update-needs-person]")).toContainText("Waiting for you: OpenCode");
     await expect(here.locator('[data-fleet-auto-update="failed"]')).toHaveCount(0);
     if (shots) await dialog.screenshot({ path: `${shots}/child-hub-proxied-runtimes-${scheme}.png`, animations: "disabled" });
   });

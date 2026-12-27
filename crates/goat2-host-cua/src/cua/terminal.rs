@@ -216,17 +216,6 @@ pub fn terminal_reply_state(value: &Value, status: Option<&str>) -> TerminalRepl
     }
 }
 
-pub fn terminal_error_state(value: &Value) -> TerminalState {
-    if !value.is_object() {
-        return TerminalState::default();
-    }
-    let outer = serde_json::json!({"isError": true, "structuredContent": value});
-    let inner = serde_json::json!({"isError": true, "structuredContent": value.get("data")});
-    terminal_reply_state(&outer, None)
-        .state
-        .merge(terminal_reply_state(&inner, None).state)
-}
-
 pub fn terminal_reason(
     latched: Option<TerminalReason>,
     state: Option<&Value>,

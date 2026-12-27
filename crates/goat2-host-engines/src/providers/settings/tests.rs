@@ -337,8 +337,81 @@ fn opencode_server_settings_validate_without_echoing_values() {
 
     assert!(is_secret_config_key("opencode", SERVER_PASSWORD));
     assert!(is_secret_config_key("antigravity", API_KEY));
+    assert!(is_secret_config_key("aside", ASIDE_API_TOKEN));
+    assert!(!is_secret_config_key("aside", ASIDE_API_URL));
     assert!(!is_secret_config_key("opencode", SERVER_URL));
     assert!(!is_secret_config_key("codex", SERVER_PASSWORD));
+
+    let aside_applied = apply_config(
+        "aside",
+        true,
+        &BTreeMap::new(),
+        &patch(&[
+            (ASIDE_API_TOKEN, Some("aside_tok_12345678")),
+            (ASIDE_API_URL, Some("https://api.aside.com")),
+            (ASIDE_ACCOUNT, Some("u0")),
+            (ASIDE_PROFILE, Some("work")),
+            (ASIDE_HOST, Some("local")),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        aside_applied.get(ASIDE_API_TOKEN).map(String::as_str),
+        Some("aside_tok_12345678")
+    );
+    assert_eq!(
+        aside_applied.get(ASIDE_API_URL).map(String::as_str),
+        Some("https://api.aside.com")
+    );
+    assert!(
+        apply_config(
+            "aside",
+            true,
+            &BTreeMap::new(),
+            &patch(&[(ASIDE_API_URL, Some("https://user:pass@api.aside.com"))]),
+        )
+        .is_err()
+    );
+
+    // planned_target keeps ASIDE_API_TOKEN out of LaunchSpec.env and passes it via server_password.
+    let instance = crate::providers::ProviderInstance {
+        instance_id: "aside".into(),
+        driver: "aside".into(),
+        display_name: None,
+        enabled: true,
+        auto_enabled: Some(true),
+        acp_agent_id: None,
+        own_data_home: false,
+        config: BTreeMap::from([
+            (ASIDE_API_URL.into(), "https://api.aside.com".into()),
+            (ASIDE_ACCOUNT.into(), "u0".into()),
+            (ASIDE_PROFILE.into(), "work".into()),
+            (ASIDE_HOST.into(), "local".into()),
+        ]),
+        secret_config: vec![ASIDE_API_TOKEN.into()],
+        environment: Vec::new(),
+        sign_in_environment: Vec::new(),
+    };
+    let secrets = BTreeMap::from([(
+        format!("{SECRET_CONFIG_PREFIX}{ASIDE_API_TOKEN}"),
+        "aside_tok_secret_123456".into(),
+    )]);
+    let target = crate::providers::launch::planned_target(
+        Path::new("/tmp/homes"),
+        &instance,
+        Some(&secrets),
+    )
+    .unwrap();
+    assert_eq!(
+        target.server_password.as_deref(),
+        Some("aside_tok_secret_123456")
+    );
+    assert_eq!(target.server_url.as_deref(), Some("https://api.aside.com"));
+    let env = &target.launch.as_ref().unwrap().env;
+    assert!(!env.contains_key("ASIDE_API_TOKEN"));
+    assert_eq!(env.get("ASIDE_ACCOUNT").map(String::as_str), Some("u0"));
+    assert_eq!(env.get("ASIDE_PROFILE").map(String::as_str), Some("work"));
+    assert_eq!(env.get("ASIDE_HOST").map(String::as_str), Some("local"));
 
     for valid_url in [
         "http://127.0.0.1:4096",

@@ -27,7 +27,6 @@ impl LiveFleetBackend {
             npm_registry_base_url: DEFAULT_NPM_REGISTRY_BASE_URL.to_string(),
             opencodex_latest_url: DEFAULT_OPENCODEX_LATEST_URL.to_string(),
             agy_manifest_base_url: DEFAULT_AGY_MANIFEST_BASE_URL.to_string(),
-            cursor_install_url: DEFAULT_CURSOR_INSTALL_URL.to_string(),
             remote_peers,
             ssh_config_path,
             host_owner: crate::config::HostOwner::App,
@@ -162,13 +161,6 @@ impl LiveFleetBackend {
         self
     }
 
-    /// Overrides where Cursor's installer script (its latest release) is read (tests only).
-    #[must_use]
-    pub fn with_cursor_install_url(mut self, url: impl Into<String>) -> Self {
-        self.cursor_install_url = url.into();
-        self
-    }
-
     pub(super) fn cached_version(&self, cache_key: &str) -> Option<Option<String>> {
         let guard = self.version_cache.lock().unwrap_or_else(|e| e.into_inner());
         let (ts, val) = guard.get(cache_key)?;
@@ -250,11 +242,6 @@ impl LiveFleetBackend {
                         parse_agy_manifest,
                     )
                 }
-                LatestVersionSource::CursorInstaller => (
-                    format!("runtime:{runtime}"),
-                    self.cursor_install_url.clone(),
-                    parse_cursor_install_script,
-                ),
             };
         if let Some(hit) = self.cached_version(&cache_key) {
             return hit.ok_or(LatestVersionMiss::FeedUnreachable);
@@ -978,10 +965,7 @@ impl LiveFleetBackend {
                     .reason()
                     .to_owned())
             }
-            None if install.runtime == "grok"
-                && !matches!(install.kind, runtime_install::InstallKind::OtherProgram(_))
-                && current.is_some() =>
-            {
+            None if install.runtime == "grok" && current.is_some() => {
                 self.probe_grok_latest_version(target, install, current.as_deref(), login_path)
                     .await
             }
@@ -996,8 +980,7 @@ impl LiveFleetBackend {
             && install.refusal().is_none()
             && !matches!(
                 install.kind,
-                runtime_install::InstallKind::OtherProgram(_)
-                    | runtime_install::InstallKind::OpenCodexDesktop
+                runtime_install::InstallKind::OpenCodexDesktop
                     | runtime_install::InstallKind::OpenCodexLinkChild(_)
             )
             && login_path.is_some()
@@ -1469,13 +1452,7 @@ pub(super) fn install_snapshot_with_details(
     role: &RoleRead,
     version_diagnostic: Option<&str>,
 ) -> RuntimeProbeSnapshot {
-    let other_program = matches!(install.kind, runtime_install::InstallKind::OtherProgram(_));
-    let current = if other_program { None } else { current };
-    let available = if other_program {
-        None
-    } else {
-        latest.as_ref().ok().cloned()
-    };
+    let available = latest.as_ref().ok().cloned();
     let update_avail = runtime_update_available(current.as_deref(), available.as_deref());
     // A machine whose OpenCodex role is unknown may be a Child: no update outside Home-first order.
     let unknown_role = match role {

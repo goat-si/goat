@@ -322,12 +322,15 @@ pub(super) async fn execute_9(
             keep_awake_while_agents_work,
             keep_awake_display,
             artifact_storage_limit_gib,
+            project_server_idle_minutes,
+            project_server_max_per_project,
+            project_server_max_global,
+            project_server_memory_cap_mib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
             public_webhook_base_url,
             direct_mode,
-            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             automatic_update_window,
@@ -511,7 +514,6 @@ pub(super) async fn execute_9(
                         hub_standby_replication,
                         hub_standby_machines,
                         // Labs (Phase 4a-1): a person's setting, read by the host at its next start.
-                        pen_impl,
                         automatic_runtime_updates,
                         automatic_server_updates,
                         automatic_update_window,
@@ -540,6 +542,8 @@ pub(super) async fn execute_9(
                         codex_allow_extra_credits,
                         claude_oauth_usage_checks,
                     );
+                    assign_opt!(project_server_idle_minutes, project_server_max_per_project);
+                    assign_opt!(project_server_max_global, project_server_memory_cap_mib);
                     if let Some(next_dream_model_cfg) = memory_dream_model {
                         s.memory_dream_model = *next_dream_model_cfg;
                         next_dream_model = Some(s.memory_dream_model.clone());

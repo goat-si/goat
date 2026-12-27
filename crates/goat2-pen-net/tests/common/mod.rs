@@ -1,5 +1,5 @@
-//! Shared helpers of the live tests: the Go `goat2-pen` oracle built from this checkout, `relay serve --plain` children
-//! in scratch homes, and a node uplink on them.
+//! Shared helpers of the live tests: this checkout's `goat2-pen-rust relay serve --plain` children in scratch homes, and a
+//! node uplink on them.
 #![allow(dead_code)]
 
 use goat2_pen_net::clock::Cancel;
@@ -10,44 +10,23 @@ use goat2_pen_proto::identity::PenIdentity;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-pub fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// Builds `goat2-pen` from this checkout once per test binary.
-pub fn goat2_pen() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("goat2-pen-p1d{}", std::env::consts::EXE_SUFFIX));
-        let status = Command::new("go")
-            .current_dir(repo_root().join("pen"))
-            .args(["build", "-o", out.to_str().expect("utf8 path"), "."])
-            .status()
-            .expect("invoke go build for goat2-pen");
-        assert!(status.success(), "go build goat2-pen failed");
-        out
-    })
-    .clone()
-}
-
-/// One `goat2-pen relay serve --plain` child in a scratch home, killed on drop.
-pub struct GoRelay {
+/// One `goat2-pen-rust relay serve --plain` child in a scratch home, killed on drop.
+pub struct PenRelay {
     child: Child,
     pub addr: String,
     _home: tempfile::TempDir,
 }
 
-impl GoRelay {
+impl PenRelay {
     pub fn spawn(extra: &[&str]) -> Self {
         let home = tempfile::tempdir().expect("scratch home");
         let mut args = vec!["relay", "serve", "--plain", "--listen", "127.0.0.1:0"];
         args.extend_from_slice(extra);
-        let mut cmd = Command::new(goat2_pen());
+        let mut cmd = Command::new(goat2_pen_testkit::pen_binary());
         // The relay never inherits this process's host identity (AGENTS.md self-hosting rule).
         goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
         cmd.args(&args)
@@ -92,7 +71,7 @@ impl GoRelay {
     }
 }
 
-impl Drop for GoRelay {
+impl Drop for PenRelay {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -101,6 +80,10 @@ impl Drop for GoRelay {
 
 pub fn identity(seed: u8) -> Arc<PenIdentity> {
     Arc::new(PenIdentity::from_seeds([seed; 32], [seed.wrapping_add(100); 32]).expect("identity"))
+}
+
+pub fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// A node uplink running in the background, its state events and its end.

@@ -54,6 +54,8 @@ async fn a_fenced_agent_gets_nothing_done_outside() {
     let caller = caller(&host).await;
     let refused = [
         ("terminal.open", json!({})),
+        ("server.start", json!({ "command": "npm run dev" })),
+        ("server.restart", json!({ "serverId": "srv_1" })),
         ("provider.install", json!({})),
         ("connector.install", json!({})),
         ("environment.settings_update", json!({})),
@@ -104,6 +106,7 @@ async fn a_fenced_agent_gets_nothing_done_outside() {
     ];
     let allowed = [
         ("process.run", json!({ "command": "ls", "host": "local" })),
+        ("server.stop", json!({ "serverId": "srv_1" })),
         ("task.create", json!({ "task": "x" })),
         ("thread.send", json!({ "threadId": "behind" })),
         ("thread.send", json!({ "threadId": "fenced" })),

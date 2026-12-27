@@ -131,11 +131,6 @@ impl ArchiveTeardownScheduler {
         self.wake.notify_waiters();
     }
 
-    /// True once [`Self::shutdown`] has been requested.
-    pub fn is_shutdown(&self) -> bool {
-        self.shutdown.is_cancelled()
-    }
-
     /// Schedules teardown for `target_id` at `now + grace`.
     ///
     /// Repeated archive calls for an already-pending `target_id` are deduplicated (preserving the

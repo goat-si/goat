@@ -11,16 +11,16 @@
 //! goat2-host-core's modules, and `core` and `mcp` add the moved modules to goat2-host-core's own.
 
 pub(crate) use goat2_host_core::{
-    api, assets, auth, channels, checkpoint, device, diagnostics, files, forge, grants,
-    html_render, mcp_servers, memory, pen_links, projects, providers, secrets, skills, ssh,
-    ssh_connect, thread_actions, util, vcs_refs, ws,
+    api, assets, auth, channels, checkpoint, device, diagnostics, engine, files, forge, grants,
+    html_render, mcp_servers, memory, opencodex_child_sync, pen_links, projects, providers,
+    secrets, skills, ssh, ssh_connect, store, terminal, thread_actions, util, vcs_refs, ws,
 };
 
 // Paths the moved tests and mcp::extra_dispatch::test_support name.
-#[cfg(test)]
-pub(crate) use goat2_host_core::{control_plane, gate_log, http_guard, pressure, push, terminal};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use goat2_host_core::{engine, stall, store};
+pub(crate) use goat2_host_core::stall;
+#[cfg(test)]
+pub(crate) use goat2_host_core::{control_plane, gate_log, http_guard, pressure, push, service};
 
 pub mod appearance {
     pub use goat2_host_core::appearance::*;
@@ -63,6 +63,8 @@ pub(crate) mod bot {
         mod tests;
     }
 
+    #[cfg(test)]
+    mod pool_6312_tests;
     #[cfg(test)]
     mod tools_cancel_tests;
     #[cfg(test)]

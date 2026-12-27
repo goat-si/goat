@@ -412,100 +412,35 @@ async fn a_data_dir_volume_problem_is_logged_once_and_shown_in_every_snapshot() 
 }
 
 #[tokio::test]
-async fn a_pen_node_problem_is_logged_once_shown_and_cleared() {
+async fn a_pen_problem_is_logged_once_shown_and_cleared() {
     let dir = tempfile::tempdir().unwrap();
     seed_data_dir(dir.path());
     let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "env".into()).unwrap();
-    let problem = PenNodeProblem {
-        kind: "no_service_dial".into(),
-        running_version: None,
-        bundled_version: "pen 0.1.0-nightly.20261207.5".into(),
-        action: "restarting it onto the bundled goat2-pen".into(),
+    let snapshot =
+        || diagnostics.collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None);
+    let value = serde_json::to_value(snapshot().await).unwrap();
+    assert!(value.get("pen").is_none());
+
+    let missing = PenProblem {
+        binary: None,
+        problem: "goat2-pen-rust not found".into(),
     };
-    diagnostics.report_pen_node(Some(problem.clone()));
-    diagnostics.report_pen_node(Some(problem.clone()));
-    let snap = diagnostics
-        .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
-        .await;
-    assert_eq!(snap.pen_node.as_ref(), Some(&problem));
-    let logged = snap
-        .recent_logs
-        .iter()
-        .filter(|e| e.category == "pen_node")
-        .count();
-    assert_eq!(logged, 1);
-    assert_eq!(
-        serde_json::to_value(&snap).unwrap()["penNode"]["kind"],
-        "no_service_dial"
-    );
-    diagnostics.report_pen_node(None);
-    let snap = diagnostics
-        .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
-        .await;
-    assert!(snap.pen_node.is_none());
-}
-
-#[tokio::test]
-async fn the_pen_impl_report_is_absent_by_default_logged_once_and_shown() {
-    assert_eq!(PenImplReport::of("go", None, None, None), None);
-    let dir = tempfile::tempdir().unwrap();
-    seed_data_dir(dir.path());
-    let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "env".into()).unwrap();
-    diagnostics.report_pen_impl(PenImplReport::of("go", None, None, None));
-    let snap = diagnostics
-        .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
-        .await;
-    assert!(snap.pen_impl.is_none());
-    assert!(
-        serde_json::to_value(&snap)
-            .unwrap()
-            .get("penImpl")
-            .is_none()
-    );
-
-    let missing = PenImplReport::of(
-        "rust",
-        None,
-        None,
-        Some("pen impl rust requested, goat2-pen-rust not found".into()),
-    );
-    diagnostics.report_pen_impl(missing.clone());
-    diagnostics.report_pen_impl(missing.clone());
-    let snap = diagnostics
-        .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
-        .await;
-    assert_eq!(snap.pen_impl, missing);
+    diagnostics.report_pen(Some(missing.clone()));
+    diagnostics.report_pen(Some(missing.clone()));
+    let snap = snapshot().await;
+    assert_eq!(snap.pen, Some(missing));
     let logged: Vec<_> = snap
         .recent_logs
         .iter()
-        .filter(|e| e.category == "pen_impl")
+        .filter(|e| e.category == "pen")
         .collect();
     assert_eq!(logged.len(), 1);
-    assert_eq!(
-        logged[0].message,
-        "pen impl rust requested, goat2-pen-rust not found"
-    );
+    assert_eq!(logged[0].message, "goat2-pen-rust not found");
     let value = serde_json::to_value(&snap).unwrap();
-    assert_eq!(value["penImpl"]["selected"], "rust");
-    assert_eq!(
-        value["penImpl"]["problem"],
-        "pen impl rust requested, goat2-pen-rust not found"
-    );
+    assert_eq!(value["pen"]["problem"], "goat2-pen-rust not found");
 
-    let ignored = PenImplReport::of(
-        "go",
-        Some("Rust"),
-        Some(std::path::Path::new("/b/goat2-pen")),
-        None,
-    );
-    diagnostics.report_pen_impl(ignored.clone());
-    let snap = diagnostics
-        .collect_snapshot(HostDiagnosticsOptions::default(), None, None, None, None)
-        .await;
-    assert_eq!(snap.pen_impl, ignored);
-    assert!(snap.recent_logs.iter().any(|e| e.category == "pen_impl"
-        && e.message
-            == "GOAT_PEN_IMPL=\"Rust\" is neither go nor rust; the host runs Go goat2-pen"));
+    diagnostics.report_pen(None);
+    assert!(snapshot().await.pen.is_none());
 }
 
 /// The report reads one from an older host, writes the newer fields by their wire names, and leaves

@@ -435,6 +435,14 @@ describe("@goat2/usage-model ledger helpers", () => {
     expect(ledgerProviderToDriver("grok")).toBe("grok");
   });
 
+  it("labels retired providers in usage history", () => {
+    const bucket = { ...emptyBucket("week7d"), byProvider: [
+      { provider: "cursor" as const, aggregate: makeAgg({ totalTokens: 20 }) },
+      { provider: "gemini" as const, aggregate: makeAgg({ totalTokens: 10 }) },
+    ] };
+    expect(aggregateLedgerBucket({ bucket }).providers.map(({ label }) => label)).toEqual(["Cursor", "Gemini CLI"]);
+  });
+
   it("aggregates a ledger bucket, matches live cards, and filters hidden providers consistently", () => {
     const snap = sampleSnapshot();
     const cards = {

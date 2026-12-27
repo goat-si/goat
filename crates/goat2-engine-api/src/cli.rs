@@ -97,45 +97,6 @@ pub fn node_startup_cause(stderr: &str) -> Option<String> {
     })
 }
 
-/// Cursor prints a branded banner or a date and build hash. A plain
-/// semver (including that of the unified Grok agent) is ambiguous.
-pub fn is_cursor_version(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("grok") || lower.contains("[unified]") {
-        return false;
-    }
-    let line = lower
-        .lines()
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-        .unwrap_or_default();
-    if ["cursor-agent ", "cursor agent ", "cursor cli ", "cursor "]
-        .iter()
-        .any(|prefix| {
-            line.strip_prefix(prefix).is_some_and(|v| {
-                v.trim_start_matches('v')
-                    .starts_with(|c: char| c.is_ascii_digit())
-            })
-        })
-    {
-        return true;
-    }
-    let Some((date, hash)) = line.split_once('-') else {
-        return false;
-    };
-    date.len() == 10
-        && date.starts_with("20")
-        && date.bytes().enumerate().all(|(i, b)| {
-            if i == 4 || i == 7 {
-                b == b'.'
-            } else {
-                b.is_ascii_digit()
-            }
-        })
-        && (3..=40).contains(&hash.len())
-        && hash.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,22 +138,6 @@ mod tests {
             "Node.js v26.1.0",
         ] {
             assert_eq!(node_startup_cause(input), None);
-        }
-    }
-
-    #[test]
-    fn ambiguous_agent_requires_cursor_evidence() {
-        assert!(is_cursor_version("2026.12.04-abc1234"));
-        assert!(is_cursor_version("Cursor Agent v1.0.0"));
-        for banner in [
-            "Grok 2.0",
-            "Cursor Agent 1 [unified]",
-            "Other 2",
-            "1.0.104",
-            "",
-            "cursor fake",
-        ] {
-            assert!(!is_cursor_version(banner));
         }
     }
 

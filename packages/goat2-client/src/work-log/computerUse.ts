@@ -27,28 +27,6 @@ export interface ComputerUseAppRef {
   readonly pid?: number;
 }
 
-/**
- * The catalog entry a call's app is, matched by bundle id, then by name (case-insensitive); a pid
- * alone matches nothing, since the catalog does not carry pids. Null when nothing matches, so
- * the row keeps its generic icon.
- */
-export function computerUseCatalogApp<App extends { readonly id: string; readonly name: string }>(
-  ref: ComputerUseAppRef | null,
-  catalog: ReadonlyArray<App>,
-): App | null {
-  if (ref === null) return null;
-  if (ref.bundleId !== undefined) {
-    const id = ref.bundleId.toLowerCase();
-    const byId = catalog.find((app) => app.id.toLowerCase() === id);
-    if (byId !== undefined) return byId;
-  }
-  if (ref.name !== undefined) {
-    const name = ref.name.toLowerCase();
-    return catalog.find((app) => app.name.toLowerCase() === name) ?? null;
-  }
-  return null;
-}
-
 const APP_ID_PATTERN = /^[A-Za-z0-9._-]+$/u;
 
 /**

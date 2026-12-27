@@ -25,7 +25,6 @@ import type { KeybindingCommand, ProjectScript, ResolvedKeybindingsConfig } from
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
 import type { HostClient } from "../host/client.ts";
 import { isElectron } from "../electronEnv";
 import { resolveChatShortcutCommand } from "../keybindings";
@@ -159,10 +158,6 @@ async function runNow(registry: ThreadTerminals, input: Parameters<typeof runPro
   }
   return null;
 }
-
-/** The keybindings v1 reads script shortcuts from (ChatView.tsx:1662-1664 scriptKeybindings): GOAT 2 has no keybindings
- * config yet, so v1's defaults (no script bindings) until one lands. */
-export const scriptKeybindings: ResolvedKeybindingsConfig = DEFAULT_RESOLVED_KEYBINDINGS;
 
 /** The script a key event runs (v1 useChatShortcuts resolveChatShortcutCommand + ChatView fallback), or null. */
 export function projectScriptForShortcut(

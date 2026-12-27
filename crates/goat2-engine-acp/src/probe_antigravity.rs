@@ -770,6 +770,7 @@ fn check_provider(
             ServerProviderState::Disabled
         },
         auth: auth.clone(),
+        provider_sources: None,
         models: Vec::new(),
         catalog_freshness: None,
         catalog_fetched_at: None,

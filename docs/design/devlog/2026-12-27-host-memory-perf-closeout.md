@@ -37,7 +37,9 @@ Read in the code at the baseline:
    One more case comes from the measurement below: when more than 8 texts and more than one in 20 must be replaced, a
    rebuild costs less, because the secure delete takes each old text out of the terms in place.
    Another writer, a full disk or any other error that does not show damage never rebuilds: a rebuild deletes the
-   database file, also under that writer. When another writer holds the index, the refresh runs again after 1, 5 and 30 s.
+   database file, also under that writer. The same holds for the health check and for an index that was locked while the
+   host opened it: the refresh opens it again. After an outside edit, a refresh that finds the index locked runs again
+   after 1, 5 and 30 s, until a later edit or a shutdown.
 3. **Integrity check on every refresh.** It costs about 20 ms per MB of text and writes nothing. Without it, a damaged
    term index with intact rows would stay until someone presses Rebuild, which the old code repaired by accident.
 
@@ -102,7 +104,13 @@ The two idle tests failed on the old code with the numbers in the table (paused 
 Final review (gpt-6.1-terra xhigh, 1c3e740c8d): 0 P0, 0 P1, 3 P2. All three are fixed: a locked index was rebuilt, one
 sign-in held back the wake of every connection, and a bad compressed card came back on every new connection. The four
 tests for them (`refresh_tests.rs` two, `managed_slack_tests.rs`, `remote_links_tests.rs`) fail without the fixes.
-No second review ran after these fixes.
+
+Second review of those fixes (gpt-6.1-terra xhigh, d9eb0d9a01): PASS, 0 P0, 0 P1, 3 P2, 1 P3. The P2 are fixed: a lock that
+met the health check or the opening still led to a rebuild, the retries overlapped and outlived a shutdown, and a compressed
+card that is no JSON was skipped. Their tests fail without the fixes. A retry still runs while memory is turned off, like
+the first refresh after an outside edit, so the index is right when it is turned on again. The P3 stays: a wake for one
+connection can repeat the acknowledgement of another sign-in in progress. The base did the same every 2 s, and the
+acknowledgement is idempotent.
 
 Gates after merging `origin/goat2` 3a8c929841: `cargo test` for the 7 changed crates (2,787 passed, 0 failed, 7 ignored),
 `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `check-layers.py --manifests`,

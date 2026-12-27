@@ -6,7 +6,6 @@ import {
 } from "@goat2/contracts";
 import { acpRegistryClient } from "~/lib/providers/acp-registry/client.ts";
 import { makeProviderClientRegistry } from "~/lib/providers/core/client.ts";
-import { cursorClient, cursorCloudClient } from "~/lib/providers/cursor/client.ts";
 import { devinCloudClient } from "~/lib/providers/devin-cloud/client.ts";
 import { claudeCloudClient } from "~/lib/providers/claude-cloud/client.ts";
 import { fxClient } from "~/lib/providers/fx/client.ts";
@@ -30,8 +29,6 @@ export const providerClients = makeProviderClientRegistry([
     acpRegistryAgentIds: ["claude-acp"],
     settingsSchema: ClaudeSettings,
   },
-  cursorClient,
-  cursorCloudClient,
   claudeCloudClient,
   grokClient,
   fxClient,

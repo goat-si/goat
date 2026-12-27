@@ -8,10 +8,6 @@
     <string name="usage_limits_percent_left">%1$d%% restante</string>
     <string name="usage_limits_pool_unreadable">GOAT no puede leer este grupo, así que sus cuentas y límites están ocultos. %1$s</string>
     <string name="usage_limits_no_accounts">No se informaron cuentas.</string>
-    <string name="usage_limits_cursor_keychain_desc">Requiere acceso a tu inicio de sesión de Cursor en el Llavero de macOS.</string>
-    <string name="usage_limits_cursor_enabling">Activando…</string>
-    <string name="usage_limits_cursor_enable">Activar</string>
-    <string name="usage_limits_cursor_enable_on">Activar en %1$s</string>
     <string name="usage_limits_manage_usage">Gestionar uso</string>
     <string name="usage_limits_last_known">Últimos límites conocidos</string>
     <string name="usage_limits_release_unknown">Hora de liberación desconocida</string>

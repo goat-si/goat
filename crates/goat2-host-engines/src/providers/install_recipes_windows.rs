@@ -38,7 +38,6 @@ pub struct WindowsRecipe {
     pub driver: &'static str,
     pub display_name: &'static str,
     pub binary: &'static str,
-    pub aliases: &'static [&'static str],
     pub method: WindowsMethod,
     pub self_updating: bool,
 }
@@ -50,7 +49,6 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         driver: "codex",
         display_name: "Codex",
         binary: "codex",
-        aliases: &[],
         method: WindowsMethod::Npm {
             package: "@openai/codex",
             extra_args: &[],
@@ -61,7 +59,6 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         driver: "claudeAgent",
         display_name: "Claude Code",
         binary: "claude",
-        aliases: &[],
         method: WindowsMethod::VendorPowerShell {
             url: "https://claude.ai/install.ps1",
             allowed_hosts: &["claude.ai", "downloads.claude.ai", "storage.googleapis.com"],
@@ -72,7 +69,6 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         driver: "antigravity",
         display_name: "Antigravity",
         binary: "agy",
-        aliases: &[],
         method: WindowsMethod::VendorPowerShell {
             url: "https://antigravity.google/cli/install.ps1",
             allowed_hosts: &[
@@ -84,21 +80,9 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         self_updating: true,
     },
     WindowsRecipe {
-        driver: "cursor",
-        display_name: "Cursor",
-        binary: "agent",
-        aliases: &["cursor-agent"],
-        method: WindowsMethod::VendorPowerShell {
-            url: "https://cursor.com/install?win32=true",
-            allowed_hosts: &["cursor.com", "www.cursor.com", "downloads.cursor.com"],
-        },
-        self_updating: false,
-    },
-    WindowsRecipe {
         driver: "opencode",
         display_name: "OpenCode",
         binary: "opencode",
-        aliases: &[],
         method: WindowsMethod::Npm {
             package: "opencode-ai",
             extra_args: &[],
@@ -109,7 +93,6 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         driver: "grok",
         display_name: "Grok",
         binary: "grok",
-        aliases: &[],
         method: WindowsMethod::VendorPowerShell {
             url: "https://x.ai/cli/install.ps1",
             allowed_hosts: &["x.ai", "downloads.x.ai", "releases.x.ai"],
@@ -120,7 +103,6 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         driver: "pi",
         display_name: "Pi",
         binary: "pi",
-        aliases: &[],
         method: WindowsMethod::Npm {
             package: "@earendil-works/pi-coding-agent",
             extra_args: &[],
@@ -131,7 +113,6 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         driver: "omo",
         display_name: "OmO",
         binary: "omo",
-        aliases: &[],
         method: WindowsMethod::VendorPowerShell {
             url: "https://get.omo.dev/install.ps1",
             allowed_hosts: &["get.omo.dev"],
@@ -142,7 +123,6 @@ pub const WINDOWS_RECIPES: &[WindowsRecipe] = &[
         driver: "muse",
         display_name: "Muse Code",
         binary: "muse",
-        aliases: &[],
         method: WindowsMethod::VendorPowerShell {
             url: "https://dev.meta.ai/install.ps1",
             allowed_hosts: &["dev.meta.ai", "api.meta.ai", "meta.ai"],
@@ -401,7 +381,6 @@ pub fn windows_search_dirs(
                 .join("Codex")
                 .join("bin"),
         );
-        push_unique(local.join("cursor-agent"));
         push_unique(local.join("Programs").join("muse"));
     }
     let var = |name: &str| match name {
@@ -416,27 +395,20 @@ pub fn windows_search_dirs(
 }
 
 /// Find a Windows executable/launcher (`.exe`, `.cmd`, `.bat` precedence) in `dirs`.
-pub fn windows_find_installed(
-    driver: &str,
-    binary: &str,
-    aliases: &[&str],
-    dirs: &[PathBuf],
-) -> Option<PathBuf> {
-    installed_files(binary, aliases, dirs)
+pub fn windows_find_installed(driver: &str, binary: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    installed_files(binary, dirs)
         .find(|p| crate::providers::binary_identity::matches_driver_identity(driver, p))
 }
 
 pub(super) fn installed_files<'a>(
     binary: &'a str,
-    aliases: &'a [&'a str],
     dirs: &'a [PathBuf],
 ) -> impl Iterator<Item = PathBuf> + 'a {
     const EXTS: &[&str] = &[".exe", ".cmd", ".bat"];
-    std::iter::once(binary)
-        .chain(aliases.iter().copied())
-        .flat_map(move |name| {
-            dirs.iter()
-                .flat_map(move |dir| EXTS.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
+    dirs.iter()
+        .flat_map(move |dir| {
+            EXTS.iter()
+                .map(move |ext| dir.join(format!("{binary}{ext}")))
         })
         .filter(|p| p.is_file())
 }
@@ -706,7 +678,6 @@ mod tests {
             "codex",
             "claudeAgent",
             "antigravity",
-            "cursor",
             "opencode",
             "grok",
             "pi",
@@ -830,13 +801,13 @@ mod tests {
 
         let dirs = windows_search_dirs(None, Some(&profile), Some(&local), Some(&roaming));
         assert_eq!(
-            windows_find_installed("claudeAgent", "claude", &[], &dirs),
+            windows_find_installed("claudeAgent", "claude", &dirs),
             Some(cmd_path)
         );
         let exe_path = claude_dir.join("claude.exe");
         std::fs::write(&exe_path, b"MZ").unwrap();
         assert_eq!(
-            windows_find_installed("claudeAgent", "claude", &[], &dirs),
+            windows_find_installed("claudeAgent", "claude", &dirs),
             Some(exe_path)
         );
     }

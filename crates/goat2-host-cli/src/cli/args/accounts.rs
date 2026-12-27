@@ -35,7 +35,8 @@ pub enum ProviderCommand {
     },
     Add {
         driver: String,
-        alias: String,
+        /// None: the account is called what its sign-in says it is.
+        alias: Option<String>,
         login: bool,
         host: Option<String>,
     },
@@ -96,18 +97,19 @@ const TOPICS: [Topic; 15] = [
     Topic {
         name: "list",
         usage: "provider list [--all-hosts] [--host <host>]",
-        text: "Shows each account: its slot number and alias, the default of its provider, whether it is open, closed or
-cooling down with the reason and the end time, five-hour and weekly usage, and Codex credits.
+        text: "Shows each account: its slot number and name, the default of its provider, whether it is open, closed or
+cooling down with the reason and the end time, five-hour and weekly usage, and Codex credits. The name is the alias
+you gave it, else what its sign-in says it is.
 
   --all-hosts                   One list per machine. A machine that does not answer shows its reason.",
         host: true,
     },
     Topic {
         name: "add",
-        usage: "provider add <driver> --alias <name> [--login] [--host <host>]",
+        usage: "provider add <driver> [--alias <name>] [--login] [--host <host>]",
         text: "Adds another account of a provider (codex, claudeAgent, antigravity, grok or cursor).
 
-  --alias <name>                What to call the account.
+  --alias <name>                What to call the account. Without it, GOAT names it after its sign-in.
   --login                       Sign it in right away.",
         host: true,
     },
@@ -391,10 +393,10 @@ pub(super) fn parse_provider_accounts(
         "add" => {
             let read = Words::read("add", args, json, &["--alias"], &["--login"])?;
             let [driver] = read.exactly()?;
-            let alias = read.value("--alias").ok_or_else(|| read.wrong())?;
+            let alias = read.value("--alias").map(|name| account_name(name, json));
             ProviderCommand::Add {
                 driver,
-                alias: account_name(alias, json)?,
+                alias: alias.transpose()?,
                 login: read.has("--login"),
                 host: read.host(),
             }

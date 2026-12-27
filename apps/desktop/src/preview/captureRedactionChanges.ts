@@ -86,6 +86,7 @@ export interface CaptureChanges {
   readonly valueIsNoted: (el: Element) => boolean;
   /** A field's selection moved, as it does when a script sets a value. */
   readonly onSelection: (event: Event) => void;
+  readonly sharesOpaqueOrigin: () => boolean;
   /** Where the visual viewport is, while the page is pinch zoomed. */
   readonly pinchZoom: () => { readonly pinch: PinchZoom } | undefined;
   /** Whether anything in this frame is masked, rendered or not: only then does it matter that the page moved. */
@@ -486,6 +487,11 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
       // For a field in a shadow root the browser names only the document.
       const unnamed = event.target === document && [...empties.keys()].some((el) => el.getRootNode() !== document);
       if (unnamed || event.composedPath().some((node) => empties.has(node as Element))) hidden = true;
+    },
+    // Equal serialized "null" origins alone cannot prove document access.
+    sharesOpaqueOrigin: () => {
+      if (globalThis.origin !== "null") return false;
+      try { return !!globalThis.top?.document && !!globalThis.parent.document; } catch { return false; }
     },
     pinchZoom: () => {
       const view = typeof visualViewport === "undefined" ? null : visualViewport;

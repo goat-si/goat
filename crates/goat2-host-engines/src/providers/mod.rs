@@ -74,6 +74,23 @@ fn sanitize_probe(mut probe: ProviderProbeResult) -> ProviderProbeResult {
     probe.auth.endpoint = trim_non_empty_opt(probe.auth.endpoint);
     probe.auth.plan_tier = trim_non_empty_opt(probe.auth.plan_tier);
     probe.catalog_fetched_at = trim_non_empty_opt(probe.catalog_fetched_at);
+    if let Some(sources) = probe.provider_sources.take() {
+        let cleaned: Vec<goat2_contracts::ProviderModelSource> = sources
+            .into_iter()
+            .filter_map(|mut source| {
+                let id = source.id.trim().to_owned();
+                if id.is_empty() {
+                    return None;
+                }
+                let label = source.label.trim().to_owned();
+                source.id = id.clone();
+                source.label = if label.is_empty() { id } else { label };
+                source.status = trim_non_empty_opt(source.status.take());
+                Some(source)
+            })
+            .collect();
+        probe.provider_sources = (!cleaned.is_empty()).then_some(cleaned);
+    }
     for model in &mut probe.models {
         model.short_name = trim_non_empty_opt(model.short_name.take());
         model.sub_provider = trim_non_empty_opt(model.sub_provider.take());
@@ -153,6 +170,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 pub mod account_edit;
 pub mod account_health;
 pub mod account_moves;
+mod account_name;
 mod account_select;
 pub mod account_start;
 mod auth;
@@ -379,6 +397,8 @@ const NOT_INSTALLED: &str = "Not installed on this machine.";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderRefusal {
     NotFound(String),
+    /// A new instance was asked for and its id is taken.
+    Exists(String),
     DriverUnavailable(String),
     /// The driver does not offer this (EngineError::Unsupported).
     NotAvailable(String),
@@ -711,7 +731,7 @@ impl Providers {
     }
 
     /// Attach the host's sign-in environment store to every registered built-in engine factory so
-    /// credential sign-in methods (Claude `setup-token`/`api-key`, Cursor `api-key`, etc.) can
+    /// credential sign-in methods (Claude `setup-token`/`api-key`, etc.) can
     /// persist verified tokens into `provider-secrets.json` and remove them on sign-out.
     pub fn set_sign_in_environment_store(
         &self,
@@ -746,6 +766,9 @@ impl Providers {
     /// command's engine.
     fn factory_of(&self, instance: &ProviderInstance) -> Option<Arc<dyn EngineFactory>> {
         if instance.driver == ACP_REGISTRY {
+            if retired::retired(ACP_REGISTRY, instance.acp_agent_id.as_deref()).is_some() {
+                return None;
+            }
             return self.registry.get()?.factory_for_instance(instance);
         }
         self.factories.get(&instance.driver).cloned()
@@ -942,6 +965,8 @@ impl Providers {
         }
     }
 }
+
+mod retired;
 
 pub mod policy;
 pub use policy::{

@@ -139,6 +139,28 @@ fn cursor_and_grok_accounts_are_blocked_and_an_xai_key_is_not() {
 }
 
 #[test]
+fn a_retired_cursor_account_stays_blocked_even_with_an_attested_gemini_key() {
+    for gemini_key in [
+        GeminiKeyUse::Present {
+            readable: true,
+            attested: true,
+        },
+        GeminiKeyUse::Present {
+            readable: true,
+            attested: false,
+        },
+        GeminiKeyUse::NotRuledOut,
+    ] {
+        let mut s = subject("cursor", Some("api-key"), None);
+        s.gemini_key = gemini_key;
+        let c = classify(&s);
+        assert_eq!(c.policy, Policy::FreeGeminiBlocked, "{gemini_key:?}");
+        assert_eq!(c.reason, Some(reason::UNVERIFIED_PROVIDER_TRAINING_POLICY));
+        assert!(!c.can_attest_paid_gemini_key && !c.paid_gemini_key_attested);
+    }
+}
+
+#[test]
 fn only_named_plans_are_commercial() {
     for (driver, kind, plan) in [
         ("codex", "apiKey", None),

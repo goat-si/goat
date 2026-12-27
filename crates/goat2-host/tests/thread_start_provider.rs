@@ -119,6 +119,7 @@ async fn world() -> World {
         display_name: Some("Off".into()),
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await

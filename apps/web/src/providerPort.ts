@@ -75,6 +75,7 @@ export interface Goat2ProviderEntry {
   readonly instanceId: string;
   readonly driver: string;
   readonly displayName?: string;
+  readonly accountName?: string;
   readonly enabled: boolean;
   readonly acpAgentId?: string;
   readonly badgeLabel?: string;
@@ -130,6 +131,7 @@ export function toServerProvider(entry: Goat2ProviderEntry): ServerProviderType 
   const { probe } = entry;
   const dropped: string[] = [];
   const displayName = sanitizeOptionalString(entry.displayName, "displayName", dropped);
+  const accountName = sanitizeOptionalString(entry.accountName, "accountName", dropped);
   const badgeLabel = sanitizeOptionalString(entry.badgeLabel, "badgeLabel", dropped);
   const catalogDigest = sanitizeOptionalString(entry.catalogDigest, "catalogDigest", dropped);
   const version = sanitizeNullableString(probe.version, "version", dropped);
@@ -158,6 +160,7 @@ export function toServerProvider(entry: Goat2ProviderEntry): ServerProviderType 
     instanceId: entry.instanceId,
     driver: entry.driver,
     ...(displayName !== undefined ? { displayName } : {}),
+    ...(accountName !== undefined ? { accountName } : {}),
     ...(badgeLabel !== undefined ? { badgeLabel } : {}),
     ...(setup !== undefined ? { setup } : {}),
     enabled: entry.enabled,
@@ -349,15 +352,15 @@ export const goat2ProvidersAtom: Atom.Atom<ReadonlyArray<ServerProviderType> | n
  * Drivers v1 lists (providerDriverMeta.ts) that the host does not report. The host lists only drivers built into it
  * (lane E providers module); v1 would show such a slot as "Waiting for the server" forever, so each shows switched off
  * with the reason. Host-reported entries always win.
- *  - v1's cloud defaults (Claude Cloud, Cursor Cloud, Devin Cloud) follow their local sibling (contracts settings.ts
+ *  - v1's cloud defaults (Claude Cloud and Devin Cloud) follow their local sibling (contracts settings.ts
  *    CLOUD_SIBLING_DRIVERS); GOAT 2 runs cloud providers in a later part (PRD part2/providers).
  *  - The eleven local kinds with a default instance (ACP registry agents appear only once added) arrive as their drivers
  *    merge into the host.
  */
-export const GOAT2_CLOUD_DRIVERS = ["claudeCloud", "cursorCloud", "devinCloud"] as const;
+export const GOAT2_CLOUD_DRIVERS = ["claudeCloud", "devinCloud"] as const;
 export const GOAT2_LOCAL_DRIVERS: Readonly<Record<string, string>> = {
   codex: "Codex", claudeAgent: "Claude", grok: "Grok", fx: "fx", antigravity: "Antigravity", opencode: "OpenCode",
-  cursor: "Cursor", muse: "Muse", pi: "Pi", omo: "OmO", mhc: "mhc",
+  muse: "Muse", pi: "Pi", omo: "OmO", mhc: "mhc",
 };
 export function unservedPlaceholders(entries: ReadonlyArray<Goat2ProviderEntry>, checkedAt: string): Goat2ProviderEntry[] {
   const missing = (driver: string) => !entries.some((e) => e.driver === driver);
@@ -385,6 +388,11 @@ export function withHostInstances(settings: ServerSettings, entries: ReadonlyArr
   type Instance = ServerSettings["providerInstances"][keyof ServerSettings["providerInstances"]];
   const previous = settings.providerInstances as Record<string, Instance>;
   const instances: Record<string, Instance> = {};
+  for (const [id, instance] of Object.entries(previous)) {
+    const config = instance.config as { agentId?: unknown } | undefined;
+    if (["cursor", "cursorCloud", "gemini", "gemini-cli", "geminiCli"].includes(instance.driver)
+      || (instance.driver === "acpRegistry" && config?.agentId === "gemini")) instances[id] = instance;
+  }
   for (const entry of entries) {
     const existing = previous[entry.instanceId];
     const { displayName: _name, config: oldConfig, ...kept } = (existing ?? {}) as Instance & { displayName?: string; config?: unknown };

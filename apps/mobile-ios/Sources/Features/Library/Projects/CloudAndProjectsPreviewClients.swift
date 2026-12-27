@@ -91,11 +91,11 @@ public actor PreviewCloudRunClient: CloudRunClient {
         CloudRunProjectionInput(
             id: "thr-running",
             providerThreadID: "pt-running",
-            driver: "cursorCloud",
+            driver: "claudeCloud",
             runs: [
                 CloudRunRecord(id: "run-running", ordinal: 1, status: .running, requestedAtMs: 1_000, startedAtMs: 1_500, userText: "keep going"),
             ],
-            task: CloudProviderTask(taskId: "task-running", acceptedAppRunId: "run-running", status: .running, progress: "40%", taskUrl: "https://cursor.com/task/running"),
+            task: CloudProviderTask(taskId: "task-running", acceptedAppRunId: "run-running", status: .running, progress: "40%", taskUrl: "https://claude.ai/task/running"),
             retryAllowedByProvider: true
         ),
         CloudRunProjectionInput(

@@ -8,10 +8,6 @@
     <string name="usage_limits_percent_left">%1$d%% restant</string>
     <string name="usage_limits_pool_unreadable">GOAT ne peut pas lire ce pool, ses comptes et limites sont donc masqués. %1$s</string>
     <string name="usage_limits_no_accounts">Aucun compte signalé.</string>
-    <string name="usage_limits_cursor_keychain_desc">Nécessite l\'accès à votre connexion Cursor dans le trousseau macOS.</string>
-    <string name="usage_limits_cursor_enabling">Activation…</string>
-    <string name="usage_limits_cursor_enable">Activer</string>
-    <string name="usage_limits_cursor_enable_on">Activer sur %1$s</string>
     <string name="usage_limits_manage_usage">Gérer l\'utilisation</string>
     <string name="usage_limits_last_known">Dernières limites connues</string>
     <string name="usage_limits_release_unknown">Heure de libération inconnue</string>

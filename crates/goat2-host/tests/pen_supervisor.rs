@@ -1,8 +1,5 @@
-//! The supervisor under `GOAT_PEN_IMPL` (Phase 0 blueprint `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`,
-//! "Supervisor and service loop when rust is selected" and "On the default path"), through goat2-host's public API.
-//! One test per precedence row (row 1, no Rust executable, is goat2-host-mesh's `impl_start` and is tested there), and
-//! the default path's version-independent `impl.yield` rollback. The fakes count every probe they answer, and each
-//! "nothing was spawned" assertion waits for several probe rounds instead of a fixed sleep.
+//! What the supervisor does with each answer of the Pen node's socket, through goat2-host's public API. The fakes count every
+//! probe they answer, and each "nothing was spawned" assertion waits for several probe rounds instead of a fixed sleep.
 
 use std::future::Future;
 use std::path::Path;
@@ -17,7 +14,7 @@ use goat2_host::pen_supervisor::{
 };
 use goat2_host_mesh::pen_node::Report;
 use goat2_host_testkit as _;
-use goat2_mesh::pen::{IMPL_MISMATCH_GO, PenChannel, PenImpl, rust_daemon_reported};
+use goat2_mesh::pen::{LEGACY_GO_DAEMON, PenChannel};
 use tokio::sync::watch;
 
 /// A node as the probe sees it: what `identify` answers now, what `impl.yield` does, and every call.
@@ -138,9 +135,9 @@ impl ProcessSpawner for Spawner {
 
 type Reports = Arc<Mutex<Vec<Option<String>>>>;
 
-fn config(home: &Path, implementation: PenImpl, reports: &Reports) -> SupervisorConfig {
+fn config(home: &Path, reports: &Reports) -> SupervisorConfig {
     let mut c = SupervisorConfig::new(
-        "/nonexistent/goat2-pen".into(),
+        "/nonexistent/goat2-pen-rust".into(),
         home.into(),
         PenChannel::Release,
     );
@@ -149,9 +146,8 @@ fn config(home: &Path, implementation: PenImpl, reports: &Reports) -> Supervisor
     c.graceful_stop_timeout = Duration::from_millis(500);
     c.initial_backoff = Duration::from_millis(10);
     c.bundled_version = Some("1.2.0".into());
-    c.pen_impl = implementation;
     let r = reports.clone();
-    c.impl_report = Some(Report(Arc::new(move |p| r.lock().unwrap().push(p))));
+    c.report = Some(Report(Arc::new(move |p| r.lock().unwrap().push(p))));
     c
 }
 
@@ -184,18 +180,13 @@ struct Run {
     spawner: Arc<Spawner>,
     reports: Reports,
     _home: tempfile::TempDir,
-    home: std::path::PathBuf,
 }
 
-fn start(
-    node: &Arc<FakeNode>,
-    implementation: PenImpl,
-    tweak: impl FnOnce(&mut SupervisorConfig),
-) -> Run {
+fn start(node: &Arc<FakeNode>, tweak: impl FnOnce(&mut SupervisorConfig)) -> Run {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_path_buf();
     let reports: Reports = Arc::default();
-    let mut c = config(&home, implementation, &reports);
+    let mut c = config(&home, &reports);
     tweak(&mut c);
     let spawner = Arc::new(Spawner::default());
     let sup = PenSupervisor::start_with_spawner_and_probe(c, spawner.clone(), node.clone());
@@ -206,16 +197,13 @@ fn start(
         spawner,
         reports,
         _home: dir,
-        home,
     }
 }
 
-// Rows of the GOAT_PEN_IMPL=rust precedence (first match wins).
-
 #[tokio::test]
-async fn row2_a_stop_marker_keeps_standby_even_with_a_rust_daemon() {
+async fn a_stop_marker_keeps_standby_even_with_a_rust_daemon() {
     let node = FakeNode::new(NodeAnswer::Rust(status(Some("1.2.0"))), None);
-    let mut run = start(&node, PenImpl::Rust, |c| {
+    let mut run = start(&node, |c| {
         std::fs::write(c.pen_home.join("down"), "").unwrap()
     });
     node.probed(3).await;
@@ -228,10 +216,10 @@ async fn row2_a_stop_marker_keeps_standby_even_with_a_rust_daemon() {
 }
 
 #[tokio::test]
-async fn row3_a_rust_daemon_that_passed_is_adopted_without_catch_up() {
-    // older than the executable: reported, never restarted or stopped (D6)
+async fn an_older_rust_daemon_is_used_while_no_newer_program_is_here() {
+    // older than the executable: reported, and left running because the test's goat2-pen-rust does not exist
     let node = FakeNode::new(NodeAnswer::Rust(status(Some("1.1.0"))), None);
-    let mut run = start(&node, PenImpl::Rust, |_| {});
+    let mut run = start(&node, |_| {});
     let snap = wait_for(&mut run.rx, |s| {
         s.state == PenHealthState::Healthy && s.external
     })
@@ -262,12 +250,15 @@ async fn row3_a_rust_daemon_that_passed_is_adopted_without_catch_up() {
 }
 
 #[tokio::test]
-async fn row4_a_go_daemon_is_a_mismatch_standby_and_is_rechecked() {
+async fn a_go_daemon_that_cannot_be_replaced_is_used_until_it_goes() {
     let node = FakeNode::new(NodeAnswer::Go(status(Some("1.0.0"))), None);
-    let mut run = start(&node, PenImpl::Rust, |_| {});
+    let mut run = start(&node, |_| {});
+    // the test's goat2-pen-rust does not exist, so nothing may stop the daemon that works
+    wait_for(&mut run.rx, |s| {
+        s.state == PenHealthState::Healthy && s.external
+    })
+    .await;
     node.probed(3).await;
-    let snap = wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
-    assert!(!snap.external);
     assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
     assert_eq!(
         (
@@ -276,7 +267,8 @@ async fn row4_a_go_daemon_is_a_mismatch_standby_and_is_rechecked() {
         ),
         (0, 0)
     );
-    assert_eq!(last(&run.reports).as_deref(), Some(IMPL_MISMATCH_GO));
+    let said = last(&run.reports).unwrap();
+    assert!(said.starts_with(LEGACY_GO_DAEMON), "{said}");
     // the Go daemon goes away: the next round finds nothing and spawns goat2-pen-rust
     node.set(NodeAnswer::Absent("gone".into()));
     wait_for(&mut run.rx, |s| s.pid == Some(4242)).await;
@@ -286,147 +278,51 @@ async fn row4_a_go_daemon_is_a_mismatch_standby_and_is_rechecked() {
 }
 
 #[tokio::test]
-async fn row5_an_unverified_socket_is_standby_without_a_spawn() {
+async fn an_unverified_socket_is_standby_without_a_spawn() {
     let node = FakeNode::new(NodeAnswer::Unverified("no answer in time".into()), None);
-    let mut run = start(&node, PenImpl::Rust, |_| {});
+    let mut run = start(&node, |_| {});
     node.probed(3).await;
     wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
     assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
     assert!(
         last(&run.reports)
             .unwrap()
-            .contains("did not pass the implementation check")
+            .contains("gave no usable status")
     );
     run.sup.stop().await;
 }
 
 #[tokio::test]
-async fn row6_an_installed_go_service_is_standby_without_a_spawn() {
+async fn an_installed_service_is_waited_for() {
     let node = FakeNode::new(NodeAnswer::Absent("no socket".into()), None);
-    let mut run = start(&node, PenImpl::Rust, |c| c.external_service_managed = true);
+    let mut run = start(&node, |c| c.external_service_managed = true);
     node.probed(3).await;
     wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
     assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
     assert!(
         last(&run.reports)
             .unwrap()
-            .contains("Go goat2-pen service is installed")
+            .contains("the host waits for it")
     );
     run.sup.stop().await;
 }
 
 #[tokio::test]
-async fn row7_nothing_answers_spawns_the_rust_child() {
+async fn nothing_answers_spawns_the_rust_child() {
     let node = FakeNode::new(NodeAnswer::Absent("no socket".into()), None);
-    let mut run = start(&node, PenImpl::Rust, |_| {});
+    let mut run = start(&node, |_| {});
     wait_for(&mut run.rx, |s| s.pid == Some(4242)).await;
     assert_eq!(run.spawner.0.load(Ordering::SeqCst), 1);
     assert_eq!(last(&run.reports), None);
     run.sup.stop().await;
 }
 
-// The default path.
-
-#[tokio::test]
-async fn default_a_go_daemon_is_adopted_as_before_and_nothing_is_yielded() {
-    let node = FakeNode::new(NodeAnswer::Go(status(Some("1.2.0"))), None);
-    let mut run = start(&node, PenImpl::Go, |_| {});
-    wait_for(&mut run.rx, |s| {
-        s.state == PenHealthState::Healthy && s.external
-    })
-    .await;
-    node.probed(3).await;
-    assert_eq!(
-        (
-            node.yields.load(Ordering::SeqCst),
-            run.spawner.0.load(Ordering::SeqCst)
-        ),
-        (0, 0)
-    );
-    assert!(run.reports.lock().unwrap().iter().all(Option::is_none));
-    assert!(!rust_daemon_reported(&run.home));
-    run.sup.stop().await;
-}
-
-/// Whatever its version (a release, `pen dev`, none), a Rust daemon on the default path is yielded before any version
-/// comparison, and once it went away the host goes on as if nothing answered (here: it spawns Go).
-#[tokio::test]
-async fn default_a_rust_leftover_is_yielded_whatever_its_version_then_go_runs() {
-    for version in [Some("9.9.9"), Some("pen dev"), None] {
-        let node = FakeNode::new(
-            NodeAnswer::Rust(status(version)),
-            Some(NodeAnswer::Absent("gone".into())),
-        );
-        let mut run = start(&node, PenImpl::Go, |_| {});
-        wait_for(&mut run.rx, |s| s.pid == Some(4242)).await;
-        assert_eq!(node.yields.load(Ordering::SeqCst), 1, "{version:?}");
-        assert_eq!(
-            node.stops.load(Ordering::SeqCst),
-            0,
-            "{version:?}: no stop, no down marker"
-        );
-        assert_eq!(run.spawner.0.load(Ordering::SeqCst), 1, "{version:?}");
-        assert!(!rust_daemon_reported(&run.home));
-        assert!(!run.home.join("down").exists());
-        run.sup.stop().await;
-    }
-}
-
-#[tokio::test]
-async fn default_a_rust_daemon_that_refuses_to_yield_stays_in_standby_unadopted() {
-    let node = FakeNode::new(NodeAnswer::Rust(status(Some("1.2.0"))), None);
-    let mut run = start(&node, PenImpl::Go, |_| {});
-    node.probed(4).await;
-    let snap = wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
-    assert!(!snap.external, "never adopted");
-    assert_eq!(
-        run.spawner.0.load(Ordering::SeqCst),
-        0,
-        "no competing Go child"
-    );
-    assert!(node.yields.load(Ordering::SeqCst) >= 1);
-    assert!(last(&run.reports).unwrap().contains("goat2-pen-rust yield"));
-    // the pipe fallback is paused for this node while it lasts
-    assert!(rust_daemon_reported(&run.home));
-    // a Go daemon answers again: adopted as before, the pause and the report end
-    node.set(NodeAnswer::Go(status(Some("1.2.0"))));
-    wait_for(&mut run.rx, |s| {
-        s.state == PenHealthState::Healthy && s.external
-    })
-    .await;
-    assert!(!rust_daemon_reported(&run.home));
-    assert_eq!(
-        last(&run.reports),
-        None,
-        "the yield diagnostic is cleared once Go answers"
-    );
-    run.sup.stop().await;
-}
-
-#[tokio::test]
-async fn default_a_go_daemon_replaced_by_rust_while_attached_is_yielded() {
-    let node = FakeNode::new(
-        NodeAnswer::Go(status(Some("1.2.0"))),
-        Some(NodeAnswer::Absent("gone".into())),
-    );
-    let mut run = start(&node, PenImpl::Go, |_| {});
-    wait_for(&mut run.rx, |s| {
-        s.state == PenHealthState::Healthy && s.external
-    })
-    .await;
-    node.set(NodeAnswer::Rust(status(Some("1.2.0"))));
-    wait_for(&mut run.rx, |s| s.pid == Some(4242)).await;
-    assert_eq!(node.yields.load(Ordering::SeqCst), 1);
-    assert_eq!(run.spawner.0.load(Ordering::SeqCst), 1);
-    run.sup.stop().await;
-}
-
 /// Review r1 finding 1: an adopted Rust daemon whose probes turn unverified is not a spawn; the switch's rules run
 /// again (row 5: standby).
 #[tokio::test]
-async fn rust_an_attached_daemon_that_turns_unverified_goes_back_to_the_rules() {
+async fn an_attached_daemon_that_turns_unverified_goes_back_to_the_rules() {
     let node = FakeNode::new(NodeAnswer::Rust(status(Some("1.2.0"))), None);
-    let mut run = start(&node, PenImpl::Rust, |_| {});
+    let mut run = start(&node, |_| {});
     wait_for(&mut run.rx, |s| {
         s.state == PenHealthState::Healthy && s.external
     })
@@ -438,154 +334,7 @@ async fn rust_an_attached_daemon_that_turns_unverified_goes_back_to_the_rules() 
     assert!(
         last(&run.reports)
             .unwrap()
-            .contains("did not pass the implementation check")
+            .contains("gave no usable status")
     );
-    run.sup.stop().await;
-}
-
-/// Review r1 finding 2: an acknowledged yield whose socket then answers nothing usable is not proof the daemon went:
-/// standby, the pipe stays paused, and no Go child competes with it.
-#[tokio::test]
-async fn default_an_acknowledged_yield_without_a_gone_socket_stays_in_standby() {
-    let node = FakeNode::new(
-        NodeAnswer::Rust(status(Some("1.2.0"))),
-        Some(NodeAnswer::Unverified("no answer in time".into())),
-    );
-    let mut run = start(&node, PenImpl::Go, |_| {});
-    wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
-    node.probed(12).await;
-    assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        node.yields.load(Ordering::SeqCst),
-        1,
-        "no second yield to a socket that does not answer"
-    );
-    assert!(rust_daemon_reported(&run.home));
-    assert!(last(&run.reports).unwrap().contains("did not go away"));
-    // the socket is gone for certain: the pause and the report end, and Go runs
-    node.set(NodeAnswer::Absent("no socket".into()));
-    wait_for(&mut run.rx, |s| s.pid == Some(4242)).await;
-    assert!(!rust_daemon_reported(&run.home));
-    assert_eq!(last(&run.reports), None);
-    run.sup.stop().await;
-}
-
-/// Review r1 finding 2: a Go daemon that answers once the Rust one yielded (an installed service started it) is
-/// attached, never raced by a Go child of the host.
-#[tokio::test]
-async fn default_a_go_daemon_that_answers_after_the_yield_is_attached() {
-    let node = FakeNode::new(
-        NodeAnswer::Rust(status(Some("1.2.0"))),
-        Some(NodeAnswer::Go(status(Some("1.2.0")))),
-    );
-    let mut run = start(&node, PenImpl::Go, |_| {});
-    wait_for(&mut run.rx, |s| {
-        s.state == PenHealthState::Healthy && s.external
-    })
-    .await;
-    node.probed(3).await;
-    assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
-    assert_eq!(node.yields.load(Ordering::SeqCst), 1);
-    assert!(!rust_daemon_reported(&run.home));
-    run.sup.stop().await;
-}
-
-/// Review r1 finding 5: a standalone config or probe made in a process with GOAT_PEN_IMPL=rust follows it. The
-/// selection is read once per process, so the check runs in a child test process with the variable set.
-#[cfg(unix)]
-#[test]
-fn the_process_selection_reaches_standalone_configs_and_probes() {
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "standalone_selection_child",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("GOAT_PEN_IMPL", "rust")
-        .env("P1C_SELECTION_CHILD", "1")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{stdout}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(stdout.contains("1 passed"), "{stdout}");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-#[ignore = "run by the_process_selection_reaches_standalone_configs_and_probes with GOAT_PEN_IMPL=rust"]
-async fn standalone_selection_child() {
-    use goat2_host::pen_supervisor::ControlSocketProbe;
-    use goat2_mesh::pen::{IMPL_CHECK_LINE, PenNode};
-    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-    assert_eq!(
-        std::env::var_os("P1C_SELECTION_CHILD").as_deref(),
-        Some("1".as_ref())
-    );
-    let dir = tempfile::Builder::new()
-        .prefix("p1cs")
-        .tempdir_in("/tmp")
-        .unwrap();
-    std::fs::write(dir.path().join("channel"), "release\n").unwrap();
-    let config = SupervisorConfig::new(
-        "/x/goat2-pen-rust".into(),
-        dir.path().into(),
-        PenChannel::Release,
-    );
-    assert_eq!(config.pen_impl, PenImpl::Rust);
-    let node = PenNode {
-        dir: dir.path().into(),
-        channel: PenChannel::Release,
-    };
-    let listener = tokio::net::UnixListener::bind(node.socket_path()).unwrap();
-    let go = tokio::spawn(async move {
-        let (s, _) = listener.accept().await.unwrap();
-        let mut r = BufReader::new(s);
-        let mut seen = Vec::new();
-        r.read_until(b'\n', &mut seen).await.unwrap();
-        r.get_mut()
-            .write_all(b"{\"nodeId\":\"n\",\"version\":\"1.2.0\"}\n")
-            .await
-            .unwrap();
-        r.get_mut().shutdown().await.unwrap();
-        let _ = r.read_to_end(&mut seen).await;
-        seen
-    });
-    let probe = ControlSocketProbe::new(node, Duration::from_secs(2));
-    assert!(matches!(probe.identify().await, NodeAnswer::Go(_)));
-    assert!(
-        probe.check().await.is_err(),
-        "a Go daemon is never healthy under rust"
-    );
-    assert_eq!(go.await.unwrap(), IMPL_CHECK_LINE);
-}
-
-/// Review r2 finding 1: an attached Go daemon, then one Rust status, then a socket that answers nothing usable. The
-/// Rust daemon seen once keeps the node in standby with the pipe paused; no Go child is started beside it.
-#[tokio::test]
-async fn default_a_rust_daemon_seen_once_while_attached_then_silent_is_never_raced() {
-    let node = FakeNode::new(NodeAnswer::Go(status(Some("1.2.0"))), None);
-    let mut run = start(&node, PenImpl::Go, |_| {});
-    wait_for(&mut run.rx, |s| {
-        s.state == PenHealthState::Healthy && s.external
-    })
-    .await;
-    *node.once.lock().unwrap() = [NodeAnswer::Rust(status(Some("1.2.0")))].into();
-    node.set(NodeAnswer::Unverified("no answer in time".into()));
-    wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
-    node.probed(8).await;
-    assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        node.yields.load(Ordering::SeqCst),
-        0,
-        "a silent socket gets no yield"
-    );
-    assert!(rust_daemon_reported(&run.home));
     run.sup.stop().await;
 }

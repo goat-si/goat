@@ -83,6 +83,7 @@ jobs:
           HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           DRY_RUN: ${{ inputs.dry_run }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
@@ -152,6 +153,7 @@ jobs:
           SOURCE_TAG: ${{ inputs.source_tag }}
           HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
           GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
           # Hours until every desktop has been offered a stable promotion, from the promotion on; unset or 0 is all at once.
@@ -237,14 +239,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD_READ_TOKEN: ${{ secrets.GOAT2_STABLE_HOLD_READ_TOKEN }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
         run: |
           set -euo pipefail
-          hold_norm="$(printf '%s' "${GOAT2_STABLE_HOLD:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-          if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
-            echo "::error::Stable promotion blocked at publish: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
-            exit 1
-          fi
+          node scripts/release/stable-hold.ts --live
           blockers="$(gh api --paginate 'repos/goat-si/goat/issues?labels=release-blocker&state=open&per_page=100' \
             --jq '[.[] | select(.pull_request | not)] | length' | awk '{s+=$1} END {print s+0}')"
           if [ "$blockers" -gt 0 ]; then
@@ -270,7 +270,9 @@ jobs:
           TO_STAGE: ${{ inputs.to_stage }}
           SOURCE_TAG: ${{ inputs.source_tag }}
           HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
+          GOAT2_STABLE_HOLD_READ_TOKEN: ${{ inputs.to_stage == 'stable' && secrets.GOAT2_STABLE_HOLD_READ_TOKEN || '' }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
         run: |
           set -euo pipefail

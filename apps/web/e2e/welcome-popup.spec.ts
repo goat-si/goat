@@ -54,7 +54,7 @@ test("fresh welcome persists selection and reaches the actual composer", async (
   await expect(providers.getByText("Not installed")).toBeVisible();
   await expect(providers.getByText("Sign in needed")).toBeVisible();
   await expect(providers.getByText("Connected").first()).toBeVisible();
-  await expect(providers.locator("li").getByText("Cursor", { exact: true })).toBeVisible();
+  await expect(providers.locator("li").getByText("OpenCode", { exact: true })).toBeVisible();
   const missingAgent = providers.locator("li").filter({ hasText: "Antigravity" });
   await expect(missingAgent.getByText("Not installed")).toBeVisible();
   const installLink = missingAgent.getByRole("link", { name: "Install", exact: true });
@@ -62,7 +62,7 @@ test("fresh welcome persists selection and reaches the actual composer", async (
   await expect(installLink).toHaveAttribute("href", "https://antigravity.google/docs/getting-started?tab=cli");
   await capture(page, "O5-providers");
   await capture(page, "O5-install");
-  for (const [agent, action, shot] of [["Claude", "Connect", "O5-auth"], ["Cursor", "Set up", "O5-extra-setup"]]) {
+  for (const [agent, action, shot] of [["Claude", "Connect", "O5-auth"], ["OpenCode", "Set up", "O5-extra-setup"]]) {
     await providers.locator("li").filter({ hasText: agent }).getByRole("button", { name: action }).click();
     if (action !== "Set up") {
       const expected = { type: "provider_auth_start", instanceId: "claudeAgent" };
@@ -70,7 +70,7 @@ test("fresh welcome persists selection and reaches the actual composer", async (
     }
     await expect(providers.getByRole("button", { name: "Close setup" })).toBeVisible();
     const detail = providers.locator(".welcome-provider-detail");
-    const instanceId = action === "Connect" ? "claudeAgent" : "cursor";
+    const instanceId = action === "Connect" ? "claudeAgent" : "opencode";
     await expect(detail.locator(`[data-provider-detail="${instanceId}"]`)).toBeVisible();
     await expect(providers.locator(".welcome-provider-list")).toHaveCount(0);
     await expect(providers.getByLabel("Agent")).toHaveCount(0);

@@ -28,13 +28,14 @@ struct ProviderAccountIdentityTests {
         catalog.updateProviders(from: ["providers": [
             entry("codex", "codex", name: "Codex"),
             entry("work", "codex", name: "work", extra: [
-                "accentColor": "#db2777", "usage": ["accountLabel": "b•••@gmail.com"],
+                "accentColor": "#db2777", "accountName": "bob@example.org", "usage": ["accountLabel": "b•••@gmail.com"],
             ]),
         ]], environmentID: "mac")
         let work = try #require(models(catalog).first { $0.providerInstanceID == "work" })
         #expect(work.providerDriver == "codex")
         #expect(work.providerAccentColor == "#DB2777")
         #expect(work.providerAccountLabel == "b•••@gmail.com")
+        #expect(work.providerLabel == "work", "a typed displayName wins over accountName")
         let mark = ComposerProviderMark(account: ComposerProviderAccount(model: work))
         #expect(mark.resolvedProvider == .codex)
         #expect(ProviderAccountMark(kind: mark.resolvedProvider, accentColor: mark.accentColor).accent != nil)
@@ -44,7 +45,7 @@ struct ProviderAccountIdentityTests {
 
     @Test func theDriverDecidesTheMarkForEveryDriver() {
         let marks: [(String, GoatProviderKind)] = [
-            ("codex", .codex), ("claudeAgent", .claude), ("antigravity", .antigravity), ("grok", .grok), ("cursor", .cursor),
+            ("codex", .codex), ("claudeAgent", .claude), ("antigravity", .antigravity), ("grok", .grok),
             ("pi", .pi), ("opencode", .opencode), ("devinCloud", .devin), ("acpRegistry", .acp),
         ]
         for (driver, kind) in marks {
@@ -52,7 +53,7 @@ struct ProviderAccountIdentityTests {
         }
         #expect(ProviderAccountIdentity.kind(driver: "antigravity", instanceID: "x", label: "Claude at work") == .antigravity)
         #expect(ProviderAccountIdentity.kind(driver: nil, instanceID: "codex_work", label: "work") == .codex)
-        #expect(ProviderAccountIdentity.kind(driver: "acpRegistry", instanceID: "acpRegistry_gemini", label: "Gemini CLI") == .gemini)
+        #expect(ProviderAccountIdentity.kind(driver: "acpRegistry", instanceID: "acpRegistry_gemini", label: "Gemini CLI") == .generic)
         #expect(ProviderAccountIdentity.kind(driver: nil, instanceID: "mystery", label: "mystery") == .generic)
     }
 
@@ -134,6 +135,18 @@ struct ProviderAccountIdentityTests {
         #expect(providers("codex") == ["codex"])
         #expect(providers("codex_work") == ["codex", "codex_work"])
         #expect(models(catalog).map(\.canStartWork) == [true, false], "a new task must not start on a paused account")
+    }
+
+    @Test func anUnnamedAccountGoesByItsSignInInEveryModelPicker() {
+        let accounts = [
+            entry("codex", "codex", extra: ["accountName": "Team Pro"]),
+            entry("codex-2", "codex", extra: ["accountName": "bob@example.org"]),
+            entry("codex-3", "codex", name: "Office", extra: ["accountName": "c•••@example.org"]),
+        ]
+        let catalog = LiveHostCatalogStore(accents: store())
+        catalog.updateProviders(from: ["providers": accounts], environmentID: "mac")
+        #expect(models(catalog).map(\.providerLabel) == ["Team Pro", "b•••@example.org", "Office"])
+        #expect(LiveGoatCoreClientBotSettingsStore.parseBotModelChoices(from: accounts).map(\.providerLabel) == ["Team Pro", "b•••@example.org", "Office"])
     }
 
     /// The host leaves `displayName` out until the person names an account.

@@ -20,7 +20,7 @@ import { OWNER_LONG_THREAD, withOwnerLoad } from '../host/demoOwnerLoad'
 import { wireFrames } from '../host/demoPerfSubagents'
 import type { LogLine } from '../host/wire'
 import { UiStore } from '../ui-state/uiState'
-import { isMacPlatform } from '../ui-state/shortcuts'
+import { isMacPlatform } from '@goat2/client/runtime/shared/keybindings'
 import { frames } from '../perf/mainThreadProbe'
 import { quiet, until } from '../perf/ownerLoadProbe'
 

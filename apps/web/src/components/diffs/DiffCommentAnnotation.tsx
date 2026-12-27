@@ -6,7 +6,7 @@ import {
   PullRequestMarkdownTextarea,
   type PullRequestCompletionScope,
 } from "~/components/pullRequest/PullRequestMarkdownTextarea";
-import { textDirection } from "~/textDirection";
+import { textDirection } from "@goat2/client/text-direction";
 import type { EnvironmentId } from "@goat2/contracts";
 import {
   CommentSpeechControls,

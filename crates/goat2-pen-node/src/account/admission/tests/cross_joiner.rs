@@ -1,13 +1,10 @@
 //! Cross-part: a joining node's real account lane (its joiner part, the login client and its member race) joins the
 //! account's mesh through members whose admission desk serves kind 0x04 over an in-memory link. The assertion is the
-//! one the Go login service (`logintest`, a child process on loopback) issues to the joiner's own identity, and the
+//! one the in-process port of Go `logintest` issues to the joiner's own identity, and the
 //! members are bound to that service's login key. D7a keeps a bound member out of `Core::commit_mesh`, so the members
 //! admit through the admission part's test store, as its own tests do.
 
-use std::io::{BufRead as _, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
@@ -19,6 +16,7 @@ use goat2_pen_proto::wire::{ChannelTag, close_code};
 use goat2_pen_store::config::Config;
 use goat2_pen_store::dirs::Home;
 use goat2_pen_store::mesh_file::MeshFile;
+use goat2_pen_testkit::{LoginOptions, LoginService};
 use tokio::time::Instant;
 
 use super::super::protocol::serve_account;
@@ -33,105 +31,6 @@ use crate::runtime::{Daemon, Options as RtOptions};
 const SUB: &str = "p2g-sub";
 const EMAIL: &str = "p2g@example.test";
 const WAIT: Duration = Duration::from_secs(20);
-
-/// The cargo target's `tmp` folder (Cargo's `CARGO_TARGET_TMPDIR` of integration tests): this binary is
-/// `<target>/<profile>/deps/<name>`.
-fn target_tmp() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.ancestors()
-        .nth(3)
-        .unwrap()
-        .join("tmp")
-        .join("p2g-cross")
-}
-
-/// Builds `logintest` once per test process (scrubbed environment, scratch HOME).
-fn logintest_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let pen = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen");
-        let dir = target_tmp().join(format!("process-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("work")).unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let out = dir.join("logintest");
-        let mut cmd = Command::new("go");
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        if let Some(gopath) = std::env::var_os("GOPATH") {
-            cmd.env("GOPATH", gopath);
-        } else if let Some(h) = std::env::var_os("HOME") {
-            cmd.env("GOPATH", PathBuf::from(h).join("go"));
-        }
-        let ok = cmd
-            .env("HOME", home.path())
-            .env("TMPDIR", dir.join("work"))
-            .env("GOCACHE", target_tmp().join("gocache"))
-            .env("GOTOOLCHAIN", "local")
-            .current_dir(&pen)
-            .args(["build", "-o"])
-            .arg(&out)
-            .arg("./internal/logintest/cmd/logintest")
-            .status()
-            .expect("Go is required for the cross-part account test")
-            .success();
-        assert!(ok, "building logintest failed");
-        out
-    })
-    .clone()
-}
-
-/// The login service child, approving every sign-in as `SUB`; killed and reaped on drop.
-struct LoginTest {
-    child: Child,
-    url: String,
-    _home: tempfile::TempDir,
-}
-
-impl LoginTest {
-    fn start() -> Self {
-        let home = tempfile::tempdir().unwrap();
-        let mut cmd = Command::new(logintest_bin());
-        cmd.env_clear().env("HOME", home.path());
-        // Go's Windows runtime cannot load Winsock without SystemRoot ("socket: The requested service provider could
-        // not be loaded or initialized"), so the cleared environment keeps it.
-        #[cfg(windows)]
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", root);
-        }
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let mut child = cmd
-            .args([
-                "--listen",
-                "127.0.0.1:0",
-                "--approve",
-                &format!("{SUB},{EMAIL}"),
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = tx.send(BufReader::new(stdout).read_line(&mut line).map(|_| line));
-        });
-        let mut svc = LoginTest {
-            child,
-            url: String::new(),
-            _home: home,
-        };
-        let line = rx.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
-        svc.url = line.trim_end().strip_prefix("url ").unwrap().to_owned();
-        svc
-    }
-}
-
-impl Drop for LoginTest {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 /// A dialer whose account sessions are served by the admission desk of the member it holds (the fixture's members share
 /// one identity, so the test picks which one answers) on in-memory links; with none it is offline, and mesh sessions
@@ -245,7 +144,7 @@ fn now_ms() -> i64 {
 }
 
 /// A member bound to the login service's key (`tok`'s), locked or not, at the wall clock.
-fn member(svc: &LoginTest, tok: &Token, unlocked: bool) -> Arc<Fx> {
+fn member(svc: &LoginService, tok: &Token, unlocked: bool) -> Arc<Fx> {
     Arc::new(Fx::new(Setup {
         unlocked,
         at: now_ms(),
@@ -271,7 +170,7 @@ fn offered(fx: &Fx) -> OfferedMember {
 }
 
 /// The device flow of the login client for `id` against `svc` (auto-approved): the token with its assertion.
-async fn sign_in(svc: &LoginTest, id: &PenIdentity) -> Token {
+async fn sign_in(svc: &LoginService, id: &PenIdentity) -> Token {
     let c = Client::new(&svc.url);
     let ctx = Ctx::background().with_timeout(WAIT);
     let st = c.start(&ctx, Some(id), "node-b").await.unwrap();
@@ -280,7 +179,7 @@ async fn sign_in(svc: &LoginTest, id: &PenIdentity) -> Token {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_joiner_joins_through_a_members_admission_desk_with_a_login_service_assertion() {
-    let svc = LoginTest::start();
+    let svc = LoginService::start(LoginOptions::approving(&format!("{SUB},{EMAIL}")));
     let dialer = Arc::new(MemberDialer::default());
     let j = joiner(Arc::clone(&dialer));
     let tok = sign_in(&svc, &j.id).await;

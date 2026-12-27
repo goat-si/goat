@@ -5,10 +5,8 @@
 //!
 //! goat2-pen-rust installs a service on its own (Phase 4c: Rust is the default, so no variable opts in to it), and an `up`
 //! that installs one replaces a definition that starts anything but this channel's goat2-pen-rust (a Go service). It never
-//! drives, stops or starts a node beside a running Go daemon: `up` refuses while one answers, so a person stops it first
-//! (Go's `goat2-pen down`). `down` and `leave` touch only a service it owns. Rollback to Go: `goat2-pen-rust yield` (the daemon
-//! exits 0, so no service manager restarts it), then Go's `goat2-pen up`, which writes its own definition over this one; a
-//! default-path host does the same through its service refresh.
+//! starts a node beside a running Go daemon: `up` refuses while one answers, and `down` stops it, with or without its service.
+//! `leave` touches only a service it owns.
 //!
 //! Every effect goes through [Sys], so the tests drive the systemd, launchd and task paths with a fake system on any OS.
 

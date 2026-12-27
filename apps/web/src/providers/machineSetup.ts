@@ -2,11 +2,10 @@
 // Settings applies itself (settings/settingsScope.tsx): this window's host must forward settings, and the machine must be
 // online. A state not known yet counts as ready, because Settings shows that wait on its own page.
 import { useSyncExternalStore } from "react";
-import { createClientWatch } from "@goat2/client";
+import { createClientWatch, fleetMachineState } from "@goat2/client";
 import type { FleetSnapshot, MachineRef } from "@goat2/contracts-rs";
 import { readFleetSnapshot, watchFleetSnapshot } from "../fleet/fleetSnapshot.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
-import { fleetMachineState } from "../fleet/machineState.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 

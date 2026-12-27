@@ -239,6 +239,32 @@ impl AcpEngineFactory {
                 extra_secrets.push(spec.mcp.bearer_token.clone());
             }
         }
+        if let Some(password) = spec
+            .instance
+            .as_ref()
+            .and_then(|i| i.server_password.as_deref())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            extra_secrets.push(password.to_owned());
+        }
+        for (key, value) in &launch.env_set {
+            if key == "ASIDE_API_TOKEN" {
+                let val = value.to_string_lossy();
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    extra_secrets.push(trimmed.to_owned());
+                }
+            }
+        }
+        for (key, value) in launch.child_environment() {
+            if key == "ASIDE_API_TOKEN" {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    extra_secrets.push(trimmed.to_owned());
+                }
+            }
+        }
         extra_secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         extra_secrets.dedup();
 
@@ -464,17 +490,6 @@ impl AcpEngineFactory {
             && gate.acquire().await.is_err()
         {
             return Err(StartFailure::new(refused(), None, events_rx));
-        }
-        // Check ambiguous names (notably Cursor's agent) before exposing provider credentials.
-        if let Err(error) =
-            tokio::time::timeout_at(deadline, flavor.check_candidate(&launch.program, spec))
-                .await
-                .map_err(|_| EngineError::StartFailed("ACP program check timed out".into()))?
-        {
-            let skip = matches!(error, EngineError::Unavailable(_));
-            let mut failure = StartFailure::from(error);
-            failure.try_next_program = skip;
-            return Err(failure);
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(EngineError::StartFailed("ACP initialize timed out".into()).into());

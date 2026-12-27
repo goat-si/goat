@@ -479,7 +479,7 @@ fn every_function_that_saves_the_accounts_is_known() {
             // On or off, and the code mode.
             "instances.rs: patch_existing_instance",
             "instances.rs: set_display_name",
-            "instances.rs: set_instance",
+            "instances.rs: write_instance",
             // Whether GOAT found the provider's program.
             "refresh.rs: save_decided",
         ]

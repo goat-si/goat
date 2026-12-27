@@ -18,10 +18,9 @@ use goat2_host_kit::lightweight_model::{self as light, AutoCandidate, AutoChoice
 
 /// v1 TEXT_GENERATION_FALLBACK_DRIVERS: default instances (instance id = driver) in this order, then every other
 /// instance of these drivers.
-const FALLBACK_DRIVERS: [&str; 10] = [
+const FALLBACK_DRIVERS: [&str; 9] = [
     "codex",
     "claudeAgent",
-    "cursor",
     "grok",
     "muse",
     "pi",
@@ -292,10 +291,10 @@ mod tests {
                 serde_json::json!([model("gpt-6-luna")]),
             ),
             entry(
-                "cursor",
-                "cursor",
+                "grok",
+                "grok",
                 true,
-                serde_json::json!([model("auto"), model("composer-2")]),
+                serde_json::json!([model("grok-build")]),
             ),
             entry(
                 "claudeAgent",
@@ -369,7 +368,7 @@ mod tests {
             .map(|s| (s.instance_id.as_str().to_owned(), s.model))
     }
 
-    /// Codex, Claude, Cursor and Antigravity, each listing its light model after a heavier one.
+    /// Codex, Claude, Grok and Antigravity, each listing its light model after a heavier one.
     fn auto_pool() -> Vec<ServerProviderEntry> {
         vec![
             entry(
@@ -385,10 +384,10 @@ mod tests {
                 serde_json::json!([model("claude-opus-5-5"), model("claude-haiku-5-5")]),
             ),
             entry(
-                "cursor",
-                "cursor",
+                "grok",
+                "grok",
                 true,
-                serde_json::json!([model("auto"), model("composer-2")]),
+                serde_json::json!([model("grok-build")]),
             ),
             entry(
                 "antigravity",
@@ -418,7 +417,7 @@ mod tests {
             route_of(&saved(), &without_codex, &[]),
             Some(("claudeAgent".into(), "claude-haiku-5-5".into()))
         );
-        // v1's order alone would run Cursor's composer-2 here.
+        // v1's order alone would run Grok's default model here.
         assert_eq!(
             route_of(&saved(), &pool, &["codex", "claudeAgent"]),
             Some(("antigravity".into(), "gemini-4-hydrogen".into()))
@@ -436,12 +435,11 @@ mod tests {
     fn auto_takes_the_lowest_tier_light_model_after_the_chain() {
         let pool = [
             entry(
-                "cursor",
-                "cursor",
+                "grok",
+                "grok",
                 true,
                 serde_json::json!([
-                    model("auto"),
-                    model("composer-2"),
+                    model("grok-build"),
                     model("gpt-5.4-mini"),
                     model("gemini-3-flash"),
                     {"slug": "claude-3-haiku", "name": "h", "isCustom": false, "isLegacy": true},
@@ -451,26 +449,20 @@ mod tests {
                 ]),
             ),
             entry(
-                "grok",
-                "grok",
-                true,
-                serde_json::json!([model("grok-build")]),
-            ),
-            entry(
                 "opencode",
                 "opencode",
                 true,
                 serde_json::json!([model("anthropic/claude-haiku-4-5")]),
             ),
         ];
-        // v1's order alone would run Cursor's composer-2.
+        // v1's order alone would run Grok's default model.
         assert_eq!(
             route_of(&saved(), &pool, &[]),
-            Some(("cursor".into(), "gpt-5.4-mini".into()))
+            Some(("grok".into(), "gpt-5.4-mini".into()))
         );
         // A later provider's light model comes next, whatever its id.
         assert_eq!(
-            route_of(&saved(), &pool, &["cursor"]),
+            route_of(&saved(), &pool, &["grok"]),
             Some(("opencode".into(), "anthropic/claude-haiku-4-5".into()))
         );
     }
@@ -481,10 +473,10 @@ mod tests {
     fn auto_leaves_drivers_that_keep_their_configured_model_to_v1_order() {
         let pool = [
             entry(
-                "cursor",
-                "cursor",
+                "grok",
+                "grok",
                 true,
-                serde_json::json!([model("auto"), model("composer-2")]),
+                serde_json::json!([model("grok-build")]),
             ),
             entry(
                 "pi",
@@ -501,7 +493,7 @@ mod tests {
         ];
         assert_eq!(
             route_of(&saved(), &pool, &[]),
-            Some(("cursor".into(), "composer-2".into()))
+            Some(("grok".into(), "grok-build".into()))
         );
         assert_eq!(
             route_of(&saved(), &pool[1..], &[]),
@@ -547,10 +539,10 @@ mod tests {
     fn auto_without_a_light_model_keeps_v1_order() {
         let pool = [
             entry(
-                "cursor",
-                "cursor",
+                "grok",
+                "grok",
                 true,
-                serde_json::json!([model("auto"), model("composer-2")]),
+                serde_json::json!([model("grok-build")]),
             ),
             entry(
                 "opencode",
@@ -561,7 +553,7 @@ mod tests {
         ];
         assert_eq!(
             route_of(&saved(), &pool, &[]),
-            Some(("cursor".into(), "composer-2".into()))
+            Some(("grok".into(), "grok-build".into()))
         );
     }
 
@@ -584,7 +576,7 @@ mod tests {
     }
 
     /// A pinned selection runs as saved even when the Auto chain's first model is ready, and when it
-    /// cannot run the fallback keeps v1's order (Cursor before Antigravity).
+    /// cannot run the fallback keeps v1's order (Grok before Antigravity).
     #[test]
     fn a_pinned_selection_runs_as_saved_and_falls_back_in_v1_order() {
         let pool = auto_pool();
@@ -601,7 +593,7 @@ mod tests {
         );
         assert_eq!(
             route_of(&opus, &pool, &["codex", "claudeAgent"]),
-            Some(("cursor".into(), "composer-2".into()))
+            Some(("grok".into(), "grok-build".into()))
         );
         // The same model as the default but another effort is a pin too.
         let luna_high = ModelSelection {
@@ -613,15 +605,15 @@ mod tests {
         };
         assert_eq!(
             route_of(&luna_high, &pool, &["codex", "claudeAgent"]),
-            Some(("cursor".into(), "composer-2".into()))
+            Some(("grok".into(), "grok-build".into()))
         );
     }
 
     #[test]
     fn the_default_text_model_follows_the_catalog() {
         let listed_default = entry(
-            "cursor",
-            "cursor",
+            "grok",
+            "grok",
             true,
             serde_json::json!([model("auto"), {"slug": "gpt-x", "name": "x", "isCustom": false, "isDefault": true}]),
         );

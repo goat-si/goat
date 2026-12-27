@@ -144,7 +144,7 @@ pub(super) struct Landing {
     pub(super) on: TabHandle,
     pub(super) x: f64,
     pub(super) y: f64,
-    element: Option<Element>,
+    pub(super) element: Option<Element>,
 }
 
 impl Landing {

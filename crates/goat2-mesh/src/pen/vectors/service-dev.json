@@ -7,6 +7,6 @@
   "name": "goat2",
   "nd": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
   "ng": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
-  "note": "crates/goat2-mesh/scripts/gen-dev-service-vector.sh (a Dev build of pen/: state.Proto() = goat2-dev-pen)",
+  "note": "Frozen: written by a Dev build of the Go node GOAT shipped until Phase 4c (state.Proto() = goat2-dev-pen)",
   "self": "ssssssssssssssssssssssssss"
 }

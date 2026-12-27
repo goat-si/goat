@@ -11,9 +11,13 @@ use crate::cli::client::{alias_of, default_account, summarize_provider};
 
 /// The account as the answer of a command names it.
 pub(crate) fn account_ref(entry: &ServerProviderEntry) -> Value {
-    json!({
+    let mut account = json!({
         "instanceId": entry.instance_id, "driver": entry.driver, "alias": alias_of(entry),
-    })
+    });
+    if let Some(name) = &entry.account_name {
+        account["accountName"] = json!(name);
+    }
+    account
 }
 
 /// One row per account, in the order the host lists them.
@@ -38,6 +42,7 @@ pub(crate) fn account_rows(
             let mut row = summarize_provider(entry);
             row["slot"] = slot.into();
             row["alias"] = json!(alias_of(entry));
+            row["accountName"] = json!(entry.account_name);
             row["isDefault"] = is_default.into();
             row["paused"] = paused.into();
             row["account"] = account_state(entry, paused);
@@ -144,10 +149,15 @@ fn is_true(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool) == Some(true)
 }
 
+/// The alias, else what the sign-in says the account is.
+fn shown_name(account: &Value) -> Option<&str> {
+    text(account, "alias").or_else(|| text(account, "accountName"))
+}
+
 /// Work (codex-2), or the id alone.
 fn name(account: &Value) -> String {
     let id = text(account, "instanceId").unwrap_or("-");
-    text(account, "alias").map_or_else(|| id.to_owned(), |alias| format!("{alias} ({id})"))
+    shown_name(account).map_or_else(|| id.to_owned(), |name| format!("{name} ({id})"))
 }
 
 /// The answer of command for people. None when the value is not one of this command.
@@ -299,7 +309,7 @@ fn render_table(rows: &[Value]) -> String {
         return "No providers found.".to_owned();
     }
     const TITLES: [&str; 9] = [
-        "PROVIDER", "SLOT", "ACCOUNT", "ALIAS", "DEFAULT", "5H", "WEEK", "CREDITS", "STATE",
+        "PROVIDER", "SLOT", "ACCOUNT", "NAME", "DEFAULT", "5H", "WEEK", "CREDITS", "STATE",
     ];
     let mut lines: Vec<Vec<String>> = vec![TITLES.map(str::to_owned).to_vec()];
     lines.extend(rows.iter().map(|row| {
@@ -312,7 +322,7 @@ fn render_table(rows: &[Value]) -> String {
             text(row, "driver").unwrap_or("-").to_owned(),
             row.get("slot").map_or_else(String::new, Value::to_string),
             text(row, "instanceId").unwrap_or("-").to_owned(),
-            text(row, "alias").unwrap_or("-").to_owned(),
+            shown_name(row).unwrap_or("-").to_owned(),
             if is_true(row, "isDefault") {
                 "default"
             } else {

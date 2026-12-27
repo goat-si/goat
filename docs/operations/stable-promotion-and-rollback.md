@@ -24,7 +24,7 @@ The Stable build keeps channel-bound outputs on the Stable path.
 | Input | Stable promotion treatment | Reason |
 |---|---|---|
 | `goat2-host`, `goat2`, `goat2-acp-mcp-bridge`, `goat2-screen-cell` | Rebuilt | `GOAT2_BUILD_VERSION` is embedded at compile time. |
-| Go Pen and Rust Pen | Rebuilt | The release version is embedded and verified by the bundle checks. |
+| Pen | Rebuilt | The release version is embedded and verified by the bundle checks. |
 | macOS app, Linux packages, Windows installers | Rebuilt, signed, and verified | Bundle IDs, schemes, feeds, `build-info.json`, notarization, and SignPath depend on Stable identity. |
 | Web `dist` | Reused on `desktop_other` and Windows when the signed Nightly publishes `goat2-web-dist-<shortSha>.tar.gz` | The Vite build receives no channel or version input. The existing macOS app builder still runs its integrated web build. |
 | CUA driver | Fetched through its pinned external release flow | Its commit, version, digest, and provenance are fixed by `scripts/fetch-cua-driver.sh`. |
@@ -63,9 +63,9 @@ Signing `feeds/rc.json` with `channel: "rc"` and `feeds/canary.json` with `chann
 Both `scripts/release/promotion-ladder.ts` and `.github/workflows/goat2-promote.yml` enforce every gate before any mutation:
 
 1. **Exact commit & ancestry**: 40-char commit SHA matches the source release manifest (`commit`), release title `(<shortSha>)`, and is an ancestor of `origin/goat2` (`ahead_by == 0`).
-2. **`ci:full` GREEN on exact SHA**: Completed successful `ci.yml` run for that exact commit covering all 6 `REQUIRED_CI_JOBS` (`Rust`, `Cross-platform`, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Repo Hygiene`).
+2. **`ci:full` GREEN on exact SHA**: Completed successful `ci.yml` run for that exact commit covering all 5 `REQUIRED_CI_JOBS` (`Rust`, `Cross-platform`, `Web & Desktop`, `Web browser`, `Repo Hygiene`).
 3. **24-hour soak age**: Elapsed time since `published_at` must be `>= 24h` (missing/invalid/future timestamps fail closed). Waivable **only** via explicit `workflow_dispatch` `hotfix_override` (`>= 8` non-whitespace chars naming the incident and reason; never via a git tag trailer).
-4. **`GOAT2_STABLE_HOLD` (no bypass)**: Any non-empty value on `goat-si/goat` other than `false`, `0`, or `off` (case-insensitive) blocks Stable promotion loudly (`exit 1`). Even `--hotfix-override` cannot bypass it.
+4. **`GOAT2_STABLE_HOLD` and legacy `GOAT_STABLE_HOLD`**. Any non-empty value on `goat-si/goat` other than `false`, `0`, or `off` (case-insensitive) blocks Stable promotion loudly (`exit 1`). Even `--hotfix-override` cannot bypass it.
 5. **Zero open `release-blocker` issues (no bypass)**: `goat-si/goat` open issues labeled `release-blocker` (PRs excluded) must equal `0`. Even `--hotfix-override` cannot bypass them.
 6. **Full artifact & cryptographic re-verification (no rebuild)**:
    - Re-hashes every release asset against `SHA256SUMS`: macOS DMG & ZIP, Linux `tar.gz` (plus any `.AppImage` / `.deb` shipped), Windows SignPath-signed setup executables, all 5 `goat2-host-*` archives, installers, manifest, feeds, and `release-public-key.pem`.
@@ -80,12 +80,16 @@ Both `scripts/release/promotion-ladder.ts` and `.github/workflows/goat2-promote.
 
 ### Engage, inspect, and lift `GOAT2_STABLE_HOLD`
 
+Rollback sets the canonical `GOAT2_STABLE_HOLD`. Check both names before lifting a hold. A legacy hold must be cleared separately after its incident is resolved. Restart any run that captured an active hold.
+
+The publish jobs read the source repository's variables again before minting the release token and before writing. If the workflow token cannot list repository variables, configure `GOAT2_STABLE_HOLD_READ_TOKEN` in the `goat2-release-publish` environment with Variables read access only on the source repository. An unreadable or incomplete list blocks publication.
+
 ```bash
 # Engage emergency hold (blocks Stable in goat2-release.ts, goat2-release.yml, and goat2-promote.yml):
 gh variable set GOAT2_STABLE_HOLD --repo goat-si/goat --body true
 
-# Inspect current hold state:
-gh variable get GOAT2_STABLE_HOLD --repo goat-si/goat
+# Inspect both names, including the legacy variable if present
+gh api --paginate repos/goat-si/goat/actions/variables --jq '.variables[] | select(.name == "GOAT2_STABLE_HOLD" or .name == "GOAT_STABLE_HOLD") | {name,value}'
 
 # Lift hold ONLY after incident resolution and zero open release-blocker issues:
 gh variable set GOAT2_STABLE_HOLD --repo goat-si/goat --body false

@@ -3,7 +3,7 @@ import '../i18n/groups/workflow.ts'
 import { formatTokens } from '@goat2/client/runtime/shared/formatTokens'
 import { useWebLocale, useWebT } from '../i18n/index.ts'
 import { localizeDurationText } from '../durationText.ts'
-import { formatDuration } from './agentDuration.ts'
+import { formatDuration } from '@goat2/client/orchestration-timing'
 import type { AgentEntry } from './model.ts'
 import { V1AgentTimeLabel } from './V1AgentTimeLabel.tsx'
 

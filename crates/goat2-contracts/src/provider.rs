@@ -678,6 +678,13 @@ pub struct ServerProviderEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display_name: Option<String>,
+    /// What to call the account while the person gave it no name (`displayName` always wins): its masked
+    /// address (`b•••@example.com`), else its organization or plan. The host reads it from the account's own
+    /// sign-in and never stores it, so a client must not send it back as `displayName`. Absent while the
+    /// account is signed out, when its provider has only one account, for registry agents and on older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_name: Option<String>,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

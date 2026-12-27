@@ -688,15 +688,6 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// The command line for this thread's runtime mode. `SessionSpec.launch` overrides are applied
     /// by the driver afterwards (binary replaces the program, args replace, env adds).
     fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError>;
-    /// Check the identity of a candidate before it receives the session environment.
-    /// Flavors with a shared executable name can reject a collision as unavailable.
-    fn check_candidate<'a>(
-        &'a self,
-        _program: &'a std::path::Path,
-        _spec: &'a SessionSpec,
-    ) -> BoxFuture<'a, Result<(), EngineError>> {
-        Box::pin(async { Ok(()) })
-    }
     /// Adjust the final command once `SessionSpec.launch` (or a probe's launch settings) has been
     /// merged in. Grok fills a blank merged `XAI_API_KEY` from the stored key here (v1
     /// `applyStoredGrokApiKey` on the merged environment, provider-grok auth.ts:57-64).
@@ -1037,13 +1028,6 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
         crate::registry::agents::claude::extract_claude_subagent_session_event(params)
     }
-    /// The agent reports its child sessions in its own `session/update` frames on ACP v1 too
-    /// (cursor-agent's `subagent_spawned` / `subagent_state_update`), so
-    /// [Self::extract_subagent_session_event] is read whatever protocol version was negotiated.
-    /// Off: only a negotiated ACP v2 agent's child-session events are read.
-    fn reports_subagent_sessions(&self) -> bool {
-        false
-    }
     /// No tool call of this agent is known to start a subagent ([Self::extract_subagent]): the first
     /// child-session frame that says what a child is for makes it one.
     fn child_sessions_are_subagents(&self) -> bool {
@@ -1148,7 +1132,8 @@ pub trait AcpFlavor: Send + Sync + 'static {
         None
     }
     /// The limit, as [Self::prompt_usage_limit] returns it, when the last message of a prompt that
-    /// ended normally is only the provider's notice of a used-up limit.
+    /// ended normally is only the provider's notice of a used-up limit. The message comes as the agent
+    /// sent it, with the line breaks around it.
     fn answer_usage_limit(&self, _answer: &str) -> Option<(String, Option<String>)> {
         None
     }

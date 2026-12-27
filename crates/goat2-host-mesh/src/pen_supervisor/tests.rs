@@ -1052,38 +1052,32 @@ async fn external_service_managed_does_not_spawn_unmanaged_child_after_external_
     assert_eq!(rx.borrow().state, PenHealthState::Stopped);
 }
 
+/// A Rust daemon no service runs, of some version, that yields when it is asked to.
 struct VersionedProbe {
     alive: AtomicBool,
-    stops: AtomicUsize,
-    version: Option<String>,
-    features: Option<Vec<String>>,
-    /// A person's goat2-pen down that lands while the host stops the node: it writes this folder's down marker.
+    yields: AtomicUsize,
+    version: &'static str,
+    /// A person's goat2-pen down that lands while the node yields: it writes this folder's down marker.
     person_downs: Option<PathBuf>,
 }
 impl HealthProbe for VersionedProbe {
     fn check(&self) -> BoxFuture<'_, Result<(), String>> {
-        let ok = self.alive.load(Ordering::SeqCst);
-        Box::pin(async move { if ok { Ok(()) } else { Err("stopped".into()) } })
+        Box::pin(async { self.status().await.map(|_| ()) })
     }
     fn status(&self) -> BoxFuture<'_, Result<ExternalPenStatus, String>> {
-        let ok = self.alive.load(Ordering::SeqCst);
-        let version = self.version.clone();
-        let features = self.features.clone();
-        Box::pin(async move {
-            if ok {
-                Ok(ExternalPenStatus {
-                    version,
-                    pid: Some(77),
-                    features,
-                })
-            } else {
-                Err("stopped".into())
-            }
-        })
+        let answer = if self.alive.load(Ordering::SeqCst) {
+            Ok(ExternalPenStatus {
+                version: Some(self.version.into()),
+                pid: Some(77),
+                features: None,
+            })
+        } else {
+            Err("stopped".into())
+        };
+        Box::pin(async move { answer })
     }
-    fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
-        assert_eq!(pid, Some(77), "the pid the node reported");
-        self.stops.fetch_add(1, Ordering::SeqCst);
+    fn yield_rust(&self) -> BoxFuture<'_, Result<(), String>> {
+        self.yields.fetch_add(1, Ordering::SeqCst);
         self.alive.store(false, Ordering::SeqCst);
         if let Some(home) = &self.person_downs {
             std::fs::write(home.join("down"), "").unwrap();
@@ -1092,50 +1086,42 @@ impl HealthProbe for VersionedProbe {
     }
 }
 
-fn stale_probe(person_downs: Option<PathBuf>) -> Arc<VersionedProbe> {
+const BUNDLED: &str = "pen 0.1.0-nightly.20261205.6";
+
+fn versioned(version: &'static str, person_downs: Option<PathBuf>) -> Arc<VersionedProbe> {
     Arc::new(VersionedProbe {
         alive: AtomicBool::new(true),
-        stops: AtomicUsize::new(0),
-        version: None,
-        features: Some(vec!["invite.subject/1".into()]),
+        yields: AtomicUsize::new(0),
+        version,
         person_downs,
     })
 }
 
-// Windows leaves an external node under its owner's control, even when stale.
+/// A supervisor of `home` whose goat2-pen-rust is there and has the version [BUNDLED].
+fn supervise(
+    home: &Path,
+    spawner: &Arc<MockSpawner>,
+    probe: &Arc<VersionedProbe>,
+) -> PenSupervisor {
+    // any executable file: the mock spawner starts nothing
+    let program = std::env::current_exe().unwrap();
+    let mut cfg = SupervisorConfig::new(program, home.into(), PenChannel::Release);
+    cfg.bundled_version = Some(BUNDLED.into());
+    cfg.health_probe_interval = Duration::from_millis(20);
+    PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone())
+}
+
 #[tokio::test]
-async fn external_pen_reports_stale_nodes_and_replaces_them_where_supported() {
-    let current = "pen 0.1.0-nightly.20261205.6";
-    for (version, problem) in [
-        (None, Some("no_service_dial")),
-        (Some(current), None),
-        (Some("pen 0.1.0-nightly.20261205.3"), Some("older")),
-    ] {
+async fn an_older_daemon_is_replaced_and_one_in_step_is_used() {
+    for (version, replace) in [(BUNDLED, false), ("pen 0.1.0-nightly.20261205.3", true)] {
         let dir = tempfile::tempdir().unwrap();
         let spawner = Arc::new(MockSpawner::new(vec![MockBehavior::RunUntilTerminated {
             pid: 88,
             healthy: Arc::new(AtomicBool::new(true)),
             terminated: Arc::new(AtomicBool::new(false)),
         }]));
-        let probe = match version {
-            None => stale_probe(None),
-            Some(v) => Arc::new(VersionedProbe {
-                alive: AtomicBool::new(true),
-                stops: AtomicUsize::new(0),
-                version: Some(v.into()),
-                features: None,
-                person_downs: None,
-            }),
-        };
-        let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = reports.clone();
-        let mut cfg =
-            SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
-        cfg.bundled_version = Some(current.into());
-        cfg.health_probe_interval = Duration::from_millis(20);
-        cfg.node_report = Some(NodeReport(Arc::new(move |p| sink.lock().unwrap().push(p))));
-        let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
-        let replace = problem.is_some() && !cfg!(windows);
+        let probe = versioned(version, None);
+        let sup = supervise(dir.path(), &spawner, &probe);
         wait_for_snapshot(&mut sup.subscribe(), Duration::from_secs(3), |s| {
             if replace {
                 s.pid.is_some() && !s.external
@@ -1144,51 +1130,66 @@ async fn external_pen_reports_stale_nodes_and_replaces_them_where_supported() {
             }
         })
         .await;
-        assert_eq!(probe.stops.load(Ordering::SeqCst), usize::from(replace));
+        assert_eq!(probe.yields.load(Ordering::SeqCst), usize::from(replace));
         assert_eq!(spawner.spawns.load(Ordering::SeqCst), usize::from(replace));
-        if let Some(kind) = problem {
-            let reports = reports.lock().unwrap().clone();
-            let first = reports.first().cloned().flatten().expect("a report");
-            assert_eq!(first.kind, kind);
-            assert_eq!(first.running_version.as_deref(), version);
-            if cfg!(windows) {
-                assert!(first.action.contains("goat2-pen down"));
-            }
-        }
         sup.stop().await;
     }
 }
 
-// A person's goat2-pen down that lands during the host's stop wins: its down marker stays and nothing starts.
+// A person's goat2-pen down that lands while the node yields wins: its down marker stays and nothing starts.
 #[tokio::test]
-async fn a_persons_down_during_the_catch_up_keeps_pen_down() {
+async fn a_persons_down_during_the_replacement_keeps_pen_down() {
     let dir = tempfile::tempdir().unwrap();
     let spawner = Arc::new(MockSpawner::new(vec![]));
-    let probe = stale_probe(Some(dir.path().into()));
-    let mut cfg = SupervisorConfig::new("/bin/pen".into(), dir.path().into(), PenChannel::Release);
-    cfg.bundled_version = Some("pen 0.1.0-nightly.20261207.5".into());
-    cfg.health_probe_interval = Duration::from_millis(20);
-    let sup = PenSupervisor::start_with_spawner_and_probe(cfg, spawner.clone(), probe.clone());
-    let mut rx = sup.subscribe();
-    // Windows reports the stale node and waits for its owner to stop it.
-    #[cfg(windows)]
-    {
-        wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
-            s.external && s.state == PenHealthState::Healthy
-        })
-        .await;
-        std::fs::write(dir.path().join("down"), "").unwrap();
-        probe.alive.store(false, Ordering::SeqCst);
-    }
-    wait_for_snapshot(&mut rx, Duration::from_secs(3), |s| {
+    let probe = versioned("pen 0.1.0-nightly.20261201.1", Some(dir.path().into()));
+    let sup = supervise(dir.path(), &spawner, &probe);
+    wait_for_snapshot(&mut sup.subscribe(), Duration::from_secs(3), |s| {
         s.state == PenHealthState::Stopped
     })
     .await;
-    assert_eq!(
-        probe.stops.load(Ordering::SeqCst),
-        usize::from(!cfg!(windows))
-    );
+    assert_eq!(probe.yields.load(Ordering::SeqCst), 1);
     assert_eq!(spawner.spawns.load(Ordering::SeqCst), 0);
     assert!(dir.path().join("down").exists());
+    sup.stop().await;
+}
+
+/// A child that keeps failing is retried with backoff, and diagnostics say how it fails.
+#[tokio::test]
+async fn a_child_that_keeps_failing_is_reported_and_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let crash = || {
+        MockBehavior::ExitImmediately(PenExitInfo {
+            code: Some(7),
+            reason: "exit status: 7".into(),
+            stderr_tail: None,
+        })
+    };
+    let spawner = Arc::new(MockSpawner::new((0..4).map(|_| crash()).collect()));
+    let mut cfg = SupervisorConfig::new(
+        "/x/goat2-pen-rust".into(),
+        dir.path().into(),
+        PenChannel::Release,
+    );
+    cfg.initial_backoff = Duration::from_millis(5);
+    cfg.max_backoff = Duration::from_millis(5);
+    let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = reports.clone();
+    cfg.report = Some(crate::pen_node::Report(Arc::new(move |p| {
+        sink.lock().unwrap().push(p)
+    })));
+    let sup = PenSupervisor::start_with_spawner(cfg, spawner.clone());
+    wait_for_snapshot(&mut sup.subscribe(), Duration::from_secs(3), |s| {
+        s.pid == Some(9999)
+    })
+    .await;
+    assert_eq!(spawner.spawns.load(Ordering::SeqCst), 5);
+    let said: Vec<String> = reports.lock().unwrap().iter().flatten().cloned().collect();
+    assert_eq!(
+        said,
+        [
+            "goat2-pen-rust failed 3 times in a row (last: exit status: 7)",
+            "goat2-pen-rust failed 4 times in a row (last: exit status: 7)",
+        ]
+    );
     sup.stop().await;
 }

@@ -48,6 +48,8 @@ mod host_threads;
 mod host_tokens;
 #[cfg(test)]
 mod idle_cost_tests;
+#[cfg(all(test, unix))]
+mod idle_reclaim_omo_tests;
 #[cfg(test)]
 mod idle_reclaim_tests;
 pub mod inbox_feed;

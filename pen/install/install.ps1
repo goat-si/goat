@@ -1,12 +1,12 @@
-# pen installer for Windows: downloads goat2-pen.exe for this machine from the relay and verifies it.
+# pen installer for Windows: downloads goat2-pen-rust.exe for this machine from the relay and verifies it.
 #   & ([scriptblock]::Create((irm <relay>/install.ps1)))                      (install only; prints what to run next)
 #   & ([scriptblock]::Create((irm <relay>/install.ps1))) --join <token>       (then join the mesh the token invites to)
 #   & ([scriptblock]::Create((irm <relay>/install.ps1))) --login              (then sign in with Google; add --yes for scripts)
 #   & ([scriptblock]::Create((irm <relay>/install.ps1))) --up                 (then start a new mesh on this machine)
 # --name N names this machine for --join, --login or --up. The node uses every relay in GOAT2_PEN_RELAYS; one or more
 # --relay URL replace that list. pen downloads from GOAT2_PEN_RELAY, which invites name in their install line.
-# goat2-pen.exe (goat2-dev-pen.exe) goes to %LOCALAPPDATA%\Programs\goat2-pen (goat2-dev-pen) (GOAT2_PEN_INSTALL_DIR overrides it and then leaves PATH alone, as
-# GOAT2_PEN_NO_MODIFY_PATH=1 does).
+# goat2-pen-rust.exe and its copy goat2-pen.exe, the command people type, go to %LOCALAPPDATA%\Programs\goat2-pen
+# (GOAT2_PEN_INSTALL_DIR overrides it and then leaves PATH alone, as GOAT2_PEN_NO_MODIFY_PATH=1 does).
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -17,8 +17,7 @@ function Fail([string]$msg) { throw "install.ps1: $msg" }
 $PenRelay = if ($env:GOAT2_PEN_RELAY) { $env:GOAT2_PEN_RELAY } else { '__PEN_RELAY__' }
 $PenRelays = if ($env:GOAT2_PEN_RELAYS) { $env:GOAT2_PEN_RELAYS } else { '__PEN_RELAYS__' }
 $Version = if ($env:GOAT2_PEN_VERSION) { $env:GOAT2_PEN_VERSION } else { '__PEN_VERSION__' }
-# goat2-pen, or goat2-dev-pen for a GOAT 2 (Dev) build: the two never share an executable or a folder.
-$Bin = '__PEN_BIN__'
+$Bin = 'goat2-pen-rust'
 $Join = ''; $Login = $false; $Up = $false; $Name = ''; $NoService = $false; $Yes = $false; $Relays = @()
 
 for ($i = 0; $i -lt $args.Count; $i++) {
@@ -56,7 +55,7 @@ New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
 	Invoke-WebRequest -UseBasicParsing -Uri "$PenRelay/dl/$Version/$file" -OutFile (Join-Path $tmp $file)
 	Invoke-WebRequest -UseBasicParsing -Uri "$PenRelay/dl/$Version/SHA256SUMS" -OutFile (Join-Path $tmp 'SHA256SUMS')
-	# The one line ending in " <archive>", compared as text, as install.sh and check-public.ts read it.
+	# The one line ending in " <archive>", compared as text, as install.sh reads it.
 	$suffix = " $file"
 	$lines = @([IO.File]::ReadAllText((Join-Path $tmp 'SHA256SUMS')).Split([char]10) |
 		Where-Object { $_.Length -gt $suffix.Length -and $_.EndsWith($suffix, [StringComparison]::Ordinal) })
@@ -64,7 +63,7 @@ try {
 	$got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $file)).Hash
 	if (-not $want -or $want -ne $got) { Fail "checksum mismatch for $file" }
 
-	$dir = if ($env:GOAT2_PEN_INSTALL_DIR) { $env:GOAT2_PEN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA ("Programs\" + $Bin) }
+	$dir = if ($env:GOAT2_PEN_INSTALL_DIR) { $env:GOAT2_PEN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\goat2-pen' }
 	New-Item -ItemType Directory -Force -Path $dir | Out-Null
 	$new = Join-Path $dir "$Bin.exe.new"
 	$in = [IO.File]::OpenRead((Join-Path $tmp $file))
@@ -74,10 +73,14 @@ try {
 		try { $gz.CopyTo($out) } finally { $out.Dispose(); $gz.Dispose() }
 	} finally { $in.Dispose() }
 	$pen = Join-Path $dir "$Bin.exe"
-	# A running goat2-pen.exe cannot be overwritten, but it can be renamed; the old copy goes once it exits.
-	if (Test-Path $pen) { Move-Item -Force $pen (Join-Path $dir ("$Bin.exe.old-" + [Guid]::NewGuid().ToString('N'))) }
-	Move-Item $new $pen
-	Get-ChildItem $dir -Filter "$Bin.exe.old-*" | Remove-Item -ErrorAction SilentlyContinue
+	$command = Join-Path $dir 'goat2-pen.exe'
+	Copy-Item $new "$command.new"
+	# A running program cannot be overwritten, but it can be renamed; the old copy goes once it exits.
+	foreach ($exe in $pen, $command) {
+		if (Test-Path $exe) { Move-Item -Force $exe ("$exe.old-" + [Guid]::NewGuid().ToString('N')) }
+		Move-Item "$exe.new" $exe
+	}
+	Get-ChildItem $dir -Filter 'goat2-pen*.exe.old-*' | Remove-Item -ErrorAction SilentlyContinue
 } finally {
 	Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
@@ -85,7 +88,7 @@ try {
 if (Test-Path -LiteralPath $tmp) { Fail "could not remove its download $tmp; pen is installed but was not started" }
 Write-Output "installed $pen ($Version)"
 
-$cmd = $Bin
+$cmd = 'goat2-pen'
 if (-not $env:GOAT2_PEN_INSTALL_DIR -and $env:GOAT2_PEN_NO_MODIFY_PATH -ne '1') {
 	# The user Path is read and written raw, as scripts/install-goat2-server.ps1 does (#5569): [Environment]::GetEnvironmentVariable
 	# expands %VAR% entries and SetEnvironmentVariable writes REG_SZ, which froze every %USERPROFILE%-style entry. A
@@ -108,7 +111,7 @@ if (-not $env:GOAT2_PEN_INSTALL_DIR -and $env:GOAT2_PEN_NO_MODIFY_PATH -ne '1') 
 	} finally { $envKey.Close() }
 	if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
 } else {
-	$cmd = $pen
+	$cmd = $command
 }
 
 & $pen relay download $PenRelay | Out-Null

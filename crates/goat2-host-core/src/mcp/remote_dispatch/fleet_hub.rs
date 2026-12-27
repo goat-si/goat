@@ -20,7 +20,8 @@ fn refused(id: String) -> PeerRpcResponse {
     )
 }
 
-pub(super) async fn receive(
+/// The owner side of a Hub request from `peer` (its grant is checked before and after the Hub runs it).
+pub async fn receive(
     host: &Host,
     peer: &Peer,
     access: Option<&Arc<PeerAccess>>,

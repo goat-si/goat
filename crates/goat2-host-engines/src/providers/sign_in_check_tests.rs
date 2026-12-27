@@ -16,7 +16,7 @@ use crate::{AuthSessionStopReport, AuthStopMode};
 
 const CODEX: &str = "codex";
 const CLAUDE: &str = "claudeAgent";
-const CURSOR: &str = "cursor";
+const ANTIGRAVITY: &str = "antigravity";
 const ANA: &str = "ana@example.com";
 const BEA: &str = "bea@example.com";
 
@@ -805,12 +805,12 @@ async fn of_two_sign_ins_that_end_together_one_is_kept() {
     }
 }
 
-/// Cursor signs nobody out, so refusing the first on the second's word would end with both refused.
+/// Antigravity signs nobody out, so refusing the first on the second's word would end with both refused.
 #[tokio::test]
 async fn a_sibling_whose_own_check_began_meanwhile_does_not_refuse_the_first() {
-    let f = fixture(CURSOR);
+    let f = fixture(ANTIGRAVITY);
     // The default entry reads the same store: known as signed out, so it is not the one asked.
-    f.refresh(CURSOR).await;
+    f.refresh(ANTIGRAVITY).await;
     f.next("personal", ANA);
     f.next("work", ANA);
     f.start("personal").await;
@@ -928,6 +928,45 @@ async fn an_account_just_accepted_is_known_before_its_row_is() {
 }
 
 #[tokio::test]
+async fn an_account_signed_out_elsewhere_does_not_get_its_name_back_when_a_check_fails() {
+    let f = fixture(CODEX);
+    let name = || {
+        let state = f.providers().state.lock().unwrap();
+        let rows = f.providers().entries(&f.host, &state, &[]);
+        let row = rows.iter().find(|row| row.instance_id.as_str() == "work");
+        row.unwrap().account_name.clone()
+    };
+    // Only one of several accounts is named after its sign-in.
+    f.signed_in("personal", BEA).await;
+    f.next("work", ANA);
+    f.start("work").await;
+    // The check of the account is let through, the one of the row after it is held.
+    let gate = f.driver.hold("work");
+    f.finish("work");
+    gate.add_permits(1);
+    assert_eq!(f.ended("work").await.phase, ProviderAuthPhase::Succeeded);
+    assert_eq!(
+        name().as_deref(),
+        Some("a•••@example.com"),
+        "named the moment the sign-in succeeded"
+    );
+    // Signed out by another program before the row was ever read.
+    let folder = f.driver.folder(&f.target("work"));
+    f.driver.accounts.lock().unwrap().remove(&folder);
+    gate.add_permits(100);
+    eventually("the row says signed out", || {
+        f.row("work")
+            .is_some_and(|auth| auth.status == ServerProviderAuthStatus::Unauthenticated)
+    })
+    .await;
+    assert_eq!(name(), None);
+    let fails = Odd::Fails;
+    f.driver.odd.lock().unwrap().insert("work".into(), fails);
+    f.refresh("work").await;
+    assert_eq!(name(), None, "nobody is signed in");
+}
+
+#[tokio::test]
 async fn claude_accounts_that_share_a_folder_are_never_signed_out() {
     for linked in [false, true] {
         if linked && !cfg!(unix) {
@@ -975,8 +1014,8 @@ async fn claude_accounts_with_their_own_folders_lose_only_the_second_sign_in() {
 }
 
 #[tokio::test]
-async fn cursor_is_refused_without_a_sign_out() {
-    let f = fixture(CURSOR);
+async fn antigravity_is_refused_without_a_sign_out() {
+    let f = fixture(ANTIGRAVITY);
     f.signed_in("personal", ANA).await;
     let flow = {
         f.next("work", ANA);

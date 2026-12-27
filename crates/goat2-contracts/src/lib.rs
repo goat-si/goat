@@ -115,6 +115,7 @@ pub mod project;
 pub mod project_clone;
 pub mod project_ops;
 pub mod project_search;
+pub mod project_server;
 pub mod project_task_folder;
 pub mod prompt_suggestion;
 pub mod provider;
@@ -143,7 +144,6 @@ pub use account_health::{
 pub use account_settings::{ProviderAccountEdit, ProviderAccounts, RunningSessionSwitchPolicy};
 pub use serde_util::is_ecmascript_whitespace;
 pub mod forge_pr;
-mod pen_impl;
 pub mod push;
 pub mod quoted_message;
 pub mod read_marks;
@@ -284,7 +284,6 @@ pub use model_policy::*;
 pub use notifications::*;
 pub use panel::*;
 pub use peer::*;
-pub use pen_impl::*;
 pub use phone::{
     AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
     PhoneInviteEndReason, PhonePairingOutcome, PhoneRow, PhoneTrustLevel,
@@ -300,6 +299,7 @@ pub use project::*;
 pub use project_clone::*;
 pub use project_ops::*;
 pub use project_search::*;
+pub use project_server::*;
 pub use project_task_folder::*;
 pub use prompt_suggestion::*;
 pub use provider::*;

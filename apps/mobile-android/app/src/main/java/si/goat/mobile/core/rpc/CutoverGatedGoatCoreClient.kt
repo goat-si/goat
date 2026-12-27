@@ -433,7 +433,6 @@ class CutoverGatedGoatCoreClient private constructor(
     override suspend fun refreshUsageLimits(environmentIds: Set<String>?) = gatedValue { it.refreshUsageLimits(environmentIds) }
     override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean) = gatedValue { it.loadScopedUsageLedger(target, refresh) }
     override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?) = gatedValue { it.consumeUsageResetCredit(environmentId, accountId, creditId) }
-    override suspend fun enableCursorKeychainUsage(environmentId: String) = gatedAction { it.enableCursorKeychainUsage(environmentId) }
     override suspend fun loadFleetUsageSnapshot() = gatedValue { it.loadFleetUsageSnapshot() }
 
     override suspend fun loadNewTaskModels(environmentId: String, projectId: String) = gatedValue { it.loadNewTaskModels(environmentId, projectId) }

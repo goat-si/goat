@@ -7733,8 +7733,7 @@
             "grokCloud",
             "codexCloud",
             "claudeCloud",
-            "antigravityCloud",
-            "cursorCloud"
+            "antigravityCloud"
           ],
           "type": "string"
         },
@@ -9212,7 +9211,7 @@
       ]
     },
     "CommandError": {
-      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `attachment_not_uploaded` (an attachment id with no finished upload,\n  C5-36), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `invalid_params` (an argument outside the values this\n  build takes, e.g. a `send_input` `mode` it does not know: answered on the frame's `reqId`,\n  nothing written), `payload_too_large`;\n- `resource_exhausted` / `payload_too_large`: the answer would have been over\n  [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets\n  the same answer, so narrow it;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`. A workspace\nroot that does not exist answers `not_found` / `workspace_root_not_found` (the same reason as\n`workspace_list_entries`), so a caller can offer to create the folder.",
+      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `attachment_not_uploaded` (an attachment id with no finished upload,\n  C5-36), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet), `instance_exists` (`set_provider_instance` with\n  `createOnly` and an id that is taken);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `invalid_params` (an argument outside the values this\n  build takes, e.g. a `send_input` `mode` it does not know: answered on the frame's `reqId`,\n  nothing written), `payload_too_large`;\n- `resource_exhausted` / `payload_too_large`: the answer would have been over\n  [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets\n  the same answer, so narrow it;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`. A workspace\nroot that does not exist answers `not_found` / `workspace_root_not_found` (the same reason as\n`workspace_list_entries`), so a caller can offer to create the folder.",
       "properties": {
         "code": {
           "$ref": "#/$defs/AgentSurfaceErrorCode"
@@ -10105,6 +10104,17 @@
         "projectOpened": {
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
+        },
+        "projectServers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectServersReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of every `project_server_*` command."
         },
         "providerAccounts": {
           "$ref": "#/$defs/ProviderAccounts",
@@ -12811,7 +12821,8 @@
             "muse",
             "pi",
             "omo",
-            "mhc"
+            "mhc",
+            "aside"
           ],
           "type": "string"
         },
@@ -13837,7 +13848,7 @@
           ]
         },
         "needsPerson": {
-          "description": "Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,\na folder this user cannot write), with what to do (`Cursor: sign in there first`). They are\nnot failures of the round: [Self::outcome] comes from the other updates.",
+          "description": "Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,\na folder this user cannot write), with what to do (`OpenCode: sign in there first`). They are\nnot failures of the round: [Self::outcome] comes from the other updates.",
           "type": [
             "string",
             "null"
@@ -17642,10 +17653,6 @@
           "description": "Per driver, the accounts a person paused: never chosen for a session that names no account.",
           "type": "object"
         },
-        "penImpl": {
-          "$ref": "#/$defs/PenImplChoice",
-          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not\nwritten) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
-        },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "default": {
@@ -17677,6 +17684,34 @@
             }
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
+        },
+        "projectServerIdleMinutes": {
+          "description": "Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxGlobal": {
+          "description": "How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxPerProject": {
+          "description": "How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMemoryCapMiB": {
+          "description": "Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6144,
+          "minimum": 256,
+          "type": "integer"
         },
         "promptSuggestions": {
           "default": true,
@@ -24327,114 +24362,6 @@
         }
       ]
     },
-    "PenImplBlocked": {
-      "description": "Why the selected Rust implementation is not running (`host_status.penImpl.blocked`, Phase 4a-2). The host's\ndiagnostics name the precise reason.",
-      "oneOf": [
-        {
-          "const": "binaryMissing",
-          "description": "This machine has no `goat2-pen-rust` (beside the host, on PATH or in `~/.local/bin`): Pen stays off.",
-          "type": "string"
-        },
-        {
-          "const": "notRunning",
-          "description": "No Rust daemon has passed the health check yet: it is starting, it failed, or the host waits because another\nPen node holds this machine (a Go daemon or service, or a stopped node).",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplChoice": {
-      "description": "Which Pen 2 implementation a host runs: Rust `goat2-pen-rust` (the default) or, opted out, Go `goat2-pen` (kept only\nuntil Phase 4c removes it).",
-      "enum": [
-        "go",
-        "rust"
-      ],
-      "type": "string"
-    },
-    "PenImplFallbackReason": {
-      "description": "Why a host that selected Rust by default runs Go instead (`host_status.penImpl.fallbackReason`, Phase 4b). The host's\ndiagnostics and log carry the full text.",
-      "oneOf": [
-        {
-          "const": "binaryMissing",
-          "description": "This machine has no `goat2-pen-rust` the host can run.",
-          "type": "string"
-        },
-        {
-          "const": "startFailed",
-          "description": "`goat2-pen-rust` did not start, kept exiting or did not pass its health check within the bounded attempts.",
-          "type": "string"
-        },
-        {
-          "const": "swapFailed",
-          "description": "The Go daemon or Pen service already on this machine could not be moved to Rust: the move failed and was undone,\nor the service is not the host's to change.",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplSource": {
-      "description": "What decided the implementation a host runs.",
-      "oneOf": [
-        {
-          "const": "env",
-          "description": "`GOAT_PEN_IMPL` in the host's environment (it wins over the setting).",
-          "type": "string"
-        },
-        {
-          "const": "setting",
-          "description": "The Labs setting chose Go.",
-          "type": "string"
-        },
-        {
-          "const": "default",
-          "description": "Neither: Rust, the default.",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplStatus": {
-      "description": "The implementation this host process runs and why (`host_status.penImpl`). It changes at most once in the life of the\nprocess: from Rust to Go, when the default Rust cannot run (`fallback_reason`).",
-      "properties": {
-        "active": {
-          "$ref": "#/$defs/PenImplChoice"
-        },
-        "blocked": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplBlocked"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;\nomitted otherwise (Go selected, or a healthy Rust daemon)."
-        },
-        "fallbackDetail": {
-          "description": "The host's own words for `fallback_reason` (as in its diagnostics), for the person who looks into it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "fallbackReason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplFallbackReason"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set only when the host fell back to Go because the Rust it selected could not run; `active` is then Go and\n`source` still says what selected Rust. The next start tries Rust again."
-        },
-        "source": {
-          "$ref": "#/$defs/PenImplSource"
-        }
-      },
-      "required": [
-        "active",
-        "source"
-      ],
-      "type": "object"
-    },
     "PendingBranchCarryover": {
       "description": "Durable Track B carryover intent stored inside [BranchFoldState].\n\nCleared only when an ordinary turn delivery confirms the carryover reached the engine, or when\nsuperseded by `session.cleared`, `provider.switched`, or a newer `branch.switched`.",
       "properties": {
@@ -27271,6 +27198,148 @@
       },
       "type": "object"
     },
+    "ProjectServer": {
+      "description": "What a link to a server needs.",
+      "properties": {
+        "command": {
+          "description": "Redacted.",
+          "type": "string"
+        },
+        "creatorThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitReason": {
+          "description": "Why it ended, as a code such as idle_timeout, loopback_violation or memory_limit_exceeded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exitSignal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "keepRunning": {
+          "description": "Only a person sets it. The idle limit and an agent's stop of all servers then leave the server alone.",
+          "type": "boolean"
+        },
+        "lastUsedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "rssBytes": {
+          "description": "The memory of all its processes at the last look.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectServerStatus"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "serverId",
+        "projectId",
+        "name",
+        "url",
+        "status",
+        "command",
+        "cwd",
+        "port",
+        "keepRunning",
+        "lastUsedAtMs"
+      ],
+      "type": "object"
+    },
+    "ProjectServerStatus": {
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Started, and nothing listens yet.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Ended on purpose: a stop, the idle limit, or its own successful exit.",
+          "type": "string"
+        },
+        {
+          "const": "crashed",
+          "description": "Ended by itself or for breaking a rule. It stays listed until it is removed or started again.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectServersReply": {
+      "description": "Answer of every project_server_* command.",
+      "properties": {
+        "logs": {
+          "description": "Redacted output of the server, its end. Only for project_server_logs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "servers": {
+          "description": "The servers the command names, as they are now. Empty after a remove.",
+          "items": {
+            "$ref": "#/$defs/ProjectServer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "type": "object"
+    },
     "PromptSuggestion": {
       "description": "The predicted next prompt for a thread whose last run completed.",
       "properties": {
@@ -28402,6 +28471,41 @@
         }
       ]
     },
+    "ProviderModelSource": {
+      "description": "Connected upstream provider/account source advertised by a multi-provider runtime (e.g. Aside).",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "remainingPercent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "available"
+      ],
+      "type": "object"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -28643,6 +28747,16 @@
             "$ref": "#/$defs/ServerProviderModel"
           },
           "type": "array"
+        },
+        "providerSources": {
+          "description": "Connected upstream model sources grouping `models` within a single instance (e.g. Aside).",
+          "items": {
+            "$ref": "#/$defs/ProviderModelSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "skills": {
           "items": {
@@ -37042,6 +37156,13 @@
             }
           ],
           "description": "Whether this account can take work and, if not, why and until when. Absent while the account is open\nwith nothing to say, on an older host, and before the first check."
+        },
+        "accountName": {
+          "description": "What to call the account while the person gave it no name (`displayName` always wins): its masked\naddress (`b•••@example.com`), else its organization or plan. The host reads it from the account's own\nsign-in and never stores it, so a client must not send it back as `displayName`. Absent while the\naccount is signed out, when its provider has only one account, for registry agents and on older hosts.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "acpAgentId": {
           "type": [
@@ -47710,17 +47831,6 @@
           "description": "Local chats can include additional workspace folders for Codex and Claude.",
           "type": "boolean"
         },
-        "penImpl": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a\nlocal UI only. Omitted by a host before this field and to phones."
-        },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
@@ -47739,6 +47849,10 @@
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
+        },
+        "projectServers": {
+          "description": "This host keeps local servers for projects and takes the `project_server_*` commands.",
+          "type": "boolean"
         },
         "providerRoutes": {
           "description": "Route health of this host's provider instances: whether each reaches the model endpoint it routes\nthrough (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has\nnothing to say, which is also what a host before this field sends.",

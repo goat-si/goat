@@ -40,13 +40,12 @@ pub struct HostProgram {
     pub program: PathBuf,
 }
 
-/// Those of `named` that are set, and the one that the driver of Cursor reads itself.
+/// Those of `named` that are set.
 pub fn host_programs<const N: usize>(
     named: [(&'static str, EngineDriver, Option<PathBuf>); N],
 ) -> Vec<HostProgram> {
-    use crate::engine::sdk::{CURSOR_PROGRAM, cursor_program};
-    let cursor = (CURSOR_PROGRAM, EngineDriver::Cursor, cursor_program());
-    (named.into_iter().chain([cursor]))
+    named
+        .into_iter()
         .filter_map(|(variable, driver, program)| {
             Some(HostProgram {
                 variable,
@@ -167,9 +166,9 @@ fn built_in_drivers() -> [&'static str; 11] {
         EngineDriver::ClaudeAgent,
         EngineDriver::Grok,
         EngineDriver::Fx,
+        EngineDriver::Aside,
         EngineDriver::Antigravity,
         EngineDriver::Opencode,
-        EngineDriver::Cursor,
         EngineDriver::Muse,
         EngineDriver::Pi,
         EngineDriver::Omo,
@@ -183,11 +182,12 @@ fn program_names() -> Vec<String> {
     let recipes = RECIPES.iter();
     let packages = [AcpRegistryDistribution::Npx, AcpRegistryDistribution::Uvx];
     let mut names: Vec<&str> = recipes
-        .flat_map(|recipe| std::iter::once(recipe.binary).chain(recipe.aliases.iter().copied()))
+        .map(|recipe| recipe.binary)
         .chain([
             RUNTIME_PROGRAM,
             PiProfile::Mhc.binary(),
             "aside",
+            "aside-acp",
             "ego",
             "ocx",
         ])

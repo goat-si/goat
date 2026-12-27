@@ -19,7 +19,7 @@ use crate::store::{LaneAStore, ThreadStore};
 
 const KEY: &str = "replay-after-not-started";
 
-fn engine(dir: &tempfile::TempDir) -> EngineConfig {
+pub(super) fn engine(dir: &tempfile::TempDir) -> EngineConfig {
     EngineConfig {
         additional_workspace_roots: None,
         interaction_mode: None,
@@ -34,7 +34,7 @@ fn engine(dir: &tempfile::TempDir) -> EngineConfig {
     }
 }
 
-fn host_with_parent() -> (tempfile::TempDir, Host, Caller) {
+pub(super) fn host_with_parent() -> (tempfile::TempDir, Host, Caller) {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
     let opts = HostOptions::new(

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 const repoRoot = join(import.meta.dirname, "..", "..");
 const installScriptPath = join(repoRoot, "pen", "install", "install.sh");
@@ -80,7 +80,7 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
     try {
       const { os, arch } = currentPenTarget();
       const version = "0.0.0-test";
-      const binName = "goat2-pen";
+      const binName = "goat2-pen-rust";
       const archiveName = `${binName}-${os}-${arch}.gz`;
       const stubBin = Buffer.from("#!/bin/sh\nexit 0\n", "utf8");
       const archiveBytes = gzipSync(stubBin);
@@ -98,7 +98,6 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
         .replaceAll("__PEN_RELAY__", origin)
         .replaceAll("__PEN_RELAYS__", origin)
         .replaceAll("__PEN_VERSION__", version)
-        .replaceAll("__PEN_BIN__", binName)
         .replaceAll(prodPin, testPin);
       const testInstallerPath = join(dir, "install.sh");
       await writeFile(testInstallerPath, rendered, { mode: 0o755 });
@@ -128,6 +127,9 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
       const okRun = await runCase("valid");
       assert.equal(okRun.status, 0, okRun.stderr);
       assert.equal(existsSync(okRun.installedBin), true);
+      // Invites and installed commands say goat2-pen: a link, so a service it installs names goat2-pen-rust.
+      assert.equal(await readlink(join(okRun.installedBin, "..", "goat2-pen")), binName);
+      assert.match(okRun.stdout, /Next: \S*goat2-pen login/u);
 
       // 2. Tampered SHA256SUMS (even trailing newline) fails closed before installing.
       routes.set(`${baseRoute}/SHA256SUMS`, { status: 200, body: Buffer.concat([validSums, Buffer.from("\n")]) });
@@ -287,6 +289,74 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
       }
     } finally {
       server.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("pen/scripts/build.sh", () => {
+  const targets = ["linux-amd64", "linux-arm64", "darwin-arm64", "windows-amd64.exe", "windows-arm64.exe"];
+
+  it("publishes a release's Rust binaries with signed checksums and filled-in installers, and refuses a wrong one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "goat2-pen-publish-"));
+    try {
+      const bins = join(dir, "bins");
+      const publicDir = join(dir, "public");
+      const key = generateKeyPairSync("ed25519");
+      const keyFile = join(dir, "key.pem");
+      await mkdir(bins);
+      await writeFile(keyFile, key.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+      await writeFile(join(bins, "THIRD-PARTY-NOTICES.txt"), "crate licenses\n");
+      const program = "#!/bin/sh\necho 'pen 1.2.3'\n";
+      for (const target of targets) await writeFile(join(bins, "goat2-pen-rust-" + target), program, { mode: 0o755 });
+      const build = () => spawnSync("sh", [join(repoRoot, "pen", "scripts", "build.sh"), "1.2.3", "https://dl.example", "https://two.example"], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? systemPath, GOAT2_PEN_BINS: bins, GOAT2_PEN_PUBLIC: publicDir, GOAT2_PEN_SIGNING_KEY_FILE: keyFile },
+      });
+
+      await writeFile(join(bins, "goat2-pen-rust-linux-arm64"), "another version\n");
+      await writeFile(join(bins, "goat2-pen-rust-darwin-arm64"), "another version\n");
+      const refused = build();
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /(?:does not carry version 1\.2\.3|version printed)/u);
+      assert.equal(existsSync(join(publicDir, "install.sh")), false);
+      for (const target of targets) await writeFile(join(bins, "goat2-pen-rust-" + target), program, { mode: 0o755 });
+
+      const built = build();
+      assert.equal(built.status, 0, built.stderr);
+      const out = join(publicDir, "dl", "1.2.3");
+      const archives = targets.map((target) => "goat2-pen-rust-" + target + ".gz");
+      assert.deepEqual((await readdir(out)).toSorted(), [...archives, "NOTICE", "SHA256SUMS", "SHA256SUMS.sig"].toSorted());
+      const sums = await readFile(join(out, "SHA256SUMS"));
+      assert.ok(verify(null, sums, key.publicKey, Buffer.from(await readFile(join(out, "SHA256SUMS.sig"), "utf8"), "base64")));
+      for (const archive of archives) {
+        const bytes = await readFile(join(out, archive));
+        assert.ok(sums.toString().includes(createHash("sha256").update(bytes).digest("hex") + "  " + archive + "\n"));
+        assert.equal(gunzipSync(bytes).toString(), program);
+      }
+      assert.match(await readFile(join(out, "NOTICE"), "utf8"), /crate licenses/u);
+      assert.deepEqual((await readdir(publicDir)).toSorted(), ["dl", "install.ps1", "install.sh"]);
+      // A publish that stopped before the installers is finished by running it again; other bytes never replace a version.
+      await rm(join(publicDir, "install.sh"));
+      const again = build();
+      assert.equal(again.status, 0, again.stderr);
+      assert.ok(existsSync(join(publicDir, "install.sh")));
+      await writeFile(join(bins, "goat2-pen-rust-windows-arm64.exe"), "another build of pen 1.2.3\n");
+      const changed = build();
+      assert.equal(changed.status, 1);
+      assert.match(changed.stderr, /is published already with other files/u);
+      await mkdir(join(publicDir, ".publishing"));
+      const second = build();
+      assert.equal(second.status, 1);
+      assert.match(second.stderr, /another publish/u);
+      assert.ok(existsSync(join(publicDir, ".publishing")));
+      assert.deepEqual(await readFile(join(out, "SHA256SUMS")), sums);
+      for (const installer of ["install.sh", "install.ps1"]) {
+        const text = await readFile(join(publicDir, installer), "utf8");
+        assert.ok(text.includes("https://dl.example https://two.example") && text.includes("1.2.3"));
+        assert.doesNotMatch(text, /__PEN_/u);
+      }
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });

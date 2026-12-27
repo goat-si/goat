@@ -38,7 +38,7 @@ workflows create a taxonomy label only when it is missing and never edit or dele
   message or UI string does not pick labels.
 - **Area.** For PRs, from changed paths (most specific rule first, so `crates/goat2-host-cua/` is `area:cua`
   and other `crates/goat2-host*` folders are `area:host`) and from the title scope (`feat(host,web): ...`).
-  Lockfiles and manifests (`package.json`, `Cargo.lock`, `go.mod`, ...) give no area, so a dependency bump
+  Lockfiles and manifests (`package.json`, `Cargo.lock`, ...) give no area, so a dependency bump
   carries only its type. For issues, from title words and tags.
 - **OS.** For PRs, from platform path segments (`windows`, `mac`, `linux`, `ios`, `android`, `.ps1`,
   `.service`). For issues, from title words such as `Windows`, `macOS`, `Ubuntu`, `iPhone` and `APK`.

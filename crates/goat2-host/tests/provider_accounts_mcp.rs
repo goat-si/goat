@@ -777,6 +777,12 @@ async fn the_list_describes_each_account_without_naming_its_email() {
         );
         let masked = "Work (j\u{2022}\u{2022}\u{2022}@example.com)";
         assert_eq!(
+            row(rows, "codex_mail")["accountName"],
+            "j\u{2022}\u{2022}\u{2022}@example.com",
+            "{args}"
+        );
+        assert_eq!(row(rows, "codex_out")["accountName"], Value::Null, "{args}");
+        assert_eq!(
             facts("codex_mail"),
             json!([2, masked, "oauth", false, true]),
             "{args}"

@@ -34,8 +34,7 @@ struct SettingsMemoryV2TabsTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(route.v2.settingsAccess.unavailableReason == nil)
-        #expect(route.v2.dreamConsent?.providers?.map(\.instanceID) == ["codex", "claudeAgent", "cursor"])
-        // Cursor is canAuthorize: false and not authorized, so consentRows omits it until authorized.
+        #expect(route.v2.dreamConsent?.providers?.map(\.instanceID) == ["codex", "claudeAgent"])
         #expect(route.v2.consentRows.map(\.instanceID) == ["codex", "claudeAgent"])
     }
 

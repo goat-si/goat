@@ -17,7 +17,7 @@ import { extractDraftChips, type ComposerDraftChips } from "./composerDraftChips
 import { serializeComposerDoc } from "./composerMarkdown.ts";
 import { pastedThreadChipAttrs } from "./pastedThreadChips.ts";
 import { audioMimeType } from "@goat2/client/audio-mime";
-import { videoMimeType } from "./videoMime.ts";
+import { videoMimeType } from "@goat2/client/video-mime";
 
 export const UNKERNED_RUN_MIN_CHARS = 256;
 

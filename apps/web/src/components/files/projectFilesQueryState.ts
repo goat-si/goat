@@ -15,7 +15,6 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { projectEnvironment } from "~/state/projects";
-import { useProjectPathSearch } from "~/state/queries";
 import { executeAtomQuery } from "~/lib/atomCommands.ts";
 import { revisionedQuery } from "~/state/revisionedQuery";
 
@@ -240,17 +239,6 @@ export function confirmProjectFileQueryData(
   return true;
 }
 
-export function resolveProjectFileQueryData(
-  environmentId: EnvironmentId,
-  cwd: string,
-  relativePath: string | null,
-  data: ProjectReadFileResult | null,
-  threadId?: string | null,
-): ProjectReadFileResult | null {
-  if (relativePath === null) return data;
-  return appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath, threadId))?.data ?? data;
-}
-
 export function clearProjectFileQueryData(
   environmentId: EnvironmentId,
   cwd: string,
@@ -299,34 +287,6 @@ export function useProjectEntriesQuery(
         : (fileAccess.error ?? t("mediaView.access.denied")),
     isPending: fileAccess.isPending || result.waiting,
     refresh,
-  };
-}
-
-/** Empty queries return frecency-ranked files without transferring the full workspace listing. */
-export function useProjectFilePickerQuery(
-  environmentId: EnvironmentId,
-  cwd: string,
-  query: string,
-  limit: number,
-  options?: { readonly imageOnly?: boolean; readonly includeDirectories?: boolean },
-) {
-  const search = useProjectPathSearch(
-    {
-      environmentId,
-      cwd,
-      query,
-      ...(options?.includeDirectories && query.trim() ? {} : { kind: "file" as const }),
-      ...(options?.imageOnly ? { imageOnly: true } : {}),
-    },
-    limit,
-    { allowEmptyQuery: true },
-  );
-
-  return {
-    entries: search.isPending ? [] : search.entries,
-    error: search.error,
-    isPending: search.isPending,
-    matchedQuery: search.searchedQuery,
   };
 }
 

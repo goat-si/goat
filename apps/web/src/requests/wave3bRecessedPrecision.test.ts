@@ -24,7 +24,6 @@ describe("Recessed Precision Wave 3B secondary surface invariants", () => {
       "preview-sessions/DevicePreviewCard.tsx",
       "components/files/VirtualTablePreview.tsx",
       "usage/UsageDailyChart.tsx",
-      "components/usage/UsageProviderChart.tsx",
     ];
     for (const file of files) {
       const source = readSrc(file);
@@ -46,7 +45,6 @@ describe("Recessed Precision Wave 3B secondary surface invariants", () => {
       "components/files/InlineAudioPreview.tsx",
       "components/files/FilePreviewPanel.tsx",
       "components/files/fileSurfaceChrome.tsx",
-      "components/usage/UsageProviderChart.tsx",
       "forge/V1PullRequestsSurface.tsx",
       "forge/V1PullRequestsRow.tsx",
       "forge/V1PullRequestDetailHeader.tsx",

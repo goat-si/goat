@@ -4,7 +4,7 @@ import { composerAttachmentDedupKeys, deduplicateAttachmentBatch, newId } from "
 import { useRenderPhase } from "./lib/renderPhase.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { videoMimeType } from "./composer/videoMime";
+import { videoMimeType } from "@goat2/client/video-mime";
 import {
   ATTACHMENT_FILE_MAX_BYTES,
   ATTACHMENT_IMAGE_MAX_BYTES,

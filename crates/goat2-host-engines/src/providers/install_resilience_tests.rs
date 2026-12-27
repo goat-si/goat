@@ -339,7 +339,7 @@ fn a_failure_with_a_fix_says_what_the_fix_is() {
         assert!(!message.contains("npm error"), "{message}");
     }
     // A vendor's script that misses some program says nothing about Node.js.
-    let message = describe_failure(recipe_for("cursor").unwrap(), Some(127), "tar: not found");
+    let message = describe_failure(recipe_for("opencode").unwrap(), Some(127), "tar: not found");
     assert!(!message.contains("Node.js"), "{message}");
     // Not the policy: a file the installer could not open.
     let other = "+ FullyQualifiedErrorId : UnauthorizedAccessException,Microsoft.PowerShell";

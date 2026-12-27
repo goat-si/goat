@@ -1921,6 +1921,7 @@ fn environment_values_are_kept_only_as_a_keyed_digest() {
             value: value.map(str::to_owned),
             sensitive: None,
         }],
+        create_only: false,
         machine: None,
     };
     let kept = dedupe_args(&frame(Some("tok-SECRET-1")));
@@ -1949,6 +1950,7 @@ fn antigravity_config_api_key_is_kept_only_as_a_keyed_digest() {
             .into(),
         ),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
     let kept = dedupe_args(&frame(Some("AIza-SECRET-1")));
@@ -1983,6 +1985,7 @@ fn opencode_config_server_password_is_kept_only_as_a_keyed_digest() {
             .into(),
         ),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
     let kept = dedupe_args(&frame(Some("opencode-pw-SECRET-1")));

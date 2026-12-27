@@ -50,42 +50,119 @@ fn selection(model: &str) -> ModelSelection {
     }
 }
 
-#[test]
-fn omp_thinking_ignores_other_options_and_non_omp_agents() {
-    use goat2_engine_acp::flavor::ModelWrite;
-    use goat2_engine_acp::wire::SessionSetup;
+/// The options written to a registry agent in one turn asked for in approval-required mode.
+async fn option_writes(
+    omp: bool,
+    env: &[(&str, &str)],
+    start_model: &str,
+    model: &str,
+    options: &[(&str, ProviderOptionSelectionValue)],
+) -> Vec<(String, Value)> {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("requests.jsonl");
+    let mut cmd = command(env).env("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap());
+    if omp {
+        cmd.program = omp_program(dir.path());
+    }
+    // The id alone does not make an agent OMP: its program does.
+    let flavor = RegistryAgentFlavor::new(if omp { "local" } else { "omp" }, cmd, omp);
+    let mode = RuntimeMode::ApprovalRequired;
+    let mut handle = factory(flavor)
+        .start(spec_with(dir.path(), mode.clone(), start_model))
+        .await
+        .expect("start");
+    let mut selected = selection(model);
+    selected.options = Some(
+        options
+            .iter()
+            .map(|(id, value)| ProviderOptionSelection {
+                id: (*id).into(),
+                value: value.clone(),
+            })
+            .collect(),
+    );
+    let (_, outcome) = turn_with_selection(&mut handle, mode, selected).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    handle.session.shutdown().await;
+    logged(&read_log(&log), "session/set_config_option")
+        .iter()
+        .map(|r| {
+            let params = &r["params"];
+            (
+                params["configId"].as_str().unwrap().to_owned(),
+                params["value"].clone(),
+            )
+        })
+        .collect()
+}
 
-    let setup = SessionSetup::default();
-    let generic = RegistryAgentFlavor::new("omp", command(&[]), false);
-    let mut omp_command = command(&[]);
-    omp_command.program = "omp".into();
-    let omp = RegistryAgentFlavor::new("local", omp_command, true);
-    let mut selected = selection("default");
-    selected.options = Some(vec![
-        ProviderOptionSelection {
-            id: "thinking".into(),
-            value: ProviderOptionSelectionValue::Flag(true),
-        },
-        ProviderOptionSelection {
-            id: "permission_mode".into(),
-            value: ProviderOptionSelectionValue::Text("code".into()),
-        },
-    ]);
-    assert_eq!(omp.model_write(&selected, &setup), ModelWrite::Keep);
-    selected.options.as_mut().unwrap()[0].value = ProviderOptionSelectionValue::Text("high".into());
-    assert_eq!(generic.model_write(&selected, &setup), ModelWrite::Keep);
+/// v1 adapter.ts:6076-6113: a picked option is written when the session offers it and lists the
+/// value. The mode option stays with the runtime mode.
+#[tokio::test]
+async fn picked_options_reach_only_an_agent_that_offers_them() {
+    let offered = [
+        ("GOAT_ACP_OMP_THINKING", "1"),
+        ("GOAT_ACP_MODE_OPTION", "1"),
+    ];
+    let flag = ProviderOptionSelectionValue::Flag(true);
+    let text = |value: &str| ProviderOptionSelectionValue::Text(value.into());
+    for omp in [true, false] {
+        for (env, thinking, expected) in [
+            (&[][..], flag.clone(), vec![]),
+            (&[][..], text("high"), vec![]),
+            (&offered[..], flag.clone(), vec![]),
+            (&offered[..], text("unlisted"), vec![]),
+            (
+                &offered[..],
+                text("high"),
+                vec![("thinking".to_owned(), json!("high"))],
+            ),
+        ] {
+            let options = [
+                ("thinking", thinking.clone()),
+                ("permission_mode", text("code")),
+            ];
+            let writes = option_writes(omp, env, "mock-default", "mock-default", &options).await;
+            assert_eq!(writes, expected, "omp={omp} {env:?} {thinking:?}");
+        }
+    }
+}
+
+/// The runtime mode is written before the model, so a picked mode must not follow it when the
+/// agent offers its mode option only once the model has changed.
+#[tokio::test]
+async fn a_mode_option_that_appears_with_the_model_stays_with_the_runtime_mode() {
+    let env = [
+        ("GOAT_ACP_MODEL_VALUES", "claude,gpt"),
+        ("GOAT_ACP_MODE_OPTION_MODEL", "gpt"),
+        (
+            "GOAT_ACP_MODES",
+            r#"[{"id":"ask","name":"Ask"},{"id":"yolo","name":"Yolo"}]"#,
+        ),
+    ];
+    let options = [(
+        "permission_mode",
+        ProviderOptionSelectionValue::Text("yolo".into()),
+    )];
+    for omp in [true, false] {
+        let writes = option_writes(omp, &env, "claude", "gpt", &options).await;
+        assert_eq!(writes, [("model".to_owned(), json!("gpt"))], "omp={omp}");
+    }
+}
+
+/// The mock agent under the program name that makes an agent OMP.
+fn omp_program(dir: &Path) -> PathBuf {
+    let bin = dir.join(format!("omp{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(not(unix))]
+    std::fs::copy(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &bin).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &bin).unwrap();
+    bin
 }
 
 #[tokio::test]
 async fn omp_thinking_follows_live_model_switches() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir
-        .path()
-        .join(format!("omp{}", std::env::consts::EXE_SUFFIX));
-    #[cfg(not(unix))]
-    std::fs::copy(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &bin).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &bin).unwrap();
     let log = dir.path().join("requests.jsonl");
     let mut cmd = command(&[
         ("GOAT_ACP_MODEL_VALUES", "claude,gpt"),
@@ -93,7 +170,7 @@ async fn omp_thinking_follows_live_model_switches() {
         ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
         ("GOAT_ACP_MODE_OPTION", "1"),
     ]);
-    cmd.program = bin;
+    cmd.program = omp_program(dir.path());
     let flavor = RegistryAgentFlavor::new("local", cmd, true);
     let mut handle = factory(flavor)
         .start(spec_with(

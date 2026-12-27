@@ -402,21 +402,83 @@ async fn a_refresh_that_finds_another_writer_runs_again_a_few_times() {
         ))
     }
     use rusqlite::ffi::{SQLITE_BUSY, SQLITE_FULL};
-    for (code, failures, tries) in [
-        (SQLITE_BUSY, 2, 3),
-        (SQLITE_BUSY, 99, 4),
-        (SQLITE_FULL, 99, 1),
+    // (error, attempts that fail, attempts still wanted, attempts made)
+    for (code, failures, wanted, made) in [
+        (SQLITE_BUSY, 2, 99, 3),
+        (SQLITE_BUSY, 99, 99, 4),
+        (SQLITE_BUSY, 99, 2, 2),
+        (SQLITE_FULL, 99, 99, 1),
     ] {
-        let mut calls = 0;
-        let done = retry_while_index_locked(|| {
-            calls += 1;
-            std::future::ready(if calls > failures {
-                Ok(())
-            } else {
-                Err(sqlite(code))
+        let mut calls = 1;
+        let done = retry_while_index_locked(Err(sqlite(code)), || {
+            (calls < wanted).then(|| {
+                calls += 1;
+                std::future::ready(if calls > failures {
+                    Ok(())
+                } else {
+                    Err(sqlite(code))
+                })
             })
         })
         .await;
-        assert_eq!((done.is_ok(), calls), (failures < 99, tries));
+        assert_eq!(calls, made);
+        assert_eq!(done.is_err(), failures == 99 && wanted == 99);
     }
+}
+
+/// Edits a file while another connection writes to the index, until the first refresh has given up. Then
+/// that connection stops and the text index is free.
+async fn edit_during_a_write(dir: &Path) -> (Arc<MemoryService>, impl Fn() -> bool) {
+    let (svc, _, _) = indexed_vault(dir).await;
+    let fts = svc.memory_root().join(INDEX_DIR).join("fts.sqlite");
+    let other = rusqlite::Connection::open(&fts).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let edited = page("p3", "Edited in another editor.");
+    fs::write(svc.memory_root().join(&edited.path), &edited.content).unwrap();
+    let mut triggers = svc.sync_triggers.subscribe();
+    svc.handle_external_fs_changes(vec![ExternalMemoryChange::Modified {
+        path: edited.path,
+        sha256: String::new(),
+        content: edited.content,
+        record_history_snapshot: false,
+    }]);
+    tokio::time::timeout(Duration::from_secs(30), triggers.recv())
+        .await
+        .expect("first attempt finished")
+        .unwrap();
+    other.execute_batch("ROLLBACK").unwrap();
+    let found = move || {
+        let count: i64 = other
+            .query_row(
+                "SELECT COUNT(*) FROM docs_fts WHERE docs_fts MATCH '\"another editor\"'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        count == 1
+    };
+    assert!(!found());
+    (svc, found)
+}
+
+#[tokio::test]
+async fn an_outside_edit_reaches_an_index_that_was_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_svc, found) = edit_during_a_write(dir.path()).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !found() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the retry wrote the edit");
+}
+
+#[tokio::test]
+async fn an_outside_edit_is_not_retried_after_a_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, found) = edit_during_a_write(dir.path()).await;
+    svc.shutdown();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!found());
 }

@@ -1,6 +1,6 @@
 import { toServerClock } from "~/lib/clock.ts";
 import type { EnvironmentId } from "@goat2/contracts";
-import { formatDuration } from "@goat2/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 
 function formatWorkingTimer(startIso: string, endIso: string): string | null {
   const startedAtMs = Date.parse(startIso);

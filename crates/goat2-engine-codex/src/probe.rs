@@ -973,6 +973,7 @@ fn from_snapshot(
         binary_path,
         status,
         auth,
+        provider_sources: None,
         models: models.clone().unwrap_or_default(),
         catalog_freshness: models
             .as_ref()

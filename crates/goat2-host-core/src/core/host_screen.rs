@@ -141,7 +141,7 @@ impl ScreenState {
     }
 
     /// Simulator/emulator device service.
-    pub(crate) fn devices(&self) -> &Arc<crate::device::DeviceService> {
+    pub fn devices(&self) -> &Arc<crate::device::DeviceService> {
         &self.devices
     }
 

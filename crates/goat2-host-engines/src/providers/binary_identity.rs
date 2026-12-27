@@ -1,8 +1,7 @@
 //! Binary identity verification for CLI path discovery.
 //!
 //! Prevents cross-provider executable collisions when multiple installers symlink the same
-//! basename on `PATH` (for example `~/.local/bin/agent` or `cursor-agent` pointing to a unified
-//! Grok `agent-host` binary under `~/.grok/`).
+//! basename on `PATH` (for example a `codex` that leads to a Grok `agent-host` under `~/.grok/`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -34,7 +33,7 @@ pub(super) fn select(driver: &str, paths: impl Iterator<Item = PathBuf>) -> Opti
         return Some(first);
     }
     // Preserve presence-only detection for a single unambiguous install.
-    let competing = !matches!(driver, "cursor" | "codex") && paths.peek().is_some();
+    let competing = driver != "codex" && paths.peek().is_some();
     std::iter::once(first).chain(paths).find(|path| {
         matches_driver_identity(driver, path)
             && (!competing || probe_version_line(path, VERSION_PROBE_TIMEOUT).is_some())
@@ -59,11 +58,6 @@ pub(super) fn answer_of(driver: &str, path: &Path, within: Duration) -> Answer {
     let Some(banner) = probe_version_line(path, within) else {
         return Answer::Silent;
     };
-    if driver == "cursor"
-        && (looks_like_grok_version(&banner) || !goat2_engine_api::cli::is_cursor_version(&banner))
-    {
-        return Answer::Other;
-    }
     let version = if driver == "codex" {
         goat2_engine_codex::probe::version_from_cli_output(&banner)
     } else {
@@ -82,7 +76,6 @@ fn is_anothers(driver: &str, path: &Path) -> bool {
     let file = lower.rsplit('/').next().unwrap_or_default();
     let cursors = lower.contains("/cursor-agent/versions/");
     match driver {
-        "cursor" => is_grok_canonical_path(&lower, file),
         "codex" => is_grok_canonical_path(&lower, file) || cursors,
         "grok" => cursors,
         _ => false,
@@ -98,11 +91,6 @@ pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
         probe_version_line(path, VERSION_PROBE_TIMEOUT).is_some_and(|banner| test(&banner))
     };
     match driver {
-        // Both aliases can be links or standalone copies of the unified
-        // Grok binary. Neither a basename nor exit status proves identity.
-        "cursor" => banner(|text| {
-            !looks_like_grok_version(text) && goat2_engine_api::cli::is_cursor_version(text)
-        }),
         "codex" => {
             banner(|text| goat2_engine_codex::probe::version_from_cli_output(text).is_some())
         }
@@ -118,21 +106,6 @@ fn is_grok_canonical_path(lower_path: &str, file_name: &str) -> bool {
         || file_name == "agent-host"
         || file_name == "agent-host.exe"
         || file_name.starts_with("agent-host-")
-}
-
-/// Whether `--version` text identifies a Grok CLI / unified agent-host binary rather than Cursor.
-pub fn looks_like_grok_version(output: &str) -> bool {
-    let lower = output.to_ascii_lowercase();
-    let first_line = lower
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .map(str::trim)
-        .unwrap_or("");
-    first_line.starts_with("grok ")
-        || first_line == "grok"
-        || first_line.contains("[unified]")
-        || first_line.contains("grok-cli")
-        || lower.contains("xai-official/grok")
 }
 
 fn spawn_bounded_reader<R: Read + Send + 'static>(
@@ -290,58 +263,6 @@ mod tests {
             cmd.get_args().collect::<Vec<_>>(),
             [std::ffi::OsStr::new("--version")]
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cursor_rejects_grok_symlink_and_grok_version_banner() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
-        let dir = tempfile::tempdir().unwrap();
-        let grok_dir = dir.path().join(".grok").join("bin");
-        let local_bin = dir.path().join(".local").join("bin");
-        std::fs::create_dir_all(&grok_dir).unwrap();
-        std::fs::create_dir_all(&local_bin).unwrap();
-
-        let grok_target = grok_dir.join("agent-host");
-        std::fs::write(&grok_target, "#!/bin/sh\necho 'grok 2.0.15 [unified]'\n").unwrap();
-        std::fs::set_permissions(&grok_target, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let agent_link = local_bin.join("agent");
-        let cursor_agent_link = local_bin.join("cursor-agent");
-        symlink(&grok_target, &agent_link).unwrap();
-        symlink(&grok_target, &cursor_agent_link).unwrap();
-
-        assert!(
-            !matches_driver_identity("cursor", &agent_link),
-            "cursor must reject ~/.local/bin/agent -> ~/.grok/bin/agent-host"
-        );
-        assert!(
-            !matches_driver_identity("cursor", &cursor_agent_link),
-            "cursor must reject ~/.local/bin/cursor-agent -> ~/.grok/bin/agent-host"
-        );
-        assert!(matches_driver_identity("grok", &grok_target));
-
-        // Standalone non-symlinked fake binary whose `--version` identifies Grok is also rejected.
-        let disguised = local_bin.join("agent-disguised");
-        std::fs::write(
-            &disguised,
-            "#!/bin/sh\necho 'grok 2.0.15 (abc) [unified]'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&disguised, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!matches_driver_identity("cursor", &disguised));
-
-        // Genuine Cursor CLI binary passes identity check.
-        let real_cursor_dir = dir
-            .path()
-            .join(".local/share/cursor-agent/versions/2026.12.04");
-        std::fs::create_dir_all(&real_cursor_dir).unwrap();
-        let real_cursor = real_cursor_dir.join("cursor-agent");
-        std::fs::write(&real_cursor, "#!/bin/sh\necho '2026.12.04-abc'\n").unwrap();
-        std::fs::set_permissions(&real_cursor, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(matches_driver_identity("cursor", &real_cursor));
-        assert!(!matches_driver_identity("grok", &real_cursor));
     }
 
     #[cfg(unix)]

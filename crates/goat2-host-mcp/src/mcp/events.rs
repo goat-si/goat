@@ -316,11 +316,6 @@ impl McpEventBus {
         }
     }
 
-    pub fn has_spool(&self) -> bool {
-        let spools = self.spools.lock().unwrap_or_else(|p| p.into_inner());
-        spools.host.is_some() || !spools.sessions.is_empty()
-    }
-
     #[cfg(test)]
     pub(crate) fn spool_sync_count(&self) -> usize {
         self.spool_syncs.load(Ordering::Relaxed)

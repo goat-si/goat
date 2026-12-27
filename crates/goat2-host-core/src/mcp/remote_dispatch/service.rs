@@ -116,13 +116,28 @@ impl RemoteDispatchService {
         let _ = point;
     }
 
+    /// The artifact read and put sessions other machines hold here.
+    pub fn artifact_sessions(&self) -> &artifact_transfer::Sessions {
+        &self.artifacts
+    }
+
+    /// Whether the receipts of UI launches could not be read at start: a peer's UI launch is refused then.
+    pub fn ui_receipts_unreadable(&self) -> bool {
+        self.ui_receipt_store_unreadable
+    }
+
+    /// Whether a peer organize key can be reserved on disk before its change runs.
+    pub fn organize_receipts_writable(&self) -> bool {
+        !self.persist_blocked && self.state_path.is_some()
+    }
+
     /// The receiving side of a person's attachments sent from another machine.
     pub fn attachment_receiver(&self) -> &crate::mcp::remote_attachments::Receiver {
         &self.attachments
     }
 
     /// The peer RPC round-trip timeout.
-    pub(crate) fn rpc_timeout(&self) -> Duration {
+    pub fn rpc_timeout(&self) -> Duration {
         self.timeout()
     }
 
@@ -659,7 +674,7 @@ impl RemoteDispatchService {
         std::fs::rename(&tmp, path)
     }
 
-    pub(super) fn persist_ui_locked(&self, persisted: &PersistedState) -> std::io::Result<()> {
+    pub fn persist_ui_locked(&self, persisted: &PersistedState) -> std::io::Result<()> {
         let path = self
             .state_path
             .as_ref()

@@ -556,6 +556,7 @@ pub fn harness_label(driver: &str) -> String {
         "antigravity" => ANTIGRAVITY,
         "grok" => "Grok",
         "fx" => "fx",
+        "aside" => "Aside",
         "pi" => "Pi",
         "omo" => "OmO",
         "mhc" => "mhc",

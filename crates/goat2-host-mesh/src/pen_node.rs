@@ -1,4 +1,4 @@
-//! Keeping this machine's Pen node on the goat2-pen the host ships.
+//! Keeping this machine's Pen node on the goat2-pen-rust the host ships.
 //!
 //! A Pen node that a service manager runs (launchd's `si.goat.goat2.pen`, systemd's `goat2-pen.service`, or the Dev
 //! channel's own names) keeps running the executable it started from: an app or runtime update replaces the bundled
@@ -23,7 +23,7 @@ use goat2_mesh::pen::PenChannel;
 /// The status feature of a node that opens service streams itself (CONTRACT "Service dial").
 pub const SERVICE_DIAL_FEATURE: &str = "service.dial/1";
 
-/// The arguments every Pen service definition runs the executable with (pen/install/si.goat.pen.plist, pen.service).
+/// The arguments every Pen service definition runs the executable with (crates/goat2-pen-cli/install/).
 pub const SERVICE_ARGS: [&str; 3] = ["up", "--foreground", "--service"];
 
 /// How the running node is behind the bundled goat2-pen.
@@ -105,7 +105,7 @@ pub fn service_file(channel: PenChannel, home: &Path) -> Option<ServiceFile> {
 
 /// The program a unit's `ExecStart=` runs and its arguments, unquoted the way pen/internal/cli/service.go
 /// systemdWord quotes them (a double-quoted first word with `\\`, `\"` and `%%`), or a bare word with `%h` for
-/// the home folder (pen/install/pen.service).
+/// the home folder (crates/goat2-pen-cli/install/pen.service).
 pub fn parse_exec_start(unit: &str, home: &Path) -> Option<(PathBuf, Vec<String>)> {
     let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
     let (program, rest) = if let Some(quoted) = line.strip_prefix('"') {
@@ -445,29 +445,37 @@ pub enum Refreshed {
     Repointed { was: PathBuf, target: PathBuf },
 }
 
-/// Points `file` at `bundled` (see [service_target]) and restarts the node through its service manager. Refuses a
-/// definition that does not run [SERVICE_ARGS], so a service someone changed is left as it is, and one that would then
-/// start a file in this process's [Temporary] folders (#4766), which it leaves as it is and does not restart.
-pub async fn refresh_service(
-    file: &ServiceFile,
-    bundled: &Path,
-    home: &Path,
-    commands: &dyn ServiceCommands,
-    ready: &dyn NodeReady,
-) -> Result<Refreshed, String> {
-    let temporary = Temporary::of_this_process();
-    refresh_service_with(file, bundled, home, &temporary, commands, ready).await
-}
-
-/// [refresh_service] with the [Temporary] folders given (tests answer for them).
-pub async fn refresh_service_with(
-    file: &ServiceFile,
+/// [service_target] for a service (`what`) that starts `current`; Err when the host may not write that program into it.
+pub(super) fn allowed_target(
+    current: &Path,
     bundled: &Path,
     home: &Path,
     temporary: &Temporary,
+    what: &str,
+) -> Result<PathBuf, String> {
+    let target = service_target(current, bundled, home);
+    if let Some(why) = temporary.reason(&target) {
+        return Err(format!(
+            "{} is in {why}; the {what} was left as it is",
+            target.display()
+        ));
+    }
+    if target != current && !crate::pen_links::is_executable_file(&target) {
+        return Err(format!(
+            "{} is not there or not executable; left as it is",
+            target.display()
+        ));
+    }
+    Ok(target)
+}
+
+/// The program `file` starts, and the unit's text for systemd. Err for a definition the host cannot read or that does not run
+/// [SERVICE_ARGS]: someone changed it, so the host neither moves nor stops it.
+pub(super) async fn service_program(
+    file: &ServiceFile,
+    home: &Path,
     commands: &dyn ServiceCommands,
-    ready: &dyn NodeReady,
-) -> Result<Refreshed, String> {
+) -> Result<(PathBuf, Option<String>), String> {
     let path = file.path.as_os_str().to_owned();
     let (current, args, unit) = match file.manager {
         Manager::Launchd => {
@@ -501,20 +509,36 @@ pub async fn refresh_service_with(
             "the Pen service runs other arguments than goat2-pen up writes; left as it is".into(),
         );
     }
-    let target = service_target(&current, bundled, home);
-    if let Some(why) = temporary.reason(&target) {
-        return Err(format!(
-            "{} is in {why}; the Pen service was left as it is",
-            target.display()
-        ));
-    }
+    Ok((current, unit))
+}
+
+/// Points `file` at `bundled` (see [service_target]) and restarts the node through its service manager. Refuses a
+/// definition that does not run [SERVICE_ARGS], so a service someone changed is left as it is, and one that would then
+/// start a file in this process's [Temporary] folders (#4766), which it leaves as it is and does not restart.
+pub async fn refresh_service(
+    file: &ServiceFile,
+    bundled: &Path,
+    home: &Path,
+    commands: &dyn ServiceCommands,
+    ready: &dyn NodeReady,
+) -> Result<Refreshed, String> {
+    let temporary = Temporary::of_this_process();
+    refresh_service_with(file, bundled, home, &temporary, commands, ready).await
+}
+
+/// [refresh_service] with the [Temporary] folders given (tests answer for them).
+pub async fn refresh_service_with(
+    file: &ServiceFile,
+    bundled: &Path,
+    home: &Path,
+    temporary: &Temporary,
+    commands: &dyn ServiceCommands,
+    ready: &dyn NodeReady,
+) -> Result<Refreshed, String> {
+    let path = file.path.as_os_str().to_owned();
+    let (current, unit) = service_program(file, home, commands).await?;
+    let target = allowed_target(&current, bundled, home, temporary, "Pen service")?;
     let repoint = target != current;
-    if repoint && !crate::pen_links::is_executable_file(&target) {
-        return Err(format!(
-            "{} is not there or not executable; left as it is",
-            target.display()
-        ));
-    }
     match file.manager {
         Manager::Launchd => {
             let job = format!("gui/{}/{}", uid(), file.name);
@@ -738,9 +762,6 @@ pub use switch::*;
 #[path = "pen_node_owner.rs"]
 mod owner;
 pub use owner::*;
-#[path = "pen_node_start.rs"]
-mod start;
-pub use start::*;
 
 #[cfg(test)]
 #[path = "pen_node_owner_tests.rs"]

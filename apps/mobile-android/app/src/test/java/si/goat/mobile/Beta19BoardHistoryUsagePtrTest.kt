@@ -527,7 +527,6 @@ class Beta19BoardHistoryUsagePtrTest {
                     ),
                 ),
             ),
-            needsCursorKeychainEnable = true,
             externalUsageLinks = listOf(UsageExternalLink("Claude Web", "https://claude.ai/settings/usage")),
         )
         val state = UsageScreenUiState(
@@ -576,7 +575,7 @@ class Beta19BoardHistoryUsagePtrTest {
             }
         }
         val base = parseKeys(resFile("values/strings_usage_limits.xml"))
-        assertTrue(base.size >= 50)
+        assertEquals(46, base.size)
         for (dir in listOf("values-de", "values-es", "values-fr", "values-ja", "values-ko", "values-pt-rBR", "values-ru", "values-zh")) {
             val localized = parseKeys(resFile("$dir/strings_usage_limits.xml"))
             assertEquals("Key parity mismatch in $dir", base.keys, localized.keys)
