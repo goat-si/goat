@@ -94,8 +94,8 @@ Build times are not comparable. kache served 133 of about 905 cacheable crates i
   was measured on its own.
 - `goat2-host-cli` keeps opt-level 3. Against "s", `goat2` is 168,000 bytes smaller and `goat2-host` 47,712 larger. `goat2` itself grows by
   3.6 MB (11%) at either level. Its ceiling is 100 MiB.
-- `codegen-units = 1` stays on the three crates that had it. Its effect on size and build time under the new profile is not
-  measured.
+- `codegen-units = 1` stays on the three crates that had it. Without it `goat2-host` is 5.5 MB and `goat2` 3.0 MB larger
+  (follow-up below). It is not the build-time bottleneck.
 - `panic` stays `unwind`, `strip` stays `symbols`, `lto` stays `thin`.
 - The other form, "s" for workspace crates and 3 for every dependency (`package."*"`), was not chosen and its size is not measured.
   By the unit graph it also builds all proc macros and build scripts at opt-level 3.
@@ -147,9 +147,65 @@ goat2-host-bot/src/bot/pool_backpressure.rs) would not run either.
 - The unit graph of the committed `Cargo.toml` equals the one of the measured `--config` form for the host and Pen builds.
 
 - NOT RUN: the size of the `package."*"` form.
-- NOT RUN: `codegen-units = 1` on and off, `panic = "abort"`, and the `LTO=false` pair that Linux and Windows nightlies use. They
-  follow in this entry.
 - NOT RUN: Linux and Windows builds, signing, notarization, an embedding benchmark, a crypto or compression benchmark, and a build
   of the phone library. The phone proof is the unit graph.
-- Risk: Linux and Windows build with `LTO=false` and may save a different share. The ceilings in
+- Risk: Linux and Windows sizes are not measured. On macOS arm64 their LTO mode saves 28.4% (follow-up below). The ceilings in
   `scripts/release/host-size-budget.json` are unchanged, and the first nightly shows the real sizes.
+  `scripts/release/host-size-budget.json` are unchanged, and the first nightly shows the real sizes.
+
+## Follow-up measurements
+
+Observed on 2026-12-27, after #7532 was merged. Same machine, same base `2b747c0bf534` and same arguments. None of these variants
+is committed. The function count is the number of entries `dyld_info -function_starts` prints.
+
+| Variant, thin LTO | goat2-host | tar.gz | goat2 | __text | Functions |
+|---|---:|---:|---:|---:|---:|
+| Before | 414,056,880 | 156,442,446 | 32,425,936 | 304,204,648 | 711,475 |
+| Shipped form | 301,431,600 | 112,927,111 | 36,025,792 | 203,621,964 | 578,885 |
+| Shipped form without `codegen-units = 1` | 306,942,192 | 114,744,349 | 38,996,704 | 207,369,572 | 594,649 |
+| Shipped form with `panic = "abort"` | 211,366,032 | 84,183,470 | 27,015,472 | 166,615,460 | 459,432 |
+
+The mode Linux and Windows nightlies use, built for macOS arm64. These are not Linux or Windows sizes.
+
+| `LTO=false` | goat2-host | tar.gz | goat2 | goat2-pen-rust | goat2-screen-cell |
+|---|---:|---:|---:|---:|---:|
+| Before | 451,520,544 | 174,152,158 | 34,908,896 | 19,470,160 | 2,266,864 |
+| Shipped form | 323,069,440 | 122,821,380 | 38,641,520 | 17,661,280 | 2,244,144 |
+
+### Fat LTO
+
+`goat2-host` alone, in the shipped form plus `lto = "fat"` and `codegen-units = 1` for every crate. The host-only build resolves the
+same features as the full one.
+
+| | Thin LTO, shipped form | Fat LTO |
+|---|---:|---:|
+| goat2-host | 301,431,600 | 195,976,944 (-35.0%) |
+| tar.gz | 112,927,111 | 85,586,504 |
+| __text | 203,621,964 | 146,966,140 |
+| __eh_frame, __gcc_except_tab and __unwind_info | 53,580,156 | 24,012,124 |
+| Functions | 578,885 | 232,890 |
+| Peak memory of one rustc | 11.8 GB | 29.9 GB |
+| Final compile and link of goat2-host | 195 s, beside goat2 | 810 s, alone |
+
+- The whole fat build took 1,197 s. It does not compare with the thin builds, which built more binaries and had other cache states.
+- The machine has 48 GB and did not swap. The other binaries were not built. A build that links several binaries with fat LTO at the
+  same time would need several times that memory.
+- Three alternating starts each, thin against fat: start 376 and 376 ms, `/health` 61.4 and 59.8 µs, search 3.82 and 3.48 ms, CPU
+  time to fill the search index 3.66 and 3.56 s. No slowdown shows.
+- Fat LTO with unwinding is smaller than thin LTO with `panic = "abort"`, and it keeps panic recovery.
+
+### Build time of one codegen unit
+
+The two builds had similar cache states (62 and 86 crates compiled). The dispatch crate took 98 s with one unit and 74 s without,
+the CLI 36 and 68 s. `goat2-contracts` takes about 190 s and the final link of `goat2-host` about 200 s, so those two are the
+bottleneck.
+
+### Misaligned string pool
+
+`dyld_info -validate_only` also reports it for `goat2-sandbox-exec` in every variant, the old profile included, and for `goat2-host`
+in the two `LTO=false` builds. Those executables start on macOS 27.0. Only libraries that a process loads are refused, which here
+means proc macros. The release Mac ran macOS 26.6.2 on this date. A release build there after an upgrade to macOS 27 would
+probably fail like the plain command above.
+
+- NOT RUN: fat LTO for the other binaries, on Linux or Windows, and in the release leg. A benchmark of fat LTO beyond the four
+  measures above.
