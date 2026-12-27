@@ -205,7 +205,8 @@ to be equal. The table multiplies this Mac's slowest times by 2.3, which is a ca
 
 ## Stable when memory stays short
 
-Stable stops with a message after 10 minutes of waiting. The owner has not confirmed this yet. The other choices:
+Stable stops with a message after 10 minutes of waiting. This stays unless the owner says otherwise. He was told on 2026-12-27 and has
+not objected. The other choices:
 
 - Wait up to 30 minutes, then stop. With the estimate above that comes to about 116 minutes.
 - Fall back to thin like Nightly. `goat2-host` is then about 34 MB larger, and users get a form that no Nightly tested.
