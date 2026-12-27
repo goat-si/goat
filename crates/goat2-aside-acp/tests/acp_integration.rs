@@ -241,7 +241,12 @@ speeds = ["standard", "fast", "ultrafast"]
     assert_eq!(init_resp["result"]["agentInfo"]["name"], "aside-acp");
     assert_eq!(
         init_resp["result"]["agentCapabilities"]["loadSession"],
-        true
+        false
+    );
+    assert!(
+        init_resp["result"]["agentCapabilities"]["sessionCapabilities"]
+            .get("resume")
+            .is_some()
     );
 
     let work_dir = dir.path().join("project-alpha");
@@ -833,13 +838,13 @@ async fn remote_control_payment_required_falls_back_gracefully_to_cli() {
     // Verify no HashMap unused import warning by referencing it cleanly.
     let _: HashMap<String, String> = HashMap::new();
 
-    // Unknown session/load must error instead of silently creating an empty session.
-    let (unknown_load, _) = client
-        .call("session/load", json!({ "sessionId": "acp_nonexistent" }))
+    // Unknown session/resume must error instead of silently creating an empty session.
+    let (unknown_resume, _) = client
+        .call("session/resume", json!({ "sessionId": "acp_nonexistent" }))
         .await;
     assert!(
-        unknown_load.get("error").is_some(),
-        "unknown session/load must return JSON-RPC error"
+        unknown_resume.get("error").is_some(),
+        "unknown session/resume must return JSON-RPC error"
     );
 
     // Invalid modeId must error instead of silently mapping to full-access.
@@ -1052,7 +1057,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
 
     // Confirm concurrent `guard` mode was NOT overwritten by turn completion.
     let (reloaded, _) = client
-        .call("session/load", json!({ "sessionId": sid }))
+        .call("session/resume", json!({ "sessionId": sid }))
         .await;
     assert_eq!(reloaded["result"]["modes"]["currentModeId"], "guard");
 

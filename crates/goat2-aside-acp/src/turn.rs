@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 use crate::catalog::{SessionSelection, TransportMode};
 use crate::cli::{self, CliStreamEvent, CliTurnRequest, cli_event_to_acp_update};
 use crate::errors::AsideError;
 use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
-use crate::server::{ActiveTurnHandle, ServerContext};
+use crate::server::ServerContext;
 use crate::state::{ActiveSessionJournalEntry, now_epoch_ms};
 
 /// Immutable snapshot of a session's inputs captured right before executing a turn.
@@ -29,35 +29,32 @@ struct TurnSnapshot {
 struct TurnGuard {
     ctx: Arc<ServerContext>,
     session_id: String,
-    done: Arc<Notify>,
+    done_tx: watch::Sender<bool>,
 }
 
 impl Drop for TurnGuard {
     fn drop(&mut self) {
+        let _ = self.done_tx.send(true);
         let ctx = Arc::clone(&self.ctx);
         let sid = self.session_id.clone();
-        let done = Arc::clone(&self.done);
         tokio::spawn(async move {
             ctx.active_turns.lock().await.remove(&sid);
-            done.notify_waiters();
         });
     }
 }
 
 pub(crate) async fn handle_session_prompt(
     ctx: Arc<ServerContext>,
+    session_id: String,
     id: Option<Value>,
     params: Value,
+    mut cancel_rx: watch::Receiver<bool>,
+    done_tx: watch::Sender<bool>,
 ) {
-    let Some(session_id) = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
-        }
-        return;
+    let _turn_guard = TurnGuard {
+        ctx: Arc::clone(&ctx),
+        session_id: session_id.clone(),
+        done_tx,
     };
 
     let prompt_text = extract_prompt_text(&params);
@@ -68,61 +65,78 @@ pub(crate) async fn handle_session_prompt(
         return;
     }
 
-    if !ctx.sessions.lock().await.contains_key(&session_id) {
+    if *cancel_rx.borrow() {
         if let Some(req_id) = id {
-            ctx.send_error(req_id, &AsideError::invalid_selection("Unknown sessionId"));
+            ctx.send_response(req_id, json!({ "stopReason": "cancelled" }));
         }
         return;
     }
 
-    // Reject duplicate concurrent prompts on the same session instead of clobbering cancel handles.
-    let (cancel_rx, done_notify) = {
-        let mut active = ctx.active_turns.lock().await;
-        if active.contains_key(&session_id) {
+    // Serialize concurrent turns per Aside account/profile via OS advisory file lock, racing
+    // against cancellation so a cancelled queued prompt never executes.
+    let profile_key = ctx.config.profile_lock_key();
+    let _profile_lock = tokio::select! {
+        _ = wait_cancel_flag(&mut cancel_rx) => {
             if let Some(req_id) = id {
-                ctx.send_error(
-                    req_id,
-                    &AsideError::invalid_selection(
-                        "A prompt is already running on this session; cancel it first.",
-                    ),
-                );
+                ctx.send_response(req_id, json!({ "stopReason": "cancelled" }));
             }
             return;
         }
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        let done = Arc::new(Notify::new());
-        active.insert(
-            session_id.clone(),
-            ActiveTurnHandle {
-                cancel_tx,
-                done: Arc::clone(&done),
-            },
-        );
-        (cancel_rx, done)
-    };
-    let _turn_guard = TurnGuard {
-        ctx: Arc::clone(&ctx),
-        session_id: session_id.clone(),
-        done: done_notify,
+        res = ctx.state.lock_profile(&profile_key) => {
+            match res {
+                Ok(lock) => lock,
+                Err(err) => {
+                    if let Some(req_id) = id {
+                        ctx.send_error(
+                            req_id,
+                            &AsideError::internal(format!("failed acquiring profile lock: {err}")),
+                        );
+                    }
+                    return;
+                }
+            }
+        }
     };
 
-    // Serialize concurrent turns per Aside account/profile via OS advisory file lock.
-    let profile_key = ctx.config.profile_lock_key();
-    let _profile_lock = match ctx.state.lock_profile(&profile_key).await {
-        Ok(lock) => lock,
+    if *cancel_rx.borrow() {
+        if let Some(req_id) = id {
+            ctx.send_response(req_id, json!({ "stopReason": "cancelled" }));
+        }
+        return;
+    }
+
+    // Fail-closed guard: retry stopping any unresolved active-session journal entries on this
+    // profile (e.g. from a prior failed interrupt/stop) before admitting a new turn.
+    match ctx.state.list_unresolved_for_profile(&profile_key) {
+        Ok(unresolved) => {
+            for entry in unresolved {
+                if ctx.stop_journal_entry(&entry).await {
+                    let _ = ctx.state.clear_active_session(&entry.aside_session_id);
+                } else {
+                    if let Some(req_id) = id {
+                        ctx.send_error(
+                            req_id,
+                            &AsideError::internal(format!(
+                                "Previous Aside session '{}' on profile '{}' could not be confirmed stopped; refusing concurrent turn.",
+                                entry.aside_session_id, profile_key
+                            )),
+                        );
+                    }
+                    return;
+                }
+            }
+        }
         Err(err) => {
             if let Some(req_id) = id {
                 ctx.send_error(
                     req_id,
-                    &AsideError::internal(format!("failed acquiring profile lock: {err}")),
+                    &AsideError::internal(format!("failed reading recovery journal: {err}")),
                 );
             }
             return;
         }
-    };
+    }
 
-    // Snapshot the latest session state AFTER acquiring the profile lock so concurrent
-    // `set_config_option` / `set_mode` updates that arrived while queued take effect.
     let Some(mut snap) = snapshot_session(&ctx, &session_id).await else {
         if let Some(req_id) = id {
             ctx.send_error(
@@ -149,12 +163,12 @@ pub(crate) async fn handle_session_prompt(
         {
             Ok(ok) => Ok(ok),
             Err(err) if err.should_fallback_to_cli() && snap.aside_session_id.is_none() => {
-                // Runtime fallback to official CLI when Remote Control becomes unavailable before
-                // a remote session was created (e.g. PAYMENT_REQUIRED, HOST_DISABLED, HOST_OFFLINE).
                 let _ = ctx.fallback_catalog_to_cli().await;
                 snap.transport = TransportMode::CliFallback;
                 snap.remote_host_id = None;
-                update_session_transport(&ctx, &session_id, TransportMode::CliFallback, None).await;
+                let _ =
+                    update_session_transport(&ctx, &session_id, TransportMode::CliFallback, None)
+                        .await;
                 run_cli_turn(&ctx, &mut snap, &prompt_text, &profile_key, cancel_rx).await
             }
             Err(err) => Err(err),
@@ -165,9 +179,6 @@ pub(crate) async fn handle_session_prompt(
 
     match turn_result {
         Ok((assistant_text, stop_reason)) => {
-            // Merge ONLY turn-owned fields (`aside_session_id`, `committed_selection`,
-            // `recent_summary`) into the live session if it still exists, NEVER overwriting
-            // `sess.selection` which may have been modified concurrently.
             let updated_live = {
                 let mut sessions = ctx.sessions.lock().await;
                 if let Some(live) = sessions.get_mut(&session_id) {
@@ -181,8 +192,13 @@ pub(crate) async fn handle_session_prompt(
                     None
                 }
             };
-            if let Some(live) = updated_live {
-                ctx.persist_session(&live);
+            if let Some(live) = updated_live
+                && let Err(err) = ctx.persist_session(&live)
+            {
+                if let Some(req_id) = id {
+                    ctx.send_error(req_id, &err);
+                }
+                return;
             }
             if let Some(req_id) = id {
                 ctx.send_response(req_id, json!({ "stopReason": stop_reason }));
@@ -194,6 +210,18 @@ pub(crate) async fn handle_session_prompt(
             }
         }
     }
+}
+
+async fn wait_cancel_flag(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 async fn snapshot_session(ctx: &Arc<ServerContext>, session_id: &str) -> Option<TurnSnapshot> {
@@ -218,17 +246,17 @@ async fn update_session_transport(
     session_id: &str,
     transport: TransportMode,
     remote_host_id: Option<String>,
-) {
+) -> Result<(), AsideError> {
     let updated = {
         let mut sessions = ctx.sessions.lock().await;
         let Some(live) = sessions.get_mut(session_id) else {
-            return;
+            return Ok(());
         };
         live.transport = transport;
         live.remote_host_id = remote_host_id;
         live.clone()
     };
-    ctx.persist_session(&updated);
+    ctx.persist_session(&updated)
 }
 
 async fn run_remote_turn(
@@ -262,22 +290,22 @@ async fn run_remote_turn(
             )
             .await?;
         snap.aside_session_id = Some(created.clone());
-        // Persist newly created Aside session ID into live memory + disk IMMEDIATELY so even
-        // a subsequent WS failure never loses track of it.
         ctx.record_observed_aside_session_id(&snap.acp_session_id, &created)
-            .await;
+            .await?;
         created
     };
 
-    let _ = ctx.state.record_active_session(ActiveSessionJournalEntry {
-        acp_session_id: snap.acp_session_id.clone(),
-        aside_session_id: aside_sid.clone(),
-        transport: TransportMode::RemoteControl.as_str().to_owned(),
-        remote_host_id: Some(host_id.to_owned()),
-        pid: std::process::id(),
-        profile_key: profile_key.to_owned(),
-        started_at_ms: now_epoch_ms(),
-    });
+    ctx.state
+        .record_active_session(ActiveSessionJournalEntry {
+            acp_session_id: snap.acp_session_id.clone(),
+            aside_session_id: aside_sid.clone(),
+            transport: TransportMode::RemoteControl.as_str().to_owned(),
+            remote_host_id: Some(host_id.to_owned()),
+            pid: std::process::id(),
+            profile_key: profile_key.to_owned(),
+            started_at_ms: now_epoch_ms(),
+        })
+        .map_err(|e| AsideError::internal(format!("failed writing active session journal: {e}")))?;
 
     let effective_prompt = if snap.committed_selection.is_none()
         && snap.project_id.is_none()
@@ -308,17 +336,7 @@ async fn run_remote_turn(
     let susp_task = tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = async {
-                    if *susp_cancel.borrow() {
-                        return;
-                    }
-                    while susp_cancel.changed().await.is_ok() {
-                        if *susp_cancel.borrow() {
-                            return;
-                        }
-                    }
-                    std::future::pending::<()>().await;
-                } => break,
+                _ = wait_cancel_flag(&mut susp_cancel) => break,
                 maybe_req = susp_rx.recv() => {
                     let Some(req) = maybe_req else { break; };
                     let req_ctx = Arc::clone(&susp_ctx);
@@ -346,8 +364,6 @@ async fn run_remote_turn(
     susp_task.abort();
     let _ = susp_task.await;
 
-    // Clear the active-session recovery journal ONLY when the turn ended cleanly or interrupt was
-    // confirmed. On transport disconnect/error, attempt an explicit interrupt before clearing.
     if res.is_ok() || remote.interrupt_session(host_id, &aside_sid).await.is_ok() {
         let _ = ctx.state.clear_active_session(&aside_sid);
     }
@@ -463,6 +479,22 @@ async fn run_cli_turn(
         (None, with_cwd)
     };
 
+    if let Some(ref existing) = resume_id {
+        ctx.state
+            .record_active_session(ActiveSessionJournalEntry {
+                acp_session_id: snap.acp_session_id.clone(),
+                aside_session_id: existing.clone(),
+                transport: TransportMode::CliFallback.as_str().to_owned(),
+                remote_host_id: None,
+                pid: std::process::id(),
+                profile_key: profile_key.to_owned(),
+                started_at_ms: now_epoch_ms(),
+            })
+            .map_err(|e| {
+                AsideError::internal(format!("failed writing active session journal: {e}"))
+            })?;
+    }
+
     let (events_tx, mut events_rx) = mpsc::unbounded_channel::<CliStreamEvent>();
     let fwd_ctx = Arc::clone(ctx);
     let acp_sid = snap.acp_session_id.clone();
@@ -483,8 +515,7 @@ async fn run_cli_turn(
                         profile_key: profile_owned.clone(),
                         started_at_ms: now_epoch_ms(),
                     });
-                // Immediately store observed Aside session ID in memory + disk even if turn fails later.
-                fwd_ctx
+                let _ = fwd_ctx
                     .record_observed_aside_session_id(&acp_sid, sid)
                     .await;
             }
@@ -494,18 +525,6 @@ async fn run_cli_turn(
         }
         recorded_sid
     });
-
-    if let Some(ref existing) = resume_id {
-        let _ = ctx.state.record_active_session(ActiveSessionJournalEntry {
-            acp_session_id: snap.acp_session_id.clone(),
-            aside_session_id: existing.clone(),
-            transport: TransportMode::CliFallback.as_str().to_owned(),
-            remote_host_id: None,
-            pid: std::process::id(),
-            profile_key: profile_key.to_owned(),
-            started_at_ms: now_epoch_ms(),
-        });
-    }
 
     let cwd_opt = (!snap.cwd.is_empty()).then_some(snap.cwd.as_str());
     let result = cli::run_streaming_turn(
@@ -530,7 +549,8 @@ async fn run_cli_turn(
         .or(resume_id);
     if let Some(sid) = final_sid {
         snap.aside_session_id = Some(sid.clone());
-        ctx.record_observed_aside_session_id(&snap.acp_session_id, &sid)
+        let _ = ctx
+            .record_observed_aside_session_id(&snap.acp_session_id, &sid)
             .await;
         if result.as_ref().is_ok_and(|r| r.stop_confirmed) {
             let _ = ctx.state.clear_active_session(&sid);

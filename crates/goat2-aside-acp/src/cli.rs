@@ -50,13 +50,16 @@ pub struct CliTurnResult {
     pub stop_confirmed: bool,
 }
 
-fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Command {
+fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Command, AsideError> {
     let mut cmd = Command::new(&cfg.aside_bin);
     scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
-    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty())
-        && Path::new(dir).is_dir()
-    {
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        if !Path::new(dir).is_dir() {
+            return Err(AsideError::invalid_selection(format!(
+                "Workspace directory does not exist or is not accessible: {dir}"
+            )));
+        }
         cmd.current_dir(dir);
     }
     cmd.env("NO_COLOR", "1");
@@ -71,7 +74,7 @@ fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Command {
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
-    cmd
+    Ok(cmd)
 }
 
 fn push_common_scope_flags(cfg: &AsideAcpConfig, args: &mut Vec<String>) {
@@ -200,7 +203,7 @@ async fn run_short_command(
     args: &[String],
     timeout_secs: u64,
 ) -> Result<String, AsideError> {
-    let mut cmd = build_aside_command(cfg, None);
+    let mut cmd = build_aside_command(cfg, None)?;
     cmd.args(args);
     let child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to spawn aside CLI: {e}")))?;
@@ -250,8 +253,16 @@ pub async fn run_streaming_turn(
         mut cancel_rx,
         events_tx,
     } = req;
+    if *cancel_rx.borrow() {
+        return Ok(CliTurnResult {
+            aside_session_id: resume_session_id.map(str::to_owned),
+            assistant_text: String::new(),
+            stop_reason: "cancelled".to_owned(),
+            stop_confirmed: true,
+        });
+    }
     let args = build_turn_args(cfg, selection, resume_session_id, prompt);
-    let mut cmd = build_aside_command(cfg, cwd);
+    let mut cmd = build_aside_command(cfg, cwd)?;
     cmd.args(&args);
 
     let mut child = spawn_locked(|| cmd.spawn())

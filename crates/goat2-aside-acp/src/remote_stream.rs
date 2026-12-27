@@ -28,10 +28,21 @@ impl RemoteControlClient {
             updates_tx,
             suspensions_tx,
         } = req;
+        if *cancel_rx.borrow() {
+            return Ok((String::new(), "cancelled".to_owned()));
+        }
         let ws_url = self.bayside_ws_url(host_id, aside_session_id)?;
-        let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url)
-            .await
-            .map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+        let (ws_stream, _) = tokio::select! {
+            _ = wait_cancel(&mut cancel_rx) => {
+                return Ok((String::new(), "cancelled".to_owned()));
+            }
+            res = tokio_tungstenite::connect_async(&ws_url) => {
+                res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?
+            }
+        };
+        if *cancel_rx.borrow() {
+            return Ok((String::new(), "cancelled".to_owned()));
+        }
         let (mut sink, mut stream) = ws_stream.split();
 
         let send_json = |val: Value| Message::Text(val.to_string().into());

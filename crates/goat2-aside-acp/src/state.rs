@@ -176,6 +176,24 @@ impl StateStore {
                 .collect())
         })
     }
+
+    /// Inspect all unresolved journal entries for `profile_key` (including entries from this PID
+    /// whose prior interrupt/stop failed, or from dead PIDs) so new turns fail closed until clear.
+    pub fn list_unresolved_for_profile(
+        &self,
+        profile_key: &str,
+    ) -> io::Result<Vec<ActiveSessionJournalEntry>> {
+        let my_pid = std::process::id();
+        self.with_meta_lock(|| {
+            let entries = self.load_active_journal_unlocked();
+            Ok(entries
+                .into_iter()
+                .filter(|e| {
+                    e.profile_key == profile_key && (e.pid == my_pid || !is_pid_alive(e.pid))
+                })
+                .collect())
+        })
+    }
 }
 
 /// Held OS advisory file lock for a single Aside profile; released on drop.
