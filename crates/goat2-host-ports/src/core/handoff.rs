@@ -1066,6 +1066,7 @@ mod tests {
             sender_thread_id: None,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         })
     }
 

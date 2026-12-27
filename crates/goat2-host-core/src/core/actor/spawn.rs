@@ -169,7 +169,7 @@ pub(super) fn new_actor(
         fenced: std::sync::atomic::AtomicBool::new(false),
         turn_runs: std::collections::VecDeque::new(),
         cut_items: std::collections::HashMap::new(),
-        live_subagents: std::collections::HashMap::new(),
+        native: Default::default(),
         last_finished_turn: None,
         session_requests: Vec::new(),
         cardless_session_requests: std::collections::HashSet::new(),

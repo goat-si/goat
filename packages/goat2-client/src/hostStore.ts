@@ -5,7 +5,7 @@
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ProactiveStatusSnapshot, ReplayGap, ThreadCard,
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
-  PromptSuggestion,
+  PromptSuggestion, ThreadLiveWork,
 } from "@goat2/contracts-rs";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
@@ -111,6 +111,11 @@ export interface ThreadView {
    * has none. A reset drops it and the host sends the current one again after its replay.
    */
   promptSuggestion?: PromptSuggestion | null;
+  /**
+   * The native subagents and workflows that run now (thread_live_work frame, live only, never stored), also with no turn
+   * running; null when none do. The host sends the current list after each thread_caught_up, and none when nothing runs.
+   */
+  liveWork?: ThreadLiveWork | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
   checkpointFold: Fold | null;
   /**
@@ -239,7 +244,7 @@ export const emptyState = (): HostState => ({
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
   threadId, subId, caughtUp: false, cursor: null, lines: [], hasOlder: false, childHasOlder: false, pageReqId: null, inheritedStatus: "idle",
-  streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, promptSuggestion: null, checkpointFold: null,
+  streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, promptSuggestion: null, liveWork: null, checkpointFold: null,
 });
 
 export interface ApplyResult {
@@ -751,6 +756,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
           ...(frame.lastSettledTurnId !== undefined ? { lastSettledTurnId: frame.lastSettledTurnId } : {}),
           replayRule: frame.replayRule ?? 0,
+          // What runs now follows this frame. Work that ended while the client was away does not.
+          liveWork: null,
           // Only a fresh or reset replay folds; a cursor resume sends no digests and the held ones still stand.
           ...(frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? { foldedTurns: frame.foldedTurns } : {}),
         };
@@ -867,6 +874,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, promptSuggestion: frame.suggestion })));
+    }
+    case "thread_live_work": {
+      const t = state.threads[frame.threadId];
+      if (!t || t.subId !== frame.subId) return none(state);
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, liveWork: frame.work.items.length > 0 ? frame.work : null })));
     }
     case "terminal_output":
     case "terminal_exited":

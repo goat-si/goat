@@ -434,7 +434,7 @@ impl Actor {
             && self.progress_wake_inputs.is_empty()
             && !self.watch_updates_held
             && !self.is_fenced()
-            && self.live_subagents.is_empty()
+            && !self.native.holds_engine()
             && self.brief_due.is_none()
             && self.deferred_bot_switch.is_none()
             && !self.deleted
@@ -545,9 +545,10 @@ impl Actor {
         self.settled_signin_keys.clear();
         self.turn_runs.clear();
         self.cut_items.clear();
-        self.live_subagents.clear();
+        let cut_rows = self.end_session_live_work();
         let signins = std::mem::take(&mut self.session_signins);
         let mut closed = self.close_signins(&signins, "the engine stopped");
+        closed.extend(cut_rows);
         let preserved = std::mem::take(&mut self.preserved_signins);
         closed.extend(self.close_signins(&preserved, "the engine stopped"));
         // Runless requests live only as long as the session that raised them.
@@ -808,7 +809,7 @@ impl Actor {
         !self.session_requests.is_empty()
             || self.session_signins.iter().any(|id| self.is_open(id))
             || self.preserved_signins.iter().any(|id| self.is_open(id))
-            || !self.live_subagents.is_empty()
+            || self.native.holds_engine()
             || !self.continuations.is_empty()
     }
 

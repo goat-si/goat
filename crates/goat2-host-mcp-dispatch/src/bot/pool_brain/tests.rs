@@ -238,6 +238,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             }),
             goat2_contracts::LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: run.clone(),

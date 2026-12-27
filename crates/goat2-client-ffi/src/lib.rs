@@ -86,6 +86,8 @@ pub mod usage_omitted_ffi;
 pub use usage_omitted_ffi::*;
 pub mod wire_rich_ffi;
 pub use wire_rich_ffi::*;
+mod workflows_ffi;
+pub use workflows_ffi::*;
 pub mod workspace_ffi;
 pub mod zstd_bridge;
 pub use zstd_bridge::{client_ws_zstd_offer, decode_client_ws_zstd};

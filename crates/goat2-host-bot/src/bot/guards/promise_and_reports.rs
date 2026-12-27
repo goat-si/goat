@@ -236,6 +236,7 @@ pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: 
                 target_boundary: None,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             };
             let (tx, _rx) = tokio::sync::oneshot::channel();
             if !host.send(thread, crate::core::actor::Msg::Input(input, tx)) {

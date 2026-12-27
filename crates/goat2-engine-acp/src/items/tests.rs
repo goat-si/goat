@@ -2189,3 +2189,506 @@ fn text_held_for_a_possible_echo_is_kept_when_it_is_none() {
     p.finish(TurnItemStatus::Completed, &mut out);
     assert_eq!(p.answer, "Names:\nuser\nadmin\nus");
 }
+
+fn finished(out: &[EngineEvent]) -> Vec<&TurnItem> {
+    out.iter()
+        .filter_map(|event| match event {
+            EngineEvent::ItemCompleted { item, .. } => Some(item.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A command whose tool call ended "completed" but whose exit code says otherwise did fail.
+#[test]
+fn a_nonzero_exit_code_marks_a_completed_command_as_failed_output() {
+    for (status, raw_output, expected) in [
+        (
+            "completed",
+            json!({"exitCode": 2, "stdout": "x"}),
+            Some(true),
+        ),
+        ("completed", json!({"exit_code": -1}), Some(true)),
+        ("completed", json!({"exitCode": 0}), None),
+        ("completed", json!({"stdout": "x"}), None),
+        ("failed", json!({"exitCode": 0}), Some(true)),
+        ("in_progress", json!({"exitCode": 2}), None),
+    ] {
+        let mut state = ToolState::default();
+        state.merge(
+            &json!({"toolCallId": "c", "kind": "execute", "status": status,
+            "rawInput": {"command": "x"}, "rawOutput": raw_output}),
+        );
+        let TurnItemBody::CommandExecution {
+            output_indicates_failure,
+            ..
+        } = tool_body(&state)
+        else {
+            panic!("a command");
+        };
+        assert_eq!(output_indicates_failure, expected, "{status} {raw_output}");
+    }
+}
+
+/// ACP `plan_update` / `plan_removed`: a plan is replaced and removed by its id.
+#[test]
+fn plans_are_replaced_and_removed_by_id() {
+    let items = |id: &str, entries: Value| json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": id, "entries": entries}});
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(
+        &items("a", json!([{"content": "Old", "status": "pending"}])),
+        &mut out,
+    );
+    p.apply(
+        &items(
+            "a",
+            json!([
+                {"content": "Read", "status": "completed"},
+                {"content": "Dropped", "status": "cancelled"},
+                {"content": "Write", "status": "in_progress"}
+            ]),
+        ),
+        &mut out,
+    );
+    // Not this plan, no plan, and nothing readable: all ignored.
+    for ignored in [
+        json!({"sessionUpdate": "plan_removed", "planId": "unknown"}),
+        json!({"sessionUpdate": "plan_removed"}),
+        json!({"sessionUpdate": "plan_update"}),
+        items("  ", json!([{"content": "No id", "status": "pending"}])),
+    ] {
+        p.apply(&ignored, &mut out);
+    }
+    assert!(out.is_empty(), "a todo list is written when the turn ends");
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let done = finished(&out);
+    assert_eq!(done.len(), 1, "{done:?}");
+    let TurnItemBody::TodoList { steps, .. } = &done[0].body else {
+        panic!("{:?}", done[0].body);
+    };
+    let steps: Vec<_> = steps.iter().map(|s| (s.text.as_str(), &s.status)).collect();
+    assert_eq!(
+        steps,
+        [
+            ("Read", &PlanStepStatus::Completed),
+            ("Write", &PlanStepStatus::Running)
+        ]
+    );
+
+    // Removed: nothing is written.
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(
+        &items("a", json!([{"content": "Old", "status": "pending"}])),
+        &mut out,
+    );
+    p.apply(
+        &json!({"sessionUpdate": "plan_removed", "planId": "a"}),
+        &mut out,
+    );
+    p.finish(TurnItemStatus::Completed, &mut out);
+    assert!(finished(&out).is_empty(), "{out:?}");
+
+    // A second plan does not lose the first one.
+    let mut p = projector();
+    let mut out = Vec::new();
+    for id in ["a", "b"] {
+        p.apply(
+            &items(id, json!([{"content": id, "status": "pending"}])),
+            &mut out,
+        );
+    }
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let ids: HashSet<_> = finished(&out).iter().map(|i| i.id.clone()).collect();
+    assert_eq!(ids.len(), 2, "{out:?}");
+
+    // Nor does a plain `plan`, which has no id.
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(
+        &items("a", json!([{"content": "a", "status": "pending"}])),
+        &mut out,
+    );
+    p.apply(
+        &json!({"sessionUpdate": "plan", "entries": [{"content": "plain", "status": "pending"}]}),
+        &mut out,
+    );
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let ids: HashSet<_> = finished(&out).iter().map(|i| i.id.clone()).collect();
+    assert_eq!(ids.len(), 2, "{out:?}");
+}
+
+/// A Markdown plan is a proposed plan, and an update that changes the kind of a plan replaces it.
+#[test]
+fn a_markdown_plan_is_a_proposed_plan() {
+    let markdown = |id: &str, text: &str| json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown", "planId": id, "content": text}});
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a", "entries": [{"content": "Old", "status": "pending"}]}}), &mut out);
+    p.apply(&markdown("a", "# Plan"), &mut out);
+    p.apply(&markdown("a", "# Plan 2"), &mut out);
+    assert_eq!(p.last_proposed_plan().as_deref(), Some("# Plan 2"));
+    let shown: Vec<_> = finished(&out)
+        .iter()
+        .map(|item| match &item.body {
+            TurnItemBody::ProposedPlan { markdown, .. } => {
+                (item.id.clone(), item.ordinal, markdown.clone())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(shown.len(), 2);
+    assert_eq!((&shown[0].0, shown[0].1), (&shown[1].0, shown[1].1));
+    assert_eq!(shown[1].2, "# Plan 2");
+    p.apply(
+        &json!({"sessionUpdate": "plan_removed", "planId": "a"}),
+        &mut out,
+    );
+    assert_eq!(
+        p.last_proposed_plan(),
+        None,
+        "a removed plan is not current"
+    );
+    let before = finished(&out).len();
+    p.finish(TurnItemStatus::Completed, &mut out);
+    assert_eq!(
+        finished(&out).len(),
+        before,
+        "the replaced list is not written"
+    );
+
+    // Content of a kind GOAT does not know replaces the earlier plan and shows nothing.
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&markdown("a", "# Plan"), &mut out);
+    p.apply(
+        &json!({"sessionUpdate": "plan_update", "plan": {"type": "_graph", "planId": "a"}}),
+        &mut out,
+    );
+    assert_eq!(p.last_proposed_plan(), None);
+}
+
+/// ACP `compaction_update` / `compaction_summary_chunk`: one row for each compaction, shown while it
+/// runs and written with its summary.
+#[test]
+fn a_compaction_is_one_row_with_its_summary() {
+    let text = |t: &str| json!({"type": "text", "text": t});
+    let chunk = |id: &str, t: &str| json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": id, "content": text(t)});
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&chunk("c1", "Kept "), &mut out);
+    p.apply(&chunk("c1", "the goal."), &mut out);
+    p.apply(&json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress"}), &mut out);
+    let started: Vec<_> = out
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::ItemStarted { item, .. } => Some(item.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "{out:?}");
+    assert!(
+        matches!(&started[0].body, TurnItemBody::Compaction { driver, summary: None, .. } if driver.as_deref() == Some("acpRegistry")),
+        "{:?}",
+        started[0].body
+    );
+    let (id, ordinal) = (started[0].id.clone(), started[0].ordinal);
+    assert!(finished(&out).is_empty());
+    p.apply(
+        &json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"}),
+        &mut out,
+    );
+    // Late news of a finished compaction does not write it again.
+    p.apply(&chunk("c1", "late"), &mut out);
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let done = finished(&out);
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!((&done[0].id, done[0].ordinal), (&id, ordinal));
+    assert_eq!(done[0].status, TurnItemStatus::Completed);
+    assert!(
+        matches!(&done[0].body, TurnItemBody::Compaction { summary: Some(s), .. } if s == "Kept the goal."),
+        "{:?}",
+        done[0].body
+    );
+}
+
+#[test]
+fn a_compaction_keeps_its_end_and_replaces_its_summary() {
+    let update = |fields: Value| {
+        let mut update = json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "in_progress"});
+        for (key, value) in fields.as_object().unwrap() {
+            update[key] = value.clone();
+        }
+        update
+    };
+    let summary = |t: &str| json!([{"type": "text", "text": t}]);
+    for (updates, open, status, shown) in [
+        (
+            vec![
+                json!({"summary": summary("one")}),
+                json!({"summary": summary("two"), "status": "completed"}),
+            ],
+            TurnItemStatus::Completed,
+            TurnItemStatus::Completed,
+            Some("two"),
+        ),
+        (
+            vec![
+                json!({"summary": summary("one")}),
+                json!({"summary": null, "status": "completed"}),
+            ],
+            TurnItemStatus::Completed,
+            TurnItemStatus::Completed,
+            None,
+        ),
+        (
+            vec![json!({"summary": summary("one"), "error": "no space", "status": "failed"})],
+            TurnItemStatus::Completed,
+            TurnItemStatus::Failed,
+            Some("no space"),
+        ),
+        (
+            vec![
+                json!({"summary": summary("one"), "error": "retrying"}),
+                json!({"status": "completed"}),
+            ],
+            TurnItemStatus::Completed,
+            TurnItemStatus::Completed,
+            Some("one"),
+        ),
+        (
+            vec![json!({"status": "cancelled"})],
+            TurnItemStatus::Completed,
+            TurnItemStatus::Cancelled,
+            None,
+        ),
+        (
+            vec![json!({"summary": summary("one")})],
+            TurnItemStatus::Interrupted,
+            TurnItemStatus::Interrupted,
+            Some("one"),
+        ),
+    ] {
+        let mut p = projector();
+        let mut out = Vec::new();
+        for fields in &updates {
+            p.apply(&update(fields.clone()), &mut out);
+        }
+        let running = p.has_running_tools_except(&HashSet::new());
+        assert_eq!(running, open == TurnItemStatus::Interrupted, "{updates:?}");
+        p.finish(open, &mut out);
+        let done = finished(&out);
+        assert_eq!(done.len(), 1, "{updates:?}: {done:?}");
+        assert_eq!(done[0].status, status, "{updates:?}");
+        let TurnItemBody::Compaction { summary, .. } = &done[0].body else {
+            panic!("{:?}", done[0].body);
+        };
+        assert_eq!(summary.as_deref(), shown, "{updates:?}");
+    }
+}
+
+/// The summary repeats the conversation, so the session's secrets are kept out of it, also when a
+/// chunk ends inside one.
+#[test]
+fn a_compaction_summary_has_no_session_secrets() {
+    let token = "goat-mcp-token-0123456789abcdef";
+    let mut p = projector().with_redaction(Arc::new(crate::tool_redaction::ToolRedaction::new(
+        token, None,
+    )));
+    let mut out = Vec::new();
+    for part in ["uses goat-mcp-token-0123", "456789abcdef to call"] {
+        p.apply(&json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": {"type": "text", "text": part}}), &mut out);
+    }
+    p.apply(
+        &json!({"sessionUpdate": "compaction_update", "compactionId": "c1", "status": "completed"}),
+        &mut out,
+    );
+    let shown = format!("{out:?}");
+    assert!(shown.contains("to call"), "{shown}");
+    assert!(!shown.contains("0123456789abcdef"), "{shown}");
+}
+
+/// The ids of the driver's own states mean nothing on an agent's tool call: its output goes through
+/// the same redaction as any other, whether or not such a state exists.
+#[test]
+fn a_tool_call_named_like_a_compaction_or_terminal_is_an_ordinary_tool() {
+    let token = "goat-mcp-token-0123456789abcdef";
+    for known in [false, true] {
+        for id in ["acp-compaction:c1", "acp-agent-terminal:t1"] {
+            let mut p = projector().with_redaction(Arc::new(
+                crate::tool_redaction::ToolRedaction::new(token, None),
+            ));
+            let mut out = Vec::new();
+            if known {
+                p.apply(&json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": {"type": "text", "text": "Kept."}}), &mut out);
+                p.apply(&terminal_chunk("t1", b"printed"), &mut out);
+            }
+            for fields in [json!({"kind": "execute"}), json!({})] {
+                let mut update = json!({"sessionUpdate": "tool_call", "toolCallId": id, "status": "completed",
+                    "content": [{"type": "content", "content": {"type": "text", "text": format!("the key is {token}")}}]});
+                if let Some(kind) = fields.get("kind") {
+                    update["kind"] = kind.clone();
+                }
+                p.apply(&update, &mut out);
+            }
+            p.finish(TurnItemStatus::Completed, &mut out);
+            let shown = format!("{out:?}");
+            assert!(!shown.contains(token), "{id} known={known}: {shown}");
+            let compactions: Vec<_> = finished(&out)
+                .into_iter()
+                .filter(|item| matches!(item.body, TurnItemBody::Compaction { .. }))
+                .collect();
+            assert_eq!(compactions.len(), usize::from(known), "{id}: {shown}");
+            assert!(
+                compactions.iter().all(|item| matches!(&item.body, TurnItemBody::Compaction { summary: Some(s), .. } if s == "Kept.")),
+                "{id}: {shown}"
+            );
+        }
+    }
+}
+
+/// What an agent streams into the driver's own states is bounded while it arrives.
+#[test]
+fn compaction_and_terminal_text_is_bounded_while_it_arrives() {
+    let mut p = projector().with_output_read_max_bytes(64);
+    let mut out = Vec::new();
+    for _ in 0..200 {
+        p.apply(&json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": {"type": "text", "text": "0123456789"}}), &mut out);
+        p.apply(&terminal_chunk("t1", b"0123456789"), &mut out);
+    }
+    let held = format!("{p:?}").matches("0123456789").count();
+    assert!(held <= 16, "{held} chunks are held");
+    for id in 0..2_000 {
+        p.apply(&terminal_chunk(&format!("many-{id}"), b"x"), &mut out);
+    }
+    let terminals = format!("{p:?}").matches("many-").count();
+    assert!(terminals < 1_500, "{terminals} mentions of terminals");
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let summary = finished(&out)
+        .into_iter()
+        .find_map(|item| match &item.body {
+            TurnItemBody::Compaction { summary, .. } => Some(summary.clone()),
+            _ => None,
+        });
+    assert_eq!(summary, Some(None), "left out, never cut");
+}
+
+/// Output that arrives after its command finished is not lost: it is a row of its own.
+#[test]
+fn terminal_output_after_its_command_finished_is_shown() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&terminal_chunk("t1", b"early"), &mut out);
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "completed", "rawInput": {"command": "make"}, "content": [{"type": "terminal", "terminalId": "t1"}]}), &mut out);
+    p.apply(&terminal_chunk("t1", b"late"), &mut out);
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let outputs: Vec<_> = finished(&out)
+        .into_iter()
+        .map(|item| match &item.body {
+            TurnItemBody::CommandExecution { output, .. } => output.clone().unwrap_or_default(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(outputs, ["early", "late"]);
+}
+
+fn terminal_chunk(id: &str, bytes: &[u8]) -> Value {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    json!({"sessionUpdate": "terminal_output_chunk", "terminalId": id, "data": data})
+}
+
+/// ACP `terminal_output_chunk`: the bytes of an agent's terminal are the output of the command that
+/// shows it, whichever arrives first.
+#[test]
+fn terminal_output_is_the_output_of_the_command_that_shows_it() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&terminal_chunk("t1", b"building\n"), &mut out);
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "make", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make"}, "content": [{"type": "terminal", "terminalId": "t1"}, {"type": "content", "content": {"type": "text", "text": "make all"}}]}), &mut out);
+    // A character split between two chunks, a frame that is not base64, and another terminal.
+    p.apply(&terminal_chunk("t1", b"caf\xc3"), &mut out);
+    p.apply(
+        &json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "t1", "data": "%%%"}),
+        &mut out,
+    );
+    p.apply(&terminal_chunk("t1", b"\xa9 \xff!"), &mut out);
+    p.apply(&terminal_chunk("t2", b"elsewhere"), &mut out);
+    assert!(finished(&out).is_empty());
+    p.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": {"exitCode": 2}}), &mut out);
+    let done = finished(&out);
+    assert_eq!(done.len(), 1, "{done:?}");
+    let TurnItemBody::CommandExecution {
+        output, exit_code, ..
+    } = &done[0].body
+    else {
+        panic!("{:?}", done[0].body);
+    };
+    assert_eq!(
+        output.as_deref(),
+        Some("make all\nbuilding\ncafé \u{fffd}!")
+    );
+    assert_eq!(*exit_code, Some(2));
+
+    // A terminal no tool shows is a row of its own when the turn ends.
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let done = finished(&out);
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert!(
+        matches!(&done[1].body, TurnItemBody::CommandExecution { output: Some(o), .. } if o == "elsewhere"),
+        "{:?}",
+        done[1].body
+    );
+}
+
+/// A command still open at the end of the turn has the output its terminal printed so far, and
+/// terminal output never keeps a turn waiting.
+#[test]
+fn an_open_command_keeps_its_terminal_output_at_the_end_of_the_turn() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&terminal_chunk("t2", b"alone"), &mut out);
+    assert!(!p.has_running_tools_except(&HashSet::new()));
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make"}, "content": [{"type": "terminal", "terminalId": "t1"}]}), &mut out);
+    p.apply(&terminal_chunk("t1", b"partial"), &mut out);
+    p.finish(TurnItemStatus::Interrupted, &mut out);
+    let shown: Vec<_> = finished(&out)
+        .iter()
+        .map(|item| match &item.body {
+            TurnItemBody::CommandExecution { output, .. } => (item.status.clone(), output.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert!(
+        shown.contains(&(TurnItemStatus::Interrupted, Some("partial".into()))),
+        "{shown:?}"
+    );
+    assert_eq!(shown.len(), 2, "{shown:?}");
+}
+
+/// Terminal output over the output bound is left out, never cut.
+#[test]
+fn terminal_output_over_the_bound_is_omitted() {
+    let mut p = projector().with_output_read_max_bytes(8);
+    let mut out = Vec::new();
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "in_progress", "rawInput": {"command": "make"}, "content": [{"type": "terminal", "terminalId": "t1"}]}), &mut out);
+    for _ in 0..4 {
+        p.apply(&terminal_chunk("t1", b"12345"), &mut out);
+    }
+    p.apply(
+        &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}),
+        &mut out,
+    );
+    assert!(
+        matches!(
+            &finished(&out)[0].body,
+            TurnItemBody::CommandExecution {
+                output: None,
+                output_omitted: Some(true),
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+}

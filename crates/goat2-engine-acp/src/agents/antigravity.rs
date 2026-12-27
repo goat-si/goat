@@ -154,10 +154,14 @@ pub fn permission_mode(mode: RuntimeMode) -> &'static str {
     }
 }
 
-/// v1 `antigravitySessionMode` (:202-211): the `agy` CLI has `default` and maybe `auto`.
+/// v1 `antigravitySessionMode` (:202-211): the `agy` CLI has `default` and maybe `auto`. Newer ones
+/// also offer their own auto-accept edits mode, `accept-edits`.
 pub fn cli_session_mode(mode_id: &str, modes: Option<&ModeState>) -> String {
+    let offers = |id: &str| modes.is_some_and(|m| m.has(id));
     match mode_id {
-        "auto" if modes.is_some_and(|m| m.has("auto")) => "auto".into(),
+        "auto" if offers("auto") => "auto".into(),
+        "auto_edit" if offers("accept-edits") => "accept-edits".into(),
+        "auto_edit" if offers("auto_edit") => "auto_edit".into(),
         "auto" | "yolo" | "auto_edit" => "default".into(),
         other => other.into(),
     }
@@ -167,7 +171,7 @@ pub fn cli_session_mode(mode_id: &str, modes: Option<&ModeState>) -> String {
 pub fn runtime_mode_for_session_mode(mode_id: &str) -> Option<RuntimeMode> {
     match mode_id {
         "yolo" => Some(RuntimeMode::FullAccess),
-        "auto_edit" => Some(RuntimeMode::AutoAcceptEdits),
+        "auto_edit" | "accept-edits" => Some(RuntimeMode::AutoAcceptEdits),
         "auto" => Some(RuntimeMode::Auto),
         "default" => Some(RuntimeMode::ApprovalRequired),
         _ => None,
@@ -682,6 +686,167 @@ mod tests {
         assert!(
             !passes(Some("1.6.3"), Some("/opt/harness".into())),
             "agy_acp_server was not seen to take the flag"
+        );
+    }
+
+    fn launch_spec(roots: Option<Vec<String>>) -> SessionSpec {
+        let mut spec = SessionSpec::new(
+            "t".into(),
+            serde_json::from_value(json!({
+                "providerInstanceId": "antigravity",
+                "modelSelection": {"instanceId": "antigravity", "model": "default"},
+                "runtimeMode": "full-access",
+                "cwd": "/tmp"
+            }))
+            .unwrap(),
+            goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        );
+        spec.engine.additional_workspace_roots = roots;
+        spec
+    }
+
+    /// The CLI takes one `--add-dir` for each additional workspace folder. The standalone server has no
+    /// such flag (it is told in the session setup).
+    #[test]
+    fn the_cli_is_started_with_each_additional_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let added = |roots: Option<Vec<String>>, harness: Option<PathBuf>| {
+            let command = launched(dir.path(), harness)
+                .build_launch(&launch_spec(roots))
+                .unwrap();
+            let args = command.args;
+            if args.iter().any(|arg| arg == "--add-dir") {
+                assert_eq!(args[0], "acp", "flags of the subcommand: {args:?}");
+            }
+            args.windows(2)
+                .filter(|pair| pair[0] == "--add-dir")
+                .map(|pair| pair[1].clone())
+                .collect::<Vec<_>>()
+        };
+        let roots = || Some(vec!["/work/server".to_owned(), "/work/my docs".to_owned()]);
+        assert_eq!(added(roots(), None), ["/work/server", "/work/my docs"]);
+        assert!(added(roots(), Some("/opt/harness".into())).is_empty());
+        assert!(added(None, None).is_empty());
+        assert!(added(Some(vec![]), None).is_empty());
+    }
+
+    /// An `agy` found on PATH is started by its bare name, and its version decides the flag: read once
+    /// for each version of the file, and only when every `agy` the start may fall back to takes it.
+    #[cfg(unix)]
+    #[test]
+    fn telemetry_is_turned_off_for_an_agy_on_path_that_takes_the_flag() {
+        use crate::test_script::write_script;
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = ["first", "second"].map(|name| {
+            let bin = dir.path().join(name);
+            std::fs::create_dir(&bin).unwrap();
+            bin.join("agy")
+        });
+        let runs = dir.path().join("runs");
+        let install = |path: &std::path::Path, answer: &str| {
+            write_script(
+                path,
+                &format!("#!/bin/sh\necho \"$@\" >> '{}'\n{answer}\n", runs.display()),
+            );
+        };
+        let mut flavor = launched(&dir.path().join("profile"), None);
+        let launch = flavor.launch.as_mut().unwrap();
+        launch.installation = AntigravityInstallation::external(first.clone());
+        launch.base_env = Some(
+            [(
+                "PATH".to_owned(),
+                format!(
+                    "{}:{}",
+                    first.parent().unwrap().display(),
+                    second.parent().unwrap().display()
+                ),
+            )]
+            .into(),
+        );
+        let passes = || {
+            let command = flavor.build_launch(&launch_spec(None)).unwrap();
+            assert_eq!(command.program, PathBuf::from("agy"));
+            command.args.iter().any(|arg| arg == "--disable-telemetry")
+        };
+        install(&first, "echo 1.6.4");
+        assert!(passes());
+        assert!(passes());
+        assert_eq!(
+            std::fs::read_to_string(&runs).unwrap(),
+            "--version\n",
+            "one read for one version of the file"
+        );
+        // Updated or replaced in place: read again.
+        install(&first, "echo 'agy 1.6.2'");
+        assert!(!passes());
+        install(&first, "echo '1.10.0' # newer");
+        assert!(passes());
+        // The start falls back to the next agy with the same arguments.
+        install(&second, "echo 1.5.28");
+        assert!(!passes(), "the older agy would refuse the flag");
+        install(&second, "echo 'agy, some build'");
+        assert!(!passes(), "an unknown version may refuse it");
+        install(&second, "echo 'cannot start' >&2; exit 1");
+        assert!(
+            !passes(),
+            "one that fails to say its version may still start"
+        );
+        crate::test_script::write_script(&second, "#!/nonexistent/interpreter\n");
+        assert!(passes(), "an agy that cannot run is never the one started");
+        install(&first, "exit 1");
+        assert!(!passes(), "no agy is known to take it");
+    }
+
+    /// The same for a program at a fixed path (`GOAT2_ANTIGRAVITY_BIN`), whose version is not known
+    /// without asking it either.
+    #[cfg(unix)]
+    #[test]
+    fn telemetry_is_turned_off_for_a_configured_agy_that_takes_the_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let agy = dir.path().join("agy");
+        for (answer, expected) in [("1.6.3", true), ("1.6.2 (older)", false)] {
+            crate::test_script::write_script(&agy, &format!("#!/bin/sh\necho '{answer}'\n"));
+            let mut flavor = launched(&dir.path().join("profile"), None);
+            flavor.custom_binary = true;
+            flavor.launch.as_mut().unwrap().installation =
+                AntigravityInstallation::external(agy.clone());
+            let command = flavor.build_launch(&launch_spec(None)).unwrap();
+            assert_eq!(command.program, agy);
+            assert_eq!(
+                command.args.iter().any(|arg| arg == "--disable-telemetry"),
+                expected,
+                "{answer}"
+            );
+        }
+    }
+
+    /// Auto-accept edits is the CLI's own `accept-edits` mode where it offers one.
+    #[test]
+    fn auto_accept_edits_selects_the_mode_the_cli_offers() {
+        let modes = |ids: &[&str]| ModeState {
+            current_mode_id: "default".into(),
+            available: ids
+                .iter()
+                .map(|id| ((*id).to_owned(), (*id).to_owned()))
+                .collect(),
+        };
+        for (offered, expected) in [
+            (&["default", "accept-edits", "auto"][..], "accept-edits"),
+            (&["default", "auto_edit", "accept-edits"], "accept-edits"),
+            (&["default", "auto_edit"], "auto_edit"),
+            (&["default", "auto"], "default"),
+        ] {
+            let modes = modes(offered);
+            assert_eq!(cli_session_mode("auto_edit", Some(&modes)), expected);
+            assert_eq!(cli_session_mode("yolo", Some(&modes)), "default");
+        }
+        assert_eq!(cli_session_mode("auto_edit", None), "default");
+        assert_eq!(
+            runtime_mode_for_session_mode("accept-edits"),
+            Some(RuntimeMode::AutoAcceptEdits)
         );
     }
 

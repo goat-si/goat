@@ -901,6 +901,12 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = thread_id;
         None
     }
+    /// The thread's running native subagents and workflows, sent to a UI subscriber after its
+    /// replay; later changes arrive as [crate::api::ThreadLive::LiveWork]. Default: none.
+    fn live_work(&self, thread_id: &ThreadId) -> Option<Arc<goat2_contracts::ThreadLiveWork>> {
+        let _ = thread_id;
+        None
+    }
     /// Live desktop computer-use preview frames hub (`subscribe_preview_frames`);
     /// `None` when live frame capture is not wired on this host.
     fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {

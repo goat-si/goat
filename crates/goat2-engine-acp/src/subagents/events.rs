@@ -218,6 +218,7 @@ impl SubagentTracker {
             status: subagent.status.clone(),
             title: subagent.title.clone(),
             progress,
+            detail: None,
         });
         if is_terminal(subagent.status.clone()) {
             if subagent.written != Some(subagent.status.clone()) && !subagent.quiet {
@@ -250,6 +251,7 @@ impl SubagentTracker {
             status: subagent.status.clone(),
             title: subagent.title.clone(),
             progress: Some(progress),
+            detail: None,
         });
         self.emit_live(index, turn, out);
     }
@@ -306,6 +308,7 @@ impl SubagentTracker {
                 prompt: subagent.prompt.clone(),
                 progress,
                 result: subagent.result.clone(),
+                workflow: None,
             },
         }
     }

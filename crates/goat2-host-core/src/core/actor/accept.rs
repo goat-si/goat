@@ -673,6 +673,7 @@ impl Actor {
             starts_run,
             model_override: input.model_override.clone(),
             quoted_message: input.quoted_message.clone(),
+            trigger: input.trigger.clone(),
         };
         if accepted.kind == Some(InputKind::MergeBack)
             && (input.target_boundary.is_none()

@@ -333,6 +333,7 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
             request_hash: None,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         });
         let started = goat2_contracts::LogEvent::RunStarted(goat2_contracts::RunStarted {
             run_id: goat2_contracts::RunId::new("run-1"),

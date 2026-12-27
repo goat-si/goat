@@ -70,6 +70,7 @@ fn concurrent_appends_keep_the_cached_fold_in_seq_order() {
                                 starts_run: false,
                                 model_override: None,
                                 quoted_message: None,
+                                trigger: None,
                             })],
                         )
                         .unwrap();
@@ -300,6 +301,7 @@ fn read_after_and_read_after_bounded_preserve_order_and_stop_early() {
                     starts_run: false,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 })
             })
             .collect();
@@ -451,6 +453,7 @@ fn write_lock_entries_go_with_their_last_writer() {
             starts_run: false,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         })
     };
     for n in 0..40 {
@@ -536,6 +539,7 @@ fn lane_a_card_status_counts_equal_a_walk_over_its_cards() {
                 starts_run: false,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             })],
         )
         .unwrap();

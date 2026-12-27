@@ -19,6 +19,9 @@ impl Inner {
         if subtype == "init" {
             state.auto_memory.on_init(message);
         }
+        if self.on_workflow_system(state, subtype, message) {
+            return;
+        }
         self.track_background_commands(state, subtype, message);
         match subtype {
             "task_started" | "task_progress" | "task_updated" | "task_notification" => {
@@ -158,19 +161,37 @@ impl Inner {
                         && !state.finished_subagent_tasks.contains(task_id) =>
                 {
                     state.live_subagent_tasks.insert(task_id.clone());
+                    if state.starts_in_background(message) {
+                        state.background_agent_tasks.insert(task_id.clone());
+                    }
                 }
                 "task_started" if ScheduledTasks::is_scheduled(message) => {
                     state.scheduled_tasks.insert(task_id.clone(), message);
                 }
                 "task_notification" => {
+                    state.user_stopped_tasks.remove(task_id);
                     state.live_subagent_tasks.remove(task_id);
+                    state.background_agent_tasks.remove(task_id);
                     state.finished_subagent_tasks.insert(task_id.clone());
                     state.scheduled_tasks.remove(task_id);
                 }
                 _ if terminal_update => {
                     state.live_subagent_tasks.remove(task_id);
+                    state.background_agent_tasks.remove(task_id);
                     state.finished_subagent_tasks.insert(task_id.clone());
                     state.scheduled_tasks.remove(task_id);
+                }
+                "task_updated" if state.live_subagent_tasks.contains(task_id) => {
+                    let moved = message.get("patch").and_then(|p| p.get("is_backgrounded"));
+                    match moved.and_then(Value::as_bool) {
+                        Some(true) => {
+                            state.background_agent_tasks.insert(task_id.clone());
+                        }
+                        Some(false) => {
+                            state.background_agent_tasks.remove(task_id);
+                        }
+                        None => {}
+                    }
                 }
                 _ => {}
             }
@@ -180,13 +201,16 @@ impl Inner {
                 if message.get("is_backgrounded").and_then(Value::as_bool) == Some(false) {
                     return;
                 }
-                if let Some(task_id) = protocol::str_field(message, "task_id") {
+                if let Some(task_id) = protocol::str_field(message, "task_id")
+                    && !state.claim_workflow_command(&task_id, message)
+                {
                     state.background_commands.insert(task_id);
                 }
             }
             "task_notification" => {
                 if let Some(task_id) = protocol::str_field(message, "task_id") {
                     state.background_commands.remove(&task_id);
+                    state.workflow_commands.remove(&task_id);
                 }
             }
             "task_updated" => {
@@ -201,7 +225,11 @@ impl Inner {
                         .and_then(Value::as_bool);
                     if terminal || backgrounded == Some(false) {
                         state.background_commands.remove(&task_id);
-                    } else if backgrounded == Some(true) && is_command(message) {
+                        state.workflow_commands.remove(&task_id);
+                    } else if backgrounded == Some(true)
+                        && is_command(message)
+                        && !state.claim_workflow_command(&task_id, message)
+                    {
                         state.background_commands.insert(task_id);
                     }
                 }
@@ -210,11 +238,19 @@ impl Inner {
                 let Some(tasks) = message.get("tasks").and_then(Value::as_array) else {
                     return;
                 };
-                state.background_commands = tasks
+                let commands: Vec<(String, &Value)> = tasks
                     .iter()
                     .filter(|task| is_command(task))
-                    .filter_map(|task| protocol::str_field(task, "task_id"))
-                    .filter(|id| !id.is_empty())
+                    .filter_map(|task| Some((protocol::str_field(task, "task_id")?, task)))
+                    .filter(|(id, _)| !id.is_empty())
+                    .collect();
+                state
+                    .workflow_commands
+                    .retain(|id, _| commands.iter().any(|(live, _)| live == id));
+                state.background_commands = commands
+                    .into_iter()
+                    .filter(|(id, task)| !state.claim_workflow_command(id, task))
+                    .map(|(id, _)| id)
                     .collect();
                 state.scheduled_tasks.replace(tasks.iter());
             }
@@ -288,13 +324,26 @@ impl Inner {
                 None
             },
             progress: progress.clone(),
+            detail: self.task_detail(state, message),
         });
         if subtype == "task_notification"
             && let Some(subagent) = state.async_subagents.remove(&tool_use_id)
         {
+            if state.turn.is_none()
+                && let Some(status) = workflow_contract::answered_end(&status)
+            {
+                state.note_wake_trigger(goat2_contracts::ContinuationTrigger {
+                    task_id: tool_use_id.clone(),
+                    workflow_name: None,
+                    status,
+                    completed_agents: None,
+                    failed_agents: None,
+                    duration_ms: workflow_contract::usage_of(message).duration_ms,
+                });
+            }
             let turn_id = subagent.turn_id;
             let body = self.subagent_body(state, &tool_use_id, &subagent.call, progress);
-            let item = self.item(
+            let mut item = self.item(
                 state,
                 &turn_id,
                 &tool_use_id,
@@ -302,6 +351,7 @@ impl Inner {
                 status,
                 body,
             );
+            subagent.call.keep_start(&mut item);
             self.complete(state, &turn_id, item, Some(&tool_use_id));
         }
     }
@@ -486,8 +536,8 @@ impl Inner {
             .get("prompt")
             .or_else(|| call.input.get("description"))
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+            .map(|text| self.redact_secrets(&self.tool_redaction.scrub_output_text(text)))
+            .unwrap_or_default();
         let input_model = call
             .input
             .get("model")
@@ -523,6 +573,7 @@ impl Inner {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             result,
+            workflow: None,
         }
     }
 

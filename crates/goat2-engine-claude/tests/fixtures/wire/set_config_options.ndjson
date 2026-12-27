@@ -1,0 +1,5 @@
+{"type":"transcript_start","provider":"claudeAgent","protocol":"claude-stream-json","version":"2.1.348","scenario":"set_config_options","metadata":{"prompts":[],"model":"claude-sonnet-5-5","nativeSessionId":"11111111-2222-4333-8444-555555555555","generatedBy":"goat2 hand-written from Agent SDK 0.3.358 types and GOAT v1 workflow frames"}}
+{"type":"expect_outbound","label":"query.open","frame":{"type":"query.open","options":{"model":"claude-sonnet-5-5","permissionMode":"bypassPermissions","sessionId":"11111111-2222-4333-8444-555555555555"}}}
+{"type":"expect_wire","label":"apply_flag_settings","frame":{"type":"control_request","request":{"subtype":"apply_flag_settings","settings":{"effortLevel":"low"}}},"reply":{}}
+{"type":"expect_wire","label":"apply_flag_settings","frame":{"type":"control_request","request":{"subtype":"apply_flag_settings","settings":{"effortLevel":"medium"}}},"replyError":"Unsupported control request subtype: apply_flag_settings"}
+{"type":"runtime_exit","status":"success"}

@@ -69,6 +69,9 @@ impl ClientFrame {
             | Self::PatchProviderAccounts {
                 client_request_id, ..
             }
+            | Self::ProviderConsumeResetCredit {
+                client_request_id, ..
+            }
             | Self::RescanGlobalSkills {
                 client_request_id, ..
             }

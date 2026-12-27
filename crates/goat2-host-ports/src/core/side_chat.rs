@@ -50,7 +50,8 @@ pub struct LiveAnswer {
 }
 
 /// Build a `ThreadCreated` record for a new side chat inheriting its parent's workspace, project,
-/// and engine settings (with optional model selection override).
+/// and engine settings (with optional model selection override). The parent's additional workspace
+/// roots stay the parent's.
 pub fn build_side_chat_created(
     parent: &ThreadCard,
     title: String,
@@ -62,6 +63,7 @@ pub fn build_side_chat_created(
     let mut engine = goat2_contracts::EngineConfig {
         cwd,
         model_selection: parent.engine.model_selection.without_persistence(),
+        additional_workspace_roots: None,
         ..parent.engine.clone()
     };
     if let Some(sel) = model_selection {
@@ -526,3 +528,7 @@ pub fn parent_context(
     context.push_str("</parent_thread>");
     context
 }
+
+#[cfg(test)]
+#[path = "side_chat_tests.rs"]
+mod tests;

@@ -537,6 +537,7 @@ fn queue_revision_burst_coalesces_disk_writes_and_persists_cleanly() {
                     model_override: None,
                     request_hash: None,
                     starts_run: false,
+                    trigger: None,
                 })],
             )
             .await

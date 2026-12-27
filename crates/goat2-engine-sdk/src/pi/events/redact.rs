@@ -310,6 +310,7 @@ impl Translator {
                     status,
                     mut title,
                     mut progress,
+                    ..
                 } => {
                     self.redact_opt_string(&mut title);
                     self.redact_opt_string(&mut progress);
@@ -319,6 +320,8 @@ impl Translator {
                         status,
                         title,
                         progress,
+                        // These drivers report none, so none passes here unredacted.
+                        detail: None,
                     });
                 }
                 EngineEvent::AuthRequired {

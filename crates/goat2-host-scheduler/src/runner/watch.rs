@@ -548,6 +548,7 @@ mod tests {
                         starts_run: false,
                         model_override: None,
                         quoted_message: None,
+                        trigger: None,
                     }),
                     LogEvent::InputChanged(goat2_contracts::InputChanged {
                         input_id: queued.clone(),

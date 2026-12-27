@@ -130,6 +130,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::RemoveMcpServer { .. } => "RemoveMcpServer",
         crate::api::Command::PatchMcpServer { .. } => "PatchMcpServer",
         crate::api::Command::PatchProviderAccounts { .. } => "PatchProviderAccounts",
+        crate::api::Command::ProviderConsumeResetCredit { .. } => "ProviderConsumeResetCredit",
         crate::api::Command::RescanGlobalSkills { .. } => "RescanGlobalSkills",
         crate::api::Command::RemoveGlobalSkill { .. } => "RemoveGlobalSkill",
         crate::api::Command::AnswerSecretRequest { .. } => "AnswerSecretRequest",
@@ -483,6 +484,8 @@ pub fn runs_off_the_command_lock(frame: &Command) -> bool {
         | Command::PrepareAcpRegistryAgent { .. }
         // Starts the agent and waits up to 25 s for its session/list: never under the command lock.
         | Command::ListAcpRegistrySessions { .. }
+        // Starts the provider and waits on its service; the driver runs one per account at a time.
+        | Command::ProviderConsumeResetCredit { .. }
         | Command::RescanGlobalSkills { .. }
         // Reads a Codex home of any size; imports run one at a time under their own lock.
         | Command::ListCodexThreads { .. }

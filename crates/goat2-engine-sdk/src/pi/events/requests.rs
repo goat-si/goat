@@ -445,6 +445,7 @@ impl Translator {
                 status: status.clone(),
                 title: Some(agent.into()),
                 progress: (!finished && !text.is_empty()).then(|| text.chars().take(200).collect()),
+                detail: None,
             });
             if finished {
                 let model = s(entry, "model").and_then(|m| {
@@ -472,6 +473,7 @@ impl Translator {
                     prompt: task.into(),
                     progress: None,
                     result: (!text.is_empty()).then(|| text.chars().take(10_000).collect()),
+                    workflow: None,
                 };
                 out.push(self.emit(turn, &id, status, Some(agent.into()), body, Some(tool)));
             }

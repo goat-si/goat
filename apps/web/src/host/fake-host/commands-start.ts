@@ -22,7 +22,7 @@ export type StartCommandType =
   | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
   | "search_acp_registry" | "prepare_acp_registry_agent" | "list_acp_registry_sessions" | "set_provider_instance" | "delete_provider_instance"
-  | "patch_provider_accounts"
+  | "patch_provider_accounts" | "provider_consume_reset_credit"
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
   | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "remote_vault" | "machine_check" | "secret_providers" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
@@ -302,6 +302,16 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         this.settings = patched.settings;
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({ providerAccounts: patched.value });
+      }
+      case "provider_consume_reset_credit": {
+        const usage = this.lastProviders.find((e) => e.instanceId === frame.instanceId)?.usage;
+        if (!this.world.providers || !usage) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+        if (usage.accountKey !== frame.accountKey) return this.fail("not_allowed", "This provider is signed in to another account now. Check it again before you use a reset.");
+        const { resetCredits, ...rest } = usage;
+        const left = resetCredits?.availableCount ?? 0;
+        if (left === 0) return this.ok({ resetCreditOutcome: "noCredit" });
+        this.world.providers.setUsage(frame.instanceId, { ...rest, windows: rest.windows.map((w) => ({ ...w, usedPercent: 0 })), ...(left > 1 ? { resetCredits: { availableCount: left - 1 } } : {}) });
+        return this.ok({ resetCreditOutcome: "reset" });
       }
       case "delete_provider_instance": {
         if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);

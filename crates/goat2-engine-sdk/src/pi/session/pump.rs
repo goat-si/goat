@@ -339,6 +339,7 @@ pub(super) async fn pump(
                     let _ = tx.send(EngineEvent::ContinuationRequested {
                         key,
                         text: format!("{} background activity", state.translator.name()),
+                        trigger: None,
                     });
                     continue;
                 }

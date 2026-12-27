@@ -514,6 +514,7 @@ async fn run_live_active_writer_decline(expected_method: &'static str, prompt: &
         redact,
         output_redaction,
         hooks_gen,
+        force_stop,
     } = test_actor(conn.clone(), inbound);
     actor.spec_thread = ThreadId::from("thr-live-decline");
     actor.cwd = "/tmp/resume-cwd".into();
@@ -532,6 +533,11 @@ async fn run_live_active_writer_decline(expected_method: &'static str, prompt: &
         codex_thread_id: "thr-live".into(),
         hooks_gen,
         spawn_hooks_gen: 0,
+        program: None,
+        ended: Default::default(),
+        force_stop,
+        child: Default::default(),
+        answered_secrets: Default::default(),
     };
     let settings = TurnSettings::new(
         ModelSelection {
@@ -608,4 +614,64 @@ async fn resume_of_a_session_put_away_in_codex_says_how_to_go_on_and_forks_nothi
             "{requests:?}"
         );
     }
+}
+
+/// The kill does not wait for the driver: here one that never runs again, as when it waits for a
+/// file on a disk that does not answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_forced_stop_ends_the_process_while_the_driver_is_stuck() {
+    let (client_to_server, _server_from_client) = tokio::io::duplex(1024);
+    let (_server_to_client, client_from_server) = tokio::io::duplex(1024);
+    let (conn, inbound) = Connection::start_with(
+        client_to_server,
+        client_from_server,
+        None,
+        TransportConfig::default(),
+    );
+    let mut launch = Launch::new("/bin/sh")
+        .arg("-c")
+        .arg("trap '' TERM; echo ready; while :; do sleep 1; done");
+    launch.kill_grace = Duration::from_secs(30);
+    let mut child = ChildProcess::start(&launch).await.unwrap();
+    let mut line = String::new();
+    let mut output = tokio::io::BufReader::new(child.take_stdout().unwrap());
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::io::AsyncBufReadExt::read_line(&mut output, &mut line),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(line, "ready\n");
+    let pgid = child.pid();
+    let stuck = test_actor(conn.clone(), inbound);
+    *stuck.actor.child.lock().await = Some(child);
+    let session = CodexSession {
+        commands: stuck.commands,
+        busy: stuck.busy,
+        goal_delivery: Arc::new(std::sync::Mutex::new(GoalDelivery::default())),
+        goal_ready: stuck.goal_ready,
+        pgid,
+        redact: stuck.redact,
+        output_redaction: stuck.output_redaction,
+        conn,
+        cwd: "/tmp".into(),
+        thread_id: ThreadId::from("thr-stuck"),
+        codex_thread_id: "thr-live".into(),
+        hooks_gen: stuck.hooks_gen,
+        spawn_hooks_gen: 0,
+        program: None,
+        ended: Default::default(),
+        force_stop: stuck.force_stop,
+        child: Arc::clone(&stuck.actor.child),
+        answered_secrets: Default::default(),
+    };
+    let started = std::time::Instant::now();
+    session.force_shutdown("stopped by force").await;
+    let took = started.elapsed();
+    let alive = crate::process::group_exists(pgid);
+    drop(stuck.actor);
+    assert!(!alive, "the process outlived a forced stop");
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }

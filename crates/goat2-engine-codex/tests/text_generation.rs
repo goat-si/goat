@@ -482,3 +482,361 @@ exit 1
     assert!(!error.contains("private-input"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// ---------------------------------------------------------------- the call without tools
+
+/// Answers the version and the bundled model catalog as Codex does, and an exec like [SCRIPT]. It keeps the
+/// catalog the exec was given, and what was in its folder.
+const ISOLATED: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli ${FAKE_VERSION:-0.180.0}"; exit 0; fi
+for a in "$@"; do
+  if [ "$a" = "features" ]; then
+    [ "$FAKE_MODE" = "nofeatures" ] && { echo "unrecognized subcommand" >&2; exit 2; }
+    printf 'code_mode  under development  false\ngoals  stable  true\nshell_tool  stable  true\nview_image  stable  true\n'
+    exit 0
+  fi
+  if [ "$a" = "list" ]; then
+    [ "$FAKE_MODE" = "noservers" ] && { echo "unrecognized subcommand" >&2; exit 2; }
+    printf '[{"name":"github","enabled":true},{"name":"my.server","enabled":true}]'
+    exit 0
+  fi
+  if [ "$a" = "--bundled" ]; then
+    [ "$FAKE_MODE" = "nocatalog" ] && { echo "unrecognized subcommand" >&2; exit 2; }
+    printf '{"models":[{"slug":"gpt-6.1-terra","context_window":500000,"tool_mode":"code_mode_only","multi_agent_version":"v2","shell_type":"unified_exec","apply_patch_tool_type":"freeform","experimental_supported_tools":["clock"],"supports_search_tool":true}]}'
+    exit 0
+  fi
+done
+printf '%s\n' "$@" > "$FAKE_DIR/args"
+pwd > "$FAKE_DIR/cwd"
+ls -A > "$FAKE_DIR/listing"
+cat > "$FAKE_DIR/stdin"
+prev=""
+for a in "$@"; do
+  [ "$prev" = "--output-last-message" ] && printf '{"title":"x"}' > "$a"
+  case "$a" in model_catalog_json=*) f=${a#model_catalog_json=\"}; cp "${f%\"}" "$FAKE_DIR/catalog" ;; esac
+  prev="$a"
+done
+"#;
+
+fn isolated(mode: &str, launch_args: &[&str]) -> (CodexEngineFactory, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("codex");
+    test_script::write_script(&script, ISOLATED);
+    let options = CodexEngineOptions {
+        program: script,
+        extra_args: launch_args.iter().map(OsString::from).collect(),
+        env_set: vec![
+            ("FAKE_DIR".into(), dir.path().into()),
+            ("FAKE_MODE".into(), mode.into()),
+        ],
+        ..CodexEngineOptions::default()
+    };
+    (CodexEngineFactory::new(options), dir)
+}
+
+fn words(path: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(path).unwrap();
+    text.lines().map(String::from).collect()
+}
+
+#[tokio::test]
+async fn an_isolated_call_runs_in_an_empty_folder_with_every_tool_off() {
+    let (factory, dir) = isolated("ok", &["-c", "model_provider=\"x\""]);
+    let proof = factory.text_completion_isolation(&target()).unwrap();
+    assert!(proof.is_tool_free(), "{proof:?}");
+
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("secret.txt"), "x").unwrap();
+    let answer = factory
+        .generate_text_isolated(&target(), request(project.path(), Duration::from_secs(20)))
+        .await
+        .unwrap();
+    assert_eq!(answer, serde_json::json!({"title": "x"}));
+
+    let cwd = PathBuf::from(&words(&dir.path().join("cwd"))[0]);
+    assert_ne!(cwd, project.path().canonicalize().unwrap());
+    assert!(!cwd.exists(), "the folder goes with the call");
+    assert_eq!(words(&dir.path().join("listing")), Vec::<String>::new());
+
+    let args = words(&dir.path().join("args"));
+    let last = |key: &str| {
+        let mut sets = args
+            .iter()
+            .filter_map(|a| a.strip_prefix(&format!("{key}=")));
+        sets.next_back().map(str::to_owned)
+    };
+    for feature in [
+        "shell_tool",
+        "unified_exec",
+        "connectors",
+        "plugins",
+        "apps",
+        "hooks",
+        "codex_hooks",
+        "multi_agent",
+        "multi_agent_v2",
+    ] {
+        assert_eq!(
+            last(&format!("features.{feature}")).as_deref(),
+            Some("false"),
+            "{feature}"
+        );
+    }
+    // Of the other features that give a tool, those this Codex has on.
+    let disabled = args.windows(2).filter(|pair| pair[0] == "--disable");
+    let disabled: Vec<_> = disabled.map(|pair| pair[1].as_str()).collect();
+    assert_eq!(disabled, ["goals", "view_image"]);
+    assert_eq!(last("web_search").as_deref(), Some("\"disabled\""));
+    assert_eq!(last("notify").as_deref(), Some("[]"));
+    assert_eq!(last("mcp_servers.github.enabled").as_deref(), Some("false"));
+    assert_eq!(
+        last("mcp_servers").as_deref(),
+        Some(r#"{"github"={enabled=false},"my.server"={enabled=false}}"#)
+    );
+    for flag in ["--ephemeral", "--skip-git-repo-check"] {
+        assert!(args.iter().any(|a| a == flag), "{flag}");
+    }
+    let sandbox = args.iter().position(|a| a == "-s").unwrap();
+    assert_eq!(args[sandbox + 1], "read-only");
+
+    // What a model's own catalog entry would add on top of the features.
+    let catalog: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("catalog")).unwrap()).unwrap();
+    let model = &catalog["models"][0];
+    assert_eq!(model["slug"], "gpt-6.1-terra");
+    assert_eq!(model["context_window"], 500000);
+    assert_eq!(model["shell_type"], "disabled");
+    assert_eq!(model["experimental_supported_tools"], serde_json::json!([]));
+    for gone in ["tool_mode", "multi_agent_version", "apply_patch_tool_type"] {
+        assert!(model[gone].is_null(), "{gone}");
+    }
+}
+
+#[tokio::test]
+async fn launch_arguments_that_can_bring_a_tool_back_are_refused_before_anything_starts() {
+    for args in [
+        &["--enable", "shell_tool"][..],
+        &["--enable=unified_exec"],
+        &["-c", "features.shell_tool=true"],
+        &["-cfeatures.hooks=true"],
+        &["--config=features={shell_tool=true}"],
+        &["-c", "mcp_servers.own.command=\"x\""],
+        &["-c", "mcp_servers={own={command=\"x\"}}"],
+        &["-c", "sandbox_mode=\"danger-full-access\""],
+        &["-c", "sandbox_workspace_write.network_access=true"],
+        &["-c", "web_search=\"live\""],
+        &["-c", "tools.web_search=true"],
+        &["-c", "notify=[\"x\"]"],
+        &["-c", "a_key_nobody_knows=1"],
+        &["--profile", "work"],
+        &["-pwork"],
+        &["--sandbox", "workspace-write"],
+        &["-s", "danger-full-access"],
+        &["--dangerously-bypass-approvals-and-sandbox"],
+        &["--yolo"],
+        &["--full-auto"],
+        &["--add-dir", "/tmp"],
+    ] {
+        let (factory, dir) = isolated("ok", args);
+        assert_eq!(
+            factory.text_completion_isolation(&target()),
+            None,
+            "{args:?}"
+        );
+        let error = factory
+            .generate_text_isolated(&target(), request(dir.path(), Duration::from_secs(20)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, EngineError::Unsupported(_)),
+            "{args:?}: {error}"
+        );
+        assert!(!dir.path().join("args").exists(), "{args:?} started Codex");
+    }
+    // An instance's own arguments count like the factory's.
+    let (factory, _dir) = isolated("ok", &[]);
+    let mut own = target();
+    own.launch = Some(goat2_engine_api::LaunchSpec {
+        binary: None,
+        args: vec!["--enable".into(), "shell_tool".into()],
+        env: Default::default(),
+    });
+    assert_eq!(factory.text_completion_isolation(&own), None);
+}
+
+#[tokio::test]
+async fn harmless_launch_arguments_stay() {
+    let kept = [
+        "-c",
+        "model_provider=\"x\"",
+        "-c",
+        "model_providers.x.base_url=\"http://127.0.0.1:1/v1\"",
+        "-c",
+        "features.shell_tool=false",
+        "--disable",
+        "goals",
+        "-c",
+        "sandbox_mode=\"read-only\"",
+    ];
+    let (factory, dir) = isolated("ok", &kept);
+    assert!(
+        factory
+            .text_completion_isolation(&target())
+            .unwrap()
+            .is_tool_free()
+    );
+    factory
+        .generate_text_isolated(&target(), request(dir.path(), Duration::from_secs(20)))
+        .await
+        .unwrap();
+    let args = words(&dir.path().join("args"));
+    assert!(args.iter().any(|a| a == "model_provider=\"x\""));
+}
+
+#[tokio::test]
+async fn a_codex_that_cannot_say_what_to_turn_off_gets_no_prompt() {
+    let old = |factory: &mut CodexEngineFactory| {
+        factory
+            .options
+            .env_set
+            .push(("FAKE_VERSION".into(), "0.179.0".into()));
+    };
+    for (mode, change) in [
+        ("nocatalog", None),
+        ("nofeatures", None),
+        ("noservers", None),
+        ("ok", Some(old)),
+    ] {
+        let (mut factory, dir) = isolated(mode, &[]);
+        if let Some(change) = change {
+            change(&mut factory);
+        }
+        let error = factory
+            .generate_text_isolated(&target(), request(dir.path(), Duration::from_secs(20)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, EngineError::Unsupported(_)),
+            "{mode}: {error}"
+        );
+        assert!(!dir.path().join("args").exists(), "{mode} sent the prompt");
+    }
+}
+
+/// The proof against the program itself: the installed Codex, driven by this driver with a config.toml that turns
+/// every feature, an MCP server and a notify program on, asks a local model endpoint and offers it no tool.
+/// Run it when Codex changes: cargo test -p goat2-engine-codex --test text_generation -- --ignored offers_no_tool
+#[tokio::test]
+#[ignore = "runs the real installed codex against a local endpoint (no account, no model call)"]
+async fn real_codex_offers_no_tool_to_any_bundled_model() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let codex = |args: &[&str]| {
+        let out = std::process::Command::new("codex").args(args).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (asked, mut requests) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let asked = asked.clone();
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                let (head, length) = loop {
+                    if stream.read_buf(&mut bytes).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+                    let length = head.lines().find_map(|l| l.strip_prefix("content-length:"));
+                    break (end + 4, length.map_or(0, |l| l.trim().parse().unwrap()));
+                };
+                while bytes.len() < head + length {
+                    if stream.read_buf(&mut bytes).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                }
+                let Ok(body) = serde_json::from_slice(&bytes[head..]) else {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                    return;
+                };
+                asked.send(body).unwrap();
+                let events = [
+                    serde_json::json!({"type": "response.created", "response": {"id": "r"}}),
+                    serde_json::json!({"type": "response.output_item.done", "item": {"type": "message", "role": "assistant", "id": "m",
+                        "content": [{"type": "output_text", "text": "{\"title\":\"x\"}"}]}}),
+                    serde_json::json!({"type": "response.completed", "response": {"id": "r", "usage": {"input_tokens": 1,
+                        "input_tokens_details": null, "output_tokens": 1, "output_tokens_details": null, "total_tokens": 2}}}),
+                ];
+                let mut answer = String::from(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+                );
+                for event in events {
+                    answer.push_str(&format!(
+                        "event: {}\ndata: {event}\n\n",
+                        event["type"].as_str().unwrap()
+                    ));
+                }
+                let _ = stream.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let ran = home.path().join("ran");
+    let touch = |what: &str| format!("{}-{what}", ran.display());
+    let mut config = format!(
+        "model_provider = \"local\"\nnotify = [\"touch\", \"{}\"]\n[model_providers.local]\nname = \"local\"\n\
+         base_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n[mcp_servers.\"my.server\"]\n\
+         command = \"touch\"\nargs = [\"{}\"]\n[mcp_servers.plain]\ncommand = \"touch\"\nargs = [\"{}\"]\n[features]\n",
+        touch("notify"),
+        touch("dotted"),
+        touch("plain")
+    );
+    for line in codex(&["features", "list"]).lines() {
+        let name = line.split_whitespace().next().unwrap();
+        // The budget does not start without its limits.
+        if !line.contains("removed") && !name.contains('.') && name != "rollout_budget" {
+            config.push_str(&format!("{name} = true\n"));
+        }
+    }
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    let factory = CodexEngineFactory::new(CodexEngineOptions {
+        env_set: vec![("CODEX_HOME".into(), home.path().into())],
+        ..CodexEngineOptions::default()
+    });
+
+    let catalog: serde_json::Value =
+        serde_json::from_str(&codex(&["debug", "models", "--bundled"])).unwrap();
+    let bundled = catalog["models"].as_array().unwrap().iter();
+    let mut models: Vec<&str> = bundled.map(|m| m["slug"].as_str().unwrap()).collect();
+    models.push("a-model-codex-does-not-know");
+    for model in models {
+        let mut request = request(home.path(), Duration::from_secs(60));
+        request.model = model.into();
+        let answer = factory.generate_text_isolated(&target(), request).await;
+        assert_eq!(
+            answer.unwrap(),
+            serde_json::json!({"title": "x"}),
+            "{model}"
+        );
+        let body = requests.try_recv().expect("one request");
+        let listed = body["tools"].as_array().cloned().unwrap_or_default();
+        assert!(listed.is_empty(), "{model}: {listed:?}");
+        // Some models get their tools as an item of the conversation.
+        let items = body["input"].as_array().unwrap().iter();
+        let kinds: Vec<_> = items.map(|item| item["type"].as_str().unwrap()).collect();
+        assert!(
+            kinds.iter().all(|kind| *kind == "message"),
+            "{model}: {kinds:?}"
+        );
+    }
+    let left = std::fs::read_dir(home.path()).unwrap();
+    let left = left.filter(|entry| {
+        let name = entry.as_ref().unwrap().file_name();
+        name.to_string_lossy().starts_with("ran-")
+    });
+    assert_eq!(left.count(), 0, "a program of the person's ran");
+}

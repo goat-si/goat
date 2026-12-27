@@ -22,6 +22,7 @@ pub mod home;
 pub mod image_tokens;
 pub mod install_lock;
 pub mod loopback_callback;
+pub mod native_work;
 pub mod node_inspector;
 pub mod output_cap;
 pub mod owned_groups;

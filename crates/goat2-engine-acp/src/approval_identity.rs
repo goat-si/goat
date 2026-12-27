@@ -42,6 +42,7 @@ use crate::items::ToolState;
 use crate::mcp::SERVER_NAME;
 use crate::mcp_tool::{goat_call_target, mcp_call_with_extra_goat_tools};
 use crate::policy::{ChangedPaths, changed_paths_of_tool_call, merge_changed_paths};
+use crate::wire::text_field;
 
 /// Calls the record keeps per session (that session's oldest dropped first), so a busy subagent
 /// cannot push out the root session's calls. A dropped call falls back to the other two sources
@@ -526,11 +527,8 @@ impl CallRecords {
         ) {
             return;
         }
-        let Some(call_id) = update
-            .get("toolCallId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        else {
+        // Trimmed as the approval's own id is, or the two name different calls.
+        let Some(call_id) = text_field(update, "toolCallId") else {
             return;
         };
         let index = match self
@@ -550,9 +548,9 @@ impl CallRecords {
                 }
                 self.calls.push_back(Recorded {
                     session: session.to_owned(),
-                    call_id: call_id.to_owned(),
+                    call_id: call_id.clone(),
                     state: ToolState {
-                        tool_call_id: call_id.to_owned(),
+                        tool_call_id: call_id,
                         ..ToolState::default()
                     },
                     input_changed: false,

@@ -51,6 +51,11 @@ struct Driver {
     cancels: AtomicUsize,
     /// Checks name the account id with the limits, as Codex does.
     names_account_ids: bool,
+    /// What a check reads as the used share of the limits; None is the fixed reading.
+    used: Mutex<Option<f64>>,
+    /// Redemptions as they arrived, and what each answers (then always reset).
+    redeemed: Mutex<Vec<(String, goat2_engine_api::ConsumeResetCreditRequest)>>,
+    reset_answers: Mutex<Vec<Result<goat2_engine_api::ConsumeResetCreditOutcome, EngineError>>>,
 }
 
 fn auth_state(id: &str, phase: ProviderAuthPhase, flow: Option<&str>) -> ProviderAuthState {
@@ -155,6 +160,12 @@ impl EngineFactory for Driver {
                 if !id.is_empty() {
                     usage["accountId"] = id.into();
                 }
+                if let Some(used) = *self.used.lock().unwrap() {
+                    let now = goat2_engine_api::now_ms();
+                    usage["checkedAt"] = goat2_engine_api::rfc3339_ms(now).into();
+                    usage["windows"][0]["usedPercent"] = used.into();
+                    usage["resetCredits"] = serde_json::json!({"availableCount": 1});
+                }
                 ProbeUsageUpdate::Snapshot(serde_json::from_value(usage).unwrap())
             }
             _ => ProbeUsageUpdate::Unchanged,
@@ -235,6 +246,26 @@ impl EngineFactory for Driver {
     fn credential_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
         self.homes.as_ref()?.credential_home(target)
     }
+    /// A reset that is used frees the limits for the next check.
+    async fn consume_reset_credit(
+        &self,
+        target: &ProviderTarget,
+        req: goat2_engine_api::ConsumeResetCreditRequest,
+    ) -> Result<goat2_engine_api::ConsumeResetCreditOutcome, EngineError> {
+        use goat2_engine_api::ConsumeResetCreditOutcome::{AlreadyRedeemed, Reset};
+        let id = target.instance_id.to_string();
+        self.redeemed.lock().unwrap().push((id, req));
+        let mut answers = self.reset_answers.lock().unwrap();
+        let answer = if answers.is_empty() {
+            Ok(Reset)
+        } else {
+            answers.remove(0)
+        };
+        if matches!(answer, Ok(Reset | AlreadyRedeemed)) {
+            *self.used.lock().unwrap() = Some(0.0);
+        }
+        answer
+    }
 }
 
 /// account is an email, or email#id for one of several accounts of that email (an empty id is one not named).
@@ -250,6 +281,9 @@ fn row(account: Option<&str>) -> ProviderProbeResult {
     }))
     .unwrap()
 }
+
+#[path = "reset_credit_tests.rs"]
+mod reset_credit_tests;
 
 #[derive(Clone)]
 struct TestHost {

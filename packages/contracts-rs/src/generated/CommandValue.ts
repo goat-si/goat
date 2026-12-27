@@ -126,6 +126,7 @@ import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts
 import type { ProviderAccounts } from "./ProviderAccounts.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
+import type { ProviderResetCreditOutcome } from "./ProviderResetCreditOutcome.ts";
 import type { PublishRepositoryResult } from "./PublishRepositoryResult.ts";
 import type { PullRequestActionResult } from "./PullRequestActionResult.ts";
 import type { PullRequestActivity } from "./PullRequestActivity.ts";
@@ -864,6 +865,10 @@ boardAction?: BoardWsActionResult,
  * Result of patch_provider_accounts: the driver's account settings right after the edit.
  */
 providerAccounts?: ProviderAccounts,
+/**
+ * Result of provider_consume_reset_credit.
+ */
+resetCreditOutcome?: ProviderResetCreditOutcome,
 /**
  * set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
  * fence is on. A sentence for the person. Absent when everything counts.

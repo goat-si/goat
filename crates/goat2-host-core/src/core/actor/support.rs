@@ -127,13 +127,6 @@ pub(crate) const FOREIGN_PEER_SEND: &str = "remote-other";
 /// Turns of one engine session remembered for late items.
 pub(super) const TURN_RUNS_KEPT: usize = 64;
 
-/// An engine-native subagent of the session: the turn it came from (unknown = `None`) and
-/// when it reported its end, if it did.
-pub(super) struct LiveSubagent {
-    pub(super) origin: Option<String>,
-    pub(super) ended: Option<Instant>,
-}
-
 /// A subagent status after which nothing more happens.
 pub(super) fn is_terminal(status: goat2_contracts::TurnItemStatus) -> bool {
     use goat2_contracts::TurnItemStatus as S;

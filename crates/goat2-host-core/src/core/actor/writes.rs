@@ -597,11 +597,7 @@ impl Actor {
         };
         let alive = self.session.is_some();
         let pgen = self.pgen;
-        let live_subagents = self
-            .live_subagents
-            .values()
-            .filter(|s| s.ended.is_none())
-            .count();
+        let live_subagents = self.native.running();
         self.host.runtime_update(&self.id, |rt| {
             if rt.can_promote_to_steer != promote {
                 rt.can_promote_to_steer = promote;

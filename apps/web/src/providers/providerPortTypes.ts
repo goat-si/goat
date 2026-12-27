@@ -13,6 +13,7 @@ export type ProviderPortMethod =
   | "server.acceptAcpRegistryUrlAuth"
   | "server.listAcpRegistrySessions"
   | "goat2.setProviderInstance"
+  | "provider.consumeResetCredit"
   | "providerInstall.start"
   | "providerInstall.cancel"
   | "providerInstall.remove"

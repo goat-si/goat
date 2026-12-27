@@ -7,6 +7,22 @@ use goat2_engine_api::tagged_section::{defuse_tag, tagged_section};
 /// they end where the message begins. No other text of a prompt can carry the tag.
 const INSTRUCTIONS_TAG: &str = "goat_session_instructions";
 
+/// Whether a prompt's text is a slash command: `/name` at its very start, ended by whitespace or the
+/// text. A path (`/Users/sam/lib.rs`) or other text that starts with a slash is a message.
+fn is_slash_command(text: &str) -> bool {
+    let Some(command) = text.strip_prefix('/') else {
+        return false;
+    };
+    let name = command
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or_default();
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
+}
+
 fn read_inline_media(
     attachment: &ChatAttachment,
     path: Option<std::path::PathBuf>,
@@ -91,6 +107,27 @@ impl Shared {
                 .join("\n\n")
         };
         text = self.flavor.rewrite_user_text(text);
+        // A picked skill is written `$name`. One the agent lists as a tagged command
+        // ([crate::probe::registry]) runs as `/name`. Where commands of untrusted text are defused,
+        // only the author's own words may become one.
+        let authored = slash_commands.is_none()
+            || inputs
+                .first()
+                .and_then(|input| input.verified_authored_range().ok().flatten())
+                .is_some_and(|range| range.start == 0);
+        if authored
+            && let Some(rest) = text.strip_prefix('$')
+            && let Some(name) = rest.split(char::is_whitespace).next()
+            && crate::probe::registry::is_tagged_skill(
+                self.state()
+                    .available_commands
+                    .as_deref()
+                    .unwrap_or_default(),
+                name,
+            )
+        {
+            text = format!("/{rest}");
+        }
         let attachments: Vec<&ChatAttachment> =
             inputs.iter().flat_map(|i| i.attachments.iter()).collect();
         // v1 providerMessageTextWithAttachmentPaths (attachmentPrompt.ts:154-176).
@@ -127,7 +164,7 @@ impl Shared {
         let mut blocks = Vec::new();
         // Slash commands must stay first: v1 acpAppContext.ts:63-64 skips the context for them and
         // does not commit it, so the next prompt still carries it (final review finding 10).
-        let is_slash = text.trim_start().starts_with('/');
+        let is_slash = is_slash_command(&text);
         let mut sent_preamble = false;
         let mut sent_clarification = false;
         if let Some(preamble) = preamble.filter(|p| !p.trim().is_empty())
@@ -446,11 +483,13 @@ impl Shared {
                     match failure {
                         // A failure the stop reason hid restarts the agent before the next turn.
                         Some(message) => {
-                            if shared.settle_with_closing(
+                            let (reason, usage_limit) = shared.report_hidden_failure(message);
+                            if shared.settle_with_options(
                                 &task_turn_id,
                                 prompt_seq,
-                                Err(message),
+                                Err(reason),
                                 true,
+                                usage_limit,
                             ) {
                                 shared.terminate("restart after a failed prompt outcome".into());
                             }
@@ -558,6 +597,58 @@ impl Shared {
             handle.abort();
         }
         Ok(())
+    }
+
+    /// A failure the stop reason hid ([AcpFlavor::watch_prompt_outcome]) says as much about the
+    /// account as a `session/prompt` error: it asks for the sign-in and reports the account signal.
+    /// Returns the turn's failure reason, and the usage limit for the settlement to report. The
+    /// flavor's reading comes first; without one the failure's own words count
+    /// ([crate::usage_limit]), as only its text is known here. The agent's own name stays out of
+    /// what GOAT says: it is as untrusted as any other text of the agent, and the reason is cleaned
+    /// as that of a prompt error is.
+    fn report_hidden_failure(&self, message: String) -> (String, Option<(String, Option<String>)>) {
+        const INTERNAL_ERROR: i32 = -32603;
+        const UNAUTHORIZED: u16 = 401;
+        let error = PromptError {
+            code: INTERNAL_ERROR,
+            message,
+            data: None,
+        };
+        let usage_limit = self
+            .flavor
+            .prompt_usage_limit(&error, &self.extra_secrets)
+            .or_else(|| {
+                crate::usage_limit::classify_prompt_usage_limit(
+                    self.flavor.driver(),
+                    &error,
+                    &self.extra_secrets,
+                )
+            });
+        let read_sign_in = self.flavor.is_prompt_auth_error(&error);
+        // Counts as a refused sign-in only where the text itself says that and nothing else.
+        let signal = crate::usage_limit::prompt_account_signal(
+            self.flavor.driver(),
+            &error,
+            true,
+            usage_limit.as_ref(),
+            goat2_engine_api::now_ms(),
+        );
+        let refused = usage_limit.is_none()
+            && signal
+                .as_ref()
+                .is_some_and(|signal| signal.http_status == Some(UNAUTHORIZED));
+        if read_sign_in.is_some() || refused {
+            let ask = read_sign_in
+                .clone()
+                .unwrap_or_else(|| "Sign in to the agent to continue.".to_owned());
+            self.auth_required(None, Some(ask));
+        }
+        if let Some(signal) = signal {
+            emit(self, EngineEvent::AccountSignal { signal });
+        }
+        let reason = read_sign_in
+            .unwrap_or_else(|| format_prompt_rpc_error(&error.message, None, &self.extra_secrets));
+        (reason, usage_limit)
     }
 
     pub(super) async fn apply_settings(&self, settings: &TurnSettings) -> Result<(), String> {

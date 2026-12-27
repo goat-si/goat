@@ -81,14 +81,16 @@ fn decisions_and_schemas() {
         let p = permissions_response(o.clone(), &json!({"network":{"enabled":true}})).unwrap();
         assert_eq!(
             p["scope"],
-            if o == O::AcceptForSession {
+            if matches!(o, O::AcceptForSession | O::AcceptAlways) {
                 "session"
             } else {
                 "turn"
             }
         );
-        if matches!(o, O::AcceptAlways | O::Decline | O::Cancel) {
+        if matches!(o, O::Decline | O::Cancel) {
             assert_eq!(p["permissions"], json!({}))
+        } else {
+            assert_eq!(p["permissions"], json!({"network":{"enabled":true}}))
         }
         b.validate("PermissionsRequestApprovalResponse", &p)
             .unwrap();
@@ -289,5 +291,117 @@ fn full_access_answers_only_codex_mcp_tool_approval_questions() {
     assert_eq!(
         full_access_mcp_tool_approval_answer(M::FullAccess, &two),
         None
+    );
+}
+
+/// "Always allow" stands for the rule Codex proposes, and only for one that allows.
+#[test]
+fn proposed_rules_are_offered_and_answered_as_always_allow() {
+    let exec = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["npm", "test"]}});
+    let net = |host: &str, action: &str| json!({"applyNetworkPolicyAmendment": {"network_policy_amendment": {"host": host, "action": action}}});
+    let request = |decisions: Value, more: Value| {
+        let mut raw = json!({"threadId": "t", "turnId": "u", "itemId": "i", "command": "npm test",
+            "availableDecisions": decisions});
+        raw.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        params(raw)
+    };
+    let mut book = SchemaBook::load();
+    let network = json!({"networkApprovalContext": {"host": "example.test", "protocol": "https"}});
+    for (p, wanted, label) in [
+        (
+            request(json!(["accept", exec, "cancel"]), json!({})),
+            exec.clone(),
+            "npm test",
+        ),
+        (
+            request(
+                json!([
+                    "accept",
+                    net("evil.test", "deny"),
+                    net("example.test", "allow"),
+                    "cancel"
+                ]),
+                network.clone(),
+            ),
+            net("example.test", "allow"),
+            "example.test",
+        ),
+    ] {
+        let options = command_options(&p).unwrap();
+        let always: Vec<_> = options
+            .iter()
+            .filter(|o| o.decision == goat2_contracts::ApprovalDecision::AcceptAlways)
+            .collect();
+        assert_eq!(always.len(), 1, "{options:?}");
+        assert!(always[0].label.contains(label), "{always:?}");
+        let decision = command_decision_for(
+            O::AcceptAlways,
+            command_allows_session_allowance(&p),
+            p.available_decisions.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(decision.to_value(), wanted);
+        book.validate(
+            "CommandExecutionRequestApprovalResponse",
+            &json!({"decision": decision}),
+        )
+        .unwrap();
+    }
+    // A rule that only denies is no "always allow".
+    let denies = request(
+        json!(["accept", net("evil.test", "deny"), "cancel"]),
+        network,
+    );
+    assert!(
+        command_options(&denies)
+            .unwrap()
+            .iter()
+            .all(|o| o.decision != goat2_contracts::ApprovalDecision::AcceptAlways)
+    );
+    assert!(
+        command_decision_for(
+            O::AcceptAlways,
+            false,
+            denies.available_decisions.as_deref()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_question_says_whether_it_takes_an_own_answer() {
+    let t = ThreadId::new("t");
+    let r = RequestId::new("r");
+    let ctx = WaitingCtx {
+        thread_id: &t,
+        turn_id: "turn",
+        native_item_id: "native",
+        request_id: &r,
+        ordinal: 1,
+        now_ms: 0,
+    };
+    let options = json!([{"label": "Yes", "description": "Go"}]);
+    let asked = questions(json!([
+        {"id": "a", "header": "h", "question": "q", "isOther": true, "options": options},
+        {"id": "b", "header": "h", "question": "q", "options": options, "isSecret": true},
+        {"id": "c", "header": "h", "question": "q", "options": null}
+    ]));
+    assert_eq!(
+        asked.iter().map(|q| q.is_secret).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    let (item, _) = user_input_item(&ctx, &asked, false);
+    let TurnItemBody::UserInputRequest { questions, .. } = &item.body else {
+        panic!("{item:?}")
+    };
+    assert_eq!(
+        questions
+            .iter()
+            .map(|q| q.allow_custom_answer)
+            .collect::<Vec<_>>(),
+        // Without choices the text field is the only way to answer.
+        [Some(true), Some(false), Some(true)]
     );
 }

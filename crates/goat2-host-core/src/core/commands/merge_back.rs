@@ -577,6 +577,7 @@ pub(super) async fn merge_back(
         caller_run,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     let (tx, rx) = oneshot::channel();
     if !host.send(&target_thread_id, Msg::Input(input, tx)) {

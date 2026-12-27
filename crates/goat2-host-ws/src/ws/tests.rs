@@ -60,6 +60,8 @@ struct Fake {
     providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
     /// What [WsHost::running_items] answers, in order; [WsHost::item_is_running] checks it.
     running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
+    /// What [WsHost::live_work] answers.
+    live_work: std::sync::Mutex<Option<Arc<goat2_contracts::ThreadLiveWork>>>,
     /// Streams [WsHost::live_streams] answers as ended (every other one is live).
     ended_streams: std::sync::Mutex<HashSet<u64>>,
     /// Optional snapshot items override for [WsHost::watch_thread].
@@ -276,6 +278,9 @@ impl WsHost for Fake {
     }
     fn running_items(&self, _: &ThreadId) -> Vec<Arc<TurnItem>> {
         self.running.lock().unwrap().clone()
+    }
+    fn live_work(&self, _: &ThreadId) -> Option<Arc<goat2_contracts::ThreadLiveWork>> {
+        self.live_work.lock().unwrap().clone()
     }
     fn item_is_running(&self, _: &ThreadId, item: &Arc<TurnItem>) -> bool {
         self.running.lock().unwrap().iter().any(|r| r.id == item.id)
@@ -633,6 +638,7 @@ async fn setup_with_pause(
         caught_up_signal: tokio::sync::Notify::new(),
         providers: tokio::sync::watch::channel(None).0,
         running: Default::default(),
+        live_work: Default::default(),
         ended_streams: Default::default(),
         snapshot_items: Default::default(),
         on_watch: Default::default(),
@@ -3173,6 +3179,7 @@ async fn a_large_live_line_reaches_a_client_that_keeps_up_without_a_reset() {
                 starts_run: false,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             })],
         )
         .unwrap();
@@ -4706,6 +4713,7 @@ async fn setup_served(
         caught_up_signal: tokio::sync::Notify::new(),
         providers: tokio::sync::watch::channel(None).0,
         running: Default::default(),
+        live_work: Default::default(),
         ended_streams: Default::default(),
         snapshot_items: Default::default(),
         on_watch: Default::default(),
@@ -10034,6 +10042,7 @@ mod fold_settled;
 mod last_settled;
 mod live_view_close_tab;
 mod live_view_remote;
+mod live_work;
 mod page_budget;
 mod replay_batch;
 mod replay_gap;
@@ -10195,6 +10204,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
                         creation_source: Some(CreationSource::Web),
                         model_override: None,
                         quoted_message: None,
+                        trigger: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: RunId::new(run),
@@ -10371,6 +10381,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                         creation_source: Some(CreationSource::Web),
                         model_override: None,
                         quoted_message: None,
+                        trigger: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: RunId::new(run),
@@ -10636,6 +10647,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                     creation_source: None,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 }),
             ],
         )
@@ -10742,6 +10754,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                     creation_source: Some(CreationSource::Web),
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 }),
                 LogEvent::RunStarted(RunStarted {
                     run_id: RunId::new("rA"),
@@ -10826,6 +10839,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             creation_source: Some(CreationSource::Web),
             model_override: None,
             quoted_message: None,
+            trigger: None,
         }),
         LogEvent::RunStarted(RunStarted {
             run_id: RunId::new("rB"),

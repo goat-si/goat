@@ -93,7 +93,7 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
                 caller_run: None,
                 target_boundary: None,
                 model_override: None,
-                quoted_message: None,
+                quoted_message: None, trigger: None,
             },
             tx,
         )
