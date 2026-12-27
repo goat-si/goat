@@ -109,7 +109,7 @@ To check in PR B: its licence file in the notices, its coverage of rare syllable
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `77bd6cac57` plus this commit, not pushed |
+| `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1271237165` plus this commit |
 
 ## Verification Proofs
 
@@ -133,15 +133,46 @@ On `7fb3bed933` unless noted:
 An earlier web typecheck was reported as clean from filtered output and had in fact not been proven: plain `tsc` runs out of memory
 at Node's default heap. Use `pnpm --filter @goat2/web typecheck`.
 
-Paused 2026-12-27 10:08: the build Mac is under critical load and another lane has priority. No builds, suites or browser runs
-until its pressure is ok.
+### On `1271237165` (2026-12-27, macOS arm64, load below 0.7 per core)
 
-NOT RUN: baseline and new web build, packaged size before and after, the build guard for engine files outside the lock, packaged
-desktop flow, file on another machine, hosted build, first-page timing, light and dark captures, licence notice generation after
-the version fix, unit tests after `cef0887443`, Windows and Linux storage check.
+- Web unit tests under `src/office`, `src/office-pack` and `src/components/files`: 72 passed. Office browser tests: 7 passed,
+  including the exfiltration trap. Desktop `src/electron`: 16 passed. Release, stand-in and notice tests: 19 passed.
+- Web and desktop typecheck: exit 0. `pnpm check:ratchets`: exit 0. `pnpm check:i18n`: 0 missing keys.
+- Web build: 1,463 files and 160,869,562 bytes before, 1,455 files and 82,808,660 bytes after. No Office wasm and no CJK font is left.
+- Packaged Dev app: `app.asar` 163,278,780 bytes before and 85,214,170 after, the app folder 965,445,458 and 887,380,848. The
+  "before" app is the same package with the web files of the base build, not a second full build. All 1,455 web files in the
+  package match the web build.
+- The pack is 10 files, 44.0 MB to download and 78,312,422 bytes stored.
+- Desktop app against the stand-in release, 11 of 11: renamed text file refused with no request, offline, dropped connection,
+  tampered file refused, resume with a byte range, docx, xlsx and pptx open, no second download, opens after a restart with no server.
+- File on another machine, 5 of 5: two scratch hosts joined over Pen through a local relay. The document exists on B only, A draws
+  it, A downloads the pack and B downloads nothing.
+- Hosted build served with its own `_headers`, 6 of 6: all three kinds open, the pack comes from the page's origin, no request
+  leaves it, no policy violation. All 10 pack files match their hashes and are below 25 MiB.
+- Notices: 288 entries before and after. The six @betteroffice entries now carry every text of their `LICENSES` folders (for
+  `fonts-cjk` 11,749 to 28,077 characters). No other entry changed.
+- Light and dark captures of downloading, stopped, error and the three viewers, from the desktop app.
+
+First drawn page in the desktop app, page load to visible pixels, alternating builds, three app starts each:
+
+| Load | Bundled, median (range) | Installed pack, median (range) |
+|---|---|---|
+| Word, first after app start, n=3 | 1,765 ms (1,757-1,799) | 1,771 ms (1,761-1,771) |
+| Word, n=15 | 1,599 ms (1,589-1,627) | 1,609 ms (1,593-1,627) |
+| Excel, n=18 | 1,397 ms (1,378-1,422) | 1,420 ms (1,388-1,537) |
+| PowerPoint, n=18 | 1,396 ms (1,378-1,421) | 1,406 ms (1,381-1,433) |
+
+How the desktop runs were made: stock Electron 45 with this branch's main process and web files and the packaged release host.
+The packaged ad-hoc app stops at a macOS keychain request, and GOAT refuses a mock keychain in a packaged app.
+
+NOT RUN: the flow inside the packaged app itself, a download from a real published pack, hosted sign-in, Windows and Linux, and
+captures with `screen.tab()` (see Open Gaps 3).
 
 ## Open Gaps
 
 1. The packs are not published, so PR A must not ship in a Nightly before PR C.
-2. The five @betteroffice entries of `third-party-licenses.config.json` named older versions (0.6.1 and 0.5.0), so they no longer
-   applied to the installed 0.7.0 and 0.6.0. The versions are corrected. The generated notices still have to be compared.
+2. The five @betteroffice entries of `third-party-licenses.config.json` named older versions and no longer applied. They are removed
+   instead of corrected: the packages now ship their own texts, and the generator reads every file in a `LICENSES` folder.
+3. In GOAT's built-in browser (host `goat2-v0.1.0-nightly.20261223.1`), the Office viewer ends with "took too long to preview". The
+   base build does the same, and both builds work in Chromium at the same address. The page fetches the document and
+   `officePreview.worker` completely, then the worker never answers. The cause is not known. Outside PR A.
