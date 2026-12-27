@@ -105,8 +105,8 @@ pub fn classify(subject: &TransferSubject<'_>) -> Classification {
         return Classification::blocked(reason::ANTIGRAVITY_PERSONAL_TELEMETRY_UNVERIFIED);
     }
 
-    // 3. No official terms or opt-out guide yet.
-    if subject.driver == "grok" && kind != "api_key" {
+    // 3. No official terms or opt-out guide yet. Cursor is retired, and an account saved with it stays blocked.
+    if subject.driver == "cursor" || (subject.driver == "grok" && kind != "api_key") {
         return Classification::blocked(reason::UNVERIFIED_PROVIDER_TRAINING_POLICY);
     }
 
