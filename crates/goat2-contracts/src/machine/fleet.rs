@@ -684,6 +684,8 @@ pub struct FleetProviderUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display_name: Option<String>,
+    #[ts(as = "crate::usage_schema::ProviderWireUsage")]
+    #[schemars(with = "crate::usage_schema::ProviderWireUsage")]
     pub usage: crate::ProviderWireUsage,
 }
 

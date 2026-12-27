@@ -137,6 +137,8 @@ macro_rules! host_frame_status {
             /// Multi-window usage ledger snapshot, sent on `subscribe_usage` and on change.
             Usage {
                 sub_id: String,
+                #[ts(as = "crate::usage_schema::UsageLedgerSnapshot")]
+                #[schemars(with = "crate::usage_schema::UsageLedgerSnapshot")]
                 snapshot: Box<crate::UsageLedgerSnapshot>,
             },
             /// Whole, live, non-persisted host status snapshot.

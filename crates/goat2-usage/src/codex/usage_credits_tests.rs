@@ -12,8 +12,8 @@ fn update(value: Value) -> RateLimitSnapshot {
     serde_json::from_value(value).unwrap()
 }
 
-fn instance() -> ProviderInstanceId {
-    ProviderInstanceId::new("codex")
+fn instance() -> String {
+    "codex".to_owned()
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn a_read_carries_credits_and_the_reset_that_expires_first() {
     );
     assert_eq!(
         resets.next_expires_at,
-        Some(crate::items::rfc3339_ms(1_900_100_000_000))
+        Some(crate::time::rfc3339_ms(1_900_100_000_000))
     );
     let none = snapshot_from_read(&instance(), read(json!({"rateLimits": {}})), NOW);
     assert_eq!((none.credits, none.reset_credits), (None, None));

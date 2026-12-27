@@ -1903,6 +1903,7 @@ dependencies = [
 name = "goat2-contracts"
 version = "0.0.0"
 dependencies = [
+ "goat2-usage",
  "jsonschema",
  "regex",
  "schemars 1.2.3",
@@ -1947,6 +1948,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
+ "goat2-usage",
  "libc",
  "regex",
  "reqwest",
@@ -1973,6 +1975,7 @@ dependencies = [
  "base64 0.22.1",
  "goat2-contracts",
  "goat2-secret-redaction",
+ "goat2-usage",
  "libc",
  "serde",
  "serde_json",
@@ -1994,6 +1997,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
+ "goat2-usage",
  "json5",
  "libc",
  "reqwest",
@@ -2019,6 +2023,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
+ "goat2-usage",
  "jiff 1.1.1",
  "jsonschema",
  "libc",
@@ -2073,6 +2078,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
+ "goat2-usage",
  "image",
  "libc",
  "serde",
@@ -3997,6 +4003,14 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zstd",
+]
+
+[[package]]
+name = "goat2-usage"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

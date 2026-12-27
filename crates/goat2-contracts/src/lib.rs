@@ -176,6 +176,13 @@ pub mod turn_item;
 pub mod untrusted;
 pub mod update_window;
 pub mod usage;
+/// The types of [usage] once more, for their TypeScript and JSON Schema only. goat2-usage may not depend on
+/// ts-rs or schemars, and their traits cannot be implemented here for its types, so build.rs sets
+/// `goat2_contract_schema` and this compiles the same source file with the derives. A field of a moved type
+/// names its schema type with `ts(as = ..)` and `schemars(with = ..)`.
+#[doc(hidden)]
+#[path = "../../goat2-usage/src/usage.rs"]
+pub mod usage_schema;
 pub mod vcs;
 pub use pr_checkout::*;
 pub mod vcs_refs;
