@@ -24,7 +24,7 @@ final class ThreadsListEdgesTests: XCTestCase {
         viewModel.byProject = true
         await workspace.refresh()
         workspace.navigator.selectTab(.threads)
-        let screen = HostedScreen(WorkspaceShellView(viewModel: workspace).environment(\.locale, Locale(identifier: "en")))
+        let screen = HostedScreen(WorkspaceShellView(viewModel: workspace).environment(\.locale, Locale(identifier: "en")).environment(\.scenePhase, .active))
         defer { screen.close() }
 
         func list() -> UICollectionView? {
@@ -34,7 +34,7 @@ final class ThreadsListEdgesTests: XCTestCase {
             list.visibleCells.filter { $0.frame.height > 20 }.max { $0.frame.maxY < $1.frame.maxY }
         }
         let isListed = await screen.wait { list().map { $0.contentSize.height > $0.bounds.height + 100 } == true }
-        XCTAssertTrue(isListed, "the list is longer than the screen")
+        XCTAssertTrue(isListed, "the list is longer than the screen: \(list().map { "\($0.contentSize) in \($0.bounds)" } ?? "none")")
         let scroll = try XCTUnwrap(list())
         let isAtTheEnd = await screen.wait {
             let end = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom

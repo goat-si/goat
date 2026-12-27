@@ -204,12 +204,7 @@ final class MainListRealHostTests: XCTestCase {
         client = nil
         try launch(folder, store)
         _ = try await client.loadWorkspaceSnapshot()
-        var offline = try await savedList()
-        log("offline launch: \(offline.count) of \(listed.count), \(offline.intersection(seed.orphans).count) of the archived coordinator's")
-        // The core starts a launch with the 200 most important saved cards.
-        XCTAssertEqual(offline.count, min(200, listed.count), "an offline launch lists what the core keeps")
-        XCTAssertTrue(offline.isSubset(of: listed), "and nothing that is gone")
-        XCTAssertTrue(offline.isDisjoint(with: gone), "deleted threads stay away")
+        try await checkOffline(listed, gone: gone, "offline launch")
 
         // Another thread goes while the app is closed.
         client = nil
@@ -226,11 +221,7 @@ final class MainListRealHostTests: XCTestCase {
         client = nil
         try launch(folder, store)
         _ = try await client.loadWorkspaceSnapshot()
-        offline = try await savedList()
-        log("second offline launch: \(offline.count) of \(listed.count)")
-        XCTAssertEqual(offline.count, min(200, listed.count))
-        XCTAssertTrue(offline.isSubset(of: listed))
-        XCTAssertTrue(offline.isDisjoint(with: gone.union(closed)), "deleted threads stay away for good")
+        try await checkOffline(listed, gone: gone.union(closed), "second offline launch")
     }
 
     private func launch(_ folder: URL, _ store: NativePairedMachineStore) throws {
@@ -242,10 +233,18 @@ final class MainListRealHostTests: XCTestCase {
         )
     }
 
-    /// What the list shows without any computer.
-    private func savedList() async throws -> Set<String> {
-        let page = try await client.searchThreads(query: ThreadSearchQuery(query: "", limit: 5_000, rootOnly: true))
-        return Set(page.items.map { HostScopedThreadID.rawThreadID(from: $0.id) })
+    /// What the list shows without any computer. The core starts a launch with the 200 most important saved cards.
+    /// The thread of a bot itself is one of them and is never a row, so it is counted apart.
+    private func checkOffline(_ listed: Set<String>, gone: Set<String>, _ what: String) async throws {
+        let saved = try await client.searchThreads(query: ThreadSearchQuery(query: "", limit: 5_000, rootOnly: true)).items
+        let rows = Set(try await rowsToTheEnd(makeViewModel(byProject: false), what).rows)
+        let hidden = saved.filter { !rows.contains(HostScopedThreadID.rawThreadID(from: $0.id)) }
+        log("\(what): \(rows.count) rows of \(listed.count) and \(hidden.count) hidden, of \(saved.count) saved")
+        XCTAssertEqual(saved.count, min(200, listed.count), "what the core keeps")
+        XCTAssertEqual(hidden.filter { $0.botSession != true }.map(\.id), [], "only the thread of a bot is left out")
+        XCTAssertEqual(rows.count + hidden.count, saved.count)
+        XCTAssertEqual(rows.subtracting(listed), [], "no row that the host does not list")
+        XCTAssertTrue(Set(saved.map { HostScopedThreadID.rawThreadID(from: $0.id) }).isDisjoint(with: gone), "deleted threads stay away")
     }
 }
 #endif
