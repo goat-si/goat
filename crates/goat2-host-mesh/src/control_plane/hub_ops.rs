@@ -500,7 +500,7 @@ impl ControlPlaneHandle {
 /// Machines that hold a verified copy of the bots' current revision, sorted.
 pub fn standby_copies(node: &ControlNode) -> Vec<String> {
     let copies = node.try_read(|state| {
-        let receipts = &state.hub.as_ref()?.clean.as_ref()?.receipts;
+        let receipts = state.hub.as_ref()?.copies();
         Some(
             receipts
                 .iter()
@@ -552,9 +552,7 @@ pub fn switch_targets(node: &ControlNode, snapshot: &FleetSnapshot) -> Vec<Strin
             return None;
         }
         Some(
-            hub.clean
-                .as_ref()?
-                .receipts
+            hub.copies()
                 .iter()
                 .filter(|r| {
                     r.generation == hub.generation

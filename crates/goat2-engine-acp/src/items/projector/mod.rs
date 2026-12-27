@@ -41,6 +41,9 @@ impl std::fmt::Debug for Hooks {
     }
 }
 
+/// [TurnProjector::last_reply] stops growing past this.
+const LAST_MESSAGE_BYTES: usize = 1024;
+
 fn running_status(status: Option<&str>) -> bool {
     !matches!(status, Some("completed" | "failed"))
 }
@@ -98,6 +101,9 @@ pub struct TurnProjector {
     /// cleared by a newly projected tool call. A model step that ends (ACP `usage_update`) with
     /// this set ended on its reply.
     reply_ends_in_text: bool,
+    /// The start of the latest assistant message on the wire, also when it was merged into a
+    /// longer reply.
+    last_message: String,
     /// The model step that wrote the open text has ended (a `usage_update` on a flavor that ends
     /// steps with it, and no text since).
     step_ended: bool,
@@ -157,6 +163,7 @@ impl TurnProjector {
             answer: String::new(),
             assistant_text_seq: 0,
             reply_ends_in_text: false,
+            last_message: String::new(),
             step_ended: false,
             boundary_pending: false,
             text_withheld: false,
@@ -529,6 +536,7 @@ impl TurnProjector {
         } else {
             &self.assistant
         };
+        let opens = current.is_none();
         let switches = current.as_ref().is_some_and(
             |s| matches!((&s.message_id, &message_id), (Some(open), Some(new)) if open != new),
         );
@@ -546,6 +554,9 @@ impl TurnProjector {
             } else {
                 self.close_assistant(out);
             }
+        }
+        if !reasoning && (switches || opens || !self.reply_ends_in_text) {
+            self.last_message.clear();
         }
         // Taken out while the text is added; it goes back at the end.
         let open = if reasoning {
@@ -618,12 +629,20 @@ impl TurnProjector {
             self.reasoning = Some(segment);
         } else {
             self.assistant = Some(segment);
+            if self.last_message.len() <= LAST_MESSAGE_BYTES {
+                self.last_message.push_str(effective_text);
+            }
             if !effective_text.trim().is_empty() {
                 self.assistant_text_seq += 1;
                 self.reply_ends_in_text = true;
             }
         }
         (item_id, delta, release)
+    }
+
+    /// The latest assistant message when the turn's output ends with it. A long one is cut.
+    pub fn last_reply(&self) -> Option<&str> {
+        self.reply_ends_in_text.then(|| self.last_message.trim())
     }
 
     /// Monotonic sequence of non-empty assistant text chunks observed in this turn.
