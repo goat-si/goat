@@ -45,21 +45,15 @@ describe("readBoundedDocument", () => {
   it("lets a slow download finish as long as data keeps arriving, also without a size limit", async () => {
     vi.useFakeTimers();
     try {
-      let part = 0;
-      serve(
-        new ReadableStream({
-          pull: (controller) =>
-            new Promise((resolve) => {
-              setTimeout(() => {
-                if (part++ < 5) controller.enqueue(new Uint8Array(10));
-                else controller.close();
-                resolve();
-              }, 29_000);
-            }),
-        }),
-      );
+      let body: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>> | undefined;
+      serve(new ReadableStream({ start: (controller) => void (body = controller) }));
       const result = readBoundedDocument("/file", new AbortController().signal, Infinity, { stallMs: 30_000 });
-      await vi.advanceTimersByTimeAsync(6 * 29_000);
+      for (let part = 0; part < 5; part++) {
+        await vi.advanceTimersByTimeAsync(29_000);
+        body?.enqueue(new Uint8Array(10));
+      }
+      await vi.advanceTimersByTimeAsync(29_000);
+      body?.close();
       expect((await result).byteLength).toBe(50);
     } finally {
       vi.useRealTimers();
