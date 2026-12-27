@@ -111,6 +111,9 @@ final class SettingsAddProviderAccountModel {
     private(set) var pending = false
     /// The account asked for when the answer got lost. The computer may have added it all the same.
     private var unconfirmed: (id: String, driver: String, name: String?, folder: String, requestID: String)?
+    /// Ids other devices took first that one add goes past.
+    private static let maxTakenIDs = 16
+    private static let openOutcomes: Set<String> = ["unknown_outcome", "outcome_unknown", "peer_unreachable", "remote_unreachable"]
     @ObservationIgnored private let source: any SettingsProviderConfigurationServing
     @ObservationIgnored private let onCreated: @MainActor (String) -> Void
     @ObservationIgnored private let onChange: @MainActor () async -> Void
@@ -144,7 +147,7 @@ final class SettingsAddProviderAccountModel {
             if let label { fields["displayName"] = .string(label) }
             if !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
             var id = ""
-            for attempt in 0..<16 {
+            for attempt in 0..<Self.maxTakenIDs {
                 let current = request ?? (SettingsProviderAccountPlan.instanceID(driver: driver, existingIDs: occupied), driver, label, folder, UUID().uuidString)
                 unconfirmed = current
                 do {
@@ -154,8 +157,10 @@ final class SettingsAddProviderAccountModel {
                     id = current.id
                     break
                 } catch let refusal as LiveStructuredRPCError {
+                    // Not a refusal: whether the computer added it is not known, so the same request is asked again.
+                    if Self.openOutcomes.contains(refusal.reason) { throw refusal }
                     unconfirmed = nil
-                    guard refusal.reason == "instance_exists", attempt < 15 else { throw refusal }
+                    guard refusal.reason == "instance_exists", attempt < Self.maxTakenIDs - 1 else { throw refusal }
                     occupied.insert(current.id)
                     request = nil
                 }

@@ -256,6 +256,18 @@ struct SettingsProviderMultiAccountTests {
         #expect(firstRequest != secondRequest)
     }
 
+    @Test func anAnswerThatLeavesTheOutcomeOpenKeepsTheRequest() async {
+        let source = AccountSource(environment("codex"))
+        source.refusal = LiveStructuredRPCError(reason: "unknown_outcome", message: "No answer")
+        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onChange: {})
+        await model.save()
+        source.refusal = nil
+        await model.save()
+        let requests = source.mutations.compactMap { if case let .create(id, _, request) = $0 { "\(id) \(request)" } else { nil } }
+        #expect(requests.count == 2)
+        #expect(Set(requests).count == 1, "the same id and request are asked again")
+    }
+
     @Test func aCorrectedFolderIsNotDroppedAfterALostAnswer() async {
         let source = AccountSource(environment("claudeAgent"))
         source.losesAnswer = true
