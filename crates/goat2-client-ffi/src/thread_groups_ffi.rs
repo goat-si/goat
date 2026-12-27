@@ -3,10 +3,11 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::thread_list_ffi::{FfiMainGroups, main_groups_of};
 use goat2_client_core::domains::thread_groups as core;
 use goat2_client_core::{PRIORITY_FLAG_UNREAD, ShellCardKey, ShellCardRecord};
 
-fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -156,6 +157,19 @@ impl ThreadGroupsHandle {
     /// Whether the machine has reported its counts. Until then a count of zero is not known to be true.
     pub fn is_known(&self, node_id: Option<String>) -> bool {
         lock(&self.inner).is_known(node_id.as_deref())
+    }
+
+    /// The groups whose threads can have a row in the main list, on one machine.
+    pub fn main_groups(&self, node_id: Option<String>) -> FfiMainGroups {
+        main_groups_of(&lock(&self.inner), node_id.as_deref())
+    }
+
+    /// The same for every machine that has reported its groups, the paired host first.
+    pub fn all_main_groups(&self) -> Vec<FfiMainGroups> {
+        let held = lock(&self.inner);
+        held.machines()
+            .map(|node| main_groups_of(&held, node))
+            .collect()
     }
 
     /// The groups of threads that a thread started, on one machine.

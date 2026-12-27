@@ -754,6 +754,11 @@
       "rustPath": "crates/goat2-client-core/src/domains/conversation_find/wire.rs",
       "counterpart": "apps/web/src/historySearch/historySearch.ts",
       "reason": "The history page sizes are app code on the web; goat2-client has no copy. native-rules.json holds the Rust values."
+    },
+    {
+      "rustPath": "crates/goat2-client-core/src/domains/thread_groups/thread_order.rs",
+      "counterpart": "apps/web/src/sidebar/sidebarProjects.ts",
+      "reason": "The order of settled threads and project sections is app code on the web (sortSettledSidebarThreads); goat2-client has no copy. Both run thread-order.json, the web in apps/web/src/sidebar/threadOrderGolden.test.ts."
     }
   ]
 }
