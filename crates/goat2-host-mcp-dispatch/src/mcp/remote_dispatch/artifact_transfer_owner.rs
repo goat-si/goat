@@ -1,5 +1,6 @@
 //! The owner side of artifact.pull / artifact.push (lane AT PR 4): read and put sessions.
 
+use super::protocol::PutReceipt;
 use super::*;
 
 /// `ArtifactOpen`: `path` admitted inside `thread_id`'s boundary for a caller that may read that
@@ -22,7 +23,7 @@ pub(crate) async fn owner_open(
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
                 return *e;
             }
-            match host.inner.store.card(&thread_id) {
+            match host.store().card(&thread_id) {
                 Some(card) => card,
                 None => {
                     return err(
@@ -46,7 +47,7 @@ pub(crate) async fn owner_open(
         Ok(admitted) => admitted,
         Err(refusal) => return refusal,
     };
-    let sessions = &host.inner.mesh.remote_dispatch().artifacts;
+    let sessions = host.mesh_state().remote_dispatch().artifact_sessions();
     match sessions.open_read(&peer.node_id, admitted.file, admitted.size_bytes) {
         Some(session) => ok(ArtifactOpened {
             session,
@@ -66,10 +67,9 @@ pub(crate) async fn owner_read(
     offset: u64,
     len: u32,
 ) -> SurfaceResult {
-    host.inner
-        .mesh
+    host.mesh_state()
         .remote_dispatch()
-        .artifacts
+        .artifact_sessions()
         .read_chunk(&peer.node_id, session, offset, len)
         .await
 }
@@ -103,7 +103,7 @@ pub(crate) async fn owner_put_begin(
         Ok(target) => target,
         Err(e) => return *e,
     };
-    let dispatch = host.inner.mesh.remote_dispatch();
+    let dispatch = host.mesh_state().remote_dispatch();
     let request = protocol::IncomingPut {
         thread: card.id.clone(),
         caller_thread_id,
@@ -113,10 +113,10 @@ pub(crate) async fn owner_put_begin(
         key,
     };
     dispatch
-        .artifacts
+        .artifact_sessions()
         .begin_put(
             &peer.node_id,
-            &host.inner.opts.data_dir,
+            &host.options().data_dir,
             request,
             |receipt_key| {
                 dispatch
@@ -137,8 +137,7 @@ pub(crate) async fn owner_put_begin(
 /// retry without the record finds the same bytes under the name).
 fn record_put(host: &Host, key: &str, sha256: &str, path: &str) {
     let mut state = host
-        .inner
-        .mesh
+        .mesh_state()
         .remote_dispatch()
         .state
         .lock()
@@ -151,8 +150,7 @@ fn record_put(host: &Host, key: &str, sha256: &str, path: &str) {
         },
     );
     if let Err(error) = host
-        .inner
-        .mesh
+        .mesh_state()
         .remote_dispatch()
         .persist_checked(&state.persisted)
     {
@@ -165,23 +163,22 @@ fn record_put(host: &Host, key: &str, sha256: &str, path: &str) {
 fn ensure_put_reaper(host: &Host) {
     use std::sync::atomic::Ordering::SeqCst;
     if host
-        .inner
-        .mesh
+        .mesh_state()
         .remote_dispatch()
-        .artifacts
+        .artifact_sessions()
         .reaper
         .swap(true, SeqCst)
     {
         return;
     }
-    let weak = Arc::downgrade(&host.inner);
+    let weak = host.downgrade();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(PUT_IDLE / 2).await;
-            let Some(inner) = weak.upgrade() else {
+            let Some(host) = weak.upgrade() else {
                 return;
             };
-            let sessions = &inner.mesh.remote_dispatch().artifacts;
+            let sessions = host.mesh_state().remote_dispatch().artifact_sessions();
             if sessions.reap_puts() > 0 {
                 continue;
             }
@@ -205,7 +202,7 @@ pub(crate) async fn owner_put_chunk(
     data: String,
     last: bool,
 ) -> SurfaceResult {
-    let sessions = &host.inner.mesh.remote_dispatch().artifacts;
+    let sessions = host.mesh_state().remote_dispatch().artifact_sessions();
     sessions
         .put_chunk(
             &peer.node_id,

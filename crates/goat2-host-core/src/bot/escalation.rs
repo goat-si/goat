@@ -121,7 +121,7 @@ pub(crate) fn approval_matches(
             if request.approval_digest == pending.digest && request.escalated_axes == pending.axes)
 }
 
-pub(crate) fn is_request(id: &RequestId) -> bool {
+pub fn is_request(id: &RequestId) -> bool {
     request_parts(id).is_some()
 }
 

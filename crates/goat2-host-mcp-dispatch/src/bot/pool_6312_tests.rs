@@ -2,11 +2,19 @@
 //! record) received the Pool main bot's fenced dispatches and refused every one with
 //! "brain_fenced": it has no copy of the sender's lease to check. It now asks the sending machine
 //! to confirm the fence with that record's quorum, and runs nothing the record does not confirm.
-use super::*;
-use crate::bot::pool_brain as brain;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode};
+use crate::core::{Host, HostOptions};
+use crate::stall::StallRecorder;
 use async_trait::async_trait;
 use futures_util::{SinkExt as _, StreamExt as _};
-use goat2_contracts::{HostFrame, MachineRef, MeshHello};
+use goat2_contracts::{BotProfile, BotRole, HostFrame, MachineRef, MeshHello};
+use goat2_host_bot::bot::HostBots as _;
+use goat2_host_bot::bot::pool_brain as brain;
 use goat2_host_peer::peer::{MESH_CAPABILITIES, Peer, peer_io};
 use goat2_host_peer::rpc::{OpenedPeerStream, PeerDialer, PeerRpcRequest, RemoteDialError};
 use tokio_tungstenite::tungstenite::Message;
@@ -49,9 +57,7 @@ impl PeerDialer for ToOwner {
                     node_id: "pen-outside".into(),
                     name: "outside".into(),
                 };
-                let resp =
-                    goat2_host_core::mcp::remote_dispatch::handle_peer_rpc(&owner, &from, req)
-                        .await;
+                let resp = crate::mcp::remote_dispatch::handle_peer_rpc(&owner, &from, req).await;
                 let _ = ws
                     .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
                     .await;
@@ -78,9 +84,56 @@ impl PeerDialer for ToOwner {
     }
 }
 
+async fn solo_host(dir: &Path, name: &str) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+    opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.set_machine(MachineRef {
+        node_id: name.into(),
+        name: name.into(),
+    });
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.bot_services().pool_switch.set(true).unwrap();
+    host.start(&[]).await.unwrap();
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig {
+        mode: ControlPlaneMode::Auto,
+        ..ControlPlaneConfig::standalone(dir.to_owned(), name.into())
+    })
+    .await
+    .unwrap();
+    assert!(host.control_plane_slot().set(cp).is_ok());
+    let start = Instant::now();
+    while brain::held(&host).is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for: solo Hub lease"
+        );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved from goat2-host-bot)
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    host
+}
+
+fn main_of(host: &Host) -> Option<BotProfile> {
+    host.bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+}
+
 #[tokio::test]
 async fn a_machine_outside_the_hub_record_confirms_the_owners_fence_with_the_owner() {
-    let (_dirs, hosts) = solo_hosts(&["first", "outside"]).await;
+    let (dir_first, dir_outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let hosts = BTreeMap::from([
+        ("first", solo_host(dir_first.path(), "first").await),
+        ("outside", solo_host(dir_outside.path(), "outside").await),
+    ]);
     let (owner, outside) = (&hosts["first"], &hosts["outside"]);
     let all = MESH_CAPABILITIES.iter().map(|c| (*c).to_owned()).collect();
     outside.set_peer_dialer(Arc::new(ToOwner {

@@ -106,7 +106,7 @@ pub mod remote_panel {
         WorkspaceAccess, validate_peer_git_repo_boundary, validate_peer_thread_cwd,
     };
 
-    pub(crate) async fn execute_peer_panel_frame(
+    pub async fn execute_peer_panel_frame(
         host: &Host,
         frame: Box<ClientFrame>,
         allow: Option<crate::terminal::client::FrameGuard>,
@@ -117,7 +117,7 @@ pub mod remote_panel {
             .await
     }
 
-    pub(crate) async fn mint_peer_workspace_asset(
+    pub async fn mint_peer_workspace_asset(
         host: &Host,
         thread_id: &ThreadId,
         cwd: &str,
@@ -139,7 +139,7 @@ pub mod remote_projects {
         clear_projects_machine, is_mutating_projects_frame,
     };
 
-    pub(crate) async fn execute_peer_projects_frame(
+    pub async fn execute_peer_projects_frame(
         host: &Host,
         frame: Box<ClientFrame>,
         peer_node_id: &str,
@@ -158,7 +158,7 @@ pub mod remote_settings {
 
     use crate::core::Host;
 
-    pub(crate) async fn execute_peer_settings_frame(
+    pub async fn execute_peer_settings_frame(
         host: &Host,
         frame: Box<ClientFrame>,
         peer_node_id: &str,
@@ -168,7 +168,7 @@ pub mod remote_settings {
             .await
     }
 
-    pub(crate) async fn execute_peer_provider_flow_frame(
+    pub async fn execute_peer_provider_flow_frame(
         host: &Host,
         frame: Box<ClientFrame>,
         peer_node_id: &str,
@@ -178,7 +178,7 @@ pub mod remote_settings {
             .await
     }
 
-    pub(crate) async fn execute_peer_patch_provider_instance(
+    pub async fn execute_peer_patch_provider_instance(
         host: &Host,
         client_request_id: String,
         instance_id: ProviderInstanceId,
@@ -196,7 +196,7 @@ pub mod remote_settings {
             .await
     }
 
-    pub(crate) async fn execute_peer_patch_provider_accounts(
+    pub async fn execute_peer_patch_provider_accounts(
         host: &Host,
         client_request_id: String,
         driver: String,

@@ -110,7 +110,7 @@ pub mod machine {
         admit_with_drain_state(existing, key, placer, digest, ctx, drain_state)
     }
 
-    pub(crate) fn apply_peer_drain_action(
+    pub fn apply_peer_drain_action(
         host: &Host,
         action: MachineDrainAction,
         if_fence: Option<&str>,
@@ -122,7 +122,7 @@ pub mod machine {
     }
 }
 
-pub(crate) fn runtime_unavailable() -> SurfaceResult {
+pub fn runtime_unavailable() -> SurfaceResult {
     SurfaceResult::err(
         crate::api::ErrorCode::Unavailable,
         "unavailable",

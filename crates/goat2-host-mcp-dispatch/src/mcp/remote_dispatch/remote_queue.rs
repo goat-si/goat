@@ -12,6 +12,7 @@ use goat2_host_ports::remote_symmetry::{
     RemoteQueueCall, RemoteRepoMapTarget, remote_command_key, remote_project_summary,
     with_call_ceiling,
 };
+use serde::Deserialize;
 
 /// `path` (a queue path, `args` without `host`, already decoded here) sent to `peer_host`. A write
 /// carries the caller's runtime mode and brain stamp; any failure after it was sent is an unknown
@@ -121,7 +122,7 @@ pub(super) async fn caller_op_remote(
         );
     }
     let mut client =
-        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
             Ok(client) => client,
             Err(err) => return err,
         };
@@ -183,7 +184,7 @@ pub(super) async fn caller_op_remote(
             {
                 crate::control::redact_host_value(host, value);
             }
-            super::remote_read::finish_peer_rpc_with_host(Ok((resp, node, peer_name)))
+            finish_peer_rpc_with_host(Ok((resp, node, peer_name)))
         }
         Err(SurfaceResult::Error { error }) if write && error.retryable => SurfaceResult::err(
             ErrorCode::UnknownOutcome,
@@ -194,7 +195,7 @@ pub(super) async fn caller_op_remote(
             ),
             false,
         ),
-        other => super::remote_read::finish_peer_rpc_with_host(other),
+        other => finish_peer_rpc_with_host(other),
     }
 }
 
@@ -337,7 +338,7 @@ pub async fn handle_remote_projects(
             false,
         );
     }
-    let projects = match host.inner.forge.projects() {
+    let projects = match host.forge_state().projects() {
         Ok(projects) => projects,
         Err(reason) => {
             return SurfaceResult::err(
@@ -417,7 +418,7 @@ pub async fn handle_remote_projects(
                 );
             };
             let reader =
-                goat2_host_secrets::HostReferenceReader::from_data_dir(&host.inner.opts.data_dir);
+                goat2_host_secrets::HostReferenceReader::from_data_dir(&host.options().data_dir);
             match goat2_host_ports::check_project_secrets(
                 &project,
                 input.member_id.as_deref(),

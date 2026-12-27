@@ -436,9 +436,9 @@ pub(super) fn route_peer_rpc_body<'a>(
             request,
         } => Box::pin(async move {
             use goat2_host_ports::remote_phone::{DeviceRemotePhoneOwner, PeerPhoneCall};
-            let skills_off = host.inner.settings.get().disabled_built_in_skills;
+            let skills_off = host.settings_store().get().disabled_built_in_skills;
             let owner = DeviceRemotePhoneOwner {
-                devices: host.inner.screen.devices().clone(),
+                devices: host.screen_state().devices().clone(),
                 phone_use_disabled: skills_off.iter().any(|s| s == "phone-use"),
             };
             let call = PeerPhoneCall {
@@ -447,7 +447,7 @@ pub(super) fn route_peer_rpc_body<'a>(
                 request,
             };
             let (engine, fence) = (
-                host.inner.opts.phone_engine.as_ref(),
+                host.options().phone_engine.as_ref(),
                 WsHost::live_access(host),
             );
             let access = access.map(Arc::as_ref);
@@ -572,7 +572,7 @@ async fn handle_peer_rpc_ui_panel(
     ))
     .await;
     if !include_review_hunks && let Ok(value) = &mut reply {
-        strip_peer_review_hunks(value);
+        goat2_host_peer::machine_surface::strip_peer_review_hunks(value);
     }
     match serde_json::to_value(reply) {
         Ok(value) => PeerRpcResponse::ok(req_id, value),
@@ -624,7 +624,7 @@ pub async fn handle_peer_rpc_with_access(
         }
     };
     goat2_host_peer::audit::record_peer_rpc_audit(
-        &host.inner.opts.data_dir,
+        &host.options().data_dir,
         &peer.node_id,
         role,
         &meta,

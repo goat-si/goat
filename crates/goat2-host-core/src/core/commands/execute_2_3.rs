@@ -573,11 +573,7 @@ pub(super) async fn execute_2(
     }
 }
 
-pub(crate) async fn remove_peer_thread_worktree(
-    host: &Host,
-    frame: Command,
-    key: &str,
-) -> CommandReply {
+pub async fn remove_peer_thread_worktree(host: &Host, frame: Command, key: &str) -> CommandReply {
     Box::pin(remove_worktree_command(host, frame, Some(key)))
         .await
         .map_err(|refusal| refusal.error)

@@ -395,7 +395,7 @@ pub mod restore {
         }
     }
 
-    pub(crate) async fn validate_peer_restore_workspace(
+    pub async fn validate_peer_restore_workspace(
         host: &crate::core::Host,
         card: &ThreadCard,
     ) -> Result<PathBuf, CommandError> {

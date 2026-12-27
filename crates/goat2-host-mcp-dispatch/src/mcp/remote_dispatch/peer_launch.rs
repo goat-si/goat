@@ -35,7 +35,7 @@ pub(super) async fn handle_remote_launch(
 ) -> SurfaceResult {
     // Tests hold a launch here, received but not yet answered (a slow or silent peer).
     let point = client_request_id.as_deref().unwrap_or_default();
-    let dispatch = host.inner.mesh.remote_dispatch();
+    let dispatch = host.mesh_state().remote_dispatch();
     dispatch
         .pause_point(&format!("peer-launch-received:{point}"))
         .await;
@@ -169,8 +169,7 @@ pub(super) async fn handle_remote_launch(
         .map(|local_machine| local_machine.node_id)
         .or_else(|| {
             std::fs::read_to_string(
-                host.inner
-                    .opts
+                host.options()
                     .data_dir
                     .join(goat2_fleet::identity::DEVICE_ID_FILE),
             )
@@ -188,7 +187,7 @@ pub(super) async fn handle_remote_launch(
             check_target_placement_admission(host, &node_id, &peer.node_id, &correlation_id).err()
         }
         None => {
-            let registry = crate::control::machine::drain_registry_for_host(host);
+            let registry = goat2_host_core::control::machine::drain_registry_for_host(host);
             if registry.is_corrupt() || !registry.snapshot().is_empty() {
                 Some(SurfaceResult::err(
                     ErrorCode::FailedPrecondition,
@@ -208,8 +207,7 @@ pub(super) async fn handle_remote_launch(
     if let Some(key) = dedupe_key {
         let (wait_rx, owner) = {
             let mut guard = host
-                .inner
-                .mesh
+                .mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
@@ -265,7 +263,7 @@ pub(super) async fn handle_remote_launch(
             let brain_bg = goat2_host_ports::brain_deadline::call_brain_deadline();
             tokio::spawn(async move {
                 let _cleanup = InFlightLaunchGuard {
-                    svc: host_bg.inner.mesh.remote_dispatch().clone(),
+                    svc: host_bg.mesh_state().remote_dispatch().clone(),
                     key: key_bg.clone(),
                 };
                 let launch = execute_remote_launch(
@@ -373,23 +371,10 @@ pub(super) async fn handle_remote_launch(
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
 /// being prepared or failed.
 pub async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
-    let fresh = host
-        .inner
-        .store
-        .card(&card.id)
-        .unwrap_or_else(|| card.clone());
+    let fresh = host.store().card(&card.id).unwrap_or_else(|| card.clone());
     if let Ok(cwd) = crate::worktree::wiring::resolve_thread_cwd(&fresh).await {
         out["cwd"] = json!(cwd);
     }
-}
-
-pub fn projects_unavailable(reason: &str) -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::Unavailable,
-        "projects_unavailable",
-        format!("Projects service unavailable: {reason}"),
-        false,
-    )
 }
 
 /// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6). A named project
@@ -399,7 +384,7 @@ pub fn place_project(
     explicit: Option<ProjectId>,
     cwd: Option<&str>,
 ) -> Result<Option<ProjectId>, Box<SurfaceResult>> {
-    let projects = match host.inner.forge.projects() {
+    let projects = match host.forge_state().projects() {
         Ok(projects) => projects,
         Err(_) if explicit.is_none() => return Ok(None),
         Err(reason) => return Err(Box::new(projects_unavailable(reason))),
@@ -477,7 +462,7 @@ pub(super) async fn execute_remote_launch(
         Err(refusal) => return refusal,
     };
     let managed_repo_root = match validate_and_resolve_peer_launch_repo_root(
-        &host.inner.opts.data_dir,
+        &host.options().data_dir,
         project_id.as_ref(),
         cwd.as_deref(),
         scratch,
@@ -499,7 +484,7 @@ pub(super) async fn execute_remote_launch(
         .map(|p| p.to_string_lossy().into_owned())
         .or(cwd);
     if let Some(pid) = &bound_project_id
-        && let Ok(projects) = host.inner.forge.projects()
+        && let Ok(projects) = host.forge_state().projects()
     {
         match projects.get(pid, false) {
             Some(p) => {
@@ -518,7 +503,7 @@ pub(super) async fn execute_remote_launch(
         }
     }
     let defaulted_cwd = resolved_cwd.is_none();
-    let resolved_cwd = resolved_cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
+    let resolved_cwd = resolved_cwd.unwrap_or_else(|| host.options().default_cwd.clone());
     // A keyed launch has a thread id of its key: a retry after a crash or a refused first input finds that thread
     // and finishes it (PR 2 review), on the account the thread already has.
     let launch_id = dedupe_key.map(|key| {
@@ -530,7 +515,7 @@ pub(super) async fn execute_remote_launch(
     });
     let started = launch_id
         .as_ref()
-        .and_then(|id| host.inner.store.card(id))
+        .and_then(|id| host.store().card(id))
         .map(|card| card.engine.model_selection);
     let selection = match started {
         Some(selection) => selection,
@@ -551,13 +536,13 @@ pub(super) async fn execute_remote_launch(
             accounts_ready(host, &start).await;
             let runs = message.as_deref().is_some_and(|m| !m.trim().is_empty())
                 || !files.attachments.is_empty();
-            match resolve_start(&host.inner.providers, start, runs) {
+            match resolve_start(host.provider_registry(), start, runs) {
                 Ok(selection) => selection,
                 Err(refused) => return refused,
             }
         }
     };
-    if let Some(why) = unoffered_model(host.inner.providers.current().as_deref(), &selection) {
+    if let Some(why) = unoffered_model(host.provider_registry().current().as_deref(), &selection) {
         return SurfaceResult::err(ErrorCode::Unavailable, "model_unavailable", why, false);
     }
     let effective_runtime_mode = start_runtime_mode(runtime_mode, Some(&caller_runtime_mode));
@@ -597,9 +582,8 @@ pub(super) async fn execute_remote_launch(
     };
     // The launcher's machine as every client holds its cards: the device id bound to the authenticated Pen node
     // (else the Pen node id). Routing and authorization keep using the binding's `origin_peer_node_id`.
-    let origin_env_id =
-        bound_origin_environment_id(host.inner.mesh.pen_links_slot(), &peer.node_id)
-            .unwrap_or(origin_peer_env_id);
+    let origin_env_id = bound_origin_environment_id(host.pen_links_slot(), &peer.node_id)
+        .unwrap_or(origin_peer_env_id);
     let origin_peer_name = if peer.name.is_empty() {
         peer.node_id.clone()
     } else {
@@ -648,7 +632,7 @@ pub(super) async fn execute_remote_launch(
         && !has_managed_repo
         && launch_id
             .as_ref()
-            .and_then(|id| host.inner.store.card(id))
+            .and_then(|id| host.store().card(id))
             .is_none()
         && let Some(refusal) = check_worktree_repository_refusal(&workspace_root).await
     {
@@ -666,8 +650,7 @@ pub(super) async fn execute_remote_launch(
         .and_then(|(_, g)| manifest_digest(&g.manifest));
     if let Some(key) = dedupe_key {
         let mut guard = host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -691,8 +674,7 @@ pub(super) async fn execute_remote_launch(
                 },
             );
             if let Err(error) = host
-                .inner
-                .mesh
+                .mesh_state()
                 .remote_dispatch()
                 .persist_checked(&guard.persisted)
             {
@@ -708,12 +690,12 @@ pub(super) async fn execute_remote_launch(
         }
     }
     // Again after the receipt was written: the sender's brain fence may have run out (#6312).
-    let svc = host.inner.mesh.remote_dispatch();
+    let svc = host.mesh_state().remote_dispatch();
     svc.pause_point("remote_launch_reserved").await;
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    let recovered = launch_id.as_ref().and_then(|id| host.inner.store.card(id));
+    let recovered = launch_id.as_ref().and_then(|id| host.store().card(id));
     let is_recovered = recovered.is_some();
     let created = match recovered {
         Some(card) => Ok(card),
@@ -763,8 +745,7 @@ pub(super) async fn execute_remote_launch(
     // A recovered launch keeps the binding (and correlation id) its first attempt made.
     let kept = is_recovered
         .then(|| {
-            host.inner
-                .mesh
+            host.mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
@@ -797,8 +778,7 @@ pub(super) async fn execute_remote_launch(
     if kept.is_none() {
         {
             let mut guard = host
-                .inner
-                .mesh
+                .mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
@@ -807,8 +787,7 @@ pub(super) async fn execute_remote_launch(
                 .persisted
                 .origin_bindings
                 .insert(card.id.as_str().to_owned(), binding.clone());
-            host.inner
-                .mesh
+            host.mesh_state()
                 .remote_dispatch()
                 .persist_locked(&guard.persisted);
         }
@@ -836,13 +815,12 @@ pub(super) async fn execute_remote_launch(
     if first_sent {
         // The files were bound by the first input; this attempt's copies are not used.
         if let Some((grant, _)) = &granted {
-            host.inner
-                .mesh
+            host.mesh_state()
                 .remote_dispatch()
                 .attachment_receiver()
                 .finish(grant);
         }
-        launch_status = Some(match host.inner.store.card(&card.id).map(|c| c.status) {
+        launch_status = Some(match host.store().card(&card.id).map(|c| c.status) {
             Some(goat2_contracts::ThreadStatus::Running) => "running",
             _ => "queued",
         });
@@ -890,8 +868,7 @@ pub(super) async fn execute_remote_launch(
         {
             Ok(InputAck { run_id: rid, .. }) => {
                 if let Some((grant, _)) = &granted {
-                    host.inner
-                        .mesh
+                    host.mesh_state()
                         .remote_dispatch()
                         .attachment_receiver()
                         .finish(grant);
@@ -932,7 +909,7 @@ pub(super) async fn execute_remote_launch(
             && let Some(cwd_str) = out.get("cwd").and_then(Value::as_str)
             && let Some(warn) = goat2_host_ports::mcp::remote_dispatch::home_cwd_warning(
                 cwd_str,
-                &completion::active_project_roots(host),
+                &active_project_roots(host),
             )
         {
             out["cwdWarning"] = json!(warn);
@@ -940,8 +917,7 @@ pub(super) async fn execute_remote_launch(
     }
     if let Some(key) = dedupe_key {
         let mut guard = host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -954,8 +930,7 @@ pub(super) async fn execute_remote_launch(
                 attachments: files_digest,
             },
         );
-        host.inner
-            .mesh
+        host.mesh_state()
             .remote_dispatch()
             .persist_locked(&guard.persisted);
     }
