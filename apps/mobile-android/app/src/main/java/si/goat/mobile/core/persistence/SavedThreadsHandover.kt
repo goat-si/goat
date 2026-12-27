@@ -25,6 +25,7 @@ internal class SavedThreadsHandover {
     fun forget() { saved = LinkedHashMap() }
 
     fun merge(live: WorkspaceSnapshot, cached: WorkspaceSnapshot?, fill: MainListFill): WorkspaceSnapshot {
+        paired += live.hostAnswers.keys
         val isConnected = live.connectionState is CoreConnectionState.Connected
         val isAway = live.connectionState !is CoreConnectionState.AuthExpired && live.connectionState !is CoreConnectionState.Unbound
         // It starts with the first connection, and a lost one does not end it.
@@ -39,7 +40,6 @@ internal class SavedThreadsHandover {
         live.threads.forEach { left.remove(it.id) }
         left.keys.removeAll(fill.goneThreadIds)
         // Only a paired computer can be unpaired. A linked machine is not among the hosts before its computer has named it.
-        paired += live.hostAnswers.keys
         val unpaired = paired - live.hosts.mapTo(HashSet()) { it.id }
         if (live.hosts.isNotEmpty() && unpaired.isNotEmpty()) left.values.removeAll { it.environmentId in unpaired }
         if (left.isEmpty()) return live

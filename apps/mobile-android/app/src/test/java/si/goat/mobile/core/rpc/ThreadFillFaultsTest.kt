@@ -425,6 +425,25 @@ class ThreadFillFaultsTest {
         }
     }
 
+    /** The saved list can come from the disk after a computer it still names was unpaired. */
+    @Test
+    fun aComputerThatWasUnpairedBeforeTheSavedListWasReadTakesItsThreadsAlong() {
+        fun computer(id: String) = si.goat.mobile.core.auth.HostConnectionSummary(id, id, si.goat.mobile.core.auth.ConnectionRouteKind.PEN_RELAY, "", isActive = false, isOnline = true)
+        fun thread(machine: String) = si.goat.mobile.core.models.ThreadSummary(
+            id = "$machine::t", title = machine, projectName = "", environmentName = "", updatedRelativeLabel = "", environmentId = machine,
+        )
+        val both = WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Connected("a", "a", "Pen"), activeEnvironmentName = "a", accountInitial = "J", needsYouCount = 0, bots = emptyList(),
+            threads = emptyList(), inboxItems = emptyList(), librarySections = emptyList(), hosts = listOf(computer("a"), computer("b")), awaitsThreads = true,
+            hostAnswers = mapOf("a" to false, "b" to false),
+        )
+        val handover = si.goat.mobile.core.persistence.SavedThreadsHandover()
+        val none = si.goat.mobile.features.threads.list.MainListFill()
+        handover.merge(both, null, none)
+        val one = both.copy(hosts = listOf(computer("a")), hostAnswers = mapOf("a" to false))
+        assertEquals(listOf("a"), handover.merge(one, both.copy(threads = listOf(thread("a"), thread("b"))), none).threads.map { it.title })
+    }
+
     /** The app goes to the background after the saved list was read and before it is on the screen. */
     @Test
     fun theSavedListIsWholeInTheMomentItWasRead() = runTest(UnconfinedTestDispatcher()) {
