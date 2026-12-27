@@ -14,8 +14,8 @@ pub fn pen_binary() -> &'static Path {
 }
 
 /// Where the running test executable was built: the target folder, the target triple when cargo ran with `--target`,
-/// and the profile folder's name.
-fn layout(exe: &Path) -> (PathBuf, Option<String>, String) {
+/// and the profile folder's name. `cargo_target_dir` is CARGO_TARGET_DIR, which `--target-dir` may have overridden.
+fn layout(exe: &Path, cargo_target_dir: Option<&Path>) -> (PathBuf, Option<String>, String) {
     // <target>[/<triple>]/<profile>/deps/<test>
     let profile_dir = exe
         .parent()
@@ -23,12 +23,25 @@ fn layout(exe: &Path) -> (PathBuf, Option<String>, String) {
         .expect("a test executable in <target>/<profile>/deps");
     let profile = name(profile_dir);
     let above = profile_dir.parent().expect("a target folder");
-    // cargo tags the target folder itself, never a triple's folder in it
-    if above.join("CACHEDIR.TAG").is_file() {
-        return (above.to_owned(), None, profile);
+    // cargo writes .rustc_info.json only in the target folder. It tags a triple's folder too, and leaves the target folder
+    // untagged when that was there before cargo, so a tag only counts one folder up. A folder nothing speaks for is the
+    // target folder, never a triple.
+    let is_target = |dir: &Path| {
+        dir.join(".rustc_info.json").is_file()
+            || cargo_target_dir.is_some_and(|set| same_folder(dir, set))
+    };
+    let target_of_triple = above
+        .parent()
+        .filter(|_| !is_target(above))
+        .filter(|dir| is_target(dir) || dir.join("CACHEDIR.TAG").is_file());
+    match target_of_triple {
+        Some(target) => (target.to_owned(), Some(name(above)), profile),
+        None => (above.to_owned(), None, profile),
     }
-    let target = above.parent().expect("a target folder").to_owned();
-    (target, Some(name(above)), profile)
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 fn name(p: &Path) -> String {
@@ -40,7 +53,8 @@ fn name(p: &Path) -> String {
 
 fn build() -> PathBuf {
     let exe = std::env::current_exe().expect("this test executable");
-    let (target_dir, triple, profile) = layout(&exe);
+    let set_target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let (target_dir, triple, profile) = layout(&exe, set_target_dir.as_deref());
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = Command::new(cargo);
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
@@ -82,22 +96,106 @@ fn build() -> PathBuf {
 mod tests {
     use super::*;
 
+    const TRIPLE: &str = "x86_64-pc-windows-msvc";
+
+    /// A target folder with the given files in it, removed at the end of the test.
+    struct Target(PathBuf);
+
+    impl Target {
+        fn new(test: &str, name: &str, files: &[&str]) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("pen-testkit-layout-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in files {
+                let file = dir.join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "").unwrap();
+            }
+            Self(dir)
+        }
+
+        fn plain(&self, set: Option<&Path>) {
+            assert_eq!(
+                layout(&self.0.join("debug/deps/t"), set),
+                (self.0.clone(), None, "debug".into())
+            );
+        }
+
+        fn cross(&self, set: Option<&Path>) {
+            assert_eq!(
+                layout(&self.0.join(TRIPLE).join("release/deps/t"), set),
+                (self.0.clone(), Some(TRIPLE.into()), "release".into())
+            );
+        }
+    }
+
+    impl Drop for Target {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    // The files in these tests are the ones cargo 1.95 writes in each case.
+
     #[test]
-    fn the_layout_follows_the_test_executable() {
-        let dir = std::env::temp_dir().join(format!("pen-testkit-layout-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("CACHEDIR.TAG"), "").unwrap();
-        let plain = layout(&dir.join("debug/deps/t"));
-        let cross = layout(&dir.join("x86_64-unknown-linux-gnu/release/deps/t"));
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(plain, (dir.clone(), None, "debug".into()));
-        assert_eq!(
-            cross,
-            (
-                dir,
-                Some("x86_64-unknown-linux-gnu".into()),
-                "release".into()
-            )
-        );
+    fn a_target_folder_that_cargo_made() {
+        let files = [
+            "CACHEDIR.TAG",
+            ".rustc_info.json",
+            "debug/.cargo-lock",
+            "x86_64-pc-windows-msvc/CACHEDIR.TAG",
+            "x86_64-pc-windows-msvc/release/.cargo-lock",
+        ];
+        let target = Target::new("made", "target", &files);
+        target.plain(None);
+        target.cross(None);
+    }
+
+    #[test]
+    fn a_target_folder_that_was_there_before_cargo() {
+        let files = [
+            ".rustc_info.json",
+            "debug/.cargo-lock",
+            "x86_64-pc-windows-msvc/CACHEDIR.TAG",
+            "x86_64-pc-windows-msvc/release/.cargo-lock",
+        ];
+        let target = Target::new("before", "goat-ci-target", &files);
+        target.plain(None);
+        target.cross(None);
+    }
+
+    #[test]
+    fn cargo_target_dir_names_the_target_folder() {
+        let target = Target::new("set", "goat-ci-target", &["debug/.cargo-lock"]);
+        let set = target.0.join("debug/..");
+        target.plain(Some(&set));
+        target.cross(Some(&set));
+    }
+
+    /// `--target-dir` wins over CARGO_TARGET_DIR, so the variable can name a folder this test was not built in.
+    #[test]
+    fn cargo_target_dir_of_another_build_is_not_used() {
+        let target = Target::new("other", "goat-ci-target", &[".rustc_info.json"]);
+        let parent = target.0.parent().unwrap();
+        for set in [parent, &parent.join("gone"), Path::new("")] {
+            target.plain(Some(set));
+            target.cross(Some(set));
+        }
+    }
+
+    /// Without .rustc_info.json (CARGO_CACHE_RUSTC_INFO=0) the tag is all there is.
+    #[test]
+    fn a_tagged_target_folder_without_rustc_info() {
+        let files = ["CACHEDIR.TAG", "x86_64-pc-windows-msvc/CACHEDIR.TAG"];
+        let target = Target::new("tagged", "target", &files);
+        target.plain(None);
+        target.cross(None);
+    }
+
+    #[test]
+    fn an_unknown_folder_is_never_a_triple() {
+        Target::new("unknown", "goat-ci-target", &[]).plain(None);
     }
 }
