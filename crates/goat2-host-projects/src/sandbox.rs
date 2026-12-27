@@ -492,6 +492,9 @@ pub fn build_workspace_policy(
             reason: "workspace_root must be an absolute path",
         });
     }
+    // Before anything looks it up, see [refuse_remote_windows_path].
+    #[cfg(windows)]
+    refuse_remote_windows_path("workspace_root", workspace_root)?;
 
     let mut read_paths = default_runtime_read_paths();
     for path in extra_read_paths.iter().chain(&config.extra_read_paths) {
@@ -590,6 +593,15 @@ pub fn build_workspace_policy(
     }
     validate_platform_plan(&policy)?;
     Ok(policy)
+}
+
+/// Refuses a network share or a Git Bash drive by its text alone. The first look at a share already sends the user's
+/// NTLM credentials to its server.
+#[cfg(windows)]
+fn refuse_remote_windows_path(field: &'static str, path: &Path) -> Result<(), HostSandboxError> {
+    // A path that is no UTF-8 is refused by the policy.
+    goat2_sandbox::validate_windows_file_link_target(field, &path.to_string_lossy())?;
+    Ok(())
 }
 
 /// Eagerly compile and validate the current target OS's native sandbox plan so misconfigurations
@@ -878,6 +890,8 @@ where
     validate_platform_plan(policy)?;
     #[cfg(windows)]
     {
+        refuse_remote_windows_path("program", program)?;
+        refuse_remote_windows_path("working_dir", cwd)?;
         policy.validate()?;
         if policy.network != NetworkPolicy::Deny {
             return Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(

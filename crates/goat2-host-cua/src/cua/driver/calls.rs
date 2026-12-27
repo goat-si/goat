@@ -305,6 +305,7 @@ impl CuaDriver {
             );
         }
         let sent_args = (!host_only_type_secret).then(|| args.clone());
+        let window = window_liveness::target_of(tool, &args);
         let Value::Object(mut arguments) = args else {
             return refused(
                 "invalid_target",
@@ -332,6 +333,21 @@ impl CuaDriver {
         let mut abort_rx = self.abort_rx.clone();
         if *abort_rx.borrow() {
             return lost(format!("{tool}: driver stopped"), true, false);
+        }
+        if let Some(window_id) = window {
+            let hung = tokio::select! {
+                biased;
+                _ = abort_rx.wait_for(|stopped| *stopped) => {
+                    return lost(format!("{tool}: stopped by person"), true, false);
+                }
+                hung = window_liveness::is_hung(window_id, deadline) => hung,
+            };
+            if hung {
+                return EnvelopeReply {
+                    envelope: window_liveness::refusal(),
+                    images: Vec::new(),
+                };
+            }
         }
 
         let (content, structured_content, is_error) = match &self.backend {

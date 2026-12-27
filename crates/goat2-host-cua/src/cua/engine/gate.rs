@@ -266,6 +266,12 @@ impl CuaAppEngine {
         {
             return Err(Self::uipi_refused_error(&refusal));
         }
+        // The driver call refuses a hung window as well, but only after the cursor and the lease went to it.
+        if let Some(window_id) = window_liveness::target_of(tool, &forwarded)
+            && window_liveness::is_hung(window_id, ctx.deadline).await
+        {
+            return Ok(window_liveness::refusal());
+        }
         // Host window-stack safety baseline gate (fail-closed, zero peer metadata leak).
         self.check_live_window_stack_locked(inner, key, tool, &forwarded, window_point)?;
         self.activity_handle().touch_session(&ctx.thread);

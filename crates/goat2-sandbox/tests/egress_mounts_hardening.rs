@@ -151,6 +151,34 @@ fn container_targets_are_absolute_paths_without_a_way_up() {
     assert_eq!(mount(root.path(), r"C:\work").is_ok(), cfg!(windows));
 }
 
+/// The path alone decides: looking at the source would already sign in to its server.
+#[cfg(windows)]
+#[test]
+fn a_share_is_no_mount_source() {
+    for source in [
+        r"\\127.0.0.1\goat2-no-share\work",
+        "//127.0.0.1/goat2-no-share/work",
+        r"\\?\UNC\127.0.0.1\goat2-no-share\work",
+    ] {
+        let spec = ContainerBindMountSpec {
+            source: PathBuf::from(source),
+            target: PathBuf::from("/work"),
+            read_only: true,
+        };
+        let refused = ContainerStartGuard::pin_mounts(&[spec], &[]).unwrap_err();
+        assert!(
+            matches!(refused, ContainerMountError::InvalidPath { .. }),
+            "{source}: {refused}"
+        );
+        let roots = [PathBuf::from(source)];
+        let refused = ContainerStartGuard::pin_mounts(&[], &roots).unwrap_err();
+        assert!(
+            matches!(refused, ContainerMountError::InvalidPath { .. }),
+            "{source}: {refused}"
+        );
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_and_credential_folders_are_never_mounted() {

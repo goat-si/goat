@@ -254,6 +254,52 @@ fn rejects_dangerous_cross_os_windows_file_link_targets_in_policy_paths() {
     }
 }
 
+/// Opening a share signs in to its server, and Git Bash reaches whole drives below /proc/cygdrive.
+#[test]
+fn rejects_network_shares_and_git_bash_drives_in_every_path_field() {
+    type Put = fn(&mut SandboxPolicy, PathBuf);
+    let with = |put: Put, path: &str| {
+        let mut policy = SandboxPolicy::default();
+        put(&mut policy, PathBuf::from(path));
+        policy.validate()
+    };
+    let fields: [(&str, Put); 5] = [
+        ("read_paths", |policy, path| policy.read_paths.push(path)),
+        ("write_paths", |policy, path| policy.write_paths.push(path)),
+        ("working_dir", |policy, path| {
+            policy.working_dir = Some(path)
+        }),
+        ("masked_paths", |policy, path| {
+            policy.masked_paths.push(path)
+        }),
+        ("scratch_paths", |policy, path| {
+            policy.write_paths.push(path.clone());
+            policy.scratch_paths.push(path);
+        }),
+    ];
+    for (field, put) in fields {
+        for bad in [
+            r"\\server\share",
+            "//server/share",
+            "//server/share/work",
+            r"/\server\share\work",
+            r"\\?\UNC\server\share\work",
+            "/proc/cygdrive/c",
+            "/proc/cygdrive/c/",
+            "/proc//cygdrive/d/work",
+            "/cygdrive/c/Users",
+        ] {
+            let refused = with(put, bad);
+            assert!(
+                matches!(refused, Err(SandboxError::InvalidPath { .. })),
+                "{field}: {bad}: {refused:?}"
+            );
+        }
+        assert!(with(put, "/work/cygdrive/c").is_ok(), "{field}");
+        assert!(with(put, r"C:\work\proc\cygdrive\c").is_ok(), "{field}");
+    }
+}
+
 #[test]
 fn rejects_dangerous_and_malformed_env_keys() {
     let forbidden = [

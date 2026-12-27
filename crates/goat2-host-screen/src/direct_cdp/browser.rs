@@ -14,7 +14,7 @@ use super::fetch_fence::FetchFenceState;
 use super::guard::LoopbackGrants;
 use super::lifecycle::{HeadlessChromiumLifecycle, TabLifecycleAdapter};
 use super::new_pages::CreateInFlight;
-use super::process::{BrowserProcess, LaunchError, LaunchSpec};
+use super::process::{BrowserProcess, LaunchError, LaunchSpec, STARTUP_TIMEOUT};
 use super::sensitive_redaction::SENSITIVE_TRACKER_SCRIPT;
 use super::socks::{EgressProxy, ProxyConfig};
 use super::stability::{BrowserOwnership, CallFenceRegistry, create_target_with_window_fallback};
@@ -193,12 +193,14 @@ impl Drop for Browser {
 }
 
 impl Browser {
-    /// Starts the browser-wide proxy and the browser, then turns on auto-attach.
+    /// Starts the browser-wide proxy and the browser, then turns on auto-attach, all before "deadline" and within
+    /// [STARTUP_TIMEOUT].
     pub(crate) async fn launch(
         options: &BrowserOptions,
         tab_prefix: String,
         deadline: Instant,
     ) -> Result<Arc<Self>, LaunchError> {
+        let deadline = deadline.min(Instant::now() + STARTUP_TIMEOUT);
         // The browser-wide proxy never allows loopback; contexts get their own.
         let proxy = EgressProxy::start(ProxyConfig {
             allow_loopback: false,
