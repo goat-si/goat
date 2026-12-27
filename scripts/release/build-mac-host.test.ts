@@ -159,23 +159,23 @@ NodeTest.test("a warning level that lasts longer than the critical limit does no
 });
 
 NodeTest.test("the thin fallback starts only with enough of the job left, and says so when it does not", { skip }, () => {
-  const late = run({ level: "echo 2", jobMinutes: 76 });
+  const late = run({ level: "echo 2", jobMinutes: 156 });
   NodeAssert.equal(late.status, 1, late.out);
   NodeAssert.deepEqual(late.calls, []);
   NodeAssert.equal(late.host, null);
-  NodeAssert.match(late.out, /::error::goat2-host was not built: memory pressure did not become normal .* too little time is left for the thin build\. The job has run 7[67] of 120 minutes/);
-  const afterStop = run({ level: RUNNING + " && echo 4 || echo 1", fat: "sleep 300", jobMinutes: 97 });
+  NodeAssert.match(late.out, /::error::goat2-host was not built: memory pressure did not become normal .* too little time is left for the thin build\. The job has run 15[67] of 200 minutes/);
+  const afterStop = run({ level: RUNNING + " && echo 4 || echo 1", fat: "sleep 300", jobMinutes: 156 });
   NodeAssert.equal(afterStop.status, 1, afterStop.out);
   NodeAssert.deepEqual(afterStop.calls, [FAT]);
   NodeAssert.match(afterStop.out, /::error::goat2-host was not built: memory pressure stayed critical/);
-  const early = run({ level: "echo 2", jobMinutes: 70 });
+  const early = run({ level: "echo 2", jobMinutes: 150 });
   NodeAssert.equal(early.status, 0, early.out);
   NodeAssert.deepEqual(early.calls, [THIN]);
   const unknown = run({ level: "echo 2", jobMinutes: "?" });
   NodeAssert.equal(unknown.status, 0, unknown.out);
   NodeAssert.deepEqual(unknown.calls, [THIN]);
   NodeAssert.match(unknown.out, /::warning::The start of this job is unknown/);
-  NodeAssert.equal(run({ jobMinutes: 97 }).host, "fat", "the check is only for the fallback");
+  NodeAssert.equal(run({ jobMinutes: 156 }).host, "fat", "the check is only for the fallback");
 });
 
 NodeTest.test("the gate before the first step only waits, and Nightly goes on when it does not help", { skip }, () => {
@@ -189,7 +189,7 @@ NodeTest.test("the gate before the first step only waits, and Nightly goes on wh
   NodeAssert.equal(eased.status, 0, eased.out);
   NodeAssert.match(eased.out, /memory pressure is normal after/);
   // Late in the job as well: only the thin build of the host needs the time that is left.
-  const nightly = run({ args: ["--gate-only"], level: "echo 2", jobMinutes: 119 });
+  const nightly = run({ args: ["--gate-only"], level: "echo 2", jobMinutes: 199 });
   NodeAssert.equal(nightly.status, 0, nightly.out);
   NodeAssert.deepEqual(nightly.calls, []);
   NodeAssert.match(nightly.out, /::warning::The first step starts although memory pressure did not become normal/);

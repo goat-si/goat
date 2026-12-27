@@ -36,7 +36,7 @@ POLL_SECONDS="${GOAT2_FAT_LTO_POLL_SECONDS:-5}"
 # with 4, 13.2 GB and 469 s with 2. The binary has the same size each time.
 FALLBACK_JOBS=4
 # timeout-minutes of desktop_mac in goat2-release.yml (build-mac-host.test.ts compares them).
-JOB_LIMIT_MINUTES=120
+JOB_LIMIT_MINUTES=200
 # What must be left of it to start the fallback: 10 for the build (255 s), 21 for dsymutil on a thin host (518 s) and 15 for
 # the rest of the job (12 to 14 in three nightlies). The release Mac took up to 2.4 times as long as the measuring Mac.
 FALLBACK_MINUTES=46

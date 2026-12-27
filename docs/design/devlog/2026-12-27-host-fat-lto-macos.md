@@ -181,7 +181,7 @@ Measured on the same Mac without the unwind flags, by giving the script a false 
 
 ## Time against the job limit
 
-The macOS job may take 120 minutes since #7548. The last six successful nightlies took 29 to 45 minutes. In three of them the release
+The macOS job may take 200 minutes with this change, and 120 before it (#7548). The last six successful nightlies took 29 to 45 minutes. In three of them the release
 Mac needed 23 to 26 minutes for the cargo step and 5.1 to 5.5 for the Pen node. This Mac took 11 and 2.4. Cache states are not known
 to be equal. The table multiplies this Mac's slowest times by 2.3, which is a cautious estimate and no measurement:
 
@@ -192,10 +192,11 @@ to be equal. The table multiplies this Mac's slowest times by 2.3, which is a ca
 | Fat LTO after the full wait of 10 minutes | up to about 96 | up to about 116 |
 | Full wait, fat step stopped at its end, thin fallback | does not apply | up to about 131 |
 
-- The fallback builds a thin host, so it needs the long `dsymutil`. It starts only when 46 of the 120 minutes are left: 10 for the thin
-  build, 21 for `dsymutil` (518 s times 2.4) and 15 for the rest of the job, which took 12 to 14 minutes. After minute 74 the build fails
-  and says so. The last case of the table is therefore a failed Nightly today.
-- Proposal: raise the job limit to 150 minutes. The last case then fits, and the fallback can start until minute 104.
+- The fallback builds a thin host, so it needs the long `dsymutil`. It starts only when 46 of the 200 minutes are left: 10 for the thin
+  build, 21 for `dsymutil` (518 s times 2.4) and 15 for the rest of the job, which took 12 to 14 minutes. After minute 154 the build
+  fails and says so.
+- With 120 minutes the last case of the table does not fit. The owner set the limit to 200 on 2026-12-27. That leaves room for a slow Mac.
+  The wait for memory and the 46 minutes stay the same.
 - The job start is the creation time of `_github_workflow` in the runner's temp folder. The runner empties that folder for each job, and the
   first step creates this one. The event file inside is written again in every step, so its own time is wrong for this.
 - The fat step has no time limit of its own. If the release Mac is slower than estimated, the job limit ends it.
@@ -206,7 +207,7 @@ to be equal. The table multiplies this Mac's slowest times by 2.3, which is a ca
 
 Stable stops with a message after 10 minutes of waiting. The owner has not confirmed this yet. The other choices:
 
-- Wait up to 30 minutes, then stop. With the estimate above that comes to about 116 of 120 minutes, which is too close.
+- Wait up to 30 minutes, then stop. With the estimate above that comes to about 116 minutes.
 - Fall back to thin like Nightly. `goat2-host` is then about 34 MB larger, and users get a form that no Nightly tested.
 
 In every case, look at the summary of the Nightly that Stable is cut from. If that one fell back to thin, a fat Stable is the
