@@ -25,7 +25,11 @@ import si.goat.mobile.features.threads.list.ThreadsViewModel
  * the counts of every group, an empty card_page, and group pages newest first.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiPaired: Boolean = false, private val sendsWholeList: Boolean = false) {
+internal class ZeroIdleHost(
+    private val scope: TestScope, private val isMacminiPaired: Boolean = false, private val sendsWholeList: Boolean = false,
+    /** It never answered. Otherwise the first connection has already ended with an empty list. */
+    private val isNew: Boolean = false,
+) {
     /** The cards by machine; null is the paired computer. It also relays the macmini, which reports its groups when it has none, too. */
     val cards = linkedMapOf<String?, LinkedHashMap<String, JSONObject>>(null to LinkedHashMap(), REMOTE to LinkedHashMap())
 
@@ -45,7 +49,7 @@ internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiP
     /** A computer without zero_idle_bootstrap/1 sends every card at once and counts nothing. */
     private val capabilities = JSONArray().apply { if (!sendsWholeList) put("zero_idle_bootstrap/1").put("fleet_thread_pages/1") }
 
-    val computer: Beta26Computer by lazy { Beta26Computer.start(scope, pairsMacmini = isMacminiPaired) { put("capabilities", capabilities) } }
+    val computer: Beta26Computer by lazy { Beta26Computer.start(scope, pairsMacmini = isMacminiPaired, saysHello = !isNew) { put("capabilities", capabilities) } }
     val runtime get() = computer.client.runtime
     val fill get() = runtime.threadFill.state.value
     fun subId(env: String = ENV) = runtime.rpcCoordinator.subscriptionIdForScope(env, "ws:cards:$env")

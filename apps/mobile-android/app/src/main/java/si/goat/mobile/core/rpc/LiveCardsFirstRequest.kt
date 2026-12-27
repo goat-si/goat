@@ -39,7 +39,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     /** The computers whose list has not come yet on this connection. Without it nobody knows whether there are threads. */
     private val unanswered = HashSet<String>()
 
-    /** Computers whose list came once, or did not come in time over a connection that held. Guarded by [unanswered]. */
+    /** Computers whose list came once. Giving up on one is no answer. Guarded by [unanswered]. */
     private val heard = HashSet<String>()
 
     /** A held request goes out, and a hub change asks again, one after the other. So the last request knows the current hub. */
@@ -136,7 +136,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun limitRosterWait(environmentId: String, socketId: String, isSent: Boolean) {
         fun giveUp() {
             rt.frames.botRoster.fail(environmentId, socketId)
-            if (socketOf(environmentId) == socketId) noteAnswer(environmentId, isHeard = true)
+            if (socketOf(environmentId) == socketId) noteAnswer(environmentId)
         }
         if (!isSent) giveUp() else rt.scope.launch { delay(ROSTER_WAIT_MS); giveUp() }
     }

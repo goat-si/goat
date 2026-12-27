@@ -363,6 +363,68 @@ class ThreadFillFaultsTest {
         }
     }
 
+    private fun ZeroIdleHost.namesThird() = computer.emit(
+        org.json.JSONObject().put("type", "fleet_summary").put(
+            "machines", org.json.JSONArray().put(org.json.JSONObject().put("nodeId", "third").put("name", "third").put("state", "online").put("path", "relay")),
+        ),
+    )
+
+    /** The saved list knows the linked machines. A new connection names only the paired computer at first. */
+    @Test
+    fun savedThreadsOfALinkedMachineStayWhileTheFleetIsNotKnown() = runTest(UnconfinedTestDispatcher()) {
+        for (sendsWholeList in listOf(true, false)) {
+            fun ZeroIdleHost.seed() { thread("here"); repeat(5) { thread("t$it", node = "third") } }
+            val before = ZeroIdleHost(this, sendsWholeList = sendsWholeList).apply { seed(); answer(); namesThird() }
+            val saved = before.computer.client.workspace.value
+            assertTrue(saved.hosts.any { it.id == "third" })
+            before.disconnect()
+            val host = ZeroIdleHost(this, sendsWholeList = sendsWholeList).apply { seed() }
+            val app = shown(host, MutableStateFlow<WorkspaceSnapshot?>(saved))
+            val sizes = watch(app)
+            assertEquals("whole=$sendsWholeList, connected", 6, app.workspace.value.threads.size)
+            host.answer()
+            host.namesThird()
+            advanceTimeBy(10_000)
+            assertEquals("whole=$sendsWholeList $sizes", List(sizes.size) { 6 }, sizes)
+        }
+    }
+
+    /** The connection holds, but the list does not come. */
+    @Test
+    fun savedThreadsStayWhenAComputerDoesNotAnswerInTime() = runTest(UnconfinedTestDispatcher()) {
+        for (sendsWholeList in listOf(true, false)) {
+            fun ZeroIdleHost.seed() { repeat(6) { thread("t$it") } }
+            val before = ZeroIdleHost(this, sendsWholeList = sendsWholeList).apply { seed(); answer() }
+            val saved = before.computer.client.workspace.value
+            before.disconnect()
+            val host = ZeroIdleHost(this, sendsWholeList = sendsWholeList, isNew = true).apply { seed(); cards.getValue(null) -= "t0" }
+            val app = shown(host, MutableStateFlow<WorkspaceSnapshot?>(saved))
+            advanceTimeBy(90_000)
+            assertEquals("whole=$sendsWholeList", 6, app.workspace.value.threads.size)
+            host.answer()
+            advanceTimeBy(10_000)
+            assertEquals("whole=$sendsWholeList, it answered at last", 5, app.workspace.value.threads.size)
+        }
+    }
+
+    /** One paired computer is off. The other one speaks for the machine it is linked to, also when that has no thread any more. */
+    @Test
+    fun theLastThreadOfALinkedMachineLeavesWhileAnotherComputerIsAway() = runTest(UnconfinedTestDispatcher()) {
+        for (sendsWholeList in listOf(true, false)) {
+            fun host() = ZeroIdleHost(this, isMacminiPaired = true, sendsWholeList).apply { thread("here"); cards["third"] = LinkedHashMap() }
+            val before = host().apply { thread("last", node = "third"); answer(); namesThird() }
+            val saved = before.computer.client.workspace.value
+            assertEquals(setOf("here", "last"), saved.threads.map { it.title }.toSet())
+            before.disconnect()
+            val host = host()
+            val app = shown(host, MutableStateFlow<WorkspaceSnapshot?>(saved))
+            host.namesThird()
+            host.answer()
+            advanceTimeBy(10_000)
+            assertEquals("whole=$sendsWholeList", setOf("here"), app.workspace.value.threads.map { it.title }.toSet())
+        }
+    }
+
     /** The app goes to the background after the saved list was read and before it is on the screen. */
     @Test
     fun theSavedListIsWholeInTheMomentItWasRead() = runTest(UnconfinedTestDispatcher()) {
