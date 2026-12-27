@@ -1,6 +1,7 @@
 //! thread.start: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::mcp::remote_dispatch::local_depth;
 
 impl McpSurface {
     /// The [McpHost::thread_start] effect.
@@ -424,9 +425,9 @@ impl McpSurface {
         let Some(parent_card) = self.store().card(&caller.thread_id) else {
             return internal("caller thread missing");
         };
-        if crate::mcp::remote_dispatch::local_depth::child_depth(self, &parent_card).is_none() {
-            return crate::mcp::remote_dispatch::local_depth::refusal();
-        }
+        let Some(depth) = local_depth::child_depth(self, &parent_card) else {
+            return local_depth::refusal();
+        };
         let parent_is_plan = self.is_thread_in_plan_mode(&parent_card.id);
         // A new child: an attachment that cannot be sent refuses the start before it is made.
         if let Some(Err(refusal)) = admitted.take_if(|a| a.is_err()) {
@@ -553,9 +554,16 @@ impl McpSurface {
             == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree))
         .then(|| (child_root.as_path(), child_worktree_strategy(Some(&parent))));
         let capability_fence = self.secrets_state().memory().send_fence_read().await;
+        // Detaching an idle worker promotes it to a user thread. Keep its
+        // creation depth even after its visible parent link is gone.
+        let child_id = child_id.unwrap_or_else(|| ThreadId::new(new_id("thr")));
+        let depth_reservation = match local_depth::reserve(self, &child_id, depth) {
+            Ok(guard) => guard,
+            Err(error) => return *error,
+        };
         let child = match crate::core::commands::create_thread_with_workspace_and_capabilities(
             self,
-            child_id,
+            Some(child_id),
             NewThread {
                 project_id: child_project,
                 kind: ThreadKind::Worker,
@@ -583,6 +591,7 @@ impl McpSurface {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
+        drop(depth_reservation);
         drop(capability_fence);
         if let Some(lane) = lane.as_mut() {
             lane.bind(&child.id);

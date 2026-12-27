@@ -360,3 +360,52 @@ async fn unlinked_launches_stay_independent_without_resetting_depth() {
     );
     assert_eq!(host.store().cards().len(), before);
 }
+
+#[tokio::test]
+async fn detached_workers_keep_their_depth_on_both_local_start_routes() {
+    use crate::mcp::remote_dispatch::{RemoteDispatchService, local_depth};
+    for via_task in [true, false] {
+        let (host, dir, _) = make_host_with(
+            |_| {},
+            FakeScript {
+                auto_finish: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let mut caller =
+            crate::core::bot_work_kind_tests::person_caller(&host, dir.path(), "root", false);
+        for _ in 1..=4 {
+            let mut args = launch("linked", dir.path(), None);
+            args.message = None;
+            let launched = host.mcp().thread_launch(&caller, args).await;
+            caller = active(&host, &started_card(&host, &launched).id, ThreadKind::User);
+        }
+        let result = if via_task {
+            let args =
+                serde_json::from_value(serde_json::json!({"task":"work","mode":"wait"})).unwrap();
+            host.mcp().task_create(&caller, args).await
+        } else {
+            let mut args = thread_start_input("work");
+            args.mode = Some(goat2_contracts::StartMode::Wait);
+            host.mcp().thread_start(&caller, args).await
+        };
+        let worker = started_card(&host, &result);
+        assert_eq!(worker.kind, ThreadKind::Worker);
+        let detached = host.detach_thread(&worker.id, None).await.unwrap();
+        assert_eq!(detached.kind, ThreadKind::User);
+        assert_eq!(local_depth::child_depth(&host, &detached), None);
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        assert_eq!(
+            reopened
+                .state
+                .lock()
+                .unwrap()
+                .persisted
+                .local_launch_depths
+                .get(worker.id.as_str()),
+            Some(&5)
+        );
+        host.shutdown().await;
+    }
+}

@@ -51,7 +51,7 @@ pub(crate) fn refusal() -> SurfaceResult {
 
 /// Reserve before the card becomes visible. A failed creation leaves at
 /// most a stale numeric entry, pruned with deleted cards on later launches.
-pub(super) struct Reservation<'a> {
+pub(crate) struct Reservation<'a> {
     host: &'a Host,
     id: ThreadId,
 }
@@ -72,7 +72,7 @@ impl Drop for Reservation<'_> {
     }
 }
 
-pub(super) fn reserve<'a>(
+pub(crate) fn reserve<'a>(
     host: &'a Host,
     id: &ThreadId,
     depth: u8,

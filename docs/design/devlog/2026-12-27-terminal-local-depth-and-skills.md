@@ -72,3 +72,11 @@ from reporting links. The dispatch ledger defaults old records to an empty map,
 prunes deleted cards while keeping in-flight reservations, and refuses new entries
 at 16,384 live records rather than dropping depth for a live thread. The in-flight
 set is process-local. The new round covers replay compatibility and pruning.
+
+Round two on dcac15777e8baf587ef601f9a1794806d717520d confirmed the previous
+repairs and found one more path. Detaching an idle worker promotes it to a user
+thread. The new regression observed the next depth reset to one. The other 870
+dispatch tests that ran passed. Local worker creation now reserves the same
+numeric depth before publishing its card. The regression covers both task
+entry points, detachment and reopening the persisted ledger. Two review rounds
+used. NOT RUN: a third review, per the repository limit.
