@@ -12,6 +12,8 @@ struct MainListGroups: Sendable {
     /// The reports that hold every group under no thread, with their keys.
     var topLevel: [MainListReport] = []
     var hasEveryRow = true
+    /// The machines whose threads come group by group.
+    var machines: Set<String> = []
 }
 
 /// Which groups one machine has now.
@@ -136,6 +138,22 @@ final class LiveMainListFills: @unchecked Sendable {
             isLoading: isLoading, hasFailed: states.contains { $0.state == .failed }, canLoadMore: isOpen && !isLoading && !isStale, isUsed: true
         )
     }
+
+    /// Every group with how far it was read, for the list by project.
+    func groupFills() -> MainListGroupFills {
+        let (groups, isUsed) = lock.withLock { (self.groups, !sockets.isEmpty) }
+        guard let planner, isUsed || !groups.fill.isEmpty else { return MainListGroupFills() }
+        let states = Dictionary(planner.groupStates().map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
+        return MainListGroupFills(
+            groups: groups.fill.compactMap { fill in
+                guard let row = groups.rows[fill.id], let state = states[fill.id] else { return nil }
+                return .init(id: fill.id, machineID: fill.machineId, row: row, state: state, isStale: fill.isStale)
+            },
+            machines: groups.machines, topLevel: Set(groups.topLevel.map(\.machineID)), isLoading: planner.status().isLoading
+        )
+    }
+
+    func loadMore(groups: [FfiFillGroupId]) { if !groups.isEmpty { planner?.loadMore(only: groups) } }
 
     /// The machines with groups that are not read to their end.
     func machinesToRead() -> [String] {

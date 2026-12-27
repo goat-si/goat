@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// A client that fills the main list in the background.
 protocol MainListFillClient: Sendable {
@@ -8,6 +11,10 @@ protocol MainListFillClient: Sendable {
     /// Beyond the limit of the background fill a person asks for the next threads.
     func loadMoreOfMainList(machineID: String?)
     func showBotThreadsInMainList(_ shows: Bool)
+    /// For the list by project: the groups of the main list, the projects of every computer, and the next threads of some groups.
+    func mainListGroupFills() -> MainListGroupFills
+    func projectSectionFacts() -> ProjectSectionFacts
+    func loadMoreOfMainList(groups: [FfiFillGroupId])
 }
 
 extension LiveGoatCoreClient: MainListFillClient {}
@@ -19,6 +26,7 @@ extension ThreadsViewModel {
         filling?.showBotThreadsInMainList(appPreferences.document.resolvedShowGoatBotThreads)
         let fill = filling?.mainListFill(machineID: selectedMachineID) ?? MainListFill()
         if fill != mainListFill { mainListFill = fill }
+        syncProjects(client: filling)
     }
 
     /// Show more, or Retry at the end of the list.

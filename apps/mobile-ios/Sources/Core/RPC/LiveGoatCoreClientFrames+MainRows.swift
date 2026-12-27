@@ -76,7 +76,7 @@ extension LiveGoatCoreClientFrames {
             let hostGroups = groupsAndJobs.mainGroups(environmentID: hostID), hasHello = fleetPages.hasNegotiatedHello(for: hostID)
             // One that went away keeps its last counts, so the list knows that it may miss some.
             guard fleetPages.supportsZeroIdle(for: hostID) || (!hasHello && !hostGroups.isEmpty) else {
-                if connected.contains(hostID), !hasHello { result.hasEveryRow = false }
+                if connected.contains(hostID), !hasHello { needed.insert(hostID) }
                 continue
             }
             needed.insert(hostID)
@@ -107,6 +107,7 @@ extension LiveGoatCoreClientFrames {
                 ))
             }
         }
+        result.machines = needed
         result.hasEveryRow = result.hasEveryRow && needed.isSubset(of: result.whole)
         return result
     }

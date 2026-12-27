@@ -102,6 +102,7 @@ extension LiveGoatCoreClientFrames {
         summary.lastActivityAt = silent || Self.cleanStr(obj["lastActivityAt"]) == nil ? nil : updatedAt
         summary.cardUpdatedAt = Self.parseRFC3339Ms(obj["updatedAt"] as? String).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         summary.createdAt = createdAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
+        summary.place = ThreadPlace(card: obj)
         summary.codexSessionID = CodexThreadLink.sessionID(ofEngine: obj["engineRef"] as? [String: Any])
         summary.worksInWorktree = Self.cleanStr(wsObj?["worktreePath"]) != nil || (Self.cleanStr(wsObj?["mode"]).map { $0 != "local" } ?? false)
         summary.isBusyOnHost = openAsks > 0 || Self.cleanStr(obj["activeRunId"]) != nil

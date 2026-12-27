@@ -229,7 +229,7 @@ public struct ThreadsTabView: View {
             onToggleTerminals: { viewModel.toggleTerminals() },
             onSelectProject: { viewModel.selectProject($0) },
             onReset: { viewModel.resetFilters() },
-            sort: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute) ? nil : $viewModel.sort
+            sort: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute) ? nil : $viewModel.sort, byProject: Binding($viewModel.byProject)
         )
     }
 
@@ -325,7 +325,8 @@ public struct ThreadsTabView: View {
                     ThreadsGroupsMountHostView(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, onOpenThread: { open($0) })
                         .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     ForEach(displayItems) { item in
-                        displayItemView(item, dividedRows: dividedRows, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines)
+                        displayItemView(item, dividedRows: dividedRows, resolvedThreads: resolvedThreads, resolvedMachines: resolvedMachines,
+                                        closedProjects: layout.projects?.closedKeys ?? [])
                             .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                     if displayItems.isEmpty, let empty = listEmpty(resolvedMachines: resolvedMachines, projectOptions: projectOptions) {
@@ -424,7 +425,8 @@ public struct ThreadsTabView: View {
         _ item: ThreadsListDisplayItem,
         dividedRows: Set<String>,
         resolvedThreads: [ThreadSummary],
-        resolvedMachines: [MachineSummary]
+        resolvedMachines: [MachineSummary],
+        closedProjects: Set<String>
     ) -> some View {
         switch item {
         case .pinnedHeader:
@@ -440,7 +442,7 @@ public struct ThreadsTabView: View {
                 onClearRead: {
                     Task { await viewModel.clearReadThreads(threads: resolvedThreads, client: workspace.client, refresh: refreshAll) }
                 },
-                sort: $viewModel.sort
+                sort: $viewModel.sort, byProject: Binding($viewModel.byProject)
             )
         case .threadsDivider:
             ThreadListSectionLabel(label: GoatL10n.string(.threadsTitle, locale: effectiveLocale))
@@ -475,6 +477,13 @@ public struct ThreadsTabView: View {
             ThreadListShelfHeader(shelf: shelf, count: count, isAtLeast: shelf == .settled && !viewModel.mainListFill.isComplete, expanded: expanded) {
                 viewModel.toggleShelf(shelf)
             }
+        case .projectHeader(let header):
+            ThreadProjectHeader(header: header) {
+                viewModel.toggleProject(header, closedKeys: closedProjects, client: workspace.client)
+            }
+        case .projectMore(let more):
+            ThreadListPagingRow(paging: more.paging, onMore: { viewModel.showMore(of: more, client: workspace.client) },
+                                onLess: { viewModel.showLess(of: more) })
         case .row(let row):
             rowView(row, showsMachineLabel: resolvedMachines.count > 1, divided: dividedRows.contains(row.id))
         case .launchGroup(let group):
@@ -635,6 +644,8 @@ private struct ThreadsLiveObservers: ViewModifier {
             .onChange(of: isTabActive, initial: true) { _, active in
                 viewModel.setTabActive(active)
             }
+            .onChange(of: layout.projects?.closedKeys) { _, keys in viewModel.noteClosedProjects(keys) }
+            .onChange(of: viewModel.byProject) { _, _ in viewModel.syncMainListFill(client: workspace.client) }
             .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
             .onChange(
                 of: isTabActive

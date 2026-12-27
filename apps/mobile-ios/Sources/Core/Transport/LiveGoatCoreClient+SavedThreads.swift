@@ -14,6 +14,7 @@ extension NativeShellCardRecord {
         guard let card else { return }
         fold = LiveThreadCardFoldMetadata.parse(from: card) { $0 }
         externalJobID = LiveHostCatalogStore.nonEmpty(card["externalJobId"])
+        place = ThreadPlace(card: card)
     }
 }
 

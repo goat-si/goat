@@ -40,6 +40,14 @@ extension LiveGoatCoreClient {
         notifyWorkspaceChanged()
     }
 
+    func loadMoreOfMainList(groups: [FfiFillGroupId]) {
+        frames.mainListFills.loadMore(groups: groups)
+        continueMainListFill()
+        notifyWorkspaceChanged()
+    }
+
+    func mainListGroupFills() -> MainListGroupFills { frames.mainListFills.groupFills() }
+
     func mainListFill(machineID: String?) -> MainListFill { frames.mainListFills.state(machineID: machineID) }
 
     func showBotThreadsInMainList(_ shows: Bool) {

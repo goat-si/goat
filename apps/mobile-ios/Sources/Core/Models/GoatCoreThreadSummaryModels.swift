@@ -63,6 +63,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public var cardUpdatedAt: Date?
     /// The thread it belongs under is archived or deleted, so it has a row of its own. A delegated task has none, as on the web.
     public var isOwnerGone = false
+    /// Where it works. Nil when its card is not here.
+    public var place: ThreadPlace?
     /// RN `threadLastPromptAt`: `max(createdAt, latestUserAuthoredMessageAt ?? latestUserMessageAt)` used
     /// by `sortByRankThenPrompt` so streaming `updatedAt` churn never reorders Priority rows. Nil when unknown.
     public let lastPromptAt: Date?
@@ -388,7 +390,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             cardSequence: cardSequence
         )
         (copy.lastActivityAt, copy.createdAt, copy.cardUpdatedAt, copy.isOwnerGone) = (lastActivityAt, createdAt, cardUpdatedAt, isOwnerGone)
-        (copy.codexSessionID, copy.worksInWorktree, copy.isBusyOnHost) = (codexSessionID, worksInWorktree, isBusyOnHost)
+        (copy.codexSessionID, copy.worksInWorktree, copy.isBusyOnHost, copy.place) = (codexSessionID, worksInWorktree, isBusyOnHost, place)
         return copy
     }
 

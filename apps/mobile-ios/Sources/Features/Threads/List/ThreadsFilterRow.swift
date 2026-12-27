@@ -20,7 +20,7 @@ struct ThreadsFilterRow: View {
     let onSelectProject: (String?) -> Void
     let onReset: () -> Void
     /// Nil while terminals are listed, which have an order of their own.
-    var sort: Binding<ThreadListSort>?
+    var sort: Binding<ThreadListSort>?, byProject: Binding<Bool>?
     @State private var projectSheetOpen = false
 
     /// RN `PROJECT_PICKER_SHEET_THRESHOLD`.
@@ -29,7 +29,7 @@ struct ThreadsFilterRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             chips
-            if let sort { ThreadListOrganizeButton(sort: sort).padding(.trailing, 8) }
+            if let sort { ThreadListOrganizeButton(sort: sort, byProject: byProject).padding(.trailing, 8) }
         }
         .fixedSize(horizontal: false, vertical: true)
         .sheet(isPresented: $projectSheetOpen) {

@@ -305,6 +305,16 @@ public enum ThreadListPartition {
             if counts.total > 0 { items.append(.launchGroup(ThreadListLaunchGroupModel(thread: thread, counts: counts))) }
         }
 
+        let quietIDs = Set(settled.map(\.id))
+        let projects = input.projectView.flatMap { view in
+            projectBlocks(input, view: view, threads: (orderedPriority + active + working + settled).map { thread in
+                projectThread(
+                    thread, life: lifecycle.lifecycle(for: thread.id), lift: effectiveLift(for: thread.id), isQuiet: quietIDs.contains(thread.id),
+                    canSettle: lifecycle.capabilities(forMachine: thread.machineID).contains(.settlement)
+                )
+            }, pinned: pinned, snoozed: orderedSnoozed, selectedRootID: selectedRootID)
+        }
+
         var items: [ThreadListItem] = []
         if !pinned.isEmpty {
             items.append(.pinnedHeader(count: pinned.count))
@@ -316,14 +326,21 @@ public enum ThreadListPartition {
                 )
             }
         }
-        if !windowPriority.isEmpty {
+        for block in projects?.blocks ?? [] {
+            items.append(.projectHeader(block.header))
+            for row in block.rows {
+                appendRow(row.thread, variant: row.isBusy || row.counts.unread > 0 ? .card : .slim, snoozed: false, pinned: false, into: &items)
+            }
+            if let more = block.more { items.append(.projectMore(more)) }
+        }
+        if projects == nil, !windowPriority.isEmpty {
             items.append(.priorityHeader(count: windowPriority.count))
             for thread in windowPriority {
                 appendRow(thread, variant: .card, snoozed: false, pinned: false, into: &items)
             }
         }
         var activeItems: [ThreadListItem] = []
-        for (index, thread) in windowActive.enumerated() {
+        for (index, thread) in (projects == nil ? windowActive : []).enumerated() {
             appendRow(
                 thread, variant: .card, snoozed: false, pinned: false,
                 moveIndex: index, moveCount: windowActive.count, into: &activeItems
@@ -334,14 +351,14 @@ public enum ThreadListPartition {
             items.append(.threadsDivider)
         }
         items += activeItems
-        if !working.isEmpty {
+        if projects == nil, !working.isEmpty {
             items.append(.shelfHeader(.working, count: working.count, expanded: prefs.workingShelfExpanded))
             for thread in visibleWorking {
                 appendRow(thread, variant: .card, snoozed: false, pinned: false, into: &items)
             }
         }
         let hiddenSettled = max(0, settled.count - pagedSettled.count)
-        if !settled.isEmpty {
+        if projects == nil, !settled.isEmpty {
             items.append(.shelfHeader(.settled, count: settled.count, expanded: prefs.settledShelfExpanded))
             for thread in visibleSettled {
                 appendRow(thread, variant: .slim, snoozed: false, pinned: false, into: &items)
@@ -365,7 +382,7 @@ public enum ThreadListPartition {
         }
         var layout = ThreadListLayout(
             items: items,
-            priorityThreadIDs: windowPriority.map(\.id),
+            priorityThreadIDs: projects == nil ? windowPriority.map(\.id) : [],
             workingCount: working.count,
             snoozedCount: orderedSnoozed.count,
             settledCount: settled.count,
@@ -380,6 +397,7 @@ public enum ThreadListPartition {
             let groups = unreadGroups(under: thread, fold: fold)
             if !groups.isEmpty { layout.unreadGroupsByRowID[thread.id] = groups }
         }
+        layout.projects = projects?.state
         return layout
     }
 

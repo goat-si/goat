@@ -632,6 +632,9 @@ extension ThreadsViewModel {
         let failed = !pageIsStale && pager.failed
         let unloaded = pageIsStale ? 0 : pager.unloadedCount
         let unknownMore = !pageIsStale && pager.hasUnknownMore
+        if let projects = layout.projects {
+            return pagingBelowProjects(projects, unloaded: unloaded, hasUnknownMore: unknownMore, isLoading: pageLoading, hasFailed: failed)
+        }
         let canPage = expanded || layout.idleCount > 0 || layout.settledCount == 0 || unloaded > 0 || unknownMore
         let hidden = layout.hiddenIdleCount + (expanded ? layout.hiddenSettledCount : 0) + unloaded
         // What is here comes first. The rest of the main list is still on its way, did not come, or waits for a tap.

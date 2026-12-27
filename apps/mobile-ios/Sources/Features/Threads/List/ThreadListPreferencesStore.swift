@@ -20,6 +20,9 @@ public struct ThreadListPreferences: Codable, Equatable, Sendable {
     public var threadListWorkingShelfExpanded: Bool?
     /// Nil is Last activity.
     public var threadListSort: ThreadListSort?
+    /// The list by project, and the projects that are closed in it. Nil until one was.
+    public var threadListByProject: Bool?
+    public var threadListClosedProjects: Set<String>?
     /// Settings › Thread behavior owns this toggle; the list only reads it (default on).
     public var workingShelfEnabled: Bool?
     public init() {}
@@ -71,6 +74,24 @@ public final class ThreadListPreferencesStore {
         set {
             guard newValue != sort else { return }
             preferences.threadListSort = newValue
+            save()
+        }
+    }
+
+    var byProject: Bool {
+        get { preferences.threadListByProject == true }
+        set {
+            guard newValue != byProject else { return }
+            preferences.threadListByProject = newValue
+            save()
+        }
+    }
+
+    var closedProjects: Set<String>? {
+        get { preferences.threadListClosedProjects }
+        set {
+            guard newValue != closedProjects else { return }
+            preferences.threadListClosedProjects = newValue
             save()
         }
     }

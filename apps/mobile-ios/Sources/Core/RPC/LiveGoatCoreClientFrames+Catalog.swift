@@ -253,7 +253,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let repoID = Self.nonEmpty((repoObj?["origin"] as? [String: Any])?["canonicalKey"])
                 ?? Self.nonEmpty(repoObj?["canonicalKey"]) ?? Self.nonEmpty(obj["repositoryIdentity"])
             let isScratch = (obj["isScratch"] as? Bool) ?? (id == newTaskNoProjectStartLocationID)
-            return LiveProjectDetail(
+            var detail = LiveProjectDetail(
                 id: id, environmentID: environmentID, title: title, workspaceRoot: wsRoot, repositoryIdentity: repoID,
                 isPinned: Self.nonEmpty(obj["pinnedAt"]) != nil, isArchived: Self.nonEmpty(obj["archivedAt"]) != nil,
                 isScratch: isScratch, isGitRepository: (obj["isGitRepository"] as? Bool) ?? !isScratch,
@@ -262,6 +262,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 submoduleMode: .inherit, hasCustomTitle: (obj["hasCustomTitle"] as? Bool) ?? false,
                 repositoryActionsEnabled: obj["repositoryActionsEnabled"] as? Bool
             )
+            detail.sectionCard = ProjectSectionCard(project: obj)
+            return detail
         }
         return lock.withLock {
             let changed = projectsByEnv[environmentID] != details
@@ -293,6 +295,11 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 hasCustomTitle: title != nil ? true : ex.hasCustomTitle,
                 repositoryActionsEnabled: repositoryActionsEnabled ?? ex.repositoryActionsEnabled
             )
+            list[idx].sectionCard = ex.sectionCard
+            if let title {
+                list[idx].sectionCard?.title = title
+                list[idx].sectionCard?.hasCustomTitle = true
+            }
             projectsByEnv[environmentID] = list
         }
     }
