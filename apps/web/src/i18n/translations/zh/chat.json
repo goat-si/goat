@@ -201,6 +201,7 @@
   "chat.threadNotFound": "响应的设备上没有此线程",
   "chat.tokenTransitionOne": "{before} → {after} 个 token",
   "chat.tokenTransitionOther": "{before} → {after} 个 token",
+  "chat.valueDisplayTruncated": "正在显示末尾（共 {size} 字节）。开头部分已隐藏；使用复制按钮可复制全部内容。",
   "chat.videoLoadFailed": "无法加载视频。",
   "chat.videoUnavailable": "视频不可用",
   "chat.viewCitation": "查看引用的助手文本：{label}",

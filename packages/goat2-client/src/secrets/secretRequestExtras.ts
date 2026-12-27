@@ -3,8 +3,6 @@
  * does not understand must never look safer than it is.
  */
 
-export type VaultChoiceProvider = "local_vault" | "1password";
-
 export interface SecretVaultChoice {
   readonly id: string;
   readonly name: string;

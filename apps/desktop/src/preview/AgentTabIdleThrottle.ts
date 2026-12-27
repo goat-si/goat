@@ -22,6 +22,7 @@ export function createAgentTabIdleThrottle(deps: AgentTabIdleThrottleDeps) {
     return guest?.isDestroyed() === false ? guest : null;
   };
   const timers = new Map<string, unknown>();
+  const guests = new Map<string, number>();
   const resting = new Set<string>();
   const active = new Set<string>();
   const throttle = (tabId: string, on: boolean): void => {
@@ -57,8 +58,16 @@ export function createAgentTabIdleThrottle(deps: AgentTabIdleThrottleDeps) {
     },
     /** The agent read the tab, or a paired person acts on it: neither is a step. */
     touch,
-    /** The tab has a new guest, which starts unthrottled. */
-    guestRegistered(tabId: string): void {
+    /**
+     * The tab's page is ready. A new guest starts unthrottled. The guest it already had only loaded a page: a page that
+     * reloads itself is not use, and the agent's own navigation is a step. That load lifted the throttle, so it goes back.
+     */
+    guestRegistered(tabId: string, webContentsId: number): void {
+      if (guests.get(tabId) === webContentsId) {
+        if (resting.has(tabId)) throttle(tabId, true);
+        return;
+      }
+      guests.set(tabId, webContentsId);
       resting.delete(tabId);
       touch(tabId);
     },
@@ -69,6 +78,7 @@ export function createAgentTabIdleThrottle(deps: AgentTabIdleThrottleDeps) {
       disarm(tabId);
       active.delete(tabId);
       resting.delete(tabId);
+      guests.delete(tabId);
     },
   };
 }

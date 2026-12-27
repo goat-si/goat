@@ -51,7 +51,7 @@ describe("web entry chunk isolation", () => {
 
   it("walks the real graph (sanity: HostClient, the shell seam and the right panel controls are in the entry)", () => {
     const files = [...graph.keys()].map((file) => file.slice(src.length + 1));
-    expect(files).toContain("host/client/hostClient.ts");
+    expect(files).toContain("host/client.ts");
     expect(files).toContain("surfaces.shell.ts");
     expect(files).toContain("rightPanel/rightPanelControls.ts");
     expect(graph.size).toBeGreaterThan(500);
@@ -66,6 +66,9 @@ describe("web entry chunk isolation", () => {
 
   it.each([
     ["app/Workspace.tsx", "bot-home/SplitThreadDialog.tsx"],
+    ["app/BotChat.tsx", "bot-home/ProactiveBriefingCard.tsx"],
+    ["app/BotChat.tsx", "composer/ComposerSecretTray.tsx"],
+    ["app/BotChat.tsx", "lib/imageCompression.ts"],
     ["components/files/BrowserDocumentFrame.tsx", "components/chat/LiveVisualFrame.tsx"],
     ["components/chat/HtmlRenderFrame.tsx", "components/chat/HtmlRenderDialog.tsx"],
     ["components/chat/LiveVisualFrame.tsx", "components/chat/LiveVisualFullscreenDialog.tsx"],

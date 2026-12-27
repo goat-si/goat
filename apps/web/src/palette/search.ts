@@ -67,22 +67,6 @@ export type HostThreadSearcher = (
   signal?: AbortSignal,
 ) => Promise<PaletteThreadSearchResult>;
 
-export interface MergedThreadHit {
-  readonly threadId: string;
-  readonly title: string;
-  readonly projectName: string | null;
-  readonly status: string;
-  readonly statusLabel: string;
-  readonly updatedAt: string;
-  readonly archived: boolean;
-  readonly kind: "bot" | "user";
-  readonly botId: string | null;
-  readonly source: "local" | "title" | "user_message" | "assistant_message" | string;
-  readonly snippet: string | null;
-  readonly messageId: string | null;
-  readonly score: number;
-}
-
 const NOOP = () => {};
 const EMPTY_UNAVAILABLE_HOSTS: ReadonlyArray<PaletteUnavailableSearchHost> = [];
 
@@ -125,95 +109,6 @@ function isRelatedSearchQuery(previous: string | null, next: string): boolean {
     nextFold.length > 0 &&
     (nextFold.startsWith(prevFold) || prevFold.startsWith(nextFold))
   );
-}
-
-const STATUS_LABELS: Readonly<Record<string, string>> = {
-  running: "Running",
-  queued: "Queued",
-  needs_approval: "Needs approval",
-  needs_input: "Needs input",
-  idle: "Idle",
-  failed: "Failed",
-  interrupted: "Interrupted",
-  completed: "Completed",
-  stopped: "Stopped",
-};
-
-/** Lowercases, strips diacritics, and normalizes whitespace for forgiving search matching. */
-export function normalizeSearchText(input: string): string {
-  return input
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function isWordBoundary(text: string, index: number): boolean {
-  if (index <= 0) return true;
-  const prev = text.charCodeAt(index - 1);
-  // Space, punctuation, hyphen, underscore, slash, dot.
-  return (
-    prev === 32 ||
-    prev === 45 ||
-    prev === 95 ||
-    prev === 47 ||
-    prev === 92 ||
-    prev === 46 ||
-    prev === 58
-  );
-}
-
-/** Scores a single normalized token against a normalized haystack; null means no match. */
-function scoreToken(token: string, haystack: string): number | null {
-  if (!token) return 0;
-  if (!haystack) return null;
-  if (haystack === token) return 1000;
-  if (haystack.startsWith(token)) return 420 - Math.min(haystack.length - token.length, 60);
-
-  const idx = haystack.indexOf(token);
-  if (idx !== -1) {
-    const boundaryBonus = isWordBoundary(haystack, idx) ? 120 : 0;
-    return 180 + boundaryBonus - Math.min(idx, 80);
-  }
-
-  // Ordered subsequence fuzzy match (e.g. "appst" -> "appearance settings").
-  let ti = 0;
-  let firstMatch = -1;
-  let lastMatch = -1;
-  let boundaryHits = 0;
-  for (let hi = 0; hi < haystack.length && ti < token.length; hi++) {
-    if (haystack[hi] === token[ti]) {
-      if (firstMatch === -1) firstMatch = hi;
-      lastMatch = hi;
-      if (isWordBoundary(haystack, hi)) boundaryHits++;
-      ti++;
-    }
-  }
-  if (ti < token.length) return null;
-  const span = Math.max(1, lastMatch - firstMatch + 1);
-  const density = token.length / span;
-  return Math.round(50 + density * 60 + boundaryHits * 15 - Math.min(firstMatch, 30));
-}
-
-/** Multi-token fuzzy score against a single candidate string. Returns null if any token misses. */
-export function fuzzyScore(query: string, candidate: string): number | null {
-  const normQuery = normalizeSearchText(query);
-  if (!normQuery) return 0;
-  const normCandidate = normalizeSearchText(candidate);
-  if (!normCandidate) return null;
-
-  const fullScore = scoreToken(normQuery, normCandidate);
-  if (fullScore !== null && !normQuery.includes(" ")) return fullScore;
-
-  const tokens = normQuery.split(" ");
-  let total = 0;
-  for (const token of tokens) {
-    const s = scoreToken(token, normCandidate);
-    if (s === null) return null;
-    total += s;
-  }
-  return fullScore !== null ? Math.max(fullScore + 40, total) : total;
 }
 
 const hostSearcherCache = new WeakMap<

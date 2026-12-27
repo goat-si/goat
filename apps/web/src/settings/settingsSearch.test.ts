@@ -11,7 +11,6 @@ import {
   OTHER_SETTINGS_SEARCH_ENTRIES,
   SETTINGS_SEARCH_ENTRIES,
   isSettingsSearchEntryVisible,
-  matchSettingsSectionPaths,
   normalizeSettingsQuery,
   searchGeneralPageAndOtherSettings,
   searchSettingsEntries,
@@ -52,7 +51,6 @@ describe("settingsSearch", () => {
       onThisPage: [],
       otherPages: [],
     });
-    expect(matchSettingsSectionPaths("")).toEqual(new Set());
   });
 
   it("ranks exact title matches ahead of prefix, substring, and keyword matches", () => {
@@ -130,18 +128,6 @@ describe("settingsSearch", () => {
         (entry) => entry.id === "general-open-at-login" && entry.targetId === "open-at-login",
       ),
     ).toBe(true);
-  });
-
-  it("maps keyword queries to matching Settings page paths for navigation filtering", () => {
-    expect(matchSettingsSectionPaths("theme", { isMac: false }).has("/settings/appearance")).toBe(true);
-    expect(matchSettingsSectionPaths("updates", { isMac: false }).has("/settings/about")).toBe(true);
-    expect(matchSettingsSectionPaths("mcp", { isMac: false }).has("/settings/integrations")).toBe(true);
-    expect(matchSettingsSectionPaths("whitespace", { isMac: false }).has("/settings/general")).toBe(true);
-    expect(matchSettingsSectionPaths("telemetry", { isMac: false }).has("/settings/developer")).toBe(true);
-    expect(matchSettingsSectionPaths("secrets", { isMac: false }).has("/settings/secrets")).toBe(true);
-    expect(matchSettingsSectionPaths("vault", { isMac: false }).has("/settings/secrets")).toBe(true);
-    expect(matchSettingsSectionPaths("routines", { isMac: false }).has("/settings/routines")).toBe(true);
-    expect(matchSettingsSectionPaths("cron", { isMac: false }).has("/settings/routines")).toBe(true);
   });
 
   it("matches bilingual Korean and English synonyms across control surfaces, vault, models, memory, and notifications", () => {

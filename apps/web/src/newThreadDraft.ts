@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 import type { MachineRef, Project as WireProject, ServerProviderEntry, WorkspaceStrategy } from "@goat2/contracts-rs";
-import { isAbsolutePath } from "@goat2/shared/path";
+import { isAbsolutePath } from "@goat2/client/path";
 import { readFolderWorkspace, workspaceFolderKey, type FolderWorkspace } from "./folderWorkspaces";
 import { isHostedWeb } from "./hosted/hostedHttp";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";

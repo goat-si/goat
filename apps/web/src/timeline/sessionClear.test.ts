@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isStandaloneClearCommand } from "../composer-logic.ts";
+import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
 import { buildSlashMenuItems } from "../composer/composerSkillSlashSources.ts";
 import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import type { LogLine } from "../host/wire.ts";

@@ -10,16 +10,15 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
-  type ProviderInstanceId,
   type ProviderInstanceMutation,
   ServerSettings,
   type ServerSettingsPatch,
   type UnifiedSettings,
 } from "@goat2/contracts";
-import { resolveModelPreferences } from "@goat2/shared/serverSettings";
+import { resolveModelPreferences } from "@goat2/client/runtime/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Struct from "effect/Struct";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult } from "effect/reactivity";
 import { use, useRef, useSyncExternalStore } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 
@@ -173,8 +172,6 @@ export function useMergedSettings<T = UnifiedSettings>(
   });
 }
 
-const noEnvironmentSettingsAtom = Atom.make<ServerSettings | null>(null);
-
 export function useEnvironmentSettings<T = UnifiedSettings>(
   environmentId: EnvironmentId,
   selector?: (settings: UnifiedSettings) => T,
@@ -188,14 +185,6 @@ export function usePrimarySettings<T = UnifiedSettings>(
   selector?: (settings: UnifiedSettings) => T,
 ): T {
   return useEnvironmentSettings(GOAT2_ENVIRONMENT_ID, selector);
-}
-
-export function useEnvironmentModelPreferences(environmentId: EnvironmentId | null) {
-  const settings = useAtomValue(
-    environmentId ? serverEnvironment.settingsValueAtom(environmentId) : noEnvironmentSettingsAtom,
-  );
-  const legacy = useClientSettings((s) => ({ favorites: s.favorites, providerModelPreferences: s.providerModelPreferences }));
-  return resolveModelPreferences(settings ?? DEFAULT_SERVER_SETTINGS, legacy);
 }
 
 function useSaveServerSettings() {
@@ -218,34 +207,6 @@ function useSaveServerSettings() {
     }
     return result;
   };
-}
-
-export function useUpdateEnvironmentModelPreferences(environmentId: EnvironmentId | null) {
-  const save = useSaveServerSettings();
-  return async (patch: ServerSettingsPatch) => {
-    if (!environmentId) return;
-    return save(environmentId, { patch });
-  };
-}
-
-/** v1 useToggleEnvironmentModelFavorite (useSettings.ts:620-682) without the pending-reply bookkeeping. */
-export function useToggleEnvironmentModelFavorite(environmentId: EnvironmentId | null) {
-  const registry = use(RegistryContext);
-  const save = useUpdateEnvironmentModelPreferences(environmentId);
-  return async (provider: ProviderInstanceId, model: string) => {
-    if (!environmentId) return;
-    const settings = registry.get(serverEnvironment.settingsValueAtom(environmentId));
-    if (!settings) return;
-    const favorites = resolveModelPreferences(settings, getClientSettings()).favorites;
-    const favorite = !favorites.some((entry) => entry.provider === provider && entry.model === model);
-    await save({ setModelFavorites: [{ provider, model, favorite }] } as ServerSettingsPatch);
-  };
-}
-
-export function usePersistEnvironmentProviderInstanceMutation(environmentId: EnvironmentId) {
-  const save = useSaveServerSettings();
-  return (providerInstanceMutation: ProviderInstanceMutation, patch: ServerSettingsPatch = {}) =>
-    save(environmentId, { patch, providerInstanceMutation });
 }
 
 export function usePrimarySettingsAvailable(): boolean {

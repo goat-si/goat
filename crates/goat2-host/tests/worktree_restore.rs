@@ -213,6 +213,8 @@ async fn start_with_strategy(
             .is_some_and(|w| w.preparation == Some(WorktreePreparation::Ready))
             && c.active_run_id.is_none()
             && c.latest_run_completed_at.is_some()
+            // The log ends the run before the host clears its busy flag, which refuses a restore.
+            && !host.card_runtime_busy(c)
     })
     .await;
     let wt = PathBuf::from(card.workspace.unwrap().worktree_path.unwrap());
@@ -686,6 +688,10 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             keep_awake_while_agents_work: None,
             keep_awake_display: None,
             artifact_storage_limit_gib: None,
+            project_server_idle_minutes: None,
+            project_server_max_per_project: None,
+            project_server_max_global: None,
+            project_server_memory_cap_mib: None,
             hub_standby_replication: None,
             hub_standby_machines: None,
             lan_connections: None,
@@ -999,6 +1005,10 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             keep_awake_while_agents_work: None,
             keep_awake_display: None,
             artifact_storage_limit_gib: None,
+            project_server_idle_minutes: None,
+            project_server_max_per_project: None,
+            project_server_max_global: None,
+            project_server_memory_cap_mib: None,
             hub_standby_replication: None,
             hub_standby_machines: None,
             lan_connections: None,

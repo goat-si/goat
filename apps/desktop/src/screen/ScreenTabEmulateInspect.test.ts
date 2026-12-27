@@ -165,6 +165,9 @@ function harness(failFirstEnable = false) {
   let dialogOpen = false;
   let incidental = false;
   let cdpAvailable = true;
+  let zoom = 1;
+  let failing: string | undefined;
+  let holding: { readonly method: string; readonly until: Promise<void> } | undefined;
   const setState = (id: string, state: DesktopPreviewTabState) => {
     states.set(id, state);
     for (const l of [...subs]) l(id, state);
@@ -176,6 +179,8 @@ function harness(failFirstEnable = false) {
     send: async (method: string, params: Record<string, unknown>) => {
       if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
       sent.push({ method, params });
+      if (method === failing) { failing = undefined; throw new Error("interrupted"); }
+      if (method === holding?.method) { const { until } = holding; holding = undefined; await until; }
       if (failFirstEnable && method === "Emulation.setScriptExecutionDisabled" && params["value"] === false) {
         failFirstEnable = false;
         throw new Error("re-enable interrupted");
@@ -210,6 +215,7 @@ function harness(failFirstEnable = false) {
       hasOpenDialog: () => dialogOpen,
       isIncidentalHumanInput: () => incidental,
       fillSecretField: async () => "ok",
+      zoomControl: () => ({ getZoomFactor: () => zoom, setZoomFactor: (factor) => { zoom = factor; } }),
     },
   });
   return {
@@ -217,10 +223,20 @@ function harness(failFirstEnable = false) {
     sent,
     states,
     setState,
+    zoom: () => zoom,
+    setZoom: (factor: number) => { zoom = factor; },
     emit: (method: string, params: unknown) => { for (const l of [...listeners]) l(method, params); },
     setDialog: (open: boolean) => { dialogOpen = open; },
     setIncidental: (value: boolean) => { incidental = value; },
     setCdp: (available: boolean) => { cdpAvailable = available; },
+    /** The next command of this name fails. */
+    failNext: (method: string) => { failing = method; },
+    /** The next command of this name is answered only once the returned function is called. */
+    holdNext: (method: string): (() => void) => {
+      let release = (): void => undefined;
+      holding = { method, until: new Promise((resolve) => { release = resolve; }) };
+      return release;
+    },
   };
 }
 
@@ -378,6 +394,90 @@ test("a reset during a JS dialog is accepted as pending and lands when the dialo
   await waitUntil(() => h.sent.length >= 1, "the retried clear");
   assert.deepEqual(h.sent, [{ method: "Emulation.setEmulatedMedia", params: { media: "", features: [{ name: "prefers-color-scheme", value: "light" }] } }]);
   assert.deepEqual(mediaFeaturesFor(91, "light"), [{ name: "prefers-color-scheme", value: "light" }]);
+});
+
+test("a reset puts back the page zoom a viewport emulation set to 1", async () => {
+  const h = harness();
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  const tabRef = (opened as { tabRef?: unknown }).tabRef;
+  const emulate = (n: number, emulation: Record<string, unknown>) => serveRequest(h.port, reqId(n), { op: "emulate", tabRef, emulation }, 60_000, () => 0);
+  h.setZoom(1.25);
+  await emulate(2, { colorScheme: "dark" });
+  assert.equal(h.zoom(), 1.25, "only a viewport needs a zoom of 1");
+  await emulate(3, { viewport: { width: 390, height: 844 } });
+  await emulate(4, { viewport: { width: 800, height: 600 } });
+  assert.equal(h.zoom(), 1);
+  await emulate(5, { reset: true });
+  assert.equal(h.zoom(), 1.25);
+  h.setZoom(1);
+  await emulate(6, { reset: true });
+  assert.equal(h.zoom(), 1, "a zoom is put back once");
+});
+
+test("an emulation that stops halfway is taken back, with the page zoom", async () => {
+  const h = harness();
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  const tabRef = (opened as { tabRef?: unknown }).tabRef;
+  h.setZoom(1.25);
+  h.failNext("Network.emulateNetworkConditions");
+  const applied = await serveRequest(h.port, reqId(2), { op: "emulate", tabRef, emulation: { viewport: { width: 390, height: 844 }, offline: true } }, 60_000, () => 0);
+  assert.notEqual(applied.kind, "ok");
+  assert.equal(h.zoom(), 1.25);
+  assert.deepEqual(h.sent.slice(-2).map((each) => each.method), ["Emulation.clearDeviceMetricsOverride", "Network.emulateNetworkConditions"]);
+  assert.deepEqual(h.sent.at(-1)?.params["offline"], false);
+});
+
+test("an emulation and a reset of the same tab never mix: each begins once the other is done", async () => {
+  const h = harness();
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  const tabRef = (opened as { tabRef?: unknown }).tabRef;
+  let n = 1;
+  const emulate = (emulation: Record<string, unknown>) => serveRequest(h.port, reqId((n += 1)), { op: "emulate", tabRef, emulation }, 60_000, () => 0);
+  const phone = { viewport: { width: 390, height: 844 }, offline: true };
+  const SET = "Emulation.setDeviceMetricsOverride", CLEAR = "Emulation.clearDeviceMetricsOverride", NETWORK = "Network.emulateNetworkConditions";
+  assert.equal((await emulate(phone)).kind, "ok");
+
+  // A new emulation while the reset is still being answered.
+  h.sent.length = 0;
+  const again = await serveRequest(h.port, reqId(2), { op: "emulate", tabRef, emulation: phone }, 60_000, () => 0);
+  assert.deepEqual([again.kind, JSON.stringify(again).includes("390"), h.sent.length], ["ok", true, 0], "a repeated request has the same answer");
+  let release = h.holdNext(CLEAR);
+  const reset = emulate({ reset: true });
+  await waitUntil(() => h.sent.length === 1, "the clear");
+  const next = emulate(phone);
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  release();
+  assert.deepEqual([(await reset).kind, (await next).kind], ["ok", "ok"]);
+  assert.deepEqual(h.sent.map((each) => each.method).filter((method) => [SET, CLEAR, NETWORK].includes(method)), [CLEAR, NETWORK, SET, NETWORK]);
+  assert.equal(h.sent.at(-1)?.params["offline"], true);
+
+  // A reset while a new emulation is still being answered.
+  h.sent.length = 0;
+  release = h.holdNext(SET);
+  const wider = emulate({ viewport: { width: 800, height: 600 }, offline: true, colorScheme: "dark" });
+  await waitUntil(() => h.sent.some((each) => each.method === SET), "the emulation");
+  const undo = emulate({ reset: true });
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.sent.some((each) => each.method === CLEAR), false);
+  release();
+  assert.deepEqual([(await wider).kind, (await undo).kind], ["ok", "ok"]);
+  const last = (method: string) => h.sent.map((each) => each.method).lastIndexOf(method);
+  assert.ok(last(CLEAR) > last(SET));
+  assert.equal(h.sent[last("Emulation.setEmulatedMedia")]?.params["features"] instanceof Array && JSON.stringify(h.sent[last("Emulation.setEmulatedMedia")]?.params).includes("dark"), false);
+  h.sent.length = 0;
+  await emulate({ reset: true });
+  assert.deepEqual(h.sent, [], "nothing is left to clear");
+});
+
+test("a thread that ends clears the emulation of its tabs", async () => {
+  const h = harness();
+  h.setZoom(1.5);
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  await serveRequest(h.port, reqId(2), { op: "emulate", tabRef: (opened as { tabRef?: unknown }).tabRef, emulation: { viewport: { width: 390, height: 844 }, offline: true } }, 60_000, () => 0);
+  h.sent.length = 0;
+  h.port.dispose();
+  await waitUntil(() => h.zoom() === 1.5, "the clear");
+  assert.deepEqual(h.sent.map((each) => each.method), ["Emulation.clearDeviceMetricsOverride", "Network.emulateNetworkConditions"]);
 });
 
 test("a script execution override survives unrelated changes and resets", () => {

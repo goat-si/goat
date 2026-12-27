@@ -1,5 +1,5 @@
 import { t } from "gt-react";
-import { isPreviewUrlNormalizationError } from "@goat2/shared/preview";
+import { isPreviewUrlNormalizationError } from "@goat2/client/runtime/shared/preview";
 import { toastManager } from "../ui/toast";
 export function reportPreviewAddressError(error: unknown) {
   toastManager.add({

@@ -1,14 +1,6 @@
-import { formatProviderSkillDisplayName } from "@goat2/shared/inlineSkills";
+import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
 import type { ServerProviderSkill } from "@goat2/contracts";
-import {
-  dedupeProviderSkillsByName,
-  isProviderSkillUserInvocable,
-} from "~/lib/providerSkills.ts";
-import {
-  insertRankedSearchResult,
-  normalizeSearchQuery,
-  scoreQueryMatch,
-} from "@goat2/shared/searchRanking";
+import { scoreQueryMatch } from "@goat2/shared/searchRanking";
 
 export function scoreProviderSkill(skill: ServerProviderSkill, query: string): number | null {
   const normalizedName = skill.name.toLowerCase();
@@ -67,42 +59,4 @@ export function scoreProviderSkill(skill: ServerProviderSkill, query: string): n
   }
 
   return Math.min(...scores);
-}
-
-export function searchProviderSkills(
-  skills: ReadonlyArray<ServerProviderSkill>,
-  query: string,
-  limit = Number.POSITIVE_INFINITY,
-): ServerProviderSkill[] {
-  const enabledSkills = dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable));
-  const normalizedQuery = normalizeSearchQuery(query, { trimLeadingPattern: /^\p{Sc}+/u });
-
-  if (!normalizedQuery) {
-    return enabledSkills;
-  }
-
-  const ranked: Array<{
-    item: ServerProviderSkill;
-    score: number;
-    tieBreaker: string;
-  }> = [];
-
-  for (const skill of enabledSkills) {
-    const score = scoreProviderSkill(skill, normalizedQuery);
-    if (score === null) {
-      continue;
-    }
-
-    insertRankedSearchResult(
-      ranked,
-      {
-        item: skill,
-        score,
-        tieBreaker: `${formatProviderSkillDisplayName(skill).toLowerCase()}\u0000${skill.name}`,
-      },
-      limit,
-    );
-  }
-
-  return ranked.map((entry) => entry.item);
 }

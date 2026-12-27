@@ -635,6 +635,16 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "bool")]
         allow_human_owner: Option<bool>,
+        /// Lets the frame be wider than 960 px, up to its own `maxWidth`. The host then leaves out a `maxWidth`
+        /// above 960, which a desktop before this field refuses.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::PreviewFrameCap")]
+        frame_cap: Option<crate::PreviewFrameCap>,
     },
     /// Host-only paired-person live-view takeover: transitions tab controller to `"human"`, ends
     /// active agent leases (`user_in_control`), and returns CSS viewport dimensions. Never exposed

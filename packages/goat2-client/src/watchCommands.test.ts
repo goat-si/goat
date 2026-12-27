@@ -132,6 +132,9 @@ describe("subscription frames", () => {
     expect(preview.remoteMachine).toEqual(machine);
     expect(preview).not.toHaveProperty("onDisconnect");
     expect(previewFramesSubscribeFrame("pf-1", preview)).toEqual({ type: "subscribe_preview_frames", subId: "pf-1", threadId: "card", machine, surface: "browser", maxWidth: 640 });
+    const frameCap = { dpr: 2, maxWidth: 1920, maxBytes: 262144 };
+    const hd = createPreviewFrameWatch({ threadId: "t", surface: "browser", maxWidth: 1920, frameCap }, { threadId: "t" }, vi.fn());
+    expect(previewFramesSubscribeFrame("pf-3", hd)).toEqual({ type: "subscribe_preview_frames", subId: "pf-3", threadId: "t", surface: "browser", maxWidth: 1920, frameCap });
     const local = createPreviewFrameWatch({ threadId: "t" }, { threadId: "t" }, vi.fn());
     expect(local.remoteMachine).toBeNull();
     expect(previewFramesSubscribeFrame("pf-2", local)).toEqual({ type: "subscribe_preview_frames", subId: "pf-2", threadId: "t" });

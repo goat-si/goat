@@ -25,6 +25,7 @@ pub fn sample_probe() -> ProviderProbeResult {
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models: vec![ServerProviderModel {
             slug: "gpt-6.1-terra".to_owned(),
             name: "gpt-6.1-terra".to_owned(),

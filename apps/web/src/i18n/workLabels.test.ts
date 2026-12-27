@@ -30,7 +30,7 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type UserInputAttachmentAnswerPayload,
 } from "@goat2/contracts";
-import { dynamicToolTitle } from "@goat2/shared/toolActivity";
+import { dynamicToolTitle } from "@goat2/client/runtime/shared/toolActivity";
 import * as DateTime from "effect/DateTime";
 import { beforeAll, describe, expect, it } from "vitest";
 import { fileChangeRowLabel } from "../components/chat/fileChangeInlineDiff.logic";

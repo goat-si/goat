@@ -1,11 +1,11 @@
 import type { AssistantCitation } from "@goat2/contracts";
-import { collectAssistantCitations } from "@goat2/shared/assistantCitations";
+import { collectAssistantCitations } from "@goat2/client/runtime/shared/assistantCitations";
 import {
   collectComposerContextReferences,
   isAttachmentOnlyBootstrapPrompt,
-} from "@goat2/shared/composerContextReferences";
+} from "../../lib/composerContext/composerContextReferences.ts";
 import type { Nodes } from "mdast";
-import { remarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
+import { remarkCjkEmphasis } from "../../lib/markdown/markdownCjkEmphasis.ts";
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";

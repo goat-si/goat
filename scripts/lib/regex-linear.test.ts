@@ -112,10 +112,12 @@ test("parses the syntax production regexes use", () => {
 test("scope covers rich-content text modules and skips tests", () => {
   for (const file of [
     "apps/web/src/components/chat/markdownStreamBlocks.ts", "apps/web/src/speech/markdownToSpeech.ts",
-    "packages/goat2-client/src/shared/path.ts", "packages/shared/src/markdownPipeline.ts", "packages/shared/src/composerContextLegacy.ts",
+    "packages/goat2-client/src/shared/path.ts", "packages/shared/src/markdownTaskList.ts",
+    "apps/web/src/lib/markdown/markdownPipeline.ts", "apps/web/src/lib/markdown/threadLinks.ts", "apps/web/src/lib/composerContext/composerContextLegacy.ts",
+    "packages/goat2-client/runtime/shared/chartJson.ts", "packages/goat2-client/runtime/shared/paletteSearch.ts",
     "apps/web/src/components/chat/ChatMarkdownMedia.tsx",
   ]) assert.ok(isRegexLinearSource(file), file);
-  for (const file of ["packages/shared/src/markdownPipeline.test.ts", "apps/web/src/settings/SettingsPage.tsx", "packages/shared/src/dpop.ts"]) {
+  for (const file of ["apps/web/src/lib/markdown/markdownPipeline.test.ts", "apps/web/src/settings/SettingsPage.tsx", "packages/shared/src/qrCode.ts", "packages/goat2-client/runtime/shared/png.ts"]) {
     assert.ok(!isRegexLinearSource(file), file);
   }
 });

@@ -18,7 +18,7 @@ import {
   mergeWithDefaultKeybindings,
   parseKeybindingWhenExpression,
   resolveEventKeys,
-} from "@goat2/shared/keybindings";
+} from "@goat2/client/runtime/shared/keybindings";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";

@@ -221,7 +221,6 @@ import {
   syncHostAgentCursorSettings as syncHostAgentCursorSettingsFn,
 } from "./browser/agentCursorSettings.ts";
 import { useCuaCopy as useCuaCopyFn } from "./cua/cuaCopy.ts";
-import { useEscEmergencyStop as useEscEmergencyStopFn } from "./cua/ComputerUseEscStopNotice.tsx";
 import { deriveThreadComputerUseStatus as deriveThreadComputerUseStatusFn } from "./cua/ThreadComputerUseStrip.tsx";
 import {
   noteBrowserOwner as noteBrowserOwnerFn,
@@ -242,7 +241,6 @@ export const getHostAgentCursorSettings: typeof Api.getHostAgentCursorSettings =
 export const getAgentCursorSettings: typeof Api.getAgentCursorSettings = getAgentCursorSettingsFn;
 export const resetAgentCursorSettingsForTests: typeof Api.resetAgentCursorSettingsForTests = resetAgentCursorSettingsForTestsFn;
 export const useCuaCopy: typeof Api.useCuaCopy = useCuaCopyFn;
-export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;
 export const deriveThreadComputerUseStatus: typeof Api.deriveThreadComputerUseStatus = deriveThreadComputerUseStatusFn;
 export const usePersonHeldBrowserTabs: typeof Api.usePersonHeldBrowserTabs = usePersonHeldBrowserTabsStore;
 export const noteBrowserOwner: typeof Api.noteBrowserOwner = noteBrowserOwnerFn;

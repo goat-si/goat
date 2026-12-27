@@ -1,7 +1,7 @@
 // Suggestion matching adapted from Emanuele-web04/synara @ 566efb1b1
 // (apps/web/src/components/BrowserPanel.logic.ts).
 // Copyright (c) 2026 T3 Tools Inc. Copyright (c) 2026 Emanuele Di Pietro. MIT license.
-import { addressBarSearchUrl, resolveAddressBarInput } from "@goat2/shared/preview";
+import { addressBarSearchUrl, resolveAddressBarInput } from "@goat2/client/runtime/shared/preview";
 import "../../i18n/groups/surfaceView.ts";
 import { webT, type useWebT } from "../../i18n/index.ts";
 

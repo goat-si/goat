@@ -18,6 +18,7 @@ import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermiss
 import type { HostState } from "./hostSupervisor.ts";
 import type { ThreadPopouts, ThreadPopoutWindowOptions } from "./window/threadPopouts.ts";
 import { isGoatDeepLinkSchemeUrl } from "./window/fullscreenExit.ts";
+import { parseZoomDirection } from "./window/appWindowLifecycle.ts";
 
 type Subsystems = typeof import("./mainSubsystems.ts");
 
@@ -224,6 +225,12 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_OPEN, (event, payload) => openThreadPopout(event, payload));
     ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_CLOSE, (event, payload) => closeThreadPopout(event, payload));
     ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_LIST, (event) => listThreadPopouts(event));
+    // The page left a View menu zoom to its window (window/panelZoomPreload.ts).
+    ipcMain.on(IPC_CHANNELS.ZOOM_WINDOW, (event, value: unknown) => {
+      const direction = parseZoomDirection(value);
+      const win = direction !== null && b.trustedInvoke(event) ? BrowserWindow.fromWebContents(event.sender) : null;
+      if (direction !== null && win !== null) b.threadPopoutWindow.zoom(direction, win);
+    });
   };
   // The dock / taskbar badge (v1 ipc/methods/notificationBadge.ts:10-47: same payload checks, a PNG overlay on Windows,
   // the badge count elsewhere). GOAT 2 shows the inbox count (PRD part6/health.md 알림 "배지 숫자 = 인박스 숫자"), so it is

@@ -364,6 +364,8 @@ pub struct StartedSessionCapabilities {
     screen_capable: bool,
     provider_instance_id: String,
     initial_caps: crate::skills::builtin::SessionCapabilityMask,
+    /// The access mode it starts in ([Session::modes]).
+    modes: Option<(goat2_contracts::RuntimeMode, bool)>,
     /// The servers this session was given, for MCP telemetry; published once it registers.
     mcp_config: Option<crate::diagnostics::McpSessionConfig>,
     policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
@@ -441,6 +443,8 @@ struct Session {
     session: Arc<dyn EngineSession>,
     /// The effective workspace cwd this engine session was launched in.
     cwd: String,
+    /// The access mode the engine runs in, and whether that is Plan mode ([Actor::modes_outdated]).
+    modes: Option<(goat2_contracts::RuntimeMode, bool)>,
     /// The engine reference this session runs (used for session-memory sidecar persistence).
     engine_ref: goat2_contracts::EngineRef,
     /// The engine driver this session runs (from its EngineRef at start): recorded on each

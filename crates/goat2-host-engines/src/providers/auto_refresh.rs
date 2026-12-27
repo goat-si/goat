@@ -491,6 +491,7 @@ mod tests {
             } else {
                 ServerProviderAuthStatus::Unauthenticated
             }),
+            provider_sources: None,
             models: models
                 .iter()
                 .map(|slug| ServerProviderModel {

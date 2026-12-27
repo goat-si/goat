@@ -256,6 +256,7 @@ fn project_addable_drivers(
                 "omo" => "OmO",
                 "mhc" => "mhc",
                 "fx" => "fx",
+                "aside" => "Aside",
                 _ => &driver,
             };
             let own: Vec<_> = entries.iter().filter(|e| e.driver == driver).collect();

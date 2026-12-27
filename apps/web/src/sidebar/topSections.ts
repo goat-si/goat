@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";
 import { setTopSectionJoin } from "./newThreadSection.ts";

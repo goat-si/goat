@@ -7,7 +7,6 @@ import { CARD_SURFACE } from "../cardSurface.ts";
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
-const SURFACE = "var(--goat2-surface, #FFFFFF)";
 const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
 const DANGER = "var(--goat2-danger-strong, #DC2626)";
 

@@ -10,7 +10,6 @@ import type { CommandBody, CommandResult } from "./wire.ts";
 export type { ComputerUseHelperSource, ComputerUsePermissions } from "@goat2/contracts-rs";
 export {
   ComputerUseDriverInstallError,
-  canInstallComputerUseDriver,
   HostCapabilityFeed,
   type ComputerUseDisplayServer,
   type ComputerUseDriverInstall,

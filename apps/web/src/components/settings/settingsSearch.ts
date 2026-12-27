@@ -12,7 +12,7 @@ import {
   isMacSettingsPlatform,
   osPermissionsSettingsAvailable,
 } from "../../settings/SettingsMode.tsx";
-import { validateSettingsScopeSearch, type SettingsScopeSearch } from "./settingsScope";
+import { type SettingsScopeSearch } from "./settingsScope";
 
 // Copied from v1 settingsSearch.ts lines 34–120.
 export type SettingsPath =
@@ -82,19 +82,6 @@ export interface SettingsSearchItem {
   readonly requiresMemory?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
   readonly requiresDesktopWindowMaterial?: boolean;
-}
-
-export interface SettingsSearchAvailability {
-  readonly localEnvironmentDisabled?: boolean;
-  readonly hasCloudPublicConfig: boolean;
-  readonly hasEnvironment: boolean;
-  readonly hasProviderSettingsEnvironment: boolean;
-  readonly hasMacProviderSettingsEnvironment: boolean;
-  readonly canManageLocalBackend: boolean;
-  readonly isWslSettingsRowVisible: boolean;
-  readonly hasThreadAutoSettlement: boolean;
-  readonly hasMemory?: boolean;
-  readonly managedTunnelActive?: boolean;
 }
 
 // English section names; search matches them in every language.

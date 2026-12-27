@@ -146,9 +146,18 @@ async fn editing_one_file_embeds_only_that_file_and_reports_it() {
 }
 
 #[tokio::test]
-async fn an_external_edit_embeds_only_that_file() {
+async fn an_external_edit_embeds_and_indexes_only_that_file() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, backend, _) = indexed_vault(dir.path()).await;
+    let fts = svc.memory_root().join(INDEX_DIR).join("fts.sqlite");
+    // Only a rebuild deletes the database file and this mark with it.
+    rusqlite::Connection::open(&fts)
+        .unwrap()
+        .execute(
+            "INSERT INTO index_meta (key, value) VALUES ('kept', 'yes')",
+            [],
+        )
+        .unwrap();
     let edited = page("p3", "Edited in another editor.");
     fs::write(svc.memory_root().join(&edited.path), &edited.content).unwrap();
     let mut triggers = svc.sync_triggers.subscribe();
@@ -168,6 +177,17 @@ async fn an_external_edit_embeds_only_that_file() {
     assert_eq!(texts.len(), CHUNKS_PER_FILE as usize);
     assert!(texts.iter().all(|t| t.starts_with("projects/p3.md")));
     assert_eq!(last_build(&svc).reason, "changed_files");
+    let (kept, found): (i64, i64) = rusqlite::Connection::open(&fts)
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM index_meta WHERE key = 'kept'),
+                    (SELECT COUNT(*) FROM docs_fts WHERE docs_fts MATCH '\"another editor\"')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, 1, "an outside edit rebuilt the whole text index");
+    assert_eq!(found, 1);
 }
 
 #[tokio::test]
@@ -370,4 +390,95 @@ async fn a_search_beside_a_build_keeps_half_its_budget() {
     holder.join().unwrap();
     assert!(vectors.is_none());
     assert!(spent >= budget / 2 && spent < budget, "{spent:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refresh_that_finds_another_writer_runs_again_a_few_times() {
+    use crate::memory::service::background::retry_while_index_locked;
+    fn sqlite(code: i32) -> MemoryError {
+        MemoryError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
+    use rusqlite::ffi::{SQLITE_BUSY, SQLITE_FULL};
+    // (error, attempts that fail, attempts still wanted, attempts made)
+    for (code, failures, wanted, made) in [
+        (SQLITE_BUSY, 2, 99, 3),
+        (SQLITE_BUSY, 99, 99, 4),
+        (SQLITE_BUSY, 99, 2, 2),
+        (SQLITE_FULL, 99, 99, 1),
+    ] {
+        let mut calls = 1;
+        let done = retry_while_index_locked(Err(sqlite(code)), || {
+            (calls < wanted).then(|| {
+                calls += 1;
+                std::future::ready(if calls > failures {
+                    Ok(())
+                } else {
+                    Err(sqlite(code))
+                })
+            })
+        })
+        .await;
+        assert_eq!(calls, made);
+        assert_eq!(done.is_err(), failures == 99 && wanted == 99);
+    }
+}
+
+/// Edits a file while another connection writes to the index, until the first refresh has given up. Then
+/// that connection stops and the text index is free.
+async fn edit_during_a_write(dir: &Path) -> (Arc<MemoryService>, impl Fn() -> bool) {
+    let (svc, _, _) = indexed_vault(dir).await;
+    let fts = svc.memory_root().join(INDEX_DIR).join("fts.sqlite");
+    let other = rusqlite::Connection::open(&fts).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let edited = page("p3", "Edited in another editor.");
+    fs::write(svc.memory_root().join(&edited.path), &edited.content).unwrap();
+    let mut triggers = svc.sync_triggers.subscribe();
+    svc.handle_external_fs_changes(vec![ExternalMemoryChange::Modified {
+        path: edited.path,
+        sha256: String::new(),
+        content: edited.content,
+        record_history_snapshot: false,
+    }]);
+    tokio::time::timeout(Duration::from_secs(30), triggers.recv())
+        .await
+        .expect("first attempt finished")
+        .unwrap();
+    other.execute_batch("ROLLBACK").unwrap();
+    let found = move || {
+        let count: i64 = other
+            .query_row(
+                "SELECT COUNT(*) FROM docs_fts WHERE docs_fts MATCH '\"another editor\"'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        count == 1
+    };
+    assert!(!found());
+    (svc, found)
+}
+
+#[tokio::test]
+async fn an_outside_edit_reaches_an_index_that_was_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_svc, found) = edit_during_a_write(dir.path()).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !found() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the retry wrote the edit");
+}
+
+#[tokio::test]
+async fn an_outside_edit_is_not_retried_after_a_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, found) = edit_during_a_write(dir.path()).await;
+    svc.shutdown();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!found());
 }

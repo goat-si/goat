@@ -657,11 +657,32 @@ export abstract class FakeHostState {
     // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
     this.touch(t, { ...goalPatch, status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: pause || !persistenceEnabled(t.card.engine.modelSelection) ? "interrupted" : "stopped_by_person" } : {}) });
   }
-  /** One stop_agents target (ClientFrame StopAgents rules). The demo has no native subagent stop; a thread target stops
+  /** Ends one running native task of the scene, and the tasks it started, a moment after it was asked for. */
+  private stopLiveWork(parentId: string, target: Extract<StopAgentTarget, { kind: "native" }>): StopAgentResult {
+    const t = this.world.threads[parentId];
+    const known = t?.liveWork?.items.find((work) => work.taskId === target.subagentId);
+    if (!t || !known) return { target, status: "unsupported" };
+    if (known.runId !== target.expectedRunId) return { target, status: "not_running" };
+    setTimeout(() => {
+      const items = (t.liveWork?.items ?? []).filter((work) => work.taskId !== known.taskId && work.parentTaskId !== known.taskId);
+      t.liveWork = { revision: (t.liveWork?.revision ?? 0) + 1, items, total: items.length };
+      for (const [subId, threadId] of this.threadSubs) if (threadId === t.card.id) this.emit({ type: "thread_live_work", subId, threadId, work: t.liveWork });
+      // As an engine does: the end is reported first and the item is written later.
+      setTimeout(() => {
+        const at = this.opts.now();
+        const title = known.title ?? null;
+        this.append(t, { type: "item.completed", runId: target.expectedRunId, engineLocator: null, item: { ...item(t.card.id, target.expectedRunId, known.itemId ?? known.taskId, at, {
+          type: "subagent", subagentId: known.taskId, origin: "provider_native", driver: "claudeAgent", providerInstanceId: "claudeAgent", childThreadId: null, prompt: "", result: null,
+          ...(known.workflow ? { workflow: { ...known.workflow, status: "cancelled" } } : {}) }), status: "cancelled", title, startedAt: known.startedAt, completedAt: at } } as Ev);
+      }, 1500);
+    }, 900);
+    return { target, status: "stopping", runId: target.expectedRunId };
+  }
+  /** One stop_agents target (ClientFrame StopAgents rules). A native target ends the scene's running work; a thread target stops
    * only the run the client saw, then holds that child's queue like stop_thread. The demo's runs end at once, so it never
    * answers stopping. */
   protected stopAgent(parentId: string, target: StopAgentTarget): StopAgentResult {
-    if (target.kind === "native") return { target, status: "unsupported" };
+    if (target.kind === "native") return this.stopLiveWork(parentId, target);
     const child = this.world.threads[target.threadId];
     if (!child || child.card.parent?.threadId !== parentId) return { target, status: "failed" };
     if (this.activeRun(child) !== target.expectedRunId) return { target, status: "not_running" };

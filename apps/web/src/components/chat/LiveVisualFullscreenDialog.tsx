@@ -1,6 +1,7 @@
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { HTML_RENDER_COLUMN_WIDTH, htmlRenderFrameHeight } from "@goat2/shared/htmlRender";
+import { HTML_RENDER_COLUMN_WIDTH } from "@goat2/contracts/agentSurface/html";
+import { htmlRenderFrameHeight } from "@goat2/client/runtime/shared/htmlRender";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,

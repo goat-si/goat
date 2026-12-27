@@ -19,6 +19,7 @@ use std::sync::Arc;
 const MAX_UPLOAD_FILES: usize = 16;
 /// How long we wait for `Page.fileChooserOpened` after clicking a non-input upload trigger.
 const FILE_CHOOSER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const DISARM_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// Upload calls whose staging is kept per tab; the oldest call's files go past this
 /// (uploadSecurity.ts MAX_STAGED_DIRS_PER_TAB counts calls).
 pub(crate) const MAX_STAGED_DIRS_PER_TAB: usize = 64;
@@ -32,37 +33,50 @@ pub(crate) type TabUploads = std::collections::VecDeque<Vec<StagedUploadDir>>;
 /// cancelled/dropped mid-flight.
 struct FileChooserDisarmGuard {
     browser: Arc<Browser>,
-    target: CdpTarget,
+    /// The tab's session, and the child frame's when the trigger is in one.
+    targets: Vec<CdpTarget>,
     tab_id: String,
     armed: bool,
 }
 
 impl FileChooserDisarmGuard {
-    fn new(handle: &TabHandle) -> Self {
+    /// Takes the targets before they are armed, so a call cancelled in between still disarms them.
+    fn new(handle: &TabHandle, targets: Vec<CdpTarget>) -> Self {
         Self {
             browser: handle.browser.clone(),
-            target: handle.target(),
+            targets,
             tab_id: handle.tab_id.clone(),
             armed: true,
         }
+    }
+
+    async fn set_intercept(
+        browser: &Browser,
+        targets: &[CdpTarget],
+        enabled: bool,
+        until: tokio::time::Instant,
+    ) -> Result<(), CdpError> {
+        let calls = targets.iter().map(|target| {
+            browser.transport.call(
+                target,
+                "Page.setInterceptFileChooserDialog",
+                json!({"enabled": enabled}),
+                until,
+            )
+        });
+        let answers = futures_util::future::join_all(calls).await;
+        answers
+            .into_iter()
+            .try_for_each(|answer| answer.map(|_| ()))
     }
 
     async fn disarm(&mut self) {
         if !self.armed {
             return;
         }
+        let until = tokio::time::Instant::now() + DISARM_BUDGET;
+        let _ = Self::set_intercept(&self.browser, &self.targets, false, until).await;
         self.armed = false;
-        let disarm_until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        let _ = self
-            .browser
-            .transport
-            .call(
-                &self.target,
-                "Page.setInterceptFileChooserDialog",
-                json!({"enabled": false}),
-                disarm_until,
-            )
-            .await;
         self.browser
             .with_tab(&self.tab_id, |t| t.pending_file_chooser = None);
     }
@@ -75,21 +89,12 @@ impl Drop for FileChooserDisarmGuard {
         }
         self.armed = false;
         let browser = self.browser.clone();
-        let target = self.target.clone();
-        let tab_id = self.tab_id.clone();
-        browser.with_tab(&tab_id, |t| t.pending_file_chooser = None);
+        let targets = std::mem::take(&mut self.targets);
+        browser.with_tab(&self.tab_id, |t| t.pending_file_chooser = None);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-                let _ = browser
-                    .transport
-                    .call(
-                        &target,
-                        "Page.setInterceptFileChooserDialog",
-                        json!({"enabled": false}),
-                        until,
-                    )
-                    .await;
+                let until = tokio::time::Instant::now() + DISARM_BUDGET;
+                let _ = Self::set_intercept(&browser, &targets, false, until).await;
             });
         }
     }
@@ -117,13 +122,55 @@ fn keep_staged(handle: &TabHandle, staged: Vec<StagedUpload>) {
     });
 }
 
+/// The <iframe> element around a trigger, null for one of the document itself, "gone" for a removed one.
+const FRAME_OF_TRIGGER_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; var win = el && el.isConnected && el.ownerDocument ? el.ownerDocument.defaultView : null; if (!win) return 'gone'; return win === window ? null : win.frameElement; })";
+
+/// The document a frame shows, as the browser last reported it.
+fn document_of(browser: &Browser, frame: &str) -> Option<String> {
+    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    let loader = state.frames.loader.get(frame);
+    loader.map(|(_, document)| document.clone())
+}
+
+/// The browser's id of the frame a trigger is in: the frame the handle answers for, or a same-origin one inside it.
+async fn trigger_frame(handle: &TabHandle, node: u64, own: String) -> Option<String> {
+    // Closed shadow roots are only handed out of the page's own document.
+    if node >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
+        return Some(own);
+    }
+    let context = handle.world().await.ok()?;
+    let found = handle
+        .cdp(
+            "Runtime.callFunctionOn",
+            json!({
+                "functionDeclaration": FRAME_OF_TRIGGER_FN,
+                "executionContextId": context,
+                "arguments": [{"value": node}],
+                "returnByValue": false,
+            }),
+        )
+        .await
+        .ok()?;
+    match found["result"]["subtype"].as_str() {
+        Some("null") => Some(own),
+        Some("node") => {
+            let object = json!({"objectId": found["result"]["objectId"]});
+            let owner = handle.cdp("DOM.describeNode", object.clone()).await;
+            let _ = handle.cdp("Runtime.releaseObject", object).await;
+            Some(owner.ok()?["node"]["frameId"].as_str()?.to_owned())
+        }
+        _ => None,
+    }
+}
+
 /// Deterministically intercepts `Page.fileChooserOpened` for non-`<input type="file">` triggers
-/// (buttons, labels, dropzones, or closed-shadow triggers). Enforces main-frame + non-sensitive
-/// origin confinement, always disarms interception (including on future cancellation), and returns
+/// (buttons, labels, dropzones, or closed-shadow triggers), in the page or in the child frame the
+/// handle is scoped to. Confines the files to the trigger's own frame and a non-sensitive origin,
+/// always disarms interception (including on future cancellation), and returns
 /// `unknown/lost_channel` for any failure once the trigger click has started.
 async fn upload_via_file_chooser(
     handle: &TabHandle,
-    target: &super::ops_input::Target,
+    trigger: u64,
     staged: Vec<StagedUpload>,
     file_count: usize,
     directory: bool,
@@ -142,37 +189,63 @@ async fn upload_via_file_chooser(
     if super::pierce::is_sensitive_origin(&tab_url, &blocked_hosts) {
         return refused("redaction_refused");
     }
-    if handle
-        .cdp(
-            "Page.setInterceptFileChooserDialog",
-            json!({"enabled": true}),
-        )
-        .await
-        .is_err()
-    {
+    // The frame's own session reports its choosers; a frame in the page's process shares the tab's.
+    let tab = TabHandle {
+        frame: None,
+        ..handle.clone()
+    };
+    let own_frame = handle
+        .frame
+        .as_ref()
+        .map_or(main_frame_id, |scope| scope.frame_id.clone());
+    let Some(expected_frame) = trigger_frame(handle, trigger, own_frame).await else {
+        return refused("field_mismatch");
+    };
+    let document = document_of(&handle.browser, &expected_frame);
+    let mut targets = vec![tab.target()];
+    if handle.target() != targets[0] {
+        targets.push(handle.target());
+    }
+    let mut guard = FileChooserDisarmGuard::new(handle, targets.clone());
+    let armed =
+        FileChooserDisarmGuard::set_intercept(&handle.browser, &targets, true, handle.deadline);
+    if armed.await.is_err() {
+        guard.disarm().await;
         return refused("unavailable");
     }
-    let mut guard = FileChooserDisarmGuard::new(handle);
 
+    // The element as this handle knows it: a child frame's ref was localized by the caller.
+    let trigger = super::ops_input::Target::Ref(trigger);
     let outcome = async {
-        super::ops_input::click_target_for_chooser(handle, target).await?;
+        super::ops_input::click_target_for_chooser(handle, &trigger).await?;
         // Once the click has been dispatched to the page, any subsequent failure is post-effect
         // and must settle as unknown/lost_channel rather than claiming nothingSent: true.
         let wait_until = (tokio::time::Instant::now() + FILE_CHOOSER_TIMEOUT).min(handle.deadline);
-        let ev = loop {
+        let (ev, on) = loop {
             let notified = changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             let snapshot = handle.with_tab(|t| (t.pending_file_chooser.take(), t.dialog.is_some()));
             match snapshot {
                 Some((Some(ev), _)) => {
-                    // Reject chooser events originating from any child/OOPIF session or non-main frame.
-                    let same_session = ev.session_id.as_deref() == Some(handle.session_id.as_str());
-                    let same_frame = !ev.frame_id.is_empty() && ev.frame_id == main_frame_id;
-                    if same_session && same_frame {
-                        break ev;
+                    // Reject a chooser of any session or frame but the trigger's own. Its node id
+                    // counts on the session that reported it.
+                    let session = ev.session_id.as_deref();
+                    let own = handle.frame.as_ref().map(|scope| scope.session_id.as_str());
+                    let on = if own.is_some() && session == own {
+                        handle
+                    } else if session == Some(handle.session_id.as_str()) {
+                        &tab
+                    } else {
+                        return Err(lost_channel());
+                    };
+                    // Another document that loaded into the frame meanwhile has the same frame id.
+                    if ev.frame_id != expected_frame
+                        || document_of(&handle.browser, &expected_frame) != document
+                    {
+                        return Err(lost_channel());
                     }
-                    return Err(lost_channel());
+                    break (ev, on);
                 }
                 Some((None, true)) => return Err(lost_channel()),
                 None => return Err(lost_channel()),
@@ -189,11 +262,11 @@ async fn upload_via_file_chooser(
             return Err(lost_channel());
         }
         // The event does not say whether the input takes a directory.
-        let opened = super::pierce::describe_closed_shadow_node(handle, ev.backend_node_id).await;
+        let opened = super::pierce::describe_closed_shadow_node(on, ev.backend_node_id).await;
         if !opened.is_ok_and(|input| input.webkitdirectory == directory) {
             return Err(lost_channel());
         }
-        let delivered = handle
+        let delivered = on
             .cdp_raw(
                 "DOM.setFileInputFiles",
                 json!({"backendNodeId": ev.backend_node_id, "files": paths}),
@@ -273,8 +346,7 @@ pub(crate) async fn run(
         Err(refusal) => return refusal,
     };
     let handle = &on;
-    let in_child_frame = handle.frame.is_some();
-    if in_child_frame && handle.external_tab_id.is_some() {
+    if handle.frame.is_some() && handle.external_tab_id.is_some() {
         return refused("unsupported_oopif_upload");
     }
     if tokio::time::Instant::now() >= handle.deadline {
@@ -320,7 +392,7 @@ pub(crate) async fn run(
             keep_staged(handle, staged);
             return dispatched_ok(&handle.request_id, None);
         }
-        return upload_via_file_chooser(handle, &target, staged, file_count, directory).await;
+        return upload_via_file_chooser(handle, node, staged, file_count, directory).await;
     }
     let Ok(context) = handle.world().await else {
         return refused("field_mismatch");
@@ -346,13 +418,8 @@ pub(crate) async fn run(
     let object_id = match (result["subtype"].as_str(), result["objectId"].as_str()) {
         (Some("node"), Some(object_id)) => object_id.to_owned(),
         _ => match result["value"].as_str() {
-            // The chooser is only intercepted for the main frame (upload_via_file_chooser).
-            Some("not_file_input") if in_child_frame => {
-                return refused("unsupported_oopif_upload");
-            }
             Some("not_file_input") => {
-                return upload_via_file_chooser(handle, &target, staged, file_count, directory)
-                    .await;
+                return upload_via_file_chooser(handle, node, staged, file_count, directory).await;
             }
             Some("params_not_allowed") => return refused("params_not_allowed"),
             _ => return refused("field_mismatch"),

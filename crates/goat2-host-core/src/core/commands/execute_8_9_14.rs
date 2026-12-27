@@ -322,6 +322,10 @@ pub(super) async fn execute_9(
             keep_awake_while_agents_work,
             keep_awake_display,
             artifact_storage_limit_gib,
+            project_server_idle_minutes,
+            project_server_max_per_project,
+            project_server_max_global,
+            project_server_memory_cap_mib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -540,6 +544,8 @@ pub(super) async fn execute_9(
                         codex_allow_extra_credits,
                         claude_oauth_usage_checks,
                     );
+                    assign_opt!(project_server_idle_minutes, project_server_max_per_project);
+                    assign_opt!(project_server_max_global, project_server_memory_cap_mib);
                     if let Some(next_dream_model_cfg) = memory_dream_model {
                         s.memory_dream_model = *next_dream_model_cfg;
                         next_dream_model = Some(s.memory_dream_model.clone());

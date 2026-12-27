@@ -3,14 +3,14 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { ScopedThreadRef } from "@goat2/contracts";
-import { normalizePreviewUrl } from "@goat2/shared/preview";
+import { normalizePreviewUrl } from "@goat2/client/runtime/shared/preview";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { useShallow } from "zustand/react/shallow";
 
 import { resolveStorage } from "./lib/storage";
 
-export { stripPreviewUrlUserinfo } from "@goat2/shared/preview";
+export { stripPreviewUrlUserinfo } from "@goat2/client/runtime/shared/preview";
 
 export type BrowserHistoryEntry = {
   readonly url: string;

@@ -10,8 +10,8 @@ import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
 import type { ClientFrame, HostSettings, HostSettingsReadIssue, McpServerInput, ThreadId } from "@goat2/contracts-rs";
-import type { ClientAppearanceSettings, MachineRef } from "@goat2/contracts-rs";
-import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, awaitHostAnswer, commandTimeoutFor, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, openCodexSyncBody, parsedAnswer, patchMcpServerBody, rescanGlobalSkillsBody, sshHostPrepareBody, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions } from "../settingsCommands.ts";
+import type { ClientAppearanceSettings, MachineRef, ProjectId, ProjectServerAction } from "@goat2/contracts-rs";
+import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, PROJECT_SERVER_COMMAND_TIMEOUT_MS, awaitHostAnswer, commandTimeoutFor, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, openCodexSyncBody, parsedAnswer, patchMcpServerBody, rescanGlobalSkillsBody, sshHostPrepareBody, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions } from "../settingsCommands.ts";
 import { commandValueAnswer, parseAppearanceRead, parseAppearanceUpdate, refusedAnswer, type ValueAnswer } from "../commandAnswer.ts";
 import { notifyListeners } from "../watchCommands.ts";
 import { type PhonesFeed } from "../phonesFeed.ts";
@@ -182,6 +182,32 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** Remove one global skill (`goat:<folder>`) and return the updated inventory (W4-3). */
   removeGlobalSkill(name: string, clientRequestId = newId(), machine?: MachineRef): Promise<CommandResult> {
     return this.command({ type: "remove_global_skill", name, ...(machine ? { machine } : {}) }, clientRequestId);
+  }
+
+  // The local servers of projects on this machine. Sent only while host_status.projectServers. Answers: value.projectServers.
+
+  /** The servers of one project, or of all. */
+  listProjectServers(projectId?: ProjectId): Promise<CommandResult> {
+    return this.command({ type: "project_server_list", ...(projectId ? { projectId } : {}) });
+  }
+
+  /** The redacted end of a server's output (value.projectServers.logs). */
+  readProjectServerLogs(serverId: string): Promise<CommandResult> {
+    return this.command({ type: "project_server_logs", serverId });
+  }
+
+  projectServerAction(serverId: string, action: ProjectServerAction, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "project_server_action", serverId, action }, clientRequestId, { timeoutMs: PROJECT_SERVER_COMMAND_TIMEOUT_MS });
+  }
+
+  /** The person keeps a server past the idle limit, or lets it go. */
+  setProjectServerKeepRunning(serverId: string, keepRunning: boolean, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "project_server_set_keep_running", serverId, keepRunning }, clientRequestId);
+  }
+
+  /** Stops all of them, also those that are kept running. */
+  stopAllProjectServers(projectId?: ProjectId, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "project_server_stop_all", ...(projectId ? { projectId } : {}) }, clientRequestId, { timeoutMs: PROJECT_SERVER_COMMAND_TIMEOUT_MS });
   }
 
   /** A read the host answers by reqId, tracked so an older host's anonymous refusal resolves it as unsupported. */

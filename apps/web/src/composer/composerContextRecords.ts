@@ -27,15 +27,6 @@ export {
   MAX_CONTEXT_MENTION_ID_CHARS as MAX_CONTEXT_ID_CHARS,
 } from "@goat2/client";
 
-export interface ComposerTabSidecar {
-  readonly tabId: string;
-  readonly title: string;
-  readonly url: string;
-  readonly mentionId?: string;
-  readonly environmentId?: string;
-  readonly browserInstanceId?: string;
-}
-
 export interface ProseMirrorNodeLike {
   readonly type?: { readonly name: string } | string;
   readonly attrs?: Readonly<Record<string, unknown>> | null;

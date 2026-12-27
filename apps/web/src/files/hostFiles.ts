@@ -17,7 +17,8 @@ import {
 } from "@goat2/contracts";
 
 import { findThreadCard } from "../host/threadIdentity.ts";
-import type { HostClient, WorkspaceFileScope } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
+import type { WorkspaceFileScope } from "@goat2/client";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   getWorkspaceMutationRevision,
@@ -262,19 +263,4 @@ export async function searchWorkspaceContents(
     throw new Error(answer.error?.message ?? webT("search.contentsFailed"));
   }
   return found as unknown as ProjectSearchContentsResult;
-}
-
-/** A host URL for a workspace file (images, PDF, media, large-file pages), relative to the host's origin. */
-export async function workspaceAssetUrl(
-  cwd: string,
-  relativePath: string,
-  scope?: WorkspaceFileScope,
-): Promise<{
-  readonly relativeUrl: string;
-  readonly expiresAt: number;
-}> {
-  const answer = await connected().workspaceAssetUrl(cwd, relativePath, scope);
-  const url = answer.ok ? answer.value?.assetUrl : undefined;
-  if (!url) throw new Error(answer.error?.message ?? webT("files.showFileFailed"));
-  return url as { relativeUrl: string; expiresAt: number };
 }

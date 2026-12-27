@@ -245,15 +245,6 @@ pub struct DualSlotStatus {
     pub legacy_sub: SlotAuthStatus,
 }
 
-impl DualSlotStatus {
-    pub fn for_slot(&self, slot: GrokAuthSlot) -> &SlotAuthStatus {
-        match slot {
-            GrokAuthSlot::Unified => &self.unified,
-            GrokAuthSlot::LegacySub => &self.legacy_sub,
-        }
-    }
-}
-
 /// Manages GOAT 2's isolated dual `GROK_HOME` directories under `<data_dir>/auth/`.
 ///
 /// Default instance (`"grok"`):

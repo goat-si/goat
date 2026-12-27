@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   acceptsTerminalInput,
   shouldFoldIdleTerminal,
-  spawnSpinnerVisible,
   TERMINAL_IDLE_FOLD_MS,
   terminalSidebarGroup,
   terminalTitle,
@@ -53,14 +52,6 @@ describe("acceptsTerminalInput", () => {
     for (const state of ["spawning", "reconnecting", "exited_ok", "exited_error", "host_offline"] as const) {
       expect(acceptsTerminalInput(state)).toBe(false);
     }
-  });
-});
-
-describe("spawnSpinnerVisible", () => {
-  it("shows the spinner only after 200ms of spawning", () => {
-    expect(spawnSpinnerVisible(1000, 1199)).toBe(false);
-    expect(spawnSpinnerVisible(1000, 1200)).toBe(true);
-    expect(spawnSpinnerVisible(null, 5000)).toBe(false);
   });
 });
 

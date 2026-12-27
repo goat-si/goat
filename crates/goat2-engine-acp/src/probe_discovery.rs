@@ -395,8 +395,12 @@ mod tests {
                 .map(|i| ProbeModel {
                     id: format!("model-{i}"),
                     name: i.to_string(),
+                    short_name: None,
+                    sub_provider: None,
+                    context_window_tokens: None,
                     description: None,
                     reasoning_effort: None,
+                    speeds: None,
                 })
                 .collect(),
             ..Catalog::default()

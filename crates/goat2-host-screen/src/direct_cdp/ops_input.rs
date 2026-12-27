@@ -14,9 +14,13 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 
+mod checked;
+mod drag;
+mod landing;
+use landing::{Element, HitTest, Landing, resolve_point};
+
 const MAX_TEXT_UNITS: usize = 65_536;
 const MAX_KEY_CHARS: usize = 64;
-const MAX_DRAG_POINTS: usize = 64;
 
 /// Whether the op already touched the page (tabActions.ts EffectState).
 #[derive(Default)]
@@ -204,6 +208,22 @@ fn expired(handle: &TabHandle) -> bool {
     Instant::now() >= handle.deadline
 }
 
+/// The addresses of the same-origin frames an element is in, innermost first and without the page itself; null
+/// when the element is gone.
+const FRAMES_OF_ELEMENT_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; var win = el && el.isConnected && el.ownerDocument ? el.ownerDocument.defaultView : null; var out = []; for (var d = 0; win && d < 16; d += 1) { if (win === window) return out; out.push(String(win.location.href)); var host = win.frameElement; win = host ? host.ownerDocument.defaultView : null; } return null; })";
+
+/// Whether an element a selector found is in no frame an observation withholds (redact_observe.rs): a selector
+/// reaches into same-origin frames, and must not reach further than what the agent may see.
+async fn in_open_frames(handle: &TabHandle, id: u64) -> bool {
+    match handle.call_world(FRAMES_OF_ELEMENT_FN, &[json!(id)]).await {
+        Ok(Value::Array(frames)) => !frames
+            .iter()
+            .filter_map(Value::as_str)
+            .any(super::redact::is_sensitive_subframe_url),
+        _ => false,
+    }
+}
+
 /// The observe-walker id of a ref, role selector or CSS selector target.
 pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<u64, Value> {
     match target {
@@ -244,7 +264,14 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
                 .call_world(scripts::QUERY_SELECTOR_FN, &[json!(selector)])
                 .await
             {
-                Ok(Value::Number(n)) => n.as_u64().ok_or_else(|| refused("field_mismatch")),
+                Ok(Value::Number(n)) => {
+                    let id = n.as_u64().ok_or_else(|| refused("field_mismatch"))?;
+                    if in_open_frames(handle, id).await {
+                        Ok(id)
+                    } else {
+                        Err(refused("field_mismatch"))
+                    }
+                }
                 Ok(_) | Err(OpError::Failed) => Err(refused("field_mismatch")),
                 Err(OpError::Expired) => Err(refused("expired")),
                 Err(OpError::Closed) => Err(refused("tab_closed")),
@@ -254,113 +281,16 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
     }
 }
 
-/// Where an input lands: a CSS viewport point and the handle that takes it. An element inside a
-/// child frame of another process is reached through that frame's own session, in its own viewport.
-struct Landing {
-    on: TabHandle,
-    x: f64,
-    y: f64,
-}
-
 /// The element an op works on: its walker id and the handle its document answers on.
 async fn resolve_element(handle: &TabHandle, target: &Target) -> Result<(TabHandle, u64), Value> {
     let id = resolve_node(handle, target).await?;
     super::oopif::localize(handle, id).await
 }
 
-/// The landing point of a target; scrolling an element into view starts the effect.
-async fn resolve_point(
-    handle: &TabHandle,
-    target: &Target,
-    effect: &mut Effect,
-) -> Result<Landing, Value> {
-    let found = resolve_element(handle, target);
-    resolve_point_of(handle, target, effect, found).await
-}
-
-/// [resolve_point] of a click, which may also put the focus on a sensitive field in a child frame.
-async fn resolve_click(
-    handle: &TabHandle,
-    target: &Target,
-    effect: &mut Effect,
-) -> Result<Landing, Value> {
-    let found = async {
-        let id = resolve_node(handle, target).await?;
-        super::oopif::localize_field(handle, id).await
-    };
-    resolve_point_of(handle, target, effect, found).await
-}
-
-async fn resolve_point_of(
-    handle: &TabHandle,
-    target: &Target,
-    effect: &mut Effect,
-    element: impl std::future::Future<Output = Result<(TabHandle, u64), Value>>,
-) -> Result<Landing, Value> {
-    let here = |x: f64, y: f64| Landing {
-        on: handle.clone(),
-        x,
-        y,
-    };
-    match target {
-        Target::Point(x, y) => return Ok(here(*x, *y)),
-        Target::ScreenshotPoint(x, y) => {
-            // Input.dispatchMouseEvent expects visual-viewport CSS coords (Chromium applies offsetX/Y internally).
-            // Without a screenshot of the current page its pixels name nothing: a guess would click elsewhere.
-            let Some((sx, sy, _, _)) = handle.with_tab(|t| t.screenshot_scale).flatten() else {
-                return Err(effect.fail("stale_reference"));
-            };
-            return Ok(here((*x * sx).round(), (*y * sy).round()));
-        }
-        _ => {}
-    }
-    let (on, id) = match element.await {
-        Ok(found) => found,
-        Err(refusal) => {
-            return Err(if effect.started {
-                lost_channel()
-            } else {
-                refusal
-            });
-        }
-    };
-    if expired(handle) {
-        return Err(effect.fail("expired"));
-    }
-    if let Some(raw_bid) = id.checked_sub(super::pierce::CLOSED_SHADOW_ID_OFFSET) {
-        let admitted = raw_bid > 0
-            && handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
-        if !admitted {
-            return Err(refused("field_mismatch"));
-        }
-        effect.started = true;
-        return match super::pierce::closed_shadow_node_center(handle, raw_bid).await {
-            Ok((x, y)) => Ok(here(x, y)),
-            Err(OpError::Expired) => Err(effect.fail("expired")),
-            Err(_) => Err(refused("field_mismatch")),
-        };
-    }
-    let center = on.call_world(scripts::CENTER_BY_ID_FN, &[json!(id)]).await;
-    match center {
-        Ok(Value::Null) => Err(refused("field_mismatch")),
-        Ok(v) => {
-            effect.started = true;
-            match (
-                v.get("x").and_then(Value::as_f64),
-                v.get("y").and_then(Value::as_f64),
-            ) {
-                (Some(x), Some(y)) => match super::oopif::session_point(&on, x, y).await {
-                    Some((x, y)) => Ok(Landing { on, x, y }),
-                    None => Err(effect.fail("field_mismatch")),
-                },
-                _ => Err(lost_channel()),
-            }
-        }
-        Err(_) => {
-            effect.started = true;
-            Err(lost_channel())
-        }
-    }
+/// [resolve_element] for a click, which may also put the focus on a sensitive field in a child frame.
+async fn resolve_clicked(handle: &TabHandle, target: &Target) -> Result<(TabHandle, u64), Value> {
+    let id = resolve_node(handle, target).await?;
+    super::oopif::localize_field(handle, id).await
 }
 
 /// Sends one input event. A JavaScript dialog the input opens blocks the page, and with it the
@@ -483,15 +413,17 @@ async fn click_at(
     clicked
 }
 
-/// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs.
-const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; for (var d = 0; e && d < 32; d += 1) { var inner = null; try { inner = e.shadowRoot ? e.shadowRoot.activeElement : e.contentDocument ? e.contentDocument.activeElement : null; } catch (_) { inner = null; } if (!inner) break; e = inner; } if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
+/// Read-only isolated-world classifier distinguishing rich editors, textareas, and standard inputs. The editor
+/// list is the one of js/set_value_by_id.js.
+const ACTIVE_INPUT_KIND_FN: &str = "(function() { var e = document.activeElement; for (var d = 0; e && d < 32; d += 1) { var inner = null; try { inner = e.shadowRoot ? e.shadowRoot.activeElement : e.contentDocument ? e.contentDocument.activeElement : null; } catch (_) { inner = null; } if (!inner) break; e = inner; } if (!e || e.nodeType !== 1) return 'input'; if (e.isContentEditable) return 'rich'; if (typeof e.closest === 'function' && e.closest('.ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor')) return 'rich'; return (e.tagName || '').toUpperCase() === 'TEXTAREA' ? 'textarea' : 'input'; })";
 
-/// Read-only isolated-world probe for `click({ checked })`: returns `{ checked: boolean | "mixed", disabled }` or `"not_checkable"`.
-const PROBE_CHECKED_BY_ID_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return 'not_found'; var ref = reg.idToEl.get(id); var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; if (!el || !el.isConnected || el.nodeType !== 1) return 'not_found'; var tag = (el.tagName || '').toUpperCase(); var type = tag === 'INPUT' ? (el.type || '').toLowerCase() : ''; var role = (el.getAttribute('role') || '').toLowerCase(); var disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true'; if (type === 'checkbox' || type === 'radio') return { checked: el.indeterminate ? 'mixed' : Boolean(el.checked), disabled: disabled }; var ac = el.getAttribute('aria-checked'); if (ac === 'true') return { checked: true, disabled: disabled }; if (ac === 'false') return { checked: false, disabled: disabled }; if (ac === 'mixed') return { checked: 'mixed', disabled: disabled }; if (role === 'checkbox' || role === 'radio' || role === 'switch') return { checked: false, disabled: disabled }; return 'not_checkable'; })";
-
-fn is_field_mismatch(outcome: &Value) -> bool {
+/// Refusals that waiting may turn around: the target is not there yet, or a layer still covers it.
+fn is_not_yet_actionable(outcome: &Value) -> bool {
     outcome.get("kind").and_then(Value::as_str) == Some("refused")
-        && outcome.get("reason").and_then(Value::as_str) == Some("field_mismatch")
+        && matches!(
+            outcome.get("reason").and_then(Value::as_str),
+            Some("field_mismatch" | "occluded")
+        )
 }
 
 /// Dispatches Unicode NFC-normalized text. Only translates `\n` into real `Enter` and `\t` into
@@ -559,19 +491,49 @@ async fn clear_focused_input(handle: &TabHandle) -> Result<(), OpError> {
     Ok(())
 }
 
+/// One click op on a target.
+struct Click<'a> {
+    button: &'a str,
+    count: u64,
+    modifiers: &'a [String],
+    opens_chooser: bool,
+}
+
+impl Click<'_> {
+    /// Clicks the target where it takes the click, or refuses.
+    async fn press(
+        &self,
+        handle: &TabHandle,
+        target: &Target,
+        effect: &mut Effect,
+    ) -> Result<(), Value> {
+        let hit = HitTest {
+            button: self.button,
+            file_input: self.opens_chooser,
+        };
+        let Landing { on, x, y, .. } = resolve_point(handle, target, Some(hit), effect).await?;
+        if expired(handle) {
+            return Err(effect.fail("expired"));
+        }
+        effect.started = true;
+        click_at(&on, x, y, self.button, self.count, self.modifiers)
+            .await
+            .map_err(|_| lost_channel())
+    }
+}
+
 /// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
 pub(crate) async fn click_target_for_chooser(
     handle: &TabHandle,
     target: &Target,
 ) -> Result<(), Value> {
-    let mut effect = Effect::default();
-    let Landing { on, x, y } = resolve_point(handle, target, &mut effect).await?;
-    if expired(handle) {
-        return Err(effect.fail("expired"));
-    }
-    click_at(&on, x, y, "left", 1, &[])
-        .await
-        .map_err(|_| lost_channel())
+    let click = Click {
+        button: "left",
+        count: 1,
+        modifiers: &[],
+        opens_chooser: true,
+    };
+    click.press(handle, target, &mut Effect::default()).await
 }
 
 fn text_param(request: &Map<String, Value>) -> Option<String> {
@@ -593,141 +555,6 @@ async fn viewport_center(handle: &TabHandle) -> (f64, f64) {
         size("clientHeight").unwrap_or(f64::from(super::tab::DEFAULT_VIEWPORT.1)),
     );
     ((w / 2.0).round(), (h / 2.0).round())
-}
-
-fn parse_points(
-    raw: &Value,
-    screenshot_scale: Option<(f64, f64, f64, f64)>,
-) -> Result<Vec<(f64, f64)>, &'static str> {
-    const MALFORMED: &str = "params_not_allowed";
-    let items = raw.as_array().ok_or(MALFORMED)?;
-    if items.len() < 2 || items.len() > MAX_DRAG_POINTS {
-        return Err(MALFORMED);
-    }
-    items
-        .iter()
-        .map(|p| {
-            let at = |key: &str| {
-                p.get(key)
-                    .and_then(Value::as_f64)
-                    .filter(|n| n.is_finite())
-                    .ok_or(MALFORMED)
-            };
-            let (x, y) = (at("x")?, at("y")?);
-            if !is_screenshot_point(p) {
-                return Ok((x.round(), y.round()));
-            }
-            let (sx, sy, _, _) = screenshot_scale.ok_or("stale_reference")?;
-            Ok(((x * sx).round(), (y * sy).round()))
-        })
-        .collect()
-}
-
-async fn drag(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    let steps = match request.get("steps") {
-        None => None,
-        Some(v) => match v.as_u64() {
-            Some(n) if (1..=MAX_DRAG_POINTS as u64).contains(&n) => Some(n),
-            _ => return refused("params_not_allowed"),
-        },
-    };
-    let shot_scale = handle.with_tab(|t| t.screenshot_scale).flatten();
-    let explicit = match request.get("path") {
-        None => None,
-        Some(raw) => match parse_points(raw, shot_scale) {
-            Ok(points) => Some(points),
-            Err(reason) => return refused(reason),
-        },
-    };
-    let mut effect = Effect::default();
-    let mut on = handle.clone();
-    let points = match &explicit {
-        Some(points) => points.clone(),
-        None => {
-            let (Some(from), Some(to)) = (
-                parse_target(request.get("from")),
-                parse_target(request.get("to")),
-            ) else {
-                return refused("params_not_allowed");
-            };
-            // Both ends are checked before either is scrolled into view.
-            if shot_scale.is_none()
-                && [&from, &to]
-                    .iter()
-                    .any(|t| matches!(t, Target::ScreenshotPoint(..)))
-            {
-                return refused("stale_reference");
-            }
-            let start = match resolve_point(handle, &from, &mut effect).await {
-                Ok(p) => p,
-                Err(o) => return o,
-            };
-            if expired(handle) {
-                return effect.fail("expired");
-            }
-            let end = match resolve_point(handle, &to, &mut effect).await {
-                Ok(p) => p,
-                Err(o) => return o,
-            };
-            // The two ends must share one viewport; a drag across a frame border has none.
-            if start.on.frame != end.on.frame {
-                return effect.fail("unsupported_op");
-            }
-            on = start.on;
-            vec![(start.x, start.y), (end.x, end.y)]
-        }
-    };
-    let steps = steps.unwrap_or(if points.len() > 2 { 1 } else { 4 });
-    if expired(handle) {
-        return effect.fail("expired");
-    }
-    effect.started = true;
-    let handle = &on;
-    let result = async {
-        let (fx, fy) = points[0];
-        mouse(handle, "mouseMoved", fx, fy, json!({})).await?;
-        mouse(
-            handle,
-            "mousePressed",
-            fx,
-            fy,
-            json!({"button": "left", "clickCount": 1}),
-        )
-        .await?;
-        let mut last = points[0];
-        for &next in &points[1..] {
-            for s in 1..=steps {
-                let t = s as f64 / steps as f64;
-                let (x, y) = (
-                    last.0 + (next.0 - last.0) * t,
-                    last.1 + (next.1 - last.1) * t,
-                );
-                mouse(
-                    handle,
-                    "mouseMoved",
-                    x,
-                    y,
-                    json!({"button": "left", "buttons": 1}),
-                )
-                .await?;
-            }
-            last = next;
-        }
-        mouse(
-            handle,
-            "mouseReleased",
-            last.0,
-            last.1,
-            json!({"button": "left", "clickCount": 1}),
-        )
-        .await
-    }
-    .await;
-    match result {
-        Ok(()) => dispatched_ok(&handle.request_id, None),
-        Err(OpError::Expired) => effect.fail("expired"),
-        Err(_) => lost_channel(),
-    }
 }
 
 /// Runs one input op.
@@ -773,67 +600,55 @@ pub(crate) async fn run(
                 })
                 .unwrap_or(handle.deadline);
             let mut retry = super::ops::ActionabilityRetry::default();
-            // If `checked` is requested, verify checkable state (and skip click if already matching).
-            if let Some(want) = want_checked {
-                if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
+            // With `checked` the state is read first: a target that already matches is left alone.
+            let checkable = match want_checked {
+                None => None,
+                Some(_) if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) => {
                     return refused("params_not_allowed");
                 }
-                let (on, node_id) = loop {
-                    match resolve_element(handle, &target).await {
-                        Ok(found) => break found,
-                        Err(o)
-                            if timeout_ms.is_some()
-                                && is_field_mismatch(&o)
-                                && Instant::now() < wait_until =>
-                        {
-                            retry.pause(wait_until).await;
+                Some(want) => {
+                    let (on, id) = loop {
+                        match resolve_element(handle, &target).await {
+                            Ok(found) => break found,
+                            Err(o)
+                                if timeout_ms.is_some()
+                                    && is_not_yet_actionable(&o)
+                                    && Instant::now() < wait_until =>
+                            {
+                                retry.pause(wait_until).await;
+                            }
+                            Err(o) => return o,
                         }
-                        Err(o) => return o,
+                    };
+                    match checked::find(handle, on, id, want).await {
+                        Ok(found) => Some((found, want)),
+                        Err(answer) => return answer,
                     }
-                };
-                if node_id >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
-                    return refused("unsupported_op");
                 }
-                match on
-                    .call_world(PROBE_CHECKED_BY_ID_FN, &[json!(node_id)])
-                    .await
-                {
-                    Ok(v) if v.get("checked").and_then(Value::as_bool) == Some(want) => {
-                        return dispatched_ok(&handle.request_id, None);
-                    }
-                    Ok(v)
-                        if v.get("checked").is_some_and(Value::is_boolean)
-                            || v.get("checked").and_then(Value::as_str) == Some("mixed") =>
-                    {
-                        if v.get("disabled").and_then(Value::as_bool) == Some(true) {
-                            return refused("field_mismatch");
-                        }
-                    }
-                    Ok(_) => return refused("field_mismatch"),
-                    Err(OpError::Expired) => return refused("expired"),
-                    Err(_) => return refused("unavailable"),
-                }
-            }
-            let Landing { on, x, y } = loop {
-                match resolve_click(handle, &target, &mut effect).await {
-                    Ok(p) => break p,
+            };
+            let click = Click {
+                button,
+                count,
+                modifiers: &modifiers,
+                opens_chooser: false,
+            };
+            loop {
+                match click.press(handle, &target, &mut effect).await {
+                    Ok(()) => break,
                     Err(o)
                         if timeout_ms.is_some()
                             && !effect.started
-                            && is_field_mismatch(&o)
+                            && is_not_yet_actionable(&o)
                             && Instant::now() < wait_until =>
                     {
                         retry.pause(wait_until).await;
                     }
                     Err(o) => return o,
                 }
-            };
-            if expired(handle) {
-                return effect.fail("expired");
             }
-            match click_at(&on, x, y, button, count, &modifiers).await {
-                Ok(()) => dispatched_ok(&handle.request_id, None),
-                Err(_) => lost_channel(),
+            match checkable {
+                Some((found, want)) => found.settle(handle, &target, &click, want).await,
+                None => dispatched_ok(&handle.request_id, None),
             }
         }
         "hover" => {
@@ -855,13 +670,13 @@ pub(crate) async fn run(
                 })
                 .unwrap_or(handle.deadline);
             let mut retry = super::ops::ActionabilityRetry::default();
-            let Landing { on, x, y } = loop {
-                match resolve_point(handle, &target, &mut effect).await {
+            let Landing { on, x, y, .. } = loop {
+                match resolve_point(handle, &target, None, &mut effect).await {
                     Ok(p) => break p,
                     Err(o)
                         if timeout_ms.is_some()
                             && !effect.started
-                            && is_field_mismatch(&o)
+                            && is_not_yet_actionable(&o)
                             && Instant::now() < wait_until =>
                     {
                         retry.pause(wait_until).await;
@@ -890,7 +705,7 @@ pub(crate) async fn run(
             };
             let mut on = handle.clone();
             if let Some(target) = target {
-                let landing = match resolve_point(handle, &target, &mut effect).await {
+                let landing = match resolve_point(handle, &target, None, &mut effect).await {
                     Ok(p) => p,
                     Err(o) => return o,
                 };
@@ -956,18 +771,14 @@ pub(crate) async fn run(
             let (Some(dx), Some(dy)) = (delta("deltaX"), delta("deltaY")) else {
                 return refused("params_not_allowed");
             };
-            let Landing { on, x, y } = match &target {
-                Some(t) => match resolve_point(handle, t, &mut effect).await {
-                    Ok(p) => p,
+            let (on, x, y) = match &target {
+                Some(t) => match resolve_point(handle, t, None, &mut effect).await {
+                    Ok(p) => (p.on, p.x, p.y),
                     Err(o) => return o,
                 },
                 None => {
                     let (x, y) = viewport_center(handle).await;
-                    Landing {
-                        on: handle.clone(),
-                        x,
-                        y,
-                    }
+                    (handle.clone(), x, y)
                 }
             };
             if expired(handle) {
@@ -985,10 +796,11 @@ pub(crate) async fn run(
                 return refused("params_not_allowed");
             };
             if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-                let Landing { x, y, .. } = match resolve_point(handle, &target, &mut effect).await {
-                    Ok(p) => p,
-                    Err(o) => return o,
-                };
+                let Landing { x, y, .. } =
+                    match resolve_point(handle, &target, None, &mut effect).await {
+                        Ok(p) => p,
+                        Err(o) => return o,
+                    };
                 if expired(handle) {
                     return refused("expired");
                 }
@@ -1073,7 +885,7 @@ pub(crate) async fn run(
                 Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
                 Ok(Value::String(s)) if s == "rich_editor" => {
                     let Landing { x, y, .. } =
-                        match resolve_point(handle, &Target::Ref(id), &mut effect).await {
+                        match resolve_point(handle, &Target::Ref(id), None, &mut effect).await {
                             Ok(p) => p,
                             Err(o) => return o,
                         };
@@ -1131,14 +943,17 @@ pub(crate) async fn run(
             if expired(handle) {
                 return refused("expired");
             }
+            let element = match Element::admitted(handle, id) {
+                Ok(element) => element,
+                Err(o) => return o,
+            };
             let args = json!({
-                "backendNodeId": id,
                 "value": value.cloned().unwrap_or(Value::Null),
                 "label": label.cloned().unwrap_or(Value::Null),
                 "values": values.map(Value::from).unwrap_or(Value::Null),
             });
-            match handle
-                .call_world(scripts::SELECT_OPTION_BY_ID_FN, &[args])
+            match element
+                .call(handle, scripts::SELECT_OPTION_BY_ID_FN, args)
                 .await
             {
                 Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
@@ -1182,17 +997,22 @@ pub(crate) async fn run(
             if expired(handle) {
                 return refused("expired");
             }
-            let args = json!({"backendNodeId": id, "text": text, "occurrence": occurrence, "prefix": prefix, "suffix": suffix, "selection": selection});
-            match handle
-                .call_world(scripts::SELECT_TEXT_BY_ID_FN, &[args])
+            let element = match Element::admitted(handle, id) {
+                Ok(element) => element,
+                Err(o) => return o,
+            };
+            let args = json!({"text": text, "occurrence": occurrence, "prefix": prefix, "suffix": suffix, "selection": selection});
+            match element
+                .call(handle, scripts::SELECT_TEXT_BY_ID_FN, args)
                 .await
             {
                 Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
+                Ok(Value::String(s)) if s == "field_mismatch" => refused("field_mismatch"),
                 Ok(_) => refused("params_not_allowed"),
                 Err(_) => lost_channel(),
             }
         }
-        "drag" => drag(handle, request).await,
+        "drag" => drag::run(handle, request).await,
         _ => refused("unsupported_op"),
     }
 }

@@ -201,6 +201,7 @@
   "chat.threadNotFound": "応答したマシンにこのスレッドはありません",
   "chat.tokenTransitionOne": "{before} → {after} トークン",
   "chat.tokenTransitionOther": "{before} → {after} トークン",
+  "chat.valueDisplayTruncated": "末尾を表示しています（全 {size} バイト）。先頭は表示されていません。コピーボタンで全体をコピーできます。",
   "chat.videoLoadFailed": "動画を読み込めませんでした。",
   "chat.videoUnavailable": "動画を利用できません",
   "chat.viewCitation": "引用されたアシスタントテキストを表示：{label}",

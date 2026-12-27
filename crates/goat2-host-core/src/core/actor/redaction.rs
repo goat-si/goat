@@ -8,10 +8,3 @@ pub(in crate::core) fn redact_approval_item(host: &Host, item: &mut goat2_contra
         item,
     );
 }
-
-pub(in crate::core) fn redact_tool_output_values(host: &Host, body: &mut TurnItemBody) {
-    goat2_host_ports::core::redaction::redact_tool_output_values(
-        host.inner.secrets.approval_values(),
-        body,
-    );
-}

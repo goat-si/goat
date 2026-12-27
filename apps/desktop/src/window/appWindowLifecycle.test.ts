@@ -151,6 +151,29 @@ describe("app window lifecycle (#5630)", () => {
     assert.equal(other.zoomLevel, -0.5);
   });
 
+  it("keeps every built-in browser page at its own zoom when a window zooms (Electron gives guests the window's)", () => {
+    const main = new FakeWindow();
+    const popout = new FakeWindow();
+    attach(main);
+    attach(popout);
+    const pages = [1.25, 1].map((factor) => {
+      const page = { factor, gone: () => {}, once: (_event: "destroyed", listener: () => void) => { page.gone = listener; }, getZoomFactor: () => page.factor, setZoomFactor: (next: number) => { page.factor = next; } };
+      return page;
+    });
+    for (const page of pages) main.emit("did-attach-webview", {}, page);
+    let close = () => {};
+    const closed = { once: (_event: "destroyed", listener: () => void) => { close = listener; }, getZoomFactor: () => assert.fail("closed page"), setZoomFactor: () => assert.fail("closed page") };
+    main.emit("did-attach-webview", {}, closed);
+    close();
+    // The app windows share one origin, so a popout's zoom reaches the main window's pages too.
+    const inherit = popout.webContents.setZoomLevel;
+    popout.webContents.setZoomLevel = (level) => { inherit(level); for (const page of pages) page.factor = Math.pow(1.2, level); };
+    zoomAppWindow("in", popout.asWindow, () => [main.asWindow, popout.asWindow], "linux");
+    assert.equal(popout.zoomLevel, 0.5);
+    assert.deepEqual(pages.map((page) => page.factor), [1.25, 1]);
+    for (const page of pages) page.gone();
+  });
+
   it("re-centres the traffic lights when a window leaves full screen after a zoom made there, on macOS", () => {
     const win = new FakeWindow();
     attach(win, { syncButtonsOnLoad: false });

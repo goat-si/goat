@@ -2778,3 +2778,16 @@ fn a_shared_folder_gets_a_rollback_journal() {
         SidecarStateDb::open(&dir.join("state.sqlite"), 0).unwrap();
     });
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_outbound_loop_rests_without_slots_and_unread_replies() {
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = SidecarBridge::open_with(dir.path(), Some(tune)).unwrap();
+    bridge.start(Arc::new(FakeSink::default()));
+    let passes = || bridge.retry_passes.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let before = passes();
+    tokio::time::sleep(Duration::from_secs(3_600)).await;
+    assert_eq!(passes() - before, 0, "retry passes in an idle hour");
+    bridge.shutdown().await;
+}

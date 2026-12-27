@@ -51,11 +51,6 @@ export function resolveEffortStepIndex(descriptor: SelectDescriptor, selectedVal
   return Math.max(0, choices.findIndex((option) => option.isDefault));
 }
 
-/** Where a step sits along the edge-aligned track, from 0 (first) to 1 (last); dots and thumb share it. */
-export function effortStepFraction(index: number, stepCount: number): number {
-  return stepCount > 1 ? index / (stepCount - 1) : 0;
-}
-
 type OptionSelection = { readonly id: string; readonly value: string | boolean };
 
 export interface ModelSelectionLike {

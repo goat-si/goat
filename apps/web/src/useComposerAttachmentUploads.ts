@@ -1,9 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
-import {
-  composerAttachmentDedupKeys,
-  deduplicateAttachmentBatch,
-} from "@goat2/client";
+import { composerAttachmentDedupKeys, deduplicateAttachmentBatch, newId } from "@goat2/client";
 import { useRenderPhase } from "./lib/renderPhase.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -19,7 +16,6 @@ import {
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "./desktop/snapShot.ts";
 import { useClient, useHostSelector } from "./host/HostProvider.tsx";
-import { newId } from "./host/client.ts";
 import { hostDraftScope } from "./host/hostIdentity.ts";
 import "./i18n/groups/composerView.ts";
 import { webT } from "./i18n/index.ts";
@@ -31,7 +27,8 @@ import {
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "./lib/attachmentUploadQueue";
-import { isHeicImageFile, prepareImageForAttachment } from "./lib/imageCompression";
+import { isHeicImageFile } from "./lib/heicImage";
+import { imageCompression } from "./deferredImageCompression.ts";
 import type { ComposerImageAttachment } from "./composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "./state/attachments";
 import {
@@ -367,12 +364,15 @@ export function useComposerAttachmentUploads({
 
   /** One image at a time (GOAT 1 compresses sequentially); a tile removed meanwhile is dropped. */
   const prepareImages = async (images: ReadonlyArray<{ id: string; file: File }>) => {
+    const compressor = await imageCompression.load().catch(() => null);
     for (const { id, file } of images) {
       // Removed from the strip while an earlier image was compressing: never decode it (GOAT 1 :265-267).
       if (!read().some((entry) => entry.attachment.id === id && entry.preparing)) continue;
-      const result = await prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES).catch(
-        () => ({ ok: false, reason: "unreadable" }) as const,
-      );
+      const result = compressor === null
+        ? ({ ok: false, reason: "not-loaded" } as const)
+        : await compressor.prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES).catch(
+            () => ({ ok: false, reason: "unreadable" }) as const,
+          );
       const latest = read();
       const index = latest.findIndex(({ attachment }) => attachment.id === id);
       const current = latest[index];
@@ -383,10 +383,13 @@ export function useComposerAttachmentUploads({
         next = {
           ...current,
           preparing: false,
+          ...(result.reason === "not-loaded" ? { compressorMissing: true } : {}),
           error:
-            result.reason === "unreadable"
-              ? webT("composerView.attachUnreadableImage", { name })
-              : webT("composerView.attachImageTooLarge", { name }),
+            result.reason === "not-loaded"
+              ? webT("app.chunkLoadFailed")
+              : result.reason === "unreadable"
+                ? webT("composerView.attachUnreadableImage", { name })
+                : webT("composerView.attachImageTooLarge", { name }),
         };
       } else {
         const prepared = result.file;
@@ -466,7 +469,14 @@ export function useComposerAttachmentUploads({
 
   const retry = (id: string) => {
     const found = read().find(({ attachment }) => attachment.id === id);
-    if (!found || found.error || found.preparing) return;
+    if (!found || found.preparing) return;
+    if (found.compressorMissing && found.attachment.file) {
+      const { error: _error, compressorMissing: _missing, ...entry } = found;
+      write(read().map((other) => (other === found ? { ...entry, preparing: true } : other)));
+      void prepareImages([{ id, file: found.attachment.file }]);
+      return;
+    }
+    if (found.error) return;
     retryAttachmentUpload({
       environmentId: GOAT2_ENVIRONMENT_ID,
       image: found.attachment,
@@ -522,7 +532,7 @@ export function useComposerAttachmentUploads({
   // a fresh uploads value that re-rendered the whole composer each time (Perf-R9, timelineStreamingRenders.browser.test.tsx).
   const [shareItems] = useState(createItemsSharer);
   const items: ComposerUploadItem[] = useRenderPhase(() => shareItems(
-    entries.map(({ attachment, previewUrl, error, snapShotContext, preparing, pasteChipId }) => {
+    entries.map(({ attachment, previewUrl, error, compressorMissing, snapShotContext, preparing, pasteChipId }) => {
       const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
       const status = error ? "failed" : preparing ? "uploading" : state?.status ?? "uploading";
       const resolvedPreviewUrl = attachment.type === "image" ? attachment.previewUrl : previewUrl;
@@ -537,7 +547,7 @@ export function useComposerAttachmentUploads({
         ...(pasteChipId ? { pasteChipId } : {}),
         status,
         ...(error
-          ? { reason: error }
+          ? { reason: error, ...(compressorMissing ? { retryable: true } : {}) }
           : state?.status === "failed"
             ? { reason: state.reason, retryable: true }
             : {}),

@@ -85,8 +85,6 @@ const notReady = (
   diagnostic: string,
 ): AgentTabRendererReadyResult => ({ ok: false, reason, diagnostic });
 
-export type AgentTabHost = ReturnType<typeof createAgentTabHost>;
-
 export function createAgentTabHost<W extends AgentTabHostWindowLike>(deps: AgentTabHostDeps<W>) {
   const readyTimeoutMs = Math.max(50, deps.readyTimeoutMs ?? DEFAULT_AGENT_TAB_RENDERER_READY_TIMEOUT_MS);
   const deadlineHeadroomMs = Math.max(0, deps.deadlineHeadroomMs ?? AGENT_TAB_READY_DEADLINE_HEADROOM_MS);

@@ -3,7 +3,7 @@
 // answer waits while the card that sent the first is still open, as in the composer dock (requests/useDock.tsx). Once
 // the person has left that card, another answer may go: a request that did take the first one
 // is closed by then, and its machine refuses the second.
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 
 interface UncertainAnswer {
   readonly threadId: string;

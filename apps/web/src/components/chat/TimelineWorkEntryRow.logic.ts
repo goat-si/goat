@@ -8,7 +8,7 @@ import { resolveWorkEntryToolPresentation } from "@goat2/client/runtime/work-log
 import { formatDuration } from "@goat2/shared/orchestrationTiming";
 import { localizeDurationText } from "../../durationText.ts";
 import type { WebLocale } from "../../i18n/index.ts";
-import { isJavaScriptReplTool } from "@goat2/shared/toolActivity";
+import { isJavaScriptReplTool } from "@goat2/client/runtime/shared/toolSurface";
 import {
   workEntryDisplayIndicatesToolFailure,
   workEntrySignalsSevereFailure,

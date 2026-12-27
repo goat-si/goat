@@ -3,6 +3,8 @@
 
 use super::replay_gap::{make_sized_item, read_replay};
 use super::*;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
 use crate::ws::client_compression::{
     ClientWsZstdMode, contains_secret_marker, decode_binary_envelope,
 };
@@ -71,7 +73,12 @@ async fn a_line_with_a_secret_marker_gets_its_own_batch() {
 async fn on_a_compressed_connection_only_the_marked_line_stays_plain_text() {
     let (_dir, host, url) = setup().await;
     append(&host, (0..11).map(with_markers));
-    let mut ws = connect(&url).await;
+    // A browser on another device: this computer's own window gets no compression.
+    let mut request = format!("{url}?token=secret").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", "100.64.0.2".parse().unwrap());
+    let mut ws = tokio_tungstenite::connect_async(request).await.unwrap().0;
     write(
         &mut ws,
         json!({"type":"transport_negotiate","reqId":"n","offer":["client_ws.zstd/1"]}),

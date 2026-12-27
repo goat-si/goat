@@ -17,10 +17,10 @@ import { resolveGoatMcpItemCall } from "@goat2/client/runtime/shared/goatMcpTool
 import { isHostPath } from "@goat2/client/path";
 import {
   collectToolFilePaths,
-  dynamicToolTitle,
   formatReadToolLabel,
   formatSearchToolLabel,
-} from "@goat2/shared/toolActivity";
+} from "@goat2/client/runtime/shared/toolActivityLabels";
+import { dynamicToolTitle } from "@goat2/client/runtime/shared/toolActivity";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import {
   workEntryIndicatesToolNeutralStatus,

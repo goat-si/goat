@@ -5,13 +5,13 @@ use async_trait::async_trait;
 
 use super::*;
 
-pub(super) struct MockArtifactData {
+pub(in crate::memory::model_manager) struct MockArtifactData {
     pub(super) bytes: Vec<u8>,
     /// If set on the first open call, truncate stream after this many bytes to simulate a drop.
     pub(super) fail_after_first_open: Option<usize>,
 }
 
-pub(super) struct MockByteSource {
+pub(in crate::memory::model_manager) struct MockByteSource {
     pub(super) files: HashMap<String, MockArtifactData>,
     pub(super) open_calls: AtomicUsize,
     pub(super) requested_ranges: Mutex<Vec<(String, u64)>>,
@@ -19,7 +19,7 @@ pub(super) struct MockByteSource {
 }
 
 impl MockByteSource {
-    pub(super) fn new(files: HashMap<String, MockArtifactData>) -> Self {
+    pub(in crate::memory::model_manager) fn new(files: HashMap<String, MockArtifactData>) -> Self {
         Self {
             files,
             open_calls: AtomicUsize::new(0),
@@ -140,7 +140,7 @@ impl BekkoInferenceBackend for SlowInferenceBackend {
     }
 }
 
-pub(super) fn build_test_manifest(
+pub(in crate::memory::model_manager) fn build_test_manifest(
     model_bytes: &[u8],
     tok_bytes: &[u8],
     notice_bytes: &[u8],
