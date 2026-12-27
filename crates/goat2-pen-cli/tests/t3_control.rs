@@ -23,6 +23,101 @@ const READY_WAIT: Duration = Duration::from_secs(30);
 const HOST_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDvFVxVXYPWzo/Ew8rzgbupTS+OFWE6v+l5BeRchtf06 t3\n";
 
+fn recording_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/t3_control.json")
+}
+
+fn recording() -> serde_json::Value {
+    std::fs::read(recording_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn record_case(name: &str, value: serde_json::Value) {
+    if std::env::var_os("PEN_GO_RECORD").is_none() {
+        return;
+    }
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = LOCK.lock().unwrap();
+    let path = recording_path();
+    let mut all = recording();
+    all[name] = value;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_vec_pretty(&all).unwrap()).unwrap();
+}
+
+fn output_value(out: &Output) -> serde_json::Value {
+    serde_json::json!({
+        "code": out.status.code(),
+        "stdout": String::from_utf8(out.stdout.clone()).unwrap(),
+        "stderr": String::from_utf8(out.stderr.clone()).unwrap(),
+    })
+}
+
+const NODE_FILES: [&str; 4] = ["channel", "identity.json", "config.json", "mesh.json"];
+
+fn node_files(home: &Home) -> serde_json::Value {
+    NODE_FILES
+        .into_iter()
+        .map(|f| {
+            (
+                f.to_owned(),
+                serde_json::json!(std::fs::read_to_string(home.pen().join(f)).unwrap()),
+            )
+        })
+        .collect::<serde_json::Map<String, serde_json::Value>>()
+        .into()
+}
+
+fn all_home_files(home: &Home) -> serde_json::Value {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::read_dir(home.pen())
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let value = serde_json::json!({
+                "mode": entry.metadata().unwrap().permissions().mode() & 0o777,
+                "bytes": std::fs::read(entry.path()).unwrap(),
+            });
+            (name, value)
+        })
+        .collect::<serde_json::Map<String, serde_json::Value>>()
+        .into()
+}
+
+fn recorded_seed(home: &Home, case: &str) -> bool {
+    if std::env::var_os("PEN_GO_RECORD").is_none() {
+        return false;
+    }
+    let all = recording();
+    let Some(case) = all.get(case) else {
+        return false;
+    };
+    std::fs::create_dir_all(home.pen()).unwrap();
+    if let Some(files) = case.get("all_home").and_then(serde_json::Value::as_object) {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (name, file) in files {
+            let bytes: Vec<u8> = serde_json::from_value(file["bytes"].clone()).unwrap();
+            let path = home.pen().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(
+                path,
+                std::fs::Permissions::from_mode(file["mode"].as_u64().unwrap() as u32),
+            )
+            .unwrap();
+        }
+    } else {
+        let seed = &case["home"];
+        for f in NODE_FILES {
+            std::fs::write(home.pen().join(f), seed[f].as_str().unwrap()).unwrap();
+        }
+    }
+    true
+}
+
 fn go() -> &'static Path {
     static GO: OnceLock<PathBuf> = OnceLock::new();
     GO.get_or_init(|| {
@@ -340,21 +435,25 @@ fn t3_go_and_rust_serve_the_same_home_alike() {
     let args = ["--name", "t3node", "--relay", "https://relay.example"];
     let (a, b) = (Home::with_keys(), Home::with_keys());
     // the node: founded by Go with an owner record, then Go's hostkeys record (host key and login user)
-    let mut seed = Daemon::start(&a, go(), &[&args[..], &["--owner", "T3 Owner"]].concat());
-    let deadline = std::time::Instant::now() + READY_WAIT;
-    while !String::from_utf8_lossy(&ask(&a.sock(), &[b"{\"op\":\"ls\"}\n"])[0])
-        .contains("\"hostKeys\"")
-    {
-        // discipline-allow: test-wall-clock bound of this poll for Go's own hostkeys record, after ready
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Go published no hostkeys record"
-        );
-        // discipline-allow: test-fixed-sleep bounded poll of a condition after ready, never a sleep then read
-        std::thread::sleep(Duration::from_millis(20));
+    if !recorded_seed(&a, "control") {
+        let mut seed = Daemon::start(&a, go(), &[&args[..], &["--owner", "T3 Owner"]].concat());
+        let deadline = std::time::Instant::now() + READY_WAIT;
+        while !String::from_utf8_lossy(&ask(&a.sock(), &[b"{\"op\":\"ls\"}\n"])[0])
+            .contains("\"hostKeys\"")
+        {
+            // discipline-allow: test-wall-clock bound of this poll for Go's own hostkeys record, after ready
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Go published no hostkeys record"
+            );
+            // discipline-allow: test-fixed-sleep bounded poll of a condition after ready, never a sleep then read
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
+        assert_eq!(seed.wait(), Some(0));
     }
-    assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
-    assert_eq!(seed.wait(), Some(0));
+    let home = node_files(&a);
+    let all_home = all_home_files(&a);
     let mut godaemon = Daemon::start(&a, go(), &args);
     let g = transcript(&a, go(), false);
     assert!(String::from_utf8_lossy(&g.status).contains("\"owner\":{\"ownerName\":\"T3 Owner\""));
@@ -365,6 +464,33 @@ fn t3_go_and_rust_serve_the_same_home_alike() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("is Go goat2-pen"));
     let go_down = a.cli(go(), &["down"]);
     assert_eq!(godaemon.wait(), Some(0));
+    let identity_json = a.cli(go(), &["identity", "--json"]);
+    let identity = a.cli(go(), &["identity"]);
+    let offline_json = a.cli(go(), &["ls", "--json"]);
+    let offline_text = a.cli(go(), &["ls"]);
+    let offline_down = a.cli(go(), &["down"]);
+    record_case(
+        "control",
+        serde_json::json!({
+            "home": home,
+            "all_home": all_home,
+            "status": String::from_utf8(g.status.clone()).unwrap(),
+            "status_verified": String::from_utf8(g.status_verified.clone()).unwrap(),
+            "ls": String::from_utf8(g.ls.clone()).unwrap(),
+            "watch": String::from_utf8(g.watch.clone()).unwrap(),
+            "snapshot": mask_gen(&g.snapshot),
+            "unknown": String::from_utf8(g.unknown.clone()).unwrap(),
+            "bad": String::from_utf8(g.bad.clone()).unwrap(),
+            "ls_json": output_value(&g.ls_json),
+            "ls_text": output_value(&g.ls_text),
+            "down": output_value(&go_down),
+            "identity_json": output_value(&identity_json),
+            "identity": output_value(&identity),
+            "offline_json": output_value(&offline_json),
+            "offline_text": output_value(&offline_text),
+            "offline_down": output_value(&offline_down),
+        }),
+    );
     a.copy_node_to(&b);
     let mut rdaemon = Daemon::start(&b, rust(), &args);
     let r = transcript(&b, rust(), true);
@@ -404,23 +530,19 @@ fn t3_go_and_rust_serve_the_same_home_alike() {
     assert_eq!(rust_down.stdout, b"stopped pen\n");
     assert!(a.pen().join("down").exists() && b.pen().join("down").exists());
     same(
-        &a.cli(go(), &["identity", "--json"]),
+        &identity_json,
         &b.cli(rust(), &["identity", "--json"]),
         "identity --json",
     );
+    same(&identity, &b.cli(rust(), &["identity"]), "identity");
     same(
-        &a.cli(go(), &["identity"]),
-        &b.cli(rust(), &["identity"]),
-        "identity",
-    );
-    same(
-        &a.cli(go(), &["ls", "--json"]),
+        &offline_json,
         &b.cli(rust(), &["ls", "--json"]),
         "offline ls --json",
     );
-    same(&a.cli(go(), &["ls"]), &b.cli(rust(), &["ls"]), "offline ls");
+    same(&offline_text, &b.cli(rust(), &["ls"]), "offline ls");
     same(
-        &a.cli(go(), &["down"]),
+        &offline_down,
         &b.cli(rust(), &["down"]),
         "down with no daemon",
     );
@@ -429,9 +551,13 @@ fn t3_go_and_rust_serve_the_same_home_alike() {
 #[test]
 fn rollback_yield_then_go_on_the_same_home() {
     let (a, b) = (Home::new(), Home::new());
-    let mut godaemon = Daemon::start(&a, go(), &["--name", "t3node"]);
-    assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
-    assert_eq!(godaemon.wait(), Some(0));
+    if !recorded_seed(&a, "rollback") {
+        let mut godaemon = Daemon::start(&a, go(), &["--name", "t3node"]);
+        assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
+        assert_eq!(godaemon.wait(), Some(0));
+    }
+    let home = node_files(&a);
+    let all_home = all_home_files(&a);
     a.copy_node_to(&b);
     let mut rdaemon = Daemon::start(&b, rust(), &["--name", "t3node"]);
     let y = b.cli(rust(), &["yield"]);
@@ -446,6 +572,7 @@ fn rollback_yield_then_go_on_the_same_home() {
         !b.pen().join("down").exists(),
         "yield writes no down marker"
     );
+    let rust_yielded = all_home_files(&b);
     // Go takes the home back as it is
     let mut back = Daemon::start(&b, go(), &["--name", "t3node"]);
     let st = ask(&b.sock(), &[b"{\"op\":\"status\"}\n"]).remove(0);
@@ -454,16 +581,33 @@ fn rollback_yield_then_go_on_the_same_home() {
         "{}",
         String::from_utf8_lossy(&st)
     );
-    assert_eq!(b.cli(go(), &["down"]).status.code(), Some(0));
+    let down = b.cli(go(), &["down"]);
+    assert_eq!(down.status.code(), Some(0));
     assert_eq!(back.wait(), Some(0));
+    record_case(
+        "rollback",
+        serde_json::json!({
+            "home": home,
+            "all_home": all_home,
+            "rust_yielded": rust_yielded,
+            "go_status": String::from_utf8(mask(&st, "pid")).unwrap(),
+            "go_down": output_value(&down),
+            "go_after": all_home_files(&b),
+        }),
+    );
 }
 
 #[test]
 fn account_state_and_the_uplink_gate_through_the_binary() {
     let a = Home::new();
-    let mut godaemon = Daemon::start(&a, go(), &["--name", "t3node"]);
-    assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
-    assert_eq!(godaemon.wait(), Some(0));
+    if !recorded_seed(&a, "account") {
+        let mut godaemon = Daemon::start(&a, go(), &["--name", "t3node"]);
+        assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
+        assert_eq!(godaemon.wait(), Some(0));
+    }
+    let home = node_files(&a);
+    let all_home = all_home_files(&a);
+    let mut go_cases = Vec::new();
     // a home holding account state (here an entitlement token) starts in both implementations, with and without
     // --require-pq, and both serve the same answers on copies of it (the D7a start refusal is lifted now that the
     // account lane honours that state)
@@ -490,6 +634,14 @@ fn account_state_and_the_uplink_gate_through_the_binary() {
                 "{}: the token is kept",
                 bin.display()
             );
+            if bin == go() {
+                go_cases.push(serde_json::json!({
+                    "require_pq": !extra.is_empty(),
+                    "ls": String::from_utf8(ls.clone()).unwrap(),
+                    "ls_json": output_value(&ls_json),
+                    "entitlement": std::fs::read_to_string(c.pen().join("entitlement.token")).unwrap(),
+                }));
+            }
             seen.push((String::from_utf8_lossy(&ls).into_owned(), ls_json));
         }
         assert_eq!(seen[0].0, seen[1].0, "ls with {extra:?}");
@@ -510,6 +662,7 @@ fn account_state_and_the_uplink_gate_through_the_binary() {
         url.as_str(),
         "--zero-relay-anonymous=false",
     ];
+    let mut go_uplink = serde_json::Value::Null;
     for bin in [go(), rust()] {
         let c = Home::new();
         let mut d = Daemon::start(&c, bin, &args);
@@ -517,7 +670,14 @@ fn account_state_and_the_uplink_gate_through_the_binary() {
             serde_json::from_slice(&ask(&c.sock(), &[b"{\"op\":\"status\"}\n"])[0]).unwrap();
         assert_eq!(st["relays"][0]["url"], url.as_str(), "{}", bin.display());
         assert_eq!(st["relays"][0]["uplink"], "connecting", "{}", bin.display());
+        if bin == go() {
+            go_uplink = serde_json::json!({"url": "<RELAY>", "uplink": st["relays"][0]["uplink"]});
+        }
         assert_eq!(c.cli(bin, &["down"]).status.code(), Some(0));
         assert_eq!(d.wait(), Some(0));
     }
+    record_case(
+        "account",
+        serde_json::json!({"home": home, "all_home": all_home, "cases": go_cases, "uplink": go_uplink}),
+    );
 }

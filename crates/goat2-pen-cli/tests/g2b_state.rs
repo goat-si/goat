@@ -10,7 +10,14 @@
 //! one Go left, wherever Go's own two runs left the same bytes.
 #![cfg(unix)]
 
-mod g2_support;
+// Recording uses the original harness, isolated from the parallel g2_support migration.
+#[allow(dead_code)] // discipline-allow: suppression-reason the original shared harness supports other suites too
+mod g2_support {
+    include!(concat!(
+        env!("HOME"),
+        "/.cache/goat2/scratch/pen4c2/clistate/g2_support/mod.rs"
+    ));
+}
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -49,6 +56,233 @@ fn snapshot(n: &Node) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+/// Full regular files in the stopped Pen home, including the synthetic identity and mesh.
+fn home_snapshot(n: &Node) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(n.pen())
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Change only the expiry-related decimal timestamps, preserving the rest of each file byte for byte.
+/// Pending stores a checked assertion's hash, not the expiring assertion itself.
+fn shift_expiry_times(files: &mut BTreeMap<String, Vec<u8>>, delta: i64, mask: bool) {
+    for name in ["pending.json", "offers.json", "temp-web-revocations.json"] {
+        if name == "temp-web-revocations.json" && !mask {
+            continue;
+        }
+        let Some(raw) = files.get_mut(name) else {
+            continue;
+        };
+        let value: Value = serde_json::from_slice(raw).unwrap();
+        let mut times = std::collections::BTreeSet::new();
+        let mut add = |v: &Value| {
+            if let Some(n) = v.as_i64().filter(|n| *n > 0) {
+                times.insert(n);
+            }
+        };
+        if name == "pending.json" {
+            for item in value["pending"].as_array().into_iter().flatten() {
+                add(&item["at"]);
+                add(&item["qrExpiresAt"]);
+            }
+            for until in value["denied"]
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.values())
+            {
+                add(until);
+            }
+            for item in value["denyMeta"]
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.values())
+            {
+                add(&item["lastDeniedAt"]);
+                add(&item["until"]);
+            }
+        } else if name == "offers.json" {
+            for item in value.as_array().into_iter().flatten() {
+                add(&item["boundExpiresAt"]);
+                add(&item["at"]);
+            }
+        } else {
+            for at in value["revokedGrants"]
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.values())
+            {
+                add(at);
+            }
+        }
+        let mut text = String::from_utf8(raw.clone()).unwrap();
+        for n in times {
+            text = text.replace(
+                &n.to_string(),
+                &if mask { 0 } else { n + delta }.to_string(),
+            );
+        }
+        *raw = text.into_bytes();
+    }
+}
+
+fn masked_files(mut files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+    shift_expiry_times(&mut files, 0, true);
+    files
+}
+
+fn record_case(name: &str, value: Value) {
+    if std::env::var_os("PEN_GO_RECORD").is_none() {
+        return;
+    }
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = LOCK.lock().unwrap();
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/g2b_state.json");
+    let mut all: Value = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| json!({}));
+    all[name] = value;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_vec_pretty(&all).unwrap()).unwrap();
+}
+
+struct OfflineLogin {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OfflineLogin {
+    fn bind(addr: &str) -> Self {
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind(addr).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let worker = std::thread::spawn(move || {
+            while !flag.load(Ordering::Acquire) {
+                if let Ok((stream, _)) = listener.accept() {
+                    drop(stream);
+                } else {
+                    // discipline-allow: test-fixed-sleep bounded nonblocking accept poll
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+        Self {
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for OfflineLogin {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+/// Repeat the original Go harness on the same recorded input, rather than minting new identities.
+fn repeat_recorded(name: &str) -> bool {
+    if std::env::var_os("PEN_GO_RECORD").is_none() {
+        return false;
+    }
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/g2b_state.json");
+    let Some(case) = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|all| all.get(name).cloned())
+    else {
+        return false;
+    };
+    let mut node = Node::new(Impl::Go, "nodea");
+    std::fs::create_dir_all(node.pen()).unwrap();
+    let original_home = case["home"].clone();
+    let mut files: BTreeMap<String, Vec<u8>> =
+        serde_json::from_value(original_home.clone()).unwrap();
+    if let Some(pending) = files.get("pending.json") {
+        let pending: Value = serde_json::from_slice(pending).unwrap();
+        let at = pending["pending"][0]["at"]
+            .as_i64()
+            .expect("a queued request");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        shift_expiry_times(&mut files, now - at, false);
+    }
+    for (name, content) in files {
+        std::fs::write(node.pen().join(name), content).unwrap();
+    }
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(node.pen().join("config.json")).unwrap()).unwrap();
+    let relay_url = config["relay"].as_str().unwrap();
+    let port: u16 = relay_url.rsplit(':').next().unwrap().parse().unwrap();
+    let relay = Relay::on(port);
+    assert_eq!(relay.url, relay_url);
+    let home = goat2_pen_store::Home::open_dir_with(
+        goat2_pen_store::ChannelTag::Release,
+        &node.pen(),
+        Some(node.path()),
+    )
+    .unwrap();
+    let login_url = goat2_pen_store::mesh_file::MeshFile::load(&home)
+        .unwrap()
+        .unwrap()
+        .set
+        .compute_view()
+        .account
+        .map(|a| a.login_url);
+    let _offline = login_url.as_deref().map(|url| {
+        let addr = url
+            .strip_prefix("http://127.0.0.1:")
+            .expect("synthetic loopback login");
+        OfflineLogin::bind(&format!("127.0.0.1:{addr}"))
+    });
+    if name == "joined" {
+        let mut go = node.copy_as(Impl::Go);
+        let mut rust = node.copy_as(Impl::Rust);
+        let mut runs = Vec::new();
+        for n in [&mut go, &mut rust] {
+            n.up(&[]);
+            let m = Masker::new();
+            let mut t = vec![m.json("adopt", &n.op(&json!({"op":"adopt"})))];
+            t.push(m.json("adopt again", &n.op(&json!({"op":"adopt"}))));
+            t.push(m.json("ls", &ls_view(&n.ls())));
+            n.down();
+            t.push(format!("files {:?}", home_files(n)));
+            runs.push(t);
+        }
+        report_same("adopt of a joined.json Go wrote", &runs[0], &runs[1]);
+        record_case(
+            name,
+            json!({"home":case["home"], "go_report":runs[0], "go_files":home_snapshot(&go), "rust_report":runs[1], "rust_files":home_snapshot(&rust)}),
+        );
+    } else {
+        let mint = case["mint"].as_str();
+        let rewrites = case["rewrites"].as_array().unwrap();
+        round_trip(
+            &mut node,
+            &Masker::new(),
+            mint,
+            rewrites,
+            name,
+            Some(&original_home),
+        );
+    }
+    true
+}
+
 /// What a daemon shows of its account state.
 fn report(n: &Node, m: &Masker, mint: Option<&str>) -> Vec<String> {
     let mut t = vec![m.json(
@@ -81,8 +315,16 @@ fn report(n: &Node, m: &Masker, mint: Option<&str>) -> Vec<String> {
 }
 
 /// Go, then Rust, then Go on `n`'s home (its daemon stopped), each running `rewrites` after its report.
-fn round_trip(n: &mut Node, m: &Masker, mint: Option<&str>, rewrites: &[Value], what: &str) {
+fn round_trip(
+    n: &mut Node,
+    m: &Masker,
+    mint: Option<&str>,
+    rewrites: &[Value],
+    what: &str,
+    saved_home: Option<&Value>,
+) {
     let written = snapshot(n);
+    let go_home = home_snapshot(n);
     eprintln!(
         "==== {what}: Go wrote {:?}",
         written.keys().collect::<Vec<_>>()
@@ -100,8 +342,22 @@ fn round_trip(n: &mut Node, m: &Masker, mint: Option<&str>, rewrites: &[Value], 
             "files {:?}",
             snapshot(n).keys().collect::<Vec<_>>()
         ));
-        runs.push((t, snapshot(n)));
+        runs.push((t, snapshot(n), home_snapshot(n)));
     }
+    record_case(
+        what,
+        json!({
+            "home": saved_home.cloned().unwrap_or_else(|| json!(go_home)),
+            "mint": mint,
+            "rewrites": rewrites,
+            "go_report": runs[0].0,
+            "go_files": masked_files(runs[0].2.clone()),
+            "rust_report": runs[1].0,
+            "rust_files": masked_files(runs[1].2.clone()),
+            "go_after_rust_report": runs[2].0,
+            "go_after_rust_files": masked_files(runs[2].2.clone()),
+        }),
+    );
     report_same(
         &format!("{what}: Go, then Rust on its home"),
         &runs[0].0,
@@ -163,6 +419,9 @@ fn mask_node(m: &mut Masker, n: &Node, label: &str) {
 /// revoked temporary web grant, a forget the service has not answered and an entitlement.
 #[test]
 fn g2b_a_signed_in_founders_files_round_trip_go_rust_go() {
+    if repeat_recorded("a signed-in founder") {
+        return;
+    }
     let relay = Relay::start();
     let mut svc = LoginService::start();
     let mut a = new_node("nodea", &relay.url, &svc.url);
@@ -261,12 +520,16 @@ fn g2b_a_signed_in_founders_files_round_trip_go_rust_go() {
         Some(mint),
         &[set, revoke_grant],
         "a signed-in founder",
+        None,
     );
 }
 
 /// `logout`'s `account-signed-out` (and the sign-in fence it keeps).
 #[test]
 fn g2b_a_signed_out_nodes_files_round_trip_go_rust_go() {
+    if repeat_recorded("a signed-out node") {
+        return;
+    }
     let relay = Relay::start();
     let svc = LoginService::start();
     let mut n = new_node("nodea", &relay.url, &svc.url);
@@ -278,12 +541,16 @@ fn g2b_a_signed_out_nodes_files_round_trip_go_rust_go() {
     let out = n.cli(&["logout"]);
     assert!(out.status.success(), "logout: {}", text(&out));
     n.down();
-    round_trip(&mut n, &m, None, &[], "a signed-out node");
+    round_trip(&mut n, &m, None, &[], "a signed-out node", None);
 }
 
 /// `account.delete`: completed (the relay hold) and interrupted by a service that does not answer (the intent kept).
 #[test]
 fn g2b_a_deleted_and_a_deleting_nodes_files_round_trip_go_rust_go() {
+    if repeat_recorded("a deleted account") {
+        assert!(repeat_recorded("a deletion the service did not answer"));
+        return;
+    }
     for interrupted in [false, true] {
         let relay = Relay::start();
         let mut svc = LoginService::start();
@@ -306,7 +573,7 @@ fn g2b_a_deleted_and_a_deleting_nodes_files_round_trip_go_rust_go() {
         } else {
             "a deleted account"
         };
-        round_trip(&mut n, &m, None, &[], what);
+        round_trip(&mut n, &m, None, &[], what, None);
     }
 }
 
@@ -314,6 +581,9 @@ fn g2b_a_deleted_and_a_deleting_nodes_files_round_trip_go_rust_go() {
 /// op `adopt` (`ops.go:237-275`) on a Go daemon (a copy of the home) and on a Rust daemon: the same answer, view and files.
 #[test]
 fn g2b_a_joined_mesh_go_wrote_is_adopted_as_go_adopts_it() {
+    if repeat_recorded("joined") {
+        return;
+    }
     let relay = Relay::start();
     let mut n = Node::new(Impl::Go, "nodea");
     n.up(&["--relay", &relay.url]);
@@ -322,6 +592,7 @@ fn g2b_a_joined_mesh_go_wrote_is_adopted_as_go_adopts_it() {
     mask_node(&mut m, &n, "A");
     n.down();
     std::fs::copy(n.pen().join("mesh.json"), n.pen().join("joined.json")).unwrap();
+    let home = home_snapshot(&n);
     let mut go = n.copy_as(Impl::Go);
     let mut rust = n.copy_as(Impl::Rust);
     let mut runs = Vec::new();
@@ -336,5 +607,15 @@ fn g2b_a_joined_mesh_go_wrote_is_adopted_as_go_adopts_it() {
         t.push(format!("files {:?}", home_files(node)));
         runs.push(t);
     }
+    record_case(
+        "joined",
+        json!({
+            "home": home,
+            "go_report": runs[0],
+            "go_files": home_snapshot(&go),
+            "rust_report": runs[1],
+            "rust_files": home_snapshot(&rust),
+        }),
+    );
     report_same("adopt of a joined.json Go wrote", &runs[0], &runs[1]);
 }
