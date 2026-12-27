@@ -192,12 +192,16 @@ it("collapses every section while any is open and expands them once all are fold
   expect(document.activeElement).toBe(host.querySelector('[data-top-section="s0"] [data-top-toggle]'));
 });
 // #7555: Threads per section lists the first N rows of each open section, in the order the sidebar sorts them.
-function mountLimited(limit: number | null, active: string | null = null) {
+function mountLimited(limit: number | null, active: string | null = null, { waiting = "", running = "", childWaiting = "" } = {}) {
   setWebLocaleForTest("en");
   const at = (minute: number) => "2026-12-01T10:" + String(minute).padStart(2, "0") + ":00.000Z";
   // a1 ran last and was created first, so the two sorts are each other's reverse.
   const cards = [...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => makeCard("a" + n, { updatedAt: at(50 - n), createdAt: at(n) })),
     ...[1, 2, 3, 4, 5, 6, 7].map(n => makeCard("b" + n, { updatedAt: at(50 - n), createdAt: at(n) }))];
+  for (const card of cards) {
+    if (card.id === waiting) Object.assign(card, { status: "needs_you", needsYou: { kind: "question", summary: "Which columns?" } });
+    if (card.id === running) Object.assign(card, { status: "running", activeRunId: "r1" });
+  }
   const byId = Object.fromEntries(cards.map(card => [card.id, card]));
   const threads = cards.map(card => cardShell(card, byId)!);
   const cardByKey = new Map(threads.map((thread, index) => [keyOf(thread), cards[index]!]));
@@ -210,7 +214,8 @@ function mountLimited(limit: number | null, active: string | null = null) {
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarSectionThreadPreviewCount });
   const restore = settings(limit);
   cleanups.push(() => restore[Symbol.dispose]());
-  const actions: ShortcutActions = { providers: new Map(), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn() };
+  const actions: ShortcutActions = { providers: new Map(), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn(),
+    childAttention: key => key.endsWith("::" + childWaiting) ? "approval" : undefined };
   const Live = (props: Pick<ComponentProps<typeof TopSectionList>, "sortOrder" | "active">) => createElement(TopSectionList, {
     state: useSyncExternalStore(subscribeTopSections, readTopSections), threads, keyOf, cardByKey, actions, ...props });
   const view = mount(createElement(Live, { sortOrder: "updated_at", active }));
@@ -272,4 +277,10 @@ it("keeps the open thread listed at its place in the sort, as a project does", (
   rerender("updated_at", "b6");
   expect([rows("a"), rows("b")]).toEqual(["12345", "123456"]);
   expect(more("b")!.textContent).toBe("Show 1 more");
+});
+
+it("keeps threads waiting on the person listed past the limit, while a running one counts toward it", () => {
+  const { rows, more } = mountLimited(5, null, { waiting: "a9", running: "a7", childWaiting: "b6" });
+  expect([rows("a"), rows("b")]).toEqual(["123459", "123456"]);
+  expect([more("a")!.textContent, more("b")!.textContent]).toEqual(["Show 3 more", "Show 1 more"]);
 });

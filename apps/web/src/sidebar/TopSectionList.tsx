@@ -138,6 +138,13 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
       changeTopSections({ type: "delete", id });
     }
   }
+  /** #7555: like a project, a section keeps the open thread and those waiting on the person past its limit. Running
+   * threads do count toward it: many run at once, and a section listing them all is what the limit is for. */
+  function keptPastLimit(id: string) {
+    const row = rows.get(id);
+    return id === active || (row !== undefined
+      && (row.card.status === "needs_you" || row.card.needsYou !== null || actions?.childAttention?.(keyOf(row.thread)) !== undefined));
+  }
   function shortcut(id: string) {
     const row = rows.get(id);
     if (!row) return null;
@@ -193,8 +200,7 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
       </li>
       {state.sections.map((section, index) => {
         const members = present(section);
-        // #7555: the first threads of the current sort, plus the open one, which a project also keeps past its limit.
-        const short = limit ? members.filter((id, at) => at < limit || id === active) : members;
+        const short = limit ? members.filter((id, at) => at < limit || keptPastLimit(id)) : members;
         const hidden = members.length - short.length;
         return (
           <li key={section.id} data-top-section={section.id} className="min-w-0 list-none">
