@@ -32,20 +32,20 @@ function run(fakes: Fakes) {
       '; echo "total = 9000.00M  used = $mb.00M  free = 1.00M  (encrypted)" ;;\nesac');
     fake("memory_pressure", 'echo "System-wide memory free percentage: 42%"');
     // Like cargo and the compiler wrapper: the compiler is a child of its own, which must end with the build.
-    fake("cargo", 'echo "$*" >> "$W/calls"\nmkdir -p target/release\nif [ "$1" = rustc ]; then\n  sleep 300 & echo $! > "$W/compiler"\n  touch "$W/started"\n  ' +
+    fake("cargo", 'echo "$*" >> "$W/calls"\necho "$RUSTFLAGS" >> "$W/flags"\nmkdir -p target/release\nif [ "$1" = rustc ]; then\n  sleep 300 & echo $! > "$W/compiler"\n  touch "$W/started"\n  ' +
       (fakes.fat ?? "echo fat > target/release/goat2-host") + '\n  rc=$?\n  kill "$(cat "$W/compiler")"\n  exit $rc\nfi\necho thin > target/release/goat2-host');
     NodeFS.mkdirSync(NodePath.join(work, "target/release"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(work, "target/release/goat2-host"), "stale\n");
     const result = NodeChild.spawnSync("bash", [SCRIPT, "--channel", fakes.channel ?? "nightly", "--", "--config", "profile.release.codegen-units=1"], {
       cwd: work, encoding: "utf8", timeout: 60_000,
       env: {
-        PATH: bin + ":/usr/bin:/bin", HOME: work, W: work,
+        PATH: bin + ":/usr/bin:/bin", HOME: work, W: work, RUSTFLAGS: "-Cunwind-example", GITHUB_STEP_SUMMARY: NodePath.join(work, "summary"),
         GOAT2_FAT_LTO_POLL_SECONDS: "0.05", GOAT2_FAT_LTO_WAIT_SECONDS: "1", GOAT2_FAT_LTO_WINDOW_SECONDS: "1", ...fakes.env,
       },
     });
     const file = (name: string) => (NodeFS.existsSync(NodePath.join(work, name)) ? NodeFS.readFileSync(NodePath.join(work, name), "utf8").trim() : null);
     const compiler = file("compiler");
-    return { status: result.status, out: result.stdout + result.stderr, calls: file("calls")?.split("\n") ?? [], host: file("target/release/goat2-host"), compilerRuns: compiler !== null && alive(Number(compiler)) };
+    return { status: result.status, out: result.stdout + result.stderr, calls: file("calls")?.split("\n") ?? [], flags: file("flags")?.split("\n") ?? [], summary: file("summary"), host: file("target/release/goat2-host"), compilerRuns: compiler !== null && alive(Number(compiler)) };
   } finally {
     NodeFS.rmSync(work, { recursive: true, force: true });
   }
@@ -71,6 +71,7 @@ NodeTest.test("normal pressure builds the host with fat LTO and logs what memory
     NodeAssert.equal(built.status, 0, built.out);
     NodeAssert.deepEqual(built.calls, [FAT]);
     NodeAssert.equal(built.host, "fat");
+    NodeAssert.equal(built.summary, "- goat2-host: fat LTO, 4 bytes before signing");
     NodeAssert.match(built.out, /memory pressure level 1 at the start and 1 at most, swap grew by 0 MB, lowest free share 42%/);
   }
 });
@@ -89,7 +90,11 @@ NodeTest.test("pressure that stays raised or cannot be read falls back to thin o
     NodeAssert.deepEqual(nightly.calls, [THIN]);
     NodeAssert.equal(nightly.host, "thin");
     NodeAssert.match(nightly.out, /::warning::goat2-host is built with thin LTO: memory pressure did not become normal/);
+    NodeAssert.match(nightly.summary ?? "", /^- goat2-host: thin LTO, the fallback because memory pressure did not become normal .*, 5 bytes before signing$/);
+    NodeAssert.ok(nightly.out.includes((nightly.summary ?? "-").slice(2)), "the log says the same");
+    NodeAssert.deepEqual(nightly.flags, ["-Cunwind-example"], "the fallback keeps RUSTFLAGS, which carry the unwind flags");
     const stable = run({ level, channel: "stable" });
+    NodeAssert.equal(stable.summary, null);
     NodeAssert.equal(stable.status, 1, stable.out);
     NodeAssert.deepEqual(stable.calls, []);
     NodeAssert.equal(stable.host, null, "the host of an earlier build is gone");
@@ -108,6 +113,8 @@ NodeTest.test("lasting critical pressure or fast swap growth stops the fat build
     NodeAssert.deepEqual(nightly.calls, [FAT, THIN]);
     NodeAssert.equal(nightly.host, "thin");
     NodeAssert.match(nightly.out, why);
+    NodeAssert.match(nightly.summary ?? "", why);
+    NodeAssert.deepEqual(nightly.flags, ["-Cunwind-example", "-Cunwind-example"]);
     NodeAssert.equal(nightly.compilerRuns, false, "the compiler ended with the build");
     const stable = run({ ...fakes, fat: "sleep 300", channel: "stable" });
     NodeAssert.equal(stable.status, 1, stable.out);

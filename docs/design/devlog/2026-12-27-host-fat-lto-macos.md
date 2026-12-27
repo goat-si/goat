@@ -49,11 +49,11 @@ is fat across all crates.
 
 ## Time and memory
 
-| | Thin | Two steps, one codegen unit |
-|---|---:|---:|
-| Whole leg | 650 s | 453 + 924 s |
-| Largest process | 14.6 GB | 31.9 GB |
-| Highest total of the build tree | 23.3 GB | 27.4 GB, then 30.5 GB |
+| | Thin | Two steps, default codegen units | Two steps, one codegen unit |
+|---|---:|---:|---:|
+| Whole leg | 650 s | 453 + 1,314 s | 453 + 924 s |
+| Largest process | 14.6 GB | 32.8 GB | 31.9 GB |
+| Highest total of the build tree | 23.3 GB | 23.3 GB, then 31.2 GB | 27.4 GB, then 30.5 GB |
 
 - The times do not compare exactly. kache served 30 crates of the thin leg and 257 of the other. A second fat host step took 1,202 s.
 - Swap grew by 0 to 1.9 GB over four fat host steps, at most 1.9 GB within 30 s. The lowest free share was 35%.
@@ -69,6 +69,7 @@ is fat across all crates.
 - During: it stops the build when level 4 lasts 60 s or swap grows by more than 4 GB within 60 s. That is about twice the fastest
   growth seen in a build that finished well.
 - After a refusal or a stop, Nightly builds the host with thin LTO and warns. Stable fails. A compile error fails both.
+- The log and the job summary name the form that was built, its size and the reason for a fallback.
 
 The build section of the script ran for Nightly on the same Mac, on top of `2d0452f744` and without the unwind flags, which are on
 another branch:
@@ -121,6 +122,32 @@ Paired by round, with a 95% bootstrap range of the median:
 - Cold map, thin against before #7532: +0.4% (-2.1 to +3.8). The 7% that a small benchmark program suggested for #7532 does not show
   on the host.
 - Start, search and the card index rebuild show no difference between fat and thin.
+
+## Time against the job limit
+
+The macOS job may take 120 minutes since #7548. The last six successful nightlies took 29 to 45 minutes.
+
+| Case, from the slowest nightly | Minutes |
+|---|---:|
+| Fat LTO, no wait | about 59 |
+| Fat LTO after the full wait of 10 minutes | about 69 |
+| Full wait, fat step stopped at its end after 20 minutes, thin fallback | about 80 |
+
+The added minutes come from this Mac. The release Mac is not measured. Today the Linux x64 job is the longest, with up to 52 minutes,
+so the macOS job would then decide how long a release takes.
+
+## Open decision: Stable when memory stays short
+
+Without the fallback Stable stops today. The choices:
+
+| Choice | Cost | Risk |
+|---|---|---|
+| Stop after 10 minutes, as built | A failed macOS job. Someone runs it again, up to an hour | A release waits for a person |
+| Wait up to 30 minutes, then stop | Up to 20 minutes more, about 100 of 120 in the worst case | The same, less often |
+| Fall back to thin like Nightly | None in time. `goat2-host` is about 82 MB larger (266.5 MB, measured by the unwind lane, against 184.2 MB, both with the unwind flags) | Users get a form that no Nightly tested, unless that Nightly also fell back |
+
+Recommendation: wait up to 30 minutes, then stop. In every case, look at the summary of the Nightly that Stable is cut from. If that
+one fell back to thin, a fat Stable is the untested form.
 
 ## Open
 

@@ -16,6 +16,7 @@
 #   then    Nightly builds goat2-host with thin LTO, larger but working, and prints a warning. Stable fails, because it
 #           must not ship another kind of build than the Nightly that was tested.
 # A compile error is never a reason to fall back: it fails the build on every channel.
+# The last line, also in the job summary, names the form and the size, so a fallback never looks like a size regression.
 set -euo pipefail
 
 WAIT_SECONDS="${GOAT2_FAT_LTO_WAIT_SECONDS:-600}"
@@ -47,6 +48,14 @@ common=(--release --locked -p goat2-host --bin goat2-host ${extra[@]+"${extra[@]
 # A goat2-host of an earlier build must never be taken for this one.
 rm -f target/release/goat2-host
 
+# report_form <form>: which goat2-host this build ships, in the log and in the GitHub job summary.
+report_form() {
+  local line
+  line="goat2-host: $1, $(wc -c < target/release/goat2-host | tr -d ' ') bytes before signing"
+  echo "$line"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $line" >> "$GITHUB_STEP_SUMMARY"
+}
+
 thin_or_fail() {
   if [ "$channel" != nightly ]; then
     echo "::error::goat2-host was not built with fat LTO: $1. Stable does not ship the thin build: run it again when this Mac is less busy." >&2
@@ -54,7 +63,7 @@ thin_or_fail() {
   fi
   echo "::warning::goat2-host is built with thin LTO: $1. This Nightly works, but its goat2-host is larger."
   cargo build "${common[@]}"
-  echo "goat2-host: thin LTO (fallback)"
+  report_form "thin LTO, the fallback because $1"
   exit 0
 }
 
@@ -109,4 +118,4 @@ trap - EXIT INT TERM
 echo "goat2-host with fat LTO: $SECONDS s, memory pressure level $start_level at the start and $max_level at most, swap grew by $((max_swap - start_swap)) MB, lowest free share $low_free%"
 [ -z "$stop" ] || thin_or_fail "$stop"
 [ "$status" = 0 ] || { echo "goat2-host did not build with fat LTO (cargo exit $status)" >&2; exit "$status"; }
-echo "goat2-host: fat LTO"
+report_form "fat LTO"
