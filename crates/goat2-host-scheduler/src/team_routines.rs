@@ -1023,6 +1023,7 @@ async fn execute_single_step(
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
 
     let (tx, rx) = oneshot::channel();

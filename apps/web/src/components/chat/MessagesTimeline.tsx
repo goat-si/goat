@@ -83,6 +83,7 @@ import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { revealMessage } from "../../quote/revealMessage.ts";
+import { BotWorkRow } from "../../timeline/BotWorkRow.tsx";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
@@ -1715,6 +1716,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                 row.kind === "event" ||
                 row.kind === "thread-cards" ||
                 row.kind === "artifact-cards" ||
+                row.kind === "bot-work" ||
                 row.kind === "attempt-fold" ||
                 row.kind === "sent-message" ||
                 row.kind === "html-render" ||
@@ -1730,6 +1732,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }
       data-message-role={row.kind === "message" ? row.message.role : undefined}
+      data-bot-work-ids={row.kind === "bot-work" ? row.results.map((result) => result.messageId).join(" ") : undefined}
       data-bot-gap={row.botRhythm?.gap}
       data-bot-group={row.botRhythm?.group}
       data-bot-group-meta={row.botRhythm?.metaHidden ? "hidden" : undefined}
@@ -1778,6 +1781,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "event" || row.kind === "work" ? <RunEndChangedFilesRow row={row} /> : null}
       {row.kind === "thread-cards" ? <TurnThreadCardsRow row={row} /> : null}
       {row.kind === "artifact-cards" ? <TurnArtifactCardsRow row={row} /> : null}
+      {row.kind === "bot-work" ? <BotWorkRow row={row} /> : null}
     </div>
   );
 });

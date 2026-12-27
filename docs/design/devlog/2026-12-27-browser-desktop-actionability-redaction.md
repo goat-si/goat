@@ -39,6 +39,14 @@ Baseline `fb11b89e2e` (2026-12-27).
   Round 3 (`b586721537`) has no open P0 or P1.
 - NOT RUN: packaged Electron app, a person's pass through the UI, macOS and Windows, repo-wide suites.
 
+### Merge of `7444d9056c` (#7537, #7538) into the branch, 2026-12-27
+- Conflicts in `RecordingRedaction.ts`, `captureRedactionPage.ts` and `captureRedactionTypes.ts`: both sides kept. A capture is void when
+  the scroll offset or the pinch zoom changes while it is taken.
+- Tests added for what the changes do together: a secret filled into a frame of another origin and routes, in both orders,
+  and generated text on a pinch zoomed page.
+- `node --test` on all of `src/{preview,screen}` with Node 26.12.1: 1,356 passed, 0 failed, 0 cancelled, 1 skipped. The runs above
+  used Node 22.23.4. Their 2 cancelled tests pass on 26.12.1.
+
 ## Open Gaps
 - "chooses a file through a button in an iframe" in `DesktopFormsChromium.test.ts` fails now and then: 2 of 60 runs at the
   baseline, 3 of 60 on this branch. The upload answers `unknown_after_effect`, as no file chooser opened. The cause is not known.

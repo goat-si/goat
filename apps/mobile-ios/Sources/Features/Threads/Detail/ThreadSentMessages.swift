@@ -137,9 +137,10 @@ extension Array where Element == ThreadMessageItem {
 
 extension ThreadDetailViewModel {
     /// What the feed reads from this phone: files of messages that wait or were just sent.
-    func sentAttachmentLoader(host: (any SentAttachmentLoading)?) -> (any SentAttachmentLoading)? {
+    /// The other files are the computer's, and say so while it is offline.
+    func sentAttachmentLoader(host: (any SentAttachmentLoading)?, isHostOffline: Bool = false) -> (any SentAttachmentLoading)? {
         let files = outboxEntries.flatMap(\.attachments) + sentMessages.files
-        return files.isEmpty ? host : PhoneFirstAttachmentLoader(picked: files, host: host)
+        return files.isEmpty ? host : PhoneFirstAttachmentLoader(picked: files, host: host ?? (isHostOffline ? OfflineAttachmentLoader() : nil))
     }
 
     /// The first look of a message this screen sends: its text, its files and small copies of its photos.

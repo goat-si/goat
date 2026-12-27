@@ -135,6 +135,10 @@ NodeTest.test("goat2-release.yml: the Windows legs leave this run exactly when S
         const waitMinutes = Number(evalWorkflowExpression(jobField(desktop, "      ", "XBUILD_WAIT_MINUTES"), { vars, matrix: leg }));
         NodeAssert.ok(xbuildTimeout > 0 && waitMinutes >= xbuildTimeout, key + " waits " + waitMinutes + " min for a " + xbuildTimeout + "-min cross-build " + label);
       }
+      // Packaging starts after the wait, so the leg's own limit has to outlast it.
+      const desktopTimeout = Number(evalWorkflowExpression(jobField(desktop, "    ", "timeout-minutes"), { vars, matrix: leg }));
+      const waitLimit = Number(evalWorkflowExpression(jobField(desktop, "      ", "XBUILD_WAIT_MINUTES"), { vars, matrix: leg }));
+      NodeAssert.ok(desktopTimeout >= waitLimit + 30, key + " has " + desktopTimeout + " min for a " + waitLimit + "-min wait plus packaging " + label);
     }
   }
 });

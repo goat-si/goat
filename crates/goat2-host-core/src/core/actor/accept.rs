@@ -673,6 +673,7 @@ impl Actor {
             starts_run,
             model_override: input.model_override.clone(),
             quoted_message: input.quoted_message.clone(),
+            trigger: input.trigger.clone(),
         };
         if accepted.kind == Some(InputKind::MergeBack)
             && (input.target_boundary.is_none()
@@ -948,6 +949,11 @@ impl Actor {
                     &accepted.input_id,
                     origin_tid,
                 );
+            }
+            // The phones put a person's message where it was accepted, so an answer from before it goes first.
+            if person && let Phase::Running(run) = &self.phase {
+                let turn_id = run.turn_id.clone();
+                self.release_held_reply(&turn_id).await;
             }
             self.write_accepted_async(
                 &pre,

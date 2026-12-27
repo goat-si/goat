@@ -520,6 +520,7 @@ impl Shared {
                         EngineEvent::ContinuationRequested {
                             key: wake.key.clone(),
                             text: "The agent continued after background work finished.".into(),
+                            trigger: None,
                         },
                     );
                 }

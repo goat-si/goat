@@ -966,6 +966,7 @@ async fn a_running_subagent_returns_latest_live_update_then_completed_item() {
                 prompt: "check updates".into(),
                 progress: progress.map(str::to_owned),
                 result: result.map(str::to_owned),
+                workflow: None,
             },
         );
         item.status = status;

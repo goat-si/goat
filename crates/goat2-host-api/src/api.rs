@@ -417,6 +417,9 @@ pub enum ThreadLive {
     /// The thread's next-prompt suggestion changed (None clears it). Live only; sent to the
     /// person's own UI sockets as `prompt_suggestion`, never to a peer.
     PromptSuggestion(Option<Box<goat2_contracts::PromptSuggestion>>),
+    /// The thread's running native subagents and workflows changed, all of them (empty: none run).
+    /// Live only; sent to the person's own UI sockets as `thread_live_work`, never to a peer.
+    LiveWork(Arc<goat2_contracts::ThreadLiveWork>),
     /// The thread's log was replaced or removed.
     Reset { epoch: Epoch, reason: ResetReason },
 }

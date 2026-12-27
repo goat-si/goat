@@ -464,6 +464,7 @@ fn input_from_message(
         starts_run: false,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     (Some(input), clamped)
 }

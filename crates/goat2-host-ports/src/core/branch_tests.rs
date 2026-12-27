@@ -80,6 +80,7 @@ fn append_turn(
             creation_source: None,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         }),
     ));
     seq += 1;
@@ -327,6 +328,7 @@ fn out_of_order_lines_normalize_chronologically_and_keep_accepted_steers() {
             creation_source: None,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         }),
     ));
     lines.push(LogLine::new(

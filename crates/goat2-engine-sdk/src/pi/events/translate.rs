@@ -4,6 +4,7 @@ use goat2_contracts::{ContentStreamKind, ProviderRetry, TurnItemBody, TurnItemSt
 use goat2_engine_api::{EngineEvent, TurnOutcome};
 use serde_json::Value;
 
+use super::tool_items::tool_body;
 use super::{Stream, Tool, Translator, build_pi_new_file_patch, content, number, s, tool_output};
 
 impl Translator {
@@ -130,6 +131,10 @@ impl Translator {
                 let phase = s(record, "type").unwrap_or("");
                 self.progress |= phase == "tool_execution_end";
                 if phase == "tool_execution_start" {
+                    // A start told twice is one running item.
+                    let running = self.tools.get(id).filter(|tool| tool.active);
+                    let shown = running.and_then(|tool| tool.shown.clone());
+                    let first = shown.is_none();
                     self.tools.insert(
                         id.into(),
                         Tool {
@@ -137,8 +142,12 @@ impl Translator {
                             args: record.get("args").cloned().unwrap_or(Value::Null),
                             parent: s(record, "parentToolCallId").map(str::to_owned),
                             active: true,
+                            shown,
                         },
                     );
+                    if first {
+                        out.extend(self.tool_started(turn_id, id));
+                    }
                 }
                 let tool = self.tools.get(id);
                 let name = s(record, "toolName")
@@ -215,39 +224,18 @@ impl Translator {
                     TurnItemStatus::Completed
                 };
                 let text = content(&result["content"]);
-                let body = if name == "bash" || name == "powershell" {
+                let mut body = tool_body(&name, &args);
+                match &mut body {
                     TurnItemBody::CommandExecution {
-                        input: s(&args, "command").unwrap_or("").into(),
-                        command_actions: None,
-                        output: (!text.is_empty()).then_some(text),
-                        output_omitted: None,
-                        output_indicates_failure: None,
-                        exit_code: result
+                        output, exit_code, ..
+                    } => {
+                        *output = (!text.is_empty()).then_some(text);
+                        *exit_code = result
                             .pointer("/structuredContent/exit_code")
                             .or_else(|| result.pointer("/details/exitCode"))
                             .and_then(Value::as_i64)
-                            .and_then(|n| i32::try_from(n).ok()),
+                            .and_then(|n| i32::try_from(n).ok());
                     }
-                } else if (name == "edit" || name == "write")
-                    && (s(&args, "path").or_else(|| s(&args, "file_path"))).is_some()
-                {
-                    let file_name = s(&args, "path")
-                        .or_else(|| s(&args, "file_path"))
-                        .unwrap_or("")
-                        .to_owned();
-                    let diff_str = s(&result["details"], "patch")
-                        .or_else(|| s(&result["details"], "diff"))
-                        .map(str::to_owned)
-                        .or_else(|| (error && !text.trim().is_empty()).then_some(text));
-                    let (additions, deletions, patch, patch_omitted) = if name == "write"
-                        && !error
-                        && diff_str.is_none()
-                        && let Some(content) = s(&args, "content")
-                    {
-                        build_pi_new_file_patch(&file_name, content)
-                    } else {
-                        (None, None, None, None)
-                    };
                     TurnItemBody::FileChange {
                         file_name,
                         additions,
@@ -255,12 +243,24 @@ impl Translator {
                         diff_str,
                         patch,
                         patch_omitted,
-                        changes: None,
+                        ..
+                    } => {
+                        *diff_str = s(&result["details"], "patch")
+                            .or_else(|| s(&result["details"], "diff"))
+                            .map(str::to_owned)
+                            .or_else(|| (error && !text.trim().is_empty()).then_some(text));
+                        if name == "write"
+                            && !error
+                            && diff_str.is_none()
+                            && let Some(content) = s(&args, "content")
+                        {
+                            (*additions, *deletions, *patch, *patch_omitted) =
+                                build_pi_new_file_patch(file_name, content);
+                        }
                     }
-                } else {
                     // A failed subagent tool's result is the child's error text, which can quote a
                     // key: show a fixed sentence instead (v1 shows the raw result here).
-                    let output = if error && subagent_tool {
+                    TurnItemBody::DynamicTool { output, .. } if error && subagent_tool => {
                         let detail = format!(
                             "{text}\n{}",
                             result
@@ -268,28 +268,23 @@ impl Translator {
                                 .map(Value::to_string)
                                 .unwrap_or_default()
                         );
-                        Some(Value::String(super::super::failure::safe(
+                        *output = Some(Value::String(super::super::failure::safe(
                             self.name(),
                             Some(&detail),
                             "subagent failed.",
-                        )))
-                    } else {
-                        tool_output(result, &name)
-                    };
-                    TurnItemBody::DynamicTool {
-                        tool_name: Some(name.clone()),
-                        input: if args.is_null() {
-                            serde_json::json!({})
-                        } else {
-                            args
-                        },
-                        output,
-                        output_omitted: None,
-                        tool_summary: None,
-                        output_meta: None,
+                        )));
                     }
-                };
-                out.push(self.emit(turn_id, id, status, Some(name), body, parent.as_deref()));
+                    TurnItemBody::DynamicTool { output, .. } => {
+                        *output = tool_output(result, &name);
+                        if !error {
+                            self.name_viewed_image(&name, &args, output);
+                        }
+                    }
+                    _ => {}
+                }
+                let mut ended = self.emit(turn_id, id, status, Some(name), body, parent.as_deref());
+                self.place_ended(id, &mut ended);
+                out.push(ended);
             }
             "compaction_start" => {
                 self.compaction = Some(format!("{turn_id}:compaction:{}", self.ordinal));
@@ -345,18 +340,24 @@ impl Translator {
                 if s(record, "method") == Some("setWidget")
                     && s(record, "widgetKey") == Some("subagent-async") =>
             {
-                if let Some(lines) = record.get("widgetLines").and_then(Value::as_array) {
-                    for line in lines.iter().filter_map(Value::as_str) {
-                        if line.len() > 262144 {
-                            continue;
-                        }
-                        if let Some(json) = line.strip_prefix("PI_SUBAGENT_ASYNC_JSON:")
-                            && let Ok(snapshot) = serde_json::from_str::<Value>(json)
-                            && let Some(runs) = snapshot.get("runs").and_then(Value::as_array)
-                        {
-                            self.async_latest = runs.iter().take(128).cloned().collect();
-                            self.async_snapshot(&mut out, turn_id);
-                        }
+                let lines = record.get("widgetLines").and_then(Value::as_array);
+                let lines = lines.map(Vec::as_slice).unwrap_or_default();
+                if lines.is_empty() {
+                    // Taken away once no run is left.
+                    self.async_status(&mut out, turn_id, Vec::new(), true);
+                }
+                for line in lines.iter().filter_map(Value::as_str) {
+                    if line.len() > 262144 {
+                        continue;
+                    }
+                    if let Some(json) = line.strip_prefix("PI_SUBAGENT_ASYNC_JSON:")
+                        && let Ok(snapshot) = serde_json::from_str::<Value>(json)
+                        && let Some(runs) = snapshot.get("runs").and_then(Value::as_array)
+                    {
+                        let omitted = snapshot.pointer("/omitted/runs").and_then(Value::as_u64);
+                        let whole = runs.len() <= 128 && omitted.unwrap_or(0) == 0;
+                        let runs = runs.iter().take(128).cloned().collect();
+                        self.async_status(&mut out, turn_id, runs, whole);
                     }
                 }
             }
@@ -401,16 +402,15 @@ impl Translator {
                         reset_at: None,
                     });
                 }
-                self.retry = Some((
-                    ProviderRetry {
-                        attempt,
-                        max_attempts: Some(max),
-                        retry_delay_ms: Some(
-                            record.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
-                        ),
-                    },
-                    safe_message,
-                ));
+                let retry = ProviderRetry {
+                    attempt,
+                    max_attempts: Some(max),
+                    retry_delay_ms: Some(
+                        record.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
+                    ),
+                };
+                out.push(Self::retry_started(turn_id, &retry, &safe_message));
+                self.retry = Some((retry, safe_message));
             }
             "auto_retry_end" => {
                 if record["success"] == true {

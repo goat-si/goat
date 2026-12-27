@@ -386,6 +386,23 @@ impl Inner {
         } else {
             TurnItemStatus::Completed
         };
+        let mut call = call;
+        if !is_error && (items::is_workflow_tool(&call.name) || items::is_subagent_tool(&call.name))
+        {
+            // A workflow goes on after its launch is answered, so its row stays open.
+            call = match self.bind_workflow_launch(state, &turn_id, tool_id, call, structured) {
+                Ok(()) => return,
+                Err(call) => *call,
+            };
+        }
+        if items::is_workflow_tool(&call.name) {
+            let text = content.map(items::tool_result_text).unwrap_or_default();
+            let body = self.workflow_call_body(tool_id, &call, Some(text));
+            let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);
+            call.keep_start(&mut item);
+            self.complete(state, &turn_id, item, Some(tool_id));
+            return;
+        }
         if items::is_subagent_tool(&call.name) {
             let text = content.map(items::tool_result_text).unwrap_or_default();
             if !is_error && items::is_async_launch_ack(structured, &text) {
@@ -410,8 +427,10 @@ impl Inner {
                 status: status.clone(),
                 title: None,
                 progress: None,
+                detail: None,
             });
-            let item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);
+            let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);
+            call.keep_start(&mut item);
             self.complete(state, &turn_id, item, Some(tool_id));
             return;
         }
@@ -497,10 +516,7 @@ impl Inner {
         self.scrub_file_change_patch(&mut body);
         let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);
         item.title = Some(call.name.clone());
-        if let Some((ordinal, started_at)) = call.started {
-            item.ordinal = ordinal;
-            item.started_at = Some(started_at);
-        }
+        call.keep_start(&mut item);
         self.complete(state, &turn_id, item, Some(tool_id));
     }
 
@@ -547,12 +563,37 @@ impl Inner {
     }
 
     /// Whether a tool call shows as a running item while it runs (v1 ensureToolCallStarted from
-    /// the root assistant frame, ClaudeAdapterV2.ts:7531-7573). Not the subagent launch (a
-    /// subagent row), and not the calls projected as something else: the question and plan
-    /// cards and the todo list, which no tool item ever completes.
+    /// the root assistant frame, ClaudeAdapterV2.ts:7531-7573). Not the calls projected as
+    /// something else: the question and plan cards and the todo list, which no tool item ever
+    /// completes. A subagent or workflow launch shows as a running subagent row.
     pub(super) fn shows_running(name: &str) -> bool {
-        !items::is_subagent_tool(name)
-            && !matches!(name, "AskUserQuestion" | "ExitPlanMode" | "TodoWrite")
+        !matches!(name, "AskUserQuestion" | "ExitPlanMode" | "TodoWrite")
+    }
+
+    /// The row of a call without its result, while it runs or when its turn ended first.
+    fn open_call_body(
+        &self,
+        state: &mut State,
+        tool_id: &str,
+        call: &ToolCall,
+        failed: bool,
+    ) -> TurnItemBody {
+        if items::is_workflow_tool(&call.name) {
+            return self.workflow_call_body(tool_id, call, None);
+        }
+        if items::is_subagent_tool(&call.name) {
+            return self.subagent_body(state, tool_id, call, None);
+        }
+        let mut body = items::tool_body(&call.name, &call.input, None, failed);
+        self.scrub_goat_target(&mut body);
+        self.scrub_file_change_patch(&mut body);
+        body
+    }
+
+    /// A subagent row names itself by its task.
+    fn call_title(call: &ToolCall) -> Option<String> {
+        let subagent = items::is_subagent_tool(&call.name) || items::is_workflow_tool(&call.name);
+        (!subagent).then(|| call.name.clone())
     }
 
     /// Send the call as a running item (`ItemStarted`, status running, no output) once; its
@@ -570,9 +611,10 @@ impl Inner {
         if call.started.is_some() || !Self::shows_running(&call.name) {
             return;
         }
-        let mut body = items::tool_body(&call.name, &call.input, None, false);
-        self.scrub_goat_target(&mut body);
-        self.scrub_file_change_patch(&mut body);
+        let mut body = self.open_call_body(state, tool_id, &call, false);
+        if let TurnItemBody::Subagent { duration_ms, .. } = &mut body {
+            *duration_ms = None;
+        }
         let mut item = self.item(
             state,
             turn_id,
@@ -581,7 +623,7 @@ impl Inner {
             TurnItemStatus::Running,
             body,
         );
-        item.title = Some(call.name.clone());
+        item.title = Self::call_title(&call);
         item.started_at = Some(item.updated_at.clone());
         item.completed_at = None;
         if let Some(entry) = state.turn.as_mut().and_then(|t| t.tools.get_mut(tool_id)) {
@@ -611,10 +653,11 @@ impl Inner {
         open.sort_by_key(|(_, call)| call.started.as_ref().map(|(ordinal, _)| *ordinal));
         for (tool_id, call) in open {
             turn.tools.remove(&tool_id);
+            if self.keep_workflow_call(state, &turn.id, &tool_id, &call) {
+                continue;
+            }
             let failed = matches!(status, TurnItemStatus::Failed);
-            let mut body = items::tool_body(&call.name, &call.input, None, failed);
-            self.scrub_goat_target(&mut body);
-            self.scrub_file_change_patch(&mut body);
+            let body = self.open_call_body(state, &tool_id, &call, failed);
             let mut item = self.item(
                 state,
                 &turn.id,
@@ -623,11 +666,8 @@ impl Inner {
                 status.clone(),
                 body,
             );
-            item.title = Some(call.name.clone());
-            if let Some((ordinal, started_at)) = call.started {
-                item.ordinal = ordinal;
-                item.started_at = Some(started_at);
-            }
+            item.title = Self::call_title(&call);
+            call.keep_start(&mut item);
             let turn_id = turn.id.clone();
             self.complete(state, &turn_id, item, Some(&tool_id));
         }
@@ -855,7 +895,17 @@ impl Inner {
         } else {
             self.flush_text(state, AssistantMessagePhase::Commentary);
         }
-        for (key, _) in state.pending.drain() {
+        // A background agent still waits for the answer to its own request.
+        let ended: Vec<String> = state
+            .pending
+            .keys()
+            .filter(|key| !state.session_requests.contains(*key))
+            .cloned()
+            .collect();
+        for key in ended {
+            if let Some(pending) = state.pending.remove(&key) {
+                self.refuse_unanswered(&key, &pending);
+            }
             self.emit(EngineEvent::RequestClosed { key });
         }
         if let Some(mut turn) = state.turn.take() {

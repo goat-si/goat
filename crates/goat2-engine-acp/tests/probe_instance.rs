@@ -718,7 +718,7 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
                 .success()
         );
     }
-    // The agy CLI: its --login runs at once; catalog check n reports its start, then waits.
+    // The agy CLI: its --login and --version run at once; catalog check n reports its start, then waits.
     // The script starts no child process before its FIFO opens (no `$(...)`, only builtins): a
     // child's exit sends the shell SIGCHLD, and macOS /bin/sh (bash 3.2) gives up a FIFO open the
     // signal interrupts ("Interrupted system call") and runs the next line, so under load a check
@@ -729,7 +729,7 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
     write_script(
         &agy,
         &format!(
-            "#!/bin/sh\ncase \" $* \" in *\" --login \"*) exec '{MOCK}' \"$@\";; esac\necho x >> '{c}'\nif [ -e '{f}' ]; then n=2; else : > '{f}'; n=1; fi\necho start > '{}'\nread line < '{}'$n\nexec '{MOCK}' \"$@\"\n",
+            "#!/bin/sh\ncase \" $* \" in *\" --login \"*) exec '{MOCK}' \"$@\";; \" --version \") echo 1.6.4; exit;; esac\necho x >> '{c}'\nif [ -e '{f}' ]; then n=2; else : > '{f}'; n=1; fi\necho start > '{}'\nread line < '{}'$n\nexec '{MOCK}' \"$@\"\n",
             started.display(),
             dir.path().join("gate").display(),
             c = count.display(),

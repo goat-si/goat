@@ -451,7 +451,22 @@ async fn resolve_go_pid(pen_home: &Path, timeout: Duration) -> Option<u32> {
     }
 }
 
-/// Stops an unmanaged Go daemon cleanly (SIGTERM on Unix, no `down` marker) so the supervisor can spawn or boot
+/// The file name of this channel's Go program, without Windows' `.exe`.
+pub fn go_program(channel: PenChannel) -> &'static str {
+    match channel {
+        PenChannel::Release => "goat2-pen",
+        PenChannel::Dev => "goat2-dev-pen",
+    }
+}
+
+/// Whether the executable at `image` (a Windows path) is this channel's Go program: what may be ended for a Rust node.
+pub fn is_go_program(channel: PenChannel, image: &Path) -> bool {
+    let image = image.to_string_lossy().to_ascii_lowercase();
+    let name = image.rsplit(['/', '\\']).next().unwrap_or_default();
+    name.strip_suffix(".exe") == Some(go_program(channel))
+}
+
+/// Stops an unmanaged Go daemon (SIGTERM on Unix, terminated on Windows, no `down` marker) so the supervisor can spawn or boot
 /// `goat2-pen-rust`. Bounded by the process anti-loop tracker so a stubborn process never loops.
 async fn stop_mismatched_go_daemon(
     cx: &SwitchContext<'_>,

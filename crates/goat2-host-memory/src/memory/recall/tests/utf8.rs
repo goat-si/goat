@@ -59,3 +59,58 @@ async fn recall_reads_a_page_whose_observed_value_is_korean() {
         out.rendered_block
     );
 }
+
+#[test]
+fn episodic_entries_with_a_wide_observed_value_are_recalled_without_a_panic() {
+    use goat2_contracts::{MemoryFileKind, MemoryMatchKind, MemorySearchHit};
+    let dir = tempfile::tempdir().unwrap();
+    let shard = dir.path().join("episodic/2026-12-26/home.md");
+    fs::create_dir_all(shard.parent().unwrap()).unwrap();
+    let terms = ["canary_gate_v9".to_owned()];
+    let recalled_date = |path: &str, observed: &str, match_kind| {
+        fs::write(
+            &shard,
+            format!(
+                "## 09:30 UTC · thread:one\n\
+                 <!-- e:one src:user observed:{observed} scope:shared -->\n\
+                 - Rollout waits for canary_gate_v9.\n"
+            ),
+        )
+        .unwrap();
+        let semantic = match_kind == MemoryMatchKind::Semantic;
+        let hit = RecallSearchHit {
+            hit: MemorySearchHit {
+                external_source: None,
+                path: path.into(),
+                kind: MemoryFileKind::Episodic,
+                line: 3,
+                end_line: 3,
+                excerpt: "- [2026-12-26T09:30:00Z] (home) <!-- mem:one --> Rollout waits".into(),
+                match_kind,
+                score: 10_000,
+                revision: "v1".into(),
+                updated_at: "2026-12-26T09:30:00Z".into(),
+            },
+            semantic_cosine_bps: semantic.then_some(8_000),
+        };
+        let terms = if semantic { &[][..] } else { &terms[..] };
+        let chunks = enrich_shared_hit(Some(dir.path()), &hit, terms, false, None, Some("two"));
+        assert_eq!(chunks.len(), 1, "{path} observed:{observed}");
+        chunks[0].observed_date.clone()
+    };
+    for path in ["episodic/2026-12-26.md", "episodic/2026-12-26/home.md"] {
+        for kind in [MemoryMatchKind::Exact, MemoryMatchKind::Semantic] {
+            for observed in ["게임엔진", "2026-12-2🚀", "全体会議"] {
+                assert_eq!(
+                    recalled_date(path, observed, kind).as_deref(),
+                    Some("2026-12-26"),
+                    "a value that is no date falls back to the shard date"
+                );
+            }
+            assert_eq!(
+                recalled_date(path, "2026-12-24게임", kind).as_deref(),
+                Some("2026-12-24")
+            );
+        }
+    }
+}

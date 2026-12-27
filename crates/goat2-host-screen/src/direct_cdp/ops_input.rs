@@ -274,6 +274,29 @@ async fn resolve_point(
     target: &Target,
     effect: &mut Effect,
 ) -> Result<Landing, Value> {
+    let found = resolve_element(handle, target);
+    resolve_point_of(handle, target, effect, found).await
+}
+
+/// [resolve_point] of a click, which may also put the focus on a sensitive field in a child frame.
+async fn resolve_click(
+    handle: &TabHandle,
+    target: &Target,
+    effect: &mut Effect,
+) -> Result<Landing, Value> {
+    let found = async {
+        let id = resolve_node(handle, target).await?;
+        super::oopif::localize_field(handle, id).await
+    };
+    resolve_point_of(handle, target, effect, found).await
+}
+
+async fn resolve_point_of(
+    handle: &TabHandle,
+    target: &Target,
+    effect: &mut Effect,
+    element: impl std::future::Future<Output = Result<(TabHandle, u64), Value>>,
+) -> Result<Landing, Value> {
     let here = |x: f64, y: f64| Landing {
         on: handle.clone(),
         x,
@@ -291,7 +314,7 @@ async fn resolve_point(
         }
         _ => {}
     }
-    let (on, id) = match resolve_element(handle, target).await {
+    let (on, id) = match element.await {
         Ok(found) => found,
         Err(refusal) => {
             return Err(if effect.started {
@@ -792,7 +815,7 @@ pub(crate) async fn run(
                 }
             }
             let Landing { on, x, y } = loop {
-                match resolve_point(handle, &target, &mut effect).await {
+                match resolve_click(handle, &target, &mut effect).await {
                     Ok(p) => break p,
                     Err(o)
                         if timeout_ms.is_some()

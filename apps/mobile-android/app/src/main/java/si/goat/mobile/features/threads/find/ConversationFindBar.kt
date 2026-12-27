@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -421,16 +422,17 @@ fun ConversationFindBar(
                 val sameThread = parsedHit.threadId == parsedCurrent.threadId &&
                     (parsedCurrent.environmentId.isBlank() || parsedHit.environmentId.isBlank() || parsedHit.environmentId == parsedCurrent.environmentId)
                 if (sameThread) {
-                    val updated = state.openFromHistoryHit(query = query, startEntryId = hit.messageId)
+                    val rowId = hit.messageId?.let { ThreadItemIds.rowOf(parsedCurrent.threadId, it) }
+                    val updated = state.openFromHistoryHit(query = query, startEntryId = rowId)
                     state = updated
                     onQueryChange(updated.query)
                     if (onOpenHistoryHit != null) {
                         onOpenHistoryHit(hit, query)
-                    } else if (hit.messageId != null) {
+                    } else if (rowId != null) {
                         val hitMatches = findConversationMatches(entriesNow.value, updated.settledQuery)
                         val hitIndex = resolveFindDisplayIndex(updated, hitMatches)
                         hitMatches.getOrNull(hitIndex)
-                            ?.takeIf { it.entryId == hit.messageId }
+                            ?.takeIf { it.entryId == rowId }
                             ?.let(revealNow.value)
                     }
                 } else {

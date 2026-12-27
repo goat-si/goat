@@ -25,14 +25,12 @@ use goat2_pen_proto::noise::{
     SessionPayload,
 };
 use goat2_pen_proto::responder::HANDSHAKE_TIMEOUT;
+use goat2_pen_proto::tokens::service::CONTROL_SERVICES;
 use goat2_pen_proto::wire::ChannelTag;
 use tokio::time::{Instant, timeout_at};
 
 use super::secure::Cut;
 use super::secure::Secure;
-
-/// The service streams a relay carries as control (contract "Relay metering").
-pub const CONTROL_SERVICES: &[&str] = &["goat2", "goat2-raft"];
 
 /// Whether a session with `p` is control: mesh sync, a join, an account session, a pairing, the `addrs` ask or a
 /// control service. `tcp` and every other service are metered.

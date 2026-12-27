@@ -221,6 +221,11 @@ pub struct InputAccepted {
     #[ts(optional, as = "Option<crate::QuotedMessage>")]
     #[schemars(with = "Option<crate::QuotedMessage>")]
     pub quoted_message: Option<Box<crate::QuotedMessage>>,
+    /// The background work whose end started this continuation. Absent on every other input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<crate::ContinuationTrigger>")]
+    #[schemars(with = "Option<crate::ContinuationTrigger>")]
+    pub trigger: Option<Box<crate::ContinuationTrigger>>,
 }
 
 /// `input.changed`: a person edited an input that is still queued (`edit_queued`,

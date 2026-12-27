@@ -42,7 +42,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal val ALL_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
     "projects", "thread_groups", "external_jobs", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
     "card_page", "group_rollups", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
-    "thread_event", "thread_event_batch", "thread_usage", "prompt_suggestion", "thread_caught_up", "browser_tab_owner",
+    "thread_event", "thread_event_batch", "thread_usage", "prompt_suggestion", "thread_live_work", "thread_caught_up", "browser_tab_owner",
     "browser_tab_owners_caught_up", "agent_cursor", "item_started", "text_append", "page", "thread_find_matches",
     "history_backfill", "project_clones", "storage_cleanup_report", "storage_cleanup_run", "artifact_updated",
     "fleet", "fleet_summary", "fleet_delta", "fleet_usage", "fleet_usage_delta", "memory_status", "usage", "host_status",
@@ -388,13 +388,13 @@ internal class LiveGoatCoreClientThreadFrames(
                     val localOnly = current.outbox.filterNot { ThreadControlCoordinator.isServerQueuedInputId(it.id) }
                     val mergedOutbox = ServerQueueAndHoldStore.mergeOutbox(serverQueueState.queuedInputs, localOnly)
                     val nextHasMore = current.hasMoreHistory || hasReplayGap || (backfillState?.hasOlder == true)
-                    if (current.pendingResends == foldProj.pendingResends &&
+                    val items = current.items.withoutAskedAnew(rawThreadId)
+                    if (items === current.items && current.pendingResends == foldProj.pendingResends &&
                         current.pendingApprovals == foldProj.pendingApprovals &&
                         current.pendingUserInputs == foldProj.pendingUserInputs &&
-                        current.outbox == mergedOutbox &&
-                        current.hasMoreHistory == nextHasMore
+                        current.outbox == mergedOutbox && current.hasMoreHistory == nextHasMore
                     ) current else current.copy(
-                        pendingResends = foldProj.pendingResends,
+                        items = items, pendingResends = foldProj.pendingResends,
                         pendingApprovals = foldProj.pendingApprovals,
                         pendingUserInputs = foldProj.pendingUserInputs,
                         outbox = mergedOutbox,
@@ -435,7 +435,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val hasOlder = rustApplied?.hasOlder ?: root.optBoolean("hasMore", false)
         val written = live.logHolds(scopedId, past.items)
         threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }.update { current ->
-            (current ?: defaultThreadSnapshot(scopedId)).forNewLog().withoutRows(written).withHistory(past.items, past.runBoundaries, known, hasOlder)
+            (current ?: defaultThreadSnapshot(scopedId)).forNewLog().withoutRows(written).withHistory(past.items.withoutAskedAnew(rawThreadId), past.runBoundaries, known, hasOlder)
                 .let { if (minAppliedSeq == null) it else it.copy(gaps = it.gaps.without(minAppliedSeq, past.maxSeq)) }
         }
         if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
@@ -736,7 +736,7 @@ internal class LiveGoatCoreClientThreadFrames(
             val existingFiltered = if (replace) emptyList() else base.withoutRows(writtenRows).items
                 .filterNot { it.id in newlySuppressedIds || (dropsNative && it.id.startsWith("stream-")) }
                 .let { if (endsText) it.withoutLiveText() else it }
-            val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(existingFiltered, parsedItems, endsText).toMutableList()
+            val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(existingFiltered, parsedItems, endsText).withoutAskedAnew(rawThreadId).toMutableList()
             resolutionObjects.forEach { LiveGoatCoreClientProjections.applyRequestResolution(it, merged) }
             if (deliveries.isNotEmpty()) for (mIdx in merged.indices) merged[mIdx] = merged[mIdx].withDelivery(deliveries)
             if (readAtMsByInputId.isNotEmpty()) {

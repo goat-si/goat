@@ -132,6 +132,7 @@ fn portable_history_includes_delivered_text_inputs_before_answers() {
                     starts_run: true,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 }),
                 LogEvent::RunStarted(goat2_contracts::RunStarted {
                     run_id: run_id.clone(),

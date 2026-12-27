@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use goat2_contracts::{Epoch, GroupRollupCounts};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::Index;
 use crate::error::Result;
@@ -24,6 +24,9 @@ pub(super) const TABLES: &str = "
       failed_unread INTEGER NOT NULL, unread INTEGER NOT NULL,
       latest_activity_at TEXT, latest_seq INTEGER NOT NULL
     ) WITHOUT ROWID;";
+
+/// Which lines are news in a bot thread ([crate::rollups::is_news_for]). Raise it when that changes.
+const BOT_NEWS_RULE: &str = "2";
 
 pub(super) fn write(tx: &Transaction<'_>, writes: &RollupWrites) -> Result<()> {
     if writes.is_empty() {
@@ -76,6 +79,34 @@ pub(super) fn write(tx: &Transaction<'_>, writes: &RollupWrites) -> Result<()> {
 type MarkRow = (Key, Epoch, ReadState);
 
 impl Index {
+    /// Bot marks another [BOT_NEWS_RULE] wrote are dropped once, so their threads are scanned again. What was read
+    /// stays read.
+    pub fn retire_bot_marks(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let rule: Option<String> = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'bot_news_rule'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if rule.as_deref() == Some(BOT_NEWS_RULE) {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE thread_marks SET news_seq = 0, through_seq = 0
+             WHERE id IN (SELECT id FROM cards WHERE kind = 'bot')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('bot_news_rule', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [BOT_NEWS_RULE],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Rows for the next transaction of card rows. A later row replaces the one that waits for the same key.
     pub fn stage(&mut self, writes: RollupWrites) {
         self.staged.marks.extend(writes.marks);

@@ -243,3 +243,116 @@ source "$(brew --prefix)/other.sh"
     expected.sort();
     assert_eq!(found, expected);
 }
+
+/// What is found is written down and compared later, so no part of a key may be in it.
+#[test]
+fn a_key_in_a_command_is_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let at = |name: &str| file(&home.join(name), "").display().to_string();
+    let (tool, script) = (at("tool"), at("get-token.sh"));
+    let server = |args: &[&str]| {
+        named(
+            home,
+            json!({"servers": {"a": {"command": tool, "args": args}}}),
+        )
+    };
+    for args in [
+        &["--api-key", "/key+one/abc="][..],
+        &["--api-key=/key+one/abc="],
+        &["--api_key=ab/key+one"],
+        &["--data=ab/key+one"],
+        &["--token", "/key+one/x", "--fast"],
+        &["-H", "Authorization: Bearer /key+one/x"],
+        &["--header=X-Api-Key: /key+one/x"],
+        &["-HAuthorization:/key+one/x"],
+        &["API_TOKEN=/key+one/x"],
+        &["-c", "API_TOKEN=/key+one/x run --secret '/key+one/y z'"],
+        &[
+            "-c",
+            "curl -H 'Authorization: Basic /key+one/x' https://example.test",
+        ],
+        &["-c", "export API_TOKEN=/key+one/x; run $API_TOKEN"],
+        &["-c", "run --password /key+one/x | tee"],
+    ] {
+        assert_eq!(server(args), ["tool"], "{args:?}");
+    }
+    // Its first part can be a folder by chance.
+    let key = home.join("lib/ab+cd").display().to_string();
+    std::fs::create_dir(home.join("lib")).unwrap();
+    let ask = |args: &[&str]| {
+        let settings = json!({"servers": {"a": {"command": "node", "args": args}}});
+        files_in_settings(&[settings], &["servers"], Some(home), &[])
+    };
+    // It could be a script as well, and so could these. Then nobody may take the list for complete.
+    for args in [
+        &["--api-key", key.as_str()][..],
+        &[&format!("--token={key}")],
+        &["--api-key", "/key/abc"],
+        &["-kab/cd"],
+        &["-kab/key+one"],
+        &["-k/key+one/x"],
+    ] {
+        let found = ask(args);
+        assert!(found.files.is_empty() && found.is_cut, "{args:?} {found:?}");
+    }
+    // A key is written out, so this is none.
+    let of_home = ask(&["--token-file", "~/not/there/c++/yet"]);
+    assert_eq!(of_home.files, [home.join("not/there/c++/yet")]);
+    assert!(!of_home.is_cut);
+    // The same in a command that a shell reads.
+    for command in [
+        "~/tool --api-key /key+one/abc=",
+        "~/tool --api-key '/key+one/a b'",
+        "API_TOKEN=/key+one/x ~/tool",
+    ] {
+        assert_eq!(in_hook(home, command), ["tool"], "{command}");
+    }
+    for settings in [
+        json!({"url": "u", "oauth": {"clientId": "/key+one/x", "clientSecret": "/key+two/x", "scope": "a /key+three/x"}}),
+        json!({"url": "u", "headers": {"Authorization": "Bearer /key+one/x"}}),
+        json!({"url": "u", "apiKey": "/key+one/x"}),
+    ] {
+        assert!(named(home, json!({"servers": {"a": settings}})).is_empty());
+    }
+    // What is there is a file, whatever its option is called, and what follows the value counts as before.
+    assert_eq!(
+        server(&["--token-command", &script]),
+        ["get-token.sh", "tool"]
+    );
+    let missing = home.join("new.js").display().to_string();
+    assert_eq!(server(&["--token", "abc", &missing]), ["new.js", "tool"]);
+    assert_eq!(server(&["--token=abc", &missing]), ["new.js", "tool"]);
+    assert_eq!(server(&["--password-stdin=", &missing]), ["new.js", "tool"]);
+    // It can be missing too.
+    let missing_command = home.join("new/get").display().to_string();
+    std::fs::create_dir(home.join("new")).unwrap();
+    for command in [missing.as_str(), &missing_command] {
+        let found = server(&["--token-command", command]);
+        assert_eq!(found.len(), 2, "{command}: {found:?}");
+    }
+    // A server or a hook can have such a name.
+    let called =
+        json!({"servers": {"oauth": {"command": missing}, "token": {"command": ["sh", missing]}}});
+    assert_eq!(named(home, called), ["new.js"]);
+}
+
+#[test]
+fn a_value_that_an_option_brings_with_it_is_still_a_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    file(&home.join("lib/there.so"), "");
+    for (command, found) in [
+        // Without the name of a key nothing is one, whatever it looks like.
+        ("$HOME/new/c++/run", "new/c++/run"),
+        ("java -javaagent:$HOME/new.jar", "new.jar"),
+        ("node -r$HOME/new.js", "new.js"),
+        ("tool -I$HOME/new", "new"),
+        ("tool -preload$HOME/lib/there.so", "lib/there.so"),
+        ("tool --preload=$HOME/new.so", "new.so"),
+    ] {
+        assert_eq!(in_hook(home, command), [found], "{command}");
+    }
+    let plain = home.join("new/c++/run").display().to_string();
+    assert_eq!(in_hook(home, &plain), ["new/c++/run"]);
+}

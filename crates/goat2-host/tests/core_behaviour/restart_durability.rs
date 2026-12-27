@@ -230,6 +230,7 @@ fn accepted_input(id: &str) -> LogEvent {
         starts_run: false,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     })
 }
 

@@ -299,6 +299,7 @@ fn supersede_key(view: &FrameView<'_>) -> Option<Supersede> {
     let payload: &[&str] = match kind {
         "usage" | "agent_cursor" => &["snapshot"],
         "thread_usage" => &["usage", "updatedAt"],
+        "thread_live_work" => &["work"],
         "vcs_status_changed" => &["revision", "status"],
         "preview_frame" => &["event"],
         _ => return None,

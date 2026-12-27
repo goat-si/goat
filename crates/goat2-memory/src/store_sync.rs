@@ -134,6 +134,7 @@ impl MemoryStore {
         }
 
         outcome.snapshot_needed = self.sync_db.snapshot_needed()?;
+        outcome.applied_episodic_paths = std::mem::take(&mut mutations.episodic_merges);
         let (written_paths, removed_paths) = mutations.into_sorted_vecs();
         outcome.written_paths = written_paths;
         outcome.removed_paths = removed_paths;
@@ -248,6 +249,7 @@ impl MemoryStore {
             Ok(changed) => {
                 if changed {
                     mutations.record_write(info.path.clone());
+                    mutations.episodic_merges.push(info.path.clone());
                 }
                 if reindex {
                     self.reindex_episodic_shard_path(&info.path)?;

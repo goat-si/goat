@@ -12,12 +12,15 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 /// Entries kept per tab and kind; older ones are dropped and counted.
 pub(crate) const RING_LIMIT: usize = 200;
 const MAX_TRACKED: usize = 512;
 const MAX_SOCKETS: usize = 64;
+/// Paused requests that may wait for their document at once.
+pub(crate) const MAX_UNNAMED: usize = 128;
 /// Characters of a WebSocket preview a reply shows.
 pub(crate) const PREVIEW_CHARS: usize = 256;
 /// Characters kept past the shown ones, so masking sees more than a reply shows.
@@ -159,6 +162,8 @@ pub(crate) struct NetworkRecorder {
     recorded_since: Option<i64>,
     /// Turn recording on at the next document (an attached Chrome tab the agent navigates).
     wanted: bool,
+    /// Paused requests whose document is not named yet, by request id.
+    unnamed: Vec<(String, oneshot::Sender<()>)>,
 }
 
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -452,6 +457,23 @@ impl NetworkRecorder {
         Some(entry)
     }
 
+    /// The frame and document (CDP loader id) of a request under way.
+    pub(crate) fn document_of(&self, id: &str) -> Option<(&str, &str)> {
+        let tracked = self.tracked.get(id)?;
+        Some((&tracked.frame_id, &tracked.loader_id))
+    }
+
+    /// Resolves when the document of request `id` is named. None when too many wait already.
+    pub(crate) fn named(&mut self, id: &str) -> Option<oneshot::Receiver<()>> {
+        self.unnamed.retain(|(_, waiter)| !waiter.is_closed());
+        if self.unnamed.len() >= MAX_UNNAMED {
+            return None;
+        }
+        let (waiter, named) = oneshot::channel();
+        self.unnamed.push((id.to_owned(), waiter));
+        Some(named)
+    }
+
     fn track(&mut self, id: &str, tracked: Tracked) {
         if self.tracked.len() >= MAX_TRACKED
             && let Some(oldest) = self
@@ -463,6 +485,9 @@ impl NetworkRecorder {
             self.tracked.remove(&oldest);
         }
         self.tracked.insert(id.to_owned(), tracked);
+        for (_, waiter) in self.unnamed.extract_if(.., |(waiting, _)| waiting == id) {
+            let _ = waiter.send(());
+        }
     }
 
     /// Records one Network event of the tab's own session. `at` is the wall clock in epoch

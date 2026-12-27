@@ -1740,6 +1740,17 @@ async fn ack_first_then_result_and_no_second_ack() {
     say(&t, &id, "fix-1", "fix the tests in this repo").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
+    // Neither a control ack nor a marked result can reserve delivery for this input.
+    for (kind, control) in [
+        (NotifyKind::Ack, "`HEARTBEAT_OK`"),
+        (NotifyKind::Result, ":mark[NO_REPLY]{rank=1}"),
+    ] {
+        let sent = send_to_user(&t, &me, kind, control).await;
+        assert!(
+            matches!(sent, SurfaceResult::Error { ref error } if error.reason == "invalid_params")
+        );
+    }
+    assert!(notified(&t, &id).is_empty());
     assert!(
         send_to_user(
             &t,
@@ -7473,6 +7484,12 @@ async fn scheduled_bot_failed_and_empty_runs_still_report_once() {
     let empty = scheduled_bot_result(Some(""), None).await;
     assert_eq!(empty.len(), 1);
     assert_eq!(empty[0].text, "Scheduled task 'Report' completed.");
+    let work = empty[0]
+        .work
+        .as_ref()
+        .expect("the host's own line names its task");
+    assert_eq!(work.kind, goat2_contracts::NotifiedWorkKind::Schedule);
+    assert_eq!(work.title, "Report");
 }
 
 #[tokio::test]

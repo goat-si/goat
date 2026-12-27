@@ -283,8 +283,7 @@ impl Actor {
         self.wait_timer_at = None;
         // Something the run waits on besides the model: a tool, an approval or question, a
         // sign-in, a native subagent.
-        let pending = self.host.has_running_items(&self.id)
-            || self.live_subagents.values().any(|s| s.ended.is_none());
+        let pending = self.host.has_running_items(&self.id) || !self.native.all_ended();
         let Phase::Running(run) = &mut self.phase else {
             return;
         };

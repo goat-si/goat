@@ -1,8 +1,10 @@
 //! Pi RPC event projection. Ported from v1 `provider-pi/src/server/adapter.ts`
 //! (916b5ccc1b2), `extensionDialog.ts`, `piContentText.ts`, and `piToolOutput.ts`.
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::event_redaction::EngineRedaction;
 use goat2_contracts::{
     ContentStreamKind, EngineItemLocator, ItemId, MessageId, NativeItemRef, NativeRefStrength,
     ProviderRetry, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
@@ -22,6 +24,8 @@ struct Tool {
     args: Value,
     parent: Option<String>,
     active: bool,
+    /// The place in its turn and the start time its running item was shown with.
+    shown: Option<(u32, String)>,
 }
 
 struct PendingDelta {
@@ -36,6 +40,11 @@ pub(super) struct Translator {
     driver: &'static str,
     provider_instance_id: String,
     secrets: Vec<String>,
+    /// The same secrets with the shared rules, for what no later pass redacts: a running item and
+    /// a subagent's steps.
+    redaction: EngineRedaction,
+    /// The session's folder and the home folder, for the paths of the engine's file tools.
+    folders: Option<(PathBuf, Option<PathBuf>)>,
     pending_deltas: HashMap<ItemId, PendingDelta>,
     ordinal: u32,
     message: u64,
@@ -51,7 +60,13 @@ pub(super) struct Translator {
     failure: Option<String>,
     finished: bool,
     retry: Option<(ProviderRetry, String)>,
+    /// Runs that go on after the call that started them, with that call and its turn.
     async_tools: HashMap<String, (String, String)>,
+    /// Runs a status snapshot has listed, whether or not their call has ended yet.
+    async_listed: HashSet<String>,
+    /// The latest snapshot named every run there is.
+    async_whole: bool,
+    details: subagent_detail::SubagentDetails,
     async_latest: Vec<Value>,
     async_emitted: HashMap<(String, String), (String, String, String)>,
     context_window: Option<u64>,
@@ -303,6 +318,8 @@ impl Translator {
             driver,
             provider_instance_id,
             secrets: Vec::new(),
+            redaction: EngineRedaction::default(),
+            folders: None,
             pending_deltas: HashMap::new(),
             ordinal: 0,
             message: 0,
@@ -318,6 +335,9 @@ impl Translator {
             finished: false,
             retry: None,
             async_tools: HashMap::new(),
+            async_listed: HashSet::new(),
+            async_whole: false,
+            details: Default::default(),
             async_latest: Vec::new(),
             async_emitted: HashMap::new(),
             context_window: None,
@@ -337,8 +357,23 @@ impl Translator {
             .collect();
         needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         needles.dedup();
+        self.redaction =
+            EngineRedaction::default().with_extra_secrets(needles.iter().map(String::as_str));
         self.secrets = needles;
         self
+    }
+    /// The session's whole redaction, where [Self::with_secrets] knows only the secrets.
+    pub(super) fn with_redaction(mut self, redaction: EngineRedaction) -> Self {
+        self.redaction = redaction;
+        self
+    }
+    pub(super) fn with_folders(mut self, cwd: PathBuf, home: Option<PathBuf>) -> Self {
+        self.folders = Some((cwd, home));
+        self
+    }
+    /// An asynchronous subagent run of this session has not ended.
+    pub(super) fn has_async_runs(&self) -> bool {
+        !self.async_tools.is_empty()
     }
     pub(super) fn start_turn(&mut self) {
         self.ordinal = 0;
@@ -554,6 +589,8 @@ mod requests;
 mod retry_tests;
 #[cfg(test)]
 mod schema_failure_tests;
+mod subagent_detail;
+mod tool_items;
 pub(super) use dialogs::{
     PermissionPrompt, Unattended, asked_questions, gate_signal, question_reply, take_call_id,
     unattended,

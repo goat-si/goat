@@ -153,6 +153,8 @@ pub(super) async fn start_launched_codex(
         .as_ref()
         .map(|t| t.instance_id.as_str().to_string())
         .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
+    let launch_generation = launch_generation(&instance_key);
+    let spawned_generation = launch_generation.load(std::sync::atomic::Ordering::Acquire);
     let instance = instance_options(&options, spec.launch());
     let cwd = Path::new(&spec.engine.cwd);
     let (_, settings) = crate::launch_control::split(&instance.extra_args, cwd);
@@ -161,7 +163,7 @@ pub(super) async fn start_launched_codex(
     // The same program once more, after its damaged database was repaired.
     let mut again: Option<Launch> = None;
     let mut repaired = false;
-    let (child, conn, inbound, (codex_thread_id, opened_active, native_code_mode)) = loop {
+    let (child, conn, inbound, (codex_thread_id, opened_active, native_code_mode), program) = loop {
         let candidate = match again.take() {
             Some(candidate) => candidate,
             None => {
@@ -181,6 +183,7 @@ pub(super) async fn start_launched_codex(
             }
         };
         let spawned = std::time::SystemTime::now();
+        let spawned_program = SpawnedProgram::read(&launch, &candidate);
         let mut child = if let Some(warm) = warm.take()
             && let Some(child) = warm.take(&spec, &candidate, spawn_hooks_gen).await
         {
@@ -215,6 +218,11 @@ pub(super) async fn start_launched_codex(
             options.transport.clone(),
         );
         let init = initialize(&conn, &options).await;
+        let version = init
+            .as_ref()
+            .ok()
+            .and_then(|answer| answer.get("userAgent")?.as_str())
+            .and_then(crate::probe::version_from_user_agent);
         let closed = matches!(init, Err(CallError::Closed));
         let compaction = CompactionContext {
             config_home: &compaction_home,
@@ -247,7 +255,9 @@ pub(super) async fn start_launched_codex(
         match opened {
             Ok(opened) => {
                 crate::state_volume::clear_volume_issue(&instance_key);
-                break (child, conn, inbound, opened);
+                let generation = (launch_generation, spawned_generation);
+                let program = SessionProgram::new(spawned_program, version, &redact, generation);
+                break (child, conn, inbound, opened, program);
             }
             Err((stage, error)) => {
                 conn.close_input();
@@ -332,6 +342,11 @@ pub(super) async fn start_launched_codex(
     subagents.set_default_model(&spec.engine.model_selection.model);
     // Part 4 P4-D: the driver's own busy state ([Actor::is_quiet]), read by the host's idle reclaim.
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let child: SharedChild = Arc::new(tokio::sync::Mutex::new(Some(child)));
+    let (force_stop, force_stop_rx) = tokio::sync::watch::channel(None);
+    let answered_secrets = AnsweredSecrets::default();
+    let (settings_answers, settings_answers_rx) = mpsc::unbounded_channel();
     let terminal_recheck = options.terminal_recheck;
     let (goal_knowledge, goal_ready) = tokio::sync::watch::channel(GoalKnowledge::Pending);
     let actor = Actor {
@@ -359,7 +374,7 @@ pub(super) async fn start_launched_codex(
         } else {
             spec.engine.runtime_mode.clone()
         },
-        child: Some(child),
+        child: Arc::clone(&child),
         conn: conn.clone(),
         inbound,
         commands: command_rx,
@@ -416,6 +431,16 @@ pub(super) async fn start_launched_codex(
         hook_trust,
         configured_settings: None,
         last_turn_settings: None,
+        thread_settings: None,
+        settings_answers,
+        settings_answers_rx,
+        turn_settings_in_flight: 0,
+        turn_settings_unsupported: false,
+        thread_settings_unsupported: false,
+        session_notices: Default::default(),
+        answered_secrets: answered_secrets.clone(),
+        ended: Arc::clone(&ended),
+        force_stop: force_stop_rx,
         exited: false,
     };
     let mut actor = actor;
@@ -452,6 +477,11 @@ pub(super) async fn start_launched_codex(
             codex_thread_id: codex_thread_id.clone(),
             hooks_gen,
             spawn_hooks_gen,
+            program: Some(program),
+            ended,
+            force_stop,
+            child,
+            answered_secrets,
         },
         event_rx,
         EngineRef {

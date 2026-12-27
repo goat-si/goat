@@ -296,6 +296,23 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
         }
     }
 
+    /** Nobody can approve what is not on screen, and a "yes" is no reason to decline. */
+    @Test
+    fun aYesForACutTextSendsNothingAndStays() {
+        val cut = card.copy(isTextCut = true)
+        for (relayed in listOf(false, true)) for (quote in listOf(null, QuotedMessage("Shall I?", "m-1"))) for (word in listOf("yes", "Yes.", "승인")) {
+            val host = ApprovalHost(cut, openedLine, relayed)
+            type(word, host, quote) { viewModel ->
+                assertEquals(emptyList<String>(), host.outcomes())
+                assertTrue(host.answers.isEmpty())
+                assertEquals(word to quote, viewModel.uiState.value.let { it.draftText to it.quote })
+                assertEquals("This text may be incomplete. You can approve it once the whole request is shown.", viewModel.uiState.value.feedbackMessage)
+            }
+        }
+        val declined = ApprovalHost(cut, openedLine, relayed = true)
+        type("no", declined) { assertEquals(listOf("decline"), declined.outcomes()) }
+    }
+
     @Test
     fun declineFeedbackCarriesItsQuoteAndTakesItOutOfTheDraft() {
         QuotedReplies.testCore = QuotedReplyCoreStandIn()

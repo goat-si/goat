@@ -81,7 +81,7 @@ import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenVisualTransformation
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.features.threads.composer.ComposerReviewComments
-import si.goat.mobile.features.threads.detail.CodeCellApprovals
+import si.goat.mobile.features.threads.codeCellApproval
 import si.goat.mobile.features.threads.detail.ComposerContextDisplay
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
@@ -688,11 +688,10 @@ class Beta25ThreadDetailTest : Beta22ThreadSteerSyncHarness() {
 
     @Test
     fun anApprovalFromAScriptNamesItsBlockedCall() {
-        CodeCellApprovals.record("req-1", json("""{"codeCellApproval":{"blockedPath":"github.create_issue","blockedLine":7,"blockedArgsSummary":"title: Bug","completedSteps":[{"stepIndex":0,"path":"github.list","status":"ok"}]}}"""))
-        val cell = requireNotNull(CodeCellApprovals.of("req-1"))
+        val cell = requireNotNull(json("""{"codeCellApproval":{"blockedPath":"github.create_issue","blockedLine":7,"blockedArgsSummary":"title: Bug","completedSteps":[{"stepIndex":0,"path":"github.list","status":"ok"}]}}""").codeCellApproval())
         assertEquals("github.create_issue" to "title: Bug", cell.blockedPath to cell.argsSummary)
         assertEquals(listOf("github.list"), cell.completedSteps.map { it.path })
-        assertNull(CodeCellApprovals.of("req-2"))
+        assertNull(json("""{"requestId":"req-2"}""").codeCellApproval())
     }
 
     @Test

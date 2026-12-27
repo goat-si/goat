@@ -42,7 +42,7 @@ const COOKIE_BLOCK_REASON =
   "evaluate cannot read or modify browser cookies, storage, or credential APIs (document.cookie / cookieStore / localStorage / sessionStorage).";
 
 const SINK_BLOCK_REASON =
-  "evaluate cannot open connections (fetch / XMLHttpRequest / WebSocket: use tab.fetch(url) to read one), list a window's or document's properties (Object.entries / values / getOwnPropertyNames, Reflect.ownKeys, spread), use Proxy or Object.create with a prototype, create script elements or elements with a computed tag name, or set HTML that runs or decodes script.";
+  "evaluate cannot open connections (fetch / XMLHttpRequest / WebSocket: use tab.fetch(url) to read one), start workers or peer connections, list a window's or document's properties (Object.entries / values / getOwnPropertyNames, Reflect.ownKeys, spread), use Proxy or Object.create with a prototype, create script elements or elements with a computed tag name, or set HTML that runs or decodes script.";
 
 const BLOCKED_GLOBALS: ReadonlySet<string> = new Set([
   "cookieStore",
@@ -81,6 +81,12 @@ const BLOCKED_REFLECT_PROPS: ReadonlySet<string> = new Set([
   "WebSocket",
   "EventSource",
   "Proxy",
+  "Worker",
+  "SharedWorker",
+  "serviceWorker",
+  "RTCPeerConnection",
+  "webkitRTCPeerConnection",
+  "WebTransport",
   "createElement",
   "createElementNS",
 ]);

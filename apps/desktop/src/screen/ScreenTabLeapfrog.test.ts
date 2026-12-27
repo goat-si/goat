@@ -293,6 +293,31 @@ test("no secret is filled while a route is on the tab or on another tab of its o
   assert.deepEqual(reason(await steps.fill(served)), ["refused", "redaction_refused"], "its script may live on in a later document");
 });
 
+test("a secret filled into a frame of another origin keeps routes off its page and the frame's origin, and routes keep it out", async () => {
+  const FRAME = "https://idp.example.test";
+  const framed = (h: ReturnType<typeof harness>, tabRef: Ref, n: number) => serveRequest(h.port, reqId(n), {
+    op: "fill_secret", tabRef, origin: FRAME, kind: "secret", value: "top-secret-pw-42",
+    target: { kind: "ref", elementRef: { backendNodeId: 7, frameId: "frame-idp" } },
+  } as unknown as Parameters<typeof serveRequest>[2], 60_000, () => 0);
+  const h = harness();
+  const { route } = secretSteps(h);
+  const page = await open(h);
+  const sameAsFrame = await open(h, FRAME + "/login", 2);
+  const filled = await framed(h, page, 50);
+  assert.equal(filled.kind, "ok", JSON.stringify(filled));
+  h.sent.length = 0;
+  for (const tabRef of [page, sameAsFrame]) assert.deepEqual(reason(await route(tabRef, { kind: "abort" })), ["refused", "redaction_refused"]);
+  assert.ok(!methods(h).includes("Fetch.enable"));
+
+  for (const url of ["https://app.example.test/", FRAME + "/login"]) {
+    const g = harness();
+    const target = await open(g);
+    const routed = url.startsWith(FRAME) ? await open(g, url, 2) : target;
+    assert.equal((await secretSteps(g).route(routed, { kind: "abort" })).kind, "ok");
+    assert.deepEqual(reason(await framed(g, target, 50)), ["refused", "redaction_refused"], url);
+  }
+});
+
 test("a route cannot test an address for a filled secret", async () => {
   const h = harness();
   const { route, fill } = secretSteps(h);

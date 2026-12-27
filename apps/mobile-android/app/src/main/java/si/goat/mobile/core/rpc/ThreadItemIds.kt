@@ -28,6 +28,15 @@ internal object ThreadItemIds {
 
         @Synchronized
         fun source(rowId: String): ThreadItemSource? = sources[rowId]
+
+        @Synchronized
+        fun rowOf(wanted: String): String {
+            val itemId = wanted.substringBeforeLast('@', "")
+            if (itemId.isEmpty() || wanted in owners || wanted in sources) return wanted
+            // An id that no turn has is the one of a message, and that has no turn in its row.
+            val owner = owners[itemId]
+            return if (owner == null || owner == wanted.substringAfterLast('@')) itemId else wanted
+        }
     }
 
     /** By thread id without its machine, as in ThreadLogFactsStore, which also drops them. */
@@ -45,6 +54,12 @@ internal object ThreadItemIds {
 
     /** What the computer calls [rowId], or null when that is its item id already. */
     fun source(threadId: String, rowId: String): ThreadItemSource? = entries[threadId]?.source(rowId)
+
+    /** What a search hit names: the item as the computer calls it, with the turn when the computer says one. [rowOf] finds its row. */
+    fun wanted(itemId: String, runId: String?): String = if (itemId.isEmpty() || runId.isNullOrEmpty()) itemId else "$itemId@$runId"
+
+    /** The row that [wanted] means now. It can change while older pages come, so ask again for every page. */
+    fun rowOf(threadId: String, wanted: String): String = entries[threadId]?.rowOf(wanted) ?: wanted
 
     fun forget(threadId: String) { entries.remove(threadId) }
     fun clearAllForTests() = entries.clear()

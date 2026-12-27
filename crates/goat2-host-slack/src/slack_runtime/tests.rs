@@ -849,6 +849,7 @@ async fn bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resen
         .append(
             &thread,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 stall: None,
                 run_id: None,
                 kind: NotifyKind::Result,
@@ -907,6 +908,7 @@ async fn bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resen
         .append(
             &thread,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 stall: None,
                 run_id: None,
                 kind: NotifyKind::Result,

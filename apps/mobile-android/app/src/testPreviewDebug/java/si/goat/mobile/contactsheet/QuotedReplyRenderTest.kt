@@ -186,7 +186,8 @@ class QuotedReplyRenderTest {
     private fun quoteReplyInAThreadPutsTheQuoteInTheComposerAndTheCloseButtonTakesItOff() = thread(dark = false, fillers = 0) { drafts ->
         val key = PreviewGoatCoreClient().threadKey("host-mac-lan", "thread-m3b")
         drafts.mutate(key) { it.copy(draftText = "Draft") }; ui.settle()
-        ui.click("Message actions", occurrence = 1)
+        // The person's message. A reply in the middle of the turn has no "..." of its own.
+        ui.click("Message actions")
         ui.click("Quote reply")
         val made = drafts.get(key).quote!!
         assertEquals("Draft", drafts.get(key).draftText)

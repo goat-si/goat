@@ -47,6 +47,9 @@ const pages = (cross: string, sameSite: string, claimed: string): Record<string,
       }
       host.addEventListener("change", (e) => { window.composed = (window.composed || 0) + (e.composed ? 1 : 0); });
     </script>`,
+  "/steps": `<!doctype html><script>${TRACKED}</script>
+    <form><input id="mail" type="email" name="identifier"><input id="pw" type="password" name="password"></form>
+    <script>track(mail, "mail"); track(pw, "pw");</script>`,
   "/outer": `<!doctype html><style>body{margin:0}iframe{position:absolute;left:50px;top:60px;width:400px;height:300px;border:5px solid}</style>
     <iframe id="f" src="${cross}/inner"></iframe>`,
   "/inner": `<!doctype html><style>body{margin:0}</style>
@@ -198,6 +201,30 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     await evaluate("host.shadowRoot.getElementById('p').shadowRoot.querySelector('input').focus()");
     assert.equal(await helpers.fillSecretField(TAB, undefined, "pw-3", origin), "ok");
     assert.equal(await evaluate("changes.p"), "pw-3");
+  });
+
+  it("types only the username while the page keeps its password field out of sight", async () => {
+    const login = { username: "jun", password: "pw-1" };
+    const hidden = ["pw.style.display = 'none'", "pw.style.visibility = 'hidden'", "pw.setAttribute('aria-hidden', 'true')", "pw.style.cssText = 'position:fixed;width:0;height:0;border:0;padding:0'", "pw.style.cssText = 'position:absolute;left:-9999px'", "pw.style.opacity = '0'", "const box = document.createElement('div'); box.style.opacity = '0'; pw.before(box); box.append(pw); 1"];
+    for (const hide of hidden) {
+      await open("/steps");
+      await evaluate(hide);
+      for (const target of [undefined, await nodeId("mail")]) {
+        assert.deepEqual(await helpers.fillLoginFields(TAB, target, login, origin), { delivery: "partial", filledFields: ["username"] }, hide);
+        assert.deepEqual(await evaluate("[changes.mail, pw.value, changes.pw ?? null]"), ["jun", "", null], hide);
+      }
+      // The next step shows it.
+      await evaluate("pw.removeAttribute('style'); pw.removeAttribute('aria-hidden')");
+      assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw"), "pw-1", origin), "ok");
+      assert.equal(await evaluate("changes.pw"), "pw-1");
+    }
+    // A form that is hidden as a whole, or a password field that was named, is filled as before.
+    await open("/steps");
+    await evaluate("document.forms[0].style.display = 'none'");
+    assert.deepEqual(await helpers.fillLoginFields(TAB, undefined, login, origin), { delivery: "complete", filledFields: ["username", "password"] });
+    await open("/steps");
+    await evaluate("pw.style.display = 'none'");
+    assert.deepEqual(await helpers.fillLoginFields(TAB, await nodeId("pw"), login, origin), { delivery: "complete", filledFields: ["username", "password"] });
   });
 
   it("fills a frame only when its real origin matches, whatever the frame's scripts claim", async () => {

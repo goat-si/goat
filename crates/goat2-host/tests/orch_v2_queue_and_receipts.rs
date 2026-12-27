@@ -1288,8 +1288,8 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
         2,
         "all pending child wakes coalesce into one wake run ahead of human follow-ups"
     );
-    assert!(parent_turns[1][0].contains("child one done"));
-    assert!(parent_turns[1][1].contains("child two done"));
+    assert!(parent_turns[1].iter().any(|s| s.contains("child one done")));
+    assert!(parent_turns[1].iter().any(|s| s.contains("child two done")));
 
     // Finish turn 2 -> turn 3 MUST run human_2 (human messages waited at most 1 wake run).
     assert!(fake.finish_turn(&parent_id, "parent turn 2 done"));

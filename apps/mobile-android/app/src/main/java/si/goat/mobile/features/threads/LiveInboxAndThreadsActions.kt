@@ -4,6 +4,8 @@ import si.goat.mobile.core.rpc.LiveRequestWire.putAnswer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +27,8 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.LoggedRequest
+import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.core.rpc.optNullableString
 import si.goat.mobile.core.rpc.stateInWhileSubscribedOnDemand
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -82,6 +86,7 @@ internal class LiveInboxAndThreadsActions(
         openedHandoffs: Map<String, OpenedHandoff>,
         cards: Map<String, InboxCard>,
         access: ThreadHostAccessSnapshot,
+        logged: Map<Pair<String, String>, LoggedRequest>,
     ): InboxQueueSnapshot {
         if (snap.inboxItems.isEmpty()) return InboxQueueSnapshot(items = emptyList(), isLoading = snap.isLoading)
         val hostsById = snap.hosts.associateBy { it.id }
@@ -149,6 +154,12 @@ internal class LiveInboxAndThreadsActions(
                 null
             }
             val phase = card?.track?.phase ?: InboxPhase.READY
+            val rawThreadId = row?.threadId?.ifBlank { null } ?: parsed.threadId.ifBlank { item.threadId }
+            // The computer did not find the item. Its row looks like an agent's own approval, which has none, and only the thread tells the two apart.
+            val known = if (kind == InboxQueueKind.APPROVAL) logged[rawThreadId to row?.requestId.orEmpty()] else null
+            val isItemMissing = meta?.isItemListed == false && known?.lacksItem == true
+            // One call of a script may wait here. Only the thread says which one, and an open card reads it.
+            val isCallUnknown = meta?.isSingleCall == true && known == null
             InboxQueueItem(
                 id = item.id,
                 kind = kind,
@@ -158,11 +169,13 @@ internal class LiveInboxAndThreadsActions(
                 title = item.title,
                 environmentId = targetEnvId,
                 requestId = if (row != null) row.requestId else item.id,
-                threadId = row?.threadId?.ifBlank { null } ?: parsed.threadId.ifBlank { item.threadId },
+                threadId = rawThreadId,
                 detail = item.summary,
                 routing = meta?.routing ?: InboxRouting(),
                 approvalOptions = row?.let { meta?.approvalOptions?.answerable(it.facts) },
                 approvalReason = meta?.approvalReason,
+                isTextCut = meta?.isTextCut == true || isItemMissing || isCallUnknown,
+                codeCell = known?.codeCell,
                 approvalRequestKind = meta?.approvalRequestKind,
                 questions = meta?.questions.orEmpty(),
                 routedToAgent = row?.routedToParent == true,
@@ -190,7 +203,7 @@ internal class LiveInboxAndThreadsActions(
             ).let { summary -> card?.request?.takeIf { summary.showsRequest() }?.fill(summary, card.held) ?: summary }.let { shown ->
                 // It names only choices that this version or the computer does not take.
                 if (shown.kind == InboxQueueKind.APPROVAL && shown.approvalOptions?.isEmpty() == true) shown.copy(responseCapability = InboxResponseCapability.OTHER) else shown
-            }.let { shown ->
+            }.let { shown -> if (shown.isTextCut) shown.copy(approvalOptions = shown.groupedApprovalOptions.withoutAllowing()) else shown }.let { shown ->
                 val human = openedHandoffs[item.id]?.takeIf { it.requestId == shown.requestId }?.human
                 if (human == null) shown else shown.copy(handoffOpened = true, handoffHuman = human, handoffLocation = human.location)
             }
@@ -203,16 +216,17 @@ internal class LiveInboxAndThreadsActions(
         openedSecretIds,
         openedHandoffsById,
         cards.cards,
-        ThreadHostAccessStore.snapshot,
-    ) { snap, openedSecrets, openedHandoffs, cards, access ->
+        combine(ThreadHostAccessStore.snapshot, ThreadLogNotes.version.map { ThreadLogNotes.loggedRequests() }.distinctUntilChanged()) { access, logged -> access to logged },
+    ) { snap, openedSecrets, openedHandoffs, cards, (access, logged) ->
         val liveIds = snap.inboxItems.mapTo(HashSet(snap.inboxItems.size * 2)) { it.id }
         if (openedHandoffs.keys.any { it !in liveIds }) {
             openedHandoffsById.update { it.filterKeys { id -> id in liveIds } }
         }
-        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds }, cards, access)
+        buildInboxQueueSnapshot(snap, openedSecrets, openedHandoffs.filterKeys { it in liveIds }, cards, access, logged)
     }.stateInWhileSubscribedOnDemand(runtime.scope, InboxQueueSnapshot()) {
         buildInboxQueueSnapshot(
             runtime.workspaceFlow.value, openedSecretIds.value, openedHandoffsById.value, cards.cards.value, ThreadHostAccessStore.snapshot.value,
+            ThreadLogNotes.loggedRequests(),
         )
     }
 
@@ -324,9 +338,7 @@ internal class LiveInboxAndThreadsActions(
         val option = meta?.options?.firstOrNull { (id, label) -> id.equals(text, ignoreCase = true) || label.equals(text, ignoreCase = true) }?.first
         if (meta?.source == "decision" && option != null) return answerInboxDecision(ref, option)
         return answer(ref, InboxAction.ANSWER, InboxKind.QUESTION, text) { way ->
-            val asked = askedQuestions(ref, way) ?: meta?.questions.orEmpty().map { question ->
-                UserInputQuestion(question.id, "", question.text, question.options.map { UserInputOption(it.label, it.value) }, question.multiSelect)
-            }
+            val asked = askedQuestions(ref, way) ?: meta?.questions.orEmpty().map { it.asAsked() }
             val answer = when {
                 meta?.source == "decision" -> RequestAnswer.Words(text)
                 asked.isEmpty() -> inWords(ref, way, mapOf(way.route.requestId to InboxQuestionAnswer.Single(text)))

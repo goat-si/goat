@@ -568,7 +568,9 @@ impl UsageLedgerConfig {
     ///
     /// When `codex_sessions_dir` is explicitly configured, scans only that directory. Otherwise
     /// scans `<codex_home>/sessions`, `<codex_home>/archived_sessions` (respecting `CODEX_HOME`),
-    /// and any per-instance Codex profile homes under `<data_dir>/providers/codex/*/{sessions,archived_sessions}`.
+    /// any per-instance Codex profile homes under `<data_dir>/providers/codex/*/{sessions,archived_sessions}`,
+    /// and the private homes of further accounts under `<data_dir>/provider-homes/*`. A private home can link
+    /// its sessions to the shared home's, so each folder counts once, by its canonical path.
     pub fn effective_codex_dirs(&self) -> Vec<PathBuf> {
         if let Some(explicit) = &self.codex_sessions_dir {
             return vec![explicit.clone()];
@@ -598,7 +600,24 @@ impl UsageLedgerConfig {
                     dirs.push(profile.join("archived_sessions"));
                 }
             }
+            if let Ok(rd) = std::fs::read_dir(data_dir.join("provider-homes")) {
+                let mut homes: Vec<_> = rd
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .collect();
+                homes.sort_by_key(std::fs::DirEntry::file_name);
+                dirs.extend(
+                    homes
+                        .iter()
+                        .flat_map(|home| {
+                            ["sessions", "archived_sessions"].map(|d| home.path().join(d))
+                        })
+                        .filter(|dir| dir.is_dir()),
+                );
+            }
         }
+        let mut seen = std::collections::HashSet::new();
+        dirs.retain(|dir| seen.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())));
         dirs
     }
 

@@ -15,11 +15,25 @@ use super::tool_text::{
 use super::{ToolItemType, ToolState, item_type_for_kind};
 use crate::wire::text_field;
 
+/// The start of the id [super::TurnProjector] gives the tool state of a context compaction (v1
+/// `acp-compaction:<id>`, runtimeModel.ts:1459). Its name is the driver. An agent's own ids are
+/// trimmed ([text_field]), so the leading space keeps every tool call of an agent from being taken
+/// for one, and from skipping the rules for tool output that way.
+pub(super) const COMPACTION_TOOL_PREFIX: &str = " acp-compaction:";
+
 /// The finished body for a tool call. It carries the tool's final output as reported (owner
 /// 2026-12-01: the store keeps it in a blob); [TurnProjector](super::TurnProjector) redacts it and
 /// keeps it whole or omits it ([TOOL_OUTPUT_READ_MAX_BYTES](super::TOOL_OUTPUT_READ_MAX_BYTES))
 /// before it leaves the driver.
 pub fn tool_body(state: &ToolState) -> TurnItemBody {
+    if state.tool_call_id.starts_with(COMPACTION_TOOL_PREFIX) {
+        return TurnItemBody::Compaction {
+            driver: state.name.clone(),
+            summary: tool_output_text(state),
+            before_token_count: None,
+            after_token_count: None,
+        };
+    }
     if state.is_screen {
         let existing_meta = if state.is_terminal() {
             state
@@ -150,6 +164,10 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
     match item_type_for_kind(state.kind.as_deref()) {
         ToolItemType::CommandExecution => {
             let output = final_output_text(state);
+            let exit_code = state
+                .is_terminal()
+                .then(|| command_exit_code(state.raw_output.as_ref()))
+                .flatten();
             TurnItemBody::CommandExecution {
                 input: tool_command(state)
                     .or_else(|| state.title.clone())
@@ -157,13 +175,10 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                 command_actions: None,
                 output_omitted: (output.is_none() && has_output).then_some(true),
                 output,
-                output_indicates_failure: (state.status.as_deref() == Some("failed"))
-                    .then_some(true),
-                exit_code: if state.is_terminal() {
-                    command_exit_code(state.raw_output.as_ref())
-                } else {
-                    None
-                },
+                output_indicates_failure: (state.status.as_deref() == Some("failed")
+                    || exit_code.is_some_and(|code| code != 0))
+                .then_some(true),
+                exit_code,
             }
         }
         ToolItemType::FileChange => {

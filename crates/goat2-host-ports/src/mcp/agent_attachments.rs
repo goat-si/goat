@@ -25,6 +25,8 @@ pub trait AttachmentHost: crate::api::WsHost + Clone {
     fn attachment_data_dir(&self) -> &Path;
     fn attachment_home(&self) -> Option<PathBuf>;
     fn attachment_uploads(&self) -> &Arc<AttachmentUploads>;
+    /// The runtime mode the caller's run started in. A mode the person picks later is for the next run.
+    fn run_runtime_mode(&self, caller: &Caller) -> Option<goat2_contracts::RuntimeMode>;
     fn thread_scratch_dir(
         workspace: Option<&goat2_contracts::ThreadWorkspace>,
         cwd: &str,
@@ -180,6 +182,39 @@ pub async fn admit_for_caller(
     caller: &Caller,
     paths: Option<&[String]>,
 ) -> Result<Vec<AdmittedFile>, SurfaceResult> {
+    admit_paths(host, caller, paths, false).await
+}
+
+/// Whether the caller's reply may also carry a document in the person's home folder ([RootKind::Home]).
+/// A full-access run could copy the file into its own folder anyway, and the reply goes to the person
+/// whose folder it is. Both the run and its thread now must have full access: a run that started with
+/// less gains nothing when the person raises the thread, and one that started with it loses it when
+/// they lower the thread.
+pub fn reply_reaches_home(host: &impl AttachmentHost, caller: &Caller) -> bool {
+    let full = goat2_contracts::RuntimeMode::FullAccess;
+    host.run_runtime_mode(caller).as_ref() == Some(&full)
+        && host
+            .store()
+            .card(&caller.thread_id)
+            .is_some_and(|card| card.engine.runtime_mode == full)
+}
+
+/// Files for the caller's own reply. Reading them takes a while, so whoever joins one that is
+/// from_home to the reply asks [reply_reaches_home] again right before.
+pub async fn admit_for_reply(
+    host: &impl AttachmentHost,
+    caller: &Caller,
+    paths: &[String],
+) -> Result<Vec<AdmittedFile>, SurfaceResult> {
+    admit_paths(host, caller, Some(paths), reply_reaches_home(host, caller)).await
+}
+
+async fn admit_paths(
+    host: &impl AttachmentHost,
+    caller: &Caller,
+    paths: Option<&[String]>,
+    home_documents: bool,
+) -> Result<Vec<AdmittedFile>, SurfaceResult> {
     let Some(paths) = paths.filter(|p| !p.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -200,7 +235,14 @@ pub async fn admit_for_caller(
         ));
     }
     let fenced = FencedCaller::of(caller.thread_id.as_str());
-    let candidates = thread_root_candidates(host, &caller.thread_id).await;
+    let mut candidates = thread_root_candidates(host, &caller.thread_id).await;
+    if home_documents && let Some(path) = home(host) {
+        // Last: a narrower root that holds the file decides first.
+        candidates.push(RootCandidate {
+            path,
+            kind: RootKind::Home,
+        });
+    }
     let owned = host.clone();
     let paths = paths.to_vec();
     tokio::task::spawn_blocking(move || {

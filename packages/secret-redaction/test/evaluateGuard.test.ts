@@ -462,3 +462,55 @@ describe("Wave 19: evaluate guard container flow and nesting cost", () => {
     }
   });
 });
+
+// Wave 3: a worker, a service worker or a peer connection runs or reaches out beyond the guarded page. Mirrors
+// cookie_guard/tests.rs BACKGROUND_CONTEXT_BLOCKED / BACKGROUND_CONTEXT_ALLOWED case for case.
+const BACKGROUND_CONTEXT_BLOCKED = [
+  "new Worker(URL.createObjectURL(new Blob([atob('ZmV0Y2goIi8iKQ==')])))",
+  "new Worker('/w.js')",
+  "window[\"Worker\"]",
+  "new window['Wor' + 'ker']('/w.js')",
+  "new (frame.contentWindow?.Worker)('/w.js')",
+  "const W = Worker; new W('/w.js')",
+  "const { Worker } = window; new Worker('/w.js')",
+  "const { Worker: W } = window; new W('/w.js')",
+  "Reflect.construct(Worker, ['/w.js'])",
+  "Reflect.get(window, 'Worker')",
+  "new SharedWorker('/w.js')",
+  "window['SharedWorker']",
+  "navigator.serviceWorker",
+  "navigator.serviceWorker.register('/sw.js')",
+  "navigator?.serviceWorker?.controller?.postMessage('x')",
+  "navigator['serviceWorker'].ready",
+  "const { serviceWorker: s } = navigator; s.register('/sw.js')",
+  "Object.getOwnPropertyDescriptor(Navigator.prototype, 'serviceWorker').get.call(navigator)",
+  "Navigator.prototype.__lookupGetter__('serviceWorker').call(navigator)",
+  "new RTCPeerConnection()",
+  "new RTCPeerConnection({ iceServers: [{ urls: 'stun:a.example' }] })",
+  "new webkitRTCPeerConnection()",
+  "window['RTCPeerConnection']",
+  "Reflect.get(window, 'RTCPeerConnection')",
+  "new WebTransport('https://a.example')",
+  "self['Web' + 'Transport']",
+  "Reflect.get(window, 'WebTransport')",
+];
+const BACKGROUND_CONTEXT_ALLOWED = [
+  "document.body.innerText.includes('Worker')",
+  "document.querySelector('.service-worker')?.textContent",
+  "['Worker', 'RTCPeerConnection'].length",
+  "'serviceWorker' in navigator",
+  "JSON.stringify({ Worker: 'Jane', WebTransport: false })",
+  "const row = { Worker: 'Jane' }; row.Worker",
+  "/SharedWorker|WebTransport/.test(document.title)",
+  "document.querySelectorAll('[data-worker]').length",
+];
+
+describe("Wave 3: workers, service workers, peer connections and WebTransport", () => {
+  it("refuses every way to name one", () => {
+    expect(BACKGROUND_CONTEXT_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+  });
+
+  it("keeps text and plain data that mention one allowed", () => {
+    expect(BACKGROUND_CONTEXT_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+  });
+});

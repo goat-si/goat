@@ -1130,6 +1130,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     ) -> Option<(String, Option<String>)> {
         None
     }
+    /// The limit, as [Self::prompt_usage_limit] returns it, when the last message of a prompt that
+    /// ended normally is only the provider's notice of a used-up limit.
+    fn answer_usage_limit(&self, _answer: &str) -> Option<(String, Option<String>)> {
+        None
+    }
     /// Record `session_id` as retired so subsequent handshakes open a fresh session instead of
     /// resuming the poisoned history.
     fn retire_session(&self, _session_id: &str) {}

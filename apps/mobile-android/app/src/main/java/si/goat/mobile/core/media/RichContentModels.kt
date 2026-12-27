@@ -101,7 +101,8 @@ data class HostCallError(
             "unauthorized", "unauthenticated", "authentication_required", "cli_unauthenticated",
             "cli-unauthenticated", "permission_denied", "not_authorized",
         )
-        val NOT_FOUND_CODES: Set<String> = setOf("not_found", "artifact_not_found", "not-found", "version_not_found")
+        val NOT_FOUND_CODES: Set<String> = setOf("not_found", "artifact_not_found", "not-found", "version_not_found",
+            "attachment_not_found", "asset_not_found")
     }
 }
 

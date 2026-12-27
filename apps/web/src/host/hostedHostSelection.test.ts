@@ -12,20 +12,37 @@ vi.mock("./demoHost.ts", () => { throw new Error("the hosted origin must not loa
 
 import { __resetHostedAuthStoreForTests, getHostedAuthSnapshot } from "../hosted/hostedAuth.ts";
 import { hostedHttp, isHostedWeb, setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { captureLocationAuthToken, hostAuthToken, hostHttpBase, resetCapturedHostAuthTokenForTest } from "./hostHttpBase.ts";
 import { createHostFromLocation, loadHostFromLocation } from "./HostProvider.tsx";
 
-const hosted = (hash = "") => ({ hostname: "app.trygoat.ai", pathname: "/", search: "", hash }) as unknown as Location;
+const hosted = (hash = "", search = "") =>
+  ({ hostname: "app.trygoat.ai", pathname: "/", search, hash }) as unknown as Location;
 
 beforeEach(() => {
+  delete window.goat2Host;
+  resetCapturedHostAuthTokenForTest();
   __resetHostedAuthStoreForTests();
   chunk.load.mockReset().mockImplementation(() => import("../hosted/hostedSessionClient.ts"));
 });
-afterEach(() => { setHostedHttpSource(null); vi.restoreAllMocks(); });
+afterEach(() => {
+  delete window.goat2Host;
+  resetCapturedHostAuthTokenForTest();
+  setHostedHttpSource(null);
+  vi.restoreAllMocks();
+});
 
 describe("a hosted origin's host", () => {
   it("is loaded, not created in place", () => {
     expect(createHostFromLocation(hosted())).toBeNull();
     expect(chunk.load).not.toHaveBeenCalled();
+  });
+
+  it("ignores ?host=, ?token=, and #token= on hosted origins before creating any local session", () => {
+    const poisoned = hosted("#token=evil-frag", "?host=wss%3A%2F%2Fattacker.example%2Fws&token=evil-query");
+    expect(createHostFromLocation(poisoned)).toBeNull();
+    expect(hostHttpBase(poisoned)).toBeNull();
+    expect(hostAuthToken(poisoned)).toBeNull();
+    expect(captureLocationAuthToken(poisoned)).toBeNull();
   });
 
   it("scrubs the sign-in code in the same task, before the session chunk arrives", async () => {

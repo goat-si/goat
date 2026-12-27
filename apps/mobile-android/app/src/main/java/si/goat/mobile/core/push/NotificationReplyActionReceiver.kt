@@ -28,6 +28,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.features.threads.asAsked
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 /**
@@ -255,7 +256,9 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         ACTION_DIRECT_REPLY -> {
             val cleanReply = replyText ?: return CoreActionResult.Rejected("Reply text is empty.")
             if (requestId != null) {
-                client.answerInlineAsk(scopedThreadId, requestId, cleanReply)
+                // Only a question gets here, never a decision (takesAnswer).
+                val question = listedNotificationRequest(client, envId, requestId)?.questions?.singleOrNull()
+                client.answerQuestionInWords(scopedThreadId, requestId, cleanReply, question?.asAsked())
             } else {
                 client.sendMessage(scopedThreadId, cleanReply)
             }

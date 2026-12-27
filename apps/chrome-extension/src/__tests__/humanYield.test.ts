@@ -97,7 +97,7 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     expect(watcherScript).toContain("__goat2AgentInputActive");
     expect(watcherScript).toContain("pointerdown");
     expect(watcherScript).toContain("keydown");
-    expect(watcherScript).toContain("wheel");
+    expect(watcherScript).not.toContain("wheel");
 
     // P1-5: Recreates existing closed shadow host cleanly so Take over rebinds in fresh isolated worlds
     expect(installScript).toContain("existingHost.remove()");

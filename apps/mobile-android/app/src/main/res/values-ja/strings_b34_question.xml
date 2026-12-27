@@ -6,4 +6,8 @@
     <string name="b34_question_answered">あなたの回答: %1$s</string>
     <string name="b34_question_send_own">回答を送信</string>
     <string name="b34_question_already_answered">この質問にはすでに回答があります。</string>
+    <string name="b34_approval_cut">この内容は一部しか表示されていない可能性があります。リクエスト全体が表示されると承認できます。</string>
+    <string name="b34_approval_load">リクエスト全体を読み込む</string>
+    <string name="b34_approval_load_failed">リクエスト全体を読み込めませんでした。コンピュータで開いて確認してください。</string>
+    <string name="b34_cell_arguments_cut">引数は途中で切れています。この呼び出しには、ここに表示されていない内容が含まれている可能性があります。</string>
 </resources>

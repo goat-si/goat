@@ -19,6 +19,8 @@ pub struct CodexEngineFactory {
     hooks_generations: std::sync::Arc<crate::hooks::HooksGenerations>,
     /// Per-instance failure latch for native background pre-compaction (src/compaction.rs).
     async_compaction_latch: std::sync::Arc<crate::compaction::AsyncCompactionLatch>,
+    /// One redemption of a limit reset per instance at a time (src/reset_credits.rs).
+    reset_gates: std::sync::Arc<crate::reset_credits::RedemptionGates>,
 }
 
 impl CodexEngineFactory {
@@ -30,6 +32,7 @@ impl CodexEngineFactory {
             routes: Default::default(),
             hooks_generations: Default::default(),
             async_compaction_latch: Default::default(),
+            reset_gates: Default::default(),
         }
     }
 
@@ -277,6 +280,30 @@ impl EngineFactory for CodexEngineFactory {
         request: goat2_engine_api::TextGenerationRequest,
     ) -> Result<serde_json::Value, EngineError> {
         crate::text_generation::generate(&self.options, target, request).await
+    }
+
+    /// Read off the codex exec that [Self::generate_text_isolated] makes (src/text_generation.rs).
+    fn text_completion_isolation(
+        &self,
+        target: &ProviderTarget,
+    ) -> Option<goat2_engine_api::TextCompletionIsolation> {
+        crate::text_generation::completion_isolation(&self.options, target)
+    }
+
+    async fn generate_text_isolated(
+        &self,
+        target: &ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        crate::text_generation::generate_isolated(&self.options, target, request).await
+    }
+
+    async fn consume_reset_credit(
+        &self,
+        target: &ProviderTarget,
+        req: goat2_engine_api::ConsumeResetCreditRequest,
+    ) -> Result<goat2_engine_api::ConsumeResetCreditOutcome, EngineError> {
+        crate::reset_credits::consume(&self.options, &self.reset_gates, target, req).await
     }
 
     /// v1 `checkCodexProviderStatus` (src/probe.rs): install, version, sign-in and Codex's own

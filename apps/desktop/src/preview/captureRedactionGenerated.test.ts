@@ -107,6 +107,21 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
     assert.equal(covers(await drawnAt("gone")), false);
   });
 
+  it("covers text that a stylesheet adds on a page that is pinch zoomed", async () => {
+    await show(GENERATED + "<p id=card></p><p id=plain>ten</p>");
+    const card = await drawnAt("card");
+    await page.sendCommand("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+    try {
+      await evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))");
+      const zoom = (await evaluate("({ x: visualViewport.offsetLeft, y: visualViewport.offsetTop, scale: visualViewport.scale })")) as { x: number; y: number; scale: number };
+      assert.equal(zoom.scale, 2);
+      const { covers } = await picture();
+      assert.equal(covers({ x: (card.x - zoom.x) * 2, y: (card.y - zoom.y) * 2, width: card.width * 2, height: card.height * 2 }), true);
+    } finally {
+      await page.sendCommand("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+    }
+  });
+
   it("judges text that a stylesheet adds after the page was read", async () => {
     await show(GENERATED + "<p id=card data-x=1></p><p id=name></p>", "document.querySelector('#card').id = 'later'");
     await assert.rejects(picture({ between: "document.querySelector('#later').id = 'card'" }));
