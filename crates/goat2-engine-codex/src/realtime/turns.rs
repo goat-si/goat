@@ -2,6 +2,8 @@
 //! thread, and that turn reports trouble with the ordinary "error" and "turn/completed"
 //! notifications, never with a realtime one (#7453).
 
+use std::collections::HashSet;
+
 use goat2_contracts::ProviderFailureClass as Class;
 
 use super::{Notification, RealtimeNotification};
@@ -44,10 +46,10 @@ fn fault(error: &TurnError) -> TurnFault {
     }
 }
 
-/// The turn of one call that is being retried.
+/// The turns of one call that are being retried.
 #[derive(Default)]
 pub(super) struct Turns {
-    retrying: Option<String>,
+    retrying: HashSet<String>,
 }
 
 impl Turns {
@@ -60,10 +62,9 @@ impl Turns {
         let (thread_id, turn_id, state) = match frame {
             // A final error (no willRetry) comes back with the turn's completion.
             Notification::Error(n) if n.thread_id == thread && n.will_retry => {
-                if self.retrying.as_ref() == Some(&n.turn_id) {
+                if !self.retrying.insert(n.turn_id.clone()) {
                     return None;
                 }
-                self.retrying = Some(n.turn_id.clone());
                 (
                     n.thread_id,
                     n.turn_id,
@@ -71,7 +72,7 @@ impl Turns {
                 )
             }
             Notification::TurnCompleted(n) if n.thread_id == thread => {
-                let retried = self.retrying.take_if(|turn| *turn == n.turn.id).is_some();
+                let retried = self.retrying.remove(&n.turn.id);
                 let state = match n.turn.status? {
                     TurnStatusWire::Failed => DelegatedTurn::Failed(
                         n.turn.error.as_ref().map_or(TurnFault::Provider, fault),

@@ -318,6 +318,26 @@ async fn a_turn_that_recovers_settles_its_card_and_a_good_turn_shows_nothing() {
     bench.stop().await;
 }
 
+/// Both cards settle, whichever turn Codex finishes first.
+#[tokio::test]
+async fn two_turns_in_trouble_settle_their_own_cards() {
+    let mut bench = Bench::start("en-US").await;
+    let mut jobs = Vec::new();
+    for turn in ["a", "b"] {
+        let lost = retrying(turn, "Reconnecting... 1/5", Value::Null);
+        bench.codex.send(lost).unwrap();
+        jobs.push(bench.card().await.job_id);
+        bench.said().await;
+    }
+    for (turn, job) in ["a", "b"].into_iter().zip(jobs) {
+        let done = completed(turn, "completed", Value::Null);
+        bench.codex.send(done).unwrap();
+        let card = bench.card().await;
+        assert_eq!((card.job_id, card.state), (job, LiveV2WorkState::Succeeded));
+    }
+    bench.stop().await;
+}
+
 /// Pages with Live v2 switched off still call over v1, where an error event would end the call.
 #[tokio::test]
 async fn a_v1_call_tells_it_in_the_transcript_and_stays_open() {

@@ -50,10 +50,21 @@ These turns were started by text, as in the issue. Error text can contain the en
 
 - Before the fix, `cargo test -p goat2-host-speech --lib v2_turns_tests`: 5 failed of 5. Each failure mode timed out waiting
   for a frame, which is the reported silence. The v1 test was written after the fix.
-- After the fix: 6 passed.
+- After the fix: 7 passed, and 30 of 30 repeat runs of the first six with `RUST_TEST_THREADS=4`.
+- `cargo test -p goat2-engine-codex -p goat2-host-speech`, `cargo clippy` on both with `--all-targets -- -D warnings`,
+  `cargo fmt --all --check`, `scripts/check-layers.py --manifests`, `check-ratchets` and `check-discipline`: green.
+- The real Live panel and pill rendered in Chromium, Light and Dark, from `work` frames of this shape that went through
+  `decodeLiveV2ServerFrame`. The render test was scratch and is not in the tree. No web, iOS or Android file changed.
+- Independent review (`gpt-6.1-terra`, xhigh) of `9e0010fd1f`: no P0 or P1. Its P2 (a second retrying turn hid the first one's
+  completion) got a test that failed first and a set of turns instead of one. Two translations were corrected.
+- Clippy was red on macOS at the baseline: `main_files` in `home_layout/databases.rs` has only a Windows caller (#7579).
+  A separate commit marks it `#[cfg(windows)]`.
 
 ## Open Gaps
 
+- NOT RUN: iOS and Android builds or a phone call. Their decoders and card views were read, not run.
+- NOT RUN: a Windows build of the `#[cfg(windows)]` commit.
+- The minimized web pill anchors a long line at its end, so it can clip the first letters of these titles.
 - NOT RUN: a spoken call against OpenAI's voice service. Whether the voice reads the notice aloud at once while it waits for the
   turn is up to Codex.
 - A retrying card settles when the turn completes, so it can still say "Retrying" while a recovered turn finishes its work.

@@ -67,7 +67,7 @@ const DE: Words = Words {
     interrupted: "Die Aufgabe von Codex wurde gestoppt.",
 };
 const ES: Words = Words {
-    connection: "Codex no puede conectar con su modelo.",
+    connection: "Codex no puede conectarse a su modelo.",
     sign_in: "Se rechazó el inicio de sesión de Codex.",
     usage_limit: "Codex alcanzó su límite de uso.",
     provider: "Codex tuvo un problema.",
@@ -101,7 +101,7 @@ const RU: Words = Words {
     sign_in: "Вход в Codex отклонён.",
     usage_limit: "Codex достиг лимита использования.",
     provider: "В Codex возникла проблема.",
-    retrying: " Повторяю попытку.",
+    retrying: " Повторная попытка.",
     failed: " Задача не выполнена.",
     recovered: "Codex выполнил задачу после повторной попытки.",
     interrupted: "Задача Codex остановлена.",
