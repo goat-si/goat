@@ -216,6 +216,26 @@ NodeTest.test("the job limit is the one of the macOS release job", () => {
   NodeAssert.ok(read("scripts/release/build-mac-host.sh").includes("\nJOB_LIMIT_MINUTES=" + limit + "\n"));
 });
 
+NodeTest.test("a cancelled build fails and never goes on to the thin fallback", { skip }, () => {
+  // The fake cargo signals the script itself, so the signal always arrives at the same point: while the fat build runs, or
+  // while the script is already ending it for memory.
+  for (const [signal, status] of [["TERM", 143], ["INT", 130]] as const) {
+    const cases: ReadonlyArray<Fakes> = [
+      { level: RUNNING + " && echo 4 || echo 1", fat: "trap 'kill -" + signal + " $PPID; sleep 300' TERM; while :; do sleep 0.05; done" },
+      { fat: "kill -" + signal + " $PPID; sleep 300" },
+    ];
+    for (const fakes of cases) {
+      const cancelled = run(fakes);
+      NodeAssert.deepEqual(cancelled.calls, [FAT], cancelled.out);
+      NodeAssert.equal(cancelled.status, status, cancelled.out);
+      NodeAssert.equal(cancelled.host, null);
+      NodeAssert.equal(cancelled.form, null);
+      NodeAssert.equal(cancelled.compilerRuns, false, "the compiler ended with the build");
+      NodeAssert.match(cancelled.out, /::error::The goat2-host build was cancelled/);
+    }
+  }
+});
+
 NodeTest.test("a compile error fails every channel and never falls back", { skip }, () => {
   for (const channel of ["nightly", "stable"]) {
     const built = run({ channel, fat: "(exit 101)" });

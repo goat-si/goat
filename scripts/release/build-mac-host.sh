@@ -122,12 +122,34 @@ done
 [ "$start_level" = 1 ] || echo "memory pressure is normal after $SECONDS s"
 [ -z "$gate_only" ] || exit 0
 
+build=''
+# end_build <seconds>: ends the process group of the fat build, by force when it still runs after so long. $! stands in
+# for the moment after the start in which build is not set yet.
+end_build() {
+  local left=$1 group="${build:-${!:-}}"
+  [ -n "$group" ] && kill -TERM -- "-$group" 2>/dev/null || return 0
+  while [ "$left" -gt 0 ] && kill -0 -- "-$group" 2>/dev/null; do sleep 1; left=$((left - 1)); done
+  kill -KILL -- "-$group" 2>/dev/null || true
+}
+# cancelled <status>: a signal ends the script here, also while it is ending the build for memory. It never goes on to the
+# thin build. Short, because GitHub ends a cancelled job by force after about 10 seconds. It sends INT and then TERM, so
+# more signals are ignored meanwhile.
+cancelled() {
+  trap '' INT TERM
+  trap - EXIT
+  end_build 2
+  echo "::error::The goat2-host build was cancelled." >&2
+  exit "$1"
+}
+trap 'end_build 2' EXIT
+trap 'cancelled 130' INT
+trap 'cancelled 143' TERM
+
 # Its own process group (set -m), so that stopping it also ends the rustc below cargo and the compiler wrapper.
 set -m
 cargo rustc "${common[@]}" -- -C lto=fat &
 build=$!
 set +m
-trap 'kill -TERM -- "-$build" 2>/dev/null || true' EXIT INT TERM
 
 SECONDS=0
 start_swap="$(swap_used_mb)"
@@ -151,9 +173,7 @@ while kill -0 "$build" 2>/dev/null; do
     [ $((swap - before)) -le "$SWAP_LIMIT_MB" ] || stop="swap grew by more than $SWAP_LIMIT_MB MB within $WINDOW_SECONDS s"
   done
   if [ -n "$stop" ]; then
-    kill -TERM -- "-$build" 2>/dev/null || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$build" 2>/dev/null || break; sleep 1; done
-    kill -KILL -- "-$build" 2>/dev/null || true
+    end_build 10
     break
   fi
   sleep "$POLL_SECONDS"
