@@ -16,7 +16,7 @@ use crate::{AuthSessionStopReport, AuthStopMode};
 
 const CODEX: &str = "codex";
 const CLAUDE: &str = "claudeAgent";
-const CURSOR: &str = "cursor";
+const ANTIGRAVITY: &str = "antigravity";
 const ANA: &str = "ana@example.com";
 const BEA: &str = "bea@example.com";
 
@@ -805,12 +805,12 @@ async fn of_two_sign_ins_that_end_together_one_is_kept() {
     }
 }
 
-/// Cursor signs nobody out, so refusing the first on the second's word would end with both refused.
+/// Antigravity signs nobody out, so refusing the first on the second's word would end with both refused.
 #[tokio::test]
 async fn a_sibling_whose_own_check_began_meanwhile_does_not_refuse_the_first() {
-    let f = fixture(CURSOR);
+    let f = fixture(ANTIGRAVITY);
     // The default entry reads the same store: known as signed out, so it is not the one asked.
-    f.refresh(CURSOR).await;
+    f.refresh(ANTIGRAVITY).await;
     f.next("personal", ANA);
     f.next("work", ANA);
     f.start("personal").await;
@@ -975,8 +975,8 @@ async fn claude_accounts_with_their_own_folders_lose_only_the_second_sign_in() {
 }
 
 #[tokio::test]
-async fn cursor_is_refused_without_a_sign_out() {
-    let f = fixture(CURSOR);
+async fn antigravity_is_refused_without_a_sign_out() {
+    let f = fixture(ANTIGRAVITY);
     f.signed_in("personal", ANA).await;
     let flow = {
         f.next("work", ANA);

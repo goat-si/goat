@@ -3239,8 +3239,7 @@
         "grokCloud",
         "codexCloud",
         "claudeCloud",
-        "antigravityCloud",
-        "cursorCloud"
+        "antigravityCloud"
       ],
       "type": "string"
     },

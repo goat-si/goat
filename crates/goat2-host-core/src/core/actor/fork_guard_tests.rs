@@ -228,9 +228,9 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
     .unwrap();
     let mut ids = Vec::new();
     for (name, provider, legacy) in [
-        ("cursor", "cursor", false),
+        ("opencode", "opencode", false),
         ("codex", "codex", false),
-        ("legacy", "cursor", true),
+        ("legacy", "opencode", true),
     ] {
         let id = ThreadId::new(format!("persisted-plan-{name}"));
         let mut engine = fixture.engine.clone();
@@ -326,16 +326,16 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
         "models":[], "checkedAt":"2026-12-02T00:00:00Z"
     }))
     .unwrap();
-    let cursor = FakeEngine::new(FakeScript::default());
-    cursor.set_probe(Ok(probe.clone()));
-    cursor.set_supports_plan_mode(false);
+    let opencode = FakeEngine::new(FakeScript::default());
+    opencode.set_probe(Ok(probe.clone()));
+    opencode.set_supports_plan_mode(false);
     let codex = FakeEngine::new(FakeScript::default());
     codex.set_probe(Ok(probe));
     codex.set_supports_plan_mode(true);
     let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
         (
-            "cursor".into(),
-            Arc::new(cursor.clone()) as Arc<dyn EngineFactory>,
+            "opencode".into(),
+            Arc::new(opencode.clone()) as Arc<dyn EngineFactory>,
         ),
         (
             "codex".into(),
@@ -383,7 +383,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
     .await
     .expect("queued legacy Plan run is refused");
     assert!(
-        legacy_failure.starts_with("plan_mode_unsupported:") && legacy_failure.contains("cursor"),
+        legacy_failure.starts_with("plan_mode_unsupported:") && legacy_failure.contains("opencode"),
         "{legacy_failure}"
     );
     assert_eq!(store.card(&ids[2]).unwrap().engine.interaction_mode, None);
@@ -398,7 +398,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
             .iter()
             .any(|request| request.kind == RequestKind::Resend)
     );
-    assert!(!cursor.calls().iter().any(|call| matches!(call, FakeCall::Start { thread_id, .. } | FakeCall::Turn { thread_id, .. } if thread_id == &ids[2])));
+    assert!(!opencode.calls().iter().any(|call| matches!(call, FakeCall::Start { thread_id, .. } | FakeCall::Turn { thread_id, .. } if thread_id == &ids[2])));
     let send = |id: ThreadId, key: &str| ClientFrame::SendInput {
         machine: None,
         context_records: None,
@@ -414,21 +414,21 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
         quoted_message: None,
     };
     let refusal = host
-        .command(send(ids[0].clone(), "cursor-plan-input"))
+        .command(send(ids[0].clone(), "opencode-plan-input"))
         .await
         .unwrap_err();
     assert_eq!(refusal.reason, "not_allowed");
     assert_eq!(refusal.code, Reason::NotAllowed.code());
-    assert!(refusal.message.contains("cursor"), "{refusal:?}");
+    assert!(refusal.message.contains("opencode"), "{refusal:?}");
     assert_eq!(
         store.card(&ids[0]).unwrap().engine.interaction_mode,
         Some(ProviderInteractionMode::Plan)
     );
-    assert!(!cursor.calls().iter().any(|call| matches!(call, FakeCall::Start { thread_id, .. } | FakeCall::Turn { thread_id, .. } if thread_id == &ids[0])));
+    assert!(!opencode.calls().iter().any(|call| matches!(call, FakeCall::Start { thread_id, .. } | FakeCall::Turn { thread_id, .. } if thread_id == &ids[0])));
     host.command(ClientFrame::ChangeThread {
         machine: None,
         req_id: "r".into(),
-        client_request_id: "cursor-default".into(),
+        client_request_id: "opencode-default".into(),
         thread_id: ids[0].clone(),
         model_selection: None,
         runtime_mode: Some(RuntimeMode::FullAccess),
@@ -437,7 +437,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
     })
     .await
     .unwrap();
-    host.command(send(ids[0].clone(), "cursor-default-input"))
+    host.command(send(ids[0].clone(), "opencode-default-input"))
         .await
         .unwrap();
     host.command(send(ids[1].clone(), "codex-plan-input"))
@@ -445,7 +445,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
         .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let cursor_started = cursor
+            let opencode_started = opencode
                 .calls()
                 .iter()
                 .any(|call| matches!(call, FakeCall::Turn {thread_id,..} if thread_id == &ids[0]));
@@ -453,7 +453,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
                 .calls()
                 .iter()
                 .any(|call| matches!(call, FakeCall::Turn {thread_id,..} if thread_id == &ids[1]));
-            if cursor_started && codex_started {
+            if opencode_started && codex_started {
                 break;
             }
             // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
@@ -461,7 +461,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
         }
     })
     .await
-    .expect("Default cursor and supported Plan codex start");
+    .expect("Default opencode and supported Plan codex start");
     assert_eq!(
         store.card(&ids[0]).unwrap().engine.interaction_mode,
         Some(ProviderInteractionMode::Default)

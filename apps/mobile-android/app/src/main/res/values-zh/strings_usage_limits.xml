@@ -8,10 +8,6 @@
     <string name="usage_limits_percent_left">剩余 %1$d%%</string>
     <string name="usage_limits_pool_unreadable">GOAT 无法读取此共享池，因此其账号和限额已隐藏。%1$s</string>
     <string name="usage_limits_no_accounts">未报告任何账号。</string>
-    <string name="usage_limits_cursor_keychain_desc">需要访问 macOS 钥匙串中的 Cursor 登录信息。</string>
-    <string name="usage_limits_cursor_enabling">正在启用…</string>
-    <string name="usage_limits_cursor_enable">启用</string>
-    <string name="usage_limits_cursor_enable_on">在 %1$s 上启用</string>
     <string name="usage_limits_manage_usage">管理用量</string>
     <string name="usage_limits_last_known">上次已知限额</string>
     <string name="usage_limits_release_unknown">解除时间未知</string>

@@ -103,7 +103,7 @@ final class ConnectAppsSnapshotTests: XCTestCase {
             Shot(name: "google-personal", view: consent(states, plus)), Shot(name: "google-personal-ticked", view: consent(states, plus, ticked: true)),
             Shot(name: "google-commercial", view: consent(states, Transfer(policy: .commercial, providerID: "claudeAgent"))),
             Shot(name: "google-free-key", view: consent(states, key)),
-            Shot(name: "google-blocked", view: consent(states, Transfer(policy: .blocked, reason: "unverified_provider_training_policy", providerID: "cursor"))),
+            Shot(name: "google-blocked", view: consent(states, Transfer(policy: .blocked, reason: "unverified_provider_training_policy", providerID: "grok"))),
             Shot(name: "google-personal-large", view: consent(states, plus), type: .accessibility3),
             Shot(name: "google-setup", view: AnyView(ConnectAppsGoogleSetupSheet(model: states, connectorID: "google-calendar", name: "Google Calendar"))),
             Shot(name: "sign-in-guide", view: AnyView(ConnectAppsSignInGuideSheet(model: states, attempt: attempt))),

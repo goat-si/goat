@@ -44,7 +44,7 @@ struct ProviderAccountIdentityTests {
 
     @Test func theDriverDecidesTheMarkForEveryDriver() {
         let marks: [(String, GoatProviderKind)] = [
-            ("codex", .codex), ("claudeAgent", .claude), ("antigravity", .antigravity), ("grok", .grok), ("cursor", .cursor),
+            ("codex", .codex), ("claudeAgent", .claude), ("antigravity", .antigravity), ("grok", .grok),
             ("pi", .pi), ("opencode", .opencode), ("devinCloud", .devin), ("acpRegistry", .acp),
         ]
         for (driver, kind) in marks {
@@ -52,7 +52,7 @@ struct ProviderAccountIdentityTests {
         }
         #expect(ProviderAccountIdentity.kind(driver: "antigravity", instanceID: "x", label: "Claude at work") == .antigravity)
         #expect(ProviderAccountIdentity.kind(driver: nil, instanceID: "codex_work", label: "work") == .codex)
-        #expect(ProviderAccountIdentity.kind(driver: "acpRegistry", instanceID: "acpRegistry_gemini", label: "Gemini CLI") == .gemini)
+        #expect(ProviderAccountIdentity.kind(driver: "acpRegistry", instanceID: "acpRegistry_gemini", label: "Gemini CLI") == .generic)
         #expect(ProviderAccountIdentity.kind(driver: nil, instanceID: "mystery", label: "mystery") == .generic)
     }
 

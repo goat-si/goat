@@ -3634,15 +3634,15 @@ mod first_run_tests {
         let path = dir.path().to_path_buf();
         let codex = Driver::new(ready());
         let claude = Driver::new(signed_out());
-        let cursor = Driver::new(missing());
+        let opencode = Driver::new(missing());
         let drivers = [
             ("codex", &codex),
             ("claudeAgent", &claude),
-            ("cursor", &cursor),
+            ("opencode", &opencode),
         ];
         let host = open(&path, &drivers).await;
 
-        not_installed_off(&settled(&host, "cursor", |e| !e.enabled).await);
+        not_installed_off(&settled(&host, "opencode", |e| !e.enabled).await);
         let codex_row = settled(&host, "codex", |_| true).await;
         assert!(codex_row.enabled);
         assert_eq!(codex_row.probe.status, ServerProviderState::Ready);
@@ -3653,11 +3653,11 @@ mod first_run_tests {
             ServerProviderAuthStatus::Unauthenticated
         );
         // host.status says what each one needs instead of a bare "error".
-        let cursor_status = status_row(&host, "cursor");
-        assert!(!cursor_status.enabled);
-        assert_eq!(cursor_status.status, ServerProviderState::Disabled);
-        assert!(!cursor_status.installed);
-        assert_eq!(cursor_status.needs, None);
+        let opencode_status = status_row(&host, "opencode");
+        assert!(!opencode_status.enabled);
+        assert_eq!(opencode_status.status, ServerProviderState::Disabled);
+        assert!(!opencode_status.installed);
+        assert_eq!(opencode_status.needs, None);
         assert_eq!(
             status_row(&host, "claudeAgent").needs,
             Some(crate::ws::peer::PeerProviderNeed::SignIn)
@@ -3671,10 +3671,10 @@ mod first_run_tests {
         host.shutdown().await;
         drop(host);
         let host = open(&path, &drivers).await;
-        not_installed_off(&settled(&host, "cursor", |_| true).await);
-        cursor.answer(ready());
+        not_installed_off(&settled(&host, "opencode", |_| true).await);
+        opencode.answer(ready());
         refresh(&host, "installed-later").await;
-        let on = settled(&host, "cursor", |e| e.enabled).await;
+        let on = settled(&host, "opencode", |e| e.enabled).await;
         assert_eq!(on.probe.status, ServerProviderState::Ready);
 
         // The Dev import, after every first check is in, still writes the person's providers.
@@ -3705,20 +3705,20 @@ mod first_run_tests {
         let dir = crate::server::test_support::private_tempdir();
         let path = dir.path().to_path_buf();
         let codex = Driver::new(ready());
-        let cursor = Driver::new(missing());
-        let host = open(&path, &[("codex", &codex), ("cursor", &cursor)]).await;
-        settled(&host, "cursor", |e| !e.enabled).await;
+        let opencode = Driver::new(missing());
+        let host = open(&path, &[("codex", &codex), ("opencode", &opencode)]).await;
+        settled(&host, "opencode", |e| !e.enabled).await;
 
         // Switched on by the person while not installed: stays on, and says it needs installing.
-        set(&host, "cursor-on", "cursor", true).await;
+        set(&host, "opencode-on", "opencode", true).await;
         refresh(&host, "after-on").await;
-        let on = settled(&host, "cursor", |e| {
+        let on = settled(&host, "opencode", |e| {
             e.probe.status == ServerProviderState::Error
         })
         .await;
         assert!(on.enabled && !on.probe.installed, "{on:?}");
         assert_eq!(
-            status_row(&host, "cursor").needs,
+            status_row(&host, "opencode").needs,
             Some(crate::ws::peer::PeerProviderNeed::Install)
         );
         // Switched off by the person while installed: stays off.
@@ -3726,7 +3726,7 @@ mod first_run_tests {
         refresh(&host, "after-off").await;
         let off = settled(&host, "codex", |e| !e.enabled).await;
         assert_eq!(off.probe.status, ServerProviderState::Disabled);
-        saved(&path, "cursor", |i| {
+        saved(&path, "opencode", |i| {
             i["enabled"] == true && i["autoEnabled"] == false
         })
         .await;
@@ -3744,25 +3744,25 @@ mod first_run_tests {
         // Saved before #4258: every slot was written on, whether the person set it or not.
         std::fs::write(
             path.join("provider-instances.json"),
-            r#"[{"instanceId":"cursor","driver":"cursor","enabled":true},
+            r#"[{"instanceId":"opencode","driver":"opencode","enabled":true},
                 {"instanceId":"codex","driver":"codex","enabled":false},
                 {"instanceId":"claudeAgent","driver":"claudeAgent","enabled":true,"displayName":"Work"}]"#,
         )
         .unwrap();
         let codex = Driver::new(ready());
         let claude = Driver::new(missing());
-        let cursor = Driver::new(missing());
+        let opencode = Driver::new(missing());
         let host = open(
             &path,
             &[
                 ("codex", &codex),
                 ("claudeAgent", &claude),
-                ("cursor", &cursor),
+                ("opencode", &opencode),
             ],
         )
         .await;
         // Untouched default: GOAT's to decide, and not installed.
-        not_installed_off(&settled(&host, "cursor", |e| !e.enabled).await);
+        not_installed_off(&settled(&host, "opencode", |e| !e.enabled).await);
         // Switched off by the person: still off.
         assert!(!settled(&host, "codex", |_| true).await.enabled);
         // Named by the person: theirs, so it stays on and reads as needing an install.
@@ -3773,24 +3773,24 @@ mod first_run_tests {
             Some(crate::ws::peer::PeerProviderNeed::Install)
         );
         // The decision is saved (this machine has a settings file) ...
-        saved(&path, "cursor", |i| {
+        saved(&path, "opencode", |i| {
             i["enabled"] == false && i["autoEnabled"] == true
         })
         .await;
         // ... and a restart whose first check cannot tell keeps it off and not installed.
         host.shutdown().await;
         drop(host);
-        cursor.fail("the status check failed");
+        opencode.fail("the status check failed");
         let host = open(
             &path,
             &[
                 ("codex", &codex),
                 ("claudeAgent", &claude),
-                ("cursor", &cursor),
+                ("opencode", &opencode),
             ],
         )
         .await;
-        not_installed_off(&settled(&host, "cursor", |_| true).await);
+        not_installed_off(&settled(&host, "opencode", |_| true).await);
         host.shutdown().await;
     }
 }

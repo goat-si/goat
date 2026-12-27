@@ -27,7 +27,6 @@ pub const TEXT_GENERATION_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     // The official Antigravity session's current model; never sent to ACP as a model id.
     ("antigravity", "antigravity-default"),
     ("claudeAgent", CLAUDE_TEXT_GENERATION_MODEL),
-    ("cursor", "composer-2"),
     // OmO's text generation keeps the model OmO is configured with.
     ("omo", CONFIGURED_MODEL),
     // mhc, like OmO, keeps the model it is configured with.
@@ -39,7 +38,6 @@ pub const TEXT_GENERATION_MODEL_BY_DRIVER: &[(&str, &str)] = &[
 pub const DEFAULT_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     ("codex", "gpt-6-astra"),
     ("claudeAgent", "claude-opus-5-6"),
-    ("cursor", "auto"),
     ("grok", "grok-build"),
     ("fx", CONFIGURED_MODEL),
     ("muse", CONFIGURED_MODEL),

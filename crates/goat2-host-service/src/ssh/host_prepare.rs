@@ -41,7 +41,7 @@ pub const DEFAULT_INSTALL_SCRIPT: &str =
     include_str!("../../../../scripts/install-goat2-server.sh");
 
 /// Provider CLIs probed in [`SshHostPrepareStage::ProviderDiagnosis`].
-pub const PROVIDER_CLIS: [&str; 7] = ["codex", "claude", "agy", "cursor", "opencode", "pi", "ocx"];
+pub const PROVIDER_CLIS: [&str; 6] = ["codex", "claude", "agy", "opencode", "pi", "ocx"];
 
 const MAX_HOST_ALIAS_BYTES: usize = 256;
 const MAX_JOIN_CODE_BYTES: usize = 512;

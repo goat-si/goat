@@ -16,7 +16,7 @@ const setup = (opts: { providers?: boolean; connect?: "open" | "never" } = {}) =
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   return { fake, client, providers, port: hostProviderPort(client) };
 };
-const LOCAL_KINDS = ["codex", "claudeAgent", "grok", "fx", "antigravity", "acpRegistry", "opencode", "cursor", "muse", "pi", "omo"];
+const LOCAL_KINDS = ["codex", "claudeAgent", "grok", "fx", "antigravity", "acpRegistry", "opencode", "muse", "pi", "omo"];
 
 describe("hostProviderPort + fake host", () => {
   it("forwards cwd and instance when refreshing a workspace", async () => {

@@ -33,13 +33,10 @@ fn only_engines_with_trustworthy_approval_identity_get_screen() {
     let untrusted_fake = FakeEngine::default().with_screen_approval_identity(false);
     assert!(!untrusted_fake.screen_approval_identity());
 
-    // Every built-in engine factory across all 11 drivers reports screen_approval_identity() == true.
+    // Every built-in engine factory across all 10 drivers reports screen_approval_identity() == true.
     let dir = tempfile::tempdir().unwrap();
     let registry = crate::engine::acp::RegistrySource::new(dir.path()).unwrap();
     let sdk = crate::engine::sdk::host_sdk_factories(dir.path());
-    // Native Cursor checks its approvals against cursor-agent's recorded MCP call shapes
-    // (goat2-engine-cursor mcp_identity, docs/gaps/acp-screen-identity.md).
-    assert!(sdk["cursor"].screen_approval_identity());
     let built_ins: Vec<(&str, Arc<dyn EngineFactory>)> = vec![
         (
             "codex",
@@ -66,7 +63,6 @@ fn only_engines_with_trustworthy_approval_identity_get_screen() {
         ("omo", sdk["omo"].clone()),
         ("opencode", sdk["opencode"].clone()),
         ("muse", sdk["muse"].clone()),
-        ("cursor", sdk["cursor"].clone()),
     ];
     for (driver, factory) in built_ins {
         assert!(
@@ -114,7 +110,6 @@ fn production_engines_declare_their_send_gate_support() {
         ("acpRegistry", registry.factory("test-agent"), true),
         ("pi", sdk["pi"].clone(), true),
         ("omo", sdk["omo"].clone(), true),
-        ("cursor", sdk["cursor"].clone(), true),
         // OpenCode is gated since the host withdraws the memory a live session keeps in the
         // OpenCode 2 server's 'goat' instructions entry (EngineSession::withdraw_memory).
         ("opencode", sdk["opencode"].clone(), true),

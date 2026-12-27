@@ -7733,8 +7733,7 @@
             "grokCloud",
             "codexCloud",
             "claudeCloud",
-            "antigravityCloud",
-            "cursorCloud"
+            "antigravityCloud"
           ],
           "type": "string"
         },
@@ -13837,7 +13836,7 @@
           ]
         },
         "needsPerson": {
-          "description": "Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,\na folder this user cannot write), with what to do (`Cursor: sign in there first`). They are\nnot failures of the round: [Self::outcome] comes from the other updates.",
+          "description": "Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,\na folder this user cannot write), with what to do (`OpenCode: sign in there first`). They are\nnot failures of the round: [Self::outcome] comes from the other updates.",
           "type": [
             "string",
             "null"

@@ -88,7 +88,7 @@ it("drags a provider with two accounts as one block", async () => {
   const grip = document.querySelector<HTMLElement>('[data-provider-grip="codex"]');
   if (!grip) throw new Error("no grip");
   const start = center(grip);
-  const target = center(row("cursor"));
+  const target = center(row("opencode"));
   await act(async () => { pointer(grip, "pointerdown", start.x, start.y); });
   for (let i = 1; i <= 10; i++) {
     await act(async () => {
@@ -97,8 +97,8 @@ it("drags a provider with two accounts as one block", async () => {
     });
   }
   await act(async () => { pointer(document, "pointerup", start.x, target.y); });
-  await vi.waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ providerOrder: ["claudeAgent", "cursor", "codex", "codex-2", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"] }));
-  expect([...document.querySelectorAll<HTMLElement>("[data-provider-row]")].map((r) => r.dataset.providerRow).slice(0, 4)).toEqual(["claudeAgent", "cursor", "codex", "opencode"]);
+  await vi.waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ providerOrder: ["claudeAgent", "opencode", "codex", "codex-2", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"] }));
+  expect([...document.querySelectorAll<HTMLElement>("[data-provider-row]")].map((r) => r.dataset.providerRow).slice(0, 4)).toEqual(["claudeAgent", "opencode", "codex", "antigravity"]);
 });
 
 it("keeps the number of accounts readable beside every state in all 9 languages", async () => {

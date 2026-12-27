@@ -8,10 +8,6 @@
     <string name="usage_limits_percent_left">Осталось %1$d%%</string>
     <string name="usage_limits_pool_unreadable">GOAT не может прочитать этот пул, поэтому его аккаунты и лимиты скрыты. %1$s</string>
     <string name="usage_limits_no_accounts">Аккаунты не сообщены.</string>
-    <string name="usage_limits_cursor_keychain_desc">Требуется доступ к вашему входу Cursor в Связке ключей macOS.</string>
-    <string name="usage_limits_cursor_enabling">Включение…</string>
-    <string name="usage_limits_cursor_enable">Включить</string>
-    <string name="usage_limits_cursor_enable_on">Включить на %1$s</string>
     <string name="usage_limits_manage_usage">Управление лимитами</string>
     <string name="usage_limits_last_known">Последние известные лимиты</string>
     <string name="usage_limits_release_unknown">Время снятия неизвестно</string>

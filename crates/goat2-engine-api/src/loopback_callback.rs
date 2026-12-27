@@ -1,6 +1,6 @@
 //! SSRF-proof OAuth loopback callback parsing, validation, and OS-verified loopback delivery.
 //!
-//! Shared across provider engines (Codex, Claude Code, Grok, Cursor, ACP Registry) and the
+//! Shared across provider engines (Codex, Claude Code, Grok, ACP Registry) and the
 //! home-host remote loopback relay:
 //! - Extracts `(port, path, state, host_family)` strictly from a provider's own sign-in URL
 //!   (`http` on loopback host, non-privileged port `>= 1024`, non-empty `state`, no userinfo).

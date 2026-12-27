@@ -465,17 +465,6 @@ impl AcpEngineFactory {
         {
             return Err(StartFailure::new(refused(), None, events_rx));
         }
-        // Check ambiguous names (notably Cursor's agent) before exposing provider credentials.
-        if let Err(error) =
-            tokio::time::timeout_at(deadline, flavor.check_candidate(&launch.program, spec))
-                .await
-                .map_err(|_| EngineError::StartFailed("ACP program check timed out".into()))?
-        {
-            let skip = matches!(error, EngineError::Unavailable(_));
-            let mut failure = StartFailure::from(error);
-            failure.try_next_program = skip;
-            return Err(failure);
-        }
         if tokio::time::Instant::now() >= deadline {
             return Err(EngineError::StartFailed("ACP initialize timed out".into()).into());
         }

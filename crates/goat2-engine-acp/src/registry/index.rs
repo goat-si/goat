@@ -15,6 +15,9 @@ pub const DRIVER_KIND: &str = "acpRegistry";
 pub const CLIENT_LABEL: &str = "ACP Registry";
 pub const HAS_DEFAULT_INSTANCE: bool = false;
 pub const MAX_AGENTS: usize = 512;
+/// Registry agents GOAT no longer supports, by id and name. [decode] drops them, so none is listed,
+/// installed or started.
+pub const RETIRED_AGENTS: [(&str, &str); 2] = [("cursor", "Cursor"), ("gemini", "Gemini CLI")];
 pub const MAX_REGISTRY_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -171,7 +174,7 @@ pub fn decode(bytes: &[u8]) -> Result<Index, String> {
     let agents = agents
         .iter()
         .filter_map(|v| serde_json::from_value::<Agent>(v.clone()).ok())
-        .filter(valid_agent)
+        .filter(|a| valid_agent(a) && !RETIRED_AGENTS.iter().any(|(id, _)| *id == a.id))
         .map(|mut a| {
             a.name = a.name.trim().to_owned();
             a.version = a.version.trim().to_owned();
@@ -228,6 +231,18 @@ pub fn search_rank(a: &Agent, query: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_agents_are_dropped() {
+        let agent = |id: &str| {
+            let npx = serde_json::json!({"npx": {"package": "agent@1.2.3"}});
+            serde_json::json!({"id": id, "name": id, "version": "1", "description": "", "distribution": npx})
+        };
+        let agents = ["cursor", "gemini", "kimi"].map(agent);
+        let doc = serde_json::json!({"version": "1", "agents": agents}).to_string();
+        let left = decode(doc.as_bytes()).unwrap().agents;
+        assert_eq!(left.iter().map(|a| &*a.id).collect::<Vec<_>>(), ["kimi"]);
+    }
+
     #[test]
     fn decode_discards_bad_agents_and_ranks() {
         let x=decode(br#"{"version":"1.0","agents":[{"id":"agent-one","name":"Agent One","version":"1.0","description":"Helpful bot","authors":["Acme"],"distribution":{"npx":{"package":"agent@1.2.3"}}},{"id":"../bad","name":"Bad","version":"1","description":"","distribution":{}}]}"#).unwrap();

@@ -197,7 +197,7 @@ class Beta29MultiAccountTest {
     fun theDriverDecidesTheGlyph() {
         assertEquals(GoatProviderKind.CODEX, GoatProviderKind.resolveInstance("codex", "work", "work"))
         assertEquals(GoatProviderKind.CLAUDE, GoatProviderKind.resolveInstance("claudeAgent", "codex-like", "My Codex", "gpt-6"))
-        assertEquals("a registry agent is named by its name", GoatProviderKind.GEMINI, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_1", "Gemini CLI"))
+        assertEquals("a registry agent is named by its name", GoatProviderKind.GENERIC, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_1", "Gemini CLI"))
         assertEquals("but not by its model", GoatProviderKind.ACP, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_kiro", "Kiro", "gpt-6"))
         assertEquals("a driver this app does not know", GoatProviderKind.CLAUDE, GoatProviderKind.resolveInstance("newDriver", "work", "Claude work"))
         assertEquals("without a driver the instance id counts", GoatProviderKind.GROK, GoatProviderKind.resolveInstance(null, "grok-2", "work"))

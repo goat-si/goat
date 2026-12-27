@@ -19,8 +19,6 @@ const RUNTIME_MODEL_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
   "codex",
   "opencode",
   "antigravity",
-  "cursor",
-  "cursorCloud",
   "pi",
   "omo",
   "mhc",
@@ -70,6 +68,8 @@ export function keepsUnavailableModelOptions(
 }
 
 export function formatProviderDriverKindLabel(provider: ProviderDriverKind): string {
+  if (["gemini", "gemini-cli", "geminiCli"].includes(provider)) return "Gemini CLI";
+  if (provider === "cursorCloud") return "Cursor";
   return provider
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/[_-]+/g, " ")

@@ -55,7 +55,6 @@ GOAT talks directly to the official CLIs and SDKs on the execution machine. You 
 |---|---|---|
 | Codex | `codex app-server` over JSON-RPC | [`goat2-engine-codex`](./crates/goat2-engine-codex) |
 | Claude Code | `claude` with `stream-json` | [`goat2-engine-claude`](./crates/goat2-engine-claude) |
-| Cursor | `cursor-agent acp` | [`goat2-engine-cursor`](./crates/goat2-engine-cursor) |
 | OpenCode | 1.x and 2.x over HTTP and server-sent events (SSE) | [`goat2-engine-opencode`](./crates/goat2-engine-opencode) |
 | Antigravity, Grok, fx and registry agents | Agent Client Protocol (ACP) | [`goat2-engine-acp`](./crates/goat2-engine-acp) |
 | Muse, Pi, OmO and mhc | SDK drivers | [`goat2-engine-sdk`](./crates/goat2-engine-sdk) |

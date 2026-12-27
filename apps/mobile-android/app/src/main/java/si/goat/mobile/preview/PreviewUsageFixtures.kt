@@ -55,7 +55,6 @@ internal class PreviewUsageStore(
     private val isOfflineProvider: () -> Boolean,
 ) {
     private var studioCreditsRemaining = 2
-    private var cursorKeychainEnabled = false
 
     fun loadUsageSummary(
         window: UsageWindowRequest,
@@ -160,16 +159,6 @@ internal class PreviewUsageStore(
                 warning = creditId?.let { null },
             ),
         )
-    }
-
-    fun enableCursorKeychainUsage(environmentId: String): CoreActionResult {
-        if (isOfflineProvider()) {
-            return CoreActionResult.Unavailable("Offline: cannot update host settings.")
-        }
-        if (environmentId == "host-studio") {
-            cursorKeychainEnabled = true
-        }
-        return CoreActionResult.Accepted
     }
 
     fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> {
@@ -298,8 +287,6 @@ internal class PreviewUsageStore(
             models = models,
             limitGroups = buildStudioLimits(),
             configuredWidgetProviders = setOf(UsageProviderKind.CODEX, UsageProviderKind.CLAUDE),
-            needsCursorKeychainEnable = !cursorKeychainEnabled,
-            hasCursorAccount = cursorKeychainEnabled,
             externalUsageLinks = listOf(
                 UsageExternalLink(
                     url = "https://chatgpt.com/#settings/Usage",

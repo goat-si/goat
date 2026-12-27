@@ -106,7 +106,7 @@ pub fn classify(subject: &TransferSubject<'_>) -> Classification {
     }
 
     // 3. No official terms or opt-out guide yet.
-    if subject.driver == "cursor" || (subject.driver == "grok" && kind != "api_key") {
+    if subject.driver == "grok" && kind != "api_key" {
         return Classification::blocked(reason::UNVERIFIED_PROVIDER_TRAINING_POLICY);
     }
 

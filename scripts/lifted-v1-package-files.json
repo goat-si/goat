@@ -578,8 +578,6 @@
       "src/composerTrigger.ts",
       "src/connectAuth.test.ts",
       "src/connectAuth.ts",
-      "src/cursorUsagePool.test.ts",
-      "src/cursorUsagePool.ts",
       "src/delimitedPreview.ts",
       "src/diffCutLines.ts",
       "src/dpop.test.ts",

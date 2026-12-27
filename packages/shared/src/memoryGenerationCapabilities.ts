@@ -14,7 +14,6 @@ export function declareMemoryGeneration(
   switch (driver) {
     case "codex":
     case "claudeAgent":
-    case "cursor":
     case "grok":
     case "antigravity":
       return MEMORY_GENERATION;

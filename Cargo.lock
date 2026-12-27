@@ -2012,27 +2012,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "goat2-engine-cursor"
-version = "0.0.0"
-dependencies = [
- "async-trait",
- "chrono",
- "goat2-contracts",
- "goat2-engine-acp",
- "goat2-engine-api",
- "goat2-engine-sdk",
- "goat2-secret-redaction",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "goat2-engine-opencode"
 version = "0.0.0"
 dependencies = [
@@ -2676,7 +2655,6 @@ dependencies = [
  "goat2-engine-api",
  "goat2-engine-claude",
  "goat2-engine-codex",
- "goat2-engine-cursor",
  "goat2-engine-opencode",
  "goat2-engine-sdk",
  "goat2-host-gateway",

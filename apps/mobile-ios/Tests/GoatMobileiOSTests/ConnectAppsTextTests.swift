@@ -101,7 +101,7 @@ final class ConnectAppsTextTests: XCTestCase {
         }
         XCTAssertEqual(text("gemini_api_key_unverified_billing"), ConnectAppsText.blockedBody.string(korean))
         XCTAssertTrue(text("antigravity_personal_telemetry_unverified").hasPrefix("Antigravity 개인 계정"))
-        XCTAssertTrue(text("unverified_provider_training_policy", "cursor").hasPrefix("Cursor의"))
+        XCTAssertTrue(text("unverified_provider_training_policy", "grok").hasPrefix("Grok의"))
         XCTAssertTrue(text("unverified_provider_training_policy").hasPrefix("선택한 AI의"))
         XCTAssertTrue(text("gemini_key_not_ruled_out").contains("무료 Gemini API 키를 쓸 수 있어"))
         for reason in ["unknown_provider_or_plan", "later", nil] {
@@ -111,7 +111,7 @@ final class ConnectAppsTextTests: XCTestCase {
     }
 
     func testEachProviderHasItsOwnTrainingPage() {
-        let hosts = ["codex": "help.openai.com", "claudeAgent": "privacy.claude.com", "antigravity": "antigravity.google", "grok": "help.x.com", "cursor": "cursor.com"]
+        let hosts = ["codex": "help.openai.com", "claudeAgent": "privacy.claude.com", "antigravity": "antigravity.google", "grok": "help.x.com"]
         for (id, host) in hosts { XCTAssertEqual(ConnectAppsAIProvider(providerID: id)?.trainingHelp.host, host) }
         for id in ["opencode", "pi", "", nil] { XCTAssertNil(ConnectAppsAIProvider(providerID: id)) }
         XCTAssertTrue(ConnectAppsAIProvider.allCases.allSatisfy { $0.trainingHelp.scheme == "https" })

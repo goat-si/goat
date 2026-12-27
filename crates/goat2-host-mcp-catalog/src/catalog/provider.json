@@ -121,7 +121,7 @@
     "name": "goat_provider_addable_list",
     "summary": "List providers that can be added, with install and sign-in state",
     "description": "List provider drivers this environment or an authorized remote Pen 2 machine can add, their installation and sign-in readiness, and configured instances.",
-    "guide": "The driver list includes Codex, Claude, Cursor, Grok, OpenCode, Antigravity, ACP Registry agents, and the other built-in drivers. Each row explains whether the CLI is installed, whether in-app installation is available, how sign-in works, whether it can finish in GOAT, and a vendor command when available for external sign-in. Existing instances include enabled, status, and auth state. The response projects metadata and state only; it excludes credentials and environment-variable values. Pass host to inspect a remote machine, or omit for the current environment. Readiness comes from current registry snapshots rather than a refresh triggered by this call.",
+    "guide": "The driver list includes Codex, Claude, Grok, OpenCode, Antigravity, ACP Registry agents, and the other built-in drivers. Each row explains whether the CLI is installed, whether in-app installation is available, how sign-in works, whether it can finish in GOAT, and a vendor command when available for external sign-in. Existing instances include enabled, status, and auth state. The response projects metadata and state only; it excludes credentials and environment-variable values. Pass host to inspect a remote machine, or omit for the current environment. Readiness comes from current registry snapshots rather than a refresh triggered by this call.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": true,

@@ -136,7 +136,6 @@ const KNOWN_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["antigravity", "antigravity"],
   ["gemini", "gemini"],
   ["opencode", "opencode"],
-  ["cursor", "cursor"],
   ["grok", "grok"],
   ["pi", "pi"],
 ];

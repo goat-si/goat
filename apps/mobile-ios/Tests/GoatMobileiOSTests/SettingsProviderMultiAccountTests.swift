@@ -28,7 +28,7 @@ private final class AccountSource: SettingsProviderConfigurationServing {
 @MainActor
 @Suite("Provider accounts in Settings")
 struct SettingsProviderMultiAccountTests {
-    nonisolated static let drivers = ["codex", "claudeAgent", "antigravity", "grok", "cursor"]
+    nonisolated static let drivers = ["codex", "claudeAgent", "antigravity", "grok"]
 
     private func account(_ id: String, _ driver: String, name: String? = nil, enabled: Bool = true, installed: Bool = true,
                          accent: String? = nil, keys: [String] = []) -> SettingsProviderAccount {

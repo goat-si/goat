@@ -49,7 +49,7 @@ describe("account cards", () => {
     host.render(<Page id="codex" />);
     expect(cardIds()).toEqual(["codex", "codex-2"]);
     expect(card("codex").textContent).toContain("Default");
-    host.render(<Page id="cursor" />);
+    host.render(<Page id="opencode" />);
     expect(cardIds()).toEqual([]);
   });
 

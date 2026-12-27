@@ -70,7 +70,6 @@ private const val LOW_REMAINING_THRESHOLD = 10
 fun UsageLimitsPane(
     state: UsageScreenUiState,
     onOpenAccount: (accountKey: String, windowId: String?, windowKind: UsageLimitWindowKind?) -> Unit,
-    onEnableCursorKeychain: (environmentId: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     onRetry: (() -> Unit)? = null,
     scrollToTopNonce: Int = 0,
@@ -92,7 +91,6 @@ fun UsageLimitsPane(
 
     val notices = state.snapshot?.limitNotices.orEmpty()
     val failedLabels = state.snapshot?.limitRefreshFailedLabels.orEmpty()
-    val cursorEnvs = state.mergedSeries?.cursorKeychainEnvs.orEmpty()
     val externalLinks = state.mergedSeries?.externalUsageLinks.orEmpty()
     val groupsByProvider = linkedMapOf<UsageProviderKind, MutableList<UsageLimitGroup>>().apply {
         for (group in state.limitGroups) getOrPut(group.provider) { mutableListOf() }.add(group)
@@ -101,7 +99,7 @@ fun UsageLimitsPane(
     val peers = state.visibleLimitPeers
     val collapsedPeers = state.collapsedEmptyLimitPeers
     val hasContent = orderedProviders.isNotEmpty() || peers.isNotEmpty() || collapsedPeers.isNotEmpty() ||
-        notices.isNotEmpty() || failedLabels.isNotEmpty() || cursorEnvs.isNotEmpty() || externalLinks.isNotEmpty()
+        notices.isNotEmpty() || failedLabels.isNotEmpty() || externalLinks.isNotEmpty()
 
     if (!hasContent) {
         val emptyCopy = if (state.environments.isEmpty() || state.selectedEnvironmentIds?.isEmpty() == true) {
@@ -113,10 +111,6 @@ fun UsageLimitsPane(
         return
     }
 
-    val cursorInsertAt = maxOf(
-        orderedProviders.indexOf(UsageProviderKind.CODEX),
-        orderedProviders.indexOf(UsageProviderKind.CLAUDE),
-    ) + 1
     val listState = rememberLazyListState()
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce > 0) {
@@ -133,12 +127,7 @@ fun UsageLimitsPane(
         if (notices.isNotEmpty() || failedLabels.isNotEmpty()) {
             item(key = "limits-alerts") { LimitsAlertCard(notices = notices, failedLabels = failedLabels) }
         }
-        orderedProviders.forEachIndexed { index, provider ->
-            if (cursorEnvs.isNotEmpty() && index == cursorInsertAt) {
-                item(key = "cursor-keychain-prompt") {
-                    CursorKeychainPromptCard(cursorEnvs, state.enablingCursorEnvId, onEnableCursorKeychain)
-                }
-            }
+        orderedProviders.forEach { provider ->
             item(key = "provider-${provider.id}") {
                 ProviderLimitsSection(
                     provider = provider,
@@ -146,11 +135,6 @@ fun UsageLimitsPane(
                     nowEpochMs = state.nowEpochMs,
                     onOpenAccount = onOpenAccount,
                 )
-            }
-        }
-        if (cursorEnvs.isNotEmpty() && cursorInsertAt >= orderedProviders.size) {
-            item(key = "cursor-keychain-prompt-tail") {
-                CursorKeychainPromptCard(cursorEnvs, state.enablingCursorEnvId, onEnableCursorKeychain)
             }
         }
         items(items = externalLinks, key = { "external-${it.url}" }) { link ->
@@ -444,43 +428,6 @@ fun UsageQuotaBar(
                 val x = (size.width * (evenPaceRemainingPercent.coerceIn(0, 100) / 100f) - mw / 2f)
                     .coerceIn(0f, (size.width - mw).coerceAtLeast(0f))
                 drawRoundRect(markerInk, Offset(x, (size.height - mh) / 2f), Size(mw, mh), CornerRadius(mw / 2f, mw / 2f))
-            }
-        }
-    }
-}
-
-@Composable
-private fun CursorKeychainPromptCard(
-    environments: List<UsageEnvironmentSummary>,
-    enablingEnvId: String?,
-    onEnable: (String) -> Unit,
-) {
-    val colors = GoatTheme.colors
-    UsageInsetCard {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                GoatProviderGlyph(provider = UsageProviderKind.CURSOR.id, size = 18.dp, tint = colors.foreground)
-                Text(UsageProviderKind.CURSOR.label, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-            }
-            Text(
-                text = stringResource(R.string.usage_limits_cursor_keychain_desc),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.foregroundMuted,
-            )
-            for (env in environments) {
-                val label = when {
-                    enablingEnvId == env.environmentId -> stringResource(R.string.usage_limits_cursor_enabling)
-                    environments.size == 1 -> stringResource(R.string.usage_limits_cursor_enable)
-                    else -> stringResource(R.string.usage_limits_cursor_enable_on, env.label)
-                }
-                Button(
-                    onClick = { onEnable(env.environmentId) },
-                    enabled = enablingEnvId == null,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    Text(label, style = MaterialTheme.typography.labelLarge)
-                }
             }
         }
     }

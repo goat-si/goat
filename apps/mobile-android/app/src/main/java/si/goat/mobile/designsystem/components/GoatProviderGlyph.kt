@@ -882,7 +882,6 @@ private fun resolveBrandBrush(
 enum class GoatProviderKind(val displayName: String) {
     CODEX("OpenAI"),
     CLAUDE("Claude"),
-    CURSOR("Cursor"),
     GROK("Grok"),
     ANTIGRAVITY("Antigravity"),
     GEMINI("Gemini"),
@@ -929,16 +928,12 @@ enum class GoatProviderKind(val displayName: String) {
             "claudecloud" to CLAUDE,
             "claudecode" to CLAUDE,
             "anthropic" to CLAUDE,
-            "cursor" to CURSOR,
-            "cursorcloud" to CURSOR,
-            "cursoragent" to CURSOR,
             "grok" to GROK,
             "grokbuild" to GROK,
             "xai" to GROK,
             "antigravity" to ANTIGRAVITY,
             "agy" to ANTIGRAVITY,
             "gemini" to GEMINI,
-            "geminicli" to GEMINI,
             "geminiagent" to GEMINI,
             "google" to GEMINI,
             "googleai" to GEMINI,
@@ -966,7 +961,6 @@ enum class GoatProviderKind(val displayName: String) {
             "gpt" to CODEX,
             "claude" to CLAUDE,
             "anthropic" to CLAUDE,
-            "cursor" to CURSOR,
             "grok" to GROK,
             "xai" to GROK,
             "antigravity" to ANTIGRAVITY,
@@ -991,6 +985,7 @@ enum class GoatProviderKind(val displayName: String) {
          * Unknown or empty strings fall back cleanly to [GENERIC].
          */
         fun resolve(raw: String?, modelId: String? = null): GoatProviderKind {
+            if (raw?.filter { it.isLetterOrDigit() }?.lowercase() in setOf("cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini")) return GENERIC
             val fromProvider = resolveSingle(raw)
             if (fromProvider != GENERIC || modelId.isNullOrBlank()) {
                 return fromProvider
@@ -1004,8 +999,11 @@ enum class GoatProviderKind(val displayName: String) {
          * its id and name may say which ("Gemini CLI"); its model does not.
          */
         fun resolveInstance(driver: String?, instanceId: String?, label: String? = null, modelId: String? = null): GoatProviderKind {
+            if (driver?.filter { it.isLetterOrDigit() }?.lowercase() in setOf("cursor", "cursorcloud", "cursoragent", "geminicli") ||
+                driver.equals("acpRegistry", ignoreCase = true) && (instanceId?.filter { it.isLetterOrDigit() }?.lowercase() in setOf("gemini", "acpregistrygemini") || label?.filter { it.isLetterOrDigit() }?.equals("geminicli", ignoreCase = true) == true)) return GENERIC
             val own = resolveSingle(driver)
             if (own != GENERIC && own != ACP) return own
+            if (instanceId?.filter { it.isLetterOrDigit() }?.lowercase() in setOf("cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini") || label?.filter { it.isLetterOrDigit() }?.equals("geminicli", ignoreCase = true) == true) return GENERIC
             val hints = if (own == ACP) sequenceOf(instanceId, label) else sequenceOf(instanceId, label, modelId)
             return hints.map(::resolveSingle).firstOrNull { it != GENERIC && it != ACP } ?: own
         }
@@ -1016,6 +1014,7 @@ enum class GoatProviderKind(val displayName: String) {
 
             val lowered = trimmed.lowercase()
             val compact = lowered.filter { it.isLetterOrDigit() }
+            if (compact in setOf("geminicli", "acpregistrygemini")) return GENERIC
             exactAliasMap[compact]?.let { return it }
 
             val tokens = lowered.split(nonAlphaNumeric).filter { it.isNotEmpty() }
@@ -1272,20 +1271,6 @@ private object GoatProviderVectorCatalog {
         ),
     )
 
-    // Ground truth: packages/provider-icons/src/providerIconDefs.ts (cursorIcon)
-    private val cursor = GoatSvgVectorAsset(
-        viewBox = GoatSvgViewBox(0f, 0f, 466.73f, 532.09f),
-        layers = listOf(
-            GoatVectorLayer(
-                d = "M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z",
-                brandFill = GoatVectorBrandFill.Adaptive(
-                    lightColor = Color(0xFF26251E),
-                    darkColor = Color(0xFFEDECEC),
-                ),
-            ),
-        ),
-    )
-
     // Ground truth: packages/provider-icons/src/providerIconDefs.ts (grokIcon)
     private val grok = GoatSvgVectorAsset(
         viewBox = GoatSvgViewBox(0f, 0f, 24f, 24f),
@@ -1529,7 +1514,6 @@ private object GoatProviderVectorCatalog {
     fun asset(kind: GoatProviderKind): GoatSvgVectorAsset = when (kind) {
         GoatProviderKind.CODEX -> codex
         GoatProviderKind.CLAUDE -> claude
-        GoatProviderKind.CURSOR -> cursor
         GoatProviderKind.GROK -> grok
         GoatProviderKind.ANTIGRAVITY -> antigravity
         GoatProviderKind.GEMINI -> gemini

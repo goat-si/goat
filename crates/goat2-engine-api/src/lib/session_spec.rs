@@ -514,12 +514,6 @@ impl SessionSpec {
         }
     }
 
-    /// Resume this engine session pointer instead of starting fresh.
-    pub fn with_resume(mut self, resume: Option<EngineRef>) -> Self {
-        self.resume = resume;
-        self
-    }
-
     /// Set the host and process generations.
     pub fn with_generations(mut self, host_generation: u64, process_generation: u64) -> Self {
         self.host_generation = host_generation;

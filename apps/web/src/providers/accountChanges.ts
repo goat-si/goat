@@ -7,7 +7,7 @@ import { isProbeChecking, moveProvider } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 /** Drivers whose host sign-in offers an API key under the method id "api-key" (goat2-engine-* auth.rs). */
-export const API_KEY_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "cursor", "grok"]);
+export const API_KEY_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "grok"]);
 export const API_KEY_METHOD = "api-key";
 
 /** A change the person just made to an account. */

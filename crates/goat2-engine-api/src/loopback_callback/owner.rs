@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 /// Process identity of the provider sign-in CLI expected to own the loopback callback listener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListenerOwner {
-    /// Direct child PID of the login CLI (e.g. `codex`, `claude`, `grok`, `cursor-agent`).
+    /// Direct child PID of the login CLI (e.g. `codex`, `claude`, `grok`).
     pub pid: u32,
     /// Optional process group ID when the login CLI leads its own process group and may spawn a
     /// helper subprocess that holds the HTTP callback listener.

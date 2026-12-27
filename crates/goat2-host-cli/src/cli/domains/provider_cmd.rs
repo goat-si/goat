@@ -26,8 +26,7 @@ use crate::cli::output::provider::{account_ref, account_rows, policy_values};
 
 /// Providers whose accounts each keep their own sign-in, so a second account can be another person's or plan's. The
 /// same list as SEPARATE_ACCOUNT_DRIVERS in apps/web/src/providers/view.ts, which says where each keeps it.
-const SEPARATE_ACCOUNT_DRIVERS: [&str; 5] =
-    ["codex", "claudeAgent", "antigravity", "grok", "cursor"];
+const SEPARATE_ACCOUNT_DRIVERS: [&str; 4] = ["codex", "claudeAgent", "antigravity", "grok"];
 const ACP_REGISTRY: &str = "acpRegistry";
 
 /// Machines provider list --all-hosts asks at once. Each takes two of the 16 remote feeds one connection may hold.

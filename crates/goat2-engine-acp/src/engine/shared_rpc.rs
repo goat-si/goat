@@ -536,7 +536,7 @@ impl Shared {
             .unwrap_or_default();
         // Extract standard ACP v2 subagent_update / session_message frames for any ACP v2 agent,
         // decoupled from follows_agent_work_state() (which stays scoped to provisional tool rows).
-        let subagent_event = (negotiated_v2 || flavor.reports_subagent_sessions())
+        let subagent_event = negotiated_v2
             .then(|| flavor.extract_subagent_session_event(params))
             .flatten();
         let subagent_frame = subagent_event.is_some();

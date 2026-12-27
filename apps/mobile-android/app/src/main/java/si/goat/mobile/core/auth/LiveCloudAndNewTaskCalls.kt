@@ -235,10 +235,6 @@ internal class LiveCloudAndNewTaskCalls(
         return CoreValueResult.Success(UsageResetCreditOutcome(status = status, warning = warning))
     }
 
-    // S10-05: Rust `ClientFrame::UpdateSettings` does not expose a Cursor keychain usage toggle.
-    suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
-        CoreActionResult.Unavailable("Cursor keychain usage is not supported on this host.")
-
     suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> =
         newTaskAndHistory.loadFleetUsageSnapshot()
 

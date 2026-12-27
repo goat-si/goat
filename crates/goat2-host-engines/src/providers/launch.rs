@@ -150,6 +150,9 @@ impl Providers {
         &self,
         instance_id: &str,
     ) -> Result<(Arc<dyn EngineFactory>, ProviderInstance), String> {
+        if let Some(refusal) = self.retired_refusal(instance_id) {
+            return Err(refusal);
+        }
         let instance = {
             let state = self.state.lock().expect("providers");
             state

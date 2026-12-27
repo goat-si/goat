@@ -8,10 +8,6 @@
     <string name="usage_limits_percent_left">%1$d%% übrig</string>
     <string name="usage_limits_pool_unreadable">GOAT kann diesen Pool nicht lesen, daher sind seine Konten und Limits ausgeblendet. %1$s</string>
     <string name="usage_limits_no_accounts">Keine Konten gemeldet.</string>
-    <string name="usage_limits_cursor_keychain_desc">Erfordert Zugriff auf deine Cursor-Anmeldung im macOS-Schlüsselbund.</string>
-    <string name="usage_limits_cursor_enabling">Wird aktiviert…</string>
-    <string name="usage_limits_cursor_enable">Aktivieren</string>
-    <string name="usage_limits_cursor_enable_on">Auf %1$s aktivieren</string>
     <string name="usage_limits_manage_usage">Nutzung verwalten</string>
     <string name="usage_limits_last_known">Zuletzt bekannte Limits</string>
     <string name="usage_limits_release_unknown">Freigabezeit unbekannt</string>

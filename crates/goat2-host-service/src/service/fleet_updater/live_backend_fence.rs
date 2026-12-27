@@ -141,7 +141,6 @@ fn settings_of(install: &RuntimeInstall, home: Option<&Path>) -> Vec<PathBuf> {
                 "claude" => &[".claude/settings.json"],
                 "agy" => &[".gemini"],
                 "opencode" => &[".config/opencode", ".opencode"],
-                "cursor" => &[".cursor"],
                 other => return vec![home.unwrap_or(Path::new("/")).join(format!(".{other}"))],
             };
             match codex_home {

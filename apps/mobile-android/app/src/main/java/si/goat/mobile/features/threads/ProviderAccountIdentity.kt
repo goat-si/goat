@@ -3,7 +3,7 @@ package si.goat.mobile.features.threads
 import java.util.Locale
 
 /** Drivers whose instances keep their own sign-in and limits (`apps/web/src/providers/view.ts` SEPARATE_ACCOUNT_DRIVERS). */
-internal val SEPARATE_ACCOUNT_DRIVERS: Set<String> = linkedSetOf("codex", "claudeAgent", "antigravity", "grok", "cursor")
+internal val SEPARATE_ACCOUNT_DRIVERS: Set<String> = linkedSetOf("codex", "claudeAgent", "antigravity", "grok")
 
 /** Colours an extra account gets when nobody chose one. Each keeps 3:1 or more on the light and the dark card. */
 internal val PROVIDER_ACCOUNT_COLORS: List<String> =
@@ -34,7 +34,8 @@ internal fun maskProviderLabel(label: String?): String? =
 internal fun providerDriverLabel(driver: String): String = when (driver.trim().lowercase(Locale.US)) {
     "codex" -> "Codex"
     "claudeagent", "claude" -> "Claude"
-    "cursor" -> "Cursor"
+    "cursor", "cursorcloud" -> "Cursor"
+    "gemini-cli", "geminicli" -> "Gemini CLI"
     "opencode" -> "OpenCode"
     "antigravity" -> "Antigravity"
     "grok" -> "Grok"
@@ -44,6 +45,7 @@ internal fun providerDriverLabel(driver: String): String = when (driver.trim().l
 /** An extra account that has no name of its own reads "Codex 2", never a second "Codex" (PC `resolveProviderInstanceDisplayName`). */
 internal fun providerInstanceDisplayName(driver: String, instanceId: String, wireName: String?): String {
     val name = wireName?.trim().orEmpty()
+    if (driver.equals("acpRegistry", ignoreCase = true) && instanceId.filter { it.isLetterOrDigit() }.lowercase() in setOf("gemini", "acpregistrygemini") && (name.isEmpty() || name == "Gemini")) return "Gemini CLI"
     val driverLabel = providerDriverLabel(driver)
     return when {
         name.isNotEmpty() && name != driverLabel -> name

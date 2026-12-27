@@ -368,8 +368,8 @@ mod tests {
 
     const NPM: &str = r"C:\Users\dev\AppData\Roaming\npm";
     const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
-    /// What cmd-shim 6 (npm 10) writes for `@google/gemini-cli` (`#!/usr/bin/env node`).
-    const NODE_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@google\\gemini-cli\\dist\\index.js\" %*\r\n";
+    /// What cmd-shim 6 (npm 10) writes for `@acme/agent-cli` (`#!/usr/bin/env node`).
+    const NODE_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@acme\\agent-cli\\dist\\index.js\" %*\r\n";
     /// What cmd-shim writes for a native binary (`@anthropic-ai/claude-code` 2.1).
     const EXE_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n";
 
@@ -386,13 +386,13 @@ mod tests {
         )
     }
 
-    fn gemini_install() -> BTreeMap<String, String> {
+    fn acme_install() -> BTreeMap<String, String> {
         [
-            (join(NPM, "gemini"), "#!/bin/sh\n".to_owned()),
-            (join(NPM, "gemini.cmd"), NODE_SHIM.to_owned()),
-            (join(NPM, "gemini.ps1"), String::new()),
+            (join(NPM, "acme"), "#!/bin/sh\n".to_owned()),
+            (join(NPM, "acme.cmd"), NODE_SHIM.to_owned()),
+            (join(NPM, "acme.ps1"), String::new()),
             (
-                join(NPM, r"node_modules\@google\gemini-cli\dist\index.js"),
+                join(NPM, r"node_modules\@acme\agent-cli\dist\index.js"),
                 String::new(),
             ),
             (
@@ -407,7 +407,7 @@ mod tests {
     fn node_launch(node: &str) -> Option<ShimLaunch> {
         Some(ShimLaunch::Node {
             node: PathBuf::from(node),
-            script: PathBuf::from(join(NPM, r"node_modules\@google\gemini-cli\dist\index.js")),
+            script: PathBuf::from(join(NPM, r"node_modules\@acme\agent-cli\dist\index.js")),
         })
     }
 
@@ -417,31 +417,31 @@ mod tests {
     /// A bare npm CLI runs as Node plus its entry script, with Node found on PATH (no shell).
     #[test]
     fn a_bare_npm_node_cli_runs_through_node() {
-        let files = gemini_install();
+        let files = acme_install();
         assert_eq!(
-            run(&files, "gemini", PATH),
+            run(&files, "acme", PATH),
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
         // cmd-shim prefers a node.exe beside the shim.
         let mut beside = files.clone();
         beside.insert(join(NPM, "node.exe"), String::new());
         assert_eq!(
-            run(&beside, "gemini", PATH),
+            run(&beside, "acme", PATH),
             node_launch(&join(NPM, "node.exe"))
         );
         // No Node anywhere: left to std.
         let mut no_node = files;
         no_node.remove(r"C:\Program Files\nodejs\node.exe");
-        assert_eq!(run(&no_node, "gemini", PATH), None);
+        assert_eq!(run(&no_node, "acme", PATH), None);
     }
 
     /// The configured full path of the `.cmd`, the `.ps1` or the extensionless sh shim all read the
     /// same `.cmd`.
     #[test]
     fn a_full_shim_path_is_followed() {
-        let files = gemini_install();
+        let files = acme_install();
         let expected = node_launch(r"C:\Program Files\nodejs\node.exe");
-        for program in ["gemini.cmd", "gemini.ps1", "gemini", "GEMINI.CMD"] {
+        for program in ["acme.cmd", "acme.ps1", "acme", "ACME.CMD"] {
             let program = join(NPM, program);
             let lookup = |p: &Path| {
                 let key = p.to_str().unwrap();
@@ -464,9 +464,9 @@ mod tests {
         }
         // A path std would start with `.exe` appended is std's (Terra r2), whatever it ends in.
         for (program, exe) in [
-            ("gemini", "gemini.exe"),
-            ("gemini.cmd", "gemini.cmd.exe"),
-            ("gemini.ps1", "gemini.ps1.exe"),
+            ("acme", "acme.exe"),
+            ("acme.cmd", "acme.cmd.exe"),
+            ("acme.ps1", "acme.ps1.exe"),
         ] {
             let mut native = files.clone();
             native.insert(join(NPM, exe), String::new());
@@ -503,21 +503,21 @@ mod tests {
     fn an_exe_std_would_start_is_left_to_std() {
         let later = format!("{PATH};C:\\tools");
         for exe in [
-            r"C:\Windows\system32\gemini.exe",
-            r"C:\tools\gemini.exe",
-            r"relative\gemini.exe",
+            r"C:\Windows\system32\acme.exe",
+            r"C:\tools\acme.exe",
+            r"relative\acme.exe",
         ] {
-            let mut files = gemini_install();
+            let mut files = acme_install();
             files.insert(exe.to_owned(), String::new());
             let path = format!("{later};relative");
-            assert_eq!(run(&files, "gemini", &path), None, "{exe}");
+            assert_eq!(run(&files, "acme", &path), None, "{exe}");
         }
         // Only in std's own folders (the host's program folder, system folders, host PATH).
-        let files = gemini_install();
+        let files = acme_install();
         let mut with_exe = files.clone();
-        with_exe.insert(r"C:\goat\gemini.exe".to_owned(), String::new());
+        with_exe.insert(r"C:\goat\acme.exe".to_owned(), String::new());
         let found = resolve(
-            "gemini",
+            "acme",
             Some(PATH),
             Some(PATHEXT),
             &[r"C:\goat".to_owned()],
@@ -528,43 +528,43 @@ mod tests {
         );
         assert_eq!(found, None);
         // A bare name with its own extension is std's.
-        assert_eq!(run(&files, "gemini.cmd", PATH), None);
+        assert_eq!(run(&files, "acme.cmd", PATH), None);
     }
 
     /// Anything GOAT cannot follow is left to std: an unknown batch file, a shim whose target is
     /// missing or escapes its folder, another interpreter, a relative program or PATH folder.
     #[test]
     fn what_is_not_an_npm_shim_is_left_to_std() {
-        let mut files = gemini_install();
+        let mut files = acme_install();
         files.insert(
-            join(NPM, "gemini.cmd"),
+            join(NPM, "acme.cmd"),
             "@echo off\r\nnode %~dp0\\x.js %*\r\n".to_owned(),
         );
-        assert_eq!(run(&files, "gemini", PATH), None);
+        assert_eq!(run(&files, "acme", PATH), None);
 
-        let mut missing = gemini_install();
-        missing.remove(&join(NPM, r"node_modules\@google\gemini-cli\dist\index.js"));
-        assert_eq!(run(&missing, "gemini", PATH), None);
+        let mut missing = acme_install();
+        missing.remove(&join(NPM, r"node_modules\@acme\agent-cli\dist\index.js"));
+        assert_eq!(run(&missing, "acme", PATH), None);
 
-        let mut escaping = gemini_install();
+        let mut escaping = acme_install();
         escaping.insert(
-            join(NPM, "gemini.cmd"),
-            NODE_SHIM.replace(r"node_modules\@google", r"..\..\evil"),
+            join(NPM, "acme.cmd"),
+            NODE_SHIM.replace(r"node_modules\@acme", r"..\..\evil"),
         );
-        assert_eq!(run(&escaping, "gemini", PATH), None);
+        assert_eq!(run(&escaping, "acme", PATH), None);
 
-        let mut sh = gemini_install();
+        let mut sh = acme_install();
         sh.insert(
-            join(NPM, "gemini.cmd"),
+            join(NPM, "acme.cmd"),
             NODE_SHIM.replace("\"_prog=node\"", "\"_prog=sh\""),
         );
-        assert_eq!(run(&sh, "gemini", PATH), None);
+        assert_eq!(run(&sh, "acme", PATH), None);
 
-        let files = gemini_install();
-        assert_eq!(run(&files, r"bin\gemini", PATH), None);
-        assert_eq!(run(&files, "C:gemini", PATH), None);
-        assert_eq!(run(&files, "gemini", r".;npm;relative\npm"), None);
-        assert_eq!(run(&files, "gemini.ps1", PATH), None);
+        let files = acme_install();
+        assert_eq!(run(&files, r"bin\acme", PATH), None);
+        assert_eq!(run(&files, "C:acme", PATH), None);
+        assert_eq!(run(&files, "acme", r".;npm;relative\npm"), None);
+        assert_eq!(run(&files, "acme.ps1", PATH), None);
     }
 
     #[test]
@@ -575,7 +575,7 @@ mod tests {
             lead,
             [OsString::from(join(
                 NPM,
-                r"node_modules\@google\gemini-cli\dist\index.js"
+                r"node_modules\@acme\agent-cli\dist\index.js"
             ))]
         );
     }
@@ -587,7 +587,7 @@ mod tests {
     fn a_ps1_first_pathext_follows_the_cmd_npm_wrote_beside_it() {
         let resolve_with = |files: &BTreeMap<String, String>, pathext: &str| {
             resolve(
-                "gemini",
+                "acme",
                 Some(PATH),
                 Some(pathext),
                 &[],
@@ -598,29 +598,29 @@ mod tests {
             )
         };
         let ps1_first = ".PS1;.COM;.EXE;.BAT;.CMD";
-        let files = gemini_install();
+        let files = acme_install();
         assert_eq!(
             resolve_with(&files, ps1_first),
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
         let mut lone = files.clone();
-        lone.remove(&join(NPM, "gemini.cmd"));
+        lone.remove(&join(NPM, "acme.cmd"));
         assert_eq!(resolve_with(&lone, ps1_first), None);
         // Only an upper-case `.CMD` beside it (a case-sensitive folder): that one is read.
         let mut upper = lone.clone();
-        upper.insert(join(NPM, "gemini.CMD"), NODE_SHIM.to_owned());
+        upper.insert(join(NPM, "acme.CMD"), NODE_SHIM.to_owned());
         assert_eq!(
             resolve_with(&upper, ps1_first),
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
         // Its full path reads the same `.CMD`.
         assert_eq!(
-            run(&upper, &join(NPM, "gemini.ps1"), PATH),
+            run(&upper, &join(NPM, "acme.ps1"), PATH),
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
         let mut other = files;
         other.insert(
-            join(NPM, "gemini.cmd"),
+            join(NPM, "acme.cmd"),
             "@echo off\r\nnode %~dp0\\x.js %*\r\n".to_owned(),
         );
         assert_eq!(resolve_with(&other, ps1_first), None);
@@ -628,22 +628,22 @@ mod tests {
 
     #[test]
     fn cli_path_skips_posix_and_dead_cmd_before_working_npm_pair() {
-        let mut files = gemini_install();
-        files.insert(r"C:\bad\gemini".into(), "#!/bin/sh".into());
-        files.insert(r"C:\bad\gemini.cmd".into(), NODE_SHIM.into());
+        let mut files = acme_install();
+        files.insert(r"C:\bad\acme".into(), "#!/bin/sh".into());
+        files.insert(r"C:\bad\acme.cmd".into(), NODE_SHIM.into());
         let path = format!(r"C:\bad;{PATH}");
         assert_eq!(
-            run(&files, "gemini", &path),
+            run(&files, "acme", &path),
             node_launch(r"C:\Program Files\nodejs\node.exe")
         );
     }
 
     #[test]
     fn cli_path_windows_candidates_pin_the_shim_and_respect_child_pathext() {
-        let mut map = gemini_install();
-        map.insert(r"C:\first\gemini".into(), "#!/bin/sh".into());
-        map.insert(r"C:\first\gemini.cmd".into(), "unknown".into());
-        map.insert(r"C:\last\gemini.exe".into(), "MZ".into());
+        let mut map = acme_install();
+        map.insert(r"C:\first\acme".into(), "#!/bin/sh".into());
+        map.insert(r"C:\first\acme.cmd".into(), "unknown".into());
+        map.insert(r"C:\last\acme.exe".into(), "MZ".into());
         let path = format!(r"C:\first;{PATH};C:\last");
         let files = Files {
             read: &|p| map.get(p.to_str().unwrap()).cloned(),
@@ -652,10 +652,10 @@ mod tests {
         let candidates = |name: &str, ext: &str| {
             windows_candidates(Path::new(name), Some(&path), Some(ext), vec![], &files)
         };
-        let native = PathBuf::from(r"C:\last\gemini.exe");
-        let shim = PathBuf::from(join(NPM, "gemini.cmd"));
-        assert_eq!(candidates("gemini", ".EXE"), std::slice::from_ref(&native));
-        assert_eq!(candidates("gemini", ".PS1;.CMD"), [native, shim]);
-        assert!(candidates(r"C:\first\gemini", PATHEXT).is_empty());
+        let native = PathBuf::from(r"C:\last\acme.exe");
+        let shim = PathBuf::from(join(NPM, "acme.cmd"));
+        assert_eq!(candidates("acme", ".EXE"), std::slice::from_ref(&native));
+        assert_eq!(candidates("acme", ".PS1;.CMD"), [native, shim]);
+        assert!(candidates(r"C:\first\acme", PATHEXT).is_empty());
     }
 }

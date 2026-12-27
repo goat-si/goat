@@ -347,7 +347,6 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
             ("opencodeIcon", .opencode),
             ("grokIcon", .grok),
             ("museIcon", .muse),
-            ("cursorIcon", .cursor),
             ("fxIcon", .fx),
             ("omoIcon", .omo),
             ("mhcIcon", .mhc),

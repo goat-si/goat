@@ -8,7 +8,7 @@
  * the only sign-in data relayed, because the person must type them elsewhere.
  *
  * `cloud` on a row, present only when the request sets `cloud: true`, is whether
- * that machine can launch Claude Cloud, Cursor Cloud, and Devin Cloud. It is the
+ * that machine can launch Claude Cloud and Devin Cloud. It is the
  * holder diagnosis, not the CLI `signed_in` flag: an API key or a `GIT_*`
  * override can be signed in and still not launch. Settings omits it.
  */
@@ -31,7 +31,6 @@ import { ProviderDriverKind } from "./providerInstance.ts";
 export const ProviderHostSyncDriver = Schema.Literals([
   "codex",
   "claudeAgent",
-  "cursor",
   "grok",
   "opencode",
   "pi",
@@ -86,7 +85,6 @@ export type ProviderHostCloudCell = typeof ProviderHostCloudCell.Type;
 
 export const ProviderHostCloudReadiness = Schema.Struct({
   claudeCloud: ProviderHostCloudCell,
-  cursorCloud: ProviderHostCloudCell,
   devinCloud: ProviderHostCloudCell,
 });
 export type ProviderHostCloudReadiness = typeof ProviderHostCloudReadiness.Type;
@@ -145,7 +143,7 @@ export const ProviderHostMatrixInput = Schema.Struct({
   }),
   cloud: Schema.optional(Schema.Boolean).annotate({
     description:
-      "Include each row's cloud column; slower because it diagnoses Claude Cloud, Cursor Cloud and Devin Cloud on every machine.",
+      "Include each row's cloud column; slower because it diagnoses Claude Cloud and Devin Cloud on every machine.",
   }),
 });
 export type ProviderHostMatrixInput = typeof ProviderHostMatrixInput.Type;

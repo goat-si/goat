@@ -253,7 +253,7 @@ fn missing_tools(is_there: &dyn Fn(&str) -> bool) -> Option<Check> {
         check(
             "installTools",
             Status::Warn,
-            format!("{names} missing. The vendors' own installers (Claude Code, Cursor, OpenCode and others) need it."),
+            format!("{names} missing. The vendors' own installers (Claude Code, OpenCode and others) need it."),
         )
         .fix(format!("Install {names} with your system's package manager."))
     })

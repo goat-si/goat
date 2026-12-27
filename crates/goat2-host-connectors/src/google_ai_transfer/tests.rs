@@ -121,14 +121,11 @@ fn antigravity_personal_and_missing_kinds_stay_blocked_with_their_own_reason() {
 }
 
 #[test]
-fn cursor_and_grok_accounts_are_blocked_and_an_xai_key_is_not() {
+fn grok_accounts_are_blocked_and_an_xai_key_is_not() {
     let blocked = (
         Policy::FreeGeminiBlocked,
         Some(reason::UNVERIFIED_PROVIDER_TRAINING_POLICY),
     );
-    for kind in [Some("browser"), Some("api-key"), None] {
-        assert_eq!(policy(&subject("cursor", kind, None)), blocked);
-    }
     for kind in [Some("cached_token"), None, Some("other")] {
         assert_eq!(policy(&subject("grok", kind, None)), blocked);
     }

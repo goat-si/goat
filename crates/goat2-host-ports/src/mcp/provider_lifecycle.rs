@@ -151,7 +151,6 @@ pub fn trusted_oauth_hosts(driver: &str) -> &'static [&'static str] {
         ],
         "antigravity" => &["accounts.google.com"],
         "grok" => &["auth.x.ai", "accounts.x.ai", "x.ai"],
-        "cursor" => &["cursor.com", "authenticator.cursor.sh", "www.cursor.com"],
         "muse" => &["auth.meta.com", "meta.ai", "dev.meta.ai"],
         _ => &[],
     }

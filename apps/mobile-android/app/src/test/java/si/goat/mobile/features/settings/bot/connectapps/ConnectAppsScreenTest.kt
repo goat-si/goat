@@ -218,7 +218,7 @@ class ConnectAppsScreenTest {
         val words = mapOf(
             "gemini_api_key_unverified_billing" to "무료 Gemini API는 입력 내용을",
             "antigravity_personal_telemetry_unverified" to "Antigravity 개인 계정이",
-            "unverified_provider_training_policy" to "Cursor에서 AI 학습을 끌 수 있는지",
+            "unverified_provider_training_policy" to "Grok에서 AI 학습을 끌 수 있는지",
             "gemini_key_not_ruled_out" to "무료 Gemini API 키를 쓰고 있을 가능성",
             "unknown_provider_or_plan" to "사용 중인 AI나 요금제를",
             "a_reason_from_the_future" to "사용 중인 AI나 요금제를",
@@ -226,7 +226,7 @@ class ConnectAppsScreenTest {
         for ((reason, sentence) in words) {
             val live = computer(Wire.connector("google-calendar", "needs_auth", "needs_auth")) {
                 googleHasOneTap()
-                put("googleAiTransfer", JSONObject().put("policy", "free_gemini_blocked").put("reason", reason).put("providerId", "cursor").put("fingerprint", "f").put("canAttestPaidGeminiKey", true))
+                put("googleAiTransfer", JSONObject().put("policy", "free_gemini_blocked").put("reason", reason).put("providerId", "grok").put("fingerprint", "f").put("canAttestPaidGeminiKey", true))
             }
             val ui = show(live)
             ui.await("the apps") { ui.has("Google Calendar") }

@@ -1,7 +1,6 @@
 import {
   CHATGPT_USAGE_URL,
   collectExternalUsageLinks,
-  cursorUsageWindowDetails,
   formatDuration,
   formatResetsIn,
   type LimitPoolWindow,
@@ -177,7 +176,6 @@ function GroupTable({
               {t("usageView.status")}
             </th>
             {group.windows.map((window) => {
-              const cursor = cursorUsageWindowDetails(window.id, group.pool);
               return (
                 <th
                   key={`${window.kind}:${window.id}`}
@@ -185,14 +183,7 @@ function GroupTable({
                   className="px-2 py-2 font-normal"
                 >
                   <span className="flex items-center gap-1.5 whitespace-nowrap">
-                    {cursor?.description ? (
-                      <Tooltip>
-                        <TooltipTrigger render={<span />}>{cursor.label === null ? null : localizeUsageWindowLabel(cursor.label, locale)}</TooltipTrigger>
-                        <TooltipPopup>{cursor.description}</TooltipPopup>
-                      </Tooltip>
-                    ) : (
-                      localizeUsageWindowLabel(cursor?.label ?? window.label, locale)
-                    )}
+                    {localizeUsageWindowLabel(window.label, locale)}
                     <span className="font-medium text-foreground tabular-nums">
                       {t("usageView.left", { percent: window.remainingPercent })}
                     </span>

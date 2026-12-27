@@ -160,7 +160,6 @@ export function deriveProviderModelsForDisplay(input: {
 
 /** Whose CLI sign-in each automatic cloud provider borrows. */
 const CLOUD_VENDOR_NAMES: ReadonlyMap<string, string> = new Map([
-  ["cursorCloud", "Cursor"],
   ["claudeCloud", "Claude"],
   ["devinCloud", "Devin"],
 ]);

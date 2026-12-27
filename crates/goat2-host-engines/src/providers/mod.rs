@@ -711,7 +711,7 @@ impl Providers {
     }
 
     /// Attach the host's sign-in environment store to every registered built-in engine factory so
-    /// credential sign-in methods (Claude `setup-token`/`api-key`, Cursor `api-key`, etc.) can
+    /// credential sign-in methods (Claude `setup-token`/`api-key`, etc.) can
     /// persist verified tokens into `provider-secrets.json` and remove them on sign-out.
     pub fn set_sign_in_environment_store(
         &self,
@@ -746,6 +746,9 @@ impl Providers {
     /// command's engine.
     fn factory_of(&self, instance: &ProviderInstance) -> Option<Arc<dyn EngineFactory>> {
         if instance.driver == ACP_REGISTRY {
+            if retired::retired(ACP_REGISTRY, instance.acp_agent_id.as_deref()).is_some() {
+                return None;
+            }
             return self.registry.get()?.factory_for_instance(instance);
         }
         self.factories.get(&instance.driver).cloned()
@@ -942,6 +945,8 @@ impl Providers {
         }
     }
 }
+
+mod retired;
 
 pub mod policy;
 pub use policy::{

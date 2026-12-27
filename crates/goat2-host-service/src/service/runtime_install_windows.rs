@@ -28,9 +28,8 @@ use tokio::process::Command;
 
 use super::runtime_install::{
     BunFacts, Candidate, InstallKind, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS,
-    RuntimeInstall, RuntimeLocations, Source, VitePlusFacts, is_cursor_ide_launcher, is_grok_cli,
-    is_plan_token, link_child_kind, npm_package, parse_link_child_status, program_aliases,
-    program_of, same_windows_npm_shim_pair,
+    RuntimeInstall, RuntimeLocations, Source, VitePlusFacts, is_plan_token, link_child_kind,
+    npm_package, parse_link_child_status, program_of, same_windows_npm_shim_pair,
 };
 
 /// Why an unrecognized OpenCodex install is not updated on Windows.
@@ -859,81 +858,16 @@ pub async fn probe_in(
                 .push(candidate(runtime, Source::Provider, &file, path, &extensions).await);
         }
     }
-    for (runtime, _) in RUNTIME_PROGRAMS {
-        let aliases = program_aliases(runtime);
-        if *runtime == "cursor" {
-            let mut hits: Vec<(&str, PathBuf)> = Vec::new();
-            for program in aliases {
-                for hit in launch_order(program, path, &extensions, std_folders) {
-                    if !hits.iter().any(|(_, existing)| *existing == hit) {
-                        hits.push((program, hit));
-                    }
-                }
-            }
-            let mut primary_cmd: Option<(&str, String, bool)> = None;
-            for (program, hit) in hits.into_iter().take(8) {
-                if matches!(primary_cmd, Some((primary_alias, _, false)) if program != primary_alias)
-                {
-                    continue;
-                }
-                let mut cand = candidate(runtime, Source::Path, &hit, path, &extensions).await;
-                if is_cursor_ide_launcher(&cand) || is_grok_cli(&cand) {
-                    continue;
-                }
-                if let Some((primary_alias, first_str, primary_empty)) = primary_cmd.as_mut() {
-                    if program == *primary_alias {
-                        let other_str = cand.command.clone();
-                        if same_windows_npm_shim_pair(first_str, &other_str) {
-                            continue;
-                        }
-                        facts
-                            .also
-                            .push(((*runtime).to_owned(), other_str, cand.real.clone()));
-                    }
-                    if *primary_empty && !cand.version_text.is_empty() {
-                        cand.source = Source::Next;
-                        *primary_empty = false;
-                        facts.candidates.push(cand);
-                    }
-                } else {
-                    primary_cmd =
-                        Some((program, cand.command.clone(), cand.version_text.is_empty()));
-                    facts.candidates.push(cand);
-                }
-            }
-            continue;
-        }
-        let mut primary: Option<(PathBuf, Vec<PathBuf>)> = None;
-        let mut alt_hits: Vec<PathBuf> = Vec::new();
-        for program in aliases {
-            let hits = launch_order(program, path, &extensions, std_folders);
-            if hits.is_empty() {
-                continue;
-            }
-            if primary.is_none() {
-                let mut iter = hits.into_iter();
-                if let Some(first) = iter.next() {
-                    primary = Some((first, iter.collect()));
-                }
-            } else if let Some(alt) = hits.into_iter().next() {
-                alt_hits.push(alt);
-            }
-        }
-        let Some((first, rest)) = primary else {
+    for (runtime, program) in RUNTIME_PROGRAMS {
+        let mut hits = launch_order(program, path, &extensions, std_folders).into_iter();
+        let Some(first) = hits.next() else {
             continue;
         };
         let first_str = first.to_string_lossy().into_owned();
         facts
             .candidates
             .push(candidate(runtime, Source::Path, &first, path, &extensions).await);
-        for alt in alt_hits {
-            if alt != first {
-                facts
-                    .candidates
-                    .push(candidate(runtime, Source::Next, &alt, path, &extensions).await);
-            }
-        }
-        for other in rest {
+        for other in hits {
             let other_str = other.to_string_lossy().into_owned();
             if same_windows_npm_shim_pair(&first_str, &other_str) {
                 continue;

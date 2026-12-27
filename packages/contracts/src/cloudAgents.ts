@@ -12,7 +12,7 @@ import { needsHumanFields } from "./humanStepResult.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 /**
- * Cloud agents (Claude, Cursor, Devin, Grok, Codex and Antigravity Cloud) run on a vendor's machines under one
+ * Cloud agents (Claude, Devin, Grok, Codex and Antigravity Cloud) run on a vendor's machines under one
  * sign-in. A credential holder is a GOAT environment, this one or a connected SSH host, whose
  * own provider instance holds a usable sign-in. Holders answer only whether they are ready and a
  * non-secret account label; launches run on the holder, so credentials never leave it.
@@ -21,7 +21,6 @@ import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const CloudAgentProvider = Schema.Literals([
   "claudeCloud",
-  "cursorCloud",
   "devinCloud",
   "grokCloud",
   "codexCloud",
@@ -61,7 +60,6 @@ export const CloudFolderTrustAcceptInput = Schema.Struct({
 export type CloudFolderTrustAcceptInput = typeof CloudFolderTrustAcceptInput.Type;
 export const CLOUD_AGENT_PROVIDERS: ReadonlyArray<CloudAgentProvider> = [
   "claudeCloud",
-  "cursorCloud",
   "devinCloud",
   "grokCloud",
   "codexCloud",
@@ -117,7 +115,7 @@ export type CloudHolder = typeof CloudHolder.Type;
 
 export const CloudHoldersInput = Schema.Struct({
   provider: Schema.optional(CloudAgentProvider).annotate({
-    description: "Only this provider. Omit for Claude Cloud, Cursor Cloud and Devin Cloud.",
+    description: "Only this provider. Omit for Claude Cloud and Devin Cloud.",
   }),
   local: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -195,7 +193,7 @@ export const CloudRunRegisterInput = Schema.Struct({
   }),
   url: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))).annotate({
     description:
-      "The run's page: https://cursor.com/agents/<id>, https://claude.ai/code/<session_id>, or https://app.devin.ai/sessions/<id>.",
+      "The run's page: https://claude.ai/code/<session_id>, or https://app.devin.ai/sessions/<id>.",
   }),
   repo: CloudRepository,
   branch: Schema.optional(CloudBranch),
@@ -290,11 +288,6 @@ const ORIGINS: Record<
   CloudRunPageProvider,
   { readonly hosts: ReadonlyArray<string>; readonly path: RegExp; readonly id: RegExp }
 > = {
-  cursorCloud: {
-    hosts: ["cursor.com", "www.cursor.com"],
-    path: /^\/agents\/([^/]+)$/u,
-    id: /^bc-[A-Za-z0-9][A-Za-z0-9-]{7,127}$/u,
-  },
   claudeCloud: {
     hosts: ["claude.ai"],
     path: /^\/code\/([^/]+)$/u,
@@ -315,8 +308,6 @@ const ORIGINS: Record<
 /** The page GOAT shows for a run; built from the id, never taken from the caller. */
 export function cloudRunUrl(provider: CloudRunPageProvider, externalId: string): string {
   switch (provider) {
-    case "cursorCloud":
-      return `https://cursor.com/agents/${externalId}`;
     case "claudeCloud":
       return `https://claude.ai/code/${externalId}`;
     case "devinCloud":

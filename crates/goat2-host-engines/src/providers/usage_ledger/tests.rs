@@ -1060,61 +1060,14 @@ fn quarter_90d_window_boundaries_and_wire_round_trip() {
 }
 
 #[test]
-fn scans_gemini_antigravity_opencode_json_sqlite_and_cursor_logs() {
+fn scans_antigravity_and_opencode_json_and_sqlite_logs() {
     use rusqlite::Connection;
 
     let tmp = TempDir::new().expect("tempdir");
     let home = tmp.path().join("home");
     let data = tmp.path().join("data");
 
-    // 1. Gemini CLI: chat JSON under tmp/<hash>/chats/*.json + JSONL under sessions/ + unrelated settings.json.
-    let gemini_chats = home
-        .join(".gemini")
-        .join("tmp")
-        .join("proj-a")
-        .join("chats");
-    let gemini_sessions = home.join(".gemini").join("sessions");
-    fs::create_dir_all(&gemini_chats).unwrap();
-    fs::create_dir_all(&gemini_sessions).unwrap();
-    fs::write(
-        home.join(".gemini").join("settings.json"),
-        r#"{"theme":"dark"}"#,
-    )
-    .unwrap();
-    fs::write(
-        gemini_chats.join("chat-001.json"),
-        r#"{
-            "sessionId": "gem-chat-1",
-            "messages": [
-                {"id": "u1", "type": "user", "content": "hi"},
-                {
-                    "id": "m1",
-                    "type": "gemini",
-                    "model": "gemini-2.5-pro",
-                    "timestamp": "2026-11-30T10:00:00Z",
-                    "tokens": {"input": 1000, "cached": 400, "output": 200, "thoughts": 80}
-                },
-                {
-                    "id": "m1",
-                    "type": "gemini",
-                    "model": "gemini-2.5-pro",
-                    "timestamp": "2026-11-30T10:00:05Z",
-                    "tokens": {"input": 1000, "cached": 400, "output": 250, "thoughts": 100}
-                }
-            ]
-        }"#,
-    )
-    .unwrap();
-    fs::write(
-        gemini_sessions.join("gem-run.jsonl"),
-        concat!(
-            r#"{"id":"m2","sessionId":"gem-jsonl-1","model":"gemini-2.5-flash","timestamp":"2026-11-30T10:10:00Z","usageMetadata":{"promptTokenCount":500,"cachedContentTokenCount":100,"candidatesTokenCount":120,"thoughtsTokenCount":30}}"#,
-            "\n"
-        ),
-    )
-    .unwrap();
-
-    // 2. Antigravity: both ~/.antigravity/*.jsonl AND ~/.gemini/antigravity/*.jsonl (must stay Antigravity, not Gemini!).
+    // 1. Antigravity: both ~/.antigravity/*.jsonl AND ~/.gemini/antigravity/*.jsonl.
     let ag_primary = home.join(".antigravity").join("logs");
     let ag_secondary = home.join(".gemini").join("antigravity");
     fs::create_dir_all(&ag_primary).unwrap();
@@ -1196,65 +1149,19 @@ fn scans_gemini_antigravity_opencode_json_sqlite_and_cursor_logs() {
     )
     .unwrap();
 
-    // 4. Cursor: usage/**/*.jsonl, sessions/**/*.jsonl, direct .jsonl (and ignored extensions/*.jsonl).
-    let cursor_root = home.join(".cursor");
-    fs::create_dir_all(cursor_root.join("usage")).unwrap();
-    fs::create_dir_all(cursor_root.join("sessions")).unwrap();
-    fs::create_dir_all(cursor_root.join("extensions").join("some-ext")).unwrap();
-    fs::write(
-        cursor_root.join("usage").join("events.jsonl"),
-        concat!(
-            r#"{"id":"cur-1","sessionId":"cur-s1","model":"claude-sonnet-4-6","timestamp":"2026-11-30T10:30:00Z","inputTokens":600,"cacheReadTokens":300,"cacheWriteTokens":100,"outputTokens":150,"reasoningTokens":25,"costUsd":0.015}"#,
-            "\n"
-        ),
-    )
-    .unwrap();
-    fs::write(
-        cursor_root.join("sessions").join("s2.jsonl"),
-        concat!(
-            r#"{"requestId":"cur-2","session_id":"cur-s2","model":"gpt-5.4-mini","timestamp":"2026-11-30T10:31:00Z","input_tokens":400,"output_tokens":100}"#,
-            "\n"
-        ),
-    )
-    .unwrap();
-    fs::write(
-        cursor_root
-            .join("extensions")
-            .join("some-ext")
-            .join("ignored.jsonl"),
-        r#"{"inputTokens":99999,"outputTokens":99999,"model":"gpt-5.4"}"#,
-    )
-    .unwrap();
-
     let mut ledger = UsageLedger::open(UsageLedgerConfig::new(&home, Some(data)));
     let stats = ledger.scan().expect("scan all providers");
-    assert_eq!(stats.files_discovered, 9); // 2 gemini + 2 ag + 1 oc db + 2 oc json + 2 cursor
-    assert_eq!(stats.files_scanned, 9);
+    assert_eq!(stats.files_discovered, 5); // 2 ag + 1 oc db + 2 oc json
+    assert_eq!(stats.files_scanned, 5);
 
     // Second scan with no changes skips every file (including SQLite DB and JSON files!).
     let stats2 = ledger.scan().expect("second scan");
-    assert_eq!(stats2.files_skipped_unchanged, 9);
+    assert_eq!(stats2.files_skipped_unchanged, 5);
     assert_eq!(stats2.files_scanned, 0);
     assert_eq!(stats2.bytes_read, 0);
 
     let now = parse_utc("2026-11-30T12:00:00Z");
     let snap = ledger.snapshot_at(now);
-
-    // Verify Gemini:
-    //   m1 (merged max): input=1000-400=600, cached=400, output=250, thoughts=100 (total=1350)
-    //   m2: input=500-100=400, cached=100, output=120, thoughts=30 (total=650)
-    let gem = snap
-        .all
-        .by_provider
-        .iter()
-        .find(|r| r.provider == UsageProvider::Gemini)
-        .expect("gemini row");
-    assert_eq!(gem.aggregate.event_count, 2);
-    assert_eq!(gem.aggregate.input_tokens, 1000);
-    assert_eq!(gem.aggregate.cache_read_tokens, 500);
-    assert_eq!(gem.aggregate.output_tokens, 370);
-    assert_eq!(gem.aggregate.reasoning_tokens, 130);
-    assert_eq!(gem.aggregate.total_tokens, 2000);
 
     // Verify Antigravity: ag-1 (deduped max: 300/100/120/40) + ag-2 (200/0/50/0, reported=0.012)
     let ag = snap
@@ -1288,21 +1195,6 @@ fn scans_gemini_antigravity_opencode_json_sqlite_and_cursor_logs() {
     assert_eq!(oc.aggregate.priced_event_count, 3);
     assert_eq!(oc.aggregate.unpriced_event_count, 0);
 
-    // Verify Cursor: cur-1 + cur-2 (extensions/ignored.jsonl NOT included!)
-    let cur = snap
-        .all
-        .by_provider
-        .iter()
-        .find(|r| r.provider == UsageProvider::Cursor)
-        .expect("cursor row");
-    assert_eq!(cur.aggregate.event_count, 2);
-    assert_eq!(cur.aggregate.input_tokens, 1000);
-    assert_eq!(cur.aggregate.cache_read_tokens, 300);
-    assert_eq!(cur.aggregate.cache_write_tokens, 100);
-    assert_eq!(cur.aggregate.output_tokens, 250);
-    assert_eq!(cur.aggregate.reasoning_tokens, 25);
-    assert_approx(cur.aggregate.reported_cost_usd.unwrap(), 0.015);
-
     // Verify wire snapshot maps all new providers accurately.
     let wire = to_wire_snapshot(&snap);
     let wire_providers: std::collections::HashSet<&str> = wire
@@ -1311,10 +1203,8 @@ fn scans_gemini_antigravity_opencode_json_sqlite_and_cursor_logs() {
         .iter()
         .map(|r| r.provider.as_str())
         .collect();
-    assert!(wire_providers.contains("gemini"));
     assert!(wire_providers.contains("antigravity"));
     assert!(wire_providers.contains("opencode"));
-    assert!(wire_providers.contains("cursor"));
 }
 
 #[test]
@@ -1325,16 +1215,6 @@ fn new_provider_scanners_are_fail_safe_on_corrupt_files_and_escaping_symlinks() 
     let home = tmp.path().join("home");
     let outside = tmp.path().join("outside");
     fs::create_dir_all(&outside).unwrap();
-
-    // Corrupt Gemini chat JSON + truncated JSONL.
-    let gem_chats = home.join(".gemini").join("tmp").join("x").join("chats");
-    fs::create_dir_all(&gem_chats).unwrap();
-    fs::write(gem_chats.join("corrupt.json"), "{not-valid-json").unwrap();
-    fs::write(
-        home.join(".gemini").join("truncated.jsonl"),
-        "{\"id\":\"partial\"",
-    )
-    .unwrap();
 
     // OpenCode: non-SQLite garbage `.db`, valid SQLite DB without `message` table, and corrupt legacy JSON.
     let oc_root = home.join(".local").join("share").join("opencode");
@@ -1352,14 +1232,14 @@ fn new_provider_scanners_are_fail_safe_on_corrupt_files_and_escaping_symlinks() 
     }
     fs::write(oc_legacy.join("broken.json"), "{{{").unwrap();
 
-    // Cursor: one valid line alongside one corrupt line.
-    let cursor_usage = home.join(".cursor").join("usage");
-    fs::create_dir_all(&cursor_usage).unwrap();
+    // Antigravity: one valid line alongside one corrupt line.
+    let antigravity = home.join(".antigravity");
+    fs::create_dir_all(&antigravity).unwrap();
     fs::write(
-        cursor_usage.join("mixed.jsonl"),
+        antigravity.join("mixed.jsonl"),
         concat!(
             "this is corrupt json\n",
-            r#"{"id":"ok-1","model":"gpt-5.4","timestamp":"2026-11-30T10:00:00Z","inputTokens":100,"outputTokens":50}"#,
+            r#"{"id":"ok-1","model":"gpt-5.4","timestamp":"2026-11-30T10:00:00Z","usage":{"inputTokens":100,"outputTokens":50}}"#,
             "\n"
         ),
     )
@@ -1372,11 +1252,10 @@ fn new_provider_scanners_are_fail_safe_on_corrupt_files_and_escaping_symlinks() 
         let secret_jsonl = outside.join("secret.jsonl");
         fs::write(
             &secret_jsonl,
-            r#"{"id":"escaped","model":"gpt-5.4","inputTokens":99999,"outputTokens":1}"#,
+            r#"{"id":"escaped","model":"gpt-5.4","usage":{"inputTokens":99999,"outputTokens":1}}"#,
         )
         .unwrap();
-        let _ = symlink(&secret_jsonl, cursor_usage.join("escape.jsonl"));
-        let _ = symlink(&secret_jsonl, home.join(".gemini").join("escape.jsonl"));
+        let _ = symlink(&secret_jsonl, antigravity.join("escape.jsonl"));
         let secret_json = outside.join("secret.json");
         fs::write(
             &secret_json,
@@ -1388,13 +1267,13 @@ fn new_provider_scanners_are_fail_safe_on_corrupt_files_and_escaping_symlinks() 
 
     let mut ledger = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
     let stats = ledger.scan_without_save();
-    assert!(stats.malformed_lines_skipped >= 3);
+    assert!(stats.malformed_lines_skipped >= 2);
 
-    // Valid Cursor event still scanned cleanly despite corrupt neighbors across all providers!
+    // Valid Antigravity event still scanned cleanly despite corrupt neighbors across all providers!
     let snap = ledger.snapshot_at(parse_utc("2026-11-30T12:00:00Z"));
     assert_eq!(snap.all.totals.event_count, 1);
     assert_eq!(snap.all.totals.total_tokens, 150);
-    assert_eq!(snap.all.by_provider[0].provider, UsageProvider::Cursor);
+    assert_eq!(snap.all.by_provider[0].provider, UsageProvider::Antigravity);
 }
 
 #[tokio::test]
@@ -1418,15 +1297,15 @@ async fn pricing_catalog_remote_refresh_cache_ttl_corrupt_fallback_and_service_o
     let cache_path = data.join("usage-pricing-cache.json");
     fs::write(&cache_path, "corrupt-pricing-cache").unwrap();
 
-    // Seed a Cursor log referencing both a pinned model (gpt-5.4) and a newly-added LiteLLM model.
-    let cursor_usage = home.join(".cursor").join("usage");
-    fs::create_dir_all(&cursor_usage).unwrap();
+    // Seed an Antigravity log referencing both a pinned model (gpt-5.4) and a newly-added LiteLLM model.
+    let antigravity = home.join(".antigravity");
+    fs::create_dir_all(&antigravity).unwrap();
     let now_ts = Utc::now().to_rfc3339();
     fs::write(
-        cursor_usage.join("pricing.jsonl"),
+        antigravity.join("pricing.jsonl"),
         format!(
-            "{{\"id\":\"p1\",\"model\":\"gpt-5.4\",\"timestamp\":\"{now_ts}\",\"inputTokens\":1000000,\"outputTokens\":0}}\n\
-             {{\"id\":\"p2\",\"model\":\"future-litellm-model\",\"timestamp\":\"{now_ts}\",\"inputTokens\":1000000,\"outputTokens\":0}}\n"
+            "{{\"id\":\"p1\",\"model\":\"gpt-5.4\",\"timestamp\":\"{now_ts}\",\"usage\":{{\"inputTokens\":1000000,\"outputTokens\":0}}}}\n\
+             {{\"id\":\"p2\",\"model\":\"future-litellm-model\",\"timestamp\":\"{now_ts}\",\"usage\":{{\"inputTokens\":1000000,\"outputTokens\":0}}}}\n"
         ),
     )
     .unwrap();
@@ -2153,9 +2032,7 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
 }
 
 #[test]
-fn scans_cursor_acp_store_db_grok_jsonl_and_display_name_pricing_aliases() {
-    use rusqlite::Connection;
-
+fn scans_grok_jsonl_and_display_name_pricing_aliases() {
     // 1. Verify display-name normalization and aliases resolve cleanly in both pinned table and catalog.
     let catalog = PricingCatalog::default_offline();
     for (display, canonical) in [
@@ -2184,47 +2061,9 @@ fn scans_cursor_acp_store_db_grok_jsonl_and_display_name_pricing_aliases() {
         );
     }
 
-    // 2. Cursor acp-sessions/*/store.db + Grok ~/.grok/**/*.jsonl end-to-end scan.
+    // 2. Grok ~/.grok/**/*.jsonl end-to-end scan.
     let tmp = TempDir::new().expect("tempdir");
     let home = tmp.path().join("home");
-
-    let cursor_acp_dir = home
-        .join(".cursor")
-        .join("acp-sessions")
-        .join("cursor-acp-42");
-    fs::create_dir_all(&cursor_acp_dir).unwrap();
-    {
-        let conn = Connection::open(cursor_acp_dir.join("store.db")).unwrap();
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE blobs (id TEXT PRIMARY KEY, created_at TEXT, data TEXT);
-             CREATE TABLE turns (id TEXT PRIMARY KEY, model TEXT, timestamp TEXT, input_tokens INTEGER, cache_read_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, cost_usd REAL);",
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO blobs (id, created_at, data) VALUES (?1, ?2, ?3)",
-            (
-                "blob-1",
-                "2026-11-30T10:00:00Z",
-                r#"{"model":"claude-sonnet-4-6","usage":{"inputTokens":400,"cacheReadTokens":100,"outputTokens":80}}"#,
-            ),
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO turns (id, model, timestamp, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, cost_usd) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            (
-                "turn-1",
-                "gpt-5.4",
-                "2026-11-30T10:05:00Z",
-                300i64,
-                50i64,
-                90i64,
-                10i64,
-                0.005f64,
-            ),
-        )
-        .unwrap();
-    }
 
     let grok_dir = home.join(".grok").join("sessions");
     fs::create_dir_all(&grok_dir).unwrap();
@@ -2239,23 +2078,10 @@ fn scans_cursor_acp_store_db_grok_jsonl_and_display_name_pricing_aliases() {
 
     let mut ledger = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
     let stats = ledger.scan_without_save();
-    assert_eq!(stats.files_discovered, 2);
-    assert_eq!(stats.files_scanned, 2);
+    assert_eq!(stats.files_discovered, 1);
+    assert_eq!(stats.files_scanned, 1);
 
     let snap = ledger.snapshot_at(parse_utc("2026-11-30T12:00:00Z"));
-
-    let cur = snap
-        .today
-        .by_provider
-        .iter()
-        .find(|r| r.provider == UsageProvider::Cursor)
-        .expect("cursor row");
-    assert_eq!(cur.aggregate.event_count, 2);
-    assert_eq!(cur.aggregate.input_tokens, 700);
-    assert_eq!(cur.aggregate.cache_read_tokens, 150);
-    assert_eq!(cur.aggregate.output_tokens, 170);
-    assert_eq!(cur.aggregate.reasoning_tokens, 10);
-    assert_approx(cur.aggregate.reported_cost_usd.unwrap(), 0.005);
 
     let grok = snap
         .today
@@ -2865,9 +2691,7 @@ fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
     let data_dir = temp.path().join("data");
     let claude_a = temp.path().join("claude-a");
     let claude_b = temp.path().join("claude-b");
-    let gemini_home = temp.path().join("gemini-home");
     let opencode_custom = temp.path().join("opencode-custom");
-    let cursor_custom = temp.path().join("cursor-custom");
     let grok_custom = temp.path().join("grok-custom");
     let muse_custom = temp.path().join("muse-custom");
 
@@ -2893,15 +2717,7 @@ fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
     )
     .unwrap();
 
-    // 2. Gemini CLI via GEMINI_CLI_HOME.
-    fs::create_dir_all(gemini_home.join(".gemini/tmp/hash1/chats")).unwrap();
-    fs::write(
-        gemini_home.join(".gemini/tmp/hash1/chats/chat-1.json"),
-        r#"{"sessionId":"gem-1","model":"gemini-2.5-pro","messages":[{"role":"model","id":"g1","timestamp":"2026-12-10T11:00:00Z","tokens":{"input":300,"cached":100,"output":40,"thoughts":10}}]}"#,
-    )
-    .unwrap();
-
-    // 3. OpenCode via OPENCODE_DATA_DIR.
+    // 2. OpenCode via OPENCODE_DATA_DIR.
     fs::create_dir_all(opencode_custom.join("storage/message/s1")).unwrap();
     fs::write(
         opencode_custom.join("storage/message/s1/m1.json"),
@@ -2909,15 +2725,7 @@ fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
     )
     .unwrap();
 
-    // 4. Cursor via CURSOR_CONFIG_DIR.
-    fs::create_dir_all(cursor_custom.join("usage")).unwrap();
-    fs::write(
-        cursor_custom.join("usage/u1.jsonl"),
-        r#"{"id":"cur-1","sessionId":"cur-sess","model":"claude-sonnet-4-5","timestamp":"2026-12-10T12:00:00Z","usage":{"inputTokens":90,"cacheReadTokens":10,"outputTokens":20}}"#.to_owned() + "\n",
-    )
-    .unwrap();
-
-    // 5. Grok via GROK_HOME: real `_x.ai/session/update` `turn_completed` with `modelUsage` + `costUsdTicks`,
+    // 3. Grok via GROK_HOME: real `_x.ai/session/update` `turn_completed` with `modelUsage` + `costUsdTicks`,
     //    plus non-usage `chat_history.jsonl` that must be skipped.
     fs::create_dir_all(grok_custom.join("sessions/proj/gs1")).unwrap();
     fs::write(
@@ -2947,16 +2755,8 @@ fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
     let env_map: Vec<(&str, String)> = vec![
         ("CLAUDE_CONFIG_DIR", claude_env),
         (
-            "GEMINI_CLI_HOME",
-            gemini_home.to_string_lossy().into_owned(),
-        ),
-        (
             "OPENCODE_DATA_DIR",
             opencode_custom.to_string_lossy().into_owned(),
-        ),
-        (
-            "CURSOR_CONFIG_DIR",
-            cursor_custom.to_string_lossy().into_owned(),
         ),
         ("GROK_HOME", grok_custom.to_string_lossy().into_owned()),
         ("MUSE_HOME", muse_custom.to_string_lossy().into_owned()),
@@ -3012,15 +2812,6 @@ fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
     assert_eq!(claude_row.aggregate.event_count, 2);
     assert_eq!(claude_row.aggregate.total_tokens, 880 + 75);
 
-    // Gemini via GEMINI_CLI_HOME: 200 fresh + 100 cached + 40 out + 10 thoughts = 350
-    let gemini_row = snap
-        .all
-        .by_provider
-        .iter()
-        .find(|p| p.provider == UsageProvider::Gemini)
-        .expect("Gemini provider present");
-    assert_eq!(gemini_row.aggregate.total_tokens, 350);
-
     // OpenCode via OPENCODE_DATA_DIR: 120 + 40 + 10 + 30 = 200
     let oc_row = snap
         .all
@@ -3029,15 +2820,6 @@ fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
         .find(|p| p.provider == UsageProvider::OpenCode)
         .expect("OpenCode provider present");
     assert_eq!(oc_row.aggregate.total_tokens, 200);
-
-    // Cursor via CURSOR_CONFIG_DIR: 90 + 10 + 20 = 120
-    let cur_row = snap
-        .all
-        .by_provider
-        .iter()
-        .find(|p| p.provider == UsageProvider::Cursor)
-        .expect("Cursor provider present");
-    assert_eq!(cur_row.aggregate.total_tokens, 120);
 
     // Grok via GROK_HOME updates.jsonl `turn_completed`:
     // fresh=35271-23424=11847, cached=23424, reasoning=45, output=93-45=48 => total=35364
@@ -3328,4 +3110,58 @@ fn codex_dirs_include_private_homes_once() {
             homes.join("codex_2/archived_sessions"),
         ]
     );
+}
+
+/// Cursor and Gemini CLI logs are no longer read, but what an older GOAT read from them still counts, also while
+/// their files are there.
+#[test]
+fn history_of_retired_providers_outlives_their_scanners() {
+    let tmp = TempDir::new().expect("tempdir");
+    let (home, data) = (tmp.path().join("home"), tmp.path().join("data"));
+    fs::create_dir_all(&data).unwrap();
+    let line = r#"{"id":"n","model":"gpt-5.4","timestamp":"2026-11-30T10:00:00Z","inputTokens":1,"outputTokens":1}"#;
+    let mut legacy = CursorStore::default();
+    for (provider, file) in [
+        (UsageProvider::Cursor, ".cursor/usage/a.jsonl"),
+        (UsageProvider::Gemini, ".gemini/sessions/b.jsonl"),
+    ] {
+        let path = home.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, line).unwrap();
+        let event = UsageEvent {
+            provider,
+            model: "gpt-5.4".into(),
+            session_id: file.into(),
+            timestamp: Some(parse_utc("2026-11-30T09:00:00Z")),
+            dedup_key: None,
+            tokens: TokenCounts {
+                input_tokens: 100,
+                ..TokenCounts::default()
+            },
+            reported_cost_usd: None,
+            accepted: true,
+            credential_header_id: None,
+        };
+        let read = FileCursor {
+            provider: Some(provider),
+            events: vec![event],
+            ..FileCursor::default()
+        };
+        legacy
+            .files
+            .insert(path.to_string_lossy().into_owned(), read);
+    }
+    legacy
+        .save_atomic(&data.join("usage-ledger-cursor.json"))
+        .unwrap();
+    for _ in 0..2 {
+        let mut ledger = UsageLedger::open(UsageLedgerConfig::new(&home, Some(data.clone())));
+        assert_eq!(ledger.scan().unwrap().files_discovered, 0);
+        let snap = to_wire_snapshot(&ledger.snapshot_at(parse_utc("2026-11-30T12:00:00Z")));
+        let mut rows: Vec<_> = (snap.all.by_provider.iter())
+            .map(|r| (r.provider.as_str(), r.aggregate.total_tokens))
+            .collect();
+        rows.sort_unstable();
+        assert_eq!(rows, [("cursor", 100), ("gemini", 100)]);
+    }
 }

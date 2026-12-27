@@ -3,12 +3,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
-import { CURSOR_USAGE_WINDOWS } from "@goat2/shared/usageLimits";
 import { loadWebLocale, setWebLocaleForTest, SUPPORTED_WEB_LOCALES } from "./i18n/index.ts";
 import { UsageWindowBar } from "./providers/UsageSection.tsx";
 import { localizeUsageWindowLabel } from "./usageWindowLabel.ts";
 
-const KNOWN = ["Session", "5-hour", "5h", "Weekly", "Monthly", "Monthly spend", "Monthly credit limit", ...CURSOR_USAGE_WINDOWS.map((window) => window.label)];
+const KNOWN = ["Session", "5-hour", "5h", "Weekly", "Monthly", "Monthly spend", "Monthly credit limit", "Overall", "Other Models"];
 
 afterEach(() => setWebLocaleForTest(null));
 

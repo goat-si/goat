@@ -102,7 +102,7 @@ class Beta29ProviderAccountManagementTest {
 
     @Test
     fun everyDriverAddsAnAccountWithTheDesktopBodyAndGoesOnToSignIn() = runTest {
-        assertEquals(setOf("codex", "claudeAgent", "antigravity", "grok", "cursor"), SEPARATE_ACCOUNT_DRIVERS)
+        assertEquals(setOf("codex", "claudeAgent", "antigravity", "grok"), SEPARATE_ACCOUNT_DRIVERS)
         for (driver in SEPARATE_ACCOUNT_DRIVERS) {
             val host = Host(this)
             host.list(entry(driver, driver, signedIn = true))

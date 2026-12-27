@@ -181,6 +181,10 @@ describe("subagent status, driver inference, duration guard, and precedence", ()
     expect(driverNamedByInstance("Claude-Work")).toBe("claudeAgent");
     expect(driverNamedByInstance("claudeagent_1")).toBe("claudeAgent");
     expect(driverNamedByInstance("grok:prod")).toBe("grok");
+    expect(driverNamedByInstance("cursor")).toBe("cursor");
+    expect(driverNamedByInstance("cursorCloud")).toBe("cursor");
+    expect(driverNamedByInstance("gemini-cli")).toBe("gemini");
+    expect(driverNamedByInstance("geminiCli")).toBe("gemini");
     expect(driverNamedByInstance("codexx")).toBeNull();
     expect(driverNamedByInstance("custom")).toBeNull();
 
