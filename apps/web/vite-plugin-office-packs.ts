@@ -68,7 +68,8 @@ export function officePackAssetsPlugin(options: { readonly hosted: boolean }): P
         const source = output.type === "chunk" ? output.code : /\.m?js$/.test(output.fileName) ? output.source : "";
         const code = typeof source === "string" ? source : new TextDecoder().decode(source);
         for (const match of code.matchAll(/__goatOfficePackUrl\(["'`]([^"'`]+)["'`]\)/g)) {
-          if (!lock.files[match[1]!]) this.error(`${output.fileName} asks for ${match[1]}, which apps/web/office-packs.lock.json does not list`);
+          const name = match[1] ?? "";
+          if (!Object.hasOwn(lock.files, name)) this.error(`${output.fileName} asks for ${name}, which apps/web/office-packs.lock.json does not list`);
         }
       }
       if (options.hosted) {
@@ -80,7 +81,10 @@ export function officePackAssetsPlugin(options: { readonly hosted: boolean }): P
       // What the desktop app may fetch, and from which release (apps/desktop/src/electron/officePackRelay.ts).
       const assets: Record<string, { tag: string }> = {};
       for (const [pack, { files: names }] of Object.entries(lock.packs)) {
-        for (const name of names) assets[officePackAssetName(lock.files[name]!)] ??= { tag: officePackTag(lock, pack) };
+        for (const name of names) {
+          const file = lock.files[name];
+          if (file) assets[officePackAssetName(file)] ??= { tag: officePackTag(lock, pack) };
+        }
       }
       this.emitFile({ type: "asset", fileName: "office-packs.json", source: JSON.stringify({ schema: 1, assets }) });
     },
