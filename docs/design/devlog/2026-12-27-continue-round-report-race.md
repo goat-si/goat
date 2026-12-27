@@ -31,6 +31,25 @@ Baseline `655ed95c9da`, 2026-12-27.
   `thread.start` writes it for a new child, or on a replay only when the log has none. Forks and UI-made
   children write it once for a new thread.
 
+## Verification
+
+Observed 2026-12-27 on Linux. Fix commit `84d69ed1468`; the commit after it changes only this entry.
+
+- Tests on the baseline's production code, `cargo test -p goat2-host-mcp-dispatch --locked --lib
+  continue_round_report`: 2 failed with the reported message, 1 passed (the keyed retry, a guard).
+- Same command with the fix: 3 passed.
+- `cargo test -p goat2-host-mcp-dispatch --locked`: 848 passed, 1 ignored, plus 2 passed in
+  `remote_mcp_keyed_write`.
+- `cargo test -p goat2-host --test remote_dispatch_pen2 --locked`: 152 passed. The test from the brief then
+  passed 20 of 20 single runs. The first attempt did not link (`-lstdc++` not found on that machine) and
+  ran after `LIBRARY_PATH` named the installed GCC 13 folder.
+- `cargo clippy -p goat2-host-mcp-dispatch --all-targets --locked -- -D warnings`, `cargo fmt --all -- --check`,
+  `pnpm check:ratchets` (no ceiling raised) and `node scripts/check-discipline.ts origin/goat2 HEAD`: clean.
+- Independent review (`gpt-6.1-terra`, xhigh) of `84d69ed1468`: 0 P0, 0 P1, one P2 (this section was missing).
+
+NOT RUN: `cargo test --workspace`, the other `goat2-host` test targets, macOS and Windows, load runs, a
+packaged app against a live host.
+
 ## Open
 
 - In the same window `thread.send` and a person's message send their input without a new `child.started`, so
