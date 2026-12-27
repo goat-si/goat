@@ -15,7 +15,7 @@ name: Native Android
 # each of those 13 restored the last one and added 0.3 GB, from 1.15 GB to 5.33 GB of the 10 GB.
 # The cache paths need the "/*": actions/cache matches whole paths and does not look inside a folder it was given, so
 # "~/.gradle/caches" saved Gradle's build-cache-* folder although the next line excludes it. That folder was the 0.3 GB.
-# "Check the Gradle cache size" refuses to save more than 1 GiB.
+# "Check the Gradle cache size" refuses to save more than 1 GB.
 # A version written in a *.gradle.kts file is not in the key: Gradle downloads what the cache lacks. If GitHub evicted an
 # entry, dispatch this workflow on goat2 to save it again. scripts/check-ci-cache-policy.test.ts checks these rules.
 
@@ -175,7 +175,7 @@ jobs:
               END { printf "%s: %d tests, %d skipped, %d failures, %d errors\n", variant, sum["tests"], sum["skipped"], sum["failures"], sum["errors"] }' "$@" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
-      # Packed the way actions/cache packs it. Without an entry the next runs only download the dependencies again.
+      # Packed almost the way actions/cache packs it, so the limit stays 7% below 1 GiB. Without an entry the next runs only download the dependencies again.
       - name: Check the Gradle cache size
         id: gradle-size
         if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/goat2' && steps.gradle-cache.outputs.cache-hit != 'true' }}
@@ -183,10 +183,10 @@ jobs:
         run: |
           bytes="$(tar -C "$HOME" --exclude='.gradle/caches/build-cache-*' -cf - .gradle/caches .gradle/wrapper | zstd -T0 -q | wc -c)"
           echo "Gradle cache entry: $((bytes / 1048576)) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$bytes" -le 1073741824 ]; then
+          if [ "$bytes" -le 1000000000 ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::The Gradle cache entry is over 1 GiB and is not saved: the repository shares 10 GB. Find what grew in ~/.gradle/caches."
+            echo "::warning::The Gradle cache entry is over 1 GB and is not saved: the repository shares 10 GB. Find what grew in ~/.gradle/caches."
           fi
 
       - name: Save Gradle cache

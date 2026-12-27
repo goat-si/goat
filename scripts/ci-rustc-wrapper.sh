@@ -9,9 +9,9 @@
 #    - -Zallow-features= refuses every #![feature], which RUSTC_BOOTSTRAP alone would let through.
 #    - A failed or stuck run is repeated with the plain compiler, and only that second result counts.
 #    - CI_RUSTC_THREADS unset, empty, 0 or 1 turns all of this off.
-# 2. Lints. A crate named in CI_CLIPPY_CRATES ("all": every one) is checked by clippy-driver and any other crate by rustc,
-#    both with -Dwarnings. cargo clippy would lint the reverse dependencies too, and a separate cargo clippy for the
-#    touched crates would build all their dependencies a second time. Unset: no lints.
+# 2. Lints. With CI_CLIPPY=true, clippy-driver checks the crates the command selects (cargo -p) with -Dwarnings, as cargo
+#    clippy would. cargo clippy also lints the workspace crates below them. Here another part of the check has selected
+#    and linted those, and linting goat2-contracts again would add 44 seconds to every part.
 set -uo pipefail
 
 rustc=$1
@@ -26,11 +26,9 @@ done
 
 command=("$rustc")
 extra=()
-if [ -n "${CI_CLIPPY_CRATES:-}" ] && [ -n "$crate_name" ]; then
+if [ "${CI_CLIPPY:-}" = "true" ] && [ -n "${CARGO_PRIMARY_PACKAGE:-}" ] && [ -n "$crate_name" ]; then
+  command=(clippy-driver "$rustc")
   extra=(-Dwarnings)
-  case " $CI_CLIPPY_CRATES " in
-    *" ${CARGO_PKG_NAME:-} "* | " all ") command=("${CI_CLIPPY_DRIVER:-clippy-driver}" "$rustc") ;;
-  esac
 fi
 
 # Questions about the compiler (rustc -vV, --print) and build scripts run as they are.

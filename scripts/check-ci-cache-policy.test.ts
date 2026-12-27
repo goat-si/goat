@@ -334,14 +334,15 @@ NodeTest.test("ci.yml: the warm jobs write the caches of the Fast Rust checks un
       otherKeys: /\n          (?:key|prefix-key|env-vars|workspaces|cache-directories): /.test(cacheStep(jobId)),
     };
   };
-  for (const [warmer, sharedKey, checks] of [
-    ["warm-hosted-rust-cache", "fast-check", ["fast-rust", "fast-rust-more", "fast-rust-golden"]],
-    ["warm-hosted-windows-cache", "fast-check-windows", ["fast-windows", "fast-windows-more"]],
+  for (const [warmer, sharedKey, platform, checks] of [
+    ["warm-hosted-rust-cache", "fast-check", "linux", ["fast-rust", "fast-rust-more", "fast-rust-golden"]],
+    ["warm-hosted-windows-cache", "fast-check-windows", "windows", ["fast-windows", "fast-windows-more"]],
   ] as const) {
     const written = keyInputs(warmer);
     NodeAssert.equal(written.sharedKey, sharedKey);
     NodeAssert.equal(written.runsOn, "ubuntu-latest");
-    NodeAssert.match(jobs.get(warmer) ?? "", /cargo (?:xwin )?check .*--workspace --all-targets --locked --keep-going\n/, warmer + " builds the dependencies of every part");
+    NodeAssert.ok((jobs.get(warmer) ?? "").includes("\n        run: scripts/ci-warm-dependencies.sh " + platform + "\n"), warmer + " builds the dependencies of every part");
+    NodeAssert.match(cacheStep(warmer) + "\n", /\n          cache-on-failure: false\n/, "a failed or cancelled run may lack dependencies, and an entry is never replaced");
     for (const check of checks) {
       NodeAssert.deepEqual(keyInputs(check), written, check + " restores what " + warmer + " saves");
       NodeAssert.match(cacheStep(check) + "\n", /\n          save-if: false\n/, check + " only restores");
@@ -358,6 +359,12 @@ NodeTest.test("ci.yml: every part of the Fast Rust checks runs, and PR Fast Gate
   // A dispatched run has no "changes" job, so it starts every part.
   const matrixParts = "\n        part: $"+"{{ fromJSON(needs.changes.outputs.rust_parts || '" + allParts + "') }}\n";
   NodeAssert.ok((jobs.get("changes") ?? "").includes("\n      rust_parts: $"+"{{ steps.rust_parts.outputs.parts }}\n"));
+  // cargo fmt and the script tests run once, in parts that every Rust change starts.
+  const more = jobs.get("fast-rust-more") ?? "";
+  NodeAssert.ok(more.includes("\n          CHECK_FORMAT: $"+"{{ matrix.part == 'host-2' }}\n") && more.includes("\n          components: rustfmt\n"));
+  NodeAssert.match(more, /\n      - name: Check Rust test shard coverage and crate selection\n        if: \$\{\{ matrix\.part == 'host-1' \}\}\n/);
+  const leaf = NodeChild.spawnSync("python3", ["scripts/ci-select-rust-crates.py", "--check-parts", "--changed-file", "crates/goat2-pen-cli/src/main.rs"], { cwd: REPO_ROOT, encoding: "utf8" });
+  for (const part of ["host-1", "host-2"]) NodeAssert.ok(JSON.parse(leaf.stdout).includes(part), leaf.stderr);
   const gate = jobs.get("ci-pr-gate") ?? "";
   const needs = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(", ") ?? [];
   for (const [single, matrix, platform] of [["fast-rust", "fast-rust-more", "linux"], ["fast-windows", "fast-windows-more", "windows"]] as const) {
@@ -449,7 +456,7 @@ NodeTest.test("native-android.yml: the Gradle key is the dependency versions, an
 
 // actions/cache matches whole paths (implicitDescendants: false), so an exclusion inside a folder that is itself listed does
 // nothing: "~/.gradle/caches" saved build-cache-*, which grew with every run.
-NodeTest.test("native-android.yml: the Gradle entry leaves out the build cache and is saved only up to 1 GiB", () => {
+NodeTest.test("native-android.yml: the Gradle entry leaves out the build cache and is saved only up to 1 GB", () => {
   const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "native-android.yml"), "utf8");
   const lists = [...yml.matchAll(/\n          path: \|\n((?:            .+\n)+)/g)].map((match) => (match[1] ?? "").trim().split(/\n\s+/));
   NodeAssert.equal(lists.length, 3, "two restores and one save");
@@ -460,7 +467,7 @@ NodeTest.test("native-android.yml: the Gradle entry leaves out the build cache a
   const save = steps.findIndex((step) => step.includes("name: Save Gradle cache\n"));
   NodeAssert.ok(size > 0 && save === size + 1);
   NodeAssert.match(steps[save] ?? "", /&& steps\.gradle-size\.outputs\.save == 'true' \}\}\n/);
-  NodeAssert.match(steps[size] ?? "", /-le 1073741824 \]/);
+  NodeAssert.match(steps[size] ?? "", /-le 1000000000 \]/);
 });
 
 NodeTest.test("native-android.yml: the size check measures the entry without the build cache", { skip: NodeChild.spawnSync("zstd", ["--version"]).status === 0 ? false : "zstd is not installed" }, () => {
@@ -485,7 +492,7 @@ NodeTest.test("native-android.yml: the size check measures the entry without the
     const small = measure(script);
     NodeAssert.match(small.log, /Gradle cache entry: 4 MiB/);
     NodeAssert.equal(small.output, "save=true\n");
-    const large = measure(script.replace("1073741824", "1048576"));
+    const large = measure(script.replace("1000000000", "1048576"));
     NodeAssert.equal(large.output, "", "an entry over the limit is not saved");
     NodeAssert.match(large.log, /::warning::/);
   } finally {

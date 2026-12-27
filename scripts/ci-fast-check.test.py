@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of the Fast Rust check parts: the plan (ci-select-rust-crates.py), ci-fast-check.sh and ci-rustc-wrapper.sh."""
+"""Tests of the Fast Rust check parts: ci-select-rust-crates.py, ci-fast-check.sh, ci-rustc-wrapper.sh, ci-warm-dependencies.sh."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SELECTOR = REPO_ROOT / "scripts" / "ci-select-rust-crates.py"
 RUNNER = REPO_ROOT / "scripts" / "ci-fast-check.sh"
 WRAPPER = REPO_ROOT / "scripts" / "ci-rustc-wrapper.sh"
+WARM = REPO_ROOT / "scripts" / "ci-warm-dependencies.sh"
 
 spec = importlib.util.spec_from_file_location("ci_select_rust_crates", SELECTOR)
 assert spec and spec.loader
@@ -177,23 +178,54 @@ class SelectTests(unittest.TestCase):
             )
             return dict(line.split("=", 1) for line in proc.stdout.splitlines())
 
-    def test_a_platform_cfg_lints_the_touched_crates_only(self) -> None:
+    def test_a_platform_cfg_turns_the_lints_on(self) -> None:
         for line in ("#[cfg(windows)]", "#[cfg(not(unix))]", '#[cfg_attr(target_os = "macos", allow(dead_code))]'):
             out = self.select({"crates/alpha/src/lib.rs": f"{line}\npub fn a() {{}}\n"}, EVENT_NAME="pull_request")
-            self.assertEqual(out["crates"], "alpha beta", "beta depends on alpha and is still checked")
-            self.assertEqual(out["clippy_crates"], "alpha", line)
+            self.assertEqual((out["crates"], out["clippy"]), ("alpha beta", "true"), line)
 
     def test_other_changes_lint_nothing(self) -> None:
         change = {"crates/alpha/src/lib.rs": "pub fn b() {}\n"}
-        self.assertEqual(self.select(change, EVENT_NAME="pull_request", FORCE_WORKSPACE="false")["clippy_crates"], "")
+        self.assertEqual(self.select(change, EVENT_NAME="pull_request", FORCE_WORKSPACE="false")["clippy"], "false")
 
     def test_the_rust_full_label_checks_and_lints_every_crate(self) -> None:
         out = self.select({"crates/beta/src/lib.rs": "pub fn b() {}\n"}, EVENT_NAME="pull_request", FORCE_WORKSPACE="true")
-        self.assertEqual((out["mode"], out["crates"], out["clippy_crates"]), ("workspace", "alpha beta", "all"))
+        self.assertEqual((out["mode"], out["crates"], out["clippy"]), ("workspace", "alpha beta", "true"))
 
     def test_a_dispatch_without_crates_checks_every_crate(self) -> None:
         out = self.select({}, EVENT_NAME="workflow_dispatch")
-        self.assertEqual((out["mode"], out["crates"], out["clippy_crates"]), ("workspace", "alpha beta", ""))
+        self.assertEqual((out["mode"], out["crates"], out["clippy"]), ("workspace", "alpha beta", "false"))
+
+    def test_a_failed_selection_fails_the_step(self) -> None:
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.select({}, EVENT_NAME="workflow_dispatch", INPUT_CRATES="missing")
+
+
+class WarmTests(unittest.TestCase):
+    """ci-warm-dependencies.sh with a cargo stand-in: it passes, and the job saves, only with every dependency built."""
+
+    def warm(self, cargo: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = pathlib.Path(tmp) / "cargo"
+            count = f"n=$(cat {tmp}/n 2>/dev/null || echo 1); echo $((n + 1)) >{tmp}/n"
+            stub.write_text(f"#!/usr/bin/env bash\n{count}\n{cargo}\n")
+            stub.chmod(0o755)
+            return subprocess.run(
+                [str(WARM), "linux"], cwd=tmp, env={"PATH": f"{tmp}:{os.environ['PATH']}"},
+                capture_output=True, text=True, check=False,
+            )
+
+    def test_only_a_run_with_every_dependency_passes(self) -> None:
+        crate = 'echo "    Checking alpha v0.0.0 ($PWD/crates/alpha)" >&2; '
+        failed = "echo 'error: could not compile `alpha` (lib) due to 1 previous error' >&2; exit 101"
+        for label, cargo, code in (
+            ("green", "exit 0", 0),
+            ("a workspace crate is broken", crate + failed, 0),
+            ("a dependency is missing", 'echo "   Compiling ring v0.17.0" >&2; ' + crate + failed, 1),
+            ("no crates.io", 'echo "error: failed to download from index.crates.io" >&2; exit 101', 1),
+            ("only the first run failed", crate + '[ "$n" != 1 ] || exit 101', 0),
+        ):
+            proc = self.warm(cargo)
+            self.assertEqual(proc.returncode, code, f"{label}: {proc.stdout}{proc.stderr}")
 
 
 class WrapperTests(unittest.TestCase):
@@ -247,13 +279,14 @@ class WrapperTests(unittest.TestCase):
             _, calls, _ = self.wrap("", *args, **env)
             self.assertEqual(calls, ["rustc bootstrap= " + " ".join(args or ("--crate-name", "alpha", "src/lib.rs"))])
 
-    def test_lints_run_on_the_named_crates(self) -> None:
-        for named, driver, denied in (
-            ("alpha", "clippy-driver", True), ("beta alpha", "clippy-driver", True), ("all", "clippy-driver", True),
-            ("alphabet beta", "rustc", True), ("", "rustc", False),
+    def test_lints_run_on_the_selected_crates(self) -> None:
+        for env, driver, denied in (
+            ({"CI_CLIPPY": "true", "CARGO_PRIMARY_PACKAGE": "1"}, "clippy-driver", True),
+            ({"CI_CLIPPY": "true"}, "rustc", False),  # built as a dependency: another part selects it
+            ({"CI_CLIPPY": "false", "CARGO_PRIMARY_PACKAGE": "1"}, "rustc", False),
         ):
-            _, calls, _ = self.wrap("", CI_CLIPPY_CRATES=named)
-            self.assertEqual((calls[0].split()[0], "-Dwarnings" in calls[0]), (driver, denied), named)
+            _, calls, _ = self.wrap("", **env)
+            self.assertEqual((calls[0].split()[0], "-Dwarnings" in calls[0]), (driver, denied), str(env))
 
     def test_an_unstable_feature_still_fails_with_the_real_compiler(self) -> None:
         rustc = subprocess.check_output(["rustc", "--print", "sysroot"], cwd=REPO_ROOT, text=True).strip() + "/bin/rustc"
