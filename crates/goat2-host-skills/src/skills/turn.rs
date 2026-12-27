@@ -322,6 +322,7 @@ impl GlobalSkills {
             name: String,
             dir: Option<PathBuf>,
             builtin: bool,
+            workspace: bool,
             block: Option<BoundedSkillBlock>,
         }
         let prepared: Vec<Prepared> = resolved
@@ -334,6 +335,7 @@ impl GlobalSkills {
                         name,
                         dir: None,
                         builtin: true,
+                        workspace: false,
                         block: Some(block),
                     }
                 }
@@ -355,6 +357,10 @@ impl GlobalSkills {
                             });
                     Prepared {
                         name,
+                        workspace: ordered_roots.iter().any(|root| {
+                            root.source == SkillSource::Workspace
+                                && dir.parent() == Some(root.path.as_path())
+                        }),
                         dir: Some(dir),
                         builtin: false,
                         block,
@@ -373,29 +379,33 @@ impl GlobalSkills {
             let mut unread: Vec<(String, Option<PathBuf>)> = Vec::new();
             let mut builtin_used = 0usize;
             let mut custom_used = 0usize;
-            for item in &prepared {
-                let Some(bounded) = item.block.as_ref() else {
+            let selected = super::budget::select_skills(
+                &prepared,
+                |item| item.workspace,
+                |item| {
+                    let Some(bounded) = &item.block else {
+                        return false;
+                    };
+                    // Each block costs its length plus the separator before the next block or notice.
+                    let cost = bounded.units + 2;
+                    if (item.builtin && builtin_used + cost > builtin_cap)
+                        || builtin_used + custom_used + cost + notice_units > MAX_TOTAL
+                    {
+                        return false;
+                    }
+                    if item.builtin {
+                        builtin_used += cost;
+                    } else {
+                        custom_used += cost;
+                    }
+                    true
+                },
+            );
+            for (item, keep) in prepared.iter().zip(selected) {
+                let Some(bounded) = item.block.as_ref().filter(|_| keep) else {
                     unread.push((item.name.clone(), item.dir.clone()));
                     continue;
                 };
-                // A block that does not fit is left out whole and named in the notice, as before
-                // the built-in pool existed; it is never cut to fill the remaining space.
-                // Each placed block costs its length plus the "\n\n" separator, matching
-                // `joined_utf16_len` when the notice follows.
-                let cost = bounded.units + 2;
-                let over_builtin_pool = item.builtin && builtin_used + cost > builtin_cap;
-                if over_builtin_pool
-                    || joined_utf16_len(&blocks, Some(&bounded.block), Some(&worst_notice))
-                        > MAX_TOTAL
-                {
-                    unread.push((item.name.clone(), item.dir.clone()));
-                    continue;
-                }
-                if item.builtin {
-                    builtin_used += cost;
-                } else {
-                    custom_used += cost;
-                }
                 blocks.push(bounded.block.clone());
                 if bounded.truncated {
                     unread.push((item.name.clone(), item.dir.clone()));

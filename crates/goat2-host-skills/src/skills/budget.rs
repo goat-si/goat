@@ -101,6 +101,25 @@ fn omission_line(omitted: usize, label: &str) -> String {
     format!("\n({omitted} additional {label} skills omitted due to pool budget)")
 }
 
+/// Give workspace entries first choice of space. Return decisions in input
+/// order so precedence affects eviction only, never the order of instructions.
+/// MCP definitions are served separately and never charged to a skill pool.
+pub(super) fn select_skills<T>(
+    items: &[T],
+    workspace: impl Fn(&T) -> bool,
+    mut admit: impl FnMut(&T) -> bool,
+) -> Vec<bool> {
+    let mut selected = vec![false; items.len()];
+    for priority in [true, false] {
+        for (item, keep) in items.iter().zip(&mut selected) {
+            if workspace(item) == priority {
+                *keep = admit(item);
+            }
+        }
+    }
+    selected
+}
+
 /// One rendered index section: `header`, as many entry lines as fit, and an omission line when
 /// some do not. The whole section, header and omission line included, stays within `max_units`.
 struct PackedSection {
@@ -118,15 +137,20 @@ fn pack_section(
     max_units: usize,
     trigger_max_chars: usize,
 ) -> PackedSection {
-    let all_lines: Vec<String> = entries
+    let all_lines: Vec<_> = entries
         .iter()
-        .map(|entry| format_index_line(entry, home_dir, trigger_max_chars))
+        .map(|entry| {
+            (
+                entry.source == Some(SkillSource::Workspace),
+                format_index_line(entry, home_dir, trigger_max_chars),
+            )
+        })
         .collect();
     // Each line costs its own length plus the newline before it.
     let full_units = utf16_len(header)
         + all_lines
             .iter()
-            .map(|line| 1 + utf16_len(line))
+            .map(|(_, line)| 1 + utf16_len(line))
             .sum::<usize>();
     // When something must be left out, room for the longest omission line is kept back first.
     let reserve = if full_units <= max_units {
@@ -135,18 +159,25 @@ fn pack_section(
         utf16_len(&omission_line(entries.len(), label))
     };
 
-    let mut lines = Vec::new();
-    let mut used = utf16_len(header);
-    let mut omitted = 0usize;
-    for line in all_lines {
-        let cost = 1 + utf16_len(&line);
-        if used.saturating_add(cost).saturating_add(reserve) <= max_units {
-            used += cost;
-            lines.push(line);
-        } else {
-            omitted += 1;
-        }
-    }
+    let mut remaining = max_units.saturating_sub(utf16_len(header) + reserve);
+    let selected = select_skills(
+        &all_lines,
+        |(workspace, _)| *workspace,
+        |(_, line)| {
+            let cost = 1 + utf16_len(line);
+            if cost > remaining {
+                return false;
+            }
+            remaining -= cost;
+            true
+        },
+    );
+    let lines: Vec<_> = all_lines
+        .into_iter()
+        .zip(selected)
+        .filter_map(|((_, line), keep)| keep.then_some(line))
+        .collect();
+    let omitted = entries.len() - lines.len();
     let mut rendered = if lines.is_empty() {
         header.to_owned()
     } else {
