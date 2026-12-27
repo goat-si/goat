@@ -1614,15 +1614,15 @@ async fn drag_in(source: Value, intercepts: bool) -> (Value, Vec<String>) {
     (outcome, sent)
 }
 
-/// Without interception the browser would carry a source's links and files itself, so such a drag is not started.
-/// A pointer drag of something the browser does not drag needs none.
+/// Without interception the browser would carry a source's links and files itself, selected text included, so no drag
+/// is started.
 #[tokio::test]
-async fn a_drag_source_is_not_pressed_when_the_browser_cannot_intercept_its_drag() {
-    let (outcome, sent) = drag_in(json!({"text": "card"}), false).await;
-    assert_eq!(outcome, refused("unsupported_op"));
-    assert!(!sent.iter().any(|m| m == "mousePressed"), "{sent:?}");
-    let (_, sent) = drag_in(Value::Null, false).await;
-    assert!(sent.iter().any(|m| m == "mousePressed"), "{sent:?}");
+async fn nothing_is_pressed_when_the_browser_cannot_intercept_drags() {
+    for source in [json!({"text": "card"}), Value::Null] {
+        let (outcome, sent) = drag_in(source.clone(), false).await;
+        assert_eq!(outcome, refused("unsupported_op"), "{source}");
+        assert!(!sent.iter().any(|m| m == "mousePressed"), "{sent:?}");
+    }
 }
 
 /// A drag that fails on its way to the drop is cancelled, and interception goes off after it.

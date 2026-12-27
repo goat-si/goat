@@ -9,7 +9,7 @@ mod transport;
 pub(crate) use transport::handle_transport_event;
 pub(crate) use transport::run_transport_events;
 
-use super::browser::{Browser, SessionRole};
+use super::browser::{Browser, SessionRole, State};
 use super::guard::{self, PausedRequest};
 use super::oopif::LogSource;
 use super::tab::{
@@ -17,7 +17,9 @@ use super::tab::{
 };
 use super::transport::{CdpError, CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
+use std::future::Future;
 use std::sync::{Arc, Weak};
+use std::task::Poll;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -434,9 +436,7 @@ fn dialog_changed(browser: &Browser, tab: &str) {
 
 /// Whether the question may still be answered for the agent. One that waits on a tab the person took meanwhile is
 /// shown to them; one that closed is nobody's.
-fn may_still_accept(browser: &Browser, tab: &str, dialog: &PendingDialog) -> bool {
-    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-    let state = &mut *state;
+fn may_still_accept(state: &mut State, tab: &str, dialog: &PendingDialog) -> bool {
     let events = &mut state.frames.page;
     let is_open = events.is_accepting(tab, dialog.seq);
     if let Some(entry) = state.tabs.get_mut(tab)
@@ -476,18 +476,32 @@ fn accept_beforeunload(
     }
     let browser = browser.clone();
     tokio::spawn(async move {
-        if !may_still_accept(&browser, &tab, &dialog) {
-            return;
-        }
+        let call = browser.call_target(
+            &target,
+            "Page.handleJavaScriptDialog",
+            json!({"accept": true}),
+            Instant::now() + CALL_BUDGET,
+        );
+        tokio::pin!(call);
+        let mut sent = false;
+        let answer = std::future::poll_fn(|cx| {
+            if sent {
+                return call.as_mut().poll(cx).map(Some);
+            }
+            // The first poll queues the command. It runs under the lock a takeover needs, so none fits between the
+            // check and the answer.
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !may_still_accept(&mut state, &tab, &dialog) {
+                return Poll::Ready(None);
+            }
+            sent = true;
+            let first = call.as_mut().poll(cx).map(Some);
+            drop(state);
+            first
+        })
+        .await;
+        let Some(answer) = answer else { return };
         tracing::info!("direct CDP: a page that asked to stay is left for the agent");
-        let answer = browser
-            .call_target(
-                &target,
-                "Page.handleJavaScriptDialog",
-                json!({"accept": true}),
-                Instant::now() + CALL_BUDGET,
-            )
-            .await;
         let Err(error) = answer else { return };
         let gone = matches!(&error, CdpError::Protocol { message, .. } if message.contains("No dialog is showing"));
         let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());

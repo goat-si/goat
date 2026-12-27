@@ -355,8 +355,8 @@ pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     }
     let source = source_at(&on, points[0]).await;
     let (intercept, armed) = DragIntercept::arm(&on).await;
-    // The browser would drag the source's files and links along by itself.
-    if !armed && !matches!(source, Source::None) {
+    // Any press may start a drag of the browser's own, of selected text for example, with its files and links.
+    if !armed {
         intercept.disarm().await;
         return refused("unsupported_op");
     }

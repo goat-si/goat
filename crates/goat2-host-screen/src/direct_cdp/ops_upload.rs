@@ -125,6 +125,13 @@ fn keep_staged(handle: &TabHandle, staged: Vec<StagedUpload>) {
 /// The <iframe> element around a trigger, null for one of the document itself, "gone" for a removed one.
 const FRAME_OF_TRIGGER_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; var win = el && el.isConnected && el.ownerDocument ? el.ownerDocument.defaultView : null; if (!win) return 'gone'; return win === window ? null : win.frameElement; })";
 
+/// The document a frame shows, as the browser last reported it.
+fn document_of(browser: &Browser, frame: &str) -> Option<String> {
+    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    let loader = state.frames.loader.get(frame);
+    loader.map(|(_, document)| document.clone())
+}
+
 /// The browser's id of the frame a trigger is in: the frame the handle answers for, or a same-origin one inside it.
 async fn trigger_frame(handle: &TabHandle, node: u64, own: String) -> Option<String> {
     // Closed shadow roots are only handed out of the page's own document.
@@ -194,6 +201,7 @@ async fn upload_via_file_chooser(
     let Some(expected_frame) = trigger_frame(handle, trigger, own_frame).await else {
         return refused("field_mismatch");
     };
+    let document = document_of(&handle.browser, &expected_frame);
     let mut targets = vec![tab.target()];
     if handle.target() != targets[0] {
         targets.push(handle.target());
@@ -231,7 +239,10 @@ async fn upload_via_file_chooser(
                     } else {
                         return Err(lost_channel());
                     };
-                    if ev.frame_id.is_empty() || ev.frame_id != expected_frame {
+                    // Another document that loaded into the frame meanwhile has the same frame id.
+                    if ev.frame_id != expected_frame
+                        || document_of(&handle.browser, &expected_frame) != document
+                    {
                         return Err(lost_channel());
                     }
                     break (ev, on);

@@ -303,9 +303,12 @@ async fn edit_as_person(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &
         );
     }
 }
-/// A browser that records what it is asked and answers everything.
+/// A browser that records what it is asked, and whether the tab state was locked then.
 #[derive(Default)]
-struct Recorder(std::sync::Mutex<Vec<String>>);
+struct Recorder {
+    browser: std::sync::OnceLock<std::sync::Weak<crate::direct_cdp::browser::Browser>>,
+    calls: std::sync::Mutex<Vec<(String, bool)>>,
+}
 
 #[async_trait::async_trait]
 impl CdpTransport for Recorder {
@@ -316,7 +319,9 @@ impl CdpTransport for Recorder {
         _params: Value,
         _deadline: Instant,
     ) -> Result<Value, CdpError> {
-        self.0.lock().unwrap().push(method.to_owned());
+        let browser = self.browser.get().and_then(std::sync::Weak::upgrade);
+        let locked = browser.is_some_and(|b| b.state.try_lock().is_err());
+        self.calls.lock().unwrap().push((method.to_owned(), locked));
         Ok(json!({}))
     }
 
@@ -327,14 +332,54 @@ impl CdpTransport for Recorder {
     async fn close(&self) {}
 }
 
+async fn recorded_tab() -> (
+    Arc<Recorder>,
+    Arc<crate::direct_cdp::browser::Browser>,
+    impl Sized,
+) {
+    let recorder = Arc::new(Recorder::default());
+    let (browser, context, events) = make_test_browser(recorder.clone(), Vec::new()).await;
+    recorder.browser.set(Arc::downgrade(&browser)).unwrap();
+    insert_tab(&browser, &context, "https://app.example/");
+    (recorder, browser, events)
+}
+
+/// The answer is queued while the tab state is locked, so no takeover and no other dialog fits between the check
+/// and the answer.
+#[tokio::test]
+async fn beforeunload_is_answered_in_the_same_step_as_the_control_check() {
+    let (recorder, browser, _events) = recorded_tab().await;
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::session("sess-1"),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({"type": "beforeunload", "url": "https://app.example/"}),
+        },
+    );
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    let calls = recorder.calls.lock().unwrap().clone();
+    let answers: Vec<_> = calls
+        .iter()
+        .filter(|(m, _)| m == "Page.handleJavaScriptDialog")
+        .collect();
+    assert_eq!(answers, [&("Page.handleJavaScriptDialog".to_owned(), true)]);
+    let state = browser.state.lock().unwrap();
+    let kept = state.frames.page.accepted_since("tab-1", 0);
+    assert_eq!(
+        (kept.len(), kept[0].kind.as_str(), kept[0].origin.as_deref()),
+        (1, "beforeunload", Some("https://app.example"))
+    );
+}
+
 /// "Leave this page?" is answered for the agent only while the tab is still the agent's and that question is still
 /// the open one, checked at the moment the answer goes out.
 #[tokio::test]
 async fn a_takeover_or_another_dialog_keeps_beforeunload_unanswered() {
     for person_takes_over in [true, false] {
-        let recorder = Arc::new(Recorder::default());
-        let (browser, context, _events) = make_test_browser(recorder.clone(), Vec::new()).await;
-        insert_tab(&browser, &context, "https://app.example/");
+        let (recorder, browser, _events) = recorded_tab().await;
         let event = |method: &str, params: Value| {
             handle_transport_event(
                 &browser,
@@ -362,12 +407,10 @@ async fn a_takeover_or_another_dialog_keeps_beforeunload_unanswered() {
         for _ in 0..16 {
             tokio::task::yield_now().await;
         }
-        let answered = recorder
-            .0
-            .lock()
-            .unwrap()
+        let calls = recorder.calls.lock().unwrap().clone();
+        let answered = calls
             .iter()
-            .any(|m| m == "Page.handleJavaScriptDialog");
+            .any(|(m, _)| m == "Page.handleJavaScriptDialog");
         assert!(!answered, "takeover={person_takes_over}");
         let open = browser
             .with_tab("tab-1", |t| t.dialog.clone())

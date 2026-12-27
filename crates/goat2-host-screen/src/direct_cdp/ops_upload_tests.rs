@@ -1,11 +1,18 @@
 //! upload: files under the thread's upload roots attached to a file input, re-verified and staged
 //! per tab (tabActions.ts "upload" + uploadSecurity.ts parity).
 
+use super::browser::Browser;
+use super::events::handle_transport_event;
+use super::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
+use super::tab::TabHandle;
 use super::test_support::*;
+use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::ScreenTabOutcome;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use tokio::time::Instant;
 
 // Keep Chrome's automatic favicon request out of the upload network assertion.
 const UPLOAD_PAGE: &str = r#"<html><head><link rel="icon" href="data:,"></head><body>
@@ -351,4 +358,103 @@ async fn a_trigger_cannot_open_the_chooser_of_a_sibling_frame() {
         .unwrap();
     assert!(!seen.to_string().contains("sibling got it"));
     port.shutdown().await;
+}
+
+/// A page whose closed-shadow button opens a chooser, first loading another document into the frame when told to.
+struct ChooserPage {
+    navigates: bool,
+    browser: OnceLock<Weak<Browser>>,
+    sent: Mutex<Vec<String>>,
+}
+
+fn page_event(browser: &Arc<Browser>, method: &str, params: Value) {
+    let event = TransportEvent::Cdp {
+        target: CdpTarget::session("sess-1"),
+        method: method.to_owned(),
+        params,
+    };
+    handle_transport_event(browser, event);
+}
+
+fn document(loader: &str) -> Value {
+    json!({"frame": {"id": "main-frame-1", "loaderId": loader, "url": "https://app.example/"}})
+}
+
+#[async_trait::async_trait]
+impl CdpTransport for ChooserPage {
+    async fn call(
+        &self,
+        _target: &CdpTarget,
+        method: &str,
+        params: Value,
+        _deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        self.sent.lock().unwrap().push(method.to_owned());
+        Ok(match method {
+            "DOM.describeNode" => json!({"node": {"nodeName": "BUTTON", "attributes": []}}),
+            "DOM.getContentQuads" => json!({"quads": [[0, 0, 10, 0, 10, 10, 0, 10]]}),
+            "Input.dispatchMouseEvent" if params["type"] == "mouseReleased" => {
+                let browser = self.browser.get().and_then(Weak::upgrade).unwrap();
+                if self.navigates {
+                    page_event(&browser, "Page.frameNavigated", document("second"));
+                }
+                let chooser =
+                    json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"});
+                page_event(&browser, "Page.fileChooserOpened", chooser);
+                json!({})
+            }
+            _ => json!({}),
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    async fn close(&self) {}
+}
+
+/// A frame keeps its id when another document loads into it: files meant for the first one never reach the second.
+#[tokio::test]
+async fn files_do_not_follow_the_trigger_into_another_document() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    for navigates in [false, true] {
+        let page = Arc::new(ChooserPage {
+            navigates,
+            browser: OnceLock::new(),
+            sent: Mutex::default(),
+        });
+        let (browser, context, _events) = make_test_browser(page.clone(), Vec::new()).await;
+        page.browser.set(Arc::downgrade(&browser)).unwrap();
+        insert_tab(&browser, &context, "https://app.example/");
+        page_event(&browser, "Page.frameNavigated", document("first"));
+        browser.with_tab("tab-1", |t| t.pierced_closed_nodes.insert(7));
+        let handle = TabHandle {
+            browser: browser.clone(),
+            tab_id: "tab-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            external_tab_id: None,
+            request_id: "req-1".to_owned(),
+            deadline: Instant::now() + std::time::Duration::from_secs(10),
+            frame: None,
+        };
+        let button = super::pierce::CLOSED_SHADOW_ID_OFFSET + 7;
+        let request = json!({
+            "target": {"kind": "ref", "elementRef": {"backendNodeId": button}},
+            "files": [file.to_string_lossy()],
+        });
+        let request = request.as_object().unwrap();
+        let outcome = super::ops_upload::run(&handle, request, std::slice::from_ref(&root)).await;
+        let sent = page
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m == "DOM.setFileInputFiles");
+        assert_eq!(sent, !navigates, "{outcome}");
+        assert_eq!(outcome["kind"], if navigates { "unknown" } else { "ok" });
+    }
 }
