@@ -25,6 +25,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let phoneAlertCoordinator = PhoneAlertCoordinator()
     let hotShellStore: NativeHotShellSnapshotStore
     var cachedHotShellSnapshot: NativeHotShellSnapshot?
+    /// The machines with saved threads when the app started.
+    var machinesWithSavedCards: Set<String>?
     /// Threads that went while the saved first screen was out of memory.
     var goneFromSavedScreen: Set<String> = []
     var hotShellLastPersistKey = "", hotShellLastPreBuildKey = ""

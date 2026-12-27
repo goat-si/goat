@@ -521,7 +521,103 @@ final class MainListFillTests: XCTestCase {
         let host = try await connect(Script([read(1)], ends: [1]))
         await answer(host, [card("a"), card("far").merging(["machine": ["nodeId": "node-b", "name": "b"]]) { $1 }])
         try await host.answer(XCTUnwrap(requests(host).last), cards: [card("a")], before: nil, remaining: 0)
-        XCTAssertEqual(host.client.machinesStillFilling(connected: [Host.env]), ["node-b"])
+        XCTAssertEqual(host.client.machinesNotAnswered(), ["node-b"])
+    }
+
+    private func savedRecord(_ id: String, on machineID: String, running: Bool = false) -> NativeShellCardRecord {
+        var record = NativeShellCardRecord(
+            environmentID: machineID, threadID: id, title: id, projectName: "", previewText: "", status: running ? "running" : "idle", running: running,
+            needsYou: false, archived: false, pinned: false, ownedAgent: false, unreadCount: 0, updatedAtMs: 1
+        )
+        record.readFold(from: card(id))
+        return record
+    }
+
+    private func listed(_ host: Host) async throws -> Set<String> {
+        let page = try await host.client.searchThreads(query: ThreadSearchQuery(query: "", limit: 5_000, rootOnly: true))
+        return Set(page.items.map { HostScopedThreadID.rawThreadID(from: $0.id) })
+    }
+
+    /// After a launch the first card of a linked machine comes before the host said which machines there are, and long before the
+    /// pages. The machine's other saved threads stay all the while.
+    func testSavedThreadsOfALinkedMachineStayFromTheLaunchToTheirPages() async throws {
+        let node = ["nodeId": "node-b", "name": "b"], all = Set((0..<6).map { "far\($0)" })
+        let linked = FfiFillRead(token: 1, id: FfiFillGroupId(hostId: Host.env, nodeId: "node-b", groupKey: "project:p1"),
+                                 projectPageJson: #"{"kind":"group","nodeId":"node-b","groupKey":"project:p1","limit":100,"before":null}"#)
+        let host = try await Host.connect { client, fake in
+            client.frames.mainListFills.planner = Script([linked], ends: [1])
+            client.cachedHotShellSnapshot = nil
+            fake.shellCards = all.sorted().map { self.savedRecord($0, on: "node-b") }
+            fake.shellSummaryResult = Self.summary(["node-b"])
+        }
+        var seen = try await listed(host)
+        XCTAssertEqual(seen, all, "before anything came")
+        await host.sayHello(Host.newHost)
+        await host.emit(["type": "cards_changed", "subId": "cards", "cards": [card("far0", running: true).merging(["machine": node]) { $1 }]])
+        seen = try await listed(host)
+        XCTAssertEqual(seen, all, "after its first card")
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        seen = try await listed(host)
+        XCTAssertEqual(seen, all, "after the answer")
+        await host.emit(Self.rollups([Self.project("p1", total: 5)]).merging(["nodeId": "node-b"]) { $1 })
+        seen = try await listed(host)
+        XCTAssertEqual(seen, all, "after its counts")
+        try await host.answer(XCTUnwrap(requests(host).last), cards: (0..<5).map { card("far\($0)").merging(["machine": node]) { $1 } }, before: nil, remaining: 0)
+        seen = try await listed(host)
+        XCTAssertEqual(seen, all.subtracting(["far5"]), "its pages say which ones there are")
+    }
+
+    /// Two computers are paired and one is away. The other one fills more threads than the saved first screen holds.
+    func testAPairedComputerThatIsAwayKeepsItsThreads() async throws {
+        let away = Set((0..<30).map { "away\($0)" })
+        let host = try await Host.connect { client, fake in
+            client.frames.mainListFills.planner = Script([Self.read(1)], ends: [1])
+            client.lock.withLock {
+                client.pairedMachines["env-away"] = PersistedPairedMachineRecord(
+                    environmentID: "env-away", nodeID: "node-away", displayName: "Away", remoteNoisePubB64: "", relays: [], direct: [], hostAddress: "",
+                    routeKindRaw: ConnectionRouteKind.penRelay.rawValue
+                )
+            }
+            fake.shellCards = away.sorted().map { self.savedRecord($0, on: "env-away", running: $0 == "away3") }
+        }
+        await host.sayHello(Host.newHost)
+        await answer(host, [card("busy", running: true)])
+        try await host.answer(XCTUnwrap(requests(host).last), cards: (0..<300).map { card("t\($0)") }, before: nil, remaining: 0)
+        for round in 0..<3 {
+            _ = host.client.buildWorkspaceSnapshot()
+            host.client.lock.withLock { host.client.hotShellLastPersistAt = .distantPast; host.client.hotShellLastPreBuildKey = "" }
+            let seen = try await listed(host)
+            XCTAssertEqual(away.subtracting(seen), [], "round \(round)")
+            XCTAssertEqual(seen.count, 331)
+        }
+        XCTAssertEqual(Set(host.fake.shellCards.filter { $0.environmentID == "env-away" }.map(\.threadID)), away, "the saved ones stay")
+    }
+
+    /// The connection stands, and the computer never answers. Nothing is taken away, however often the phone tries again.
+    func testAComputerThatNeverAnswersTakesNothingAway() async throws {
+        let saved = Set((0..<8).map { "s\($0)" })
+        var host = try await Host.connect { client, fake in
+            client.frames.mainListFills.planner = Script([Self.read(1)], ends: [1])
+            fake.shellCards = saved.sorted().map { self.savedRecord($0, on: Host.env) }
+        }
+        for round in 0..<3 {
+            var seen = try await listed(host)
+            XCTAssertEqual(seen, saved, "connected, round \(round)")
+            if round > 0 { await host.sayHello(Host.newHost) }
+            if round > 1 { await host.emit(["type": "cards_changed", "subId": "cards", "cards": [card("s0", running: true)]]) }
+            seen = try await listed(host)
+            XCTAssertEqual(seen, saved, "no answer, round \(round)")
+            _ = host.client.buildWorkspaceSnapshot()
+            await host.goAway()
+            seen = try await listed(host)
+            XCTAssertEqual(seen, saved, "gone, round \(round)")
+            XCTAssertEqual(Set(host.fake.shellCards.map(\.threadID)), saved)
+            host = await host.connectAgain()
+        }
+    }
+
+    private static func summary(_ machines: [String]) -> NativeShellSummaryRecord {
+        NativeShellSummaryRecord(machines: machines.map { NativeShellMachineCountRecord(machineID: $0, totalCards: 6, archivedCards: 0, runningCards: 0, needsYouCards: 0) })
     }
 
     /// A computer is paired but away, and a hub answers for it. Its threads that ended leave the saved list, as nobody else says so.
@@ -573,13 +669,13 @@ final class MainListFillTests: XCTestCase {
         let host = try await connect(Script([read(1)], ends: [1]))
         await answer(host, [card("busy", running: true)])
         await host.goAway()
-        XCTAssertEqual(host.client.machinesStillFilling(connected: []), [Host.env])
+        XCTAssertEqual(host.client.machinesNotAnswered(), [Host.env])
         let next = await host.connectAgain()
         await next.sayHello(Host.newHost)
         await answer(next, [card("busy", running: true)])
         try await next.answer(XCTUnwrap(requests(next).last), cards: [card("a")], before: nil, remaining: 0)
-        XCTAssertEqual(next.client.machinesStillFilling(connected: [Host.env]), [])
+        XCTAssertEqual(next.client.machinesNotAnswered(), [])
         await next.goAway()
-        XCTAssertEqual(next.client.machinesStillFilling(connected: []), [], "it was read to its end")
+        XCTAssertEqual(next.client.machinesNotAnswered(), [], "it was read to its end")
     }
 }

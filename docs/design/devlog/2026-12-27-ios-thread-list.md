@@ -21,6 +21,9 @@ for the rest, so the list ended there without Show more, and there was no way to
 
 - **A thread leaves only when something says so.** Its group was read to the end without it, the host no longer names its group,
   or the host removed it. A failed page, a lost connection or a `cards_reset` removes nothing.
+- **Saved rows stay until their machine was answered in full.** That holds for a paired computer that is away, for a linked machine
+  whose first card came before its pages, and for a connection on which nobody answers. Before, one early card of a linked machine
+  took its other saved threads off the list, and a computer that is away was left with what the saved first screen had room for.
 - **No timer for late cards.** While a group is read, every live card of that host counts as present. What a host said live is
   newer than a page that was on its way. When the host starts over, its old word no longer counts.
 - **Frame order.** The bridge has an urgent and a bulk queue. The end of a main list page and `group_rollups` take the bulk queue,

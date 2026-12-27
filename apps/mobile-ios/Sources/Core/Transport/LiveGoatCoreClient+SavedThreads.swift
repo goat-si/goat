@@ -113,10 +113,17 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// Saved rows of the machines that the background fill has not read yet, and those that no computer says anything about.
+    /// Saved rows of the machines that were not answered in full yet, and those that no computer says anything about.
     func savedRowsToRead(machineFilter: String?, besides shown: [ThreadSummary]) -> [ThreadSummary] {
-        let machines = Set(frames.mainListFills.machinesToRead()).filter { machineFilter == nil || $0 == machineFilter }
-        let rows = machines.sorted().flatMap { savedMainRows(machineID: $0) } + frames.mainListFills.unreported(machineID: machineFilter)
+        let machines = machinesNotAnswered().filter { machineFilter == nil || $0 == machineFilter }
+        let answering = Set(frames.liveThreads().map(\.machineID)), nodeIDs = lock.withLock { pairedMachines.mapValues(\.nodeID) }
+        let rows = machines.sorted().flatMap { machineID -> [ThreadSummary] in
+            // A computer's own threads are saved under its id, and the ones that came through a hub under its node.
+            let saved = Set([machineID, nodeIDs[machineID] ?? machineID, frames.catalog.localNodeID(forTransport: machineID) ?? machineID])
+                .sorted().flatMap { savedRows(machineID: $0) }
+            // What it said to be running or waiting counts only while nothing newer came from it.
+            return saved.filter { answering.contains(machineID) ? frames.isQuietMainRow($0) : !$0.isArchived }
+        } + frames.mainListFills.unreported(machineID: machineFilter)
         guard !rows.isEmpty else { return [] }
         var seen = Set(shown.map(\.id))
         return rows.filter { seen.insert($0.id).inserted }

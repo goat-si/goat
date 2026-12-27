@@ -133,15 +133,40 @@ extension LiveGoatCoreClient {
         dropUnansweredSavedCards(environmentID: report.hostID, answered: [], machines: [savedID], keeping: isWhole ? .none : .withoutCoordinator)
     }
 
-    /// The machines of the hosts that send only their active threads first, whose other threads are not all here yet.
-    func machinesStillFilling(connected: Set<String>) -> Set<String> {
-        guard frames.mainListFills.planner != nil else { return [] }
+    /// Whether everything that this machine has is in memory. Only then may its saved threads go. A machine that is away, behind a host
+    /// that is, or not answered yet keeps them, also when a few of its threads came already.
+    func isAnsweredInFull(_ machineID: String) -> Bool {
         let fills = frames.mainListFills
-        func pages(_ hostID: String) -> Bool { frames.fleetPages.supportsZeroIdle(for: hostID) || !frames.fleetPages.hasNegotiatedHello(for: hostID) }
-        let hosts = connected.filter(pages)
-        let reachable = hosts.union(hosts.flatMap { frames.catalog.reachableNodeIDs(behind: $0) }.map { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 })
-        // One that dropped out before it was read, or a machine behind a host that did, left only a part of its threads in memory.
-        let dropped = frames.heldMachines(where: pages).subtracting(reachable).filter { !fills.wasRead($0) }
-        return reachable.union(dropped).filter { !fills.isRead($0) }
+        guard fills.planner != nil else { return true }
+        if fills.isRead(machineID) || fills.wasRead(machineID) { return true }
+        let older = olderHostsAnswered()
+        return older.contains(machineID) || (!older.isEmpty && frames.heldMachines(where: older.contains).contains(machineID))
+    }
+
+    /// Hosts that do not page. Their whole list was in their answer.
+    private func olderHostsAnswered() -> Set<String> {
+        frames.caughtUpCardEnvironments().filter { frames.fleetPages.hasNegotiatedHello(for: $0) && !frames.fleetPages.supportsZeroIdle(for: $0) }
+    }
+
+    /// The machines with saved threads that are not all here yet: paired ones that are on, and linked ones that a host lists or may
+    /// still list.
+    func machinesNotAnswered() -> Set<String> {
+        guard frames.mainListFills.planner != nil else { return [] }
+        // Asked once. Machines that come later are among the held ones.
+        let saved = lock.withLock { machinesWithSavedCards } ?? {
+            let found = Set((bridge.shellSummary()?.machines ?? []).map(\.machineID))
+            lock.withLock { machinesWithSavedCards = found }
+            return found
+        }()
+        let overrides = machineStore.currentOverrides()
+        let (paired, connected, screen) = lock.withLock {
+            (Set(pairedMachines.keys).subtracting(revokedEnvIDs), Set(socketIDByEnv.keys), Set((cachedHotShellSnapshot?.cards ?? []).map(\.environmentID)))
+        }
+        let waiting = connected.subtracting(olderHostsAnswered())
+        let linked = screen.union(saved).union(frames.heldMachines { _ in true })
+            .subtracting(paired).filter { frames.catalog.mayList($0, waitingFor: waiting, isOffline: connected.isEmpty) }
+        return paired.filter { !overrides.isDisabled($0) }
+            .union(linked.map { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 })
+            .filter { !isAnsweredInFull($0) }
     }
 }

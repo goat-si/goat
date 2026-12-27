@@ -582,6 +582,14 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     }
 
     /// The linked machines that a host reaches now.
+    /// Whether a linked machine can still have threads: a host lists it, or one that is connected has not sent its list yet.
+    func mayList(_ nodeID: String, waitingFor hosts: Set<String>, isOffline: Bool) -> Bool {
+        lock.withLock {
+            isOffline || hosts.contains { fleetPeersByTransport[$0] == nil }
+                || fleetPeersByTransport.values.contains { $0[nodeID].map { !$0.isHidden } == true }
+        }
+    }
+
     func reachableNodeIDs(behind transportEnvironmentID: String) -> [String] {
         lock.withLock {
             let locals = localNodeIDsByTransport[transportEnvironmentID] ?? []

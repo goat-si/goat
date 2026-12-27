@@ -202,14 +202,6 @@ final class LiveMainListFills: @unchecked Sendable {
 
     func loadMore(groups: [FfiFillGroupId]) { if !groups.isEmpty { planner?.loadMore(only: groups) } }
 
-    /// The machines with groups that are not read to their end, and those that named none yet.
-    func machinesToRead() -> [String] {
-        let groups = lock.withLock { self.groups }
-        guard let planner, !groups.machines.isEmpty else { return [] }
-        let done = Set(planner.groupStates().filter { $0.state == .done }.map(\.id))
-        return Array(Set(groups.fill.filter { !done.contains($0.id) }.map(\.machineId)).union(groups.machines.subtracting(groups.reported)))
-    }
-
     /// The next page of the group with the newest unread threads, or of one machine's groups.
     func loadMore(machineID: String?) {
         guard let planner else { return }

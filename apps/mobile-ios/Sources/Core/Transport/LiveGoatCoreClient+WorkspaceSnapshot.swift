@@ -308,7 +308,7 @@ extension LiveGoatCoreClient {
         }
         guard !shouldSkipEarly else { return }
         // The threads of a computer that is still being read are not all here. The ones saved before stay until they are.
-        let filling = machinesStillFilling(connected: connectedEnvs), shown = Set(snapshot.threads.map(\.id))
+        let filling = machinesNotAnswered(), shown = Set(snapshot.threads.map(\.id))
         if !filling.isEmpty, lock.withLock({ cachedHotShellSnapshot == nil }), var before = hotShellStore.readSync() {
             // Low memory took it out of memory only.
             lock.withLock {
