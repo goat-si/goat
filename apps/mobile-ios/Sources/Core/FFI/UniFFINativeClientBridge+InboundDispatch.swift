@@ -29,6 +29,8 @@ extension UniFFINativeClientBridge {
             "bot_profiles", "bot_work_changed", "proactive_changed",
             "cards_caught_up", "inbox", "projects", "providers",
             "fleet", "fleet_summary", "fleet_delta",
+            // Between the reset before them and the cards after them.
+            "group_rollups",
         ]
 
         struct ClassifiedEnvelope: Equatable, Sendable {

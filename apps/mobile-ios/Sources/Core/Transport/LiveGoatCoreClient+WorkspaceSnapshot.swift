@@ -309,9 +309,12 @@ extension LiveGoatCoreClient {
         guard !shouldSkipEarly else { return }
         // The threads of a computer that is still being read are not all here. The ones saved before stay until they are.
         let filling = machinesStillFilling(connected: connectedEnvs), shown = Set(snapshot.threads.map(\.id))
-        if !filling.isEmpty, lock.withLock({ cachedHotShellSnapshot == nil }), let before = hotShellStore.readSync() {
+        if !filling.isEmpty, lock.withLock({ cachedHotShellSnapshot == nil }), var before = hotShellStore.readSync() {
             // Low memory took it out of memory only.
-            lock.withLock { if cachedHotShellSnapshot == nil { cachedHotShellSnapshot = before } }
+            lock.withLock {
+                before.cards.removeAll { goneFromSavedScreen.contains($0.id) }
+                if cachedHotShellSnapshot == nil { cachedHotShellSnapshot = before }
+            }
         }
         let saved = filling.isEmpty ? [] : hydratedHotShellThreads(machineIDFilter: nil).filter { filling.contains($0.machineID) && !shown.contains($0.id) }
         var candidate = NativeHotShellSnapshot.build(from: snapshot, keeping: saved)
@@ -328,6 +331,7 @@ extension LiveGoatCoreClient {
             }
             let botTimes = candidate.bots.map { "\($0.id)@\($0.lastActivityAtMs ?? 0)" }.joined(separator: ",")
             let sig = "\(candidate.activeMachineID ?? "")|\(candidate.machines.count)|\(candidate.cards.count)|\(candidate.cards.first?.threadID ?? "")|\(candidate.cards.first?.updatedAtMs ?? 0)|\(botTimes)|\(candidate.inboxCounts.needsYou)"
+            goneFromSavedScreen = []
             cachedHotShellSnapshot = candidate; hotShellLastPersistAt = now; hotShellLastPreBuildKey = preBuildKey
             guard sig != hotShellLastPersistKey else { return false }
             hotShellLastPersistKey = sig

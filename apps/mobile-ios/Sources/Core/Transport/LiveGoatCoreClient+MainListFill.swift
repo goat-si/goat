@@ -17,13 +17,18 @@ extension LiveGoatCoreClient {
     }
 
     /// Also for counts that name a new group.
-    func continueMainListFill() {
+    func continueMainListFill() { frames.mainListFills.inRounds { fillMainListOnce() } }
+
+    private func fillMainListOnce() {
         let fills = frames.mainListFills
         guard let planner = fills.planner else { return }
         let (hosts, active, connected) = lock.withLock { (machineOrder, activeMachineID, Set(socketIDByEnv.keys)) }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? active ?? hosts.first
         fills.update { frames.mainListGroups(hosts: hosts, connected: connected, homeID: homeID) }
-        for report in fills.reportsToCompare() { drop(frames.rowsWithoutGroup(report)) }
+        for report in fills.reportsToCompare() {
+            drop(frames.rowsWithoutGroup(report))
+            dropSavedRowsWithoutGroup(report)
+        }
         for read in planner.nextReads() { send(read, planner: planner) }
         for (report, isWhole) in fills.machinesRead() { dropUnreadSavedRows(report, isWhole: isWhole) }
     }
@@ -68,7 +73,7 @@ extension LiveGoatCoreClient {
         }
         reads.begin(
             subID: subID, group: read.id,
-            held: { [frames] in frames.heldMainRows(machineID: machineID, group: group) },
+            held: { frames.heldMainRows(machineID: machineID, group: group).union(savedMainRows(of: group, savedID: read.id.nodeId ?? environmentID)) },
             finish: { [weak self] result in
                 timeout.cancel()
                 self?.finish(read, result, planner: planner, socketID: socketID, subID: subID)
@@ -89,7 +94,9 @@ extension LiveGoatCoreClient {
         case .success(let page):
             sendFleetPageOneShotUnsubscribe(environmentID: environmentID, socketID: socketID, subID: subID)
             if planner.finishRead(token: read.token, threadIds: page.threadIDs, nextCursor: page.nextCursor, oldestMs: page.oldestMs) != nil {
-                drop(reads.missing(from: read.id))
+                let missing = reads.missing(from: read.id)
+                drop(missing)
+                removeSavedRows(missing, savedID: read.id.nodeId ?? environmentID, environmentID: environmentID, socketID: socketID)
             }
         case .failure(let error):
             planner.failRead(token: read.token)
@@ -120,15 +127,22 @@ extension LiveGoatCoreClient {
     /// coordinator beyond that stay, as it says nothing about them.
     private func dropUnreadSavedRows(_ report: MainListReport, isWhole: Bool) {
         let savedID = report.nodeID ?? report.hostID
-        frames.mainListFills.setUnreported(isWhole ? [] : savedRowsWithoutCoordinator(machineID: savedID), machineID: report.machineID)
+        frames.mainListFills.setUnreported(
+            isWhole ? [] : savedRowsWithoutCoordinator(machineID: savedID), machineID: report.machineID, hostID: report.hostID
+        )
         dropUnansweredSavedCards(environmentID: report.hostID, answered: [], machines: [savedID], keeping: isWhole ? .none : .withoutCoordinator)
     }
 
     /// The machines of the hosts that send only their active threads first, whose other threads are not all here yet.
     func machinesStillFilling(connected: Set<String>) -> Set<String> {
         guard frames.mainListFills.planner != nil else { return [] }
-        let hosts = connected.filter { frames.fleetPages.supportsZeroIdle(for: $0) || !frames.fleetPages.hasNegotiatedHello(for: $0) }
-        let linked = hosts.flatMap { frames.catalog.reachableNodeIDs(behind: $0) }.map { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 }
-        return hosts.union(linked).filter { !frames.mainListFills.isRead($0) }
+        let fills = frames.mainListFills
+        func filling(_ hosts: Set<String>) -> Set<String> {
+            let hosts = hosts.filter { frames.fleetPages.supportsZeroIdle(for: $0) || !frames.fleetPages.hasNegotiatedHello(for: $0) }
+            return hosts.union(hosts.flatMap { frames.catalog.reachableNodeIDs(behind: $0) }.map { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 })
+        }
+        // One that dropped out before it was read left only a part of its threads in memory.
+        let dropped = lock.withLock { Set(pairedMachines.keys) }.subtracting(connected).filter(frames.holdsCards)
+        return filling(connected).filter { !fills.isRead($0) }.union(filling(dropped).filter { !fills.isRead($0) && !fills.wasRead($0) })
     }
 }

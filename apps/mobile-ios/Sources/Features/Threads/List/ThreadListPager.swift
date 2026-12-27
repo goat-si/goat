@@ -187,6 +187,9 @@ public struct ThreadListPaging: Equatable, Sendable {
     var step: Int?
     /// More may be left than the phone holds yet.
     var isAtLeast = false
+    /// What is left of the number in the header of a project, also threads that are not on the phone yet. Else the hidden rows are left.
+    var remaining: Int?
+    private var left: Int { max(hidden, remaining ?? 0) }
 
     public init(
         hidden: Int,
@@ -208,14 +211,14 @@ public struct ThreadListPaging: Equatable, Sendable {
         guard offersMore else { return nil }
         if loading { return GoatL10n.sourceText("Loading") }
         if failed { return GoatL10n.sourceText("Load failed · Retry") }
-        if hidden > 0, let step { return GoatL10n.sourceText("Show \(min(hidden, step)) more") }
+        if left > 0, let step { return GoatL10n.sourceText("Show \(min(left, step)) more") }
         if hidden > 0 { return GoatL10n.sourceText("Show more (\(hidden))") }
         if hasUnknownMore { return GoatL10n.sourceText("Show more") }
         return nil
     }
 
     var remainingLabel: String? {
-        guard offersMore, !loading, !failed, let step, hidden > step else { return nil }
-        return GoatL10n.sourceTextInContext("thread-list", "\("\(hidden)\(isAtLeast ? "+" : "")") left")
+        guard offersMore, !loading, !failed, let step, left > step else { return nil }
+        return GoatL10n.sourceTextInContext("thread-list", "\("\(left)\(isAtLeast ? "+" : "")") left")
     }
 }

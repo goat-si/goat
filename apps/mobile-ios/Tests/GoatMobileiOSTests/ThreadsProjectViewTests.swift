@@ -106,7 +106,23 @@ final class ThreadsProjectViewTests: XCTestCase {
         XCTAssertEqual(words(layout), ["v A 1", "one", "v B 40+", "Loading"])
         // Pinned and snoozed threads are in the host's number and not in the project.
         let pinned = build([thread("pin", project: "b", pinned: true)], view(["b"], [group("b", total: 40, .open)]))
-        XCTAssertEqual(words(pinned), ["Pinned", "pin", "v B 39+", "Show more"])
+        XCTAssertEqual(words(pinned), ["Pinned", "pin", "v B 39+", "Show 20 more"])
+    }
+
+    /// The number after the rows is the one in the header less the rows on screen, also while most threads are not here yet.
+    func testWhatIsLeftAddsUpToTheNumberInTheHeader() throws {
+        let threads = (0..<300).map { thread("t\($0)", project: "a", minutesAgo: Double($0)) }
+            + [thread("run", project: "a", status: .working), thread("news", project: "a", unread: 1)]
+        for (total, state, limit) in [(480, FfiFillState.open, nil), (480, .open, 290), (480, .open, 310), (302, .done, nil)] as [(UInt64, FfiFillState, Int?)] {
+            var view = view(["a"], [group("a", total: total, state)])
+            view.limits = limit.map { ["k-a": $0] } ?? [:]
+            let layout = build(threads, view)
+            guard case .projectHeader(let header) = layout.items[0], case .projectMore(let more) = layout.items.last else { return XCTFail("no numbers") }
+            let left = header.count - layout.rows.count
+            XCTAssertEqual(header.count, Int(total))
+            XCTAssertEqual(more.paging.remainingLabel, "\(left)\(state == .done ? "" : "+") left", "\(layout.rows.count) rows of \(total)")
+            XCTAssertEqual(more.paging.label, "Show 20 more")
+        }
     }
 
     func testAFailedPageShowsInItsOwnProjectOnly() {

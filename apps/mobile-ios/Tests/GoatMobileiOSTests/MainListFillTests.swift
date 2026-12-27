@@ -332,7 +332,7 @@ final class MainListFillTests: XCTestCase {
         let note = { @Sendable (name: String) in { @Sendable (_: Result<MainListPage, any Error>) in MainActor.assumeIsolated { ended.append(name) } } }
         reads.begin(subID: "main-list-own", group: own, held: { ["a"] }, finish: note("own"))
         reads.begin(subID: "main-list-linked", group: linked, held: { ["b"] }, finish: note("linked"))
-        reads.end { $0.nodeId == "node-b" }
+        reads.end(.init(hostID: Host.env, node: ("node-b", "node-b")))
         XCTAssertEqual(ended, ["linked"])
         XCTAssertTrue(reads.take("cards_changed", root: ["subId": "main-list-linked"]), "its late cards are not for the list")
         XCTAssertFalse(reads.take("cards_changed", root: ["subId": "main-list-own"]))
@@ -478,5 +478,72 @@ final class MainListFillTests: XCTestCase {
         _ = reads.missing(from: group)
         reads.begin(subID: "main-list-2", group: group, held: { [] }, finish: { _ in })
         XCTAssertTrue(listed(other, from: Host.env, page: "main-list-2"), "a new read starts over")
+    }
+
+    /// Two computers are paired, and one still has a group that is not read to its end. The other one starts over: what it said before
+    /// is older than the pages it sends now.
+    func testAComputerThatStartsOverTakesItsOldWordBack() {
+        let reads = LiveMainListReads(), own = Self.read(1).id, other = FfiFillGroupId(hostId: "hub", nodeId: nil, groupKey: "project:p2")
+        let linked = FfiFillGroupId(hostId: "hub", nodeId: "node-b", groupKey: "project:p3")
+        let thread = Host.scoped("a"), behind = HostScopedThreadID.format(environmentID: "laptop", threadID: "b")
+        func listed(_ id: String, group: FfiFillGroupId, page: String) -> Bool {
+            reads.begin(subID: page, group: group, held: { [] }, finish: { _ in })
+            return !reads.note([["id": id]], subID: page, environmentID: group.hostId, scopedIDs: [id]).isEmpty
+        }
+        reads.begin(subID: "main-list-1", group: own, held: { [] }, finish: { _ in })
+        reads.begin(subID: "main-list-2", group: other, held: { [] }, finish: { _ in })
+        _ = reads.note([["id": "a"]], subID: "cards", environmentID: Host.env, scopedIDs: [thread])
+        _ = reads.note([["id": "b"]], subID: "cards", environmentID: "hub", scopedIDs: [behind])
+        XCTAssertFalse(listed(thread, group: own, page: "main-list-3"), "the live card is newer")
+        reads.forget(.init(hostID: Host.env))
+        XCTAssertTrue(listed(thread, group: own, page: "main-list-4"))
+        XCTAssertFalse(listed(behind, group: linked, page: "main-list-5"))
+        reads.end(.init(hostID: "hub", node: ("node-b", "laptop")))
+        XCTAssertTrue(listed(behind, group: linked, page: "main-list-6"))
+    }
+
+    /// Threads whose coordinator a computer does not report stay when another computer connects, and leave when they are deleted.
+    func testUnreportedThreadsBelongToTheirComputer() async throws {
+        let host = try await connect(Script([], ends: []))
+        let fills = host.client.frames.mainListFills
+        await answer(host, [card("one"), card("two")])
+        fills.setUnreported(host.client.frames.liveThreads(), machineID: Host.env, hostID: Host.env)
+        XCTAssertTrue(fills.open(environmentID: "other", socketID: "s"))
+        XCTAssertEqual(fills.unreported(machineID: nil).count, 2)
+        await host.emit(["type": "card_removed", "subId": "cards", "threadId": "one", "cardSeq": 9])
+        XCTAssertEqual(fills.unreported(machineID: Host.env).map(\.id), [Host.scoped("two")])
+        XCTAssertTrue(fills.open(environmentID: Host.env, socketID: "new"))
+        XCTAssertTrue(fills.unreported(machineID: nil).isEmpty)
+    }
+
+    /// With a dead connection every page fails while it is sent. That must not nest, as a list can have hundreds of groups.
+    func testPagesThatCanNotBeSentDoNotNest() {
+        let fills = LiveMainListFills()
+        var depth = 0, deepest = 0, rounds = 0
+        func round() {
+            (depth, rounds) = (depth + 1, rounds + 1)
+            deepest = max(deepest, depth)
+            if rounds < 500 { fills.inRounds(round) }
+            depth -= 1
+        }
+        fills.inRounds(round)
+        XCTAssertEqual([rounds, deepest], [500, 1])
+        fills.inRounds(round)
+        XCTAssertEqual(rounds, 501, "the next one starts again")
+    }
+
+    /// A computer goes away before its threads were read. Its saved ones stay on the saved first screen.
+    func testAComputerThatDroppedOutHalfReadStillFills() async throws {
+        let host = try await connect(Script([read(1)], ends: [1]))
+        await answer(host, [card("busy", running: true)])
+        await host.goAway()
+        XCTAssertEqual(host.client.machinesStillFilling(connected: []), [Host.env])
+        let next = await host.connectAgain()
+        await next.sayHello(Host.newHost)
+        await answer(next, [card("busy", running: true)])
+        try await next.answer(XCTUnwrap(requests(next).last), cards: [card("a")], before: nil, remaining: 0)
+        XCTAssertEqual(next.client.machinesStillFilling(connected: [Host.env]), [])
+        await next.goAway()
+        XCTAssertEqual(next.client.machinesStillFilling(connected: []), [], "it was read to its end")
     }
 }

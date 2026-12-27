@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// The saved thread list of the core. The first screen after a launch is built from it while no computer has answered.
 protocol NativeSavedCardsBridge: AnyObject, Sendable {
@@ -50,7 +53,12 @@ extension LiveGoatCoreClient {
 
     /// The saved first screen keeps the threads of a computer until it was read. Not one that is gone.
     func forgetOnSavedScreen(_ scopedIDs: Set<String>) {
-        lock.withLock { cachedHotShellSnapshot?.cards.removeAll { scopedIDs.contains($0.id) } }
+        frames.mainListFills.forgetUnreported(scopedIDs)
+        lock.withLock {
+            // Low memory took it out of memory. It is read from the disk before it is saved again.
+            if cachedHotShellSnapshot == nil { goneFromSavedScreen.formUnion(scopedIDs) }
+            cachedHotShellSnapshot?.cards.removeAll { scopedIDs.contains($0.id) }
+        }
     }
 
     private func savedRows(machineID: String) -> [ThreadSummary] {
@@ -59,6 +67,37 @@ extension LiveGoatCoreClient {
 
     /// The saved quiet rows of one machine.
     private func savedMainRows(machineID: String) -> [ThreadSummary] { savedRows(machineID: machineID).filter(frames.isQuietMainRow) }
+
+    /// The saved rows of a group that no computer sent since the app started. A read of the group to its end says which ones are gone.
+    func savedMainRows(of group: FfiMainGroup, savedID: String) -> Set<String> {
+        guard bridge is any NativeSavedCardsBridge else { return [] }
+        let key = group.kind == .ownerMissing ? "thread:\(group.ownerThreadId ?? "")" : group.groupKey
+        return frames.mainListFills.savedRows(machineID: savedID, group: key) { frames.savedRowsByGroup(savedMainRows(machineID: savedID)) }
+            .filter { frames.threadList.lifecycleRecord(forScopedID: $0) == nil }
+    }
+
+    /// The same as for held rows: nothing is left of a project that the computer does not name any more.
+    func dropSavedRowsWithoutGroup(_ report: MainListReport) {
+        guard bridge is any NativeSavedCardsBridge else { return }
+        let savedID = report.nodeID ?? report.hostID, answered = frames.groupsAndJobs.answeredIDs(environmentID: report.hostID)
+        let gone = frames.savedRowsByGroup(savedMainRows(machineID: savedID))
+            .filter { !$0.key.hasPrefix("thread:") && !report.keys.contains($0.key) }.reduce(into: Set<String>()) { $0.formUnion($1.value) }
+            .filter { !answered.contains($0) && frames.threadList.lifecycleRecord(forScopedID: $0) == nil }
+        guard !gone.isEmpty else { return }
+        removeSavedRows(gone, savedID: savedID, environmentID: report.hostID, socketID: lock.withLock { socketIDByEnv[report.hostID] } ?? "")
+        forgetOnSavedScreen(gone)
+    }
+
+    func removeSavedRows(_ missing: Set<String>, savedID: String, environmentID: String, socketID: String) {
+        guard !missing.isEmpty, let saved = bridge as? any NativeSavedCardsBridge else { return }
+        for id in missing where frames.threadList.lifecycleRecord(forScopedID: id) == nil {
+            let machineID = HostScopedThreadID.environmentID(from: id) ?? environmentID, threadID = HostScopedThreadID.rawThreadID(from: id)
+            guard !isThreadObservedForCardNotifications(environmentID: machineID, rawThreadID: threadID) else { continue }
+            do {
+                try saved.removeSavedCard(threadID: threadID, nodeID: savedID == environmentID ? nil : savedID, environmentID: environmentID, socketID: socketID)
+            } catch { GoatCoreLog.warning("A saved thread could not be removed env=\(environmentID): \(error)") }
+        }
+    }
 
     /// Saved quiet threads whose coordinator is nowhere, neither saved nor held nor counted by the host.
     func savedRowsWithoutCoordinator(machineID: String) -> [ThreadSummary] {

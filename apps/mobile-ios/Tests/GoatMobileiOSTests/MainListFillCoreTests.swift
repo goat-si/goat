@@ -201,6 +201,95 @@ final class MainListFillCoreTests: XCTestCase {
         XCTAssertEqual(Set(next.client.frames.liveThreads().map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["p0-0", "p0-1", "p0-2"])
     }
 
+    /// The frames of a real connection run through two queues. A linked machine starts over while every frame is held back: the reset,
+    /// its cards, its counts and the pages after them apply in their order, and no thread leaves the list at any moment.
+    func testALinkedMachineThatStartsOverLosesNoRowThroughTheRealQueues() async throws {
+        let host = try await Host.connect(), node = "node-b"
+        let queues = UniFFINativeClientBridge.InboundFrameDispatcher(labelPrefix: "si.goat.test.list")
+        let seen = Seen()
+        func cards(_ prefix: String, _ count: Int, linked: Bool) -> [[String: Any]] {
+            (0..<count).map { Store.card("\(prefix)-\($0)", index: $0, project: "p1").merging(linked ? ["machine": ["nodeId": node, "name": "Laptop"]] : [:]) { $1 } }
+        }
+        let own = cards("own", 5, linked: false), linked = cards("linked", 60, linked: true)
+        func counts(_ total: Int, linked: Bool) -> [String: Any] {
+            MainListFillTests.rollups([MainListFillTests.project("p1", total: total)]).merging(linked ? ["nodeId": node] : [:]) { $1 }
+        }
+        /// As the bridge hands a frame of the socket on.
+        func receive(_ frame: [String: Any]) {
+            let json = LiveGoatCoreClientProjections.encodeJSON(frame), envelope = UniFFINativeClientBridge.InboundFrameLaneClassifier.classifyEnvelope(rawJSON: json)
+            let fake = host.fake, socketID = host.socketID, frames = host.client.frames
+            let deliver: @Sendable (String) -> Void = { json in
+                fake.emitInboundFrame(environmentID: Host.env, socketID: socketID, rawJSON: json)
+                seen.note(Set(frames.liveThreads().map { HostScopedThreadID.rawThreadID(from: $0.id) }))
+            }
+            if envelope.lane == .bulk {
+                queues.enqueueBulk(environmentID: Host.env, socketID: socketID, attachmentEpoch: 1, frameType: envelope.frameType ?? "", rawJSON: json,
+                                   isStale: { _, _, _ in false }, deliver: { deliver($0.rawJSON) })
+            } else {
+                queues.enqueue(lane: envelope.lane) { deliver(json) }
+            }
+        }
+        /// Every frame waits in its queue, and the urgent one is let go first.
+        func holdingBack(_ frames: () throws -> Void) async throws {
+            let gate = DispatchSemaphore(value: 0)
+            queues.bulkQueue.async { gate.wait() }
+            try frames()
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in queues.urgentQueue.async { done.resume() } }
+            gate.signal()
+            await queues.waitUntilIdle()
+            await host.client.waitForDrainIdle()
+        }
+        var answered: Set<String> = []
+        func servePages() async throws {
+            while true {
+                let open = host.frames("subscribe_cards").filter {
+                    guard let id = $0["subId"] as? String else { return false }
+                    return id.hasPrefix(LiveMainListReads.subIDPrefix) && answered.insert(id).inserted
+                }
+                if open.isEmpty { return }
+                try await holdingBack {
+                    for request in open {
+                        let page = try XCTUnwrap(request["projectPage"] as? [String: Any]), limit = try XCTUnwrap(page["limit"] as? Int)
+                        let all = page["nodeId"] as? String == node ? linked : own, start = (page["before"] as? String).flatMap(Int.init) ?? 0
+                        let end = min(all.count, start + limit)
+                        for card in all[start..<end] { receive(["type": "card_changed", "subId": request["subId"]!, "card": card]) }
+                        receive(["type": "card_page", "subId": request["subId"]!,
+                                 "pages": [["before": end < all.count ? String(end) : NSNull(), "remaining": all.count - end] as [String: Any]]])
+                    }
+                }
+            }
+        }
+        await host.sayHello(Host.newHost)
+        await host.emit(counts(5, linked: false))
+        await host.emit(counts(60, linked: true))
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        try await servePages()
+        let everything = Set((own + linked).compactMap { $0["id"] as? String })
+        XCTAssertEqual(Set(host.client.frames.liveThreads().map { HostScopedThreadID.rawThreadID(from: $0.id) }), everything)
+        XCTAssertTrue(host.client.mainListFill(machineID: nil).isComplete)
+
+        seen.clear()
+        try await holdingBack {
+            receive(["type": "cards_reset", "subId": "cards", "reason": "epoch_changed", "epoch": "e2", "machine": ["nodeId": node, "name": "Laptop"]])
+            receive(counts(60, linked: true).merging(["epoch": "e2"]) { $1 })
+            receive(["type": "cards_caught_up", "subId": "cards", "machine": ["nodeId": node, "name": "Laptop"]])
+        }
+        XCTAssertGreaterThan(host.client.frames.mainListFills.state(machineID: node).isUsed ? 1 : 0, 0)
+        XCTAssertFalse(host.client.mainListFill(machineID: nil).isComplete, "the machine is read again, so its counts came after the reset")
+        try await servePages()
+        XCTAssertGreaterThan(seen.all.count, 3)
+        XCTAssertEqual(seen.all.map { everything.subtracting($0).count }.max(), 0, "no thread is missing at any moment")
+        XCTAssertTrue(host.client.mainListFill(machineID: nil).isComplete)
+    }
+
+    private final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sets: [Set<String>] = []
+        var all: [Set<String>] { lock.withLock { sets } }
+        func note(_ ids: Set<String>) { lock.withLock { sets.append(ids) } }
+        func clear() { lock.withLock { sets = [] } }
+    }
+
     private func record(_ id: String, running: Bool = false, launcher: String? = nil) -> NativeShellCardRecord {
         var record = NativeShellCardRecord(
             environmentID: Host.env, threadID: id, title: id, projectName: "", previewText: "", status: running ? "running" : "idle", running: running,
@@ -227,6 +316,30 @@ final class MainListFillCoreTests: XCTestCase {
         let listed = try await host.client.searchThreads(query: ThreadSearchQuery(query: "", limit: 100, rootOnly: true))
         XCTAssertEqual(Set(listed.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["p0-0", "orphan"])
         XCTAssertFalse(host.client.mainListFill(machineID: nil).isComplete, "so the number has a plus")
+    }
+
+    /// A thread was deleted while the app was closed, and the computer is not read to its end. Its own project is, so it goes.
+    /// So does the last one of a project that is empty now. Of one that was saved without its project nothing says so.
+    func testADeletedSavedThreadGoesOnceItsOwnProjectWasRead() async throws {
+        let store = Store()
+        store.add(project: "p0", count: 2)
+        store.add(project: "p1", count: 2)
+        store.failing = ["project:p1 0"]
+        let host = try await Host.connect()
+        func saved(_ id: String, project: String?) -> NativeShellCardRecord {
+            var record = record(id)
+            record.readFold(from: Store.card(id, index: 1, project: project))
+            return record
+        }
+        host.fake.shellCards = [
+            saved("p0-0", project: "p0"), saved("deleted", project: "p0"), saved("p1-0", project: "p1"), saved("last", project: "emptied"), record("loose"),
+        ]
+        await store.hello(host)
+        try await store.serve(host)
+        XCTAssertTrue(host.client.mainListFill(machineID: nil).hasFailed)
+        XCTAssertEqual(Set(host.fake.shellCards.map(\.threadID)).subtracting(["p0-1"]), ["p0-0", "p1-0", "loose"])
+        let listed = try await host.client.searchThreads(query: ThreadSearchQuery(query: "", limit: 100, rootOnly: true))
+        XCTAssertEqual(Set(listed.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["p0-0", "p0-1", "p1-0", "loose"])
     }
 
     /// The answer is complete, and the host has not named a group yet. The saved threads stay, in the list and on disk.

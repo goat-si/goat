@@ -65,7 +65,7 @@ extension ThreadListPartition {
     /// A busy thread is listed first, and also while its project is closed.
     struct ProjectThread { let thread: ThreadSummary, isBusy: Bool, counts: LaunchedGroupCounts }
 
-    struct ProjectBlock { let header: ThreadProjectHeaderModel, rows: [ProjectThread], more: ThreadProjectMoreModel? }
+    struct ProjectBlock { let header: ThreadProjectHeaderModel, rows: [ProjectThread], more: ThreadProjectMoreModel?, hasFailed: Bool }
 
     static func projectThread(_ thread: ThreadSummary, life: ThreadListLifecycle, lift: LaunchLift?, isQuiet: Bool, canSettle: Bool) -> ProjectThread {
         let rank = liftedPriorityRank(priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil), lift: lift)
@@ -105,7 +105,7 @@ extension ThreadListPartition {
         }
         let listed = Set(blocks.flatMap(\.header.groupIDs))
         let state = ThreadProjectsState(
-            closedKeys: closed, showsFailure: blocks.contains { $0.more?.paging.failed == true },
+            closedKeys: closed, showsFailure: blocks.contains { $0.hasFailed && $0.header.isExpanded },
             hasMoreOutside: input.projectName == nil && !view.fill.isLoading && view.fill.groups.contains {
                 $0.state == .open && !$0.isStale && !listed.contains($0.id) && (input.machineID == nil || $0.machineID == input.machineID)
             }
@@ -188,6 +188,9 @@ extension ThreadListPartition {
         let counted = own.reduce(0) { $0 + Int(clamping: $1.row.counts.total) } - elsewhere.count { thread in
             own.contains { $0.machineID == thread.machineID && ($0.row.kind == .other ? thread.projectID.isEmpty : $0.row.projectId == thread.projectID) }
         }
+        // The same number as in the header, less the rows that are on screen.
+        let count = isComplete ? rows.count : max(rows.count, counted)
+        paging.remaining = count - (rows.count - quiet.count) - listed.count
         let sum = rows.reduce(LaunchedGroupCounts(total: rows.count)) { sum, row in
             LaunchedGroupCounts(total: sum.total, running: sum.running + row.counts.running, needsYou: sum.needsYou + row.counts.needsYou,
                                 unread: sum.unread + row.counts.unread)
@@ -196,12 +199,13 @@ extension ThreadListPartition {
         return ProjectBlock(
             header: ThreadProjectHeaderModel(
                 key: section.key, label: section.kind == .noProject ? nil : section.label, note: note.isEmpty ? nil : note,
-                count: isComplete ? rows.count : max(rows.count, counted), isAtLeast: !isComplete, counts: sum, isExpanded: isOpen,
+                count: count, isAtLeast: !isComplete, counts: sum, isExpanded: isOpen,
                 groupIDs: own.map(\.id)
             ),
             rows: rows.filter(\.isBusy) + listed,
             more: isOpen && (paging.offersMore || paging.canShowLess)
-                ? ThreadProjectMoreModel(key: section.key, paging: paging, canFill: waiting && !isLoading, groupIDs: own.map(\.id)) : nil
+                ? ThreadProjectMoreModel(key: section.key, paging: paging, canFill: waiting && !isLoading, groupIDs: own.map(\.id)) : nil,
+            hasFailed: hasFailed
         )
     }
 }

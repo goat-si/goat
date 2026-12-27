@@ -34,7 +34,7 @@ final class LiveMainListReads: @unchecked Sendable {
     }
 
     /// The rows a group had when its read began, and those that are still there for sure.
-    private struct Group { let held: Set<String>; var present: Set<String> = [] }
+    private struct Group { var held: Set<String> = [], present: Set<String> = [] }
 
     private let lock = NSLock()
     private var open: [String: Open] = [:]
@@ -48,10 +48,15 @@ final class LiveMainListReads: @unchecked Sendable {
     func begin(
         subID: String, group: FfiFillGroupId, held: () -> Set<String>, finish: @escaping @Sendable (Result<MainListPage, any Error>) -> Void
     ) {
-        let isNew = lock.withLock { groups[group] == nil }
+        // Known first, so that a card that comes while the rows are looked up counts as present.
+        let isNew = lock.withLock { () -> Bool in
+            guard groups[group] == nil else { return false }
+            groups[group] = Group()
+            return true
+        }
         let rows = isNew ? held() : []
         lock.withLock {
-            if groups[group] == nil { groups[group] = Group(held: rows) }
+            if isNew { groups[group]?.held = rows }
             open[subID] = Open(group: group, finish: finish)
         }
     }
@@ -126,18 +131,32 @@ final class LiveMainListReads: @unchecked Sendable {
         }.map { $0.held.subtracting($0.present) } ?? []
     }
 
-    /// For groups that are read again from their first page. A page that failed is asked for again, and the ones before it still count.
-    func forget(where isMeant: (FfiFillGroupId) -> Bool) {
+    /// A host, or a machine that is linked to it, with the id the phone uses for it.
+    struct Source {
+        let hostID: String, node: (id: String, machineID: String)?
+        init(hostID: String, node: (id: String, machineID: String)? = nil) { (self.hostID, self.node) = (hostID, node) }
+        func has(_ group: FfiFillGroupId) -> Bool { group.hostId == hostID && (node == nil || group.nodeId == node?.id) }
+    }
+
+    /// For a source that starts over: its groups are read again from their first page. What it sent before is older than those pages.
+    /// A page that failed is asked for again, and the ones before it still count.
+    func forget(_ source: Source) {
         lock.withLock {
-            groups = groups.filter { !isMeant($0.key) }
+            groups = groups.filter { !source.has($0.key) }
+            if let node = source.node {
+                changed[source.hostID] = changed[source.hostID]?.filter { HostScopedThreadID.environmentID(from: $0) != node.machineID }
+            } else {
+                changed[source.hostID] = nil
+                changedByOwner = changedByOwner.filter { HostScopedThreadID.environmentID(from: $0) != source.hostID }
+            }
             clearChangesLocked()
         }
     }
 
-    /// Ends the open pages of these groups, which are read again from their first one.
-    func end(where isMeant: (FfiFillGroupId) -> Bool) {
-        forget(where: isMeant)
-        let lost = lock.withLock { open.filter { isMeant($0.value.group) }.map(\.key).compactMap { open.removeValue(forKey: $0) } }
+    /// Ends the open pages of a source that starts over.
+    func end(_ source: Source) {
+        forget(source)
+        let lost = lock.withLock { open.filter { source.has($0.value.group) }.map(\.key).compactMap { open.removeValue(forKey: $0) } }
         lost.forEach { $0.finish(.failure(GoatCoreError.environmentOffline(environmentID: $0.group.hostId))) }
     }
 }

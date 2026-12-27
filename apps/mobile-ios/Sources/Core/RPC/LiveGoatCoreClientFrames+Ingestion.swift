@@ -282,7 +282,7 @@ extension LiveGoatCoreClientFrames {
         let survivorKeys = Set(surviving.map(\.scopedID))
         for key in removedKeys where !survivorKeys.contains(key) { threadList.removeLifecycle(forScopedID: key) }
         for item in surviving { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
-        if !rawRemoteNode.isEmpty { mainListFills.restart(environmentID: environmentID, nodeID: rawRemoteNode) }
+        if !rawRemoteNode.isEmpty { mainListFills.restart(environmentID: environmentID, nodeID: rawRemoteNode, machineID: canonicalRemote) }
     }
 
     private func handleCardRemovedFrame(_ root: [String: Any], environmentID: String) -> Bool {
@@ -291,6 +291,7 @@ extension LiveGoatCoreClientFrames {
         let canonicalEnv = rawTargetEnv.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) } ?? rawTargetEnv ?? environmentID
         let scoped = HostScopedThreadID.format(environmentID: canonicalEnv, threadID: threadID)
         mainListFills.reads.noteRemoved(scoped, environmentID: environmentID)
+        mainListFills.forgetUnreported([scoped])
         defer { if lock.withLock({ !cardsByEnv.values.contains { $0[scoped] != nil } }) { onCardsRemoved?([scoped]) } }
         let survivingWinner: LiveThreadCardLifecycleRecord? = lock.withLock {
             _ = cardsByEnv[environmentID]?.removeValue(forKey: scoped)

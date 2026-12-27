@@ -32,6 +32,22 @@ extension LiveGoatCoreClientFrames {
         }.keys)
     }
 
+    /// Saved rows by their group. One that was saved without its place is in no group that a page read could speak for.
+    func savedRowsByGroup(_ rows: [ThreadSummary]) -> [String: Set<String>] {
+        rows.reduce(into: [:]) { result, thread in
+            if groupsAndJobs.markingOwnerGone(thread).isOwnerGone {
+                if let owner = LiveGroupsAndJobsStore.ownerThreadID(of: thread) { result["thread:\(owner)", default: []].insert(thread.id) }
+            } else if thread.botID != nil {
+                result[Self.topLevelGroupKey(thread), default: []].insert(thread.id)
+            } else if let place = thread.place {
+                result[place.projectID.map { "project:\($0)" } ?? "other", default: []].insert(thread.id)
+            }
+        }
+    }
+
+    /// Whether any thread of this host came since the app started.
+    func holdsCards(environmentID: String) -> Bool { lock.withLock { cardsByEnv[environmentID]?.isEmpty == false } }
+
     /// Rows whose whole group is gone. A host has no row for an empty group, so no page read says that they went.
     func rowsWithoutGroup(_ report: MainListReport) -> Set<String> {
         let answered = groupsAndJobs.answeredIDs(environmentID: report.hostID)
