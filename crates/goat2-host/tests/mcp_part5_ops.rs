@@ -278,16 +278,16 @@ async fn goat_describe(url: &str, token: &str, args: Value) -> Value {
     mcp_tool(url, token, "goat_describe", args).await
 }
 
-async fn resolve_approval_request(
+async fn try_resolve_approval_request(
     host: &Host,
     thread_id: &ThreadId,
     request_id: &str,
     outcome: RequestOutcome,
-) {
+) -> goat2_host::api::CommandReply {
     host.command(ClientFrame::ResolveRequest {
         machine: None,
-        req_id: format!("resolve-{request_id}"),
-        client_request_id: format!("resolve-{request_id}"),
+        req_id: format!("resolve-{request_id}-{outcome:?}"),
+        client_request_id: format!("resolve-{request_id}-{outcome:?}"),
         thread_id: thread_id.clone(),
         request_id: request_id.into(),
         outcome,
@@ -296,7 +296,17 @@ async fn resolve_approval_request(
         option_id: None,
     })
     .await
-    .unwrap();
+}
+
+async fn resolve_approval_request(
+    host: &Host,
+    thread_id: &ThreadId,
+    request_id: &str,
+    outcome: RequestOutcome,
+) {
+    try_resolve_approval_request(host, thread_id, request_id, outcome)
+        .await
+        .unwrap();
 }
 
 async fn wait_until_idle(host: &Host, tid: &ThreadId) {
@@ -739,6 +749,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -822,6 +833,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1639,6 +1651,7 @@ async fn queue_promote_to_steer_promotes_pending_input_and_rejects_unknown_id() 
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1969,6 +1982,7 @@ async fn project_delete_requires_single_call_human_confirmation_refuses_bot_thre
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2049,6 +2063,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2118,6 +2133,7 @@ async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_al
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2363,13 +2379,25 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         session_pending["status"], "needs_human",
         "{session_pending}"
     );
-    resolve_approval_request(
+    // The card offers one approval of this call or Decline: a session grant is refused and deletes nothing.
+    let session_handoff = session_pending["handoff"]["handoffId"].as_str().unwrap();
+    let session_grant = try_resolve_approval_request(
         &env.host,
         &bot,
-        session_pending["handoff"]["handoffId"].as_str().unwrap(),
+        session_handoff,
         RequestOutcome::AcceptForSession,
     )
-    .await;
+    .await
+    .expect_err("a decision the card did not offer");
+    assert_eq!(session_grant.reason, "invalid_request");
+    let still_pending = delete(session_args.clone()).await;
+    assert_eq!(still_pending["status"], "needs_human", "{still_pending}");
+    assert_eq!(still_pending["handoff"]["handoffId"], session_handoff);
+    assert!(
+        env.host.store().card(&session_worker).is_some(),
+        "a session grant must not delete"
+    );
+    resolve_approval_request(&env.host, &bot, session_handoff, RequestOutcome::Decline).await;
     let session_refused = delete(session_args).await;
     assert_eq!(session_refused["status"], "error", "{session_refused}");
     assert_eq!(session_refused["error"]["reason"], "capability_denied");
@@ -2588,6 +2616,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

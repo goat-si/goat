@@ -354,6 +354,9 @@ impl CuaAppEngine {
             window_yield: self.window_yield.clone(),
         };
         if let Some(pid) = inner.bound.get(key).map(|b| b.pid) {
+            inner
+                .foreign
+                .note_input(pid, foreign_input::InputSource::Thread(ctx.thread.clone()));
             for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
                 bound.browser_surface.clear();
                 bound.frames_outdated = true;

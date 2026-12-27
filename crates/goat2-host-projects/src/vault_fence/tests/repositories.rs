@@ -116,7 +116,8 @@ fn the_guard_opens_what_the_fence_lists() {
         (&folders.projects, 1),
         (&folders.repositories, 3),
     ] {
-        assert_eq!(listed.len(), folders.private.len());
+        // One in each of the three data folders.
+        assert_eq!(listed.len(), 3);
         for folder in listed {
             let names = ["a", "b", "c"];
             for levels in 0..=depth {

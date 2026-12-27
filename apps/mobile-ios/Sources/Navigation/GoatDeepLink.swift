@@ -292,7 +292,7 @@ public enum GoatDeepLink: Equatable, Sendable {
 
     private enum NormalizedPushRoute {
         case thread(env: String?, threadID: String)
-        case bot(env: String?, botID: String?)
+        case bot(env: String?, botID: String?, threadID: String?)
         case decision(env: String?, decisionID: String?, threadID: String?)
         case handoff(env: String?, threadID: String?)
         case pullRequest(env: String?, repo: String?, number: Int?, host: String?, threadID: String?)
@@ -360,7 +360,9 @@ public enum GoatDeepLink: Equatable, Sendable {
         case .silentDismiss: return nil
         case .ignore(let env, let reason):
             return (reason == "no_routable_target" && env?.isEmpty == false) ? .settingsPage(.settingsEnvironmentDetail(environmentId: env!)) : nil
-        case .bot(let env, let botID):
+        case .bot(let env, let botID, let threadID):
+            // A bot can have several chats. The thread says which one, and opens in Bot Chat (GoatNavigator+BotChat.swift).
+            if let threadID { return .detail(.thread(.existing(scopedRef(env: env, threadID: threadID)))) }
             if !botKinds.contains(rawKind), let botID, let env, !env.isEmpty,
                let eEnv = env.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
                let eBot = botID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
@@ -406,7 +408,7 @@ public enum GoatDeepLink: Equatable, Sendable {
               let n = try? GoatClientCore.normalizePushPayloadJson(platform: .apns, payloadJson: json) else { return nil }
         let route: NormalizedPushRoute = switch n.route {
         case .thread(let e, let m, let t, _): .thread(env: e ?? m, threadID: t)
-        case .bot(let e, let m, let b, _): .bot(env: e ?? m, botID: b)
+        case .bot(let e, let m, let b, let t): .bot(env: e ?? m, botID: b, threadID: t)
         case .decision(let e, let m, let d, _, let t): .decision(env: e ?? m, decisionID: d, threadID: t)
         case .handoff(let e, let m, _, let t): .handoff(env: e ?? m, threadID: t)
         case .pullRequest(let e, let m, let r, let num, let h, let t): .pullRequest(env: e ?? m, repo: r, number: num.flatMap(Int.init(exactly:)), host: h, threadID: t)
@@ -432,13 +434,13 @@ public enum GoatDeepLink: Equatable, Sendable {
         let isPR = prKinds.contains(kind)
         let prNum = firstPositiveInt(in: payload, keys: isPR ? ["prNumber", "pr_number", "pullRequestNumber", "pull_request_number", "number"] : ["prNumber", "pr_number", "pullRequestNumber", "pull_request_number"])
         let route: NormalizedPushRoute
-        if botKinds.contains(kind) { route = .bot(env: env, botID: bid) }
+        if botKinds.contains(kind) { route = .bot(env: env, botID: bid, threadID: tid) }
         else if artifactKinds.contains(kind) || artID != nil { route = .artifact(env: env, artifactID: artID, threadID: tid) }
         else if isPR || prNum != nil { route = .pullRequest(env: env, repo: safeNotificationID(in: payload, keys: ["repository", "repo", "prRepository", "pr_repository"]), number: prNum, host: safeNotificationID(in: payload, keys: ["host", "prHost", "pr_host"]), threadID: tid) }
         else if decisionKinds.contains(kind) || safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]) != nil { route = .decision(env: env, decisionID: safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]), threadID: tid) }
         else if handoffKinds.contains(kind) || safeNotificationID(in: payload, keys: ["handoffId", "handoff_id"]) != nil { route = .handoff(env: env, threadID: tid) }
         else if let tid { route = .thread(env: env, threadID: tid) }
-        else if bid != nil { route = .bot(env: env, botID: bid) }
+        else if bid != nil { route = .bot(env: env, botID: bid, threadID: nil) }
         else if kind == "needs_you" || safeNotificationID(in: payload, keys: ["requestId", "request_id"]) != nil { route = .inbox(filter: nil) }
         else { route = .ignore(env: env, reason: "no_routable_target") }
         return NormalizedPushResult(threadID: rawTID, requestID: rawReqID, badgeCount: badge, route: route)

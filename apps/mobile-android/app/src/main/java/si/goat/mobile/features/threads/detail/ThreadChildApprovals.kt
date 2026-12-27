@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
@@ -51,6 +53,10 @@ import si.goat.mobile.features.threads.resolveApprovalPresentation
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
 /** One request a worker of the open thread waits on. [approval] is null when it can only be answered in the worker. */
+/** Canonical English of this file; the cards show them in the phone's language. */
+internal const val CHILD_RESPONSE_NOT_SENT = "Could not send the response."
+internal const val CHILD_WORKER_FALLBACK = "Subagent"
+
 internal data class ChildThreadRequest(
     val ref: InboxRequestRef,
     val threadKey: String,
@@ -124,7 +130,7 @@ internal class ThreadChildApprovalsController(
                 local.update { it.copy(responding = it.responding - ref) }
                 throw cancelled
             } catch (_: Throwable) {
-                CoreActionResult.Rejected("Could not send the response.")
+                CoreActionResult.Rejected(CHILD_RESPONSE_NOT_SENT)
             }
             if (result == CoreActionResult.Accepted) return@launch
             val closed = result is CoreActionResult.Rejected && result.reason == REQUEST_NOT_FOUND_REASON
@@ -202,7 +208,7 @@ internal fun collectChildThreadRequests(
         ChildThreadRequest(
             ref = ref,
             threadKey = HostScopedThreadId.format(key.first, key.second),
-            workerTitle = worker.title.ifBlank { item.threadTitle }.ifBlank { "Subagent" },
+            workerTitle = worker.title.ifBlank { item.threadTitle }.ifBlank { CHILD_WORKER_FALLBACK },
             summary = item.questions.firstOrNull()?.text ?: item.detail?.takeIf { it.isNotBlank() } ?: item.title,
             approval = if (item.canAnswerHere()) item.toPendingApproval(ref) else null,
             canOperate = item.canOperate && !item.paused && metadata[worker.id]?.canOperate != false,
@@ -255,10 +261,14 @@ internal fun ThreadChildApprovals(
     onOpenWorker: ((String) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
+    val openWorker = stringResource(R.string.l10n_ca_open_worker)
+    val notSent = stringResource(R.string.l10n_ca_send_failed)
+    val unnamed = stringResource(R.string.l10n_ca_subagent)
     requests.forEach { request ->
         // Without a key a press held on one card could answer the request that moved into its place.
         key(request.ref) {
             val approval = request.approval
+            val worker = if (request.workerTitle == CHILD_WORKER_FALLBACK) unnamed else request.workerTitle
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -266,14 +276,14 @@ internal fun ThreadChildApprovals(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        (if (approval != null) "Approval from " else "Waiting on you: ") + request.workerTitle,
+                        stringResource(if (approval != null) R.string.l10n_ca_approval_from else R.string.l10n_ca_waiting_on_you, worker),
                         style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).semantics { heading() },
                     )
-                    if (onOpenWorker != null) GoatPillButton("Open worker", onClick = { onOpenWorker(request.threadKey) })
+                    if (onOpenWorker != null) GoatPillButton(openWorker, onClick = { onOpenWorker(request.threadKey) })
                 }
                 if (approval != null) {
                     ThreadPendingApprovalCard(
@@ -288,8 +298,8 @@ internal fun ThreadChildApprovals(
                 } else {
                     Text(request.summary, style = PendingNoteStyle, color = colors.foregroundMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
-                request.error?.let {
-                    Text(it, style = PendingNoteStyle, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                request.error?.let { error ->
+                    Text(if (error == CHILD_RESPONSE_NOT_SENT) notSent else error, style = PendingNoteStyle, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
             }
         }

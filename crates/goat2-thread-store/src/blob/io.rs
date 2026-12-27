@@ -14,7 +14,12 @@ pub fn write_blob(
             sync_dir(thread_dir)?;
         }
     }
-    let name = format!("{}-{}.txt", sanitize_name(name_hint), random_hex(8));
+    let name = format!(
+        "{}-{}.{}",
+        sanitize_name(name_hint),
+        random_hex(8),
+        extension_of(bytes)
+    );
     let path = dir.join(&name);
     let mut file = OpenOptions::new()
         .write(true)
@@ -29,6 +34,31 @@ pub fn write_blob(
         path: format!("{BLOB_DIR}/{name}"),
         size_bytes: bytes.len() as u64,
     })
+}
+
+/// The file name extension: a picture gets its own, so that a person's viewer opens it; all else is text.
+fn extension_of(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => "png",
+        [0xFF, 0xD8, 0xFF, ..] => "jpg",
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "gif",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "webp",
+        _ => "txt",
+    }
 }
 
 pub(crate) fn valid_blob_name(name: &str) -> bool {

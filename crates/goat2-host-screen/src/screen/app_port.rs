@@ -555,6 +555,19 @@ pub fn is_step_batch(args: &Value) -> bool {
     args.get("batch").and_then(|batch| batch.get("steps")) == Some(&Value::Bool(true))
 }
 
+/// A desktop read that walks the window again: a full, depth-limited or diff read. A page of an
+/// earlier read (`after`, `within`) shows nothing new, and a query read shows only its hits, so
+/// neither lifts a cell's halt.
+pub fn fresh_window_read(method: AppMethod, args: &Value) -> bool {
+    matches!(
+        method,
+        AppMethod::GetAccessibilityTree | AppMethod::GetWindowState
+    ) && ["after", "within", "withinBase", "query"]
+        .iter()
+        .all(|key| args.get(*key).is_none())
+        && args.get("mode").and_then(Value::as_str) != Some("query")
+}
+
 #[async_trait]
 pub trait AppEngine: Send + Sync {
     /// Cheap and side-effect free. Asked before a cell's first app call and for not-ready answers.

@@ -145,27 +145,52 @@ impl HomeLinkLedger {
     }
 
     fn read(&self) -> Result<Vec<IssuedHomeLink>, LedgerError> {
-        match std::fs::metadata(&self.path) {
-            Ok(meta) if meta.len() > MAX_BYTES => return Err(LedgerError::Unreadable),
-            Ok(_) => {}
+        use std::io::Read as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let file = match opts.open(&self.path) {
+            Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(_) => return Err(LedgerError::Unreadable),
-        }
-        match std::fs::read(&self.path) {
-            Ok(bytes) => {
-                let file: File =
-                    serde_json::from_slice(&bytes).map_err(|_| LedgerError::Unreadable)?;
-                if file.version != VERSION
-                    || file.links.len() > MAX_LINKS
-                    || !file.links.iter().all(IssuedHomeLink::is_valid)
-                {
-                    return Err(LedgerError::Unreadable);
-                }
-                Ok(file.links)
+        };
+        let meta = file.metadata().map_err(|_| LedgerError::Unreadable)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return Err(LedgerError::Unreadable);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(_) => Err(LedgerError::Unreadable),
         }
+        if !meta.file_type().is_file() || meta.len() > MAX_BYTES {
+            return Err(LedgerError::Unreadable);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| LedgerError::Unreadable)?;
+        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_BYTES) {
+            return Err(LedgerError::Unreadable);
+        }
+        let file: File = serde_json::from_slice(&bytes).map_err(|_| LedgerError::Unreadable)?;
+        if file.version != VERSION
+            || file.links.len() > MAX_LINKS
+            || !file.links.iter().all(IssuedHomeLink::is_valid)
+        {
+            return Err(LedgerError::Unreadable);
+        }
+        Ok(file.links)
     }
 
     fn write(&self, links: Vec<IssuedHomeLink>) -> Result<(), LedgerError> {
@@ -178,9 +203,8 @@ impl HomeLinkLedger {
         if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_BYTES) {
             return Err(LedgerError::Full);
         }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes).map_err(|_| LedgerError::Unwritable)?;
-        std::fs::rename(&tmp, &self.path).map_err(|_| LedgerError::Unwritable)
+        goat2_host_kit::durable_fs::write_file_atomic_with_mode(&self.path, &bytes, 0o600)
+            .map_err(|_| LedgerError::Unwritable)
     }
 
     /// Records a link OpenCodex answered for GOAT's own `ocx link issue --ephemeral` (an entry with the same link id

@@ -6,6 +6,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::error::SandboxError;
 use crate::macos::{escape_sbpl_string, push_with_macos_firmlinks};
 use crate::vault_fence::{FenceMount, FencePlan};
@@ -39,6 +41,12 @@ const DENIED_STARTERS: &[&str] = &[
 /// so each needs its own rule.
 const DENIED_STARTS: &[&str] = &["job-creation", "lsopen", "appleevent-send"];
 
+/// An older state of the disk would show the hidden folders under a new name.
+const DENIED_MOUNTS: &[&str] = &["fs-snapshot-mount"];
+
+/// The tops of the disk that holds the home folders. See `above_hidden`.
+const DISK_TOPS: &[&str] = &["/", "/System/Volumes/Data"];
+
 /// Ways to press keys and buttons in other programs. The agent runs in GOAT's name, so a permission a person gave GOAT
 /// for this counts for the agent too. A program that receives input checks only that permission, never the sender's
 /// profile, so the sender must not get as far as sending.
@@ -61,6 +69,21 @@ const OWN_PROCESSES_ONLY: &[&str] = &[
     "mach-task-inspect",
 ];
 
+/// The name of a service that does not exist. Only a fence profile denies its lookup, which is how the host finds what still
+/// runs behind one (`macos_fenced_processes`).
+pub(crate) const FENCE_MARKER: &str = "si.goat.vault-fence.marker";
+
+/// A name of the same kind for one path at which a fence lets nobody make anything. The kernel answers for files that are there
+/// only, and this tells the host about the others.
+pub(crate) fn kept_free_marker(path: &Path) -> String {
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let digest: String = digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("si.goat.vault-fence.kept.{digest}")
+}
+
 /// Compile the Seatbelt profile for a plan.
 pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxError> {
     let mut out = String::from("(version 1)\n(allow default)\n");
@@ -79,6 +102,9 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
     ];
 
     let mut pinned: BTreeSet<&Path> = BTreeSet::new();
+    // `clonefile` copies a folder with everything in it, and the kernel asks about the folder alone. So nobody may clone one
+    // that something hidden lies in.
+    let mut above_hidden: BTreeSet<&Path> = DISK_TOPS.iter().map(Path::new).collect();
     for step in &plan.mounts {
         match step {
             FenceMount::Cover { path } | FenceMount::Hide { path, .. } => {
@@ -86,6 +112,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
                     rule("deny", operation, "subpath", path)?;
                 }
                 pinned.extend(folders_above(path));
+                above_hidden.extend(folders_above(path));
             }
             FenceMount::Show {
                 path, read_only, ..
@@ -104,7 +131,8 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
                 allow_lookup(plan, path, &mut rule)?;
             }
             FenceMount::Protect { path } => {
-                // A hard link would give the file a second name, which these rules do not cover.
+                // A hard link would give the file a second name, which these rules do not cover. A clone is a file of its own, and
+                // some programs copy with one.
                 for operation in ["file-write*", "file-link"] {
                     rule("deny", operation, "subpath", path)?;
                 }
@@ -123,6 +151,16 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
         for operation in everything {
             rule("deny", operation, "subpath", path)?;
         }
+        // Also when nothing is there yet: whoever moves a folder above away can put a link in its place.
+        pinned.extend(folders_above(path));
+        above_hidden.extend(folders_above(path));
+    }
+    for path in &plan.denied_prefixes {
+        for operation in everything {
+            rule("deny", operation, "prefix", path)?;
+        }
+        pinned.extend(folders_above(path));
+        above_hidden.extend(folders_above(path));
     }
     for path in &plan.startup {
         for operation in ["file-write*", "file-link"] {
@@ -130,7 +168,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
         }
         pinned.extend(folders_above(path));
     }
-    for path in &plan.startup_parents {
+    for path in &plan.missing_parents {
         rule("deny", "file-write-create", "literal", path)?;
     }
     // A data folder given as a link: whoever replaces the link or a folder above it decides what the next
@@ -143,8 +181,11 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
     for dir in pinned {
         rule("deny", "file-write-unlink", "literal", dir)?;
     }
+    for dir in above_hidden {
+        rule("deny", "file-clone", "literal", dir)?;
+    }
 
-    for service in DENIED_SERVICES {
+    for service in DENIED_SERVICES.iter().chain([&FENCE_MARKER]) {
         out.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
     }
     for starter in DENIED_STARTERS {
@@ -152,7 +193,12 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
             "(deny mach-lookup (global-name-prefix \"{starter}\"))\n"
         ));
     }
-    for operation in DENIED_STARTS.iter().chain(DENIED_INPUT) {
+    for path in &plan.startup {
+        let marker = kept_free_marker(path);
+        out.push_str(&format!("(deny mach-lookup (global-name \"{marker}\"))\n"));
+    }
+    let denied = [DENIED_STARTS, DENIED_MOUNTS, DENIED_INPUT];
+    for operation in denied.into_iter().flatten() {
         out.push_str(&format!("(deny {operation})\n"));
     }
     for operation in OWN_PROCESSES_ONLY {

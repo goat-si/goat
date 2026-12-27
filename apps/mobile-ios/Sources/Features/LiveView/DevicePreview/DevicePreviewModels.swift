@@ -28,9 +28,9 @@ public enum DevicePreviewKind: String, Sendable, Equatable, Hashable, Codable, C
     public var defaultName: String {
         switch self {
         case .iosPhysical: "iPhone"
-        case .iosSimulator: "iOS Simulator"
-        case .androidPhysical: "Android Device"
-        case .androidEmulator: "Android Emulator"
+        case .iosSimulator: GoatL10n.sourceText("iOS Simulator")
+        case .androidPhysical: GoatL10n.sourceText("Android Device")
+        case .androidEmulator: GoatL10n.sourceText("Android Emulator")
         }
     }
 
@@ -248,31 +248,35 @@ public enum ThreadDevicePreviews {
 // MARK: - Device tool versions (packages/client-runtime/src/state/device.ts)
 
 public enum DeviceToolVersionText {
-    public static let ownership =
-        "This environment's GOAT server chooses device tool versions for itself and its SSH hosts. Update that server to receive newer tool versions; updating only your browser or mobile app does not update a remote server."
+    public static var ownership: String {
+        GoatL10n.sourceText("This environment's GOAT server chooses device tool versions for itself and its SSH hosts. Update that server to receive newer tool versions; updating only your browser or mobile app does not update a remote server.")
+    }
 
     public static func labels(_ tools: DeviceToolVersions?) -> [String] {
-        guard let tools else { return ["Device tool versions have not been checked."] }
-        var entries: [(String, DeviceToolVersion)] = [("Device hub", tools.hub)]
+        guard let tools else { return [GoatL10n.sourceText("Device tool versions have not been checked.")] }
+        var entries: [(String, DeviceToolVersion)] = [(GoatL10n.sourceText("Device hub"), tools.hub)]
         let hasAgent = !tools.agent.requiredVersion.isEmpty || !tools.agent.installedVersions.isEmpty
             || tools.agent.runningVersion != nil
-        if hasAgent { entries.append(("Agent tools", tools.agent)) }
+        if hasAgent { entries.append((GoatL10n.sourceText("Agent tools"), tools.agent)) }
         return entries.map { name, tool in
-            let installed = tool.installedVersions.isEmpty ? "none" : tool.installedVersions.joined(separator: ", ")
-            let running = tool.runningVersion.map { $0.isEmpty ? "" : "; running \($0)" } ?? ""
-            return "\(name): installed \(installed); required \(tool.requiredVersion)\(running)."
+            let installed = tool.installedVersions.isEmpty ? GoatL10n.sourceTextInContext("versions", "none") : tool.installedVersions.joined(separator: ", ")
+            let required = tool.requiredVersion
+            guard let running = tool.runningVersion, !running.isEmpty else {
+                return GoatL10n.sourceText("\(name): installed \(installed); required \(required).")
+            }
+            return GoatL10n.sourceText("\(name): installed \(installed); required \(required); running \(running).")
         }
     }
 
     public static func policy(_ tools: DeviceToolVersions?) -> String {
-        guard let tools else { return "Versions have not been checked. Reconnect the host and check versions." }
+        guard let tools else { return GoatL10n.sourceText("Versions have not been checked. Reconnect the host and check versions.") }
         let outdated = [tools.hub, tools.agent].contains { tool in
             !tool.requiredVersion.isEmpty && !tool.installedVersions.isEmpty
                 && !tool.installedVersions.contains(tool.requiredVersion)
         }
-        return outdated
+        return GoatL10n.sourceText(outdated
             ? "Update pending. Required tools will install automatically when next used. The host needs network access; an older install is not used as a fallback."
-            : "Required tools are installed automatically when needed. Checking versions does not install or start anything."
+            : "Required tools are installed automatically when needed. Checking versions does not install or start anything.")
     }
 
     /// The "Device tool versions" alert body for the selected device's host (DevicePreviewRouteScreen.tsx).
@@ -320,9 +324,12 @@ public struct DeviceLiveAccessGate: Sendable, Equatable, Hashable {
         }
     }
 
-    public static let offMessage = "This machine does not share its phones and simulators with other devices."
-    public static let viewOnlyMessage =
-        "View only. This machine lets other devices watch its phones and simulators but not control them."
+    public static var offMessage: String {
+        GoatL10n.sourceText("This machine does not share its phones and simulators with other devices.")
+    }
+    public static var viewOnlyMessage: String {
+        GoatL10n.sourceText("View only. This machine lets other devices watch its phones and simulators but not control them.")
+    }
 }
 
 // MARK: - Input

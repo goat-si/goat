@@ -178,14 +178,15 @@ describe("Cmd+1..9 inner sidebar dispatch", () => {
     for (const click of railClicks) expect(click).not.toHaveBeenCalled();
   });
 
-  it("jumps through the Bots sidebar order (pinned bots first), not the rail order", () => {
+  it("jumps through Bot Home in its order (the main bot, the pinned ones, the list), not the rail order", () => {
     const railClicks = mountRail();
-    const rows = [bot("main", "main"), bot("reviewer"), bot("writer")];
-    const { deps, patches } = harness({ mode: "bots", botId: "main", pinned: ["writer"], railBots: ["reviewer"] }, { rows });
+    const writer = { ...bot("writer"), card: { id: "t-writer", pinnedAt: "2026-12-01T00:00:00Z" } } as ReturnType<typeof bot>;
+    const rows = [bot("main", "main"), bot("reviewer"), writer];
+    const { deps, patches } = harness({ mode: "bots", botId: "reviewer", railBots: ["reviewer"] }, { rows });
     expect(dispatchDailyShortcut(event("1", { metaKey: true, code: "Digit1" }), deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "bots", botId: "writer", panelThreadId: null });
-    expect(dispatchDailyShortcut(event("2", { metaKey: true, code: "Digit2" }), deps)).toBe(true);
     expect(patches.at(-1)).toEqual({ mode: "bots", botId: "main", panelThreadId: null });
+    expect(dispatchDailyShortcut(event("2", { metaKey: true, code: "Digit2" }), deps)).toBe(true);
+    expect(patches.at(-1)).toEqual({ mode: "bots", botId: "writer", panelThreadId: null });
     expect(dispatchDailyShortcut(event("9", { metaKey: true, code: "Digit9" }), deps)).toBe(false);
     for (const click of railClicks) expect(click).not.toHaveBeenCalled();
   });

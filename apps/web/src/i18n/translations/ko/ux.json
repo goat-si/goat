@@ -22,6 +22,7 @@
   "ux.runtime.askAnswer.dismissed": "답하지 않고 닫음",
   "ux.runtime.askAnswer.dropped": "보내지 않음",
   "ux.runtime.askAnswer.resent": "다시 보냄",
+  "ux.runtime.askAnswer.withNote": "{answer} · 참고: {note}",
   "ux.runtime.askResolved": "질문: {question} · {answer}",
   "ux.runtime.askWaiting": "질문: {question} · 대기 중",
   "ux.runtime.commandDeclined": "{command} 거절됨",

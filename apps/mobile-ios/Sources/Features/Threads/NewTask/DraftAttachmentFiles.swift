@@ -140,7 +140,7 @@ struct DraftAttachmentFiles {
         _ item: ComposerAttachmentItem,
         key: String,
         previous: [ComposerDraftRecord.Attachment],
-        onError: (String) -> Void
+        onError: (GoatL10nSourceText) -> Void
     ) -> ComposerDraftRecord.Attachment {
         let normalizedMime = DraftAttachmentMediaMIME.resolvedMimeType(
             rawMimeType: item.mimeType,

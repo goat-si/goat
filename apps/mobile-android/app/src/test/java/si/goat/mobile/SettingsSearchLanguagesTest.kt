@@ -54,6 +54,11 @@ class SettingsSearchLanguagesTest {
     }
 
     @Test
+    fun omoFindsProviderAccounts() {
+        assertTrue("SettingsProviderAccounts" in found("OmO"))
+    }
+
+    @Test
     fun wordsWithoutSpacesAreFoundInside() {
         RuntimeEnvironment.setQualifiers("+zh")
         val archive = shown("Archived threads")

@@ -7,15 +7,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::{ChatAttachmentType, ProviderCapabilities, ThreadId};
+use goat2_contracts::limits::{
+    SUBAGENT_ACTIVITY_MAX_BYTES, SUBAGENT_ACTIVITY_MAX_STEPS, SUBAGENT_STEP_TEXT_MAX_UTF16,
+    TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_TRUNCATED_MARKER,
+};
+use goat2_contracts::{
+    ChatAttachmentType, ProviderCapabilities, SubagentActivity, SubagentStep, ThreadId,
+};
 use goat2_engine_api::{
-    EngineError, EngineInput, EngineSession, Instructions, RequestAnswer,
-    SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit, SteerResult, TurnSettings,
-    TurnStartResult,
+    EngineError, EngineInput, EngineSession, Instructions, ProgramStatus, RequestAnswer,
+    RunningProgram, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit, SteerResult,
+    SubagentDetail, TurnSettings, TurnStartResult,
 };
 use goat2_engine_sdk::attachments::AttachmentResolver;
 
-use crate::seam::{Backend, Input, Settings, Sink};
+use crate::seam::{Backend, Input, Settings, Sink, utf16_prefix};
 use crate::sink::EventSink;
 
 /// The bound of one session call (the helper driver's `CALL_TIMEOUT`).
@@ -25,6 +31,8 @@ pub(crate) const WITHDRAW_MEMORY_TIMEOUT: Duration = Duration::from_secs(10);
 /// The bound of a shutdown: the backend closes its server (the owned server's group stop has
 /// its own 2 s grace), then the session reports its exit.
 pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// The bound of a forced shutdown: a killed group is gone at once, and the host waits for this.
+const FORCE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 /// The exit reason after the host stopped the session.
 pub(crate) const SHUTDOWN_REASON: &str = "OpenCode session shut down";
 
@@ -80,6 +88,93 @@ fn unsupported_attachment(inputs: &[EngineInput]) -> Option<String> {
             }
             _ => None,
         })
+}
+
+/// The most tools and the longest name a transcript step may carry (goat2-contracts
+/// `subagent_activity.rs`).
+const STEP_MAX_TOOLS: usize = 16;
+const NAME_MAX_UTF16: usize = 200;
+
+/// `raw` as the one-line name the contract takes; None when nothing is left.
+fn one_line(raw: &str) -> Option<String> {
+    let spaced: String = raw
+        .chars()
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let words: Vec<&str> = spaced.split_whitespace().collect();
+    let line = words.join(" ");
+    let name = utf16_prefix(&line, NAME_MAX_UTF16).trim_end();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// `text` within the bytes a kept tool output may take, the marker included.
+fn bounded_result(mut text: String) -> String {
+    if text.len() > TOOL_OUTPUT_BLOB_MAX_BYTES {
+        let end = TOOL_OUTPUT_BLOB_MAX_BYTES - TOOL_OUTPUT_TRUNCATED_MARKER.len();
+        text.truncate(text.floor_char_boundary(end));
+        text.push_str(TOOL_OUTPUT_TRUNCATED_MARKER);
+    }
+    text
+}
+
+/// A backend's raw transcript as the host may answer it: scrubbed, then cut to the contract's
+/// limits, the newest steps kept. In this order a cut never leaves part of a secret readable.
+fn bounded_detail(detail: SubagentDetail, scrub: &dyn Fn(&str) -> String) -> SubagentDetail {
+    let name = |raw: &str| one_line(&scrub(raw));
+    let SubagentActivity {
+        steps: raw,
+        mut truncated,
+    } = detail.activity;
+    let total = raw.len();
+    // `{"steps":[],"truncated":false}`, then each step and its comma.
+    let mut bytes = 32;
+    let mut steps = Vec::new();
+    for step in raw.into_iter().rev().take(SUBAGENT_ACTIVITY_MAX_STEPS) {
+        let text = step.text.map(|text| {
+            let text = scrub(&text);
+            if text.encode_utf16().count() <= SUBAGENT_STEP_TEXT_MAX_UTF16 {
+                return text;
+            }
+            truncated = true;
+            let marker = TOOL_OUTPUT_TRUNCATED_MARKER.encode_utf16().count();
+            let kept = utf16_prefix(&text, SUBAGENT_STEP_TEXT_MAX_UTF16 - marker);
+            format!("{kept}{TOOL_OUTPUT_TRUNCATED_MARKER}")
+        });
+        let tools: Vec<String> = step
+            .tools
+            .iter()
+            .flatten()
+            .filter_map(|tool| name(tool))
+            .take(STEP_MAX_TOOLS)
+            .collect();
+        let step = SubagentStep {
+            text,
+            tools: (!tools.is_empty()).then_some(tools),
+            model: step.model.as_deref().and_then(name),
+            ..step
+        };
+        // A step that does not serialize is over a limit this function does not know.
+        let Ok(wire) = serde_json::to_vec(&step) else {
+            continue;
+        };
+        if bytes + wire.len() + 1 > SUBAGENT_ACTIVITY_MAX_BYTES {
+            break;
+        }
+        bytes += wire.len() + 1;
+        steps.push(step);
+    }
+    truncated |= steps.len() < total;
+    steps.reverse();
+    SubagentDetail {
+        activity: SubagentActivity { steps, truncated },
+        result: detail.result.map(|result| bounded_result(scrub(&result))),
+        model: detail.model.as_deref().and_then(name),
+        duration_ms: detail.duration_ms,
+    }
 }
 
 impl NativeSession {
@@ -351,6 +446,37 @@ impl EngineSession for NativeSession {
         self.backend.process_group_id()
     }
 
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<SubagentDetail>, EngineError> {
+        let detail = self
+            .bounded(
+                CALL_TIMEOUT,
+                "the subagent read",
+                self.backend.read_subagent_detail(item_id),
+            )
+            .await?;
+        Ok(detail.map(|detail| bounded_detail(detail, &|text| self.sink.scrub(text))))
+    }
+
+    fn running_program(&self) -> Option<RunningProgram> {
+        self.backend
+            .running_program()
+            .map(|program| RunningProgram {
+                path: self.sink.scrub(&program.path),
+                version: program.version,
+            })
+    }
+
+    fn program_status(&self) -> ProgramStatus {
+        self.backend.program_status()
+    }
+
+    fn has_pending_background_work(&self) -> bool {
+        self.backend.has_pending_background_work()
+    }
+
     fn is_exited(&self) -> bool {
         self.sink.has_exited()
     }
@@ -366,6 +492,13 @@ impl EngineSession for NativeSession {
         }
         let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, self.backend.shutdown()).await;
         self.sink.exited(SHUTDOWN_REASON);
+    }
+
+    /// Never waits for a graceful shutdown under way: it cuts that one short.
+    async fn force_shutdown(&self, reason: &str) {
+        self.shut.store(true, Ordering::SeqCst);
+        let _ = tokio::time::timeout(FORCE_SHUTDOWN_TIMEOUT, self.backend.force_shutdown()).await;
+        self.sink.exited(reason);
     }
 }
 

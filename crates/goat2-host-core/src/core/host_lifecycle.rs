@@ -3,8 +3,9 @@
 use super::*;
 
 /// How long [Host::shutdown] waits for the Pen service to stop its `goat2-pen` (the supervisor's 5 s
-/// SIGTERM grace and the reap) before it aborts the task.
-const PEN_STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+/// SIGTERM grace and the reap) before it aborts the task. Runs in parallel with engine, screen,
+/// merge and preparation shutdown so worst-case host quit stays well inside desktop's 10 s timeout.
+const PEN_STOP_BUDGET: std::time::Duration = std::time::Duration::from_millis(5500);
 
 impl Host {
     /// Settle runs, wake parents, load bots (creating GOAT on first start), resume queues, start
@@ -298,7 +299,7 @@ impl Host {
 
     /// Set this host's local `MachineRef` immediately (tests).
     pub fn set_machine(&self, machine: goat2_contracts::MachineRef) {
-        let _ = self.inner.mesh.machine().set(Ok(machine));
+        self.inner.mesh.set_machine_pinned(machine);
     }
 
     /// Access this host's Pen 2 remote dispatch service.
@@ -319,10 +320,9 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        // Phase 0: instant synchronous fences so nothing new starts while subsystems tear down.
         goat2_fleet::availability::stop(&self.inner.opts.data_dir);
         crate::channels::slack_runtime::fence_bridge_starts(self);
-        self.inner.mcp.bg_processes().shutdown_all().await;
-        self.shutdown_background_waits().await;
         self.inner.providers.stop_auto_refresh();
         if let Some(task) = self
             .inner
@@ -335,25 +335,11 @@ impl Host {
         }
         self.inner.forge.project_clones().shutdown();
         self.inner.secrets.memory().shutdown();
-        self.inner.usage_ledger.shutdown_and_wait().await;
-        self.inner.forge.host().shutdown().await;
-        if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
-            let _ = phone_engine.emergency_stop_all().await;
-        }
-        self.inner.screen.devices().shutdown_all().await;
-        self.inner.screen.tab_port().shutdown().await;
         self.inner.mcp.remote_mcp().stop_tunnel();
         self.inner.mesh.remote_dispatch().shutdown();
         let _ = (self.board().flush()).inspect_err(|e| tracing::warn!(%e, "board flush failed"));
-        self.fleet_updater().child_link().shutdown().await;
         if let Some(links) = self.inner.mesh.remote_links().get() {
             links.stop_all();
-        }
-        if let Some(service) = self.inner.mesh.pen_service().get() {
-            service.stop(PEN_STOP_BUDGET).await;
-        }
-        if let Some(control_plane) = self.inner.mesh.control_plane().get() {
-            Box::pin(control_plane.shutdown()).await;
         }
         let (sessions, retiring): (Vec<_>, Vec<RetiringEngine>) = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");
@@ -389,9 +375,6 @@ impl Host {
         for task in &preparations {
             task.abort();
         }
-        for task in preparations {
-            let _ = tokio::time::timeout(ENGINE_SHUTDOWN_BUDGET, task).await;
-        }
         let mut merges: Vec<_> = self
             .inner
             .merge_tasks
@@ -399,130 +382,198 @@ impl Host {
             .expect("merge tasks")
             .drain(..)
             .collect();
-        let merge_shutdown = async {
-            let mut aborted_merges = Vec::new();
-            if tokio::time::timeout(
-                MERGE_SHUTDOWN_WAIT,
-                futures_util::future::join_all(merges.iter_mut()),
-            )
-            .await
-            .is_err()
-            {
-                let remaining: Vec<_> = merges
-                    .into_iter()
-                    .filter(|merge| !merge.is_finished())
-                    .collect();
-                tracing::warn!(
-                    count = remaining.len(),
-                    "aborting merge tasks during shutdown"
-                );
-                for merge in &remaining {
-                    merge.abort();
-                    aborted_merges.push(merge.abort_handle());
+
+        // Phase 1: run independent runtime/child teardown arms in parallel so serial budgets never
+        // stack past desktop's 10 s quit timeout. No outer timeout wrapper cancels a subsystem
+        // mid-flight before its own kill/abort runs.
+        let engine_and_prep_shutdown = async {
+            let preparations_shutdown = async {
+                if !preparations.is_empty() {
+                    let _ = tokio::time::timeout(
+                        ENGINE_SHUTDOWN_BUDGET,
+                        futures_util::future::join_all(preparations),
+                    )
+                    .await;
                 }
-            }
-            aborted_merges
-        };
-        let engine_shutdown = async {
-            // All engines at once, within one budget; a group whose shutdown did not finish in time is
-            // killed (only those: a group that ended cleanly is never signalled again).
-            let mut set = tokio::task::JoinSet::new();
-            let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
-            for (_, (_, session)) in sessions {
-                let group = session.process_group_id();
-                let task = set.spawn(async move { session.shutdown().await });
-                pending.insert(task.id(), group);
-            }
-            let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
-            while !pending.is_empty() {
-                match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
-                    Ok(Some(Ok((id, ())))) => {
-                        pending.remove(&id);
-                    }
-                    Ok(Some(Err(err))) => {
-                        pending.remove(&err.id());
-                    }
-                    Ok(None) | Err(_) => break,
-                }
-            }
-            set.abort_all();
-            // Retirements in flight end within the same budget (their own bound may run longer);
-            // those that do not are taken over below: group killed, then task aborted.
-            let mut retiring_left = Vec::new();
-            for mut engine in retiring {
-                if tokio::time::timeout_at(deadline, &mut engine.task)
-                    .await
-                    .is_err()
+            };
+            let merge_shutdown = async {
+                let mut aborted_merges = Vec::new();
+                if tokio::time::timeout(
+                    MERGE_SHUTDOWN_WAIT,
+                    futures_util::future::join_all(merges.iter_mut()),
+                )
+                .await
+                .is_err()
                 {
-                    retiring_left.push(engine);
+                    let remaining: Vec<_> = merges
+                        .into_iter()
+                        .filter(|merge| !merge.is_finished())
+                        .collect();
+                    tracing::warn!(
+                        count = remaining.len(),
+                        "aborting merge tasks during shutdown"
+                    );
+                    for merge in &remaining {
+                        merge.abort();
+                        aborted_merges.push(merge.abort_handle());
+                    }
                 }
-            }
-            // Starts admitted before the fence end within the same budget: each one shuts its engine
-            // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
-            loop {
-                let settled = self.inner.engine_lifecycle.starts_settled.notified();
-                tokio::pin!(settled);
-                settled.as_mut().enable();
-                if self
+                aborted_merges
+            };
+            let engine_shutdown = async {
+                // All engines at once, within one budget; a group whose shutdown did not finish in
+                // time is killed (only those: a group that ended cleanly is never signalled again).
+                let mut set = tokio::task::JoinSet::new();
+                let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
+                for (_, (_, session)) in sessions {
+                    let group = session.process_group_id();
+                    let task = set.spawn(async move { session.shutdown().await });
+                    pending.insert(task.id(), group);
+                }
+                let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
+                while !pending.is_empty() {
+                    match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
+                        Ok(Some(Ok((id, ())))) => {
+                            pending.remove(&id);
+                        }
+                        Ok(Some(Err(err))) => {
+                            pending.remove(&err.id());
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+                set.abort_all();
+                // Retirements in flight end within the same budget (their own bound may run
+                // longer); those that do not are taken over below: group killed, then task aborted.
+                let mut retiring_left = Vec::new();
+                for mut engine in retiring {
+                    if tokio::time::timeout_at(deadline, &mut engine.task)
+                        .await
+                        .is_err()
+                    {
+                        retiring_left.push(engine);
+                    }
+                }
+                // Starts admitted before the fence end within the same budget: each one shuts its
+                // engine down itself once it sees the fence. Whatever is left is aborted, and its
+                // group killed.
+                loop {
+                    let settled = self.inner.engine_lifecycle.starts_settled.notified();
+                    tokio::pin!(settled);
+                    settled.as_mut().enable();
+                    if self
+                        .inner
+                        .engine_lifecycle
+                        .starting
+                        .lock()
+                        .expect("starting")
+                        .is_empty()
+                    {
+                        break;
+                    }
+                    if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                        break;
+                    }
+                }
+                let stuck: Vec<StartInFlight> = self
                     .inner
                     .engine_lifecycle
                     .starting
                     .lock()
                     .expect("starting")
-                    .is_empty()
-                {
-                    break;
+                    .drain()
+                    .map(|(_, start)| start)
+                    .collect();
+                (pending, stuck, retiring_left)
+            };
+            let (aborted_merges, (pending, stuck, retiring_left), ()) =
+                tokio::join!(merge_shutdown, engine_shutdown, preparations_shutdown);
+            // Kill stuck engine groups immediately at <= ENGINE_SHUTDOWN_BUDGET without waiting
+            // for slower parallel arms (such as Pen's 5 s SIGTERM grace).
+            let mut groups: Vec<i32> = pending.into_values().flatten().collect();
+            let mut aborted: Vec<tokio::task::AbortHandle> = aborted_merges;
+            for start in stuck {
+                if let Some(task) = start.task {
+                    task.abort();
+                    aborted.push(task);
                 }
-                if tokio::time::timeout_at(deadline, settled).await.is_err() {
-                    break;
+                groups.extend(start.group);
+            }
+            for engine in retiring_left {
+                // The withdrawal it may still wait on fails with the host's stop, not the engine's.
+                if let Some(host_stopped) = &engine.host_stopped {
+                    host_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
+                if let Some(group) = engine.group {
+                    kill_engine_group(group);
+                }
+                engine.task.abort();
+                aborted.push(engine.task.abort_handle());
             }
-            let stuck: Vec<StartInFlight> = self
-                .inner
-                .engine_lifecycle
-                .starting
-                .lock()
-                .expect("starting")
-                .drain()
-                .map(|(_, start)| start)
-                .collect();
-            (pending, stuck, retiring_left)
-        };
-        let (aborted_merges, (pending, stuck, retiring_left)) =
-            tokio::join!(merge_shutdown, engine_shutdown);
-        self.outbound_webhooks().shutdown().await;
-        let mut groups: Vec<i32> = pending.into_values().flatten().collect();
-        // Aborted starts are waited on below too: a start task holds a Host clone.
-        let mut aborted: Vec<tokio::task::AbortHandle> = aborted_merges;
-        for start in stuck {
-            if let Some(task) = start.task {
-                task.abort();
-                aborted.push(task);
-            }
-            groups.extend(start.group);
-        }
-        for engine in retiring_left {
-            // The withdrawal it may still wait on fails with the host's stop, not the engine's.
-            if let Some(host_stopped) = &engine.host_stopped {
-                host_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-            if let Some(group) = engine.group {
+            for group in groups {
                 kill_engine_group(group);
             }
-            engine.task.abort();
-            aborted.push(engine.task.abort_handle());
-        }
-        for group in groups {
-            kill_engine_group(group);
-        }
-        self.engine_groups_changed();
+            self.engine_groups_changed();
+            aborted
+        };
+
+        let screen_shutdown = async {
+            // Reap all `goat2-screen-cell` children before tearing down tab/device backends.
+            self.inner.screen.supervisor().shutdown().await;
+            let phone_stop = async {
+                if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
+                    let _ = phone_engine.emergency_stop_all().await;
+                }
+            };
+            tokio::join!(
+                phone_stop,
+                self.inner.screen.devices().shutdown_all(),
+                self.inner.screen.tab_port().shutdown(),
+            );
+        };
+
+        let mesh_shutdown = async {
+            let fleet_updater = self.fleet_updater();
+            let child_link_stop = async {
+                fleet_updater.child_link().shutdown().await;
+            };
+            let pen_stop = async {
+                if let Some(service) = self.inner.mesh.pen_service().get() {
+                    service.stop(PEN_STOP_BUDGET).await;
+                }
+            };
+            let control_plane_stop = async {
+                if let Some(control_plane) = self.inner.mesh.control_plane().get() {
+                    Box::pin(control_plane.shutdown()).await;
+                }
+            };
+            tokio::join!(child_link_stop, pen_stop, control_plane_stop);
+        };
+
+        let aux_shutdown = async {
+            tokio::join!(
+                self.inner.mcp.bg_processes().shutdown_all(),
+                self.shutdown_background_waits(),
+                self.inner.usage_ledger.shutdown_and_wait(),
+                self.inner.forge.host().shutdown(),
+            );
+        };
+
+        let (mut aborted, (), (), ()) = tokio::join!(
+            engine_and_prep_shutdown,
+            screen_shutdown,
+            mesh_shutdown,
+            aux_shutdown,
+        );
+
+        // Phase 2: abort tracked host tasks and wait briefly for them to drop their Host clones.
         self.inner.files.archive_teardown().shutdown();
         let tasks = self.inner.tasks.lock().expect("tasks").drain();
         for task in &tasks {
             task.abort();
         }
         aborted.extend(tasks);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(1);
         while aborted.iter().any(|task| !task.is_finished()) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -536,28 +587,33 @@ impl Host {
         if unfinished > 0 {
             tracing::warn!(
                 unfinished,
-                "shutdown: aborted tasks still running after 2 s; the store may stay locked"
+                "shutdown: aborted tasks still running after 1 s; the store may stay locked"
             );
         }
         self.inner.actors.lock().expect("actors").clear();
-        // No session reports any more, and the background save was stopped with the tasks.
-        self.inner.providers.save_session_catalogs().await;
-        // The search backfill holds the store one thread at a time; stop and join it so it never
-        // keeps the store (and its lock) past this host.
-        if let Some(index) = self.search_index().cloned() {
-            let _ = tokio::task::spawn_blocking(move || index.stop_backfill()).await;
-        }
-        // End-of-run checkpoint seals run on their own tasks (git captures, refs, index files):
-        // they get a bounded wait, the rest are stopped and awaited, all while this host still
-        // holds its store, so none of them touches a work tree, ref or index the next host owns
-        // (goat2_win_store_write_gate R1 P1).
-        self.inner.forge.checkpoints().shutdown().await;
-        // Bot attention events and read marks reach the disk once runs have ended (events a
-        // run's end makes are included), off the async workers.
-        let host = self.clone();
-        let _ = tokio::task::spawn_blocking(move || crate::bot::shutdown(&host)).await;
-        self.shutdown_bot_channels().await;
-        crate::channels::slack_runtime::shutdown(self).await;
+
+        // Phase 3: run post-engine persistence, checkpoint seals and channel teardowns in parallel
+        // while this host still holds the store lock.
+        let search_stop = async {
+            if let Some(index) = self.search_index().cloned() {
+                let _ = tokio::task::spawn_blocking(move || index.stop_backfill()).await;
+            }
+        };
+        let bot_stop = async {
+            let host = self.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::bot::shutdown(&host)).await;
+        };
+        tokio::join!(
+            self.inner.providers.save_session_catalogs(),
+            search_stop,
+            self.inner.forge.checkpoints().shutdown(),
+            bot_stop,
+            self.outbound_webhooks().shutdown(),
+            self.shutdown_bot_channels(),
+            crate::channels::slack_runtime::shutdown(self),
+        );
+
+        // Phase 4: stop store background compaction, flush, and wait briefly for Host Arc release.
         let store = self.inner.store.clone();
         // The store's own workers (thread compaction) stop first, so none of them keeps the store
         // (and its lock) past this host; a running compaction finishes, queued ones are dropped.
@@ -567,7 +623,7 @@ impl Host {
         })
         .await;
         self.inner.card_forward.stop();
-        let release = Instant::now() + Duration::from_secs(2);
+        let release = Instant::now() + Duration::from_secs(1);
         while std::sync::Arc::strong_count(&self.inner) > 1 && Instant::now() < release {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }

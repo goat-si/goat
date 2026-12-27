@@ -28,9 +28,9 @@ internal object ThreadBranchRequests {
             .forEach { (edit, value) -> waiting.putIfAbsent(edit, value.substringAfter(' ')) }
     }
 
-    /** Names one edit: another text, turn or file plan is another request. */
-    fun key(threadKey: String, runId: String, text: String, restore: ThreadBranchRestore?): String {
-        val parts = listOf(threadKey, runId, text, restore?.checkpointTurn?.toString().orEmpty(), restore?.planHash.orEmpty())
+    /** Names one edit: another message, text, turn or file plan is another request. */
+    fun key(threadKey: String, runId: String, text: String, restore: ThreadBranchRestore?, inputId: String? = null): String {
+        val parts = listOf(threadKey, runId, text, restore?.checkpointTurn?.toString().orEmpty(), restore?.planHash.orEmpty()) + listOfNotNull(inputId)
         val digest = MessageDigest.getInstance("SHA-256").digest(parts.joinToString("\u0000").toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }

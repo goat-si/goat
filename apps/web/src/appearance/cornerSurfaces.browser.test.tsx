@@ -9,7 +9,6 @@ import { afterEach, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
-import { ConnectHub } from "../bot-home/ConnectHub.tsx";
 import ChatMarkdown from "../components/ChatMarkdown.tsx";
 import { Checkbox } from "../components/ui/checkbox.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -89,22 +88,18 @@ async function expectCorners(host: HTMLElement, surfaces: Readonly<Record<string
   }
 }
 
-it("moves the bot sidebar's pinned bots, rows, search and Computers and Channels box", async () => {
+it("moves the bot sidebar's shelf, rows and search", async () => {
   const bot = (botId: string, name: string, role: BotRowData["role"] = "member"): BotRowData =>
     ({ botId, threadId: null, name, purpose: "", face: null, role, state: "idle", line: "Ready", updatedAt: null, card: null });
-  const hub = (
-    <ConnectHub computers={{ kind: "ready", online: 2, total: 3 }} slack={{ kind: "offline" }} onOpenComputers={noop} onOpenChannels={noop} />
-  );
   const host = await mount(
-    <BotSidebar rows={[bot("main", "GOAT", "main"), bot("scout", "Scout"), bot("ops", "Ops")]} ui={{ ...DEFAULT_UI, mode: "bots", botId: "scout", pinned: ["main"] }}
-      setUi={noop} connection="open" onNewBot={noop} onOpenPalette={noop} connectHub={hub} />,
+    <BotSidebar rows={[bot("main", "GOAT", "main"), bot("scout", "Scout"), bot("ops", "Ops")]} ui={{ ...DEFAULT_UI, mode: "bots", botId: "scout" }}
+      setUi={noop} connection="open" onNewBot={noop} onOpenPalette={noop} onOpenRoom={noop} owner={null} />,
   );
   await expectCorners(host, {
     '[data-tile="main"]': ROW,
     '[data-bot-row][aria-current]': ROW,
     "[data-bot-row]:not([aria-current])": ROW,
-    "[data-connect-hub] .bh-card": CARD,
-    ".bh-header-search": MARK,
+    ".bh-search": ROW,
   });
 });
 

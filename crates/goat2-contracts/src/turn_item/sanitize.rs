@@ -249,6 +249,11 @@ pub fn sanitize_screen_run_meta(
         .as_ref()
         .and_then(|n| n.as_u64())
         .map(serde_json::Number::from);
+    let waited_ms = meta
+        .waited_ms
+        .as_ref()
+        .and_then(|n| n.as_u64())
+        .map(serde_json::Number::from);
     let steps = meta.steps.as_ref().and_then(|list| {
         let kept: Vec<String> = list
             .iter()
@@ -368,6 +373,7 @@ pub fn sanitize_screen_run_meta(
         action,
         action_count,
         duration_ms,
+        waited_ms,
         steps,
         targets,
         error_code,
@@ -379,6 +385,7 @@ pub fn sanitize_screen_run_meta(
         && clean.action.is_none()
         && clean.action_count.is_none()
         && clean.duration_ms.is_none()
+        && clean.waited_ms.is_none()
         && clean.steps.is_none()
         && clean.targets.is_none()
         && clean.error_code.is_none()

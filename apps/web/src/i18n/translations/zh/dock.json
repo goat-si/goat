@@ -1,10 +1,13 @@
 {
   "dock.approval.dismiss": "忽略",
   "dock.approval.header": "审批",
+  "dock.approval.incomplete": "此内容可能不完整。完整显示请求后才能批准。",
+  "dock.approval.loadWhole": "加载完整请求",
   "dock.approval.option.accept": "批准",
   "dock.approval.option.acceptForSession": "本次会话始终允许",
   "dock.approval.option.cancel": "取消",
   "dock.approval.option.decline": "拒绝",
+  "dock.approval.useButton": "请使用卡片上的按钮批准此请求。",
   "dock.decision.header": "决策",
   "dock.decision.headerProfile": "决策 · {profile}",
   "dock.decision.recommended": "{consequence}（推荐）",

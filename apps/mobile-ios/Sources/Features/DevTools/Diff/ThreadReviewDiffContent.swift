@@ -413,7 +413,7 @@ private struct ReviewDiffFileSection: View {
             Text(title)
                 .font(GoatTokens.Typography.sectionTitle)
                 .foregroundStyle(palette.foreground.color)
-            Text(message)
+            Text(ThreadReviewHunkL10n.displayedError(message, locale: effectiveLocale))
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -426,7 +426,7 @@ private struct ReviewDiffFileSection: View {
         let shown = ReviewDiffWindow.shown(entries.count, limit: rowLimit, wrapped: wrapped)
         return LazyVStack(alignment: .leading, spacing: 0) {
             if let contextError {
-                Text(contextError)
+                Text(ThreadReviewHunkL10n.displayedError(contextError, locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.danger.color)
                     .padding(12)
@@ -559,12 +559,7 @@ private struct ReviewDiffFileSection: View {
     }
 
     private func copyDiffText(_ value: String, targetID: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = value
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #endif
+        _ = GoatSecurePasteboard.copy(value, sensitivity: .auto())
         GoatHaptics.shared.trigger(.selectionTick)
         copiedTargetID = targetID
         copyResetTask?.cancel()

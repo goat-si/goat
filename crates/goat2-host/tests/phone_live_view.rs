@@ -109,6 +109,7 @@ impl BrowserLiveFramePort for FakeBrowserLivePort {
                     return TabSend::Answered(ScreenTabOutcome::Refused {
                         reason: ScreenTabRefusalReason::RedactionRefused,
                         receipt: None,
+                        diagnostic: None,
                     });
                 }
                 let jpeg_b64 = base64::engine::general_purpose::STANDARD

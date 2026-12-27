@@ -5,6 +5,9 @@ public struct ThreadBackgroundWorkRouteScreen: View {
     @State private var model: ThreadBackgroundWorkViewModel
     private let navigator: GoatNavigator
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public init(ref: GoatThreadRef, client: any GoatCoreClientProtocol, navigator: GoatNavigator) {
         _model = State(initialValue: ThreadBackgroundWorkViewModel(environmentID: ref.environmentId, threadID: ref.threadId, client: client))
@@ -13,14 +16,14 @@ public struct ThreadBackgroundWorkRouteScreen: View {
 
     public var body: some View {
         content.background(palette.sheet.color)
-            .navigationTitle("Background work")
+            .navigationTitle(GoatL10n.sourceText("Background work", locale: effectiveLocale))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: closePlacement) {
                     Button { navigator.goBack() } label: { Image(systemName: "xmark") }
-                        .tint(palette.foreground.color).accessibilityLabel("Close background work")
+                        .tint(palette.foreground.color).accessibilityLabel(GoatL10n.sourceText("Close background work", locale: effectiveLocale))
                 }
             }
             .task(id: model.retryID) { await model.listen() }
@@ -40,12 +43,12 @@ public struct ThreadBackgroundWorkRouteScreen: View {
         case .loading: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             VStack(spacing: 12) {
-                Text("Could not load background work").font(.headline)
+                Text(GoatL10n.sourceText("Could not load background work", locale: effectiveLocale)).font(.headline)
                 Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                Button("Retry") { model.prepareRetry() }
+                Button(GoatL10n.sourceText("Retry", locale: effectiveLocale)) { model.prepareRetry() }
             }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         case .empty:
-            Text("Nothing running in the background.").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            Text(GoatL10n.sourceText("Nothing running in the background.", locale: effectiveLocale)).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 24)
         case .loaded:
             ScrollView {
@@ -65,7 +68,7 @@ public struct ThreadBackgroundWorkRouteScreen: View {
                                 navigator.goBack()
                                 navigator.navigate(route)
                             } label: { rowContent(row, opens: true) }
-                                .buttonStyle(.plain).accessibilityLabel("Open subagent \(row.item.label)")
+                                .buttonStyle(.plain).accessibilityLabel(GoatL10n.sourceText("Open subagent \(row.item.label)", locale: effectiveLocale))
                         } else {
                             // RN `<View accessible>`: one VoiceOver stop for the row's label and kind (:194-195).
                             rowContent(row, opens: false).accessibilityElement(children: .combine)
@@ -82,7 +85,7 @@ public struct ThreadBackgroundWorkRouteScreen: View {
             Image(systemName: row.symbol).font(.system(size: 15)).foregroundStyle(palette.foregroundMuted.color)
             VStack(alignment: .leading) {
                 Text(row.item.label).font(.subheadline.weight(.medium)).foregroundStyle(palette.foreground.color)
-                Text(row.kindLabel).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                Text(row.localizedKindLabel(locale: effectiveLocale)).font(.caption).foregroundStyle(palette.foregroundMuted.color)
             }
             Spacer()
             if opens { Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(palette.foregroundMuted.color) }

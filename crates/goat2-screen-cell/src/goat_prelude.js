@@ -360,7 +360,16 @@ const __goatSend = async (
   return reply.v;
 };
 
+const __goatAssertCodeMode = (api) => {
+  try {
+    __goatRequireCodeMode(api);
+  } catch (raw) {
+    throw __goatError(raw);
+  }
+};
+
 const __goatCallImpl = async (path, args, callLine, boundScope) => {
+  __goatAssertCodeMode('goat.call');
   const validPath = __goatValidatePath(path);
   const argsJson = __goatSerializeArgs(args, 'goat.call arguments');
   __goatCheckTaskWaitMode(validPath, argsJson);
@@ -368,6 +377,7 @@ const __goatCallImpl = async (path, args, callLine, boundScope) => {
 };
 
 const __goatDescribeImpl = async (queryOrArgs, callLine, boundScope) => {
+  __goatAssertCodeMode('goat.describe');
   let argsJson;
   if (queryOrArgs === undefined) {
     argsJson = '[{}]';
@@ -391,6 +401,7 @@ const __goatDescribeImpl = async (queryOrArgs, callLine, boundScope) => {
 };
 
 const __goatParallelImpl = async (calls, callLine, boundScope) => {
+  __goatAssertCodeMode('goat.parallel');
   if (!Array.isArray(calls)) {
     throw __goatInvalid('goat.parallel expects an array of call specifications.');
   }
@@ -489,6 +500,7 @@ const __goatParallelImpl = async (calls, callLine, boundScope) => {
 };
 
 const __goatTaskImpl = async (args, callLine, boundScope) => {
+  __goatAssertCodeMode('goat.task');
   if (!__goatIsPlainObject(args)) {
     throw __goatInvalid('goat.task expects a plain object.');
   }
@@ -522,6 +534,7 @@ const __goatValidateKvKey = (key) => {
 };
 
 const __goatStoreImpl = async (key, value, callLine, boundScope) => {
+  __goatAssertCodeMode('goat.store');
   __goatValidateKvKey(key);
   if (value === undefined) {
     throw __goatInvalid(
@@ -554,6 +567,7 @@ const __goatStoreImpl = async (key, value, callLine, boundScope) => {
 };
 
 const __goatLoadImpl = async (key, callLine, boundScope) => {
+  __goatAssertCodeMode('goat.load');
   __goatValidateKvKey(key);
   const reply = await __goatSend(
     'goat.load',
@@ -569,6 +583,7 @@ const __goatLoadImpl = async (key, callLine, boundScope) => {
 };
 
 const __goatDeleteImpl = async (key, callLine, boundScope) => {
+  __goatAssertCodeMode('goat.delete');
   __goatValidateKvKey(key);
   const reply = await __goatSend(
     'goat.delete',

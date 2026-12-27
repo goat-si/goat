@@ -138,8 +138,8 @@ struct SettingsMemoryFileEditorSheet: View {
     @Bindable var model: SettingsMemoryFileEditorModel
     let onFinish: () -> Void
 
-    private func pair(_ en: String, _ ko: String) -> String {
-        SettingsL10n.pair(en: en, ko: ko, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    private func pair(_ en: GoatL10nSourceText, _ ko: String) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     var body: some View {

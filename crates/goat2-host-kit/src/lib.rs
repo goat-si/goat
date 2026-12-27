@@ -33,6 +33,9 @@ pub mod fenced_files;
 pub mod fenced_start;
 pub mod fleet_routing;
 pub mod genui_sanitize;
+// A folder in which GOAT changes or removes whatever an agent named.
+#[cfg(unix)]
+pub mod held_tree;
 // Proof receipts, repeated-call and markup guards, terminal usage failures, the restart note.
 pub mod harness;
 pub mod heap;

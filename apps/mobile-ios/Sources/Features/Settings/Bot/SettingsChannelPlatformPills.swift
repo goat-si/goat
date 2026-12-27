@@ -32,10 +32,10 @@ struct SettingsChannelPlatformPills: View {
     }
 
     private func pill(_ option: Option, selected: Bool) -> some View {
-        Button(option.label) { select(option.platform) }
+        Button(t(option.label)) { select(option.platform) }
             .buttonStyle(SettingsChannelPillStyle(selected: selected, palette: palette))
             .fixedSize()
-        .accessibilityLabel(option.label)
+        .accessibilityLabel(t(option.label))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

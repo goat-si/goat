@@ -169,6 +169,24 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             cleanup(&remote_stage_dir).await;
             return state.fail(SshHostPrepareStage::Transfer, msg);
         }
+        // It was sent from a file that agents on this machine could change.
+        if goat2_engine_api::vault_fence::active().is_some() {
+            let expected = goat2_host_kit::delta_ota::encode_sha256_hex(
+                &<sha2::Sha256 as sha2::Digest>::digest(script_source.as_bytes()).into(),
+            );
+            let is_same = is_uploaded_as(
+                transport,
+                platform,
+                &validated,
+                &remote_script_path,
+                &expected,
+                config.command_timeout,
+            );
+            if let Err(msg) = is_same.await {
+                cleanup(&remote_stage_dir).await;
+                return state.fail(SshHostPrepareStage::Verify, msg);
+            }
+        }
 
         let staged_artifact = if let Some(ref artifact) = validated.artifact {
             let remote_name = platform.artifact_name(artifact.kind);
@@ -190,56 +208,17 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             }
 
             // Stage 4: Verify remote SHA-256 against local expected digest
-            let verify_out = match platform.sha256_command(&remote_artifact_path) {
-                Ok(verify_cmd) => {
-                    exec_on(
-                        transport,
-                        &validated.host,
-                        &verify_cmd,
-                        config.command_timeout,
-                        validated.join_code.as_deref(),
-                    )
-                    .await
-                }
-                Err(msg) => Err(SshTransportError::Io(msg)),
-            };
-            let verify_out = match verify_out {
-                Ok(out) => out,
-                Err(err) => {
-                    cleanup(&remote_stage_dir).await;
-                    return state.fail(
-                        SshHostPrepareStage::Verify,
-                        format!("remote SHA-256 verification failed: {err}"),
-                    );
-                }
-            };
-            if verify_out.exit_code != 0 {
+            let is_same = is_uploaded_as(
+                transport,
+                platform,
+                &validated,
+                &remote_artifact_path,
+                &artifact.sha256,
+                config.command_timeout,
+            );
+            if let Err(msg) = is_same.await {
                 cleanup(&remote_stage_dir).await;
-                return state.fail(
-                    SshHostPrepareStage::Verify,
-                    format_exec_failure(
-                        "remote SHA-256 computation",
-                        &verify_out,
-                        validated.join_code.as_deref(),
-                    ),
-                );
-            }
-            let remote_sha = match parse_remote_sha256(&verify_out.stdout) {
-                Ok(hash) => hash,
-                Err(msg) => {
-                    cleanup(&remote_stage_dir).await;
-                    return state.fail(SshHostPrepareStage::Verify, msg);
-                }
-            };
-            if remote_sha != artifact.sha256 {
-                cleanup(&remote_stage_dir).await;
-                return state.fail(
-                    SshHostPrepareStage::Verify,
-                    format!(
-                        "remote SHA-256 mismatch: expected {}, got {remote_sha}",
-                        artifact.sha256
-                    ),
-                );
+                return state.fail(SshHostPrepareStage::Verify, msg);
             }
 
             Some((artifact.kind, remote_artifact_path, artifact.sha256.clone()))

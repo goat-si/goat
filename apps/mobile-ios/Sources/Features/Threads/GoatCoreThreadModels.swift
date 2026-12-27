@@ -344,6 +344,10 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     var sentRowID: String?
     /// The thread the host recorded as this input's sender. The message text never supplies it.
     public var senderThreadID: String?
+    /// The host's own ID of this message, read from its log line. A quote names the message by it. Nil when the line has none.
+    public internal(set) var hostMessageID: String?
+    /// The message a person quoted with this one.
+    public internal(set) var quote: GoatQuotedMessage?
 
     public init(
         id: String,
@@ -421,6 +425,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         copy.clientRequestID = clientRequestID
         copy.sentRowID = sentRowID
         copy.senderThreadID = senderThreadID
+        copy.hostMessageID = hostMessageID
+        copy.quote = quote
         return copy
     }
 

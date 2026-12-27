@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.core.ffi.QuotedMessage
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -56,7 +57,6 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.selection.LocalMessageQuote
 import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
-import si.goat.mobile.features.threads.LocalAiReportOpener
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -135,7 +135,8 @@ internal fun GoatBotProseRow(
     entryId: String? = null,
     fold: GoatBotReplyFold? = null,
     canQuote: Boolean = false,
-    onQuote: ((String) -> Unit)? = null,
+    /** Quotes the message, or the words selected in it. */
+    onQuote: ((String?) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     failureDetail: String? = null,
@@ -144,44 +145,16 @@ internal fun GoatBotProseRow(
     hasFooter: Boolean = true,
 ) {
     val colors = GoatTheme.colors
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    var selectTextOpen by remember(entryId, text) { mutableStateOf(false) }
-    val openReport = LocalAiReportOpener.current
-    val messageActions = remember(text, isStreaming, canQuote, onQuote) {
-        GoatBotMessageActionsResolver.actionsForBotMessage(
-            text = text,
-            isStreaming = isStreaming,
-            canQuote = canQuote && onQuote != null,
-        )
-    }
-    val performAction: (GoatBotMessageActionKind) -> Unit = { action ->
-        when (action) {
-            GoatBotMessageActionKind.COPY -> {
-                if (copyBotMessageToClipboard(context, if (failureDetail == null) text else "$text\n\n$failureDetail")) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onCopyFeedback?.invoke(GoatBotMessageActionsCopy.COPIED)
-                } else {
-                    onActionError?.invoke(GoatBotMessageActionsCopy.COPY_FAILED)
-                }
-            }
-            GoatBotMessageActionKind.SELECT_TEXT -> selectTextOpen = true
-            GoatBotMessageActionKind.SHARE -> {
-                if (!shareBotMessage(context, text)) {
-                    onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
-                }
-            }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(GoatBotMessageActionsResolver.quoteExcerpt(InlineMarkScanner.strip(text)))
-            GoatBotMessageActionKind.REPORT -> openReport()
-            else -> Unit
-        }
-    }
-    if (selectTextOpen) {
-        GoatBotSelectTextSheet(
-            text = text,
-            onDismiss = { selectTextOpen = false },
-        )
-    }
+    val (messageActions, performAction) = rememberGoatBotReplyActions(
+        text = text,
+        entryId = entryId,
+        failureDetail = failureDetail,
+        isStreaming = isStreaming,
+        canQuote = canQuote,
+        onQuote = onQuote,
+        onCopyFeedback = onCopyFeedback,
+        onActionError = onActionError,
+    )
     val spokenActions = messageActions.map { it to stringResource(it.label) }
     val quote = onQuote.takeIf { canQuote && !isStreaming }
     val showsTime = !isStreaming &&
@@ -319,7 +292,9 @@ internal fun GoatBotUserBubble(
     onEdit: (() -> Unit)? = null,
     onDiscard: (() -> Unit)? = null,
     canQuote: Boolean = false,
-    onQuote: ((String) -> Unit)? = null,
+    /** Quotes the message, or the words selected in it. */
+    onQuote: ((String?) -> Unit)? = null,
+    onOpenQuote: ((QuotedMessage) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
 ) {
@@ -354,7 +329,7 @@ internal fun GoatBotUserBubble(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(GoatBotMessageActionsResolver.quoteExcerpt(InlineMarkScanner.strip(shownText)))
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(null)
             GoatBotMessageActionKind.RETRY -> onRetry?.invoke()
             GoatBotMessageActionKind.EDIT -> onEdit?.invoke()
             GoatBotMessageActionKind.CANCEL_QUEUED,
@@ -380,15 +355,13 @@ internal fun GoatBotUserBubble(
             if (entry.attachments.isNotEmpty()) {
                 GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
-            if (shownText.isNotBlank()) {
+            val bubble = Modifier.widthIn(max = bubbleMaxWidth).clip(RoundedCornerShape(18.dp)).background(colors.groupedCard, RoundedCornerShape(18.dp))
+            if (shownText.isNotBlank() || entry.quote != null) GoatBotQuotedBubble(entry.quote, bubble, onOpenQuote) { textModifier ->
                 val spokenActions = messageActions.map { it to stringResource(it.label) }
-                GoatBotUserBubbleText(
+                if (shownText.isNotBlank()) GoatBotUserBubbleText(
                     text = entry.text,
                     plainText = shownText,
-                    modifier = Modifier
-                        .widthIn(max = bubbleMaxWidth)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.groupedCard, RoundedCornerShape(18.dp)),
+                    modifier = textModifier,
                     menuActions = spokenActions.map { (act, name) ->
                         CustomAccessibilityAction(name) {
                             performAction(act)
@@ -616,45 +589,4 @@ internal fun GoatBotEventRow(text: String) {
             .fillMaxWidth()
             .padding(vertical = 8.dp),
     )
-}
-
-@Composable
-fun GoatBotArtifactRow(
-    title: String,
-    version: Int?,
-    /** Opens the artifact; null leaves the row inert (its viewer is not registered). */
-    onClick: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .semantics { contentDescription = if (onClick != null) "Open artifact " + title else title }
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Description,
-            contentDescription = null,
-            tint = colors.foreground,
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.foreground,
-            )
-            if (version != null) {
-                Text(
-                    text = "Version " + version,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
-            }
-        }
-    }
 }

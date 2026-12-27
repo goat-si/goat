@@ -306,6 +306,69 @@ async fn lost_begin_after_committed_intent_resumes_without_new_request() {
     shutdown(&network, [a, b, c]).await;
 }
 
+/// New voters are named and applied, but one of them does not answer the Hub's handshake, so the
+/// change stays open. The Hub's owner must be able to renew its lease meanwhile: without it every
+/// message to its bots is refused until that computer answers.
+#[tokio::test]
+async fn an_open_voter_change_does_not_stop_the_owners_lease() {
+    use crate::state::HubCommand;
+    let data = tempfile::tempdir().unwrap();
+    let dirs = ["A", "B", "C"].map(|name| ControlDir::open(&data.path().join(name)).unwrap());
+    let network = Arc::new(Network::default());
+    let [a, b, c] = fleet(&network, &dirs).await;
+    retry(async || b.record_entry_format().await).await;
+    retry(async || c.record_entry_format().await).await;
+    for command in [
+        Command::SetHome {
+            machine: "A".into(),
+        },
+        Command::PoolMainClaim {
+            machine: "A".into(),
+            node: 1,
+            bot_id: "goat".into(),
+        },
+        HubCommand::Initialize {
+            owner: "A".into(),
+            node: 1,
+            roster: BTreeMap::from([("A/goat".into(), "goat".into())]),
+        }
+        .into(),
+    ] {
+        a.propose(command).await.unwrap();
+    }
+    let renew = async || {
+        a.propose(Command::PoolBrainAcquire {
+            machine: "A".into(),
+            node: 1,
+            ttl_ms: 120_000,
+            wall_ms: a.now_ms(),
+            waited_ms: 0,
+        })
+        .await
+    };
+    let granted = |answer: Response| match answer {
+        Response::PoolBrain {
+            granted: true,
+            lease,
+        } => lease.fence,
+        other => panic!("not granted: {other:?}"),
+    };
+    let fence = granted(renew().await.unwrap().1);
+
+    let pending = a.auto_begin_voters([1, 2, 3].into()).await.unwrap();
+    assert!(pending.is_some(), "the change waits for acknowledgments");
+    assert!(a.auto_has_pending_voters().await);
+    let renewed = renew().await.expect("lease renewal during the change");
+    assert_eq!(granted(renewed.1), fence);
+    assert!(a.check_brain_fence("A", fence, 5_000).await.unwrap().live);
+
+    // Both halves of the change must still agree: with B and C gone nothing is confirmed.
+    network.disconnect(2);
+    network.disconnect(3);
+    assert!(a.check_brain_fence("A", fence, 5_000).await.is_err());
+    shutdown(&network, [a, b, c]).await;
+}
+
 #[tokio::test]
 async fn prepared_replacement_keeps_former_voter_and_other_learner() {
     use crate::state::{HubCommand, HubTransfer};

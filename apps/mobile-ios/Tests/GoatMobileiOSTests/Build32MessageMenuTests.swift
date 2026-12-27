@@ -31,7 +31,9 @@ extension Build32InlineSelectionTests {
         thread.vm.draftText = "내 답"
         let view = try XCTUnwrap(text(holding: "brown fox", in: thread.screen.window))
         try quote(range(of: "brown fox", in: view), in: view)
-        XCTAssertEqual(thread.vm.draftText, "> brown fox\n\n내 답")
+        XCTAssertEqual(thread.vm.composerQuote?.selectedText, "brown fox")
+        XCTAssertEqual(thread.vm.composerQuote?.excerpt, "brown fox")
+        XCTAssertEqual(thread.vm.draftText, "내 답")
     }
 
     /// A whole message is cut to an excerpt. Words that were selected are not.
@@ -41,10 +43,11 @@ extension Build32InlineSelectionTests {
         let (model, screen) = try await botChat([GoatBotChatRow(id: "reply", kind: .bot, text: "Start " + long, createdAt: start)])
         let view = try XCTUnwrap(text(holding: "Start", in: screen.window))
         try quote(range(of: long, in: view), in: view)
-        XCTAssertEqual(model.composerText, "> " + long + "\n\n")
-        model.composerText = ""
+        XCTAssertEqual(model.composerQuote?.selectedText, long)
+        XCTAssertEqual(model.composerText, "")
         try quote(NSRange(location: 3, length: 0), in: view)
-        XCTAssertTrue(model.composerText.hasSuffix("…\n\n"), "nothing selected quotes an excerpt of the message")
+        XCTAssertNil(model.composerQuote?.selectedText)
+        XCTAssertEqual(model.composerQuote?.excerpt.hasSuffix("…"), true, "nothing selected quotes an excerpt of the message")
     }
 
     func testOnlyMessagesThatCanBeQuotedOfferIt() async throws {
@@ -155,12 +158,13 @@ extension Build32InlineSelectionTests {
         XCTAssertFalse(menu("one") == menu("one", in: there))
         XCTAssertFalse(menu(nil) == menu(nil), "without a key it is always made again")
 
-        func quote(_ message: String, _ chat: NSObject) -> MessageSelectionQuote {
-            MessageSelectionQuote(title: "Quote reply", message: message, chat: ObjectIdentifier(chat)) { _, _ in }
+        func quote(_ message: String, _ chat: NSObject, of id: String = "m") -> MessageSelectionQuote {
+            MessageSelectionQuote(title: "Quote reply", messageID: id, message: message, chat: ObjectIdentifier(chat)) { _, _ in }
         }
         XCTAssertEqual(quote("one", here), quote("one", here))
         XCTAssertNotEqual(quote("one", here), quote("two", here))
         XCTAssertNotEqual(quote("one", here), quote("one", there))
+        XCTAssertNotEqual(quote("one", here), quote("one", here, of: "n"), "the quote names its message")
     }
 
     func testEveryBotMessageHasItsMenuInEveryState() async throws {

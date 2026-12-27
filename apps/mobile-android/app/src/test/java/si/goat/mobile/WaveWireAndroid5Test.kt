@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.features.threads.RequestAnswer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -341,7 +343,7 @@ class WaveWireAndroid5Test {
         )
         val approval = LiveRequestWire.approval("thr-1", "req-1", ProviderApprovalDecision.ACCEPT_FOR_SESSION)
         assertEquals("acceptForSession", approval.getString("outcome"))
-        val answers = LiveRequestWire.answers("thr-1", "req-2", mapOf("q1" to listOf("yes")))
+        val answers = LiveRequestWire.answer("thr-1", "req-2", RequestAnswer.ByQuestion(mapOf("q1" to InboxQuestionAnswer.Single("yes"))))
         assertEquals("answered", answers.getString("outcome"))
         val dismiss = LiveRequestWire.dismiss("thr-1", "req-3")
         assertEquals("cancel", dismiss.getString("outcome"))

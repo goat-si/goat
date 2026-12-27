@@ -1,6 +1,7 @@
 {
   "cua.approvalDock.allowOnce": "今回のみ許可",
   "cua.approvalDock.alwaysAllow": "常に許可",
+  "cua.approvalDock.appDetail": "GOAT がこの会話で {app} の読み取りと操作を求めています。今回のみ許可はこの実行だけ、常に許可は取り消すまで有効です。",
   "cua.approvalDock.bringToFrontSubcopy": "エージェントが続行できるよう、ウィンドウを前面に表示します",
   "cua.approvalDock.deny": "拒否",
   "cua.approvalDock.foregroundSubcopy": "操作中にウィンドウを前面に出し、カーソルを動かすことがあります",

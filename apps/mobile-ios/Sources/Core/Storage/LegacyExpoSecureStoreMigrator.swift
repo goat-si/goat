@@ -4,7 +4,10 @@ import Foundation
 /// subsequent cold launches skip redundant Keychain/SQLite scans (Cat 1 P0).
 /// Contains zero secrets, node IDs, or key names.
 public struct CutoverCompletionSentinel: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 1
+    /// v2: ensures already-cutover v1 installs run one post-VULN-7 pass to upgrade both native
+    /// and lingering legacy Expo Keychain items in-place to `*ThisDeviceOnly` before re-arming
+    /// the zero-scan fast path.
+    public static let currentSchemaVersion = 2
 
     public let schemaVersion: Int
     public let hadLegacyData: Bool
@@ -119,18 +122,18 @@ public struct KeychainCutoverReport: Sendable, Equatable {
 
     public var summaryText: String {
         if !protectedDataReady {
-            return "Waiting for iPhone unlock before reading Keychain items."
+            return GoatL10n.sourceText("Waiting for iPhone unlock before reading Keychain items.")
         }
         if !postponedKeys.isEmpty {
-            return "Postponed \(postponedKeys.count) Keychain item(s) until device unlock."
+            return GoatL10n.sourceText("Postponed \(postponedKeys.count) Keychain item(s) until device unlock.")
         }
         if migratedKeys.isEmpty && preservedExistingNativeKeys.isEmpty {
-            return "No legacy Expo Keychain items found (clean native state)."
+            return GoatL10n.sourceText("No legacy Expo Keychain items found (clean native state).")
         }
         if migratedKeys.isEmpty {
-            return "Verified \(preservedExistingNativeKeys.count) existing native Keychain item(s)."
+            return GoatL10n.sourceText("Verified \(preservedExistingNativeKeys.count) existing native Keychain item(s).")
         }
-        return "Migrated \(migratedKeys.count) Keychain item(s) to native storage."
+        return GoatL10n.sourceText("Migrated \(migratedKeys.count) Keychain item(s) to native storage.")
     }
 }
 

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Korean for the live call, looked up by its English words (the React Native app's own translations where it has them).
 /// The call's states keep speaking English and the views translate what they draw.
 struct LiveVoiceL10n {
     private let locale: Locale
@@ -14,16 +13,25 @@ struct LiveVoiceL10n {
     func callAsFunction(_ english: String) -> String {
         if english == LiveVoiceErrorCause.connectionUnsupported.userMessage { return BotL10n.callNeedsOtherProvider(locale) }
         if english == Self.cannotCallYet { return BotL10n.cannotCallYet(locale) }
-        if Self.catalogWords.contains(english) { return GoatL10n.string(forKey: "source:" + english, defaultValue: english, locale: locale) }
-        return isKorean ? Self.words[english] ?? english : english
+        guard Self.words[english] != nil || Self.catalogWords.contains(english) else { return english }
+        if isKorean, let korean = Self.words[english] { return korean }
+        return GoatL10n.string(forKey: "source:" + english, defaultValue: english, locale: locale)
     }
 
     /// Stands in for "Call interrupted" when a call could not start at all.
     static let cannotCallYet = BotL10n.cannotCallYet(Locale(identifier: "en"))
 
-    func callEnded(after elapsed: String) -> String { isKorean ? "통화 종료 · \(elapsed)" : "Call ended · \(elapsed)" }
-    func replyAbout(_ subject: String) -> String { isKorean ? "‘\(subject)’에 답장 입력" : "Type a reply about \(subject)" }
-    func orb(_ state: String) -> String { isKorean ? "라이브 음성, \(self(state))" : "Live Voice \(state.lowercased())" }
+    func callEnded(after elapsed: String) -> String {
+        GoatL10n.sourceText("Call ended · \(elapsed)", ko: "통화 종료 · \(elapsed)", locale: locale)
+    }
+    func replyAbout(_ subject: String) -> String {
+        GoatL10n.sourceText("Type a reply about \(subject)", ko: "‘\(subject)’에 답장 입력", locale: locale)
+    }
+    func orb(_ state: String) -> String {
+        let translated = self(state)
+        let spokenState = GoatSupportedLocale.resolve(from: locale) == .en ? state.lowercased() : translated
+        return GoatL10n.sourceText("Live Voice \(spokenState)", ko: "라이브 음성, \(translated)", locale: locale)
+    }
 
     /// Words that the string catalog has in every language.
     private static let catalogWords: Set<String> = ["Silence replies", "Speak replies", "Replies silenced"]

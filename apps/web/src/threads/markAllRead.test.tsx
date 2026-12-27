@@ -214,6 +214,7 @@ describe("Mark all read", { timeout: 120_000 }, () => {
     const counted = await markAllRead();
     await until(() => transport.reads.length === THREADS);
     await settle();
+    store.flush();
     expect(transport.reads).toHaveLength(THREADS);
     expect(Object.keys(store.get().readPositions ?? {})).toHaveLength(THREADS);
     expect(new Set(transport.reads.map((read) => read.threadId)).size).toBe(THREADS);
@@ -226,6 +227,7 @@ describe("Mark all read", { timeout: 120_000 }, () => {
     const counted = await markAllRead();
     await until(() => transport.batches.length === 4);
     await settle();
+    store.flush();
     expect(transport.batches.map(({ entries }) => entries.length)).toEqual([500, 500, 500, 500]);
     expect(new Set(transport.batches.flatMap(({ entries }) => entries.map(({ threadId }) => threadId))).size).toBe(THREADS);
     expect(transport.reads).toHaveLength(0);
@@ -234,7 +236,7 @@ describe("Mark all read", { timeout: 120_000 }, () => {
   });
 
   it("writes once and draws the list a few times while the host sends every card again as read", async () => {
-    const { transport, client } = await mountThreads(range(THREADS, (i) => unreadCard("again-" + i)));
+    const { transport, client, store } = await mountThreads(range(THREADS, (i) => unreadCard("again-" + i)));
     transport.refreshed = (read) => unreadCard(read.threadId, { unread: false });
     const counted = await markAllRead();
     const unread = () => Object.values(client.getSnapshot().state.cards).filter((card) => card.unread === true).length;
@@ -242,6 +244,7 @@ describe("Mark all read", { timeout: 120_000 }, () => {
     expect(unread()).toBe(0);
     // Longer than the 100 ms the sidebar may hold cards back.
     for (let i = 0; i < 10; i++) await settle();
+    store.flush();
     expect(counted().writes).toEqual([UI_KEY]);
     // The sidebar draws streaming cards at most every 100 ms: a handful of passes, whatever the number of threads.
     expect(counted().list).toBeLessThan(10);
@@ -254,22 +257,24 @@ describe("Mark all read", { timeout: 120_000 }, () => {
     const counted = await markAllRead();
     await until(() => transport.reads.length === THREADS);
     await settle();
+    store.flush();
     expect(transport.reads).toHaveLength(THREADS);
     expect(store.get().readPositions?.[threadKey("r-0", machine)]).toMatchObject({ seq: 5 });
     expect(transport.reads.every((read) => (read as { machine?: { nodeId: string } }).machine?.nodeId === "air")).toBe(true);
     expect(counted()).toEqual(ONCE);
   });
 
-  it("brings back only the threads the host refused, with one more write and pass", async () => {
+  it("brings back only the threads the host refused, with at most one debounced write and two list passes", async () => {
     const { transport, store, priority } = await mountThreads(range(40, (i) => unreadCard("refused-" + i)));
     const refused = new Set(["refused-3", "refused-17", "refused-39"]);
     transport.verdict = (read) => !refused.has(read.threadId);
     const counted = await markAllRead();
     await until(() => Object.keys(store.get().readPositions ?? {}).length === 37);
+    store.flush();
     const positions = store.get().readPositions ?? {};
     expect(Object.keys(positions)).toHaveLength(37);
     for (const id of refused) expect(positions[id]).toBeUndefined();
-    expect(counted()).toEqual({ writes: [UI_KEY, UI_KEY], list: 2, partition: 2 });
+    expect(counted()).toEqual({ writes: [UI_KEY], list: 2, partition: 2 });
     expect(priority()).toMatch(/\b3\b/);
   });
 
@@ -302,9 +307,10 @@ describe("Mark all read", { timeout: 120_000 }, () => {
   });
 
   it("Clear read takes the same one update", async () => {
-    const { transport } = await mountThreads(range(40, (i) => unreadCard("clear-" + i)));
+    const { transport, store } = await mountThreads(range(40, (i) => unreadCard("clear-" + i)));
     const counted = await press(host!.querySelector<HTMLButtonElement>("[data-testid=sidebar-priority-header] [aria-label='Clear read threads']")!);
     await settle();
+    store.flush();
     expect(transport.reads).toHaveLength(40);
     expect(counted()).toEqual(ONCE);
   });

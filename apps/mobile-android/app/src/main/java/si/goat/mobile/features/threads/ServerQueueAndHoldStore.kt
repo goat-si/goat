@@ -10,6 +10,9 @@ import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
+import si.goat.mobile.core.rpc.LoggedQuotes
+import si.goat.mobile.core.rpc.QuotedReplies
+import si.goat.mobile.core.rpc.QuotedWords
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadHeldInputPreview
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
@@ -417,10 +420,15 @@ internal object ServerQueueAndHoldStore {
                     val idx = queued.indexOfFirst { it.id == inputId }
                     if (idx >= 0) {
                         val existing = queued[idx]
-                        val newText = line.optNonNull("text").takeIf { line.has("text") && !line.isNull("text") } ?: existing.text
+                        // An edit changes the words. The computer keeps a quote that has a field of its own.
+                        val words = if (!line.has("text") || line.isNull("text")) QuotedWords(existing.text, existing.quote) else {
+                            QuotedReplies.read(line.optNonNull("text"), existing.attachments.isNotEmpty(), existing.quote?.takeUnless { it.isWrittenInText })
+                        }
                         val newMode = line.optNonNull("mode").takeIf { it.isNotEmpty() }
                         val updatedItem = existing.copy(
-                            text = newText,
+                            text = words.body,
+                            // A message changed into a command keeps its quote for the next change. Its row does not draw it.
+                            quote = words.quote ?: existing.quote?.takeUnless { it.isWrittenInText },
                             intent = newMode?.let(::mapWireIntent) ?: existing.intent,
                         )
                         queued[idx] = updatedItem
@@ -528,11 +536,18 @@ internal object ServerQueueAndHoldStore {
 
     private fun queuedItem(input: JSONObject, id: String, scopedThreadId: String): OutboxMessageItem {
         val byPerson = LiveGoatCoreClientItemParser.isHumanInputAccepted(input)
+        val attachments = ThreadRequestWireParser.parseMessageAttachments(input)
+        val text = input.optNonNull("text")
+        val words = if (byPerson) QuotedReplies.read(text, attachments.isNotEmpty(), QuotedReplies.of(input)) else QuotedWords(text, null)
+        // The log line of this message can be on a page that is not loaded.
+        words.quote?.takeUnless { it.isWrittenInText }?.let { LoggedQuotes.note(id, it) }
         return OutboxMessageItem(
             id = id,
             threadId = scopedThreadId,
-            text = input.optNonNull("text"),
-            attachments = ThreadRequestWireParser.parseMessageAttachments(input),
+            text = words.body,
+            quote = words.quote,
+            hostMessageId = id,
+            attachments = attachments,
             status = OutboxStatus.QUEUED,
             intent = mapWireIntent(input.optNonNull("mode")),
             isInternalDelivery = !byPerson,

@@ -232,7 +232,7 @@ extension LiveGoatCoreClient {
         } catch let err as LiveStructuredRPCError where err.reason == "not_found" || err.reason == "missing" || err.reason == "deleted_on_disk" {
             return SettingsProjectFileResult(status: .missing, relativePath: "goat.json")
         } catch {
-            let lower = error.localizedDescription.lowercased()
+            let lower = error.englishDescription.lowercased()
             if lower.contains("not found")
                 || lower.contains("enoent")
                 || lower.contains("missing")
@@ -311,7 +311,7 @@ extension LiveGoatCoreClient {
             }
         }
         for key in keysToClear where draftStore.draft(for: key) != nil {
-            draftStore.setDraft("", attachments: [], for: key)
+            draftStore.setDraft("", attachments: [], quote: .some(nil), for: key)
         }
         draftStore.flushIfPending()
     }

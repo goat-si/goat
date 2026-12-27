@@ -3,8 +3,6 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.LocalOverscrollConfiguration
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -22,7 +20,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -31,7 +28,9 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.watchChatTouches
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.features.bots.work.BotChatApprovalCodec
 import si.goat.mobile.features.bots.work.ChatApprovalWord
 import si.goat.mobile.features.richcontent.selection.MessageSelectionFocus
@@ -40,8 +39,9 @@ import si.goat.mobile.features.richcontent.selection.keepWordsUnderFinger
 private val BottomPullDistance = 72.dp
 
 /**
- * Drops the keyboard on a tap or a drag over the messages. It watches the finger before the rows do and takes nothing, so
- * links, buttons and long presses work as before. Leaving the field commits a Hangul syllable that is still open.
+ * Drops the keyboard on a tap or a drag over the messages ([watchChatTouches]). It watches the finger after the rows and
+ * takes nothing, so links, buttons and long presses work as before, and a tap that a control in the feed takes (an inline
+ * answer, a button) leaves the focus where it is: the answer keeps a Korean syllable that is still being composed.
  *
  * Selected words have the focus themselves and end when they lose it. So a finger that goes on after a long press, which selects more
  * words, and a scroll with words selected leave the focus alone. A tap ends the selection. See also [keepWordsUnderFinger].
@@ -49,16 +49,10 @@ private val BottomPullDistance = 72.dp
 internal fun Modifier.dismissKeyboardOnTouch(): Modifier = composed {
     val focusManager by rememberUpdatedState(LocalFocusManager.current)
     pointerInput(Unit) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            while (true) {
-                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                val moved = (change.position - down.position).getDistance() > viewConfiguration.touchSlop
-                val tapped = !change.pressed && change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
-                if (tapped || moved && !MessageSelectionFocus.isHeld) focusManager.clearFocus()
-                if (moved || !change.pressed) break
-            }
-        }
+        watchChatTouches(
+            onTap = { focusManager.clearFocus() },
+            onDrag = { if (!MessageSelectionFocus.isHeld) focusManager.clearFocus() },
+        )
     }.keepWordsUnderFinger()
 }
 
@@ -148,10 +142,19 @@ internal fun declineApprovalWithDraft(viewModel: ThreadViewModel, controller: Th
         viewModel.showFeedback(filesNotice)
         return true
     }
-    val decline = { controller.declineWithFeedback(feedback) {
+    val quote = draft.quote
+    // Feedback has no field for a quote.
+    val decline = { controller.declineWithFeedback(QuotedReplies.written(quote, feedback)) {
         if (viewModel.uiState.value.draftText.trim() == feedback) viewModel.updateDraftText("")
+        if (quote != null && viewModel.uiState.value.quote == quote) viewModel.setQuote(null)
     } }
-    val word = BotChatApprovalCodec.classify(feedback)?.takeIf { approval.canOperateThread && approval.presentation.confirmsRequests } ?: return decline()
+    val typed = BotChatApprovalCodec.classify(feedback)?.takeIf { approval.canOperateThread && approval.presentation.confirmsRequests }
+    if (quote != null && typed == ChatApprovalWord.ACCEPT) {
+        // The "yes" answers the quoted words, which need not be about this request.
+        viewModel.showApprovalNeedsTap()
+        return true
+    }
+    val word = typed?.takeIf { quote == null } ?: return decline()
     if (approval.respondingRequestId != null) return true
     val requestId = approval.approval.requestId
     val isStillOpen = { controller.uiState.value.let { it.approval?.requestId == requestId && !it.approvalClosed && it.respondingRequestId == null } }

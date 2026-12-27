@@ -82,6 +82,16 @@ pub struct ParsedShellCard {
     pub is_running: bool,
     pub needs_you: bool,
     pub is_archived: bool,
+    /// Pre-extracted pinned flag (`pinned: true` or non-empty/positive `pinnedAt`) so downstream
+    /// v3 indexing never re-parses `json_blob`.
+    #[serde(default)]
+    pub is_pinned: bool,
+    /// Pre-extracted parent thread ID (`parentThreadId` > `parent` > `launchedBy` > `forkedFrom`).
+    #[serde(default)]
+    pub parent_thread_id: Option<String>,
+    /// Pre-extracted canonical launcher key for child-thread rollups and indexing.
+    #[serde(default)]
+    pub launcher_key: Option<String>,
 }
 
 /// Multipart `inbox` snapshot metadata (`C5-20`).

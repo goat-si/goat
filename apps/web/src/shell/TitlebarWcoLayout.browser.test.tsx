@@ -223,6 +223,13 @@ describe("Titlebar & WCO topbar layout across Windows, Linux, macOS, and Web", (
     await vi.waitFor(() => expect(host.querySelector("[data-shared-topbar]")).not.toBeNull());
     const botToggle = host.querySelector<HTMLElement>('[data-sidebar="trigger"]')!;
     expect(Math.round(botToggle.getBoundingClientRect().left)).toBe(94);
+    const bar = host.querySelector<HTMLElement>("[data-shared-topbar]")!;
+    expect(getComputedStyle(bar).getPropertyValue("-webkit-app-region")).toBe("drag");
+    await vi.waitFor(() => {
+      const tile = host.querySelector<HTMLElement>("[data-bot-roster] [data-tile]")!;
+      expect(tile.getBoundingClientRect().top).toBeGreaterThan(bar.getBoundingClientRect().bottom);
+      expect(getComputedStyle(tile).getPropertyValue("-webkit-app-region")).not.toBe("drag");
+    });
     const topRight = host.querySelector<HTMLElement>("[data-top-right]")!;
     expect(parseFloat(getComputedStyle(topRight).paddingRight)).toBe(20);
   });

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.artifacts.artifactIcon
@@ -143,7 +144,8 @@ internal fun rememberRichMarkdownInlineContent(
                 for (label in threadChipLabels) {
                     val chip = decodeReferenceChip(label)
                     val kind = chip.artifactKind?.let(::kindLabelResOrNull)?.let(appContext::getString)
-                    val title = if (chip.label.length > 28) chip.label.take(27) + "\u2026" else chip.label
+                    val name = if (chip.artifactKind != null && chip.label.isBlank()) appContext.getString(R.string.artifacts_default_title) else chip.label
+                    val title = if (name.length > 28) name.take(27) + "\u2026" else name
                     val clipped = listOfNotNull(title, kind, chip.version?.let { "v$it" }).joinToString(" \u00b7 ")
                     // The room the chip takes, so the words after it follow directly. One wider than a line clips its label.
                     val labelPx = checkNotNull(chipMeasurer).measure(clipped, chipStyle, maxLines = 1).size.width

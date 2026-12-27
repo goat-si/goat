@@ -17,6 +17,7 @@ pub fn system_tool_for(program: &str, windows: bool, system_dir: &Path) -> Strin
         "powershell.exe" | "powershell" => &["WindowsPowerShell", "v1.0", "powershell.exe"],
         "schtasks.exe" | "schtasks" => &["schtasks.exe"],
         "curl.exe" | "curl" => &["curl.exe"],
+        "tar.exe" | "tar" => &["tar.exe"],
         _ => return program.to_owned(),
     };
     let mut path = system_dir.to_path_buf();
@@ -182,11 +183,13 @@ mod tests {
             system_tool_for("CURL.EXE", true, sys),
             joined(&["curl.exe"])
         );
+        assert_eq!(system_tool_for("tar", true, sys), joined(&["tar.exe"]));
+        assert_eq!(system_tool_for("TAR.EXE", true, sys), joined(&["tar.exe"]));
         assert_eq!(
             system_tool_for("goat2-host.exe", true, sys),
             "goat2-host.exe"
         );
-        for program in ["powershell.exe", "schtasks.exe", "curl"] {
+        for program in ["powershell.exe", "schtasks.exe", "curl", "tar"] {
             assert_eq!(system_tool_for(program, false, sys), program);
         }
         if !cfg!(windows) {

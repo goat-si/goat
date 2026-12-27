@@ -63,12 +63,14 @@ function makeHost(remoteSecrets: boolean) {
         queueMicrotask(() => emit({ type: "fleet", subId: frame.subId, snapshot: FLEET }));
         return;
       }
+      if (frame.type === "list_secrets" && !machine) reply(reqId, { secrets: [] });
       if (machine?.nodeId !== MAC_B.nodeId) return;
       if (frame.type === "list_secrets") reply(reqId, { secrets: macB });
     },
   };
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-  return { client, transport, sent };
+  const setState = (state: ConnectionState) => { Object.assign(transport, { state }); for (const cb of [...stateCbs]) cb(state); };
+  return { client, transport, sent, setState };
 }
 
 const mounted: Array<() => Promise<void>> = [];
@@ -118,6 +120,33 @@ describe("Settings > Security & System on another machine", () => {
     const direct = await client.command({ type: "list_secrets", machine: MAC_B } as never);
     expect(direct.ok).toBe(false);
     expect(direct.error?.reason).toBe("remote_outdated");
+  });
+
+  it.each([["this machine", MAC_A.nodeId], ["Mac B", MAC_B.nodeId]])("a short drop leaves the New secret form of %s and its value alone", async (_name, machineId) => {
+    const { client, transport, setState } = makeHost(true);
+    const container = await mount(client, transport, "secrets", machineId);
+    const press = (label: string) => act(async () => { [...container.querySelectorAll("button")].find((b) => b.textContent === label)?.click(); });
+    await vi.waitFor(async () => { await press("Add secret"); expect(container.querySelector('input[name="secretName"]')).not.toBeNull(); });
+    const type = (selector: string, value: string) => act(async () => {
+      const input = container.querySelector<HTMLInputElement>(selector)!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type('input[name="secretName"]', "DEPLOY_KEY");
+    const value = () => container.querySelector<HTMLInputElement>('input[type="password"]');
+    await type('input[type="password"]', "s3cret");
+    const before = value();
+    await act(async () => { setState("closed"); await flush(); });
+    expect(value()).toBe(before);
+    await act(async () => { setState("open"); await flush(); });
+    expect(value()).toBe(before);
+    expect(value()?.value).toBe("s3cret");
+    // Leaving closes the form: its name comes back with it, the value never does.
+    await press("Close");
+    expect(value()).toBeNull();
+    await press("Add secret");
+    expect(container.querySelector<HTMLInputElement>('input[name="secretName"]')?.value).toBe("DEPLOY_KEY");
+    expect(value()?.value).toBe("");
   });
 
   it("shows this app's missing browser sandbox on this machine's page, never on Mac B's", async () => {

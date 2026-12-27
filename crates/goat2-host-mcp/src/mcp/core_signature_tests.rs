@@ -93,6 +93,7 @@ fn plan_mode_blocks_every_non_read_listed_path_except_explicit_allowlist() {
     const EXPLICIT_NON_READ_ALLOWLIST: &[&str] = &[
         "code.run",
         "request.ask",
+        "handoff.withdraw",
         "decision.escalate",
         "origin.report",
         "thread.report_result",

@@ -2,6 +2,7 @@
 //! contract: refused when the page shows a secret or embeds a frame from another origin).
 
 use super::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
+use super::ops::Screening;
 use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
 use super::tab::{DEFAULT_VIEWPORT, OpError, TabHandle};
 use serde_json::{Map, Value, json};
@@ -42,10 +43,11 @@ pub(crate) fn media_params(emulation: Option<&State>) -> Value {
 /// The checked emulate request: Ok(None) for a reset, Ok(Some(state)) for a change.
 pub(crate) fn parse_emulation(raw: Option<&Value>) -> Result<Option<State>, ()> {
     let obj = raw.and_then(Value::as_object).ok_or(())?;
-    const ALLOWED: [&str; 6] = [
+    const ALLOWED: [&str; 7] = [
         "viewport",
         "colorScheme",
         "reducedMotion",
+        "javaScriptEnabled",
         "offline",
         "latencyMs",
         "reset",
@@ -110,6 +112,9 @@ pub(crate) fn parse_emulation(raw: Option<&Value>) -> Result<Option<State>, ()> 
             .ok_or(())?;
         out.insert("reducedMotion".into(), json!(s));
     }
+    if let Some(b) = obj.get("javaScriptEnabled") {
+        out.insert("javaScriptEnabled".into(), json!(b.as_bool().ok_or(())?));
+    }
     if let Some(b) = obj.get("offline") {
         out.insert("offline".into(), json!(b.as_bool().ok_or(())?));
     }
@@ -158,6 +163,13 @@ pub(crate) fn emulation_steps(
     {
         steps.push(("Emulation.setEmulatedMedia", media_params(Some(after))));
     }
+    let disabled = |s: &State| s.get("javaScriptEnabled") == Some(&Value::Bool(false));
+    if disabled(before) != disabled(after) {
+        steps.push((
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value":disabled(after)}),
+        ));
+    }
     let offline = |s: &State| s.get("offline") == Some(&json!(true));
     let latency = |s: &State| s.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
     if offline(before) != offline(after) || latency(before) != latency(after) {
@@ -191,16 +203,23 @@ async fn emulate(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         return refused("expired");
     }
     // Recorded before sending, so a later reset clears whatever part of the plan landed.
-    handle.with_tab(|t| t.emulation = next.clone());
+    // Keep the previous state until a reset or script re-enable actually lands.
+    if let Some(mut pending) = next.clone() {
+        if previous.as_ref().and_then(|s| s.get("javaScriptEnabled")) == Some(&Value::Bool(false)) {
+            pending.insert("javaScriptEnabled".into(), Value::Bool(false));
+        }
+        handle.with_tab(|t| t.emulation = Some(pending));
+    }
     for (index, (method, params)) in steps.into_iter().enumerate() {
         if handle.cdp(method, params).await.is_err() {
-            return if index == 0 {
+            return if index == 0 && method != "Emulation.setScriptExecutionDisabled" {
                 refused("unavailable")
             } else {
                 lost_channel()
             };
         }
     }
+    handle.with_tab(|t| t.emulation = next.clone());
     dispatched_ok(
         &handle.request_id,
         Some(json!({"emulation": next.map(Value::Object).unwrap_or(json!({}))})),
@@ -318,64 +337,47 @@ async fn restore_media(handle: &TabHandle) -> Result<(), OpError> {
         .map_err(OpError::from)
 }
 
-/// With the page frozen: checks everything that can print (DOM text and attributes of every root,
-/// closed shadow roots and same-process frames included, form values, and the generated content of
-/// every pseudo-element under print media) for secrets, prints, and refuses on any DOM mutation.
-async fn checked_print(
-    handle: &TabHandle,
-    options: &Map<String, Value>,
-    width: f64,
-    height: f64,
-) -> Value {
-    let origin_before = handle
-        .with_tab(|t| t.url.clone())
-        .and_then(|u| url::Url::parse(&u).ok())
-        .map(|u| u.origin());
-    let Ok(tree) = handle.cdp("Page.getFrameTree", json!({})).await else {
-        return refused("unavailable");
-    };
-    if has_foreign_frame(&tree["frameTree"]) {
-        return refused("redaction_refused");
-    }
-    if handle
+/// Shows the page as it prints; [restore_media] ends it.
+async fn emulate_print(handle: &TabHandle) -> bool {
+    handle
         .cdp("Emulation.setEmulatedMedia", json!({"media": "print"}))
         .await
-        .is_err()
-        || handle.cdp("DOM.enable", json!({})).await.is_err()
-    {
-        return refused("redaction_refused");
-    }
-    // The print media applies at the next style recalculation: force it before reading pseudo-elements.
-    if handle.call_world(FORCE_LAYOUT_FN, &[]).await != Ok(Value::Bool(true)) {
-        return refused("redaction_refused");
-    }
+        .is_ok()
+        && handle.cdp("DOM.enable", json!({})).await.is_ok()
+        // The print media applies at the next style recalculation: force it before reading pseudo-elements.
+        && handle.call_world(FORCE_LAYOUT_FN, &[]).await == Ok(Value::Bool(true))
+}
+
+/// Refuses unless everything that can print holds no secret: DOM text and attributes of every root, closed shadow roots
+/// and same-process frames included, form values, and the generated content of every pseudo-element under print media.
+async fn check_printed_text(handle: &TabHandle) -> Result<(), Value> {
     let Ok(Value::Object(page_text)) = handle
         .call_world(PRINT_TEXT_FN, &[json!(PRINT_TEXT_LIMIT)])
         .await
     else {
         // Too large or unreadable: it cannot be checked, so it is not printed.
-        return refused("redaction_refused");
+        return Err(refused("redaction_refused"));
     };
     let (Some(page_printed), Some(page_attrs)) = (
         page_text.get("text").and_then(Value::as_str),
         page_text.get("attrs").and_then(Value::as_str),
     ) else {
-        return refused("redaction_refused");
+        return Err(refused("redaction_refused"));
     };
     let Ok(root) = super::pierce::document(handle).await else {
-        return refused("redaction_refused");
+        return Err(refused("redaction_refused"));
     };
     let Some((dom_text, dom_attrs, pseudos)) =
         super::pierce::strings_and_pseudos(&root, PRINT_TEXT_LIMIT)
     else {
-        return refused("redaction_refused");
+        return Err(refused("redaction_refused"));
     };
     let mut generated = String::new();
     if !super::pierce::generated_content(handle, &pseudos, &mut generated).await {
-        return refused("redaction_refused");
+        return Err(refused("redaction_refused"));
     }
     let Some(known) = super::ops::known_secrets(handle).await else {
-        return refused("unavailable");
+        return Err(refused("unavailable"));
     };
     let known = PrintSecrets::new(known);
     // Each stream on its own (printed text in document order, attribute text, generated content),
@@ -397,7 +399,39 @@ async fn checked_print(
         &all,
     ];
     if streams.iter().any(|stream| holds_secret(stream, &known)) {
+        return Err(refused("redaction_refused"));
+    }
+    Ok(())
+}
+
+/// With the page frozen: checks what the person's setting screens, prints, and refuses on any DOM mutation.
+async fn checked_print(
+    handle: &TabHandle,
+    options: &Map<String, Value>,
+    width: f64,
+    height: f64,
+) -> Value {
+    let origin_before = handle
+        .with_tab(|t| t.url.clone())
+        .and_then(|u| url::Url::parse(&u).ok())
+        .map(|u| u.origin());
+    let Ok(tree) = handle.cdp("Page.getFrameTree", json!({})).await else {
+        return refused("unavailable");
+    };
+    // First, so that a secret only the print shows counts for the screening too.
+    if !emulate_print(handle).await {
         return refused("redaction_refused");
+    }
+    let screening = Screening::of(handle).await;
+    if screening == Screening::Refused
+        || (screening != Screening::Off && has_foreign_frame(&tree["frameTree"]))
+    {
+        return refused("redaction_refused");
+    }
+    if screening == Screening::Full
+        && let Err(refusal) = check_printed_text(handle).await
+    {
+        return refusal;
     }
     if Instant::now() >= handle.deadline {
         return refused("expired");
@@ -421,7 +455,9 @@ async fn checked_print(
     let Ok(printed) = printed else {
         return refused("unavailable");
     };
-    if mutations != Ok(json!(0)) {
+    if (screening != Screening::Off && mutations != Ok(json!(0)))
+        || Screening::of(handle).await != screening
+    {
         return refused("redaction_refused");
     }
     let Some(data) = printed["data"].as_str() else {

@@ -50,6 +50,8 @@ function withoutAdaptation(source: string): string {
   s = cut(s, 'import { TurnThreadCardsRow } from "./TurnThreadCards";\nimport { TurnArtifactCardsRow } from "./TurnArtifactCards";\n', 'import { TurnThreadCardsRow } from "./TurnThreadCards";\n');
   s = cut(s, '                row.kind === "thread-cards" ||\n                row.kind === "artifact-cards" ||\n', '                row.kind === "thread-cards" ||\n');
   s = cut(s, '      {row.kind === "artifact-cards" ? <TurnArtifactCardsRow row={row} /> : null}\n', "");
+  // Consecutive unresolved failed tool calls coalesce into one row with a ×N count badge.
+  s = cut(s, "              displayLabel={row.displayLabel}\n              repeatCount={row.repeatCount}\n", "              displayLabel={row.displayLabel}\n");
   s = cut(s, "// Scroll position changes independently of the timeline rows and their contexts.\nfunction createMinimapPositionStore() {\n  let snapshot: { data: unknown; index: number | null; atEnd: boolean } = { data: null, index: null, atEnd: false };\n  const listeners = new Set<() => void>();\n  return {\n    getSnapshot: () => snapshot,\n    subscribe: (listener: () => void) => {\n      listeners.add(listener);\n      return () => { listeners.delete(listener); };\n    },\n    publish: (data: unknown, index: number | null, atEnd: boolean) => {\n      if (snapshot.data === data && snapshot.index === index && snapshot.atEnd === atEnd) return;\n      snapshot = { data, index, atEnd };\n      for (const listener of listeners) listener();\n    },\n  };\n}\n\n", "");
   s = cut(s, "  const minimapPosition = useMemo(() => createMinimapPositionStore(), [listIdentityKey]);", "  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);\n  const [minimapAtEnd, setMinimapAtEnd] = useState(false);");
   s = cut(s, "    // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.\n    minimapPosition.publish(\n      rows,\n      nextCurrentIndex,\n      viewport !== undefined &&\n        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,\n    );", "    setMinimapCurrentIndex((current) =>\n      current === nextCurrentIndex ? current : nextCurrentIndex,\n    );\n    // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.\n    setMinimapAtEnd(\n      viewport !== undefined &&\n        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,\n    );");
@@ -409,6 +411,11 @@ function withoutAdaptation(source: string): string {
     "  const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);\n",
   );
   s = cut(s, "    threadRef: citationThreadRef,\n    panelThreadRef,\n", "    threadRef: citationThreadRef,\n");
+  // Quoted replies: a click on a sent message's quote scrolls to the quoted message (quote/revealMessage.ts).
+  s = cut(s, 'import { revealMessage } from "../../quote/revealMessage.ts";\n', "");
+  s = cut(s, "  type AssistantCitation,\n  type QuotedMessageView,\n", "  type AssistantCitation,\n");
+  s = cut(s, "  const stableRevealMessage = useStableCallback((quote: QuotedMessageView) =>\n    revealMessage({ rows, quote, threadId: citationThreadRef?.threadId, list: listRef.current, container: timelineViewportElement, onNavigate: navigateTimeline, viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET }));\n", "");
+  s = cut(s, "    onRevealMessage: stableRevealMessage,\n", "");
   // Wave 1 frontend-layer cleanup: openPullRequestLink moved from L2-kit (src/lib) to web:shell (src/forge).
   s = cut(
     s,

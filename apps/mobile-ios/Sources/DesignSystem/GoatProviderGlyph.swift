@@ -779,7 +779,7 @@ public enum GoatProviderKind: String, CaseIterable, Sendable, Equatable, Hashabl
         case .omo: return "OmO"
         case .mhc: return "mhc"
         case .devin: return "Devin"
-        case .generic: return "Provider"
+        case .generic: return GoatL10n.sourceText("Provider")
         }
     }
 

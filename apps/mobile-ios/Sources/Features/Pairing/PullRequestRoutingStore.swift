@@ -79,7 +79,7 @@ public final class DevicePullRequestRoutingStore: SettingsPullRequestRoutingServ
                 id: machine.id,
                 label: machine.name,
                 // RN `connectionCatalogDisplayUrl(entry) ?? "Saved environment"` (PullRequestRoutingSettings.tsx:80-83).
-                subtitle: address.isEmpty ? "Saved environment" : address,
+                subtitle: address.isEmpty ? GoatL10n.sourceText("Saved environment") : address,
                 permission: permission,
                 canSave: key != nil
             )
@@ -90,7 +90,7 @@ public final class DevicePullRequestRoutingStore: SettingsPullRequestRoutingServ
         guard let current = try await loadedMachines(),
               let machine = current.first(where: { $0.id == environmentID }),
               let key = Self.connectionKey(machine), shownKeys[environmentID] == key else {
-            throw GoatCoreError.rpcFailure(message: "This environment has no saved address to trust.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("This environment has no saved address to trust."))
         }
         var entries = stored().filter { $0.environmentId != environmentID }
         if permission != .off {

@@ -42,6 +42,7 @@ import type { ServerProviderEntry } from "../providers/wire.ts";
 import { item as makeItem } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { selectCodexModel } from "./testSelectModel.ts";
+import { composerDraftKeyForThread, getComposerDraft, setComposerDraftQuote } from "../composer/composerDraftStore.ts";
 // V1ComposerTriggerMenu lazy-loads ComposerTriggerMenu; preloading it keeps dynamic import latency out of slash tests (#6777).
 import "../composer/ComposerTriggerMenu.tsx";
 
@@ -285,10 +286,11 @@ describe("interaction mode composer", () => {
     await act(async () => {
       transport.emit({ type: "card_changed", subId: cards.subId, card: local });
       transport.emit({ type: "card_changed", subId: cards.subId, card: remote });
+      transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: remote.cardSeq } });
       client.retryThreadView(threadKey(remote.id, machine));
       await Promise.resolve();
     });
-    const sub = transport.sent.find((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
+    const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
     if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
     const at = "2026-12-01T00:00:00Z";
     await act(async () => {
@@ -309,6 +311,7 @@ describe("interaction mode composer", () => {
     expect(transport.sent.filter((frame) => frame.type === "workspace_write_file")).toEqual([]);
     await act(async () => {
       transport.emit({ type: "card_removed", subId: cards.subId, threadId: remote.id, machine, cardSeq: remote.cardSeq + 1 });
+      transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: remote.cardSeq + 1 } });
       await Promise.resolve();
     });
     const stillDisabled = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.includes("Save to workspace"));
@@ -326,12 +329,13 @@ describe("interaction mode composer", () => {
     await act(async () => {
       transport.emit({ type: "card_changed", subId: cards.subId, card: local });
       transport.emit({ type: "card_changed", subId: cards.subId, card: remote });
+      transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: remote.cardSeq } });
       client.retryThreadView(threadKey(remote.id, machine));
       await Promise.resolve();
     });
     const statusSub = transport.sent.find((frame) => frame.type === "subscribe_host_status");
     if (!statusSub || statusSub.type !== "subscribe_host_status") throw new Error("missing host status subscription");
-    const sub = transport.sent.find((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
+    const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
     if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
     const at = "2026-12-01T00:00:00Z";
     await act(async () => {
@@ -352,6 +356,7 @@ describe("interaction mode composer", () => {
     // Removing the remote card must immediately disable workspace save and never fall back to the colliding local thread.
     await act(async () => {
       transport.emit({ type: "card_removed", subId: cards.subId, threadId: remote.id, machine, cardSeq: remote.cardSeq + 1 });
+      transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: remote.cardSeq + 1 } });
       await Promise.resolve();
     });
     const disabledAfterRemove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.includes("Save to workspace"));
@@ -847,4 +852,23 @@ it("Cmd+J waits for the default and remembers this machine only on a confirmed n
     expect(await result).toBe("chat-for-terminal");
   });
   expect(localStorage.getItem(key)).toBeNull();
+});
+
+describe("a new thread with a quote in its draft", () => {
+  it("starts with the quote above the words and leaves none behind", async () => {
+    const { host, transport } = mountThreadColumn({ card: null });
+    const key = composerDraftKeyForThread(null);
+    act(() => setComposerDraftQuote(key, { excerpt: "Fixed the login.", messageId: "m-1" }));
+    write("Fix this too");
+    await enter(host);
+    const start = transport.sent.find((frame) => frame.type === "start_thread");
+    if (start?.type !== "start_thread") throw new Error("nothing started");
+    expect(start.text).toBe("> Fixed the login.\n\nFix this too");
+    await act(async () => {
+      transport.emit({ type: "command_result", reqId: start.reqId, ok: true, value: { threadId: "t-started" } } as unknown as HostFrame);
+      await Promise.resolve();
+    });
+    expect(getComposerDraft(key).text).toBe("");
+    expect(getComposerDraft(key).quotedMessage).toBeUndefined();
+  });
 });

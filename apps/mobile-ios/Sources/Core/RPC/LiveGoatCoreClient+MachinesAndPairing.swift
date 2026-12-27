@@ -20,7 +20,7 @@ extension LiveGoatCoreClient {
                 // Never persist a transient fleet peer ID into Keychain activeMachineID.
                 return (pairedMachines[peer.transportEnvironmentID], false)
             }
-            throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Machine '\(id)' is not paired."))
         }
         if shouldPersistActive {
             machineStore.saveActiveMachineID(id)
@@ -43,7 +43,7 @@ extension LiveGoatCoreClient {
     public func reconnectMachine(id: String) async throws -> MachineSummary {
         let machine = try lock.withLock { () -> PersistedPairedMachineRecord in
             guard let found = pairedMachines[id] else {
-                throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Machine '\(id)' is not paired."))
             }
             return found
         }

@@ -383,4 +383,38 @@ describe("PullsMode + PullsSidebar", () => {
       expect(container!.querySelector("[data-pulls-sidebar-projects-unavailable]")).not.toBeNull();
     });
   });
+
+  it("drives the issues list: repository, status and search", async () => {
+    const searches: Array<{ cwd: string; state: string; query: string; assignedToMe: boolean }> = [];
+    installForgePort({
+      ...makePort([]),
+      supportsIssueSearch: () => true,
+      searchIssues: async ({ cwd, input }) => {
+        searches.push({ cwd, state: input.state, query: input.query ?? "", assignedToMe: input.assignedToMe ?? false });
+        return { items: [], hasMore: false, incomplete: false };
+      },
+    });
+    await act(async () => {
+      root!.render(
+        <Suspense fallback={null}>
+          <PullsMode top={null} rail={null} projects={[PROJECT_GOAT, PROJECT_DOCS]} projectsUnavailable={null} onExit={() => {}} />
+        </Suspense>,
+      );
+    });
+    await vi.waitFor(() => expect(container!.querySelectorAll("[data-pulls-row]").length).toBe(3));
+    await act(async () => { [...container!.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Issues")?.click(); });
+    await vi.waitFor(() => expect(searches.at(-1)).toEqual({ cwd: "/workspace/goat", state: "open", query: "", assignedToMe: false }));
+    const press = (selector: string) => act(async () => { container!.querySelector<HTMLButtonElement>(selector)?.click(); });
+
+    await press('[data-pulls-sidebar-project="proj-docs"]');
+    await vi.waitFor(() => expect(searches.at(-1)?.cwd).toBe("/workspace/docs"));
+    expect(container!.querySelector<HTMLSelectElement>("[data-issues-filters] select")?.value).toBe("proj-docs");
+    await press('[data-pulls-sidebar-status-item="closed"]');
+    await vi.waitFor(() => expect(searches.at(-1)).toMatchObject({ cwd: "/workspace/docs", state: "closed" }));
+    expect(container!.querySelector('[data-pulls-sidebar-status-item="closed"]')?.getAttribute("aria-selected")).toBe("true");
+    await press('[data-pulls-sidebar-status-item="assigned"]');
+    await vi.waitFor(() => expect(searches.at(-1)).toMatchObject({ state: "open", assignedToMe: true }));
+    await act(async () => { setNativeValue(container!.querySelector<HTMLInputElement>("[data-pulls-sidebar-search]")!, "crash"); });
+    await vi.waitFor(() => expect(searches.at(-1)).toEqual({ cwd: "/workspace/docs", state: "open", query: "crash", assignedToMe: true }));
+  });
 });

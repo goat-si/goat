@@ -22,6 +22,7 @@ enum SentAttachmentDestination {
 
 /// Resolve metadata only within the selected thread, including when opened from a link.
 struct SentAttachmentScreen: View {
+    @Environment(\.locale) private var locale
     let thread: GoatThreadRef
     let id: String
     let detail: ThreadDetailViewModel
@@ -35,12 +36,12 @@ struct SentAttachmentScreen: View {
             if let attachment {
                 SentAttachmentContent(thread: thread, attachment: attachment, loader: loader, composer: detail)
             } else if failed {
-                Button("Retry") { retry += 1 }
+                Button(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { retry += 1 }
             } else {
-                ProgressView("Loading attachment")
+                ProgressView(GoatL10n.sourceText("Loading attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
         }
-        .navigationTitle(attachment?.name ?? "Attachment")
+        .navigationTitle(attachment?.name ?? GoatL10n.sourceText("Attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         .task(id: retry) {
             failed = false
             if let existing = Self.find(id, in: detail.messages) {
@@ -68,6 +69,8 @@ struct SentAttachmentScreen: View {
 }
 
 struct SentAttachmentContent: View {
+    @Environment(\.sentAttachmentConnection) private var connection
+    @Environment(\.locale) private var locale
     let thread: GoatThreadRef
     let attachment: ThreadMessageAttachment
     let loader: any SentAttachmentLoading
@@ -79,7 +82,7 @@ struct SentAttachmentContent: View {
     var body: some View {
         Group {
             switch model.state {
-            case .idle, .loading: ProgressView("Loading attachment")
+            case .idle, .loading: ProgressView(GoatL10n.sourceText("Loading attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             case .failed: failure
             case .loaded(let data):
                 if attachment.kind == .image {
@@ -98,7 +101,9 @@ struct SentAttachmentContent: View {
                 }
             }
         }
-        .task(id: retry) { await model.load(loader: loader, thread: thread, attachment: attachment) }
+        .task(id: [connection ?? "", "\(retry)"]) {
+            await model.follow(loader: loader, thread: thread, attachment: attachment, connection: connection, retry: retry)
+        }
     }
 
     private var subtitle: String {
@@ -127,8 +132,8 @@ struct SentAttachmentContent: View {
 
     private var failure: some View {
         VStack {
-            Text("Could not open attachment")
-            Button("Retry") { retry += 1 }
+            Text(GoatL10n.sourceText("Could not open attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+            Button(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { retry += 1 }
         }
     }
 }
@@ -164,6 +169,7 @@ private struct SentAttachmentShare: ViewModifier {
 }
 
 private struct SentAttachmentDecodedImageView<Failure: View>: View {
+    @Environment(\.locale) private var locale
     let data: Data
     @ViewBuilder let failureView: () -> Failure
 
@@ -177,13 +183,16 @@ private struct SentAttachmentDecodedImageView<Failure: View>: View {
             ?? GoatImageCache.shared.cachedImage(forKey: key)
         Group {
             if let resolved {
-                resolved.swiftUIImage
-                    .resizable()
-                    .scaledToFit()
+                // Pinch, double tap and pan while zoomed; at 1x a drag stays with the navigation stack's swipe back.
+                ThreadZoomableContent {
+                    resolved.swiftUIImage
+                        .resizable()
+                        .scaledToFit()
+                }
             } else if failedKey == key || !GoatImageCache.hasValidImageHeader(in: data) {
                 failureView()
             } else {
-                ProgressView("Loading attachment")
+                ProgressView(GoatL10n.sourceText("Loading attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
         }
         .task(id: key) {
@@ -216,6 +225,7 @@ private final class SendablePDFBox: @unchecked Sendable {
 }
 
 private struct SentAttachmentAsyncPDFView<Failure: View>: View {
+    @Environment(\.locale) private var locale
     let data: Data
     @ViewBuilder let failureView: () -> Failure
 
@@ -230,7 +240,7 @@ private struct SentAttachmentAsyncPDFView<Failure: View>: View {
             } else if failed {
                 failureView()
             } else {
-                ProgressView("Loading attachment")
+                ProgressView(GoatL10n.sourceText("Loading attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
         }
         .task(id: data.count) {

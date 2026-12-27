@@ -111,7 +111,7 @@ class AndroidGoldenFixesRobolectricTest {
             activity.onBackPressedDispatcher.onBackPressed()
             driver.settle()
 
-            // P0-2: ThreadDetail header unified RN-order pill, non-overlapping Wave11F chips, and pinned composer.
+            // P0-2: ThreadDetail header unified RN-order pill, a non-overlapping status pill and browser card, and pinned composer.
             driver.click("M3-B Android 4-screen interactive MVP")
             driver.assertShows("Thread actions")
             driver.assertShows("Open terminal")
@@ -130,27 +130,17 @@ class AndroidGoldenFixesRobolectricTest {
             )
             assertTrue("Header pill must fit within viewport width", gitRect.right <= viewportWidth + 1f)
 
-            // Docked browser live-view strip and preview pills must not overlap feed text or each other.
+            // The docked browser card and the one status pill (which counts the tabs and devices) must not overlap feed
+            // text or each other.
             val feedTextRect = requireBounds("Streaming live verification summary")
             val browserCardRect = requireBounds("Open live view")
-            val deviceChipRect = requireBounds("View device")
-            val browserChipRect = requireBounds("View 2 browser tabs")
+            val pillRect = requireBounds("2 tabs open")
             assertFalse(
                 "Browser live-view strip ($browserCardRect) must not overlap feed text ($feedTextRect)",
                 browserCardRect.overlaps(feedTextRect),
             )
-            assertFalse(
-                "Device preview chip ($deviceChipRect) must not overlap feed text ($feedTextRect)",
-                deviceChipRect.overlaps(feedTextRect),
-            )
-            assertFalse(
-                "Device preview chip ($deviceChipRect) must not overlap browser live-view strip ($browserCardRect)",
-                deviceChipRect.overlaps(browserCardRect),
-            )
-            assertFalse(
-                "Browser preview chip ($browserChipRect) must not overlap browser live-view strip ($browserCardRect)",
-                browserChipRect.overlaps(browserCardRect),
-            )
+            assertFalse("Status pill ($pillRect) must not overlap feed text ($feedTextRect)", pillRect.overlaps(feedTextRect))
+            assertFalse("Status pill ($pillRect) must not overlap the browser card ($browserCardRect)", pillRect.overlaps(browserCardRect))
             assertEquals(
                 "Only one docked Open live view action should render (no stacked clipped cards)",
                 1,
@@ -171,7 +161,7 @@ class AndroidGoldenFixesRobolectricTest {
                 "Composer action button (${stopRect.bottom}) must stay visible within viewport height $viewportHeight",
                 stopRect.bottom <= viewportHeight + 1f && stopRect.top >= 0f,
             )
-            val feedBottom = minOf(browserCardRect.top, deviceChipRect.top)
+            val feedBottom = minOf(browserCardRect.top, pillRect.top)
             assertTrue(
                 "Feed must retain visible space above docked preview strip (feed text bottom=${feedTextRect.bottom}, strip top=$feedBottom)",
                 feedTextRect.top >= 0f && feedTextRect.bottom <= feedBottom + 1f,

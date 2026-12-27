@@ -11,8 +11,8 @@ struct MarkdownTableCopyMenu: View {
     let markdown: () -> String
     let csv: () -> String
 
-    static func title(locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "표 복사" : "Copy table" }
-    static func csvTitle(locale: Locale) -> String { GoatL10n.isKoreanLocale(locale) ? "CSV로 복사" : "Copy as CSV" }
+    static func title(locale: Locale) -> String { GoatL10n.sourceText("Copy table", locale: locale) }
+    static func csvTitle(locale: Locale) -> String { GoatL10n.sourceText("Copy as CSV", locale: locale) }
 
     var body: some View {
         let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)

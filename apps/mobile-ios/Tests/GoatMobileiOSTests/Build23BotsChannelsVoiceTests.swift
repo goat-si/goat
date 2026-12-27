@@ -228,6 +228,7 @@ final class Build23BotsChannelsVoiceTests: XCTestCase {
         await store.endAndDismiss()
         store.openOrResume(target: rig.thread, computerName: "Studio", client: rig, presenterID: host)
         XCTAssertTrue(store.awaitsStart, "Cancel accepts nothing")
+        await rig.waitUntil { store.noticeProvider != .loading }
         store.startAfterNotice()
         await rig.waitUntil { store.isConnected }
         XCTAssertEqual(rig.startedTargets, ["thread:thr-a"])

@@ -59,6 +59,44 @@ fn the_plist_keeps_an_executable_path_with_markup_characters_exact() {
 }
 
 #[test]
+fn launchd_plist_raises_soft_open_file_limit() {
+    for ch in [REL, Dev] {
+        let doc = fill(
+            LAUNCHD_PLIST,
+            true,
+            Path::new("/opt/goat/bin/goat2-pen-rust"),
+            Path::new("/Users/x"),
+            ch,
+        )
+        .unwrap();
+        let soft_idx = doc
+            .find("<key>SoftResourceLimits</key>")
+            .unwrap_or_else(|| panic!("{ch:?} plist missing SoftResourceLimits:\n{doc}"));
+        let tail = &doc[soft_idx..];
+        let num_idx = tail
+            .find("<key>NumberOfFiles</key>")
+            .unwrap_or_else(|| panic!("{ch:?} plist missing NumberOfFiles:\n{doc}"));
+        let after_num = &tail[num_idx..];
+        let int_start = after_num
+            .find("<integer>")
+            .map(|i| i + "<integer>".len())
+            .unwrap_or_else(|| panic!("{ch:?} plist missing <integer> for NumberOfFiles:\n{doc}"));
+        let int_end = int_start
+            + after_num[int_start..]
+                .find("</integer>")
+                .unwrap_or_else(|| panic!("{ch:?} plist missing </integer>:\n{doc}"));
+        let limit: u64 = after_num[int_start..int_end]
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("invalid NumberOfFiles integer: {e}"));
+        assert!(
+            limit >= 10_240,
+            "{ch:?} plist NumberOfFiles={limit} must be >= 10240"
+        );
+    }
+}
+
+#[test]
 fn the_unit_quotes_the_executable_path_for_systemd() {
     let exe = r#"/home/x/My Apps/100%/a"b\c/pen"#;
     let doc = fill(

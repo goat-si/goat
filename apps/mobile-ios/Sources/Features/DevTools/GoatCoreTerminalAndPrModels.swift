@@ -24,12 +24,12 @@ public enum TerminalStatus: String, Sendable, Equatable, Codable {
 
     public var label: String {
         switch self {
-        case .starting: return "Starting"
-        case .running: return "Running"
-        case .reconnecting: return "Reconnecting"
-        case .exited: return "Exited"
-        case .closed: return "Closed"
-        case .error: return "Disconnected"
+        case .starting: return GoatL10n.sourceText("Starting")
+        case .running: return GoatL10n.sourceText("Running")
+        case .reconnecting: return GoatL10n.sourceText("Reconnecting")
+        case .exited: return GoatL10n.sourceText("Exited")
+        case .closed: return GoatL10n.sourceText("Closed")
+        case .error: return GoatL10n.sourceText("Disconnected")
         }
     }
 
@@ -487,6 +487,22 @@ public enum PrMergeMethod: String, CaseIterable, Identifiable, Sendable, Equatab
     case fastForward = "Fast-forward"
 
     public var id: String { rawValue }
+
+    /// The name on a button or in a menu. The raw value is saved and sent, so it stays English.
+    func title(_ locale: Locale = GoatL10n.activeLocale) -> String {
+        switch self {
+        case .squash: GoatL10n.sourceTextInContext("merge method", "Squash", locale: locale)
+        case .merge: GoatL10n.sourceTextInContext("merge method", "Merge", locale: locale)
+        case .rebase: GoatL10n.sourceTextInContext("merge method", "Rebase", locale: locale)
+        case .fastForward: GoatL10n.sourceTextInContext("merge method", "Fast-forward", locale: locale)
+        }
+    }
+
+    /// The name inside a sentence. German nouns keep their capital.
+    func nameInSentence(_ locale: Locale = GoatL10n.activeLocale) -> String {
+        let title = self.title(locale)
+        return GoatSupportedLocale.resolve(from: locale) == .de ? title : title.lowercased()
+    }
 }
 
 public enum PrActionKind: Sendable, Equatable {

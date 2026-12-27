@@ -2,6 +2,8 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.features.quotes.LocalQuoteHighlight
+import si.goat.mobile.features.quotes.QuoteOriginalSheet
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.designsystem.l10n.botApprovalCopy
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
@@ -90,6 +93,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.ProvideBotLinks
 import si.goat.mobile.features.bots.work.BotRequestDock
+import si.goat.mobile.features.bots.work.LocalBotChatRequests
 import si.goat.mobile.features.bots.work.ProvideBotChatRequests
 
 /**
@@ -216,6 +220,8 @@ private fun GoatBotChatScreenContent(
     val customize = if (headerVis.showEditBot) ({ editingBot = true }) else onCustomize
     val selectedMatchEntryId = state.focusedFindMatch?.entryId ?: state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
     val searchedMessageId = rememberGoatBotMessageJump(viewModel, snapshot?.activeThreadId)
+    val quotes = rememberGoatBotQuotes(viewModel, botName, snapshot?.botId)
+    QuoteOriginalSheet(quotes.originals)
     val conversationKey = "${snapshot?.environmentId.orEmpty()}:${snapshot?.activeChatTabId ?: snapshot?.activeThreadId ?: "main"}"
 
     // S1-01: Suppress foreground pushes & unread badges while this bot chat is foreground & uncovered.
@@ -370,8 +376,10 @@ private fun GoatBotChatScreenContent(
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
         }
-        BotPoolFailoverBanner(snapshot)
-        BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+        GoatBotChatTopBanners {
+            BotPoolFailoverBanner(snapshot)
+            BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (!transcript.hasAnyRows) {
                 PullToRefreshBox(
@@ -391,23 +399,26 @@ private fun GoatBotChatScreenContent(
                 val findReportProvider = remember(viewModel) {
                     { viewModel.uiState.value.snapshot?.let { aiReportProvider(it.availableModels, it.selectedModel) } }
                 }
-                key(conversationKey) { CompositionLocalProvider(LocalAiReportProvider provides findReportProvider) { ReportAiOutputHost {
+                key(conversationKey) { CompositionLocalProvider(
+                    LocalAiReportProvider provides findReportProvider, LocalQuoteHighlight provides quotes.originals.highlight,
+                ) { ReportAiOutputHost {
                     GoatBotTranscript(
                         transcript = transcript,
                         streamingFlow = viewModel.streamingEntry,
                         botName = botName,
-                        focusedEntryId = selectedMatchEntryId ?: searchedMessageId,
+                        focusedEntryId = quotes.targetEntryId ?: selectedMatchEntryId ?: searchedMessageId,
                         onLoadOlderHistory = viewModel::loadOlderHistory,
                         loadAvatarImage = avatarLoader,
                         onOpenArtifact = onOpenArtifact,
                         onAnswer = viewModel::answerQuestion,
                         onAnswerFreeform = viewModel::answerQuestionFreeform,
+                        onAnswerForm = viewModel::answerQuestionForm,
                         onRespond = viewModel::respondToApproval,
                         onResolve = viewModel::resolveProposal,
                         onRetryMessage = viewModel::retryMessage,
                         onEditMessage = viewModel::editFailedMessage,
                         onDiscardMessage = viewModel::discardMessage,
-                        onQuoteMessage = viewModel::quoteMessage,
+                        quotes = quotes.actions,
                         onCopyFeedback = viewModel::showStatusFeedback,
                         onActionError = viewModel::showActionError,
                         onRecordVisit = viewModel::recordConversationVisit,
@@ -422,51 +433,60 @@ private fun GoatBotChatScreenContent(
                 } } }
             }
         }
-        state.actionErrorMessage?.let { message ->
-            GoatBotNotice(message = message, danger = true, onDismiss = viewModel::dismissBanners)
-        }
-        state.statusBannerMessage?.let { message ->
-            GoatBotNotice(message = message, danger = false, onDismiss = viewModel::dismissBanners)
-        }
-        if (state.isSending) {
-            Text(
-                text = GoatBotQuestionCopy.SENDING,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.foregroundMuted,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        }
-        snapshot?.deferredModelSwitch?.let { deferred ->
-            GoatBotDeferredSwitchBanner(
-                deferred = deferred,
-                mayStop = canDraftRoutine,
-                stopping = state.isStoppingRun,
-                onSwitchNow = viewModel::switchModelNow,
-            )
-        }
-        BotChildApprovalsDock(snapshot, approvalAuthorizer, canOpenThread, onOpenThread)
-        BotRequestDock()
-        BotStallDockHost(
-            botWork,
-            onOpenTask = onOpenThread?.let { open ->
-                { item ->
-                    val worker = LiveGoatBotFullSupport.stripRawThreadId(item.workerThreadId)
-                    snapshot?.environmentId?.takeIf { canOpenThread(it, worker) }?.let { open(it, worker) }
+        // One shared height for every dock above the composer, so approvals, questions and banners together never squeeze
+        // the transcript to nothing (GoatBotChatDocksColumn, modeled on the thread's ThreadBarsColumn).
+        GoatBotChatDocksColumn(
+            hasOpenRequest = LocalBotChatRequests.current.isNotEmpty(),
+            notices = {
+                state.actionErrorMessage?.let { message ->
+                    GoatBotNotice(message = botApprovalCopy().message(message), danger = true, onDismiss = viewModel::dismissBanners)
                 }
+                state.statusBannerMessage?.let { message ->
+                    GoatBotNotice(message = message, danger = false, onDismiss = viewModel::dismissBanners)
+                }
+                if (state.isSending) {
+                    Text(
+                        text = GoatBotQuestionCopy.SENDING,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+                snapshot?.deferredModelSwitch?.let { deferred ->
+                    GoatBotDeferredSwitchBanner(
+                        deferred = deferred,
+                        mayStop = canDraftRoutine,
+                        stopping = state.isStoppingRun,
+                        onSwitchNow = viewModel::switchModelNow,
+                    )
+                }
+                BotChildApprovalsDock(snapshot, approvalAuthorizer, canOpenThread, onOpenThread)
+                BotRequestDock()
+                BotStallDockHost(
+                    botWork,
+                    onOpenTask = onOpenThread?.let { open ->
+                        { item ->
+                            val worker = LiveGoatBotFullSupport.stripRawThreadId(item.workerThreadId)
+                            snapshot?.environmentId?.takeIf { canOpenThread(it, worker) }?.let { open(it, worker) }
+                        }
+                    },
+                )
+            },
+            footer = {
+                GoatBotLiveStatusFooter(
+                    state = state,
+                    botName = botName,
+                    canOpenThread = canOpenThread,
+                    onOpenThread = onOpenThread,
+                    onOpenWorkSheet = {
+                        viewModel.selectHomeTab(GoatBotHomeTab.HOME)
+                        viewModel.openHomeSheet()
+                    },
+                )
+                GoatBotStopFeedback(state, onStopAgain = viewModel::stopActiveRun)
+                BotQueuedSendNow(snapshot)
             },
         )
-        GoatBotLiveStatusFooter(
-            state = state,
-            botName = botName,
-            canOpenThread = canOpenThread,
-            onOpenThread = onOpenThread,
-            onOpenWorkSheet = {
-                viewModel.selectHomeTab(GoatBotHomeTab.HOME)
-                viewModel.openHomeSheet()
-            },
-        )
-        GoatBotStopFeedback(state, onStopAgain = viewModel::stopActiveRun)
-        BotQueuedSendNow(snapshot)
         GoatBotComposerBar(
             state = state,
             botName = botName,

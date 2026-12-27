@@ -2,6 +2,94 @@
 
 use super::*;
 
+/// Resolve `<common_dir>` directly from a known repository root without spawning
+/// `git rev-parse --git-common-dir`, bailing out to `None` (git-spawn fallback) when `GIT_DIR` /
+/// `GIT_COMMON_DIR` overrides are active or `.git` / `commondir` is a symlink or unreadable.
+fn resolve_common_dir_fast(root: &Path) -> Option<PathBuf> {
+    if std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_COMMON_DIR").is_some() {
+        return None;
+    }
+    let dot_git = root.join(".git");
+    let meta = std::fs::symlink_metadata(&dot_git).ok()?;
+    if meta.is_symlink() {
+        return None;
+    }
+    let git_dir = if meta.is_dir() {
+        dot_git
+    } else if meta.is_file() {
+        let raw = std::fs::read_to_string(&dot_git).ok()?;
+        let target = raw.trim().strip_prefix("gitdir:")?.trim();
+        if target.is_empty() {
+            return None;
+        }
+        let target_path = Path::new(target);
+        let resolved = if target_path.is_absolute() {
+            target_path.to_path_buf()
+        } else {
+            root.join(target_path)
+        };
+        if !resolved.is_dir() {
+            return None;
+        }
+        resolved
+    } else {
+        return None;
+    };
+    let commondir_path = git_dir.join("commondir");
+    let common_dir = match std::fs::symlink_metadata(&commondir_path) {
+        Ok(meta) if meta.is_file() && !meta.is_symlink() => {
+            let raw = std::fs::read_to_string(&commondir_path).ok()?;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let rel = Path::new(trimmed);
+            let resolved = if rel.is_absolute() {
+                rel.to_path_buf()
+            } else {
+                git_dir.join(rel)
+            };
+            if !resolved.is_dir() {
+                return None;
+            }
+            resolved
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => git_dir,
+        _ => return None,
+    };
+    Some(std::fs::canonicalize(&common_dir).unwrap_or(common_dir))
+}
+
+fn pending_publish_from_common(
+    common: &Path,
+) -> Result<Option<goat2_contracts::PendingRepositoryPublish>, ForgeHostError> {
+    if let Some(intent) = publish_fence::read(common).map_err(ForgeHostError::Failed)?
+        && intent.stage != publish_fence::Stage::Pushed
+    {
+        return Ok(Some(goat2_contracts::PendingRepositoryPublish {
+            repository: intent.repository,
+            expected_account: intent.expected_account,
+            visibility: intent.visibility,
+            remote_name: intent.remote_name,
+            protocol: intent.protocol,
+            stage: match intent.stage {
+                publish_fence::Stage::Prepared => goat2_contracts::PendingPublishStage::Prepared,
+                publish_fence::Stage::Creating => goat2_contracts::PendingPublishStage::Creating,
+                publish_fence::Stage::Created => goat2_contracts::PendingPublishStage::Created,
+                publish_fence::Stage::RemoteAdded => {
+                    goat2_contracts::PendingPublishStage::RemoteAdded
+                }
+                publish_fence::Stage::Pushed => {
+                    return Err(ForgeHostError::Failed(
+                        "Invalid publish recovery state.".into(),
+                    ));
+                }
+            },
+        }));
+    }
+    Ok(None)
+}
+
 impl ForgeHost {
     /// Update the live automatic background Git fetch interval (milliseconds; 0 disables
     /// periodic background upstream fetches while leaving explicit refreshes enabled).
@@ -66,9 +154,23 @@ impl ForgeHost {
         if !status.is_repo {
             return;
         }
-        if let Ok(pending) = Box::pin(self.pending_publish(cwd)).await {
+        if let Ok(pending) = self
+            .pending_publish_for_status(cwd, status.working_tree.root_path.as_deref())
+            .await
+        {
             status.publish_pending = pending.map(Box::new);
         }
+    }
+
+    async fn pending_publish_for_status(
+        &self,
+        cwd: &Path,
+        root_path: Option<&str>,
+    ) -> Result<Option<goat2_contracts::PendingRepositoryPublish>, ForgeHostError> {
+        if let Some(common) = root_path.map(Path::new).and_then(resolve_common_dir_fast) {
+            return pending_publish_from_common(&common);
+        }
+        Box::pin(self.pending_publish(cwd)).await
     }
 
     /// Attach linked or open PR summary to a status snapshot when requested (`include_pr`).
@@ -198,7 +300,10 @@ impl ForgeHost {
         .await?;
         // Boxed helper: an inline publish-fence read grows every git_status future on the remote panel path.
         if status.is_repo {
-            status.publish_pending = Box::pin(self.pending_publish(cwd)).await?.map(Box::new);
+            status.publish_pending = self
+                .pending_publish_for_status(cwd, status.working_tree.root_path.as_deref())
+                .await?
+                .map(Box::new);
         }
         if options.include_pr && status.is_repo {
             self.enrich_status_pr(cwd, thread_id, &mut status).await;

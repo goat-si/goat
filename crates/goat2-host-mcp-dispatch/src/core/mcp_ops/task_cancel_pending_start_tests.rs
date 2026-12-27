@@ -178,6 +178,7 @@ pub(crate) async fn send_input_as(host: &Host, thread: &ThreadId, key: &str, tex
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
     .await

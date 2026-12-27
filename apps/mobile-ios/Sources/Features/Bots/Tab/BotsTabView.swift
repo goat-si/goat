@@ -131,7 +131,8 @@ public struct BotsTabView: View {
             trailingSymbol: "plus",
             trailingAccessibilityLabel: GoatL10n.string(.botsNew, locale: effectiveLocale),
             // P5A2-03: with no machine the plus leads only to Add Environment; hidden until that route is registered.
-            trailingVisible: BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
+            trailingVisible: !workspace.isDemoMode
+                && BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
             extraActions: headerActions,
             centerAlignment: .leading,
             onAccountTap: { workspace.presentAccountMenu() },
@@ -173,7 +174,8 @@ public struct BotsTabView: View {
                 action: toggleSearch
             ))
         }
-        if hasMachines {
+        // The demo has no sample apps to connect.
+        if hasMachines, !workspace.isDemoMode {
             let showsDot = connectApps.connectApps.showsReauthDot
             actions.append(WorkspaceTabHeaderAction(
                 id: "connect-apps", glyph: .plug, accessibilityLabel: ConnectAppsText.title.string(effectiveLocale),

@@ -362,6 +362,24 @@ impl HostRpcClientHandle {
         .unwrap_or(Err(FfiRpcError::Poisoned))
     }
 
+    /// Zero-allocation authoritative attachment fencing check against `RpcMultiplexer`.
+    /// Fails closed (`false`) on empty/whitespace identifiers, detached/mismatched sockets, or a
+    /// poisoned RPC mutex.
+    pub(crate) fn is_attachment_active(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> bool {
+        if environment_id.trim().is_empty() || socket_id.trim().is_empty() {
+            return false;
+        }
+        self.with_mux(|mux| {
+            Ok(mux.is_attachment_active(environment_id, socket_id, attachment_epoch))
+        })
+        .unwrap_or(false)
+    }
+
     /// [Self::on_socket_closed] with the node's authenticated refusal reason. Not exported: only the
     /// native client's Pen pipeline knows the reason.
     pub(crate) fn on_socket_closed_with_refusal(
@@ -564,5 +582,13 @@ impl HostRpcClientHandle {
                 .map(Into::into)
                 .map_err(Into::into)
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poison_for_test(&self) {
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = self.inner.lock().expect("lock before test poison");
+            panic!("intentional test poison");
+        }));
     }
 }

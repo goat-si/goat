@@ -35,9 +35,13 @@ use std::collections::VecDeque;
 
 use serde_json::{Map, Value};
 
+use crate::engine::approval_prompt::{
+    CommandDigest, CommandExtraction, command_digest, extract_command_from_input,
+};
 use crate::items::ToolState;
 use crate::mcp::SERVER_NAME;
 use crate::mcp_tool::{goat_call_target, mcp_call_with_extra_goat_tools};
+use crate::policy::{ChangedPaths, changed_paths_of_tool_call, merge_changed_paths};
 
 /// Calls the record keeps per session (that session's oldest dropped first), so a busy subagent
 /// cannot push out the root session's calls. A dropped call falls back to the other two sources
@@ -414,16 +418,49 @@ pub(crate) fn claim_of_payload_with_extra_goat_tools(
 struct Recorded {
     session: String,
     call_id: String,
-    /// Identity-relevant fields merged in arrival order.
+    /// Identity-relevant fields merged in arrival order (pre-normalization).
     state: ToolState,
     /// A replacement or dropped input cannot prove which command would run.
     input_changed: bool,
+    /// `rawInput` exceeded `MAX_RECORDED_INPUT_BYTES` and was evicted to bound memory.
+    dropped_for_size: bool,
+    /// Constant-size digest of the latest shell command observed in raw updates (updated as
+    /// engines stream incremental pre-approval updates; post-display TOCTOU checks both the
+    /// digest and `command_mutation_seq`).
+    latest_command_digest: Option<CommandDigest>,
+    /// True when the latest command-bearing raw update had a malformed command / `args` field.
+    latest_command_malformed: bool,
+    /// Latched true when any raw update had an intra-payload conflicting command alias.
+    intra_command_conflict: bool,
+    /// Monotonic counter incremented whenever a raw update changes the recorded command, submits
+    /// a malformed/conflicting command, or triggers `dropped_for_size`.
+    command_mutation_seq: u64,
+    /// Bounded pre-normalization `locations` / `content` and merged changed paths for file ops.
+    locations: Option<Value>,
+    content: Option<Value>,
+    changed_paths: Option<ChangedPaths>,
     first: Option<(String, String, Option<String>)>,
     partial: Option<(Option<String>, Option<String>)>,
     screen: bool,
     unresolved: bool,
     alias_conflict: bool,
     conflict: bool,
+}
+
+/// Pre-normalization snapshot of a call's recorded updates for approval presentation.
+#[derive(Debug, Clone)]
+pub(crate) struct RecordedApprovalSnapshot {
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub raw_input: Option<Value>,
+    pub locations: Option<Value>,
+    pub content: Option<Value>,
+    pub changed_paths: Option<ChangedPaths>,
+    pub latest_command_digest: Option<CommandDigest>,
+    pub latest_command_malformed: bool,
+    pub intra_command_conflict: bool,
+    pub dropped_for_size: bool,
+    pub command_mutation_seq: u64,
 }
 
 /// The driver's record of each call's updates (see the module docs).
@@ -519,6 +556,14 @@ impl CallRecords {
                         ..ToolState::default()
                     },
                     input_changed: false,
+                    dropped_for_size: false,
+                    latest_command_digest: None,
+                    latest_command_malformed: false,
+                    intra_command_conflict: false,
+                    command_mutation_seq: 0,
+                    locations: None,
+                    content: None,
+                    changed_paths: None,
                     first: None,
                     partial: None,
                     screen: false,
@@ -530,6 +575,53 @@ impl CallRecords {
             }
         };
         let entry = &mut self.calls[index];
+        // Track latest shell command digest, intra-payload alias conflicts, and mutation sequence
+        // BEFORE any size eviction or normalization (Design P2-2: allows pre-approval incremental
+        // command streaming while keeping post-display TOCTOU airtight).
+        if let Some(raw_in) = update.get("rawInput") {
+            match extract_command_from_input(raw_in) {
+                CommandExtraction::Extracted(cmd) => {
+                    let digest = command_digest(&cmd);
+                    if entry.latest_command_digest != Some(digest) || entry.latest_command_malformed
+                    {
+                        entry.command_mutation_seq = entry.command_mutation_seq.saturating_add(1);
+                    }
+                    entry.latest_command_digest = Some(digest);
+                    entry.latest_command_malformed = false;
+                }
+                CommandExtraction::Conflict(_) => {
+                    entry.intra_command_conflict = true;
+                    entry.command_mutation_seq = entry.command_mutation_seq.saturating_add(1);
+                }
+                CommandExtraction::Malformed(_) => {
+                    entry.latest_command_malformed = true;
+                    entry.latest_command_digest = None;
+                    entry.command_mutation_seq = entry.command_mutation_seq.saturating_add(1);
+                }
+                CommandExtraction::Absent => {}
+            }
+        }
+        // Track changed paths and bounded locations/content for file approvals (including subagents).
+        // `changed_paths_of_tool_call` already extracts bounded paths (up to MAX_ACP_CHANGED_PATHS)
+        // from the full update, so dropping oversized raw locations/content does not clobber it.
+        entry.changed_paths = merge_changed_paths(
+            entry.changed_paths.take(),
+            changed_paths_of_tool_call(update),
+        );
+        if let Some(loc) = update.get("locations") {
+            if loc.is_null() || loc.to_string().len() > MAX_RECORDED_INPUT_BYTES {
+                entry.locations = None;
+            } else {
+                entry.locations = Some(loc.clone());
+            }
+        }
+        if let Some(cnt) = update.get("content") {
+            if cnt.is_null() || cnt.to_string().len() > MAX_RECORDED_INPUT_BYTES {
+                entry.content = None;
+            } else {
+                entry.content = Some(cnt.clone());
+            }
+        }
         let mut relevant = Map::new();
         for key in ["title", "name", "kind", "rawInput", "_meta"] {
             if let Some(value) = update.get(key) {
@@ -562,9 +654,68 @@ impl CallRecords {
             .as_ref()
             .is_some_and(|input| input.to_string().len() > MAX_RECORDED_INPUT_BYTES)
         {
+            if !entry.dropped_for_size {
+                entry.command_mutation_seq = entry.command_mutation_seq.saturating_add(1);
+            }
             entry.input_changed = true;
+            entry.dropped_for_size = true;
             entry.state.raw_input = None;
         }
+    }
+
+    pub(crate) fn approval_snapshot(
+        &self,
+        session: &str,
+        call_id: &str,
+    ) -> Option<RecordedApprovalSnapshot> {
+        self.calls
+            .iter()
+            .find(|c| c.session == session && c.call_id == call_id)
+            .map(|c| RecordedApprovalSnapshot {
+                title: c.state.title.clone(),
+                kind: c.state.kind.clone(),
+                raw_input: c.state.raw_input.clone(),
+                locations: c.locations.clone(),
+                content: c.content.clone(),
+                changed_paths: c.changed_paths.clone(),
+                latest_command_digest: c.latest_command_digest,
+                latest_command_malformed: c.latest_command_malformed,
+                intra_command_conflict: c.intra_command_conflict,
+                dropped_for_size: c.dropped_for_size,
+                command_mutation_seq: c.command_mutation_seq,
+            })
+    }
+
+    /// Post-display TOCTOU check for command approvals: true when updates arriving after the
+    /// approval opened mutate the command (including A -> B -> A flip-flops via
+    /// `command_mutation_seq`), introduce an intra-payload conflict or malformed command update,
+    /// drop an input for size that was not already dropped when opened, or evict a previously
+    /// recorded call.
+    pub(crate) fn command_contradicts(
+        &self,
+        session: &str,
+        call_id: &str,
+        expected_digest: Option<CommandDigest>,
+        was_recorded: bool,
+        was_dropped_for_size: bool,
+        opened_mutation_seq: u64,
+    ) -> bool {
+        let Some(call) = self
+            .calls
+            .iter()
+            .find(|c| c.session == session && c.call_id == call_id)
+        else {
+            return was_recorded;
+        };
+        call.intra_command_conflict
+            || (!was_dropped_for_size && call.dropped_for_size)
+            || (was_recorded && call.command_mutation_seq != opened_mutation_seq)
+            || (expected_digest.is_some() && call.latest_command_malformed)
+            || match (expected_digest, call.latest_command_digest) {
+                (Some(expected), Some(actual)) => expected != actual,
+                (None, Some(_)) => true,
+                _ => false,
+            }
     }
 
     /// Child sessions have no root projector entry. Compare their original input under the

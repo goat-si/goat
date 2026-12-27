@@ -6,10 +6,11 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
-import { excerptKey, prunedReadState } from "./readState.ts";
+import { excerptKey, MAX_READ_POSITIONS, prunedReadState, type ReadPosition } from "./readState.ts";
 import { cardsSettled, type HostState } from "../host/store.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 
@@ -144,26 +145,77 @@ function baselinePatch(ui: UiState, cards: Cards, settled: boolean, changed: rea
   return { readBaselineDone: true, firstSeenAnswers: { ...ui.firstSeenAnswers, ...baselines } };
 }
 
-function pruneBaselines(ui: UiState, setUi: UiStore["set"], cards: Cards) {
-  let present: Set<string> | undefined;
-  const known = (id: string) => {
-    if (cards[id] !== undefined) return true;
-    const parts = threadKeyParts(id);
-    if (parts === null) return false;
-    if (!present) {
-      present = new Set<string>();
-      for (const card of Object.values(cards)) if (card.machine) present.add(card.machine.nodeId);
-    }
-    return !present.has(parts.nodeId);
+const PRUNE_CONFIRMED_DEBOUNCE_MS = 500;
+
+function readPruneOptions(ui: UiState, cards: Cards) {
+  if (!ui.hostReadState) return undefined;
+  return {
+    hostReadState: true,
+    isConfirmedByHost: (id: string, pos: ReadPosition): boolean => {
+      const card = cards[id];
+      return card !== undefined && (card.unread !== true || card.appliedSeq > pos.seq);
+    },
+    isPendingLiveRead: (id: string, pos: ReadPosition): boolean => {
+      const card = cards[id];
+      return card !== undefined && card.unread === true && card.appliedSeq <= pos.seq;
+    },
+    maxReadPositions: MAX_READ_POSITIONS,
   };
-  pruneManualUnreadThreads(known);
-  if (prunedReadState(ui, known)) setUi((st) => prunedReadState(st, known) ?? {});
+}
+
+function pruneBaselines(ui: UiState, setUi: UiStore["set"], cards: Cards, partial = false, includeConfirmed = true) {
+  let present: Set<string> | undefined;
+  const known = partial
+    ? () => true
+    : (id: string) => {
+        if (cards[id] !== undefined) return true;
+        const parts = threadKeyParts(id);
+        if (parts === null) return false;
+        if (!present) {
+          present = new Set<string>();
+          for (const card of Object.values(cards)) if (card.machine) present.add(card.machine.nodeId);
+        }
+        return !present.has(parts.nodeId);
+      };
+  if (!partial) pruneManualUnreadThreads(known);
+  const opts = includeConfirmed ? readPruneOptions(ui, cards) : undefined;
+  if (prunedReadState(ui, known, opts)) {
+    setUi((st) => prunedReadState(st, known, includeConfirmed ? readPruneOptions(st, cards) : undefined) ?? {});
+  }
 }
 
 export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
   const client = useClient();
   useEffect(() => {
     let previous: { cards: Cards; caughtUp: boolean; fromCache: boolean; manual: ReadonlySet<string> } | undefined;
+    let pruneTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearPruneTimer = () => {
+      if (pruneTimer !== null) {
+        clearTimeout(pruneTimer);
+        pruneTimer = null;
+      }
+    };
+    const schedulePrune = (partial: boolean) => {
+      if (pruneTimer !== null) return;
+      pruneTimer = setTimeout(() => {
+        pruneTimer = null;
+        const snap = client.getSnapshot();
+        if (!cardsSettled(snap.state) || snap.fromCache) return;
+        pruneBaselines(ui, setUi, snap.state.cards, partial, true);
+      }, PRUNE_CONFIRMED_DEBOUNCE_MS);
+    };
+    const hasPrunableReadPositions = (cards: Cards): boolean => {
+      if (!ui.hostReadState || !ui.readPositions) return false;
+      const entries = Object.entries(ui.readPositions);
+      if (entries.length === 0) return false;
+      let nonPending = 0;
+      for (const [id, pos] of entries) {
+        const card = cards[id];
+        if (card !== undefined && (card.unread !== true || card.appliedSeq > pos.seq)) return true;
+        if (!(card !== undefined && card.unread === true && card.appliedSeq <= pos.seq)) nonPending += 1;
+      }
+      return nonPending > MAX_READ_POSITIONS;
+    };
     const check = () => {
       const { state, fromCache } = client.getSnapshot();
       const cards = state.cards;
@@ -194,15 +246,33 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
           const missing = [...manual].filter(key => !cards[key]);
           if (missing.length) void client.lookupProjectCards(missing);
         }
+        if (hasPrunableReadPositions(cards)) {
+          if (sameSync) schedulePrune(true);
+          else { clearPruneTimer(); pruneBaselines(ui, setUi, cards, true, true); }
+        }
         return;
       }
       if (changed && last?.manual === manual && changed.every((key) =>
-        last.cards[key]?.machine?.nodeId === cards[key]?.machine?.nodeId)) return;
-      pruneBaselines(ui, setUi, cards);
+        last.cards[key]?.machine?.nodeId === cards[key]?.machine?.nodeId)) {
+        // Coalesce confirmed-read pruning during incremental card bursts instead of firing setUi per batch.
+        if (hasPrunableReadPositions(cards)) schedulePrune(false);
+        return;
+      }
+      if (sameSync) {
+        // Structural card change within the same sync: drop unknown ids now, coalesce confirmed-read pruning.
+        pruneBaselines(ui, setUi, cards, false, false);
+        if (hasPrunableReadPositions(cards)) schedulePrune(false);
+      } else {
+        clearPruneTimer();
+        pruneBaselines(ui, setUi, cards, false, true);
+      }
     };
-    const stop = client.subscribe(check);
+    const stop = cardsSubscribeOf(client)(check);
     check();
-    return stop;
+    return () => {
+      clearPruneTimer();
+      stop();
+    };
   }, [client, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, ui.readBaselineDone, ui.readMarks, setUi]);
 }
 

@@ -78,26 +78,26 @@ public struct SettingsArchivedThreadsPage: View {
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
         .navigationTitle(SettingsRouteName.settingsArchive.localizedTitle(locale: effectiveLocale))
-        .searchable(text: $model.searchQuery, prompt: "Search archived threads")
+        .searchable(text: $model.searchQuery, prompt: GoatL10n.sourceText("Search archived threads", locale: effectiveLocale))
         .refreshable { await model.refresh() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Menu(GoatL10n.string(.paletteHintEnvironment, locale: effectiveLocale)) {
-                        Button("All environments") { model.selectEnvironment(nil) }
+                        Button(GoatL10n.sourceText("All environments", locale: effectiveLocale)) { model.selectEnvironment(nil) }
                         ForEach(model.environments) { environment in
                             Button(environment.label) { model.selectEnvironment(environment.id) }
                         }
                     }
-                    Menu("Sort by archived date") {
-                        Button("Newest first") { model.selectNewestFirst(true) }
-                        Button("Oldest first") { model.selectNewestFirst(false) }
+                    Menu(GoatL10n.sourceText("Sort by archived date", locale: effectiveLocale)) {
+                        Button(GoatL10n.sourceText("Newest first", locale: effectiveLocale)) { model.selectNewestFirst(true) }
+                        Button(GoatL10n.sourceText("Oldest first", locale: effectiveLocale)) { model.selectNewestFirst(false) }
                     }
-                    Button("Refresh archived threads") { Task { await model.refresh() } }
+                    Button(GoatL10n.sourceText("Refresh archived threads", locale: effectiveLocale)) { Task { await model.refresh() } }
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                 }
-                .accessibilityLabel("Archived thread options")
+                .accessibilityLabel(GoatL10n.sourceText("Archived thread options", locale: effectiveLocale))
             }
         }
         .task { await model.load() }
@@ -124,7 +124,7 @@ public struct SettingsArchivedThreadsPage: View {
         .alert(model.deleteFailure?.title ?? "", isPresented: Binding(
             get: { model.deleteFailure != nil }, set: { if !$0 { model.dismissDeleteFailure() } }
         ), presenting: model.deleteFailure) { _ in
-            Button("OK", role: .cancel) { model.dismissDeleteFailure() }
+            Button(GoatL10n.sourceText("OK", locale: effectiveLocale), role: .cancel) { model.dismissDeleteFailure() }
         } message: { failure in
             Text(failure.message)
         }

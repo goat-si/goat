@@ -1,8 +1,13 @@
 package si.goat.mobile
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -49,13 +54,20 @@ import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 class Beta33BotHistoryTest {
     private val saved = HashMap<String, Pair<Long, String>>()
 
+    /** Each read and write of the saved page, and whether it ran on the client's background dispatcher. */
+    private val savedPageCalls = mutableListOf<Pair<String, Boolean>>()
+
     @Before
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         DirectFleetBoardUsageUniFfi.threadBaselineStoreFactoryOverride = {
             object : RustThreadBaselineStore {
-                override fun loadThreadBaselineJson(environmentId: String, threadId: String, required: Boolean) = saved[threadId]
+                override fun loadThreadBaselineJson(environmentId: String, threadId: String, required: Boolean): Pair<Long, String>? {
+                    savedPageCalls += "load" to BackgroundTestDispatcher.isInside()
+                    return saved[threadId]
+                }
                 override fun saveThreadBaselineJson(environmentId: String, threadId: String, seq: Long, rawPageJson: String, essential: Boolean): Long {
+                    savedPageCalls += "save" to BackgroundTestDispatcher.isInside()
                     saved[threadId] = seq to rawPageJson
                     return seq
                 }
@@ -316,6 +328,71 @@ class Beta33BotHistoryTest {
         assertEquals(0, chat.asks())
     }
 
+    // ---- A heavy chat ----
+
+    @Test
+    fun aNewestPageOfHugeToolOutputsStillOpens() = runTest {
+        // 125 lines of about 100 KB each: the newest 100 lines would be over the 8 MiB a host frame may hold.
+        val pc = computer(messages(1..20) + (21..140).map { tool(it, output = "x".repeat(100_000)) } + messages(141..145))
+        val chat = pc.openChat()
+        val asked = pc.sent("read_page").map { JSONObject(it.paramsJson) }
+        assertTrue("The newest page has a byte budget: ${asked.map { it.opt("maxBytes") }}", asked.isNotEmpty() && asked.all { it.optInt("maxBytes") in 4_096..1_048_576 })
+        assertEquals("The newest messages show", "Line 145", chat.texts().lastOrNull())
+        assertFalse("The chat does not say it failed", chat.snapshot().historyFailed)
+    }
+
+    @Test
+    fun aHostWithoutAPageBudgetStillOpensAHeavyChat() = runTest {
+        val pc = computer(messages(1..20) + (21..140).map { tool(it, output = "x".repeat(100_000)) } + messages(141..145))
+        pc.honorsMaxBytes = false
+        val chat = pc.openChat()
+        val limits = pc.sent("read_page").map { JSONObject(it.paramsJson).getInt("limit") }
+        assertEquals("Asked again for fewer lines after a page too large to send", listOf(100, 10), limits)
+        assertEquals("Line 145", chat.texts().lastOrNull())
+        assertFalse(chat.snapshot().historyFailed)
+    }
+
+    @Test
+    fun aChatReadsAndSavesItsPagesAwayFromTheMainThread() = runTest {
+        saved[THREAD] = 500L to page(messages(451..500), hasMore = true)
+        val pc = computer(messages(1..520), io = BackgroundTestDispatcher(UnconfinedTestDispatcher(testScheduler)))
+        val chat = pc.openChat()
+        chat.older(pc)
+        assertEquals("Line 321", chat.texts().first())
+        assertEquals("Line 520", chat.texts().last())
+        assertTrue("The saved page was read and written: $savedPageCalls", savedPageCalls.any { it.first == "load" } && savedPageCalls.any { it.first == "save" })
+        assertEquals("No read or write of the saved page on the main thread", emptyList<Pair<String, Boolean>>(), savedPageCalls.filterNot { it.second })
+    }
+
+    // ---- A Hub that cannot take a message ----
+
+    @Test
+    fun aMessageTheHubCannotTakeSaysWhyInPlainWords() = runTest {
+        val pc = computer(messages(1..30))
+        val chat = pc.openChat()
+        // goat2-host-core core/actor/bot_write.rs: code failed_precondition, reason brain_fenced. The client core passes on code and sentence.
+        pc.errorFor = { if (it.method == "send_input") "failed_precondition" to "The Hub could not accept this message. Check the connection and retry." else null }
+        chat.updateComposer("Hello")
+        chat.send()
+        pc.pump()
+        assertEquals(
+            "The main computer couldn't take this message right now, so it wasn't sent. Check the connection and try again.",
+            chat.uiState.value.actionErrorMessage,
+        )
+        assertEquals("The words stay in the message box", "Hello", chat.uiState.value.composerText)
+    }
+
+    @Test
+    fun aPlainRefusalStillSaysWhatTheComputerSaid() = runTest {
+        val pc = computer(messages(1..30))
+        val chat = pc.openChat()
+        pc.errorFor = { if (it.method == "send_input") "failed_precondition" to "This host runs an older GOAT 2; update it to send here." else null }
+        chat.updateComposer("Hello")
+        chat.send()
+        pc.pump()
+        assertEquals("This host runs an older GOAT 2; update it to send here.", chat.uiState.value.actionErrorMessage)
+    }
+
     // ---- More of the way up ----
 
     @Test
@@ -385,6 +462,10 @@ class Beta33BotHistoryTest {
         var refuses: (FakeNativeClientBridge.SentRpc) -> Boolean = { false }
         /** The computer sends fewer lines than asked when they are long. */
         var pageLimit = 100
+        /** Codes and messages the computer answers instead, as for the refusals of a Hub. */
+        var errorFor: (FakeNativeClientBridge.SentRpc) -> Pair<String, String>? = { null }
+        /** False for a host older than read_page.maxBytes, which ignores it. */
+        var honorsMaxBytes = true
         private val answered = HashSet<String>()
 
         fun emit(frame: JSONObject) {
@@ -404,22 +485,38 @@ class Beta33BotHistoryTest {
             while (true) {
                 val next = bridge.sentRpcs.firstOrNull { it.requestId !in answered } ?: return
                 answered += next.requestId
-                val isRefused = next.method == "read_page" && refuses(next)
+                val answer = if (next.method == "read_page" && refuses(next)) null else answer(next)
+                // A host never sends a frame over 8 MiB: the read is answered with payload_too_large (goat2-contracts limits.rs).
+                val error = errorFor(next) ?: when {
+                    answer == null -> "store_error" to "disk"
+                    answer.length > HOST_FRAME_MAX_BYTES -> "payload_too_large" to "The page is too large."
+                    else -> null
+                }
                 bridge.emitChange(
                     NativeClientChange(
                         kind = NativeChangeKind.RPC_RESPONSE_RECEIVED, environmentId = next.environmentId, requestId = next.requestId,
-                        method = next.method, ok = !isRefused, resultJson = if (isRefused) null else answer(next),
-                        errorCodeText = if (isRefused) "store_error" else null, errorMessage = if (isRefused) "disk" else null, revision = 1_000L + answered.size,
+                        method = next.method, ok = error == null, resultJson = if (error == null) answer else null,
+                        errorCodeText = error?.first, errorMessage = error?.second, revision = 1_000L + answered.size,
                     ),
                 )
                 scope.runCurrent()
             }
         }
 
+        /** The newest lines before `before`, at most `limit` and, with `maxBytes`, the ones that fit, but always one (page_budget.rs). */
         private fun answer(rpc: FakeNativeClientBridge.SentRpc): String {
             if (rpc.method != "read_page") return "{}"
+            val params = JSONObject(rpc.paramsJson)
             val older = log.filter { it.getLong("seq") < rpc.before() }
-            val lines = older.takeLast(minOf(JSONObject(rpc.paramsJson).getInt("limit"), pageLimit))
+            var lines = older.takeLast(minOf(params.getInt("limit"), pageLimit))
+            if (honorsMaxBytes && params.has("maxBytes")) {
+                val budget = params.getInt("maxBytes").coerceIn(4_096, 1_048_576)
+                var used = 0
+                lines = lines.asReversed().takeWhile { line ->
+                    used += line.toString().length
+                    used <= budget || used == line.toString().length
+                }.asReversed()
+            }
             return page(lines, hasMore = lines.size < older.size)
         }
 
@@ -456,7 +553,7 @@ class Beta33BotHistoryTest {
         )
     }
 
-    private fun TestScope.computer(log: List<JSONObject>, showsBot: Boolean = true): Computer {
+    private fun TestScope.computer(log: List<JSONObject>, showsBot: Boolean = true, io: CoroutineDispatcher? = null): Computer {
         val pc = Computer(FakeNativeClientBridge(), this, log)
         val store = object : SecureSecretStore {
             private val data = HashMap<String, String>()
@@ -473,7 +570,7 @@ class Beta33BotHistoryTest {
                     .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
             ).toString(),
         )
-        pc.client = LiveGoatCoreClient(PenChannel.DEV, pc.bridge, store, UnconfinedTestDispatcher(testScheduler), clockMs = { NOW_MS + testScheduler.currentTime })
+        pc.client = LiveGoatCoreClient(PenChannel.DEV, pc.bridge, store, io ?: UnconfinedTestDispatcher(testScheduler), clockMs = { NOW_MS + testScheduler.currentTime })
         runCurrent()
         pc.socketId = pc.bridge.openedManagedSockets.last().second.socketId
         pc.bridge.emitChange(
@@ -512,8 +609,8 @@ class Beta33BotHistoryTest {
         .put("at", java.time.Instant.ofEpochMilli(NOW_MS - 10_000_000L + seq * 1_000L).toString())
     private fun message(seq: Int, text: String = "Line $seq", run: String? = null, id: String = "m-$seq") = line(seq, "item.completed").apply { run?.let { put("runId", it) } }
         .put("item", JSONObject().put("id", id).put("type", "assistant_message").put("status", "completed").put("text", text))
-    private fun tool(seq: Int) = line(seq, "item.completed")
-        .put("item", JSONObject().put("id", "t-$seq").put("type", "command_execution").put("input", "ls").put("status", "completed"))
+    private fun tool(seq: Int, output: String? = null) = line(seq, "item.completed")
+        .put("item", JSONObject().put("id", "t-$seq").put("type", "command_execution").put("input", "ls").put("status", "completed").apply { output?.let { put("aggregatedOutput", it) } })
     private fun page(lines: List<JSONObject>, hasMore: Boolean) =
         JSONObject().put("threadId", THREAD).put("hasMore", hasMore).put("lines", JSONArray(lines)).toString()
 
@@ -521,5 +618,31 @@ class Beta33BotHistoryTest {
         const val ENV = "env-studio"
         const val THREAD = "thr-bot"
         const val NOW_MS = 1_797_768_000_000L
+        const val HOST_FRAME_MAX_BYTES = 8 * 1024 * 1024
+    }
+}
+
+/**
+ * The client's background dispatcher in these tests: it runs what it is given at once, as [UnconfinedTestDispatcher] does,
+ * and says whether the current code runs inside it. Which thread runs that code is the dispatcher's choice, Dispatchers.IO in
+ * the app, so being inside it is what a test can prove here. Its name keeps the client's test-dispatcher behavior.
+ */
+@OptIn(InternalCoroutinesApi::class)
+internal class BackgroundTestDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (inner as Delay) {
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean = true
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        depth.set(depth.get() + 1)
+        try {
+            block.run()
+        } finally {
+            depth.set(depth.get() - 1)
+        }
+    }
+
+    companion object {
+        private val depth = ThreadLocal.withInitial { 0 }
+
+        fun isInside(): Boolean = depth.get() > 0
     }
 }

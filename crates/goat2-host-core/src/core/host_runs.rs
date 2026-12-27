@@ -9,9 +9,13 @@ impl Host {
             let entry = rt.entry(id.clone()).or_default();
             let was_stopping = entry.stopping;
             let was_fenced = entry.fenced.is_some();
+            let was_busy = entry.busy;
             let prev_run = entry.active_run.clone();
             let prev_gen = entry.process_generation;
             f(entry);
+            if was_busy && !entry.busy {
+                entry.idle.notify_waiters();
+            }
             (!was_stopping && entry.stopping)
                 || (!was_fenced && entry.fenced.is_some())
                 || entry.active_run != prev_run
@@ -24,6 +28,18 @@ impl Host {
 
     pub fn runtime_of(&self, id: &ThreadId) -> Option<Runtime> {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
+    }
+
+    /// Completes when `busy` of the thread ends after this call. A run's last line is published
+    /// before that, so a wait that reads `busy` takes this first and then also waits on it.
+    pub(crate) fn idle_signal(
+        &self,
+        id: &ThreadId,
+    ) -> std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>> {
+        let idle = self.runtime_of(id).unwrap_or_default().idle;
+        let mut signal = Box::pin(idle.notified_owned());
+        signal.as_mut().enable();
+        signal
     }
 
     /// The start gate of a thread's starting run (engines that report TurnStarted): its state

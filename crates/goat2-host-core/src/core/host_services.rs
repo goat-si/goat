@@ -478,6 +478,63 @@ impl Host {
                 })
             }));
         }
+        // Periodic bounded FTS5 optimize/vacuum for `search.sqlite` (daily, rate-limited, idle-
+        // and pressure-gated). Started only on real hosts (never fake-engine `start_paused` tests),
+        // and reads `host.search_index()` lazily because `set_search` runs right after this call.
+        {
+            const SEARCH_COMPACT_INITIAL_DELAY: std::time::Duration =
+                std::time::Duration::from_secs(10 * 60);
+            const SEARCH_COMPACT_CHECK_EVERY: std::time::Duration =
+                std::time::Duration::from_secs(60 * 60);
+            let weak = self.downgrade();
+            self.track(&tokio::spawn(async move {
+                let mut tick = tokio::time::interval_at(
+                    tokio::time::Instant::now() + SEARCH_COMPACT_INITIAL_DELAY,
+                    SEARCH_COMPACT_CHECK_EVERY,
+                );
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tick.tick().await;
+                    let Some(host) = weak.upgrade() else {
+                        return;
+                    };
+                    if host.is_shutting_down() {
+                        return;
+                    }
+                    let hold = crate::store::cold_tick_held_by(&host.pressure().reasons);
+                    if !matches!(
+                        hold,
+                        crate::store::ColdHold::Clear | crate::store::ColdHold::Urgent
+                    ) {
+                        continue;
+                    }
+                    let Some(index) = host.search_index().cloned() else {
+                        continue;
+                    };
+                    let _ = tokio::task::spawn_blocking(move || {
+                        match index.maybe_compact_periodically(
+                            crate::search::PERIODIC_COMPACT_INTERVAL,
+                            crate::search::PERIODIC_COMPACT_IDLE_QUIET,
+                            crate::search::PERIODIC_COMPACT_BUDGET,
+                        ) {
+                            Ok(Some(report)) => tracing::info!(
+                                bytes_before = report.bytes_before,
+                                bytes_after = report.bytes_after,
+                                finished = report.finished,
+                                budget_exhausted = report.budget_exhausted,
+                                "periodic search index compaction"
+                            ),
+                            Ok(None) => {}
+                            Err(why) => tracing::debug!(
+                                %why,
+                                "periodic search index compaction deferred"
+                            ),
+                        }
+                    })
+                    .await;
+                }
+            }));
+        }
         Ok(())
     }
 

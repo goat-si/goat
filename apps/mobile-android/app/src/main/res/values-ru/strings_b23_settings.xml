@@ -715,6 +715,9 @@
     <string name="b23_srv_screen_code_detail">Встроенный. Учит агентов выполнять ограниченные экранные ячейки кода на подключённых целях.</string>
     <string name="b23_srv_blocked_hosts">Заблокированные в браузере хосты</string>
     <string name="b23_srv_no_blocked_hosts">Заблокированных хостов нет.</string>
+    <string name="b23_srv_capture_redaction">Скрывать пароли и секреты на снимках</string>
+    <string name="b23_srv_capture_all">На всех сайтах</string>
+    <string name="b23_srv_capture_skip_localhost">На всех сайтах, кроме localhost</string>
     <string name="b23_srv_inherit">Наследовать</string>
     <string name="b23_srv_inherit_detail">Использовать goat.json репозитория или инициализировать рекурсивно.</string>
     <string name="b23_srv_recursive">Рекурсивно</string>

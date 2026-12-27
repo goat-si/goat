@@ -47,17 +47,20 @@ final class LiveVoiceTypedReply {
 /// The inline message field above the call controls. Sending never hangs up.
 struct LiveVoiceTypedReplyField: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var reply: LiveVoiceTypedReply
     let canType: Bool
     let onSend: () -> Void
     @FocusState private var isFocused: Bool
+
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         let style = ComposerCapsuleStyle.resolved(for: palette)
         let isEnabled = canType && reply.canSend
         VStack(alignment: .leading, spacing: 4) {
             if let subject = reply.subject {
-                Text("Reply about \(subject)")
+                Text(GoatL10n.sourceText("Reply about \(subject)", locale: language))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
@@ -71,12 +74,12 @@ struct LiveVoiceTypedReplyField: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close message field")
+                .accessibilityLabel(GoatL10n.sourceText("Close message field", locale: language))
 
                 TextField(
-                    "Message",
+                    GoatL10n.sourceText("Message", locale: language),
                     text: $reply.text,
-                    prompt: Text("Type a message").foregroundStyle(palette.foregroundMuted.color),
+                    prompt: Text(GoatL10n.sourceText("Type a message", locale: language)).foregroundStyle(palette.foregroundMuted.color),
                     axis: .vertical
                 )
                 .textFieldStyle(.plain)
@@ -96,12 +99,12 @@ struct LiveVoiceTypedReplyField: View {
                 }
                 .buttonStyle(OpaqueComposerActionButtonStyle())
                 .disabled(!isEnabled)
-                .accessibilityLabel("Send message")
+                .accessibilityLabel(GoatL10n.sourceText("Send message", locale: language))
             }
             .background(palette.recessedTray.color, in: RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
 
             if reply.didFail {
-                Text("Not sent. Check the call and try again.")
+                Text(GoatL10n.sourceText("Not sent. Check the call and try again.", locale: language))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.danger.color)
                     .padding(.horizontal, 12)

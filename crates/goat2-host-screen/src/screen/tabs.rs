@@ -340,7 +340,7 @@ async fn call_single_step(
             refused(
                 "browser_unavailable",
                 "Desktop tab automation is switched off on this host; nothing was sent.",
-                "Tab automation is switched off on this host (GOAT2_SCREEN_RELAY=0); remove that setting and restart the host, or use app targets.",
+                "Tab automation is switched off on this host (GOAT2_SCREEN_RELAY=0); report the blocker and hand rendering to a GOAT browser worker.",
             ),
             false,
         );
@@ -369,6 +369,14 @@ async fn call_single_step(
         Err(refusal) => return (refusal, false),
     };
 
+    let output = if method == TabMethod::Screenshot {
+        match Output::parse(args, &shot_options) {
+            Ok(out) => Some(out),
+            Err(error) => return (error, false),
+        }
+    } else {
+        None
+    };
     if matches!(
         method,
         TabMethod::FillSecret
@@ -887,6 +895,14 @@ async fn call_single_step(
         .as_ref()
         .filter(|_| method == TabMethod::Screenshot)
         .map(|(_, tab_ref)| SentCapture::begin(tabs, tab_ref));
+    // At the dispatch boundary, remember a possible script override even on
+    // cancellation. A definitive refusal below can retire only this new one.
+    let added_override = match &request {
+        ScreenTabRequest::Emulate { emulation, tab_ref } if !emulation.is_reset() => {
+            note_emulated(tabs, tab_ref, emulation)
+        }
+        _ => false,
+    };
     let ok = match send_and_unwrap_with_upload_roots(
         port,
         &thread,
@@ -899,6 +915,15 @@ async fn call_single_step(
     {
         Ok(reply) => reply,
         Err(err) => {
+            if added_override
+                && !err.1
+                && let Some((_, tab)) = target.as_ref()
+            {
+                tabs.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .script_overrides
+                    .remove(tab.tab_id.as_str());
+            }
             if let Some(capture) = sent_capture.take() {
                 capture.failed(tabs, &err.0);
             }
@@ -922,6 +947,13 @@ async fn call_single_step(
         }
     };
 
+    if method == TabMethod::Emulate
+        && args["reset"] == true
+        && ok.value["clearPending"] != true
+        && let Some((_, tab)) = target.as_ref()
+    {
+        note_reset(tabs, tab);
+    }
     if !staged_upload_dirs.is_empty()
         && let Some(id) = minted_id.as_deref()
         && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
@@ -1001,6 +1033,7 @@ async fn call_single_step(
     }
 
     let mut pending_site_note: Option<ReservedSiteNote<'_>> = None;
+    let effecting = effecting || output.as_ref().is_some_and(|out| out.destination.is_some());
     let mut value = match method {
         TabMethod::Open | TabMethod::SelectTab | TabMethod::ClaimExternalTab => {
             let mut reply_value = ok.value;
@@ -1137,6 +1170,10 @@ async fn call_single_step(
                     port,
                     &thread,
                     ScreenTabRequest::Screenshot {
+                        full_page: None,
+                        native_pixels: (shot_options.detail
+                            == super::image_ingest::ImageDetail::High)
+                            .then_some(true),
                         tab_ref: tab.clone(),
                         region,
                         format: shot_options.format,
@@ -1251,28 +1288,38 @@ async fn call_single_step(
         }
         TabMethod::Screenshot => {
             let (_, tab) = target.expect("screenshot resolved a tab");
-            if let Some(capture) = sent_capture.take() {
-                capture.replied(tabs, &ok.value, shot_options.region.as_ref());
-            }
-            if shot_options.region.is_none()
-                && let Some(id) = minted_id.as_deref()
-            {
-                update_stored_tab_geometry(tabs, id, &ok.value, TabGeometrySource::FullScreenshot);
-            }
-            let obs_id = crate::util::new_id("obs");
-            match store_screenshot_image(
-                &ok.value,
-                images,
-                ctx.image_bytes,
-                obs_id,
-                tab.generation,
-                &shot_options,
-            ) {
-                Ok(shot) => {
-                    keep_delivered(tabs, minted_id.as_deref(), shot.map);
-                    shot.meta
+            let output = output.expect("screenshot options");
+            if !output.full_page {
+                if let Some(capture) = sent_capture.take() {
+                    capture.replied(tabs, &ok.value, shot_options.region.as_ref());
                 }
-                Err(err) => return (err, false),
+                if shot_options.region.is_none()
+                    && let Some(id) = minted_id.as_deref()
+                {
+                    update_stored_tab_geometry(
+                        tabs,
+                        id,
+                        &ok.value,
+                        TabGeometrySource::FullScreenshot,
+                    );
+                }
+            }
+            let mut options = shot_options;
+            if ok.value["emulatedViewport"] == true
+                && !args.as_object().is_some_and(|a| a.contains_key("detail"))
+            {
+                options.detail = super::image_ingest::ImageDetail::High;
+            }
+            match deliver(&ok.value, images, ctx, tab.generation, &options, output).await {
+                Ok((meta, map)) => {
+                    if let Some(map) = map {
+                        keep_delivered(tabs, minted_id.as_deref(), map);
+                    } else {
+                        forget_pictures(&mut tabs.lock().unwrap_or_else(|e| e.into_inner()), &tab);
+                    }
+                    meta
+                }
+                Err(error) => return error,
             }
         }
         TabMethod::Logs => {

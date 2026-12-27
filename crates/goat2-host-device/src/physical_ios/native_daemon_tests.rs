@@ -24,7 +24,7 @@ use super::native_backend_uds::{
 };
 use super::native_daemon::{
     DaemonConfig, DaemonWsEndpoint, NativeDaemon, START_RETRY_BACKOFF, native_auto_install,
-    parse_ready_line, read_token_file, runtime_dir_path,
+    parse_ready_line, read_token_file, reserve_runtime_dir,
 };
 use super::native_input::reply_to_effect;
 use super::*;
@@ -2030,7 +2030,8 @@ fn auto_install_is_on_unless_explicitly_disabled() {
 #[test]
 fn runtime_dir_keeps_the_socket_path_short() {
     for _ in 0..8 {
-        let dir = runtime_dir_path();
+        let folder = reserve_runtime_dir().unwrap();
+        let dir = folder.path();
         assert!(
             dir.join("d.sock").as_os_str().len() <= 104,
             "{}",

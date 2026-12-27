@@ -114,6 +114,7 @@ function makeCtx(overrides: Partial<TimelineRowSharedState> = {}): TimelineRowSh
     citationRequest: null,
     listRef: { current: null },
     findActive: false,
+    onRevealMessage: () => false,
     onRevertToTurnCount: vi.fn(),
     onUseArtifactTemplate: vi.fn(),
     onSendAppMessage: undefined,

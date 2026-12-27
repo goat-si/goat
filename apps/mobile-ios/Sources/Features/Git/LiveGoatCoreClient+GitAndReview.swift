@@ -188,7 +188,7 @@ extension LiveGoatCoreClient {
             .map { ThreadReviewSectionPayload.turnPlaceholder($0, fileCount: $0.fileCount) }
         if !list.files.isEmpty || list.inlinePatch?.isEmpty == false {
             sections.append(try await reviewSection(
-                id: "working-tree", kind: .workingTree, title: "Working tree", subtitle: status?.refName,
+                id: "working-tree", kind: .workingTree, title: GoatL10n.string(.gitwriteWorkingTree), subtitle: status?.refName,
                 list: list, context: ctx
             ))
         }

@@ -128,6 +128,14 @@ struct SecretPillButton: View {
 enum SecretInputKind {
     case username, password, oneTimeCode, number, plain
 
+    /// Spaces can belong to a password or a key. Only the line break of a copied line goes, which a one-line field cannot show.
+    func pasted(_ text: String) -> String {
+        switch self {
+        case .password, .plain: text.trimmingCharacters(in: .newlines)
+        case .username, .oneTimeCode, .number: text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     #if os(iOS)
     var contentType: UITextContentType? {
         switch self {
@@ -178,7 +186,7 @@ struct SecretEntryField: View {
                 .accessibilityLabel(isRevealed ? SecretVaultL10n.pick("\(label) 가리기", "Hide \(label)") : SecretVaultL10n.pick("\(label) 보기", "Show \(label)"))
             }
             if offersPaste {
-                SecretPasteControlView { text = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                SecretPasteControlView { text = kind.pasted($0) }
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
             }
         }

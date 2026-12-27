@@ -154,6 +154,7 @@ private struct AdaptivePaneDropModifier: ViewModifier {
 
 private struct AdaptiveDropZoneOverlay: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
 
     var body: some View {
         ZStack {
@@ -167,7 +168,7 @@ private struct AdaptiveDropZoneOverlay: View {
                 Image(systemName: "arrow.down.doc")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
-                Text("Drop to attach")
+                Text(GoatL10n.string(forKey: "adaptive_drop_to_attach", defaultValue: "Drop to attach", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(GoatTokens.Typography.rowTitle)
                     .foregroundStyle(palette.foreground.color)
             }

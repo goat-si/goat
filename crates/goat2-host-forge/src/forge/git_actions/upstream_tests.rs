@@ -134,3 +134,47 @@ async fn recorded_remote_base_is_used(key: &str) {
     assert_eq!(status.ahead_count, 1);
     assert_eq!(status.ahead_of_default_count, 1);
 }
+
+#[tokio::test]
+async fn empty_override_clears_earlier_recorded_base_and_handles_regex_branch_names() {
+    let (_dir, _, work) = repo();
+    let branch = "feat/a+b.c(1)";
+    run(&work, &["checkout", "-b", branch]);
+    run(
+        &work,
+        &[
+            "config",
+            "--add",
+            &format!("branch.{branch}.goat2-merge-base"),
+            "old-base",
+        ],
+    );
+    run(
+        &work,
+        &[
+            "config",
+            "--add",
+            &format!("branch.{branch}.goat2-merge-base"),
+            "",
+        ],
+    );
+    assert_eq!(
+        super::upstream::recorded_base(&Git::default(), &work, branch).await,
+        (None, None),
+        "later empty value must clear earlier recorded base"
+    );
+    run(
+        &work,
+        &[
+            "config",
+            "--replace-all",
+            &format!("branch.{branch}.goat2-merge-base"),
+            "main",
+        ],
+    );
+    assert_eq!(
+        super::upstream::recorded_base(&Git::default(), &work, branch).await,
+        (Some("main".into()), None),
+        "regex metacharacters in branch name must match literally"
+    );
+}

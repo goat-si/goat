@@ -43,7 +43,17 @@ public final class TerminalViewModel {
     /// True when the terminal is awaiting cursor-based transport resubscribe or `herdr-core` `signaled`
     /// self-recovery (never invokes destructive `terminal_restart`).
     public private(set) var isTransportReconnecting: Bool = false
-    public private(set) var bannerMessage: String?
+    private var bannerMessageValue: String?
+    public private(set) var bannerMessage: String? {
+        get {
+            guard let bannerMessageValue else { return nil }
+            if bannerMessageValue == "Clipboard paste is unavailable." {
+                return GoatL10n.sourceText("Clipboard paste is unavailable.")
+            }
+            return bannerMessageValue
+        }
+        set { bannerMessageValue = newValue }
+    }
     public private(set) var threadProjectTitle: String?
     public private(set) var threadBranch: String?
     public private(set) var threadWorktreePath: String?

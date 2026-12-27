@@ -232,7 +232,8 @@ closed_frame!(closed_rewind_branch, (
     Vec<crate::ComposerContextRecord>,
     Option<u32>,
     Option<String>,
-    Option<crate::MachineRef>
+    Option<crate::MachineRef>,
+    Option<crate::InputId>
 ), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -243,7 +244,8 @@ closed_frame!(closed_rewind_branch, (
     #[serde(default)] context_records: Vec<crate::ComposerContextRecord>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] restore_checkpoint_turn: Option<u32>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] expected_plan_hash: Option<String>,
-    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] edited_input_id: Option<crate::InputId>
 }, |r: Raw| (
     r.req_id,
     r.client_request_id,
@@ -254,7 +256,8 @@ closed_frame!(closed_rewind_branch, (
     r.context_records,
     r.restore_checkpoint_turn,
     r.expected_plan_hash,
-    r.machine
+    r.machine,
+    r.edited_input_id
 ));
 closed_frame!(closed_switch_branch, (String, String, ThreadId, RunId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,

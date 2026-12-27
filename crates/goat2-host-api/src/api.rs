@@ -333,6 +333,8 @@ pub struct HostStatusValue {
     pub pool_main: Option<goat2_contracts::PoolMainBot>,
     /// The Pool's brain as this machine's replica shows it (host_status.poolBrain).
     pub pool_brain: Option<goat2_contracts::PoolBrainStatus>,
+    /// host_status.vaultFence.
+    pub vault_fence: Option<goat2_contracts::VaultFenceHostStatus>,
 }
 
 /// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell

@@ -172,7 +172,8 @@ extension GoatBotPageProjection {
         let title = nonEmpty(obj["title"]) ?? nonEmpty(obj["name"]) ?? artifactID
         let version = (obj["version"] as? Int) ?? (obj["version"] as? NSNumber)?.intValue
         let machineID = nonEmpty(obj["environmentId"]) ?? nonEmpty(obj["machineId"]) ?? defaultMachineID
-        let label = nonEmpty(obj["machineLabel"]) ?? nonEmpty(obj["environmentLabel"]) ?? machineID ?? ""
+        // A machine id is not a name: without a label the viewer shows the machine's name when it opens.
+        let label = nonEmpty(obj["machineLabel"]) ?? nonEmpty(obj["environmentLabel"]) ?? ""
         return GoatBotArtifactRef(artifactID: artifactID, title: title, version: version, machineLabel: label, machineID: machineID)
     }
 

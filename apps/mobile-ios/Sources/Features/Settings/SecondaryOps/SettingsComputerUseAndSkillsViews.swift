@@ -138,8 +138,8 @@ public struct SettingsComputerUseAndSkillsView: View {
         self.viewModel = viewModel
     }
 
-    private var isKorean: Bool {
-        GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -151,7 +151,7 @@ public struct SettingsComputerUseAndSkillsView: View {
             .padding(16)
         }
         .background(palette.screen.color.ignoresSafeArea())
-        .navigationTitle(isKorean ? "앱 및 스킬" : "Apps & skills")
+        .navigationTitle(GoatL10n.sourceText("Apps & skills", ko: "앱 및 스킬", locale: effectiveLocale))
         .task(id: "\(viewModel.environmentID)|\(viewModel.threadID ?? "")") {
             async let appsTask: Void = viewModel.loadComputerUseApps()
             async let skillsTask: Void = viewModel.rescanGlobalSkills()
@@ -161,7 +161,7 @@ public struct SettingsComputerUseAndSkillsView: View {
 
     private var computerUseSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(isKorean ? "컴퓨터 조작 앱" : "COMPUTER USE APPS")
+            Text(GoatL10n.sourceText("COMPUTER USE APPS", ko: "컴퓨터 조작 앱", locale: effectiveLocale))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -173,18 +173,18 @@ public struct SettingsComputerUseAndSkillsView: View {
             }
 
             if viewModel.threadID == nil {
-                Text(isKorean ? "스레드별 허용 앱은 스레드 메뉴에서 확인할 수 있습니다." : "Open Computer use history from a thread to review admitted apps.")
+                Text(GoatL10n.sourceText("Open Computer use history from a thread to review admitted apps.", ko: "스레드별 허용 앱은 스레드 메뉴에서 확인할 수 있습니다.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else if viewModel.isLoadingComputerUseApps && viewModel.computerUseApps.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text(isKorean ? "허용된 앱 불러오는 중…" : "Loading admitted apps…")
+                    Text(GoatL10n.sourceText("Loading admitted apps…", ko: "허용된 앱 불러오는 중…", locale: effectiveLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
             } else if viewModel.computerUseApps.isEmpty {
-                Text(isKorean ? "이 스레드에 허용된 데스크톱 앱이 없습니다." : "No admitted desktop apps for this thread.")
+                Text(GoatL10n.sourceText("No admitted desktop apps for this thread.", ko: "이 스레드에 허용된 데스크톱 앱이 없습니다.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
@@ -207,9 +207,7 @@ public struct SettingsComputerUseAndSkillsView: View {
             }
 
             // The computer refuses both calls from a phone (phone_policy.rs, RevokeComputerUseApp and ResumeComputerUse).
-            Text(isKorean
-                ? "앱 허용을 해제하거나 중지된 컴퓨터 사용을 재개하려면 컴퓨터의 GOAT를 사용하세요."
-                : "To revoke an app or resume computer use after a stop, use GOAT on your computer.")
+            Text(GoatL10n.sourceText("To revoke an app or resume computer use after a stop, use GOAT on your computer.", ko: "앱 허용을 해제하거나 중지된 컴퓨터 사용을 재개하려면 컴퓨터의 GOAT를 사용하세요.", locale: effectiveLocale))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -219,11 +217,11 @@ public struct SettingsComputerUseAndSkillsView: View {
     private var globalSkillsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(isKorean ? "전역 스킬" : "GLOBAL SKILLS")
+                Text(GoatL10n.sourceText("GLOBAL SKILLS", ko: "전역 스킬", locale: effectiveLocale))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.foregroundMuted.color)
                 Spacer()
-                Button(isKorean ? "다시 스캔" : "Rescan") {
+                Button(GoatL10n.sourceText("Rescan", ko: "다시 스캔", locale: effectiveLocale)) {
                     Task { await viewModel.rescanGlobalSkills() }
                 }
                 .font(.footnote.weight(.medium))
@@ -242,12 +240,12 @@ public struct SettingsComputerUseAndSkillsView: View {
             if viewModel.isLoadingGlobalSkills && viewModel.globalSkills.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text(isKorean ? "전역 스킬 스캔 중…" : "Scanning global skills…")
+                    Text(GoatL10n.sourceText("Scanning global skills…", ko: "전역 스킬 스캔 중…", locale: effectiveLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
             } else if viewModel.globalSkills.isEmpty {
-                Text(isKorean ? "다시 스캔을 눌러 호스트의 전역 스킬을 불러오세요." : "Tap Rescan to load global skills from this host.")
+                Text(GoatL10n.sourceText("Tap Rescan to load global skills from this host.", ko: "다시 스캔을 눌러 호스트의 전역 스킬을 불러오세요.", locale: effectiveLocale))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
@@ -282,7 +280,7 @@ public struct SettingsComputerUseAndSkillsView: View {
                 .font(.footnote)
                 .foregroundStyle(palette.danger.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button(isKorean ? "다시 시도" : "Retry", action: onRetry)
+            Button(GoatL10n.sourceText("Retry", ko: "다시 시도", locale: effectiveLocale), action: onRetry)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(palette.foreground.color)
                 .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .trailing)

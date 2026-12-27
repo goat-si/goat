@@ -34,6 +34,10 @@ use crate::types::NodeId;
 const LEARNER_DIAL: Duration = DEFAULT_STALL;
 /// Longest wait before a learner is dialled again: adding a machine again has 20 s to catch up.
 const LEARNER_WAIT: Duration = Duration::from_secs(15);
+/// Longest wait before an offline voter is dialled again once its silence has outlasted
+/// `leaderless_ms` (Audit #4 P0-1): matches `LEARNER_WAIT` so a voter never backs off slower
+/// than a learner while eliminating 1/s (direct) and 1/3s (relay) infinite redials.
+const VOTER_WAIT: Duration = LEARNER_WAIT;
 /// How long an admission waits for a learner to catch up. A learner silent for less may be
 /// joining right now.
 const LEARNER_ADMISSION: Duration = Duration::from_secs(20);
@@ -142,6 +146,8 @@ const PACED: std::ops::Range<usize> = 1..3;
 struct Streak {
     since: Instant,
     failures: u32,
+    /// Failures observed after a voter's silence outlasted `leaderless_ms`.
+    paced_failures: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,6 +365,7 @@ impl PeerState {
         let streak = self.streak.get_or_insert(Streak {
             since: now,
             failures: 0,
+            paced_failures: 0,
         });
         streak.failures += 1;
         let silent = now - streak.since;
@@ -375,7 +382,17 @@ impl PeerState {
                     .min(longest)
             }),
             Role::Voter | Role::Unknown => {
-                (silent > Duration::from_millis(timings.leaderless_ms())).then_some(election)
+                if silent > Duration::from_millis(timings.leaderless_ms()) {
+                    let doublings = streak.paced_failures;
+                    streak.paced_failures = streak.paced_failures.saturating_add(1);
+                    Some(
+                        election
+                            .saturating_mul(1u32 << doublings.min(16))
+                            .min(VOTER_WAIT),
+                    )
+                } else {
+                    None
+                }
             }
         };
         self.wait_until = wait.map(|wait| now + shortened(wait));

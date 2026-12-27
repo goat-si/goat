@@ -7,6 +7,14 @@
 //! has only its id, `"<name>: <tool>"` title, kind and the arguments as JSON text.
 //! `--mcp-bridge` runs GOAT's shipped stdio bridge code so tests can hand this binary to the driver
 //! as the bridge.
+//!
+//! Shapes added from cursor-agent 2026.12.23: `FAKE_CURSOR_SCENARIO=models` keeps the parameterized picker's
+//! config options (each model lists its own; a value it does not list is -32602), `ask-fallback` asks a
+//! question through `session/request_permission`, `background` leaves a subagent running after the prompt
+//! answers, `error-chunk` ends a failed run with `end_turn` and the error as its last text, and `image` names
+//! a generated file only in the `cursor/generate_image` request after the call. `FAKE_CURSOR_REJECT_TRUST`
+//! is a CLI without `--trust`, `FAKE_CURSOR_REQUIRE_TRUST` one that refuses an untrusted folder, and
+//! `FAKE_CURSOR_STORE` writes the session's files as the CLI does.
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::sync::Mutex;
@@ -16,6 +24,112 @@ static MCP_SERVERS: Mutex<Option<Value>> = Mutex::new(None);
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn session_id() -> String {
+    env("FAKE_CURSOR_SESSION_ID").unwrap_or_else(|| "cursor-session".into())
+}
+
+/// The session's folder under the config folder, as `src/acp/acp-storage.ts` lays it out.
+fn store_session() -> io::Result<()> {
+    let (Some(_), Some(config)) = (env("FAKE_CURSOR_STORE"), env("CURSOR_CONFIG_DIR")) else {
+        return Ok(());
+    };
+    let dir = std::path::Path::new(&config)
+        .join("acp-sessions")
+        .join(session_id());
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("meta.json"),
+        json!({"schemaVersion":1,"cwd":std::env::current_dir()?}).to_string(),
+    )?;
+    std::fs::write(dir.join("store.db"), "fixture")
+}
+
+/// The parameterized picker's state: the model, its parameters and the mode.
+struct Picker {
+    mode: String,
+    model: String,
+    params: Vec<(&'static str, String)>,
+}
+
+type Param = (&'static str, &'static str, &'static [&'static str]);
+
+/// Each model's own parameters: (id, category, values), the first value being the default.
+/// `thinking` is a `thought_level` option too, as in the CLI (`isThoughtLevelParameter`).
+fn parameters(model: &str) -> &'static [Param] {
+    match model {
+        "gpt-5.1" => &[
+            (
+                "effort",
+                "thought_level",
+                &["medium", "low", "high", "extra-high"],
+            ),
+            ("fast", "model_config", &["false", "true"]),
+        ],
+        "claude-opus-4-8" => &[
+            ("thinking", "thought_level", &["false", "true"]),
+            ("reasoning", "thought_level", &["high", "low", "xhigh"]),
+            ("context", "model_config", &["200k", "1m"]),
+        ],
+        _ => &[],
+    }
+}
+
+const PICKER_MODELS: [&str; 3] = ["default", "gpt-5.1", "claude-opus-4-8"];
+
+impl Picker {
+    fn new() -> Self {
+        Self {
+            mode: "agent".into(),
+            model: "default".into(),
+            params: Vec::new(),
+        }
+    }
+    fn options(&self) -> Value {
+        let values = |list: &[&str]| -> Vec<Value> {
+            list.iter().map(|v| json!({"value":v,"name":v})).collect()
+        };
+        let mut options = vec![
+            json!({"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":self.mode,"options":values(&["agent","plan","ask"])}),
+            json!({"id":"model","name":"Model","category":"model","type":"select","currentValue":self.model,"options":values(&PICKER_MODELS)}),
+        ];
+        for (id, category, list) in parameters(&self.model) {
+            let current = self
+                .params
+                .iter()
+                .find(|(known, _)| known == id)
+                .map_or(list[0], |(_, value)| value.as_str());
+            options.push(json!({"id":id,"name":id,"category":category,"type":"select","currentValue":current,"options":values(list)}));
+        }
+        Value::Array(options)
+    }
+    /// One `session/set_config_option`, or why the CLI refuses it.
+    fn set(&mut self, id: &str, value: &str) -> Result<(), String> {
+        match id {
+            "mode" if ["agent", "plan", "ask"].contains(&value) => self.mode = value.into(),
+            "mode" => return Err(format!("Invalid mode value: {value}")),
+            "model" if PICKER_MODELS.contains(&value) => {
+                self.model = value.into();
+                self.params.clear();
+            }
+            "model" => return Err(format!("Invalid model value: {value}")),
+            _ => {
+                let Some((known, _, list)) = parameters(&self.model)
+                    .iter()
+                    .find(|(known, _, _)| *known == id)
+                else {
+                    return Err(format!("Unknown model config option: {id}"));
+                };
+                if !list.contains(&value) {
+                    return Err(format!("Invalid value for {id}: {value}"));
+                }
+                self.params.retain(|(name, _)| name != known);
+                self.params.push((known, value.into()));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Start the stdio `goat` server from `session/new` and list its tools over MCP ("" on failure).
@@ -122,7 +236,7 @@ fn reply(id: &Value, result: Value) -> io::Result<()> {
 }
 fn update(update: Value) -> io::Result<()> {
     emit(
-        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"cursor-session","update":update}}),
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session_id(),"update":update}}),
     )
 }
 fn finish(id: &Value) -> io::Result<()> {
@@ -178,6 +292,61 @@ fn subagent(id: &Value) -> io::Result<()> {
     )?;
     reply(id, json!({"stopReason":"end_turn"}))
 }
+/// A background subagent as cursor-agent reports it: the task call completes with
+/// `isBackground`, the prompt answers, and the child ends later. With
+/// `FAKE_CURSOR_NO_CHILD_FRAMES` the CLI has no child stream, so nothing ever reports that end.
+fn background(id: &Value) -> io::Result<()> {
+    let frames = env("FAKE_CURSOR_NO_CHILD_FRAMES").is_none();
+    update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"task-1","title":"Task: Subagent task","kind":"other","status":"pending","rawInput":{"_toolName":"task","prompt":"Find the entry point","subagentType":"explore"}}),
+    )?;
+    if frames {
+        update(
+            json!({"sessionUpdate":"subagent_spawned","subagentSessionId":"agent-1","name":"explore","task":"Find the entry point","capabilities":{},"_meta":{"cursor":{"toolCallId":"task-1","agentId":"agent-1","model":"composer-2"}}}),
+        )?;
+    }
+    update(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"task-1","status":"in_progress"}),
+    )?;
+    update(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"task-1","status":"completed","rawOutput":{"isBackground":true}}),
+    )?;
+    emit(
+        json!({"jsonrpc":"2.0","id":905,"method":"cursor/task","params":{"toolCallId":"task-1","description":"","prompt":"Find the entry point","subagentType":"explore","model":"composer-2","agentId":"agent-1"}}),
+    )?;
+    update(
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"started it"}}),
+    )?;
+    reply(id, json!({"stopReason":"end_turn"}))?;
+    if frames {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        child(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child found main.rs"}}),
+        )?;
+        update(
+            json!({"sessionUpdate":"subagent_state_update","subagentSessionId":"agent-1","state":"completed","_meta":{"cursor":{"toolCallId":"task-1","agentId":"agent-1"}}}),
+        )?;
+    }
+    Ok(())
+}
+/// A generated image: the call names a file name only, and the saved path comes in the request
+/// cursor-agent sends right after the completed call.
+fn image(id: &Value) -> io::Result<()> {
+    let path = env("FAKE_CURSOR_IMAGE_PATH").unwrap_or_default();
+    update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"image-1","title":"Generate Image: A goat...","kind":"other","status":"pending","rawInput":{"_toolName":"generateImage","description":"A goat","filename":"goat.png"}}),
+    )?;
+    for status in ["in_progress", "completed"] {
+        update(json!({"sessionUpdate":"tool_call_update","toolCallId":"image-1","status":status}))?;
+    }
+    emit(
+        json!({"jsonrpc":"2.0","id":906,"method":"cursor/generate_image","params":{"toolCallId":"image-1","description":"A goat","filePath":path}}),
+    )?;
+    update(
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"drew it"}}),
+    )?;
+    reply(id, json!({"stopReason":"end_turn"}))
+}
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let scenario = std::env::var("FAKE_CURSOR_SCENARIO").unwrap_or_default();
@@ -185,6 +354,11 @@ fn main() -> io::Result<()> {
     log(
         &json!({"argv": args, "configDir": std::env::var("CURSOR_CONFIG_DIR").ok(), "apiKey": std::env::var("CURSOR_API_KEY").ok()}),
     )?;
+    let trusted = args.iter().any(|arg| arg == "--trust");
+    if trusted && env("FAKE_CURSOR_REJECT_TRUST").is_some() {
+        eprintln!("error: unknown option '--trust'");
+        std::process::exit(1);
+    }
     if args == ["--mcp-bridge"] {
         let (Some(endpoint), Some(authorization)) = (
             env("GOAT_ACP_MCP_ENDPOINT"),
@@ -236,6 +410,7 @@ other-model - Other model"
         return Ok(());
     }
     let mut pending: Option<Value> = None;
+    let mut picker = (scenario == "models").then(Picker::new);
     for line in io::stdin().lock().lines() {
         let line = line?;
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
@@ -266,11 +441,27 @@ other-model - Other model"
             "authenticate" => reply(&id, json!({}))?,
             "session/new" | "session/load" => {
                 *MCP_SERVERS.lock().unwrap() = msg["params"].get("mcpServers").cloned();
-                if scenario == "auth" {
+                if method == "session/load" && env("FAKE_CURSOR_LOST_SESSION").is_some() {
+                    emit(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Session not found"}}),
+                    )?;
+                } else if scenario == "auth" {
                     emit(
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Authentication required"}}),
                     )?;
+                } else if !trusted && env("FAKE_CURSOR_REQUIRE_TRUST").is_some() {
+                    emit(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Workspace Trust Required: this folder is not trusted."}}),
+                    )?;
+                } else if let Some(picker) = &picker {
+                    let mut result =
+                        json!({"sessionId":session_id(),"configOptions":picker.options()});
+                    if env("FAKE_CURSOR_NO_MODES").is_none() {
+                        result["modes"] = json!({"currentModeId":picker.mode,"availableModes":[{"id":"agent","name":"Agent"},{"id":"plan","name":"Plan"},{"id":"ask","name":"Ask"}]});
+                    }
+                    reply(&id, result)?;
                 } else {
+                    store_session()?;
                     let modes = if scenario == "ask-mode" {
                         json!([{"id":"agent","name":"Agent"},{"id":"ask","name":"Ask"}])
                     } else {
@@ -278,11 +469,28 @@ other-model - Other model"
                     };
                     reply(
                         &id,
-                        json!({"sessionId":"cursor-session","modes":{"currentModeId":"agent","availableModes":modes},"configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"test-model","options":[{"value":"test-model","name":"Test model"}]}]}),
+                        json!({"sessionId":session_id(),"modes":{"currentModeId":"agent","availableModes":modes},"configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"test-model","options":[{"value":"test-model","name":"Test model"}]}]}),
                     )?;
                 }
             }
-            "session/set_mode" | "session/set_config_option" => reply(&id, json!({}))?,
+            "session/set_config_option" if picker.is_some() => {
+                if let Some(picker) = picker.as_mut() {
+                    let field = |name: &str| msg["params"][name].as_str().unwrap_or_default();
+                    match picker.set(field("configId"), field("value")) {
+                        Ok(()) => reply(&id, json!({"configOptions":picker.options()}))?,
+                        Err(message) => emit(
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params","data":{"message":message}}}),
+                        )?,
+                    }
+                }
+            }
+            "session/set_mode" => {
+                if let Some(picker) = picker.as_mut() {
+                    picker.mode = msg["params"]["modeId"].as_str().unwrap_or_default().into();
+                }
+                reply(&id, json!({}))?
+            }
+            "session/set_config_option" => reply(&id, json!({}))?,
             "cursor/list_available_models" => reply(
                 &id,
                 json!({"models":[{"value":"test-model","name":"Test model","configOptions":[]}]}),
@@ -301,6 +509,25 @@ other-model - Other model"
                     mcp_call()?;
                 }
                 "subagent" => subagent(&id)?,
+                "background" => background(&id)?,
+                "image" => image(&id)?,
+                "error-chunk" => {
+                    for name in ["FAKE_CURSOR_TEXT_BEFORE", "FAKE_CURSOR_ERROR_TEXT"] {
+                        if let Some(text) = env(name) {
+                            update(
+                                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
+                            )?;
+                        }
+                    }
+                    reply(&id, json!({"stopReason":"end_turn"}))?;
+                }
+                // The CLI's question when `cursor/ask_question` failed (`ask-question-handler.ts`).
+                "ask-fallback" => {
+                    pending = Some(id);
+                    emit(
+                        json!({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":session_id(),"toolCall":{"toolCallId":"ask-1_q0","title":"Release plan","kind":"other","status":"pending","content":[{"type":"content","content":{"type":"text","text":"Which channel?"}}]},"options":[{"optionId":"nightly","name":"Nightly","kind":"allow_once"},{"optionId":"stable","name":"Stable","kind":"allow_once"},{"optionId":"__ask_question_skip__","name":"Skip","kind":"reject_once"}]}}),
+                    )?;
+                }
                 "permission" | "question" | "plan" => {
                     let (method, params) = match scenario.as_str() {
                         "permission" => (

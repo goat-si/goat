@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.shownAnswer
 import si.goat.mobile.core.rpc.itemsWithGaps
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -67,7 +68,7 @@ object ThreadFeedSourceResolver {
             val ask = item.ask
             if (item.approval != null) continue
             if (ask != null) {
-                val answer = ask.selectedAnswer?.takeUnless { it == "Dismissed" } ?: continue
+                val answer = ask.shownAnswer()?.text ?: continue
                 entries.add(ThreadFeedSourceEntry.Activity(ThreadFeedActivity(
                     id = item.id, createdAt = at, runId = item.runId,
                     kind = ThreadFeedItemKind.USER_INPUT_REQUEST, lifecycle = ThreadFeedLifecycle.COMPLETED,

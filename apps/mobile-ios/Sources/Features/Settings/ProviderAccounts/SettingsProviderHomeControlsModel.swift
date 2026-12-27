@@ -32,11 +32,11 @@ final class SettingsProviderHomeControlsModel {
             guard latest.canManageProviders, latest.canMutateProviderInstance else { return }
             let latestInstance = latest.providerInstances[instanceID]
             switch SettingsProviderHomeRoutePlan.canConfirm(opened: Self.config(opened), latest: Self.config(latestInstance), supportsPreconditions: latest.supportsProviderInstancePreconditions) {
-            case .updateRequired: errorMessage = "Update GOAT on this machine to change Home authentication."; return
-            case .changed: errorMessage = "Settings changed on another device. Review them and try again."; return
+            case .updateRequired: errorMessage = GoatL10n.sourceText("Update GOAT on this machine to change Home authentication."); return
+            case .changed: errorMessage = GoatL10n.sourceText("Settings changed on another device. Review them and try again."); return
             case .allowed: break
             }
-            guard let latestInstance, case var .object(fields) = latestInstance else { throw GoatCoreError.rpcFailure(message: "Settings changed on another device. Review them and try again.") }
+            guard let latestInstance, case var .object(fields) = latestInstance else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Settings changed on another device. Review them and try again.")) }
             fields["config"] = .object(SettingsProviderHomeRoutePlan.applying(patch, to: Self.config(latestInstance) ?? [:]))
             let proposed: SettingsProviderJSONValue = .object(fields)
             let saved = try await source.mutate(environmentID: environment.id,
@@ -45,12 +45,12 @@ final class SettingsProviderHomeControlsModel {
             if SettingsProviderHomeRoutePlan.referenceCleared(before: proposed, after: saved.providerInstances[instanceID]) {
                 let provider = environment.providers.first { $0.instanceID == instanceID }
                 let name = provider.map { SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID, displayName: $0.displayName, modelRoute: $0.modelRoute) } ?? instanceID
-                notice = "The saved key for \(name) was cleared because its address changed. Re-enter it in Settings on desktop or web."
+                notice = GoatL10n.sourceText("The saved key for \(name) was cleared because its address changed. Re-enter it in Settings on desktop or web.")
             }
             let refreshed = try await source.refresh(environmentID: environment.id, instanceID: instanceID)
             guard refreshed.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             await onChange()
-        } catch { errorMessage = SettingsProviderErrorText.homeMessage(error, fallback: "Could not update OpenCodex Home settings.") }
+        } catch { errorMessage = SettingsProviderErrorText.homeMessage(error, fallback: GoatL10n.sourceText("Could not update OpenCodex Home settings.")) }
     }
     func refresh() async {
         guard !pending, environment.canRefreshProviders else { return }
@@ -61,7 +61,7 @@ final class SettingsProviderHomeControlsModel {
             guard refreshed.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             await onChange()
         }
-        catch { errorMessage = SettingsProviderErrorText.homeMessage(error, fallback: "Could not check OpenCodex Home status.") }
+        catch { errorMessage = SettingsProviderErrorText.homeMessage(error, fallback: GoatL10n.sourceText("Could not check OpenCodex Home status.")) }
     }
     private static func config(_ instance: SettingsProviderJSONValue?) -> [String: SettingsProviderJSONValue]? {
         guard case let .object(fields)? = instance else { return nil }

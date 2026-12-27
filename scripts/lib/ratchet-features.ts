@@ -47,12 +47,10 @@ export const FEATURE_PUBLIC_FILES: readonly string[] = [
   // bot-home
   WEB + "bot-home/BotChromeChips.tsx",
   WEB + "bot-home/BotFacePicker.tsx",
-  WEB + "bot-home/BotOverviewComputers.tsx",
   WEB + "bot-home/Face.tsx",
   WEB + "bot-home/ProactiveDraftModal.tsx",
   WEB + "bot-home/botActivity.ts",
   WEB + "bot-home/botHome.css",
-  WEB + "bot-home/connectStatus.ts",
   WEB + "bot-home/copy.ts",
   WEB + "bot-home/poolBrain.ts",
   WEB + "bot-home/poolCopy.ts",
@@ -60,8 +58,13 @@ export const FEATURE_PUBLIC_FILES: readonly string[] = [
   WEB + "bot-home/sidebarCopy.ts",
   WEB + "bot-home/taskListState.ts",
   // fleet
+  WEB + "fleet/fleetControlMeta.ts",
   WEB + "fleet/fleetSnapshot.ts",
+  WEB + "fleet/localMachine.ts",
+  WEB + "fleet/machineState.ts",
   WEB + "fleet/useFleetFeed.ts",
+  // motion
+  WEB + "motion/microMotion.css",
   // media-gen
   WEB + "media-gen/HintButton.tsx",
   WEB + "media-gen/MediaLightbox.tsx",
@@ -73,8 +76,11 @@ export const FEATURE_PUBLIC_FILES: readonly string[] = [
   WEB + "media-gen/useMediaFileSrc.ts",
   // settings
   WEB + "settings/bot/ResetBotMemoryDialog.tsx",
+  WEB + "settings/botChannelHostAdapter.ts",
   WEB + "settings/routines/hostAdapter.ts",
   WEB + "settings/routines/types.ts",
+  WEB + "settings/slackHostAdapter.ts",
+  WEB + "settings/slackSettingsModel.ts",
   // artifacts
   WEB + "artifacts/ArtifactIcons.tsx",
   WEB + "artifacts/ArtifactQuickActions.tsx",

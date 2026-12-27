@@ -1,10 +1,13 @@
 //! Session state of one native Muse thread (engine-helper muse/index.ts `MuseSession` fields).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use goat2_contracts::RuntimeMode;
 use serde_json::Value;
 use tokio::sync::watch;
 
+use super::agents::{Agent, Outliving};
+use super::tasks::{BackgroundTasks, FinishedItems};
 use crate::muse::approvals::ShownQuestion;
 use crate::muse::items::BoundedDelta;
 use crate::muse::usage::ThreadUsage;
@@ -32,8 +35,12 @@ pub(super) struct Turn {
     pub(super) joined: HashSet<String>,
     /// The held wake turn this start adopted (its offer was withdrawn); offered again if the start sends nothing.
     pub(super) adopted_wake: Option<String>,
-    /// Model-request retries, in first-seen order.
-    pub(super) retries: Vec<(String, Value)>,
+    /// `session/compact` runs, not a Muse turn (session/compact.rs).
+    pub(super) compacting: bool,
+    /// `turn/foregroundCompleted`: what still runs is background work.
+    pub(super) foreground_completed: bool,
+    /// The turn's subagents and workflows, by native item id.
+    pub(super) agents: HashMap<String, Agent>,
     pub(super) done: watch::Sender<bool>,
 }
 
@@ -51,7 +58,9 @@ impl Turn {
             completed: HashSet::new(),
             joined: HashSet::new(),
             adopted_wake: None,
-            retries: Vec::new(),
+            compacting: false,
+            foreground_completed: false,
+            agents: HashMap::new(),
             done: watch::channel(false).0,
         }
     }
@@ -65,13 +74,6 @@ impl Turn {
         match self.items.iter_mut().find(|(key, _)| *key == id) {
             Some((_, slot)) => *slot = native,
             None => self.items.push((id, native)),
-        }
-    }
-
-    pub(super) fn set_retry(&mut self, key: String, retry: Value) {
-        match self.retries.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, slot)) => *slot = retry,
-            None => self.retries.push((key, retry)),
         }
     }
 
@@ -99,8 +101,20 @@ pub(super) struct Wake {
     pub(super) events: Vec<(String, Value)>,
 }
 
-#[derive(Default)]
 pub(super) struct State {
+    /// The mode Muse last confirmed.
+    pub(super) runtime_mode: RuntimeMode,
+    /// A mode change went out and Muse has not confirmed it: either mode may be in effect.
+    pub(super) mode_unconfirmed: bool,
+    /// Moves when a `set_config` begins and when it ends. A start that overlaps one cannot tell whose settings
+    /// are newer, so it is declined.
+    pub(super) config_epoch: u64,
+    /// The last wanted mode needs the other sandbox flag.
+    pub(super) needs_new_process: bool,
+    pub(super) background: BackgroundTasks,
+    pub(super) finished: FinishedItems,
+    /// Agents and background tool calls still running after their turn, by native item id.
+    pub(super) outliving: BTreeMap<String, Outliving>,
     pub(super) active: Option<Turn>,
     pub(super) closed: bool,
     pub(super) starting: bool,
@@ -119,11 +133,50 @@ pub(super) struct State {
     pub(super) usage: ThreadUsage,
     pub(super) preamble: String,
     pub(super) preamble_sent: bool,
+    /// The model Muse last confirmed. Blank: unknown.
     pub(super) model: String,
     pub(super) delta_kinds: HashMap<String, &'static str>,
 }
 
 impl State {
+    pub(super) fn new(runtime_mode: RuntimeMode, model: String, preamble: String) -> Self {
+        Self {
+            runtime_mode,
+            mode_unconfirmed: false,
+            config_epoch: 0,
+            needs_new_process: false,
+            background: BackgroundTasks::default(),
+            finished: FinishedItems::default(),
+            outliving: BTreeMap::new(),
+            active: None,
+            closed: false,
+            starting: false,
+            uncertain: false,
+            start_stopped: false,
+            pending: Vec::new(),
+            shown_keys: HashMap::new(),
+            child_accepts: HashMap::new(),
+            next_token: 0,
+            wake: None,
+            usage: ThreadUsage::default(),
+            preamble,
+            preamble_sent: false,
+            model,
+            delta_kinds: HashMap::new(),
+        }
+    }
+
+    /// Something in this process would be lost with it.
+    pub(super) fn has_pending_work(&self) -> bool {
+        !self.closed
+            && (self.starting
+                || self.active.is_some()
+                || self.wake.is_some()
+                || !self.pending.is_empty()
+                || !self.child_accepts.is_empty()
+                || self.background.is_running())
+    }
+
     pub(super) fn pending(&self, key: &str) -> Option<&Pending> {
         self.pending.iter().find(|(k, _)| k == key).map(|(_, p)| p)
     }

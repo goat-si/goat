@@ -340,3 +340,13 @@ fn google_workspace_tools_stay_tool_rows_whatever_their_name_contains() {
         assert_eq!(row["toolName"], name);
     }
 }
+#[test]
+fn a_generic_tools_input_never_carries_a_credential() {
+    let input = json!({"query": "x", "token": "t-1", "nested": [{"password": "p-1", "Cookie": "c-1"}],
+        "secret": {"deep": "s-1"}, "authorization": "a-1", "apiKey": "k-1", "api_key": "k-2", "count": 3, "none": null});
+    let shown = json!({"query": "x", "token": "[REDACTED]", "nested": [{"password": "[REDACTED]", "Cookie": "[REDACTED]"}],
+        "secret": "[REDACTED]", "authorization": "[REDACTED]", "apiKey": "[REDACTED]", "api_key": "[REDACTED]", "count": 3, "none": null});
+    let context = with("mcp__srv__call", input);
+    assert_eq!(result(&success(text("ok"), None), &context)["input"], shown);
+    assert_eq!(result(&failed("unknown", "no"), &context)["input"], shown);
+}

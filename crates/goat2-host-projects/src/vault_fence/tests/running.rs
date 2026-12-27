@@ -9,7 +9,9 @@ use goat2_engine_api::vault_fence::{
 };
 use goat2_sandbox::FenceUnavailable;
 
+use super::super::background::Background;
 use super::super::programs::Programs;
+use super::super::running::Running;
 use super::super::{
     FenceConfig, ProgramRefusal, SessionFence, VaultFence, ended_by, mcp_cache_folder,
 };
@@ -151,7 +153,8 @@ fn an_old_session_leaves_the_folder_of_the_new_one_alone() {
 /// Nothing starts behind such a fence, and what the one before it started still runs.
 #[test]
 fn a_fence_that_cannot_be_put_up_still_refuses_what_an_old_session_could_change() {
-    for (answer, writable_later) in [("unsupported", true), ("user_namespace_blocked", false)] {
+    // The first one only fails now, so what the old session could change is still not trusted afterwards.
+    for (answer, still_held_back) in [("unsupported", true), ("user_namespace_blocked", false)] {
         let host = Host::new();
         let first = on(&host);
         let (_, old) = start(&first, "t1");
@@ -163,8 +166,12 @@ fn a_fence_that_cannot_be_put_up_still_refuses_what_an_old_session_could_change(
         assert_eq!(ask(), Err(agents_running(&host)), "{answer}");
         assert!(second.agent_writable(&claude(&host)), "{answer}");
         drop(old);
-        assert_eq!(ask(), Ok(None), "{answer}");
-        assert_eq!(second.agent_writable(&claude(&host)), writable_later);
+        if still_held_back {
+            assert!(ask().is_err(), "{answer}");
+        } else {
+            assert_eq!(ask(), Ok(None), "{answer}");
+        }
+        assert_eq!(second.agent_writable(&claude(&host)), still_held_back);
     }
 }
 
@@ -391,4 +398,232 @@ fn the_real_launcher_starts_in_an_open_folder_and_discards_output() {
     };
     assert_eq!(status.code(), Some(7));
     assert!(host.running.is_empty());
+}
+
+/// A program that an agent left running, for as long as this says so.
+#[derive(Clone, Default)]
+struct LeftRunning(Arc<std::sync::atomic::AtomicBool>);
+
+impl LeftRunning {
+    fn set(&self, runs: bool) {
+        self.0.store(runs, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Background for LeftRunning {
+    fn is_running(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn lets_change(&self, paths: &[PathBuf]) -> bool {
+        self.is_running() && !paths.is_empty()
+    }
+}
+
+#[tokio::test]
+async fn a_program_left_running_counts_although_no_list_has_it() {
+    let mut host = Host::new();
+    let left = LeftRunning::default();
+    host.running = Running::with(Box::new(left.clone()));
+    file(&claude(&host), "native");
+    let fence = on(&host);
+    assert!(fence.hold_for_install().is_some() && host.running.is_empty());
+
+    left.set(true);
+    assert!(fence.hold_for_install().is_none() && !host.running.is_empty());
+    // The refused try holds nothing back.
+    host.running.check_no_install().unwrap();
+    let refused = fence.unfenced_start(&claude(&host), &[], None);
+    assert_eq!(refused.unwrap_err(), agents_running(&host));
+
+    // Nobody says when it ends, and whoever waits finds out.
+    let ends = async {
+        // discipline-allow: test-fixed-sleep the program ends while the other side already waits, and any order passes
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        left.set(false);
+    };
+    let (program, limit) = (claude(&host), Duration::from_secs(30));
+    let begun = Instant::now();
+    let (started, ()) = tokio::join!(fence.unfenced_start_within(&program, &[], limit), ends);
+    assert!(started.unwrap().is_some());
+    assert!(begun.elapsed() < limit / 2);
+}
+
+/// Needs the launcher of this checkout.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "looks at all programs of this user: build goat2-sandbox first and use --test-threads=1"]
+fn a_real_program_left_running_cannot_choose_what_is_trusted_later() {
+    let mut host = Host::new();
+    host.running = Running::with(Box::new(super::super::background::OnThisMachine));
+    file(&claude(&host), "native");
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    (fence
+        .programs
+        .record(&host.path(&["own"]), host.chosen.clone()))
+    .unwrap();
+    let start = || fence.unfenced_start(&claude(&host), &[], None);
+    // Other tests may start fenced programs meanwhile, and those could change this file.
+    let settles = |ask: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !ask() {
+            if Instant::now() > deadline {
+                panic!("{:?}", start());
+            }
+            // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    settles(&|| start().is_ok());
+
+    // Its session has ended, and it has no parent and a group of its own.
+    let script = r#"/usr/bin/perl -e 'use POSIX; exit if fork; POSIX::setsid();
+        if (my $p = fork) { print $p; exit } close STDIN; close STDOUT; close STDERR; sleep 300'"#;
+    let leave_running = || {
+        let command = FencedCommand::new(request(&fence), "/bin/sh").args(["-c", script]);
+        let child = command.spawn_std().unwrap().confirm_blocking().unwrap();
+        let output = child.wait_with_output().unwrap();
+        let pid = String::from_utf8_lossy(&output.stdout);
+        Killed(pid.trim().parse().unwrap())
+    };
+
+    // What was written down before it started stays as it is, so nothing has to wait for it.
+    let left = leave_running();
+    settles(&|| start().is_ok());
+    // The same goes for a name at which nothing is, unless a link of its own leads there.
+    use super::link;
+    let could = |path: &Path| {
+        let here = super::super::background::OnThisMachine;
+        here.lets_change(&[path.to_path_buf()])
+    };
+    std::fs::create_dir_all(host.home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(host.home.join("work")).unwrap();
+    link(&host.home.join("work/own"), &host.home.join(".ssh"));
+    link(&host.home.join("work/nowhere"), Path::new("missing"));
+    settles(&|| !could(&host.home.join(".ssh/config")));
+    for open in [
+        ".ssh/other",
+        "work/own/config",
+        "work/nowhere/config",
+        "work/new",
+    ] {
+        assert!(could(&host.home.join(open)), "{open}");
+    }
+    drop(left);
+
+    // It could write to a program that comes later, so GOAT does not write that one down.
+    std::fs::remove_file(claude(&host)).unwrap();
+    let left = leave_running();
+    update(&host, &fence);
+    assert!(start().is_err() && fence.hold_for_install().is_none());
+    drop(left);
+    settles(&|| {
+        update(&host, &fence);
+        start().is_ok()
+    });
+}
+
+/// A process that ends with the test.
+#[cfg(target_os = "macos")]
+struct Killed(i32);
+
+#[cfg(target_os = "macos")]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        // SAFETY: a process that this test left running.
+        unsafe { libc::kill(self.0, libc::SIGKILL) };
+    }
+}
+
+/// Needs the launcher of this checkout.
+#[tokio::test]
+#[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
+async fn a_program_reads_the_folder_that_goat_made_for_it_and_no_other_program_does() {
+    use goat2_engine_api::vault_fence::HostFolder;
+    use goat2_host_kit::fenced_start::{spawn_behind_fence, spawn_behind_fence_with};
+
+    let host = Host::new();
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    let _fence = goat2_engine_api::vault_fence::fence_for_this_thread(Some(fence));
+    let folder = HostFolder::new("goat2-install-").unwrap();
+    assert!(
+        folder.path().starts_with(&host.data),
+        "agents see nothing there"
+    );
+    let script = folder.path().join("install.sh");
+    std::fs::write(&script, "for another machine").unwrap();
+    let read = || {
+        let mut command = tokio::process::Command::new("/bin/cat");
+        command.arg(&script).current_dir("/");
+        command
+    };
+    let own = spawn_behind_fence_with(&mut read(), folder.path()).await;
+    let own = own.unwrap().wait_with_output().await.unwrap();
+    let said = String::from_utf8_lossy(&own.stderr).into_owned();
+    assert_eq!(own.stdout, b"for another machine", "{said}");
+    let other = spawn_behind_fence(&mut read()).await.unwrap();
+    let other = other.wait_with_output().await.unwrap();
+    assert!(!other.status.success() && other.stdout.is_empty());
+}
+
+/// Each process of this program lives for a moment and leaves another one. Whoever asks about one that has ended hears that it
+/// may do nothing.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "looks at all programs of this user: build goat2-sandbox first and use --test-threads=1"]
+fn a_program_that_never_stays_the_same_process_counts_too() {
+    use super::super::background::OnThisMachine;
+
+    let host = Host::new();
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    let (open, stop) = (host.home.join("work/file"), host.home.join("work/stop"));
+    file(&open, "x");
+    let script = r#"/usr/bin/perl -e 'use POSIX; exit if fork; POSIX::setsid();
+        close STDIN; close STDOUT; close STDERR; my $end = time + 60;
+        while (time < $end && !-e $ARGV[0]) { exit if fork; select(undef, undef, undef, 0.002) }' "$0""#;
+    let command = FencedCommand::new(request(&fence), "/bin/sh")
+        .args(["-c", script])
+        .args([stop.to_str().unwrap()]);
+    let child = command.spawn_std().unwrap().confirm_blocking().unwrap();
+    child.wait_with_output().unwrap();
+    let answers: Vec<bool> = (0..200)
+        .map(|_| OnThisMachine.lets_change(std::slice::from_ref(&open)))
+        .collect();
+    let is_found = OnThisMachine.is_running();
+    file(&stop, "");
+    // The file goes with this test, so the program has to see it before.
+    let deadline = Instant::now() + Duration::from_secs(70);
+    while OnThisMachine.lets_change(std::slice::from_ref(&open)) {
+        if Instant::now() > deadline {
+            panic!("the program still runs");
+        }
+        // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(is_found);
+    let missed = answers.iter().filter(|could| !**could).count();
+    assert_eq!(missed, 0, "of {}", answers.len());
+}
+
+/// An agent works, with one short command after the other. None of them could change a program that is protected.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "looks at all programs of this user: build goat2-sandbox first and use --test-threads=1"]
+fn short_commands_of_an_agent_do_not_make_goat_refuse_what_is_protected() {
+    use super::super::background::OnThisMachine;
+
+    let host = Host::new();
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    let script = "echo ready; while :; do /usr/bin/true; done & read -r line; kill $!";
+    let command = FencedCommand::new(request(&fence), "/bin/sh").args(["-c", script]);
+    let mut child = (command.keep_stdin().spawn_std().unwrap().confirm_blocking()).unwrap();
+    let mut said = [0; 6];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut said).unwrap();
+    let kept = [host.home.join(".zshrc")];
+    let refused = (0..200)
+        .filter(|_| OnThisMachine.lets_change(&kept))
+        .count();
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert_eq!(refused, 0);
 }

@@ -23,19 +23,7 @@ pub(super) fn trimmed_bounded(
 }
 
 pub(super) fn valid_pr_ref(pr: &crate::PullRequestRef) -> bool {
-    let valid_host = !pr.host.is_empty()
-        && pr.host.trim() == pr.host
-        && pr.host.len() <= 512
-        && !pr.host.chars().any(char::is_control)
-        && !pr.host.contains(['/', '@', '?', '#', '\\']);
-    let valid_repo = pr.repository.len() <= 2048
-        && !pr.repository.chars().any(char::is_control)
-        && pr.repository.split('/').count() >= 2
-        && pr
-            .repository
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != ".." && part == part.trim());
-    valid_host && valid_repo
+    pr.is_valid()
 }
 
 // discipline-allow: suppression-reason a closed decoder returns the variant's fields as one tuple, in wire order.

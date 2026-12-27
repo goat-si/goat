@@ -1,10 +1,10 @@
 {
   "profiles": {
     "minimal": 852,
-    "codex": 5212,
-    "claude-code-mode": 5562,
-    "antigravity": 5727,
-    "bot": 4988
+    "codex": 5218,
+    "claude-code-mode": 5568,
+    "antigravity": 5733,
+    "bot": 5005
   },
   "computerUseCoreMax": 713,
   "tools": {

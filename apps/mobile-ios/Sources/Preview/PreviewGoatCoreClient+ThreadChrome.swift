@@ -9,6 +9,8 @@ extension PreviewGoatCoreClient {
     /// (P10T1-10); an unknown thread has none.
     public func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {
         try checkForcedError()
+        // The demo has no repository behind its threads, so the header offers nothing that needs one.
+        if demoMode != nil { return ThreadChromeSnapshot(threadID: threadID) }
         let (projectId, liveStatus): (String?, ThreadGitStatusSnapshot) = lock.withLock {
             (resolvedPreviewProjectIDUnsafe(for: threadID), previewGitStatusUnsafe(for: threadID))
         }

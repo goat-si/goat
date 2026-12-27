@@ -140,11 +140,12 @@ public enum ComposerSlashCommandCatalog {
         )
 
         func skillRow(_ skill: ComposerSkillEntry) -> ComposerTriggerRow {
-            ComposerTriggerRow(
+            let description = skill.localizedDescription(locale: locale)
+            return ComposerTriggerRow(
                 id: "skill:\(skill.name)",
                 section: ComposerTriggerHeader.skills.title(locale),
                 title: "/skill:\(skill.name)",
-                subtitle: skill.description?.isEmpty == false ? skill.description : nil,
+                subtitle: description?.isEmpty == false ? description : nil,
                 symbol: "cube",
                 action: .insert("$\(skill.name)"),
                 trailingBadge: skill.localizedScopeBadge(locale: locale)
@@ -206,7 +207,7 @@ struct ComposerSlashMenu: View {
             cursorUTF16: cursorUTF16,
             skills: skillCatalog.skills
         )
-        context.offersSecret = viewModel.editingQueuedEntry == nil
+        context.offersSecret = viewModel.editingQueuedEntry == nil && !viewModel.isDemoMode
         return context
     }
 

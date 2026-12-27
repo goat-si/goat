@@ -461,6 +461,7 @@ impl Actor {
                     request_hash: None,
                     target_boundary: None,
                     model_override: accepted.model_override,
+                    quoted_message: accepted.quoted_message,
                 },
                 rid,
                 automatic,

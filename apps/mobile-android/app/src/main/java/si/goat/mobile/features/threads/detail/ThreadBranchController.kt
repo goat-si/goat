@@ -25,8 +25,10 @@ import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.secrets.ComposerSecretReferences
@@ -106,6 +108,10 @@ internal data class ThreadBranchEdit(
     val error: String? = null,
     /** Secrets the message names. They show as chips, because the draft must not hold their markup. */
     val secretNames: List<String> = emptyList(),
+    /** What the message quotes. An edit changes only the words, so the quote stays with them. */
+    val quote: QuotedMessage? = null,
+    /** The computer's own id of the message. */
+    val inputId: String? = null,
     /** The message as it was sent. */
     val original: String = draft.text,
 ) {
@@ -127,6 +133,8 @@ internal class ThreadBranchController(
     canOperate: Flow<Boolean>,
     private val onFeedback: (String) -> Unit,
     private val text: (Int) -> String,
+    /** Whether the computer takes the id of the edited message. */
+    private val readsEditedInput: () -> Boolean = { readsQuotedReply(coreClient, HostScopedThreadId.parse(threadKey).environmentId) },
 ) {
     private val scoped = HostScopedThreadId.parse(threadKey)
     private val dispatcher = ThreadMessageBranchDispatcher(coreClient, threadKey, scope, onOpenThread = null, onFeedback = onFeedback)
@@ -173,7 +181,11 @@ internal class ThreadBranchController(
         if (!now.canUseControls) return
         cancelJobs()
         val (text, secretNames) = ComposerSecretReferences.strip(draft)
-        edit = ThreadBranchEdit(messageId, runId, TextFieldValue(text, TextRange(text.length)), secretNames = secretNames)
+        val message = coreClient.observeThread(threadKey).value?.items?.firstOrNull { it.id == messageId }
+        edit = ThreadBranchEdit(
+            messageId, runId, TextFieldValue(text, TextRange(text.length)), secretNames = secretNames,
+            quote = message?.quote, inputId = message?.hostMessageId,
+        )
         checkpointJob = scope.launch {
             // The computer can say that it restores files while the sheet is already open.
             val parent = state.first { it.availability.canRestoreFiles }.messages.parentOf(messageId) ?: return@launch
@@ -246,11 +258,14 @@ internal class ThreadBranchController(
         val current = edit ?: return
         if (!canSend(state.value, current) || !mutating.compareAndSet(expect = false, update = true)) return
         edit = current.copy(error = null)
-        val words = ComposerContextWireCodec.expandCapabilityMentionsForSend(
+        val typed = ComposerContextWireCodec.expandCapabilityMentionsForSend(
             ComposerSecretReferences.outgoingText(current.draft.text.trim(), current.secretNames),
         )
-        val request = ThreadBranchRequests.key(threadKey, current.runId, words, current.restore)
-        dispatcher.editAndResend(current.runId, words, current.restore, ThreadBranchRequests.idFor(request)) { outcome ->
+        // The computer keeps a quote that has a field of its own. One that was written above the words goes back there.
+        val words = QuotedReplies.written(current.quote?.takeIf { it.isWrittenInText }, typed)
+        val request = ThreadBranchRequests.key(threadKey, current.runId, words, current.restore, current.inputId)
+        val inputId = current.inputId?.takeIf { readsEditedInput() }
+        dispatcher.editAndResend(current.runId, words, current.restore, ThreadBranchRequests.idFor(request), inputId) { outcome ->
             // Without an answer the same edit goes out under the same id, and the computer does not run it again.
             if (outcome !is ThreadBranchOutcome.Failed || !outcome.isUnanswered) ThreadBranchRequests.answered(request)
             mutating.value = false
@@ -283,7 +298,7 @@ internal class ThreadBranchController(
             try {
                 val (result, createdId) = coreClient.forkThreadFromMessage(threadKey, point.runId)
                 if (result == CoreActionResult.Accepted && !createdId.isNullOrBlank()) {
-                    drafts?.mutate(createdId) { it.copy(draftText = ComposerContextDisplay.forDraft(item.body), draftRevision = it.draftRevision + 1L) }
+                    drafts?.mutate(createdId) { it.copy(draftText = ComposerContextDisplay.forDraft(item.body), quote = item.quote, draftRevision = it.draftRevision + 1L) }
                     open(createdId)
                 } else {
                     onFeedback(actionResultFeedback(result) ?: text(R.string.b23_branch_fork_failed))

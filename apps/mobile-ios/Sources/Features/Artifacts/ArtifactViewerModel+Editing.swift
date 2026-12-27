@@ -60,7 +60,8 @@ extension ArtifactViewerModel {
         if sheet == .edit { sheet = nil }
     }
 
-    /// Saves the draft as a new version. Any failure leaves the person's text in the editor.
+    /// Saves the draft as a new version. Any failure leaves the person's text in the editor, and so does typing that went on
+    /// while the save ran: it continues on the version just written.
     @discardableResult
     public func saveDraft() async -> Bool {
         guard canSaveDraft, var sending = draft else { return false }
@@ -70,7 +71,13 @@ extension ArtifactViewerModel {
         draft = sending
         switch await writeText(sending.text, expectedVersion: sending.base, requestKey: requestKey) {
         case .success:
-            endEditing()
+            if let newer = draft, newer.text != sending.text, let written = version {
+                var next = ArtifactDraft(text: sending.text, base: written)
+                next.text = newer.text
+                draft = next
+            } else {
+                endEditing()
+            }
             return true
         case .failure(.versionConflict):
             draft?.hasConflict = true

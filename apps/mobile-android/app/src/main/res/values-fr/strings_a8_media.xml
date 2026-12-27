@@ -79,6 +79,7 @@
     <string name="a8_media_delete_message">Cette action est irréversible.</string>
     <string name="a8_media_delete">Supprimer</string>
     <string name="a8_media_close">Fermer</string>
+    <string name="a8_media_open_full_screen">Ouvrir en plein écran</string>
     <string name="a8_media_info">Infos</string>
     <string name="a8_media_before">Avant</string>
     <string name="a8_media_after">Après</string>

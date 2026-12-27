@@ -304,9 +304,14 @@ fn the_bulk_walk_agrees_with_the_portable_walk() {
     // a, b, x.bin, y.bin, z.bin, 600 files and the link.
     assert_eq!(bulk.files, 606, "{bulk:?}");
     assert_eq!(bulk.files, portable.files);
+    // What the tree owns: x.bin once for its two names, and a whole block for each of the 600 small files, which
+    // alone is more than outside.bin has.
+    let own = |path: &str| allocated(&std::fs::symlink_metadata(root.join(path)).unwrap());
+    let owned = own("a/b/x.bin") + (0..600).map(|i| own(&format!("a/f{i}"))).sum::<u64>();
+    assert!(owned >= 300 * 1024, "{owned}");
     assert!(
-        bulk.bytes >= 300 * 1024 && bulk.bytes < 2 * 1024 * 1024,
-        "{bulk:?}"
+        bulk.bytes >= owned && bulk.bytes - owned <= 64 * 1024,
+        "{bulk:?}, the tree owns {owned}"
     );
     assert!(
         bulk.bytes.abs_diff(portable.bytes) <= 64 * 1024,

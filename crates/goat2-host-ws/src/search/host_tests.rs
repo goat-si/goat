@@ -63,6 +63,7 @@ fn input(id: &str, text: &str) -> LogEvent {
         client_request_id: format!("c-{id}"),
         starts_run: false,
         model_override: None,
+        quoted_message: None,
     })
 }
 

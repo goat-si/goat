@@ -309,7 +309,9 @@ extension GoatBotFullViewModel {
               let answers = resolvedQuestionAnswers(for: request),
               let bot,
               let chatID,
-              SecretAnswerText.allows(answers, in: questionSecretScope(request.requestID)) else {
+              SecretAnswerText.allows(answers, in: questionSecretScope(request.requestID)),
+              await AIDataConsentGate.shared.confirm(aiDataRecipient, in: questionSecretScope(request.requestID)),
+              self.chatID == chatID, canRespond(to: request) else {
             return
         }
         let requestID = request.requestID
@@ -528,7 +530,7 @@ extension GoatBotFullViewModel {
     /// Inline bot question choice tap (RN `GoatBotQuestionCard` `onPick`).
     public func pickInlineQuestionOption(_ option: String) {
         let trimmed = option.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, chatCanSend else { return }
+        guard !trimmed.isEmpty, chatCanSend, allowsAIData(resume: { $0.pickInlineQuestionOption(option) }) else { return }
         enqueueMessage(trimmed, attachments: [])
     }
 
@@ -542,7 +544,7 @@ extension GoatBotFullViewModel {
     /// Resolves the `LiveVoiceV2Target` for the open bot chat matching RN `GoatBotComposer.tsx:397-412`,
     /// stripping any `envID::` scope prefix so `LiveVoiceV2TargetRefBuilder` always gets valid colon-free IDs.
     public var liveVoiceTarget: LiveVoiceV2Target? {
-        guard let bot, let chatID else { return nil }
+        guard !isDemo, let bot, let chatID else { return nil }
         let parsedBot = HostScopedThreadID.parse(bot.id)
         let parsedChat = HostScopedThreadID.parse(chatID)
         let envID = (bot.machineID ?? parsedBot?.environmentID ?? parsedChat?.environmentID ?? requestedMachineID ?? "")

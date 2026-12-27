@@ -134,7 +134,8 @@ async fn read_around_frame(frame: &str, set_up: &str) -> Option<Value> {
 const CLEARS: &str = r#"<input id=v type=password value="hunter2secret"><script>top.console.log("got:" + v.value); v.value = ""; if (top.gone) top.document.querySelector('iframe').remove()</script>"#;
 
 /// Chrome keeps the window of a new frame, and the scripts in it, for the frame's first real document. The
-/// history has to move on to that document by itself.
+/// history has to move on to that document by itself. A frame around it may have no history to tell: one without
+/// any script of its own, or one of another origin.
 #[tokio::test]
 async fn the_first_document_of_a_frame_is_watched_from_its_start() {
     let srcdoc = |html: &str| {
@@ -145,10 +146,19 @@ async fn the_first_document_of_a_frame_is_watched_from_its_start() {
         r#"<iframe srcdoc="{}"></iframe>"#,
         CLEARS.replace('"', "&quot;")
     );
+    if port_or_skip().is_none() {
+        return;
+    }
+    // A page of another origin that shows /frame of the page around it.
+    let other = Server::start(html(
+        r#"<script>document.write('<iframe src="' + document.referrer + 'frame"></iframe>')</script>"#,
+    ))
+    .await;
     for frame in [
         srcdoc(CLEARS),
         "f.src = '/frame'".to_owned(),
         srcdoc(&nested),
+        format!("f.src = '{}'", other.url("/")),
     ] {
         for gone in ["", "globalThis.gone = true; "] {
             let Some(read) = read_around_frame(&format!("{gone}{frame}"), "").await else {
@@ -163,6 +173,114 @@ async fn the_first_document_of_a_frame_is_watched_from_its_start() {
             let withheld = read["dropped"].as_u64().unwrap();
             assert_eq!(shown.len() as u64 + withheld, 3, "{frame}: {read}");
         }
+    }
+}
+
+/// A page whose own history starts after a frame in it held the value, or after that frame is gone, and pages
+/// that use the name of the history.
+#[tokio::test]
+async fn a_value_a_frame_held_before_the_page_had_a_history_stays_masked() {
+    if port_or_skip().is_none() {
+        return;
+    }
+    const NAMES: [&str; 2] = ["__goat2_sensitive_history__", "__goat2_sensitive_store__"];
+    const FIELD: &str = r#"<input id=v type=password value="hunter2secret">"#;
+    const LOG: &str = r#"top.console.log("got:" + s); top.document.querySelector("p").textContent = "page done";"#;
+    const GONE: &str = "top.document.querySelector('iframe').remove();";
+    // Clears the field before it touches the page around it, whose history may start only then.
+    let clears = |last: &str| {
+        format!(r#"{FIELD}<script>const s = v.value; v.value = ""; {LOG} {last}</script>"#)
+    };
+    let shows = |path: &str| format!(r#"<p></p><iframe src="{path}"></iframe>"#);
+    let scripted = |path: &str| format!("<script>1</script>{}", shows(path));
+    let named_element = NAMES
+        .map(|name| format!(r#"<div id="{name}"></div>"#))
+        .concat();
+    let shows_frame_of_referrer = r#"<script>document.write('<iframe src="' + document.referrer + 'frame"></iframe>')</script>"#;
+    let named_frames = NAMES
+        .map(|name| format!(r#"<iframe name="{name}"></iframe>"#))
+        .concat();
+    let named_frame = format!("{named_frames}{shows_frame_of_referrer}");
+    let kept = format!("<script>const s = sessionStorage.s; {LOG}</script>");
+    let submits = r#"<script>document.forms[0].onsubmit = () => { sessionStorage.s = v.value; }; document.forms[0].requestSubmit()</script>"#;
+    // What it is, the page, /frame, and /next or the page of another origin, which OTHER stands for.
+    for (what, page, frame, next) in [
+        ("no script", shows("/frame"), clears(GONE), String::new()),
+        (
+            "no script, other origin",
+            shows("OTHER"),
+            clears(""),
+            shows_frame_of_referrer.to_owned(),
+        ),
+        (
+            "no script, the frame submits a form",
+            shows("/frame"),
+            format!(r#"<form action="/next">{FIELD}</form>{submits}"#),
+            kept.clone(),
+        ),
+        (
+            "no script, the frame goes on by itself",
+            shows("/frame"),
+            format!(
+                r#"{FIELD}<script>sessionStorage.s = v.value; v.value = ""; location.replace("/next")</script>"#
+            ),
+            kept.clone(),
+        ),
+        (
+            "no script, in a shadow root",
+            format!(
+                "<p></p><div><template shadowrootmode=open>{}</template></div>",
+                r#"<iframe src="/frame"></iframe>"#
+            ),
+            clears(""),
+            String::new(),
+        ),
+        (
+            "an element with the name in between",
+            scripted("/next"),
+            clears(GONE),
+            format!(r#"{named_element}<iframe src="/frame"></iframe>"#),
+        ),
+        (
+            "a frame with the name in between",
+            scripted("OTHER"),
+            clears(GONE),
+            named_frame,
+        ),
+        (
+            "an element with the name in the frame",
+            scripted("/frame"),
+            format!("{named_element}{}", clears(GONE)),
+            String::new(),
+        ),
+    ] {
+        let Some(port) = port_or_skip() else { return };
+        let of_other = next.clone();
+        let other = Server::start(std::sync::Arc::new(move |_: &str| {
+            ("text/html".to_owned(), Vec::new(), of_other.clone())
+        }))
+        .await;
+        let page = page.replace("OTHER", &other.url("/"));
+        let server = Server::start(std::sync::Arc::new(move |path: &str| {
+            let body = match path.split('?').next() {
+                Some("/frame") => &frame,
+                Some("/next") => &next,
+                _ => &page,
+            };
+            ("text/html".to_owned(), Vec::new(), body.clone())
+        }))
+        .await;
+        let tab = open(&port, &server.url("/")).await;
+        assert!(read_until(&port, &tab, "page done").await, "{what}");
+        let read = logs(&port, &tab).await;
+        port.shutdown().await;
+        assert!(
+            !read.to_string().contains("hunter2secret"),
+            "{what}: {read}"
+        );
+        let shown = texts(&read);
+        let withheld = read["dropped"].as_u64().unwrap();
+        assert_eq!(shown.len() as u64 + withheld, 1, "{what}: {read}");
     }
 }
 

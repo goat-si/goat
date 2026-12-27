@@ -119,7 +119,7 @@ public struct DecisionInboxRouteScreen: View {
             waitingOrFailed {
                 GoatErrorStateView(
                     title: GoatL10n.sourceText("Decisions unavailable"),
-                    message: message,
+                    message: GoatCoreErrorText.shown(message),
                     onRetry: { [workspace] in Task { await workspace.refresh() } }
                 )
             }

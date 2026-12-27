@@ -242,7 +242,7 @@ public struct ThreadProjectRepositoryCatalog: Sendable, Equatable {
             )
         }
         if threads.contains(where: { !$0.isArchived && $0.isScratchProject }) {
-            options.append(ThreadProjectOption(key: ThreadProjectOption.noProjectKey, label: "No project"))
+            options.append(ThreadProjectOption(key: ThreadProjectOption.noProjectKey, label: ""))
         }
         return options
     }

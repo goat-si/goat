@@ -140,17 +140,60 @@ fn startup_files_are_read_only_and_missing_ones_are_named() {
     // Neither folder exists, and one prepared elsewhere could be moved there.
     for name in [".config", ".ssh"] {
         assert!(
-            plan.startup_parents.contains(&home.path.join(name)),
+            plan.missing_parents.contains(&home.path.join(name)),
             "{name}"
         );
     }
-    assert!(!plan.startup_parents.contains(&home.path));
+    assert!(!plan.missing_parents.contains(&home.path));
     let services = if cfg!(target_os = "macos") {
         "Library/LaunchAgents"
     } else {
         ".config/systemd/user"
     };
     assert!(plan.startup.contains(&home.path.join(services)));
+}
+
+/// Whoever makes one of these folders as a link decides where a service that starts later puts its socket.
+#[test]
+fn folders_above_a_socket_that_is_not_there_are_named() {
+    let home = Home::new();
+    home.dir(".goat2");
+    home.dir(".local");
+    symlink("elsewhere", home.path.join(".rd")).unwrap();
+    let plan = home.plan(&home.policy(&home.path.join(".goat2"))).unwrap();
+    for name in [
+        ".docker",
+        ".orbstack",
+        ".local/share",
+        ".local/share/containers",
+    ] {
+        assert!(
+            plan.missing_parents.contains(&home.path.join(name)),
+            "{name}"
+        );
+    }
+    assert!(!plan.missing_parents.contains(&home.path.join(".local")));
+    for name in [".docker/run", ".colima", "elsewhere"] {
+        assert!(plan.denied.contains(&home.path.join(name)), "{name}");
+    }
+}
+
+/// A person keeps the settings elsewhere, and that folder is not there now.
+#[test]
+fn a_folder_that_is_a_link_to_nothing_protects_what_it_leads_to() {
+    let home = Home::new();
+    home.dir(".goat2");
+    symlink("dot/ssh", home.path.join(".ssh")).unwrap();
+    let plan = home.plan(&home.policy(&home.path.join(".goat2"))).unwrap();
+    for name in [".ssh", "dot/ssh/config", "dot/ssh/authorized_keys"] {
+        assert!(plan.startup.contains(&home.path.join(name)), "{name}");
+    }
+    for name in ["dot", "dot/ssh"] {
+        assert!(
+            plan.missing_parents.contains(&home.path.join(name)),
+            "{name}"
+        );
+    }
 }
 
 /// A session on Linux can create a missing startup file, also as a link. That must not stop or cripple the next one.
@@ -366,5 +409,5 @@ fn settings_of_aws_and_op_are_protected_like_startup_files() {
     {
         assert!(plan.startup.contains(name), "{name:?}");
     }
-    assert!(plan.startup_parents.contains(&home.path.join("own")));
+    assert!(plan.missing_parents.contains(&home.path.join("own")));
 }

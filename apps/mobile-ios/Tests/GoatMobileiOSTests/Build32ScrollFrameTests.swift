@@ -181,9 +181,8 @@ final class Build32ScrollFrameTests: XCTestCase {
             XCTAssertEqual(meter.frames.count(where: \.isBlank), 0, "\(name): blank frames")
             XCTAssertEqual(meter.frames.count(where: \.isUnfinished), 0, "\(name): a reply on screen was not complete")
             XCTAssertEqual(meter.frames.count { abs($0.stray) > 2 }, 0, "\(name): rows moved further than the finger")
-            // Twice, in the first launch after a build, mounted rows were drawn again in the first pass. Why is not known. One guess is
-            // that the screen still got its last data. The number is printed, so look at it when it is not zero.
-            if pass != passes[0].name { XCTAssertEqual(meter.frames.map(\.repeated).reduce(0, +), 0, "\(name): bodies of rows that were there already") }
+            // This counts most when it is the first test of its process: see ThreadFeedRowHost.
+            XCTAssertEqual(meter.frames.map(\.repeated).reduce(0, +), 0, "\(name): bodies of rows that were there already")
             // A row of these is 40 pt high or more, and four frames of the movement may be asked for at once.
             XCTAssertLessThanOrEqual(meter.frames.map(\.added).max() ?? 0, max(6, Int(abs(step) * 5 / 40)), "\(name): rows that came in one frame")
             XCTAssertLessThanOrEqual(meter.frames.map(\.removed).max() ?? 0, max(6, Int(abs(step) * 5 / 40)), "\(name): rows that went in one frame")

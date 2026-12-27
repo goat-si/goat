@@ -738,6 +738,7 @@ pub(super) async fn execute_1(
                         mode: None,
                         client_request_id,
                         model_override: None,
+                        quoted_message: None,
                     },
                     None,
                 )

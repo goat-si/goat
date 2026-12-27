@@ -409,7 +409,7 @@ struct SettingsAccountPageTests {
         await view.load()
         #expect(view.phase == .noMachine)
         #expect(view.emptyTitle == "No paired machine connected")
-        #expect(view.emptyDetail == "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.")
+        #expect(view.emptyDetail == "Pair a computer to see its account and mesh binding here.")
         #expect(view.emptyAction == "Pair a computer")
         view.openPairing()
         #expect(opened.requests == [SettingsRouteRequest(.settingsEnvironments)])

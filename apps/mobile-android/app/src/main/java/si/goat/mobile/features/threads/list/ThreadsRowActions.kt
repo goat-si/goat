@@ -25,6 +25,13 @@ internal object ThreadRowActionResolver {
         return if (context.triageOnly && isTriageAction(swipe.primary?.action)) swipe else ThreadRowSwipeModel()
     }
 
+    /**
+     * A full left swipe commits in one fling, with no second look. One that cannot be taken back (Stop on a running thread)
+     * asks first; Settle, Archive, Read and Wake stay one fling because the list offers Undo or they lose nothing.
+     */
+    fun fullSwipeNeedsConfirmation(action: ThreadRowSwipeAction): Boolean =
+        action.destructive || action.action == ThreadRowAction.Stop
+
     private fun resolveLocalOrRemoteSwipe(ctx: ThreadRowActionContext): ThreadRowSwipeModel {
         val title = ctx.entry.thread.title
         if (ctx.isRemote) {

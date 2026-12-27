@@ -1927,3 +1927,70 @@ async fn code_mode_parallel_supports_32_concurrent_reads() {
         assert_eq!(reply["result"]["v"]["ok"], true, "{reply}");
     }
 }
+
+#[tokio::test]
+async fn screen_mode_refuses_goat_call_and_kv_with_non_retryable_guidance() {
+    let calls = concat!(
+        "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"artifact.create\",\"args\":[{\"title\":\"Big\",\"kind\":\"html\"}]}'\n",
+        "IFS= read -r r1\nprintf '%s\\n' \"$r1\" >> \"$0.replies\"\n",
+        "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":2,\"method\":\"goat.store\",\"path\":\"goat.store\",\"args\":[{\"key\":\"k\",\"value\":1}]}'\n",
+        "IFS= read -r r2\nprintf '%s\\n' \"$r2\" >> \"$0.replies\"\n",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = protocol_child(dir.path(), calls);
+    let mut child = ScreenChild::spawn(&path).await.unwrap();
+    let out = child
+        .run_with_engine(
+            CellRequest {
+                wall_ms: 10_000,
+                mode: super::super::goat_port::CellMode::Screen,
+                code_ctx: None,
+                ..cell_request()
+            },
+            "thread",
+            None,
+            None,
+            None,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.frame["status"], "completed");
+    let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    for (reply, api) in [(&replies[0], "goat.call"), (&replies[1], "goat.store")] {
+        let err = &reply["error"];
+        assert_eq!(err["code"], "unsupported", "{api}: {reply}");
+        assert_eq!(
+            err["reason"], "code_mode_bridge_unsupported_in_screen_cell",
+            "{api}: {reply}"
+        );
+        assert_eq!(err["retryable"], false, "{api}: {reply}");
+        assert_eq!(err["effectStarted"], false, "{api}: {reply}");
+        assert_eq!(err["nothingSent"], true, "{api}: {reply}");
+        let msg = err["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains(api) && msg.contains("goat_screen_run"),
+            "{api}: {reply}"
+        );
+        let next = err["nextStep"].as_str().unwrap_or("");
+        assert!(
+            next.contains("goat_call")
+                && next.contains("artifact.create")
+                && next.contains("artifact.update")
+                && next.contains("code.run"),
+            "{api}: {reply}"
+        );
+        assert!(
+            !next.contains("Inspect the cell and retry"),
+            "{api}: {reply}"
+        );
+    }
+}

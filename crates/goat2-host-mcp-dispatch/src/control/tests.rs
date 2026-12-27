@@ -294,6 +294,7 @@ pub(crate) async fn unattended_run(host: &Host, like: &ThreadId) -> Caller {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(host, &id, |tx| Msg::Input(input, tx)).await.unwrap();
     let limit = std::time::Duration::from_secs(10);
@@ -2170,6 +2171,7 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         "enableAgentBrowserAccess",
         "showAgentCursor",
         "vaultFenceEnabled",
+        "browserCaptureRedaction",
         "cursorNameLabel",
         "cursorWindowBorder",
         "memoryEnabled",
@@ -2242,7 +2244,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + artifactStorageLimitGiB (artifact library, person only).
     // + automaticUpdateWindow (#7237, person only).
     // + vaultFenceEnabled (SV-6B, person only).
-    assert_eq!(descriptors.len(), 73);
+    // + browserCaptureRedaction (person only).
+    assert_eq!(descriptors.len(), 74);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2349,7 +2352,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // The eight account settings made 48.
     // publicWebhookBaseUrl (#6402) made 49, automaticUpdateWindow (#7237) 50 and artifactStorageLimitGiB 51.
     // vaultFenceEnabled (SV-6B) made 52.
-    assert_eq!(person_count, 52);
+    // browserCaptureRedaction made 53.
+    assert_eq!(person_count, 53);
 }
 
 #[test]
@@ -2437,6 +2441,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("enableAgentThemeWrites".to_owned(), json!(true));
     patch.insert("showAgentCursor".to_owned(), json!(false));
     patch.insert("cursorNameLabel".to_owned(), json!("always"));
+    patch.insert("browserCaptureRedaction".to_owned(), json!("off"));
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
     patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
@@ -2533,6 +2538,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             proactive_bot: _,
             machine: _,
             blocked_browser_hosts: _,
+            browser_capture_redaction,
             driver_default_accounts,
             provider_account_order,
             paused_accounts,
@@ -2602,6 +2608,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(computer_use_enabled, Some(false));
             assert_eq!(show_agent_cursor, Some(false));
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
+            assert_eq!(
+                browser_capture_redaction,
+                Some(goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction::Off)
+            );
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(cua_strict_input_guards, Some(false));
             assert_eq!(enable_computer_screen_capture, Some(false));
@@ -2662,6 +2672,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         ("runningSessionSwitchPolicy", json!(secret_payload)),
         ("codexAllowExtraCredits", json!(secret_payload)),
         ("cursorNameLabel", json!(secret_payload)),
+        ("browserCaptureRedaction", json!(secret_payload)),
         ("vaultFenceEnabled", json!(secret_payload)),
         ("memoryEnabled", json!(secret_payload)),
         ("memoryEpisodicRetention", json!(secret_payload)),
@@ -3155,6 +3166,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3296,6 +3308,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3360,6 +3373,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 launched_by: None,
                 bot_work_kind: None,
                 personal_origin: false,
+                inside_origin: false,
                 grant: None,
                 attachments: Vec::new(),
             },
@@ -3446,6 +3460,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     launched_by: None,
                     bot_work_kind: None,
                     personal_origin: false,
+                    inside_origin: false,
                     grant: None,
                     attachments: Vec::new(),
                 },

@@ -1,6 +1,7 @@
 {
   "cua.approvalDock.allowOnce": "允许一次",
   "cua.approvalDock.alwaysAllow": "始终允许",
+  "cua.approvalDock.appDetail": "GOAT 想在此对话中读取并控制 {app}。允许一次仅限本次运行，始终允许在你撤销前一直有效。",
   "cua.approvalDock.bringToFrontSubcopy": "将窗口置于前台，以便智能体继续",
   "cua.approvalDock.deny": "拒绝",
   "cua.approvalDock.foregroundSubcopy": "操作时可能会将窗口置于前台并移动光标",

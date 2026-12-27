@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe("the running rows' spinner", () => {
-  it("stops in an unfocused window at rest, with no timer left, and turns again when the person returns", async () => {
+  it("stops on idle rest even in an unfocused window, with no timer left, and turns again when rest clears", async () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(await turns()).toBeGreaterThan(5);
     setFocus(false);
@@ -55,15 +55,22 @@ describe("the running rows' spinner", () => {
     expect(await turns()).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
     setFocus(true);
+    await attribute("data-motion-rest", null);
     expect(await turns()).toBeGreaterThan(5);
   });
 
-  it("keeps turning at rest in the focused window, and stops when that window loses focus", async () => {
+  it("stops on idle rest even in the focused window (zero timers), and stops when document.hidden is true", async () => {
     await attribute("data-motion-rest", "true");
-    expect(await turns()).toBeGreaterThan(5);
-    setFocus(false);
     expect(await turns()).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
+    await attribute("data-motion-rest", null);
+    expect(await turns()).toBeGreaterThan(5);
+
+    const hiddenSpy = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await turns()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    hiddenSpy.mockRestore();
   });
 
   it("stands still upright with Reduce motion on in Settings", async () => {

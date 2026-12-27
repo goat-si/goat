@@ -104,6 +104,50 @@ Last round on `a838ea8f49`: 0 P0, 0 P1, 1 P2, 2 P3. The P2 was a page that cance
 stopped the interval for good. `3b2fc96408` starts it again as soon as the new document is noticed, as the reviewer
 proposed and probed. That line had no round of its own.
 
+## 2026-12-26: frames without a history in between
+
+Observed in the Cut #6 full run on `15b46e72cf` (Linux) and on macOS arm64 with chrome-headless-shell 159.0.8154.6:
+`the_first_document_of_a_frame_is_watched_from_its_start` fails, on macOS in 3 of 3 runs. The line reads
+`got:hunter2secret`, with nothing withheld.
+
+Observed with a CDP probe that loads the same scripts and writes down what runs where:
+
+1. This Chrome starts the registered script in a frame only when a script context is made there. A `srcdoc` frame that
+   holds nothing but another frame has none, so it has no history.
+2. The inner frame saw the value and told `window.parent`, which had no history, so the value was dropped. When the
+   inner script removed the outer frame, the page still answered `complete` with no gap.
+3. A frame of another origin in between has the same effect, because reading its history throws. There the value was
+   missing also when nothing was removed, since the read of the page does not go through such a frame.
+
+What is known about a window now lives in that window, in a store of the isolated world, and no longer in the history
+that runs there. A history writes values, gaps and "not complete" into the store of its own window and of every window
+around it that can be read, whether a history runs there yet or not. One that starts later goes on with that store.
+
+Code review by Claude Opus 5.6 (high) in a separate thread. Round 1 on `93c73d27ae`, which told only the nearest history
+above: 0 P0, 1 P1, 1 P2, 1 P3. Round 2 on `6a3de9adb5`, where a history that starts asked the frames below it: 0 P0,
+1 P1, 1 P3.
+The last one on `02f16b2526`, the store: 0 P0, 0 P1, 0 P2, 1 P3. The test now uses the name of the store as well.
+
+| Finding | Answer |
+|---|---|
+| Round 1, P1: the page at the top can get its history after the frame did, and what the frame had by then was lost | the store above |
+| Round 1, P2: an element or a frame of the page with the name of the history stops it, or stops the passing on | only own properties of a readable window count |
+| Round 1, P3: this entry claimed that the top gets everything | corrected |
+| Round 2, P1: a frame that submitted a form or went on is gone when the top asks, and one in a shadow root is not found | the store above, nobody asks any more |
+| Round 2, P3: a gap told twice can use up the limit of gaps | every store is told once |
+
+Reported by the reviewer: these pages leak on the baseline too, except for the name in the frame itself, which was not
+run there.
+
+- The nested page fails on the old script and passes on the new one. So does a page of another origin in between, when
+  it runs alone: `got:hunter2secret` before, `got:[REDACTED]` after.
+- `a_value_a_frame_held_before_the_page_had_a_history_stays_masked` has eight pages. Five showed the value on
+  `93c73d27ae`, the other three on `6a3de9adb5`, and none does now.
+- `cargo test --locked -p goat2-host-screen --lib ops_logs`: 21 passed, 5 of 5 runs on chrome-headless-shell
+  159.0.8154.6 and 2 of 2 on Chrome 157.0.8103.38, macOS arm64.
+
+NOT RUN: Windows, and Chrome 159.0.8154.113 from the first part.
+
 ## Known limits that stay
 
 The history polls and listens, so it does not see every value. These were so before this change:

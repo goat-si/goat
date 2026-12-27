@@ -1,34 +1,34 @@
-// The bot sidebar (PRD v3 A1, A3, D3/D4): inline search (with Cmd+K palette shortcut) and icon-only New bot action,
-// a bounded grid of pinned bot faces (two rows, then Show more), the bot roster and the Connect Hub at the bottom.
-// Only bots are listed: no Now strip, no thread rows and no second "Needs you" list (threads that need the person
-// live in Inbox and Threads). Every bot can be pinned or unpinned with a visible-on-hover, keyboard-reachable button;
-// dragging and right-click stay as shortcuts, never the only way.
-// A bot made with New bot gets a one-click, undoable pin offer instead of being pinned silently.
-import { useId, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
-import { useHostContext } from "../host/HostProvider.tsx";
-import { ProactiveDot } from "./proactiveAttention.tsx";
+// Bot Home's left side: the main and pinned bots, conversations, and one fixed bottom dock for the computer,
+// search, App Connections and New bot. A wide window shows the list beside the chat, a narrow one shows a sheet.
+// Threads never show here: those that need the person live in Inbox and Threads. Pinning has a visible button; dragging
+// and right-click are shortcuts for it, never the only way. Pins are the host's (botPins.ts), so every device shows them.
+// A bot made with New bot gets an undoable pin offer instead of being pinned silently.
+import { useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { Button } from "../components/ui/button.tsx";
+import { toastManager } from "../components/ui/toast.tsx";
+import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import type { BotRowData } from "../host/store.ts";
-import { shortTime } from "../lib/format.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
+import { V1Boundary } from "../V1Boundary.tsx";
+import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 import * as P from "../paper/parts.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { pin, unpin, type UiState } from "../ui-state/uiState.ts";
-import { PinChromeIcon, SearchChromeIcon, WorkingPulseIcon } from "./BotChromeChips.tsx";
+import type { UiState } from "../ui-state/uiState.ts";
+import { SearchChromeIcon } from "./BotChromeChips.tsx";
+import { homeItems, moreBotChats, pinnedBotIds, roomCards, roomItems, sameCards, sameChats, searchHome, SHELF_MAX, shelfRows, unreadBotIds, type HomeItem } from "./botHomeModel.ts";
+import { HomeRow, ShelfTile, PinGlyph } from "./BotHomeRows.tsx";
+import { pinBot, unpinBot, useMovePinsToHost } from "./botPins.ts";
+import { useBotRooms } from "./botRooms.ts";
+import { rememberBotChat } from "./botChatTabs.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
-import { PINNED_GAP_PX, PINNED_TILE_MIN_PX, pinnedColumns, pinnedTiles, rosterRows } from "./pinnedBots.ts";
-import { observeResize } from "../lib/observeResize.ts";
-import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
+import { useBotSidebarCopy } from "./sidebarCopy.ts";
 import "./botHome.css";
-import "./botSidebarHeader.css";
+import "./botSidebar.css";
 import "../motion/microMotion.css";
-import { HintTooltip } from "../HintTooltip.tsx";
-import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 
 const DRAG_TYPE = "text/x-goat2-bot";
-/** About three rows of 44 px tiles with their names and gaps. */
-export const PINNED_EXPANDED_MAX_HEIGHT = 240;
-const MUTED = "var(--goat2-muted, #5D5D5D)";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
@@ -36,381 +36,248 @@ export interface BotSidebarProps {
   readonly rows: readonly BotRowData[];
   readonly ui: UiState;
   readonly setUi: SetUi;
-  /** The host link: an empty roster says whether bots are loading or the host is out of reach. */
+  /** The host link: an empty list says whether bots are loading or the host is out of reach. */
   readonly connection: string;
   readonly onNewBot: () => void;
   readonly onOpenPalette: () => void;
   readonly onPrewarm?: ((target: string) => void) | undefined;
   readonly onSelectBot?: (() => void) | undefined;
-  /** The Connect Hub, pinned under the roster (HostConnectHub in the app). */
-  readonly connectHub: ReactNode;
+  /** Opens a conversation several bots share: its thread, with the shared board beside it. */
+  readonly onOpenRoom: (threadId: string) => void;
+  /** Whose home this is and whether its computers answer (BotHomeOwner in the app). */
+  readonly owner: ReactNode;
+  /** The deferred App Connections launcher in the bottom dock. */
+  readonly appConnections?: ReactNode;
   /** The main bot has a proactive update this window has not shown yet (proactiveAttention.tsx). */
   readonly proactiveUnread?: boolean | undefined;
 }
 
-function stateText(r: BotRowData, copy: BotSidebarCopy): string | null {
-  return r.state === "needs-you" ? copy.statusNeedsYou : r.state === "working" ? copy.statusWorking : null;
-}
-
-/** A row's or tile's accessible name: the bot, then its state in words (WCAG 1.4.1: never the dot or motion alone). */
-function botLabel(r: BotRowData, copy: BotSidebarCopy, proactive: boolean): string {
-  return [r.name, stateText(r, copy), proactive ? copy.proactiveUnread : null].filter(Boolean).join(", ");
-}
-
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
-function onActivate(handler: () => void) {
-  return {
-    onClick: handler,
-    onKeyDown: (e: KeyboardEvent) => {
-      if (isImeComposingEvent(e)) return;
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handler(); }
-    },
-  };
-}
-
-function PinGlyph({ off }: { readonly off: boolean }) {
-  return <PinChromeIcon off={off} size={12} />;
-}
-
-function ComposeBotIcon({ size = 15 }: { readonly size?: number }) {
+function PlusIcon() {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false" style={{ display: "block", flexShrink: 0 }}>
-      <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-      <path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z" />
+    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" aria-hidden="true" focusable="false">
+      <path d="M8 3v10M3 8h10" />
     </svg>
   );
 }
 
-function ClearSearchIcon({ size = 12 }: { readonly size?: number }) {
+function ClearIcon() {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false" style={{ display: "block", flexShrink: 0 }}>
+    <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" aria-hidden="true" focusable="false">
       <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   );
 }
 
-export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, connectHub, proactiveUnread = false }: BotSidebarProps) {
+export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, onOpenRoom, owner, appConnections, proactiveUnread = false }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
+  const client = useClient();
   const { now } = useHostContext();
-  const rosterTitleId = useId();
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const listTitleId = useId();
+  const searchInput = useRef<HTMLInputElement>(null);
+  const rooms = useBotRooms(rows.length > 1);
+  const chats = useHostSelector((s) => moreBotChats(rows, s.state.bots, s.state.cards), sameChats);
+  const cards = useHostSelector((s) => roomCards(rooms, s.state.cards), sameCards);
+  useMovePinsToHost(ui, setUi, rows);
   /** Proactive briefings belong to this computer's main bot. */
   const hasProactive = (r: BotRowData) => proactiveUnread && r.role === "main" && !r.card?.machine;
-  const sidebarPrewarm = usePerceivedPerfPrewarmList("sidebar-thread", onPrewarm);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const prewarm = usePerceivedPerfPrewarmList("sidebar-thread", onPrewarm);
+  const [query, setQuery] = useState("");
+  const [shelfOpen, setShelfOpen] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [justPinned, setJustPinned] = useState<string | null>(null);
-  // The pinned grid's width decides how many tiles fit a row, so a narrow sidebar still shows two rows before Show more.
-  const [pinnedGridWidth, setPinnedGridWidth] = useState(0);
-  const measurePinnedGrid = (element: HTMLDivElement | null) => {
-    if (element === null) return;
-    setPinnedGridWidth(element.clientWidth);
-    return observeResize(element, () => setPinnedGridWidth(element.clientWidth));
-  };
-  const columns = pinnedColumns(pinnedGridWidth);
-  const trimmedQuery = searchQuery.trim().toLowerCase();
-  const isSearching = trimmedQuery.length > 0;
-  const visibleRows = isSearching
-    ? rows.filter((r) => r.name.toLowerCase().includes(trimmedQuery) || r.line.toLowerCase().includes(trimmedQuery))
-    : rows;
-  const tiles = pinnedTiles(visibleRows, ui.pinned, pinnedOpen || isSearching, columns);
-  const pinnedCount = tiles.shown.length + tiles.hidden;
-  const roster = rosterRows(visibleRows, ui.pinned);
-  const select = (id: string) => { setUi({ mode: "bots", botId: id, panelThreadId: null }); onSelectBot?.(); };
+
+  const unread = unreadBotIds(rows, chats);
+  const shared = roomItems(rooms, rows, cards);
+  const searching = query.trim() !== "";
+  const shelf = searching ? [] : shelfRows(rows);
+  const shownShelf = shelfOpen ? shelf : shelf.slice(0, SHELF_MAX);
+  // What happens to a bot behind Show more is said on the button.
+  const behind = shelf.slice(shownShelf.length);
+  const behindNeeds = behind.some((r) => r.state === "needs-you");
+  const behindUnread = behind.some((r) => unread.has(r.botId));
+  const items = searching ? searchHome(query, rows, chats, shared) : homeItems(rows, shared);
+  const pinned = pinnedBotIds(rows);
+
   const isSelected = (id: string) => ui.mode === "bots" && ui.botId === id;
-  const pinBot = (id: string) => setUi((s) => pin(s, id));
-  const unpinBot = (id: string) => setUi((s) => unpin(s, id));
+  const select = (id: string) => { setUi({ mode: "bots", botId: id, panelThreadId: null }); onSelectBot?.(); };
+  const open = (item: HomeItem) => {
+    if (item.kind === "bot") return select(item.row.botId);
+    if (item.kind === "chat") { rememberBotChat(item.row.botId, item.chat.threadId); return select(item.row.botId); }
+    // Several bots sharing one bot's own chat is that chat.
+    const host = item.members.find((row) => row.threadId === item.room.ownerThreadId);
+    if (host) return select(host.botId);
+    onOpenRoom(item.room.ownerThreadId);
+    onSelectBot?.();
+  };
+  const said = (done: Promise<boolean>): Promise<boolean> => done.catch(() => false).then((ok) => {
+    if (!ok) toastManager.add({ type: "error", title: copy.pinFailed });
+    return ok;
+  });
+  const pin = (id: string, index?: number) => said(pinBot(client, rows, id, index));
+  const unpin = (id: string) => said(unpinBot(client, rows, id));
 
   const dragFrom = (id: string) => ({
     draggable: true,
     onDragStart: (e: DragEvent) => { e.dataTransfer.setData(DRAG_TYPE, id); e.dataTransfer.effectAllowed = "move"; setDragging(id); },
     onDragEnd: () => setDragging(null),
   });
-  const dropOnTiles = (index?: number) => ({
+  const dropOnShelf = (index?: number) => ({
     onDragOver: (e: DragEvent) => { if (e.dataTransfer.types.includes(DRAG_TYPE)) e.preventDefault(); },
     onDrop: (e: DragEvent) => {
       const id = e.dataTransfer.getData(DRAG_TYPE);
       if (!id) return;
       e.preventDefault(); e.stopPropagation();
-      setUi((s) => pin(s, id, index));
       setDragging(null);
+      void pin(id, index);
     },
   });
-  const dropOnRoster = {
-    onDragOver: (e: DragEvent) => { if (dragging && ui.pinned.includes(dragging)) e.preventDefault(); },
+  const dropOnList = {
+    onDragOver: (e: DragEvent) => { if (dragging && pinned.includes(dragging)) e.preventDefault(); },
     onDrop: (e: DragEvent) => {
       const id = e.dataTransfer.getData(DRAG_TYPE);
-      if (id && ui.pinned.includes(id)) { e.preventDefault(); unpinBot(id); }
+      if (id && pinned.includes(id)) { e.preventDefault(); void unpin(id); }
       setDragging(null);
     },
   };
 
-  // New bot pin offer (A3): shown until the person answers it; Pin can be undone from the confirmation.
+  // New bot pin offer: shown until the person answers it; Pin can be undone from the confirmation.
   const offered = ui.pinSuggestion ? rows.find((r) => r.botId === ui.pinSuggestion) ?? null : null;
-  const confirmed = justPinned ? rows.find((r) => r.botId === justPinned) ?? null : null;
-  let pinOffer: ReactNode = null;
-  if (confirmed && ui.pinned.includes(confirmed.botId)) {
-    pinOffer = (
-      <div role="status" data-pin-suggestion="pinned" className="bh-card bh-font" style={{ alignItems: "center", display: "flex", gap: 6, margin: "0 0 8px", padding: "6px 6px 6px 10px" }}>
-        <span style={{ color: "var(--goat2-ink, #0D0D0D)", flex: "1 1 0%", fontSize: 12, lineHeight: "16px", minWidth: 0 }}>{fillCopy(copy.suggestPinned, { name: confirmed.name })}</span>
-        <button type="button" className="bh-button" data-variant="outline" onClick={() => { unpinBot(confirmed.botId); setJustPinned(null); }}>{copy.undo}</button>
-        <button type="button" className="bh-button" data-variant="quiet" aria-label={copy.close} onClick={() => setJustPinned(null)} style={{ padding: "4px 6px" }}>×</button>
-      </div>
-    );
-  } else if (offered && !ui.pinned.includes(offered.botId)) {
-    pinOffer = (
-      <section aria-label={fillCopy(copy.suggestPinTitle, { name: offered.name })} data-pin-suggestion="offer" className="bh-card bh-font" style={{ display: "flex", flexDirection: "column", gap: 8, margin: "0 0 8px", padding: 10 }}>
-        <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
-          <span style={{ flexShrink: 0, height: 28, width: 28 }}><Face bot={offered} size={28} /></span>
-          <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-            <span style={{ color: "var(--goat2-ink, #0D0D0D)", fontSize: 13, fontWeight: 600, lineHeight: "16px" }}>{fillCopy(copy.suggestPinTitle, { name: offered.name })}</span>
-            <span style={{ color: MUTED, fontSize: 12, lineHeight: "16px" }}>{copy.suggestPinBody}</span>
-          </span>
-        </div>
-        <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-          <button type="button" className="bh-button" data-variant="quiet" onClick={() => setUi({ pinSuggestion: null })}>{copy.suggestPinNotNow}</button>
-          <button type="button" className="bh-button" data-variant="outline" data-pin-suggestion-accept="" onClick={() => { const id = offered.botId; setUi((s) => ({ ...pin(s, id), pinSuggestion: null })); setJustPinned(id); }}>
-            <PinGlyph off={false} />{copy.pin}
-          </button>
-        </div>
-      </section>
-    );
-  }
-
-  const tile = (r: BotRowData, index: number) => {
-    const selected = isSelected(r.botId);
-    const thread = botThreadKey(r);
-    return (
-      <div key={r.botId} role="listitem" className="bh-tile">
-        <div
-          role="button"
-          tabIndex={0}
-          className="bh-tile-main bh-focus"
-          aria-label={botLabel(r, copy, hasProactive(r))}
-          {...(selected ? { "aria-current": "true" as const } : {})}
-          data-tile={r.botId}
-          data-selected={selected}
-          data-bot-state={r.state}
-          {...onActivate(() => select(r.botId))}
-          {...(thread ? sidebarPrewarm.propsFor(thread, !selected) : {})}
-          onContextMenu={(e) => { e.preventDefault(); unpinBot(r.botId); }}
-          {...dragFrom(r.botId)}
-          {...dropOnTiles(index)}
-        >
-          <span className="bh-tile-face"><Face bot={r} size={44} /></span>
-          <span className="bh-tile-name">{r.name}</span>
-        </div>
-        {hasProactive(r) && r.state !== "needs-you" ? (
-          <span style={{ pointerEvents: "none", position: "absolute", right: "calc(50% - 24px)", top: 6 }}>
-            <ProactiveDot />
-          </span>
-        ) : null}
-        {r.state === "needs-you" ? (
-          <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" style={{ position: "absolute", right: "calc(50% - 24px)", top: 6 }} />
-        ) : null}
-        <button type="button" className="bh-pin-action" data-unpin={r.botId} aria-label={fillCopy(copy.unpinLabel, { name: r.name })} onClick={() => unpinBot(r.botId)}>
-          <PinGlyph off />
-        </button>
-      </div>
-    );
-  };
-
-  const row = (r: BotRowData) => {
-    const selected = isSelected(r.botId);
-    const thread = botThreadKey(r);
-    const state = stateText(r, copy);
-    const meta = r.state === "needs-you" ? (
-      <HintTooltip label={state ?? undefined}>
-        <span className="bh-row-meta" data-chrome-chip="bot-needs-you">
-          <span role="img" aria-label={copy.needsYouDot} className="bh-dot" data-bot-needs-you-dot="" />
-          <span className="bh-row-state">{state}</span>
+  const confirmed = justPinned && pinned.includes(justPinned) ? rows.find((r) => r.botId === justPinned) ?? null : null;
+  const pinOffer = confirmed ? (
+    <div role="status" data-pin-suggestion="pinned" className="bh-offer bh-card" data-done="">
+      <span className="bh-offer-text">{fillCopy(copy.suggestPinned, { name: confirmed.name })}</span>
+      <V1Boundary style={{ display: "contents" }}>
+        <Button size="xs" variant="outline" onClick={() => { setJustPinned(null); void unpin(confirmed.botId); }}>{copy.undo}</Button>
+      </V1Boundary>
+      <button type="button" className="bh-icon-btn" data-small="" aria-label={copy.close} onClick={() => setJustPinned(null)}><ClearIcon /></button>
+    </div>
+  ) : offered && !pinned.includes(offered.botId) ? (
+    <section aria-label={fillCopy(copy.suggestPinTitle, { name: offered.name })} data-pin-suggestion="offer" className="bh-offer bh-card">
+      <div className="bh-offer-head">
+        <span className="bh-face" style={{ height: 32, width: 32 }}><Face bot={offered} size={32} /></span>
+        <span className="bh-offer-text">
+          <span className="bh-offer-title">{fillCopy(copy.suggestPinTitle, { name: offered.name })}</span>
+          {copy.suggestPinBody}
         </span>
-      </HintTooltip>
-    ) : r.state === "working" ? (
-      <HintTooltip label={state ?? undefined}>
-        <span className="bh-row-meta" data-chrome-chip="bot-working" data-bot-status="">
-          <WorkingPulseIcon size={12} />
-          <span className="bh-row-state">{state}</span>
-        </span>
-      </HintTooltip>
-    ) : (
-      <span className="bh-row-meta bh-tabular">{shortTime(r.updatedAt, now())}</span>
-    );
-    return (
-      <div key={r.botId} role="listitem" className="bh-row" data-selected={selected}>
-        <div
-          role="button"
-          tabIndex={0}
-          className="bh-row-main bh-focus"
-          aria-label={botLabel(r, copy, hasProactive(r))}
-          {...(selected ? { "aria-current": "true" as const } : {})}
-          data-bot-row={r.botId}
-          data-selected={selected}
-          data-bot-state={r.state}
-          {...onActivate(() => select(r.botId))}
-          {...(thread ? sidebarPrewarm.propsFor(thread, !selected) : {})}
-          {...dragFrom(r.botId)}
-        >
-          <span className="bh-row-face">
-            <Face bot={r} size={36} />
-            {r.state === "needs-you" || hasProactive(r) ? (
-              <span aria-hidden="true" className="bh-row-face-marks" data-bot-row-face-marks="">
-                {hasProactive(r) ? <ProactiveDot /> : null}
-                {r.state === "needs-you" ? <span className="bh-dot" data-bot-row-face-needs-you="" /> : null}
-              </span>
-            ) : null}
-          </span>
-          <span className="bh-row-body">
-            {hasProactive(r) ? (
-              <span className="bh-row-title">
-                <span className="bh-row-name">{r.name}</span>
-                <ProactiveDot />
-              </span>
-            ) : (
-              <span className="bh-row-name">{r.name}</span>
-            )}
-            <span className="bh-row-line" data-pin-label={copy.pin}><span className="bh-row-line-text">{r.line}</span></span>
-            {meta}
-          </span>
-        </div>
-        <button type="button" className="bh-pin-action" data-pin={r.botId} aria-label={fillCopy(copy.pinLabel, { name: r.name })} onClick={() => pinBot(r.botId)}>
-          <PinGlyph off={false} />{copy.pin}
-        </button>
       </div>
-    );
-  };
+      <V1Boundary className="bh-offer-actions">
+        <Button size="xs" variant="ghost-muted" onClick={() => setUi({ pinSuggestion: null })}>{copy.suggestPinNotNow}</Button>
+        <Button size="xs" variant="outline" data-pin-suggestion-accept="" onClick={() => {
+          const id = offered.botId;
+          void pin(id).then((ok) => { if (ok) { setUi({ pinSuggestion: null }); setJustPinned(id); } });
+        }}><PinGlyph off={false} />{copy.pin}</Button>
+      </V1Boundary>
+    </section>
+  ) : null;
 
-  const showDropSlot = pinnedCount === 0 && dragging !== null;
+  const empty = rows.length === 0;
+  const loading = empty && (connection === "open" || connection === "connecting");
   return (
     <P.Sidebar>
-      {/* display: contents keeps the Paper sidebar's column layout and resizing; the font reaches every child. */}
-      <div {...sidebarPrewarm.containerProps} data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
-      <div className="bh-header-row" data-bot-sidebar-header="">
-        <div className="bh-header-search" {...sidebarPrewarm.propsFor("\0palette")}>
-          <span className="bh-header-search-icon"><SearchChromeIcon size={14} /></span>
-          <input
-            ref={searchInputRef}
-            type="search"
-            className="bh-header-search-input"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeComposingEvent(e)) return;
-              if (e.key === "Escape" && searchQuery.length > 0) {
-                e.preventDefault();
-                setSearchQuery("");
-                return;
-              }
-              if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenPalette();
-              }
-            }}
-            placeholder={copy.search}
-            aria-label={copy.searchLabel}
-            aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
-            data-bot-sidebar-search=""
-          />
-          {searchQuery.length > 0 ? (
-            <button
-              type="button"
-              className="bh-header-search-clear"
-              data-bot-sidebar-search-clear=""
-              aria-label={copy.close}
-              onClick={() => {
-                setSearchQuery("");
-                searchInputRef.current?.focus();
-              }}
-            >
-              <ClearSearchIcon size={12} />
-            </button>
+      {/* display: contents keeps the sidebar's column layout and resizing; the font reaches every child. */}
+      <div {...prewarm.containerProps} data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
+        <div className="bh-scroll" data-bot-roster="" {...dropOnList}>
+          {pinOffer}
+          {shelf.length > 0 ? (
+            <section className="bh-shelf" aria-label={copy.pinnedLabel}>
+              <div role="list" className="bh-shelf-grid" data-pinned-grid="" data-pinned-count={shelf.length} {...dropOnShelf()}>
+                {shownShelf.map((r) => {
+                  const thread = botThreadKey(r);
+                  // The main bot leads and is not one of the pins, so a drop on it goes to the front.
+                  const index = Math.max(0, pinned.indexOf(r.botId));
+                  return (
+                    <ShelfTile key={r.botId} row={r} selected={isSelected(r.botId)} unread={unread.has(r.botId)} proactive={hasProactive(r)}
+                      onOpen={() => select(r.botId)} onUnpin={r.role === "main" ? null : () => void unpin(r.botId)}
+                      hot={{ ...(thread && !isSelected(r.botId) ? prewarm.propsFor(thread) : {}), ...(r.role === "main" ? {} : dragFrom(r.botId)), ...dropOnShelf(index) }} />
+                  );
+                })}
+              </div>
+              {shelf.length > SHELF_MAX ? (
+                <button type="button" className="bh-more" data-pinned-toggle="" aria-expanded={shelfOpen} onClick={() => setShelfOpen((v) => !v)}>
+                  {shelfOpen ? copy.pinnedShowLess : fillCopy(copy.pinnedShowMore, { count: shelf.length - SHELF_MAX })}
+                  {behindNeeds || behindUnread ? <span className={behindNeeds ? "bh-dot" : "bh-unread"} role="img" aria-label={behindNeeds ? copy.statusNeedsYou : copy.unread} data-behind={behindNeeds ? "needs-you" : "unread"} /> : null}
+                </button>
+              ) : null}
+              {dragging !== null && !pinned.includes(dragging) ? <p className="bh-drop" data-pin-slot="" {...dropOnShelf()}>{copy.pinDropHere}</p> : null}
+            </section>
           ) : null}
-        </div>
-        <HintTooltip label={copy.newBotLabel}>
-          <button
-            type="button"
-            className="bh-header-icon-btn"
-            data-new-bot-button=""
-            aria-label={copy.newBotLabel}
-            onClick={onNewBot}
-            {...sidebarPrewarm.propsFor("\0new-bot")}
-          >
-            <ComposeBotIcon size={16} />
-          </button>
-        </HintTooltip>
-      </div>
-      {pinOffer}
-      {pinnedCount > 0 ? (
-        <div className="bh-pinned-frame">
-          <div ref={measurePinnedGrid} role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-columns={columns} data-pinned-count={pinnedCount} {...dropOnTiles()}
-            style={{ display: "flex", flexWrap: "wrap", gap: PINNED_GAP_PX, justifyContent: "center", paddingTop: 2,
-              ["--bh-tile-min" as string]: PINNED_TILE_MIN_PX + "px",
-              // Expanded (or listing every match while searching), the tiles scroll inside about three rows, so Show less,
-              // the roster and the Connect Hub stay reachable.
-              ...(pinnedOpen || isSearching ? { maxHeight: PINNED_EXPANDED_MAX_HEIGHT, overflowY: "auto" as const } : {}) }}>
-            {tiles.shown.map(tile)}
-          </div>
-          {tiles.hidden > 0 || pinnedOpen ? (
-            <button type="button" className="bh-button" data-variant="quiet" data-pinned-toggle="" aria-expanded={pinnedOpen} onClick={() => setPinnedOpen((v) => !v)} style={{ marginTop: 2, width: "100%" }}>
-              {pinnedOpen ? copy.pinnedShowLess : fillCopy(copy.pinnedShowMore, { count: tiles.hidden })}
-            </button>
-          ) : null}
-        </div>
-      ) : showDropSlot ? (
-        <div {...dropOnTiles()} data-pin-slot="" style={{ alignItems: "center", background: "var(--goat2-input-bg, #EDEDED)", borderRadius: "var(--radius-row)", color: "var(--goat2-faint, #8F8F8F)", display: "flex", fontSize: 12, height: 44, justifyContent: "center", margin: "2px 0 8px" }}>
-          {copy.pinDropHere}
-        </div>
-      ) : null}
-      <div {...dropOnRoster} data-bot-roster="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
-        <h2 id={rosterTitleId} style={{ color: "var(--fg-muted)", fontSize: 12, fontWeight: 500, lineHeight: "16px", margin: 0, padding: "8px 10px 4px" }}>{copy.botsHeader}</h2>
-        {rows.length === 0 ? (
-          connection === "open" || connection === "connecting" ? (
-            <div role="status" aria-busy="true" data-bot-roster-state="loading" style={{ padding: "6px 10px" }}>
+          {items.length > 0 ? (
+            <section aria-labelledby={listTitleId}>
+              <h2 id={listTitleId} className="bh-list-title">{copy.botsHeader}</h2>
+              <div role="list">
+                {items.map((item) => {
+                  const bot = item.kind === "room" ? null : item.row;
+                  const selected = item.kind === "bot" && isSelected(item.row.botId);
+                  const thread = item.kind === "bot" ? botThreadKey(item.row) : null;
+                  const canPin = item.kind === "bot" && item.row.role !== "main" && rows.length > 1;
+                  return (
+                    <HomeRow key={item.key} item={item} now={now()} selected={selected} proactive={item.kind === "bot" && hasProactive(item.row)}
+                      unread={item.kind === "bot" ? unread.has(item.row.botId) : item.kind === "chat" ? item.chat.unread : item.unread}
+                      onOpen={() => open(item)}
+                      pin={!canPin || bot === null ? null : pinned.includes(bot.botId) ? { off: true, act: () => void unpin(bot.botId) } : { off: false, act: () => void pin(bot.botId) }}
+                      hot={{ ...(thread && !selected ? prewarm.propsFor(thread) : {}), ...(canPin && bot !== null ? dragFrom(bot.botId) : {}) }} />
+                  );
+                })}
+              </div>
+            </section>
+          ) : searching && !empty ? (
+            <div role="status" data-bot-search-empty="" className="bh-message">
+              <p>{copy.searchNoMatch}</p>
+              <V1Boundary style={{ display: "contents" }}>
+                <Button size="sm" variant="outline" data-bot-search-empty-clear="" onClick={() => { setQuery(""); searchInput.current?.focus(); }}>{copy.clearSearch}</Button>
+              </V1Boundary>
+            </div>
+          ) : loading ? (
+            <div role="status" aria-busy="true" data-bot-roster-state="loading">
               <span className="bh-sr-only">{copy.botsLoading}</span>
-              <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {[0, 1, 2].map((idx) => (
-                  <div key={idx} style={{ alignItems: "center", display: "flex", gap: 10 }}>
-                    <span className="goat2-skeleton-bar" style={{ borderRadius: 10, flexShrink: 0, height: 32, width: 32 }} />
-                    <div style={{ display: "flex", flex: 1, flexDirection: "column", gap: 6, minWidth: 0 }}>
-                      <span className="goat2-skeleton-bar" style={{ height: 12, width: idx === 0 ? "58%" : idx === 1 ? "46%" : "52%" }} />
-                      <span className="goat2-skeleton-bar" style={{ height: 10, width: idx === 0 ? "82%" : idx === 1 ? "68%" : "74%" }} />
-                    </div>
+              <div data-goat-skeleton-delay="" aria-hidden="true">
+                {["58%", "42%", "66%", "50%"].map((width) => (
+                  <div key={width} className="bh-skeleton">
+                    <span className="goat2-skeleton-bar bh-skeleton-face" />
+                    <span className="bh-skeleton-text">
+                      <span className="goat2-skeleton-bar" style={{ width: "44%" }} />
+                      <span className="goat2-skeleton-bar" style={{ width }} />
+                    </span>
                   </div>
                 ))}
               </div>
             </div>
-          ) : (
-            <div role="status" data-bot-roster-state="offline" style={{ color: MUTED, fontSize: 12, lineHeight: "16px", padding: "6px 10px" }}>
-              {copy.botsOffline}
-            </div>
-          )
-        ) : isSearching && visibleRows.length === 0 ? (
-          <div
-            data-bot-search-empty=""
-            style={{ alignItems: "flex-start", color: MUTED, display: "flex", flexDirection: "column", gap: 8, fontSize: 12, lineHeight: "16px", padding: "10px 10px" }}
-          >
-            <span role="status">{copy.searchNoMatch}</span>
-            <button
-              type="button"
-              className="bh-button"
-              data-variant="outline"
-              data-bot-search-empty-clear=""
-              onClick={() => {
-                setSearchQuery("");
-                searchInputRef.current?.focus();
-              }}
-            >
-              {copy.clearSearch}
-            </button>
+          ) : null}
+        </div>
+        {connection === "closed" ? (
+          <div className="bh-offline" role="status" data-bot-sidebar-offline="" aria-description={empty ? copy.botsOffline : undefined}>
+            {copy.hubHostOffline}
           </div>
-        ) : (
-          <div role="list" aria-labelledby={rosterTitleId} style={{ display: "flex", flexDirection: "column", gap: 2 }}>{roster.map(row)}</div>
-        )}
-      </div>
-      {connectHub}
+        ) : null}
+        <footer className="bh-dock" data-bot-home-dock="">
+          {owner}
+          <label className="bh-search" {...prewarm.propsFor("\0palette")}>
+            <span className="bh-search-icon"><SearchChromeIcon size={15} /></span>
+            <input ref={searchInput} type="search" value={query} data-bot-sidebar-search="" placeholder={copy.search} aria-label={copy.searchLabel}
+              aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposingEvent(e)) return;
+                if (e.key === "Escape" && query !== "") { e.preventDefault(); e.stopPropagation(); setQuery(""); return; }
+                const first = items[0];
+                if (e.key === "Enter" && searching && first) { e.preventDefault(); open(first); return; }
+                if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopPropagation(); onOpenPalette(); }
+              }} />
+            {query !== "" ? (
+              <button type="button" className="bh-icon-btn" data-small="" data-bot-sidebar-search-clear="" aria-label={copy.clearSearch} onClick={() => { setQuery(""); searchInput.current?.focus(); }}>
+                <ClearIcon />
+              </button>
+            ) : null}
+          </label>
+          {appConnections ? <span className="bh-slot" {...prewarm.propsFor("\0app-connections")}>{appConnections}</span> : null}
+          <HintTooltip label={copy.newBotLabel}>
+            <button type="button" className="bh-icon-btn" data-new-bot-button="" aria-label={copy.newBotLabel} onClick={onNewBot} {...prewarm.propsFor("\0new-bot")}>
+              <PlusIcon />
+            </button>
+          </HintTooltip>
+        </footer>
       </div>
     </P.Sidebar>
   );

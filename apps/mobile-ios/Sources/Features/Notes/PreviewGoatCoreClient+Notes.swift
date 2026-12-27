@@ -60,7 +60,7 @@ extension PreviewGoatCoreClient {
                 sync: .synced
             )
         }
-        return GoatNoteFeedSnapshot(notes: rows, truncated: false, canEdit: true, canStartWork: true)
+        return GoatNoteFeedSnapshot(notes: rows, truncated: false, canEdit: true, canStartWork: demoMode == nil)
     }
 
     public func readNote(environmentID: String, path: String) async throws -> GoatNoteDocument {

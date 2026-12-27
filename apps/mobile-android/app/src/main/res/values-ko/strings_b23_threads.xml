@@ -2,9 +2,9 @@
 <resources>
     <string name="b23t_message_actions">메시지 작업</string>
     <string name="b23t_pending">대기 중</string>
-    <string name="b23t_steer">끼어들기</string>
-    <string name="b23t_steer_unread">끼어들기 · 아직 읽지 않음</string>
-    <string name="b23t_steer_now">지금 끼어들기</string>
+    <string name="b23t_steer">추가 지시</string>
+    <string name="b23t_steer_unread">추가 지시 · 아직 안 읽음</string>
+    <string name="b23t_steer_now">지금 추가 지시</string>
     <string name="b23t_queue_up">대기열에서 위로 이동</string>
     <string name="b23t_queue_down">대기열에서 아래로 이동</string>
     <string name="b23t_edit_message">메시지 수정</string>

@@ -561,7 +561,8 @@ struct SettingsConnectorApprovalRow: View {
 
     private func originText(_ origin: SettingsConnectorApprovalOrigin) -> String {
         guard let bot = origin.botName, !bot.isEmpty else { return line(.requestedThread, origin.threadID) }
-        return line(.requestedBy, bot, origin.role ?? "subagent")
+        let role = origin.role ?? "subagent"
+        return line(.requestedBy, bot, role == "subagent" ? GoatL10n.sourceText("subagent") : role)
     }
 
     var body: some View {

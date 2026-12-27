@@ -14,8 +14,8 @@ extension EnvironmentValues {
 
 /// Copy from the web rewind controls (`rollback.branch.*`).
 enum ThreadBranchL10n {
-    private static func pick(_ en: String, _ ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, _ ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     static func edit(_ locale: Locale) -> String { pick("Edit message", "메시지 수정", locale) }
@@ -93,9 +93,9 @@ enum ThreadBranchL10n {
         pick("The selected branch is further back and is not loaded. These messages are from another branch.",
              "선택한 분기는 더 이전에 있어 불러오지 못했습니다. 지금 보이는 메시지는 다른 분기의 내용입니다.", locale)
     }
-    static func goBack(_ locale: Locale) -> String { pick("Return", "원래 분기로 돌아가기", locale) }
+    static func goBack(_ locale: Locale) -> String { GoatL10n.sourceTextInContext("conversation-branch", "Return", locale: locale) }
     static func rewindFailed(_ locale: Locale) -> String { pick("Could not rewind conversation", "대화를 되돌리지 못했어요", locale) }
-    static func switchFailed(_ locale: Locale) -> String { pick("Could not switch branch", "분기를 전환하지 못했어요", locale) }
+    static func switchFailed(_ locale: Locale) -> String { GoatL10n.sourceTextInContext("conversation-branch", "Could not switch branch", locale: locale) }
 }
 
 /// Edit beside a user message's footer icons (web `EditUserMessageButton`, `TimelineUserMessageRow.tsx:761-763`).
@@ -111,7 +111,7 @@ struct ThreadMessageEditButton: View {
         if let host, let runID = host.branchEditRunID(forMessageID: messageID) {
             Button {
                 haptics?.selectionTick()
-                host.beginRewindEdit(targetRunID: runID, originalText: text)
+                host.beginRewindEdit(targetRunID: runID, messageID: messageID, text: text)
             } label: {
                 Image(systemName: "pencil")
                     .font(.system(size: ThreadRNFeedStyle.messageFooterIconSize, weight: .regular))
@@ -170,7 +170,7 @@ struct ThreadMessageForkButton: View {
 
     private func fork(on host: ThreadDetailViewModel, worktree: ThreadForkWorktreeOptions? = nil) {
         haptics?.selectionTick()
-        Task { await host.forkBeforeMessage(id: message.id, text: message.body, worktree: worktree) }
+        Task { await host.forkBeforeMessage(id: message.id, text: message.quotedText.body, quote: message.quotedText.composerQuote, worktree: worktree) }
     }
 }
 
@@ -243,6 +243,9 @@ struct ThreadBranchEditSheetView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let quote = state.rewindQuoted?.quote {
+                        GoatQuoteBlockView(authorLabel: quote.shownAuthor(locale), excerpt: quote.excerpt, style: .composer)
+                    }
                     let comments = ComposerReviewComments.chips(in: state.rewindEditedText)
                     if !comments.isEmpty { ComposerContextChipsStripView(chips: comments) { state.removeComposerChip($0) } }
                     TextEditor(text: $state.composerText)

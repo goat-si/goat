@@ -160,6 +160,7 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         "usage_ledger".to_owned(),
         // Bot chat tabs (#4246): bot_chat_tab and BotProfile.chatTabs (host_status.botChatTabs).
         "bot_chat_tabs".to_owned(),
+        goat2_contracts::QUOTED_REPLY_CAPABILITY.to_owned(),
         // An owner phone's model change of a Pool-mapped bot on the Hub, relayed by this host.
         PHONE_CAP_HUB_BOT_MODEL.to_owned(),
         crate::ws::peer::MESH_CAP_EFFECTIVE_CWD.to_owned(),

@@ -504,23 +504,16 @@ pub(super) fn append_demoted_bullets_to_l2_content(
     if blocks.is_empty() {
         return (l2, false);
     }
-    if let Some(start) = l2
-        .lines()
-        .scan(0usize, |offset, line| {
-            let current = *offset;
-            *offset += line.len() + 1;
-            Some((current, line))
-        })
-        .find_map(|(i, line)| (line.trim() == "## History").then_some(i + line.len()))
-    {
-        let end = l2[start..]
-            .lines()
-            .scan(start, |offset, line| {
-                let current = *offset;
-                *offset += line.len() + 1;
-                Some((current, line))
-            })
-            .find_map(|(i, line)| line.trim().starts_with("## ").then_some(i))
+    // Offsets count each line with its own ending: a CRLF page counted with one byte per line end
+    // puts the block inside an earlier line, or inside a character.
+    let mut lines = l2.split_inclusive('\n').scan(0usize, |offset, line| {
+        let start = *offset;
+        *offset += line.len();
+        Some((start, line))
+    });
+    if lines.any(|(_, line)| line.trim() == "## History") {
+        let end = lines
+            .find_map(|(start, line)| line.trim().starts_with("## ").then_some(start))
             .unwrap_or(l2.len());
         l2.insert_str(end, &format!("\n{blocks}"));
     } else {

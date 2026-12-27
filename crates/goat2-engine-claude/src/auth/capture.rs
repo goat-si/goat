@@ -1,4 +1,5 @@
 use super::*;
+use goat2_engine_api::vault_fence::HostFolder;
 
 /// True for a sign-in page the app may open: `https`, a host that is one of [SIGN_IN_HOSTS] or a
 /// subdomain of one, no user info and no port, printable ASCII without spaces, quotes, angle
@@ -42,7 +43,7 @@ pub(crate) fn line_sign_in_url(line: &str) -> Option<String> {
 /// The private folder holding the flow's `BROWSER` capture script; the script writes the page it
 /// is given to `url` there (via `url.tmp` and a rename) and opens nothing. Removed with the flow.
 pub(super) struct Capture {
-    pub(super) dir: PathBuf,
+    pub(super) dir: HostFolder,
     /// The `BROWSER` value.
     #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     pub(super) browser: String,
@@ -61,15 +62,10 @@ impl Capture {
     /// printed page is then offered at once.
     #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     pub(super) fn new() -> Option<Self> {
-        let dir = std::env::temp_dir().join(format!("goat2-claude-login-{}", crate::util::uuid()));
-        goat2_engine_api::private_fs::create_private_dir_all(&dir).ok()?;
-        match Self::write_script(&dir) {
-            Some(browser) => Some(Self { dir, browser }),
-            None => {
-                let _ = std::fs::remove_dir_all(&dir);
-                None
-            }
-        }
+        let dir = HostFolder::new("goat2-claude-login-").ok()?;
+        goat2_engine_api::private_fs::restrict_dir(dir.path()).ok()?;
+        let browser = Self::write_script(dir.path())?;
+        Some(Self { dir, browser })
     }
 
     /// Unix: Claude Code runs `BROWSER` as a program with the page as its one argument (no shell).
@@ -137,18 +133,12 @@ impl Capture {
     pub(super) fn url(&self) -> Option<String> {
         use std::io::Read;
         let mut text = String::new();
-        std::fs::File::open(self.dir.join("url"))
+        std::fs::File::open(self.dir.path().join("url"))
             .ok()?
             .take(MAX_SIGN_IN_URL_BYTES as u64 + 1)
             .read_to_string(&mut text)
             .ok()?;
         let url = text.trim();
         valid_sign_in_url(url).then(|| url.to_owned())
-    }
-}
-
-impl Drop for Capture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

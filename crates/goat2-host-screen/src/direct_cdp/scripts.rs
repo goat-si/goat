@@ -325,7 +325,12 @@ pub(crate) struct RedactionOpaque {
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RedactionCollection {
+    /// The origin of the document these boxes are from, read together with them.
+    #[serde(default)]
+    pub origin: String,
     pub dpr: f64,
+    #[serde(default)]
+    pub page_scale: Option<f64>,
     pub viewport_width: f64,
     pub viewport_height: f64,
     pub scroll_x: f64,
@@ -409,7 +414,9 @@ pub(crate) fn same_layout(a: &RedactionCollection, b: &RedactionCollection) -> b
     let rects = |a: &[RedactionRect], b: &[RedactionRect]| {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| rect(a, b))
     };
-    a.dpr == b.dpr
+    a.origin == b.origin
+        && a.dpr == b.dpr
+        && a.page_scale == b.page_scale
         && a.viewport_width == b.viewport_width
         && a.viewport_height == b.viewport_height
         && a.scroll_x == b.scroll_x

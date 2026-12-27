@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.core.rpc.currentQuote
 import si.goat.mobile.features.prs.data.PreviewPullRequestCalls
 import si.goat.mobile.features.prs.data.PreviewPullRequestHosts
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
@@ -546,7 +547,7 @@ class PreviewGoatCoreClient private constructor(
         text: String,
         selection: ComposerSelection,
         attachments: List<ComposerAttachment>,
-    ): CoreActionResult = threadStore.sendMessageWithOptions(threadId, text, selection, attachments)
+    ): CoreActionResult = threadStore.sendMessageWithOptions(threadId, text, selection, attachments, quote = currentQuote())
     override suspend fun stopThreadRun(threadId: String): CoreActionResult =
         threadStore.stopThreadRun(threadId)
     override suspend fun updateComposerSelection(

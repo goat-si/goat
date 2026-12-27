@@ -15,9 +15,12 @@
 // right before capturePage; captures of one tab run one at a time. v1's SynchronizedRef over the session map is
 // one AsyncLock here.
 import * as path from "node:path";
+import { screenshotClip, surfaceCssSize, surfaceMissesViewport, type CaptureClip } from "./screenshotClip.ts";
+import type { EmulatedViewport } from "../screen/ScreenTabEmulate.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import { artifactSiteSlug } from "./artifactSiteSlug.ts";
+import type { CaptureExemption } from "./captureRedactionPolicy.ts";
 import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
 import type { ControlSessions } from "./ControlSession.ts";
@@ -26,7 +29,7 @@ import {
   attempt,
   attemptPromise,
   CapturePageTimeoutError,
-  isPreviewOperationError,
+  isCapturePageTimeout, isPreviewOperationError,
   PreviewArtifactImageLoadError,
   PreviewArtifactPathOutsideDirectoryError,
   PreviewCaptureRedactionError,
@@ -52,7 +55,7 @@ import { cropToRegion, type CapturedImage, type CaptureSource } from "./screenca
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 2_000;
-/** Bounded settle wait before one automatic retry when a third-party subframe navigates mid-capture (BR-N1). */
+/** Settle wait before the one retry: a third-party subframe navigated mid-capture (BR-N1), or no frame came in time. */
 const SUBFRAME_SETTLE_RETRY_DELAY_MS = 250;
 /** Cap automation screenshots at 1280px CSS width (GOAT 1 parity: ServerBrowserPage.ts) to keep DPR 2x under budget. */
 const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
@@ -84,6 +87,9 @@ interface FrameCaptureSession {
 }
 
 export interface RedactedCaptureOptions {
+  readonly viewport?: EmulatedViewport;
+  readonly fullPage?: boolean;
+  readonly nativePixels?: boolean;
   readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
   readonly format?: "png" | "jpeg";
   readonly quality?: number;
@@ -153,11 +159,10 @@ export const createScreencast = (deps: {
   readonly backgroundThrottling?: BackgroundThrottlingController;
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly isClosing: (tabId: string) => boolean;
-  readonly resolvePopup?: (
-    tabId: string,
-  ) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
+  readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
   /** A tab that must keep running while hidden: ending a capture leaves its guest unthrottled. */
   readonly mustStayAwake?: (tabId: string) => boolean;
+  readonly captureExemption?: (tabId: string) => CaptureExemption;
 }) => {
   const { port, store } = deps;
   const throttling =
@@ -455,7 +460,8 @@ export const createScreencast = (deps: {
       maxAttempts: CAPTURE_PAGE_RETRY_ATTEMPTS,
       baseDelayMs: CAPTURE_PAGE_RETRY_DELAY_MS,
       maxDelayMs: CAPTURE_PAGE_RETRY_DELAY_MS * 4,
-      shouldRetry: (error) => isPreviewOperationError(error),
+      // A capture that ran out of time is tried again once, as a whole (captureRedactedUnlocked).
+      shouldRetry: (error) => isPreviewOperationError(error) && !isCapturePageTimeout(error),
       sleep: delay,
     });
   };
@@ -484,6 +490,8 @@ export const createScreencast = (deps: {
     tabId: string,
     options?: {
       readonly readLayoutMetrics?: boolean;
+      readonly viewport?: EmulatedViewport;
+      readonly fullPage?: boolean;
       readonly filledSecrets?: ReadonlyArray<string>;
       /** captureIdlePoster only (startFrameCapture). */
       readonly idlePoster?: boolean;
@@ -515,7 +523,7 @@ export const createScreencast = (deps: {
       const control = deps.control.get(wc.id);
       // No control session (DevTools open, another debugger): the page cannot be masked, so nothing is taken.
       if (!control) throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
-      const captureViaCdp = async (): Promise<CapturedImage> => {
+      const captureViaCdp = async (clip?: CaptureClip): Promise<CapturedImage> => {
         let cdpTimer: unknown;
         const reply = (await new Promise<unknown>((resolve, reject) => {
           cdpTimer = port.setTimeout(
@@ -527,6 +535,7 @@ export const createScreencast = (deps: {
               control.debugger.sendCommand("Page.captureScreenshot", {
                 format: "png",
                 fromSurface: true,
+                ...(clip ? { clip, captureBeyondViewport: !!options?.fullPage } : {}),
               }),
             )
             .then(resolve, reject);
@@ -549,25 +558,51 @@ export const createScreencast = (deps: {
           : { toPNG: () => raw, getSize: () => ({ width: dims.width, height: dims.height }) };
       };
       const attemptRedactedCapture = async (
-        keepHiddenFrameIds?: ReadonlyArray<string>,
+        keepHiddenFrameIds?: ReadonlyArray<string>, singleCapture = false,
       ): Promise<{ readonly image: CapturedImage; readonly cssWidth?: number; readonly cssHeight?: number; readonly pageScaleFactor?: number; readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number }; readonly sensitive: boolean }> => {
         let attemptImage: CapturedImage;
         let attemptCssWidth: number | undefined;
         let attemptCssHeight: number | undefined;
         let attemptPageScaleFactor: number | undefined;
         let attemptVisualViewport: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number } | undefined;
+        if (options?.viewport || options?.fullPage) await confirmPreviewPaint(control.debugger, port);
+        const readClip = async () => screenshotClip(
+          await control.debugger.sendCommand("Page.getLayoutMetrics", {}),
+          options?.viewport,
+          !!options?.fullPage,
+        );
+        const clip = options?.viewport || options?.fullPage ? await readClip() : undefined;
         const redaction = await prepareCaptureRedaction({
+          ...(clip && options?.fullPage ? { documentSize: { width: clip.width, height: clip.height } } : {}),
           debuggee: control.debugger as unknown as RedactionDebuggee,
           tabId,
           webContentsId: wc.id,
           log: port.log,
+          // A stored poster is skipped for a sensitive page whatever the setting says.
+          exemption: options?.idlePoster ? undefined : deps.captureExemption?.(tabId),
           ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
           ...(keepHiddenFrameIds && keepHiddenFrameIds.length > 0 ? { keepHiddenFrameIds } : {}),
         });
         try {
-          if (isHiddenPopup) {
-            // Hidden managed popups (show: false, paintWhenInitiallyHidden: true) skip wc.capturePage warmup/retries
-            // and capture directly through redacted CDP Page.captureScreenshot while masks stay verified before & after.
+          if (clip) {
+            await redaction.verify();
+            const dpr = options?.viewport?.deviceScaleFactor || redaction.deviceScaleFactor() || 1;
+            const width = Math.round(clip.width * clip.scale * dpr);
+            const height = Math.round(clip.height * clip.scale * dpr);
+            if (width > 16384 || height > 16384 || width * height > 64 * 1024 * 1024) {
+              throw new Error("Capture exceeds the redaction pixel limit");
+            }
+            attemptImage = await captureViaCdp(clip);
+            const actual = readPngDimensions(attemptImage.toPNG());
+            if (actual?.width !== width || actual.height !== height || JSON.stringify(await readClip()) !== JSON.stringify(clip)) {
+              throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "verification-mismatch" });
+            }
+            attemptCssWidth = clip.width;
+            attemptCssHeight = clip.height;
+            attemptPageScaleFactor = clip.scale;
+          } else if (isHiddenPopup || singleCapture) {
+            // Hidden managed popups (show: false, paintWhenInitiallyHidden: true) and the retry after a timeout skip the
+            // wc.capturePage warmup/retries: one redacted CDP Page.captureScreenshot, masks verified before & after.
             const confirmed = await confirmPreviewPaint(control.debugger, port);
             if (!confirmed)
               port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
@@ -576,9 +611,7 @@ export const createScreencast = (deps: {
               attemptImage = await captureViaCdp();
             } catch (cdpError) {
               if (cdpError instanceof PreviewWebContentsNotFoundError) throw cdpError;
-              port.log(
-                `Preview hidden popup CDP screenshot failed. tabId=${tabId} cause=${cdpError instanceof Error ? cdpError.name : "Error"}`,
-              );
+              port.log(`Preview ${isHiddenPopup ? "hidden popup" : "retried"} CDP screenshot failed. tabId=${tabId} cause=${cdpError instanceof Error ? cdpError.name : "Error"}`);
               throw new PreviewOperationError({
                 operation: "captureScreenshot.cdpCapture",
                 tabId,
@@ -614,6 +647,9 @@ export const createScreencast = (deps: {
                   cause: new Error("capturePage returned empty PNG bytes"),
                 });
               }
+              const surface = attemptImage;
+              const misses = await surfaceMissesViewport(control.debugger, port, surface.getSize?.(1), () => readPngDimensions(surface.toPNG()));
+              if (misses ?? redaction.hasRects()) attemptImage = await captureViaCdp();
             } catch (capturePageError) {
               if (!isPreviewOperationError(capturePageError)) throw capturePageError;
               // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
@@ -633,16 +669,16 @@ export const createScreencast = (deps: {
           }
           // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
           await redaction.verify();
-          if (options?.readLayoutMetrics) {
+          if (options?.readLayoutMetrics && !clip) {
             const metrics = (await control.debugger.sendCommand("Page.getLayoutMetrics", {}).catch(() => null)) as {
               readonly cssLayoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
               readonly layoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
               readonly cssVisualViewport?: { readonly offsetX?: number; readonly offsetY?: number; readonly clientWidth?: number; readonly clientHeight?: number; readonly scale?: number };
               readonly visualViewport?: { readonly offsetX?: number; readonly offsetY?: number; readonly clientWidth?: number; readonly clientHeight?: number; readonly scale?: number };
             } | null;
-            const viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
-            if (typeof viewport?.clientWidth === "number" && viewport.clientWidth > 0) attemptCssWidth = viewport.clientWidth;
-            if (typeof viewport?.clientHeight === "number" && viewport.clientHeight > 0) attemptCssHeight = viewport.clientHeight;
+            const layout = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
+            const shown = await surfaceCssSize(control.debugger, port, layout, redaction.hasRects());
+            [attemptCssWidth, attemptCssHeight] = [shown.width, shown.height];
             const vv = metrics?.cssVisualViewport ?? metrics?.visualViewport;
             if (vv && typeof vv.scale === "number" && Number.isFinite(vv.scale) && vv.scale > 0) {
               attemptPageScaleFactor = vv.scale;
@@ -695,13 +731,12 @@ export const createScreencast = (deps: {
         visualViewport = result.visualViewport;
         sensitive = result.sensitive;
       } catch (firstError) {
-        const canRetrySubframe =
-          firstError instanceof PreviewCaptureRedactionError &&
-          firstError.subreason === "subframe-navigated" &&
-          !(options?.filledSecrets && options.filledSecrets.length > 0);
-        if (!canRetrySubframe) throw firstError;
+        const timedOut = options?.idlePoster !== true && isCapturePageTimeout(firstError);
+        const navigated = firstError instanceof PreviewCaptureRedactionError && firstError.subreason === "subframe-navigated" && !options?.filledSecrets?.length
+          ? (firstError.navigatedFrameIds ?? []) : undefined;
+        if (!timedOut && !navigated) throw firstError;
         port.log(
-          `Preview screenshot retrying once after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms subframe settle. tabId=${tabId} frames=${(firstError.navigatedFrameIds ?? []).join(",")}`,
+          `Preview screenshot retrying once after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms ${timedOut ? "timeout" : "subframe settle"}. tabId=${tabId} frames=${(navigated ?? []).join(",")}`,
         );
         await delay(SUBFRAME_SETTLE_RETRY_DELAY_MS);
         const stillLive = resolveCurrentGuest(tabId);
@@ -711,7 +746,8 @@ export const createScreencast = (deps: {
         if (!deps.control.get(wc.id)) {
           throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
         }
-        const retryResult = await attemptRedactedCapture(firstError.navigatedFrameIds);
+        // New masks and checks, as for a first capture. After a timeout one more frame is waited for, not a whole series.
+        const retryResult = await attemptRedactedCapture(navigated, timedOut);
         image = retryResult.image;
         cssWidth = retryResult.cssWidth;
         cssHeight = retryResult.cssHeight;
@@ -739,10 +775,7 @@ export const createScreencast = (deps: {
    * JPEG only: one capture, then one encode per box of IDLE_POSTER_BOXES until a JPEG fits IDLE_POSTER_MAX_BYTES; an
    * image that cannot be resized or encoded as JPEG, or that stays over the cap in the smallest box, is null.
    */
-  const captureIdlePoster = (
-    tabId: string,
-    filledSecrets: ReadonlyArray<string> = [],
-  ): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
+  const captureIdlePoster = (tabId: string, filledSecrets: ReadonlyArray<string> = []): Promise<{ readonly jpeg: Uint8Array; readonly width: number; readonly height: number } | null> =>
     withCaptureLock(tabId, async () => {
       // Secrets filled by agents are matched too: an echo of one is sensitive, so the poster is skipped, not masked.
       const { image, sensitive } = await captureRedactedUnlocked(tabId, {
@@ -778,20 +811,19 @@ export const createScreencast = (deps: {
     withCaptureLock(tabId, async () => {
       const { image, cssWidth: metricsCssWidth, cssHeight: metricsCssHeight, pageScaleFactor, visualViewport } = await captureRedactedUnlocked(tabId, {
         readLayoutMetrics: true,
+        ...(options?.viewport ? { viewport: options.viewport } : {}),
+        ...(options?.fullPage ? { fullPage: true } : {}),
         ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
-      const rawBacking = image.getSize?.(1) ?? image.getSize?.();
-      const rawDpr = rawBacking && rawBacking.width > 0 && metricsCssWidth !== undefined && metricsCssWidth > 0 ? Math.round((rawBacking.width / metricsCssWidth) * 1000) / 1000 : undefined;
+      const native = options?.nativePixels || options?.viewport || options?.fullPage;
       let workingImage = image;
-      let cssWidth = metricsCssWidth ?? 0;
-      let cssHeight = metricsCssHeight ?? 0;
+      let [cssWidth, cssHeight] = [metricsCssWidth ?? 0, metricsCssHeight ?? 0];
       const cropped = options?.region ? cropToRegion(workingImage, options.region, { width: cssWidth, height: cssHeight }, visualViewport) : undefined;
       if (cropped) ({ image: workingImage, cssWidth, cssHeight } = cropped);
       // Byte-budget downscaling below restarts from this (possibly cropped) frame each step.
       const croppedImage = workingImage;
       const dipSize = workingImage.getSize?.();
-      let fallbackPng: Uint8Array | undefined;
-      if (!dipSize) fallbackPng = workingImage.toPNG();
+      let fallbackPng = dipSize ? undefined : workingImage.toPNG();
       let size = workingImage.getSize?.(1) ?? (fallbackPng && readPngDimensions(fallbackPng)) ?? { width: 0, height: 0 };
       if (cssWidth <= 0) cssWidth = dipSize && dipSize.width > 0 ? dipSize.width : size.width;
       if (cssHeight <= 0) cssHeight = dipSize && dipSize.height > 0 ? dipSize.height : size.height;
@@ -803,7 +835,7 @@ export const createScreencast = (deps: {
         options?.maxBytes !== undefined && Number.isFinite(options.maxBytes)
           ? Math.max(1024, Math.min(MAX_AUTOMATION_SCREENSHOT_BYTES, Math.round(options.maxBytes)))
           : MAX_AUTOMATION_SCREENSHOT_BYTES;
-      if (workingImage.resize && cssWidth > 0 && cssHeight > 0) {
+      if (!native && workingImage.resize && cssWidth > 0 && cssHeight > 0) {
         const targetWidth = Math.max(1, Math.min(Math.round(cssWidth), maxWidth));
         const targetHeight = Math.max(1, Math.round(cssHeight * (targetWidth / cssWidth)));
         // NativeImage.getSize reports DIP, while the backing pixels may be Retina scale.
@@ -832,7 +864,7 @@ export const createScreencast = (deps: {
         }
       }
       size = (jpeg ? readJpegDimensions(png) : readPngDimensions(png)) ?? size;
-      if (workingImage.resize && cssWidth > 0 && cssHeight > 0) {
+      if (!native && workingImage.resize && cssWidth > 0 && cssHeight > 0) {
         // Iteratively downscale high-entropy captures that still exceed the byte budget while
         // preserving cssWidth/cssHeight so screenshot-to-CSS coordinate mapping stays exact.
         const maxSteps = options?.maxBytes !== undefined ? Math.max(MAX_AUTOMATION_DOWNSCALE_STEPS, 6) : MAX_AUTOMATION_DOWNSCALE_STEPS;
@@ -854,13 +886,14 @@ export const createScreencast = (deps: {
         }
       }
       const source = cropped?.source(size);
+      const { width: wholeWidth, cssWidth: wholeCssWidth } = source ?? { width: size.width, cssWidth };
       return {
         png,
         width: size.width,
         height: size.height,
         ...(cssWidth > 0 ? { cssWidth } : {}),
         ...(cssHeight > 0 ? { cssHeight } : {}),
-        ...(rawDpr !== undefined ? { dpr: rawDpr } : {}),
+        ...(wholeWidth > 0 && wholeCssWidth > 0 ? { dpr: Math.round((wholeWidth / wholeCssWidth) * 1000) / 1000 } : {}),
         ...(pageScaleFactor !== undefined ? { pageScaleFactor } : {}),
         ...(visualViewport !== undefined ? { visualViewport } : {}),
         ...(source !== undefined ? { source } : {}),

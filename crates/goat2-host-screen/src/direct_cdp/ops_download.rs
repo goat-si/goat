@@ -8,11 +8,13 @@
 
 use super::browser::Browser;
 use super::download_filename::sanitize_download_filename;
+use super::download_folder::TabFolder;
 use super::network_record::recordable_url;
 use super::ops_network::ReplyMask;
 use super::outcome::{ok_value, refused};
 use super::tab::{TabEntry, TabHandle};
 use crate::screen::upload_guard::{agent_downloads_bucket, strip_verbatim};
+use goat2_engine_api::vault_fence::HostFolder;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -49,44 +51,24 @@ pub(crate) fn is_blocked_program(filename: &str) -> bool {
     })
 }
 
-/// A private folder (`0700` on Unix) removed with its owner.
-#[derive(Debug)]
-pub(crate) struct PrivateDir(PathBuf);
-
-impl PrivateDir {
-    fn create() -> std::io::Result<Self> {
-        // The browser takes an ordinary path, not a Windows verbatim one.
-        let temp = std::fs::canonicalize(std::env::temp_dir())?;
-        let path = PathBuf::from(strip_verbatim(&temp.to_string_lossy()))
-            .join(format!("goat2-dl-{}", uuid::Uuid::new_v4().simple()));
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        builder.create(&path)?;
-        Ok(Self(path))
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
+/// The system's temporary folder. The browser takes an ordinary path, not a Windows verbatim one.
+pub(super) fn temp_dir() -> std::io::Result<PathBuf> {
+    let temp = std::fs::canonicalize(std::env::temp_dir())?;
+    Ok(PathBuf::from(strip_verbatim(&temp.to_string_lossy())))
 }
 
-impl Drop for PrivateDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// Where the browser saves. Agents behind the Vault fence do not see it, so they cannot change a file before GOAT has
+/// checked it, and cannot send the browser elsewhere with a link.
+fn incoming() -> std::io::Result<HostFolder> {
+    HostFolder::new_in(&temp_dir()?, "goat2-dlin-")
 }
 
 /// The folder each browser context saves its downloads in, by context id.
 #[derive(Default)]
-pub(crate) struct ContextDownloads(Mutex<HashMap<String, Arc<PrivateDir>>>);
+pub(crate) struct ContextDownloads(Mutex<HashMap<String, Arc<HostFolder>>>);
 
 impl ContextDownloads {
-    fn get(&self, context: &str) -> Option<Arc<PrivateDir>> {
+    fn get(&self, context: &str) -> Option<Arc<HostFolder>> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -94,7 +76,7 @@ impl ContextDownloads {
             .cloned()
     }
 
-    fn all(&self) -> Vec<(String, Arc<PrivateDir>)> {
+    fn all(&self) -> Vec<(String, Arc<HostFolder>)> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -156,7 +138,7 @@ struct Download {
 #[derive(Default)]
 pub(crate) struct TabDownloads {
     records: VecDeque<Download>,
-    dir: Option<Arc<PrivateDir>>,
+    dir: Option<Arc<TabFolder>>,
     /// When the agent's latest action began: a wait answers only downloads started since.
     action_started: Option<Instant>,
     /// (cleaned file name, URL) of downloads an attached tab announced, until the extension reports them.
@@ -224,7 +206,7 @@ impl Download {
 /// Makes a new browser context save downloads in a folder of its own, named by their id. When the
 /// browser refuses, downloads stay off (its default) and a wait says so.
 pub(crate) async fn enable(browser: &Browser, context: &str, deadline: Instant) {
-    let Ok(Ok(dir)) = tokio::task::spawn_blocking(PrivateDir::create).await else {
+    let Ok(Ok(dir)) = tokio::task::spawn_blocking(incoming).await else {
         tracing::warn!("direct CDP: no private folder for downloads; they stay off");
         return;
     };
@@ -427,7 +409,7 @@ pub(crate) fn on_progress(browser: &Arc<Browser>, params: &Value) {
 /// nothing behind.
 fn store(
     from: &Path,
-    tab: &Path,
+    tab: &TabFolder,
     id: &str,
     filename: &str,
 ) -> Result<(PathBuf, PathBuf, u64), DownloadState> {
@@ -439,13 +421,10 @@ fn store(
     if meta.len() > MAX_DOWNLOAD_BYTES {
         return Err(DownloadState::TooLarge);
     }
-    let folder = tab.join(id);
-    std::fs::create_dir(&folder).map_err(lost)?;
+    // A folder that stays empty goes with the tab.
+    tab.take(from, id, filename).map_err(lost)?;
+    let folder = tab.path().join(id);
     let path = folder.join(filename);
-    if let Err(error) = std::fs::rename(from, &path) {
-        let _ = std::fs::remove_dir_all(&folder);
-        return Err(lost(error));
-    }
     Ok((folder, path, meta.len()))
 }
 
@@ -460,7 +439,7 @@ async fn keep(
     // The folder outlives the move even when the tab closes meanwhile, then it goes with this handle.
     let to = match browser.with_tab(&tab_id, |t| t.downloads.dir.clone()) {
         Some(Some(dir)) => Some(dir),
-        Some(None) => tokio::task::spawn_blocking(PrivateDir::create)
+        Some(None) => tokio::task::spawn_blocking(TabFolder::create)
             .await
             .ok()
             .and_then(Result::ok)
@@ -474,7 +453,7 @@ async fn keep(
     };
     let stored = match (&from, &to) {
         (Some(from), Some(to)) => {
-            let (from, to, id) = (from.path().join(&id), to.path().to_owned(), id.clone());
+            let (from, to, id) = (from.path().join(&id), to.clone(), id.clone());
             tokio::task::spawn_blocking(move || store(&from, &to, &id, &filename))
                 .await
                 .unwrap_or(Err(DownloadState::Interrupted))
@@ -675,24 +654,27 @@ pub(crate) async fn wait(handle: &TabHandle, request: &Map<String, Value>) -> Va
 /// it first or the tab closed. A file whose name holds a value the tab knows is renamed, so its path can
 /// be shown.
 async fn answer(handle: &TabHandle, download: Download, mask: &ReplyMask) -> Option<Value> {
-    handle
+    let dir = handle
         .with_tab(|t| {
             let known = t.downloads.get_mut(&download.id)?;
-            (!std::mem::replace(&mut known.answered, true)).then_some(())
+            (!std::mem::replace(&mut known.answered, true)).then(|| t.downloads.dir.clone())
         })
         .flatten()?;
     let shown_name = download.shown_name(mask);
     let mut path = download.path.clone();
     if shown_name != download.filename
-        && let (Some(folder), Some(from)) = (&download.folder, &download.path)
+        && let (Some(dir), Some(folder), Some(from)) = (dir, &download.folder, &download.path)
     {
         let ext = from
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy()))
             .filter(|e| mask.text(e) == *e)
             .unwrap_or_default();
-        let to = folder.join(format!("download{ext}"));
-        path = tokio::fs::rename(from, &to).await.is_ok().then_some(to);
+        let name = format!("download{ext}");
+        let to = folder.join(&name);
+        let (id, filename) = (download.id.clone(), download.filename.clone());
+        let renamed = tokio::task::spawn_blocking(move || dir.rename(&id, &filename, &name)).await;
+        path = matches!(renamed, Ok(Ok(()))).then_some(to);
     } else if shown_name != download.filename {
         path = None;
     }

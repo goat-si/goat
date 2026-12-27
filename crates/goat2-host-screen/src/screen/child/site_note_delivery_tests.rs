@@ -418,6 +418,36 @@ fn format_app_reply_hoists_verdicts_promotes_partial_and_passes_through_tier2_re
 }
 
 #[test]
+fn format_app_reply_preserves_goat7_sheet_and_window_identity_metadata() {
+    use super::super::app_port::{AppMethod, AppReply, Effect};
+
+    let mut reply = AppReply {
+        value: json!({
+            "category": "confirmed",
+            "result": {
+                "effect": "confirmed",
+                "active_sheet": {"pid": 50, "window_id": 99, "parent_window_id": 7},
+                "acts_on_window_id": 7,
+                "attached_sheet": {"pid": 50, "window_id": 99, "parent_window_id": 7}
+            },
+            "warnings": ["sheet focus is reported"],
+            "evidence": ["driver:effect=confirmed"]
+        }),
+        effect: Effect::Started,
+        image: None,
+    };
+    let out = super::format_app_reply_response(AppMethod::Click, &mut reply);
+    assert_eq!(out.response["result"]["c"], "confirmed");
+    assert_eq!(out.response["result"]["v"]["acts_on_window_id"], 7);
+    assert_eq!(out.response["result"]["v"]["active_sheet"]["window_id"], 99);
+    assert_eq!(
+        out.response["result"]["v"]["attached_sheet"]["parent_window_id"],
+        7
+    );
+    assert_eq!(out.response["result"]["w"][0], "sheet focus is reported");
+}
+
+#[test]
 fn classify_script_error_tags_js_exceptions_without_touching_host_or_unawaited_errors() {
     let mut js_err = json!({
         "t": "result",

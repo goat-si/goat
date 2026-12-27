@@ -1,10 +1,12 @@
 package si.goat.mobile.designsystem.l10n
 
 import android.content.res.Resources
+import androidx.annotation.ArrayRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.R
 
 /**
@@ -98,6 +100,7 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
 
         @Volatile private var cached: Pair<String, CopyTranslator>? = null
         @Volatile private var cachedThreads: Pair<String, CopyTranslator>? = null
+        private val cachedTables = ConcurrentHashMap<Int, Pair<String, CopyTranslator>>()
 
         private fun normalize(text: String) = text.replace('\u2019', '\'')
 
@@ -119,6 +122,17 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
                 resources.getStringArray(R.array.b31_thread_text).asList(),
             ).also { cachedThreads = language to it }
         }
+
+        /**
+         * A table of its own ("<name>_source", "<name>_text"), for copy whose short patterns, such as "{0*} and {1*}",
+         * must not reach the words of other pages or of the computer.
+         */
+        fun table(resources: Resources, @ArrayRes source: Int, @ArrayRes text: Int): CopyTranslator {
+            val language = resources.configuration.locales.toLanguageTags()
+            cachedTables[source]?.takeIf { it.first == language }?.let { return it.second }
+            return CopyTranslator(resources.getStringArray(source).asList(), resources.getStringArray(text).asList())
+                .also { cachedTables[source] = language to it }
+        }
     }
 }
 
@@ -137,3 +151,22 @@ internal fun threadCopy(): CopyTranslator {
     val configuration = LocalConfiguration.current
     return remember(context, configuration) { CopyTranslator.threads(context.resources) }
 }
+
+@Composable
+private fun copyTable(@ArrayRes source: Int, @ArrayRes text: Int): CopyTranslator {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    return remember(context, configuration, source) { CopyTranslator.table(context.resources, source, text) }
+}
+
+/** The working, running and waiting words of the floating capsule of a thread. */
+@Composable
+internal fun capsuleStatusCopy(): CopyTranslator = copyTable(R.array.l10n_capsule_status_source, R.array.l10n_capsule_status_text)
+
+/** What the capsule says when Stop fails. The reason the computer gave stays whole. */
+@Composable
+internal fun capsuleStopCopy(): CopyTranslator = copyTable(R.array.l10n_capsule_stop_source, R.array.l10n_capsule_stop_text)
+
+/** The approval and proposal cards of a bot. */
+@Composable
+internal fun botApprovalCopy(): CopyTranslator = copyTable(R.array.l10n_bot_approval_source, R.array.l10n_bot_approval_text)

@@ -428,26 +428,25 @@ extension LiveGoatCoreClient: GoatCoreComposerCatalogProviding {
     }
 
     /// Maps all 4 Rust `DesktopAppsUnavailableReason` variants (`crates/goat2-contracts/src/desktop_apps.rs:205-210`)
-    /// into localized EN/KO messages.
+    /// into messages in the app's language.
     static func localizedDesktopAppsUnavailableReason(
         _ raw: String?, computerUseEnabled: Bool, locale: Locale = GoatL10n.activeLocale
     ) -> String? {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         if !computerUseEnabled {
-            return isKo ? "이 호스트에서 컴퓨터 사용이 꺼져 있습니다." : "Computer use is off for this host."
+            return GoatL10n.sourceText("Computer use is off for this host.", locale: locale)
         }
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
         switch trimmed.lowercased() {
         case "computer_use_disabled", "disabled":
-            return isKo ? "이 호스트에서 컴퓨터 사용이 꺼져 있습니다." : "Computer use is off for this host."
+            return GoatL10n.sourceText("Computer use is off for this host.", locale: locale)
         case "unsupported_platform", "platform_unsupported":
-            return isKo ? "이 호스트에서는 컴퓨터 사용을 지원하지 않습니다." : "Computer use isn't available on this host."
+            return GoatL10n.sourceText("Computer use isn't available on this host.", locale: locale)
         case "permissions_needed", "permission_missing":
-            return isKo ? "이 호스트에서 컴퓨터 사용 권한이 필요합니다." : "Computer use needs permissions on this host."
+            return GoatL10n.sourceText("Computer use needs permissions on this host.", locale: locale)
         case "helper_unavailable", "driver_unavailable", "helper_unreachable":
-            return isKo ? "이 호스트의 컴퓨터 사용 도우미를 사용할 수 없습니다." : "Computer use helper is unavailable on this host."
+            return GoatL10n.sourceText("Computer use helper is unavailable on this host.", locale: locale)
         default:
             return trimmed
         }
@@ -482,18 +481,17 @@ extension LiveGoatCoreClient: GoatCoreComposerCatalogProviding {
     static func parseComputerUseAvailability(
         from perms: [String: Any], locale: Locale = GoatL10n.activeLocale
     ) -> ComposerComputerUseAvailability {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) ?? true
         if !enabled {
             return ComposerComputerUseAvailability(
                 isAvailable: false,
-                unavailableReason: isKo ? "이 호스트에서 컴퓨터 사용이 꺼져 있습니다." : "Computer use is off for this host."
+                unavailableReason: GoatL10n.sourceText("Computer use is off for this host.", locale: locale)
             )
         }
         let platform = (perms["platform"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if platform == "other" {
             let reason = LiveHostCatalogStore.nonEmpty(perms["nextStep"])
-                ?? (isKo ? "이 호스트에서는 컴퓨터 사용을 지원하지 않습니다." : "Computer use isn't available on this host.")
+                ?? GoatL10n.sourceText("Computer use isn't available on this host.", locale: locale)
             return ComposerComputerUseAvailability(isAvailable: false, unavailableReason: reason)
         }
         let state = (perms["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -502,24 +500,24 @@ extension LiveGoatCoreClient: GoatCoreComposerCatalogProviding {
             let reason: String
             switch state {
             case "driver_unavailable":
-                reason = isKo ? "이 컴퓨터에서 컴퓨터 사용 드라이버를 사용할 수 없습니다." : "Computer use driver is unavailable on this computer."
+                reason = GoatL10n.sourceText("Computer use driver is unavailable on this computer.", locale: locale)
             case "helper_unreachable", "helper_unavailable":
-                reason = isKo ? "이 컴퓨터의 컴퓨터 사용 도우미에 연결할 수 없습니다." : "Computer use helper is unreachable on this computer."
+                reason = GoatL10n.sourceText("Computer use helper is unreachable on this computer.", locale: locale)
             case "identity_unverified":
-                reason = isKo ? "컴퓨터 사용 도우미 서명을 확인할 수 없습니다." : "Computer use helper signing identity could not be verified."
+                reason = GoatL10n.sourceText("Computer use helper signing identity could not be verified.", locale: locale)
             case "permission_missing", "permissions_needed":
                 reason = LiveHostCatalogStore.nonEmpty(perms["nextStep"])
-                    ?? (isKo ? "이 컴퓨터에서 컴퓨터 사용 권한이 필요합니다." : "Computer use needs permissions on this computer.")
+                    ?? GoatL10n.sourceText("Computer use needs permissions on this computer.", locale: locale)
             default:
                 reason = LiveHostCatalogStore.nonEmpty(perms["nextStep"])
-                    ?? (isKo ? "이 컴퓨터에서 컴퓨터 사용이 준비되지 않았습니다." : "Computer use is not ready on this computer.")
+                    ?? GoatL10n.sourceText("Computer use is not ready on this computer.", locale: locale)
             }
             return ComposerComputerUseAvailability(isAvailable: false, unavailableReason: reason)
         }
         if driverState == "missing" || driverState == "not_installed" {
             return ComposerComputerUseAvailability(
                 isAvailable: false,
-                unavailableReason: isKo ? "이 컴퓨터에서 컴퓨터 사용 드라이버가 준비되지 않았습니다." : "Computer use driver is not ready on this computer."
+                unavailableReason: GoatL10n.sourceText("Computer use driver is not ready on this computer.", locale: locale)
             )
         }
         return .available

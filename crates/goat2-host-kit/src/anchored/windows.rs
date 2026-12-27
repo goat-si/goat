@@ -14,30 +14,90 @@ use std::path::{Component, Path, PathBuf};
 
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW, MOVEFILE_WRITE_THROUGH,
-    MoveFileExW,
+    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 use super::{Entry, EntryKind};
 
-/// The real path of a file or folder in one letter case. File numbers would also see second names, but network
-/// and FAT drives have none that can be relied on.
+/// A file or folder, whatever its name is now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PlaceId(String);
+pub struct PlaceId(Id);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Id {
+    /// The number of its drive and its own there. It stays when the file or a folder above it is moved.
+    Number { drive: u64, file: [u8; 16] },
+    /// The real path in one letter case, on network and FAT drives, whose numbers cannot be relied on.
+    Path(String),
+}
+
+/// `FILE_SUPPORTS_OPEN_BY_FILE_ID` from winnt.h: the drive gives each file a number that stays.
+const HAS_FILE_NUMBERS: u32 = 0x0100_0000;
 
 impl PlaceId {
     /// What `path` leads to, through links.
     pub fn of(path: &Path) -> io::Result<Self> {
-        Ok(Self::of_real(&std::fs::canonicalize(path)?))
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        Self::of_file(&file)
     }
 
     pub fn of_file(file: &File) -> io::Result<Self> {
-        Ok(Self::of_real(&real_path(file)?))
+        match number_of(file)? {
+            Some(id) => Ok(Self(id)),
+            None => Ok(Self::of_real(&real_path(file)?)),
+        }
     }
 
     fn of_real(real: &Path) -> Self {
-        Self(real.to_string_lossy().to_lowercase())
+        Self(Id::Path(real.to_string_lossy().to_lowercase()))
     }
+}
+
+/// None when the drive has no numbers that stay.
+fn number_of(file: &File) -> io::Result<Option<Id>> {
+    let mut flags = 0u32;
+    let nothing = std::ptr::null_mut;
+    // SAFETY: a live handle and one number to write to. Everything else may be left out.
+    let answered = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            nothing(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            nothing(),
+            0,
+        )
+    };
+    // Some network drives do not answer.
+    if answered == 0 || flags & HAS_FILE_NUMBERS == 0 {
+        return Ok(None);
+    }
+    // SAFETY: the structure is plain numbers, for which zeros are valid.
+    let mut about: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: a live handle and a structure of the size that is given.
+    let answered = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut about).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if answered == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(Id::Number {
+        drive: about.VolumeSerialNumber,
+        file: about.FileId.Identifier,
+    }))
 }
 
 /// A file and the state of its contents, to see whether it changed.
@@ -113,7 +173,7 @@ fn real_path(file: &File) -> io::Result<PathBuf> {
 pub struct HeldFolder {
     real: PathBuf,
     /// Keeps the folder where it is.
-    _handle: File,
+    handle: File,
 }
 
 impl HeldFolder {
@@ -138,7 +198,7 @@ impl HeldFolder {
         }
         Ok(Self {
             real: real_path(&handle)?,
-            _handle: handle,
+            handle,
         })
     }
 
@@ -219,7 +279,7 @@ impl HeldFolder {
     }
 
     pub fn id(&self) -> io::Result<PlaceId> {
-        Ok(PlaceId::of_real(&self.real))
+        PlaceId::of_file(&self.handle)
     }
 
     /// See [system_folders].
@@ -229,7 +289,14 @@ impl HeldFolder {
 
     /// This folder and all folders above it, up to the top.
     pub fn levels(&self) -> io::Result<Vec<PlaceId>> {
-        Ok(self.real.ancestors().map(PlaceId::of_real).collect())
+        let id = |folder: &Path| match PlaceId::of(folder) {
+            // A folder above may be closed to this user, who then has no data folder there either.
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                Ok(PlaceId::of_real(folder))
+            }
+            id => id,
+        };
+        self.real.ancestors().map(id).collect()
     }
 
     /// Give `from` the name `to`. Fails with `AlreadyExists` when `to` is taken.

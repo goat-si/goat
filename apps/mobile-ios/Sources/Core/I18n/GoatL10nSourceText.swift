@@ -64,6 +64,16 @@ extension GoatL10n {
         sourceText(en, ko: en.text, locale: locale)
     }
 
+    /// The translation of English words that mean different things in different places: "Open" as a state has the entry
+    /// "source:Open#ctx:state", apart from "source:Open" on a button.
+    static func sourceTextInContext(_ context: String, _ en: GoatL10nSourceText, locale: Locale? = nil) -> String {
+        let effectiveLocale = locale ?? activeLocale
+        if GoatSupportedLocale.resolve(from: effectiveLocale) == .en { return en.text }
+        let key = en.key + "#ctx:" + context
+        let template = string(forKey: key, defaultValue: key, locale: effectiveLocale)
+        return template == key ? en.text : en.filling(template)
+    }
+
     /// The translation of English source text. Text without a catalog entry falls back to `ko` in Korean and to English
     /// in every other locale.
     static func sourceText(_ en: GoatL10nSourceText, ko: String, locale: Locale? = nil) -> String {

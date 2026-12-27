@@ -70,36 +70,6 @@ function truncate(text: string, max: number): string {
   return text.length <= max ? text : previewPrefix(text, max).trimEnd() + "…";
 }
 
-/** The one-line name of a quoted answer for the "Replying to" chip. */
-export function replyExcerpt(text: string, max = 80): string {
-  return truncate(goatBotPreviewText(text), max);
-}
-
-const QUOTE_MAX = 400;
-
-/** The opening of an answer that a reply quotes: the whole answer when short, else cut at a paragraph or a word. */
-function quoteSource(text: string): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= QUOTE_MAX) return trimmed;
-  const head = trimmed.slice(0, QUOTE_MAX);
-  const paragraph = head.lastIndexOf("\n\n");
-  if (paragraph >= QUOTE_MAX / 2) return head.slice(0, paragraph).trimEnd() + "\n…";
-  const space = head.search(/\s\S*$/);
-  if (space >= QUOTE_MAX / 2) return head.slice(0, space).trimEnd() + "…";
-  return head + "…";
-}
-
-/** The message as sent with a reply: the quoted opening as a Markdown blockquote, a blank line, then the message (the
- * shape v1's Reply puts in the composer, composerHandleContext.ts formatQuotedMarkdownBlock). */
-export function withReplyQuote(answerText: string, message: string): string {
-  const quoted = quoteSource(stripInlineMarks(answerText))
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => (line.length > 0 ? `> ${line}` : ">"))
-    .join("\n");
-  return `${quoted}\n\n${message}`;
-}
-
 /** Long bubbles (plain, lists, code or headings) fold in-place with "Show more". */
 const LONG_BUBBLE_MIN_CHARS = 500;
 const LONG_BUBBLE_MIN_LINES = 12;

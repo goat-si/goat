@@ -4,8 +4,9 @@ use super::dynamic_secrets::DynamicSecrets;
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::redact::{lower_limits, redact_url};
 use super::tab::{
-    PendingDialog, TabHandle, redact_dialog_location_field, sanitize_dialog_location,
+    PendingDialog, TabEntry, TabHandle, redact_dialog_location_field, sanitize_dialog_location,
 };
+use super::transport::CdpError;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
@@ -151,7 +152,7 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         return refused("params_not_allowed");
     }
     let Some(pending) = handle.with_tab(|tab| tab.dialog.clone()).flatten() else {
-        return refused("unavailable");
+        return refused("no_open_dialog");
     };
     if Instant::now() >= handle.deadline {
         return refused("expired");
@@ -160,11 +161,22 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if accept && let Some(text) = request.get("promptText") {
         params["promptText"] = text.clone();
     }
-    if handle
-        .cdp("Page.handleJavaScriptDialog", params)
-        .await
-        .is_err()
-    {
+    // The page may open its next dialog as soon as this one closes, so only this one's record is ever cleared.
+    let clear = |tab: &mut TabEntry| {
+        if tab.dialog.as_ref().is_some_and(|d| d.seq == pending.seq) {
+            tab.dialog = None;
+        }
+    };
+    let answered = handle
+        .cdp_raw("Page.handleJavaScriptDialog", params, handle.deadline)
+        .await;
+    if let Err(error) = answered {
+        // It closed on its own just before the answer.
+        if matches!(&error, CdpError::Protocol { message, .. } if message.contains("No dialog is showing"))
+        {
+            handle.with_tab(clear);
+            return refused("no_open_dialog");
+        }
         return lost_channel();
     }
     // Clear dialog state only after CDP accepted the dismissal, then sweep secrets once scripts
@@ -175,9 +187,7 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     // out its deadline.
     let main_origin = handle
         .with_tab(|tab| {
-            if tab.dialog.as_ref().is_some_and(|d| d.seq == pending.seq) {
-                tab.dialog = None;
-            }
+            clear(tab);
             sanitize_dialog_location(Some(&tab.url)).0
         })
         .flatten();

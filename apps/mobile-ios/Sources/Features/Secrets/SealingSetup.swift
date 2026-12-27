@@ -19,12 +19,13 @@ final class SealingSetupModel {
     }
 
     private(set) var phase = Phase.ready
-    let hub: String
+    /// Nil when the hub has no name on this phone.
+    let hub: String?
     let hubID: String
     @ObservationIgnored private let bind: (_ pairingGen: Int) async throws -> QrApprovalKeyBindingResult
     @ObservationIgnored private let owner: any BiometricApprovalAuthorizer
 
-    init(hub: String, hubID: String, owner: any BiometricApprovalAuthorizer, bind: @escaping (Int) async throws -> QrApprovalKeyBindingResult) {
+    init(hub: String?, hubID: String, owner: any BiometricApprovalAuthorizer, bind: @escaping (Int) async throws -> QrApprovalKeyBindingResult) {
         self.hub = hub
         self.hubID = hubID
         self.owner = owner
@@ -103,22 +104,26 @@ struct SealingSetupContent: View {
     }
 
     private var note: String {
-        let hub = model.hub
+        let hub = model.hub, koHub = hub ?? "이 허브"
         return switch model.phase {
         case .ready, .asking:
-            SecretVaultL10n.pick("이 폰의 서명 키를 \(hub)에 한 번 등록하면, \(SecretVaultL10n.particle(hub, "는", "은")) 보내는 값을 전달만 하고 볼 수 없어요.",
-                                 "Register this phone's signing key on \(hub) once. Then \(hub) passes on what you send and cannot read it.")
+            SecretVaultL10n.pick("이 폰의 서명 키를 \(koHub)에 한 번 등록하면, \(SecretVaultL10n.particle(koHub, "는", "은")) 보내는 값을 전달만 하고 볼 수 없어요.",
+                                 hub.map { "Register this phone's signing key on \($0) once. Then \($0) passes on what you send and cannot read it." }
+                                     ?? "Register this phone's signing key on this hub once. Then this hub passes on what you send and cannot read it.")
         case .approveOnComputer:
-            SecretVaultL10n.pick("\(hub) 화면에서 이 폰의 등록을 승인해 주세요.", "Approve this phone on the screen of \(hub).")
+            SecretVaultL10n.pick("\(koHub) 화면에서 이 폰의 등록을 승인해 주세요.",
+                                 hub.map { "Approve this phone on the screen of \($0)." } ?? "Approve this phone on the screen of this hub.")
         case .machineIsOlder:
             SecretVaultL10n.pick("이 폰은 이미 등록되어 있어요. 요청한 컴퓨터의 GOAT 2를 업데이트하면 비공개로 보낼 수 있어요.",
                                  "This phone is already registered. Update GOAT 2 on the computer that asks to send privately.")
         case .pairAgain:
-            SecretVaultL10n.pick("\(hub)에서 등록할 수 없어요. \(hub) 화면의 코드를 스캔해 이 폰을 다시 연결하면 키도 함께 등록돼요.",
-                                 "\(hub) cannot register it here. Scan the code on \(hub) to pair this phone again, which registers the key too.")
+            SecretVaultL10n.pick("\(koHub)에서 등록할 수 없어요. \(koHub) 화면의 코드를 스캔해 이 폰을 다시 연결하면 키도 함께 등록돼요.",
+                                 hub.map { "\($0) cannot register it here. Scan the code on \($0) to pair this phone again, which registers the key too." }
+                                     ?? "this hub cannot register it here. Scan the code on this hub to pair this phone again, which registers the key too.")
         case .failed:
-            SecretVaultL10n.pick("등록하지 못했어요. \(SecretVaultL10n.particle(hub, "와", "과")) 연결됐는지 확인하고 다시 시도해 주세요.",
-                                 "The phone could not be registered. Check the connection to \(hub) and try again.")
+            SecretVaultL10n.pick("등록하지 못했어요. \(SecretVaultL10n.particle(koHub, "와", "과")) 연결됐는지 확인하고 다시 시도해 주세요.",
+                                 hub.map { "The phone could not be registered. Check the connection to \($0) and try again." }
+                                     ?? "The phone could not be registered. Check the connection to this hub and try again.")
         }
     }
 }

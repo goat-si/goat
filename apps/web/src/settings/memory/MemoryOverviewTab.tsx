@@ -6,7 +6,6 @@ import type {
   MemorySearchResult,
   MemoryStatusSnapshot,
 } from "../../host/memory.ts";
-import { useState } from "react";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useWebT } from "../../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "../SettingsListDetail.tsx";
@@ -14,6 +13,7 @@ import { Button, text } from "../../providers/ui.tsx";
 import type { MemoryEditConflict } from "./MemoryEditor.tsx";
 import { MemoryFileTree } from "./MemoryFileTree.tsx";
 import { MemoryFileView } from "./MemoryFileView.tsx";
+import { MemoryNotSavedNotice } from "./MemoryNotSavedNotice.tsx";
 import { MemorySearchPanel, type MemorySearchBotOption } from "./MemorySearchPanel.tsx";
 import { type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import { deferredSurface } from "../../deferredSurface.ts";
@@ -64,8 +64,14 @@ export interface MemoryOverviewTabProps {
   readonly savingEdit: boolean;
   readonly editError: string | null;
   readonly editConflict: MemoryEditConflict | null;
+  /** Files whose save failed. The open one shows that itself. */
+  readonly notSaved: readonly string[];
+  /** Drill-down (narrow card): the file list shows first; picking a file opens it; Back shows the list again. */
+  readonly listShown: boolean;
+  readonly onListShownChange: (shown: boolean) => void;
   readonly requireShrinkConfirm: boolean;
-  readonly pendingDiscardPath: string | null;
+  /** What the editor holds now: the base content, or the unsaved edit of it. */
+  readonly editText: string;
   readonly nowMs: number;
   readonly nowIso: string;
   readonly onOverviewScopeChange: (next: MemoryOverviewScopeFilter) => void;
@@ -85,9 +91,7 @@ export interface MemoryOverviewTabProps {
   readonly onForgetFile: () => void;
   readonly onResetBotMemory?: ((botId: string) => void) | undefined;
   readonly onForgetHistoryLine: (sentence: string) => void;
-  readonly onEditorDirtyChange: (dirty: boolean) => void;
-  readonly onConfirmDiscard: () => void;
-  readonly onCancelDiscard: () => void;
+  readonly onEditText: (text: string) => void;
   readonly onCancelEdit: () => void;
   readonly onSaveEdit: (content: string, options?: { readonly allowShrink?: boolean }) => void;
   readonly onLoadTheirs: () => void;
@@ -124,8 +128,11 @@ export function MemoryOverviewTab({
   savingEdit,
   editError,
   editConflict,
+  notSaved,
+  listShown,
+  onListShownChange,
   requireShrinkConfirm,
-  pendingDiscardPath,
+  editText,
   nowMs,
   nowIso,
   onOverviewScopeChange,
@@ -145,9 +152,7 @@ export function MemoryOverviewTab({
   onForgetFile,
   onResetBotMemory,
   onForgetHistoryLine,
-  onEditorDirtyChange,
-  onConfirmDiscard,
-  onCancelDiscard,
+  onEditText,
   onCancelEdit,
   onSaveEdit,
   onLoadTheirs,
@@ -157,13 +162,11 @@ export function MemoryOverviewTab({
   onRetryFile,
 }: MemoryOverviewTabProps) {
   const webT = useWebT();
-  // Drill-down (narrow card): the file list shows first; picking a file opens it; Back shows the list again.
-  const [listShown, setListShown] = useState(true);
   // Picking the file that is already open only shows it again: re-selecting it would reset the page's file state and
   // drop an edit in progress.
   const openFile = (path: string) => {
     void prefetchMemoryEditor();
-    setListShown(false);
+    onListShownChange(false);
     if (path !== selectedPath) onSelectFile(path);
   };
   const isBudgetFull =
@@ -221,6 +224,8 @@ export function MemoryOverviewTab({
         </div>
       ) : null}
 
+      <MemoryNotSavedNotice files={notSaved.filter((path) => path !== selectedPath)} onOpen={openFile} />
+
       <MemorySearchPanel
         query={searchQuery}
         activeQuery={activeSearchQuery}
@@ -266,6 +271,10 @@ export function MemoryOverviewTab({
             minWidth: 0,
           }}
         >
+          {/* Its own editor names the problem, but the list stands in place of it now. */}
+          {listShown && selectedPath !== null && notSaved.includes(selectedPath) ? (
+            <div data-settings-ld-instead=""><MemoryNotSavedNotice files={[selectedPath]} onOpen={openFile} /></div>
+          ) : null}
           {filesError ? (
             <div
               role="alert"
@@ -309,7 +318,7 @@ export function MemoryOverviewTab({
             flexDirection: "column",
           }}
         >
-          <SettingsBackToList list={webT("settings.memory.tree.aria")} onBack={() => setListShown(true)} />
+          <SettingsBackToList list={webT("settings.memory.tree.aria")} onBack={() => onListShownChange(true)} />
           {editing && activeFile ? (
             <MemoryEditor
               key={activeFile.path}
@@ -321,10 +330,8 @@ export function MemoryOverviewTab({
               conflict={editConflict}
               requireShrinkConfirm={requireShrinkConfirm}
               dreamStage={dreamStage}
-              pendingDiscardPath={pendingDiscardPath}
-              onDirtyChange={onEditorDirtyChange}
-              onConfirmDiscard={onConfirmDiscard}
-              onCancelDiscard={onCancelDiscard}
+              initialText={editText}
+              onTextChange={onEditText}
               onCancel={onCancelEdit}
               onSave={onSaveEdit}
               onLoadTheirs={onLoadTheirs}

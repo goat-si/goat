@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "Koordiniere Multi-Bot-Workflows mit Abhängigkeitsstufen, Parallelitätslimits und Vorprüfungen.",
   "settings.routines.team.title": "Team-Routinen",
   "settings.routines.team.unavailable": "Der Team-Routinen-Katalog ist auf diesem Host nicht verfügbar.",
+  "settings.routines.team.validationBotUnavailable": "Der Bot eines Schritts ist gerade nicht verfügbar. Wähle einen anderen oder warte, bis er wieder da ist.",
   "settings.routines.team.validationCycle": "Schrittabhängigkeiten dürfen keinen Zyklus bilden.",
   "settings.routines.team.validationDuplicateStep": "Schritt-IDs müssen eindeutig sein.",
   "settings.routines.team.validationNameRequired": "Gib einen Namen für die Team-Routine ein.",

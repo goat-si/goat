@@ -6,6 +6,13 @@ const window = (extra: Partial<ProviderUsageWindow> = {}): ProviderUsageWindow =
 const usage = (...windows: ProviderUsageWindow[]): ProviderWireUsage => ({ providerInstanceId: "codex", checkedAt: "2026-11-30T00:00:00Z", windows });
 
 describe("selectUsage", () => {
+  it("never reads Antigravity's Claude and GPT windows", () => {
+    const claude = window({ id: "3p-weekly", kind: "weekly", label: "Claude and GPT models · Weekly", usedPercent: 96 });
+    const gemini = window({ id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 14 });
+    expect(selectUsage(usage(claude), "gemini-4-neon", undefined, "antigravity").state).toBe("unknown");
+    expect(selectUsage(usage(gemini, claude), "gemini-4-neon", undefined, "antigravity")).toMatchObject({ state: "value", remainingPercent: 86 });
+    expect(selectUsage(usage(claude), "gemini-4-neon", undefined, "codex")).toMatchObject({ state: "value", remainingPercent: 4 });
+  });
   it.each([[0, 100, false], [79, 21, false], [80, 20, false], [81, 19, true], [100, 0, true], [99.5, 0.5, true]])("preserves remaining for %s used", (usedPercent, remainingPercent, low) => {
     expect(selectUsage(usage(window({ usedPercent })), "m")).toMatchObject({ state: "value", remainingPercent, low });
   });

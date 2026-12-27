@@ -5,6 +5,7 @@ import UIKit
 
 /// Stages a copy for Quick Look so sharing cannot modify the workspace file.
 struct FileFullScreenPDF: View {
+    @Environment(\.locale) private var locale
     let url: URL
     let name: String
     let fixture: Bool
@@ -20,13 +21,13 @@ struct FileFullScreenPDF: View {
                 NavigationStack {
                     Group {
                         if let error {
-                            ContentUnavailableView("Could not load PDF", systemImage: "exclamationmark.triangle",
+                            ContentUnavailableView(GoatL10n.sourceText("Could not load PDF", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), systemImage: "exclamationmark.triangle",
                                                    description: Text(error))
                         } else {
-                            ProgressView("Loading PDF…")
+                            ProgressView(GoatL10n.sourceText("Loading PDF…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         }
                     }
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) } }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.sourceText("Done", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: close) } }
                 }
             }
         }

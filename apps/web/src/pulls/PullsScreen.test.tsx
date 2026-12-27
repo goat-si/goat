@@ -276,7 +276,7 @@ describe("Pulls rail route and full-screen main area", () => {
 
     // Verify we start in Bots mode with the bot sidebar visible.
     expect(store.get().mode).toBe("bots");
-    await waitFor(() => container!.querySelector('[data-bot-row="main"]'), "the bot sidebar row");
+    await waitFor(() => container!.querySelector('[data-tile="main"], [data-bot-row="main"]'), "the bot sidebar row");
     expect(container!.querySelector("[data-pulls-main]")).toBeNull();
 
     // Click the Pulls button on the left rail.
@@ -358,7 +358,7 @@ describe("Pulls rail route and full-screen main area", () => {
       window.history.back();
     });
     await waitFor(
-      () => store.get().mode === "bots" && container!.querySelector('[data-bot-row="main"]'),
+      () => store.get().mode === "bots" && container!.querySelector('[data-tile="main"], [data-bot-row="main"]'),
       "Back to restore the bot sidebar",
     );
     expect(container!.querySelector("[data-pulls-main]")).toBeNull();

@@ -8,21 +8,21 @@ test.beforeEach(async ({ page }) => {
 
 test("demo=lan-off: the live Connections on this network switch, off", async ({ page }) => {
   await page.goto("/?fake=1&demo=lan-off");
-  await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+  await page.locator("[data-bot-home-dock]").getByRole("button", { name: "This computer, 1 of 1 online. Open Machines settings", exact: true }).click();
   const toggle = page.locator('[data-settings-page="machines"] [data-machine-control="lan-connections"]');
   await expect(toggle).toBeEnabled();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await page.goto("/?fake=1&demo=lan");
-  await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+  await page.locator("[data-bot-home-dock]").getByRole("button", { name: "This computer, 1 of 1 online. Open Machines settings", exact: true }).click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
 });
 
 test("demo=phones: Settings > Machines lists Devices with Pair a device", async ({ page }) => {
   await page.goto("/?fake=1");
-  await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+  await page.locator("[data-bot-home-dock]").getByRole("button", { name: "This computer, 1 of 1 online. Open Machines settings", exact: true }).click();
   await expect(page.locator('[data-settings-page="machines"] [data-phones]')).toHaveCount(0);
   await page.goto("/?fake=1&demo=phones");
-  await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+  await page.locator("[data-bot-home-dock]").getByRole("button", { name: "This computer, 1 of 1 online. Open Machines settings", exact: true }).click();
   const devices = page.locator('[data-settings-page="machines"] [data-phones]');
   await expect(devices).toContainText("No paired devices.");
   await expect(devices.getByRole("button", { name: "Pair a device" })).toBeVisible();
@@ -39,7 +39,7 @@ test("demo=fleet-rows: the Computers card lists the preset machines", async ({ p
 
 test("demo=phone-scan: the demo phone scans the QR and waits with its code", async ({ page }) => {
   await page.goto("/?fake=1&demo=phone-scan");
-  await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+  await page.locator("[data-bot-home-dock]").getByRole("button", { name: "This computer, 1 of 1 online. Open Machines settings", exact: true }).click();
   const devices = page.locator('[data-settings-page="machines"] [data-phones]');
   await devices.getByRole("button", { name: "Pair a device" }).click();
   await expect(devices.locator("[data-phone-invite] svg title")).toHaveText("Pairing QR code");

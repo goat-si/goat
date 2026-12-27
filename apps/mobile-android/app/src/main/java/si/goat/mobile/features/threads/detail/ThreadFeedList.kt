@@ -297,13 +297,13 @@ private fun ThreadFeedRowView(
             item = plainUserRow.item,
             footer = if (waitingLabel == null) plainUserRow.footer else plainUserRow.footer.copy(pendingLabel = waitingLabel),
             onCopy = { onCopy(row.key, it) },
-            onOpenThreadLink = actions.onOpenThread,
+            onOpenThreadLink = actions.onOpenThread, onOpenQuote = actions.onOpenQuote,
             onOpenActions = if (!plainUserRow.footer.pending) {
                 {
                     messageMenu.target = userMessageActionTarget(row.key, if (isInherited) plainUserRow.item.copy(runId = null) else plainUserRow.item, runId)
                 }
             } else null,
-            onQuote = actions.onQuoteReply.takeUnless { plainUserRow.footer.pending },
+            onQuote = actions.quoteSelected(plainUserRow.item).takeUnless { plainUserRow.footer.pending },
             actionsMenu = actionsMenu,
         )
         (row as? ThreadFeedRow.PendingMessage)?.let { waiting ->
@@ -427,9 +427,9 @@ private fun ThreadFeedRowView(
                         pending = false,
                     ),
                     onCopy = { onCopy(row.key, it) },
-                    onOpenThreadLink = actions.onOpenThread,
+                    onOpenThreadLink = actions.onOpenThread, onOpenQuote = actions.onOpenQuote,
                     onOpenActions = { messageMenu.target = userMessageActionTarget(row.key, item, row.message.runId ?: item.runId) },
-                    onQuote = actions.onQuoteReply,
+                    onQuote = actions.quoteSelected(item),
                     actionsMenu = actionsMenu,
                 )
                 isProposedPlanFeedItem(item) -> ThreadProposedPlanCard(
@@ -515,7 +515,7 @@ private fun ThreadFeedRowView(
                                 )
                             }
                         } else null,
-                        onQuote = actions.onQuoteReply,
+                        onQuote = actions.quoteSelected(item),
                         actionsMenu = actionsMenu,
                     )
                 }
@@ -530,7 +530,7 @@ private fun ThreadFeedRowView(
                     authorLabel = "",
                     body = row.item.text,
                     timestampLabel = row.item.createdRelativeLabel,
-                    attachments = row.item.attachments,
+                    attachments = row.item.attachments, quote = row.item.quote, hostMessageId = row.item.hostMessageId,
                 ),
                 footer = ThreadUserMessageFooter(
                     intentBadge = steerIntentBadge(row.item.intent, true),
@@ -556,7 +556,7 @@ private fun ThreadFeedRowView(
                     },
                 ),
                 onCopy = { onCopy(row.key, it) },
-                onOpenThreadLink = actions.onOpenThread,
+                onOpenThreadLink = actions.onOpenThread, onOpenQuote = actions.onOpenQuote,
             )
         }
         is ThreadFeedRow.RunFold -> {

@@ -460,12 +460,15 @@ impl Actor {
             prior_recall_turns,
             brief_included_bot_notes: false,
         };
-        let prewarm = crate::memory::recall::TurnMemoryPrewarm::start(
+        let allow_embed_prewarm =
+            !goat2_host_kit::idle_reclaim::memory_pressure_active(&self.host.pressure());
+        let prewarm = crate::memory::recall::TurnMemoryPrewarm::start_with_embed_prewarm(
             Arc::clone(memory),
             recall_req,
             prior_chunks,
             generation,
             ceiling,
+            allow_embed_prewarm,
         );
         (generation, ceiling, Some(prewarm))
     }

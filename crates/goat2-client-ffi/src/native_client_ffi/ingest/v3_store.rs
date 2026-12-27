@@ -25,7 +25,7 @@ use crate::shell_store_ffi::{
 use super::super::pipeline::MegazordInner;
 use super::super::types::{FfiNativeClientError, FfiRootCardsPageQuery};
 use super::cursor_kv::system_now_i64;
-use super::parser_cards::{extract_card_lineage, extract_card_v3_meta};
+use super::parser_cards::extract_card_v3_meta_and_lineage;
 use super::shell_sync::MAX_SYNC_ENVIRONMENT_CARDS;
 
 /// Cards a launch starts with before a host answers.
@@ -54,10 +54,11 @@ pub(super) fn parsed_card_to_index_record(
     if card.unread_count > 0 {
         priority_flags |= PRIORITY_FLAG_UNREAD;
     }
-    if extract_card_v3_meta(&card.json_blob).pinned {
+    if card.is_pinned {
         priority_flags |= PRIORITY_FLAG_PINNED;
     }
-    let (parent_thread_id, launcher_key) = extract_card_lineage(&card.json_blob);
+    let parent_thread_id = card.parent_thread_id.clone();
+    let launcher_key = card.launcher_key.clone();
     let is_root = parent_thread_id.is_none();
     FfiShellCardRecord {
         machine_id: card
@@ -224,7 +225,8 @@ pub(super) fn upsert_v3_cards_chunked(
 /// a SQLite v3 `FfiShellCardRecord` preserving lineage (`parent_thread_id`, `launcher_key`,
 /// `is_root`), compound `needs_you`/`running`/`archived`/`pinned`/`pinnedAt` flags, and `payload`.
 pub(super) fn v2_card_to_v3_record(card: &FfiShellCard) -> FfiShellCardRecord {
-    let json_meta = extract_card_v3_meta(&card.json_blob);
+    let (json_meta, parent_thread_id, launcher_key) =
+        extract_card_v3_meta_and_lineage(&card.json_blob);
     let archived = card.status == "archived" || json_meta.archived;
     let needs_you = !archived
         && (matches!(card.status.as_str(), "needs_you" | "waiting") || json_meta.needs_you);
@@ -242,7 +244,6 @@ pub(super) fn v2_card_to_v3_record(card: &FfiShellCard) -> FfiShellCardRecord {
     if json_meta.pinned {
         priority_flags |= PRIORITY_FLAG_PINNED;
     }
-    let (parent_thread_id, launcher_key) = extract_card_lineage(&card.json_blob);
     let is_root = parent_thread_id.is_none();
     FfiShellCardRecord {
         machine_id: card.environment_id.clone(),

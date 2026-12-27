@@ -50,7 +50,7 @@ pub use projector::{
     ProjectorStats, RowProjector, card_work_status, child_card_body, follow_work_status,
     followed_thread_body,
 };
-pub use queue::{OP_OVERHEAD_BYTES, op_cost, row_payload_metrics};
+pub use queue::{OP_OVERHEAD_BYTES, op_cost, row_fields_payload_metrics, row_payload_metrics};
 pub use reducer::FeedReducer;
 pub use row::{
     ApprovalDecision, DrainBoundsError, DrainLimits, FeedAppliedBatch, FeedApplyOutcome, FeedRow,

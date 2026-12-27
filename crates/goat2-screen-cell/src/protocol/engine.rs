@@ -332,6 +332,10 @@ impl Engine {
                 if b.aborted.get() {
                     return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
                 }
+                if b.mode != CellMode::Code {
+                    let api = if method.is_empty() { "goat.call" } else { method.as_str() };
+                    return Err(reject_screen_mode_goat_bridge(&ctx, &mut b, api));
+                }
                 let is_kv = matches!(method.as_str(), "goat.store" | "goat.load" | "goat.delete");
                 if is_kv {
                     if path != method {
@@ -463,9 +467,12 @@ impl Engine {
             })?;
             let b=bridge.clone();
             let goat_can_batch=Function::new(ctx.clone(), move |ctx: Ctx<'_>, paths: Vec<String>, arg_lens: Vec<usize>| -> rquickjs::Result<()> {
-                let b=b.borrow();
+                let mut b=b.borrow_mut();
                 if b.aborted.get() {
                     return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
+                }
+                if b.mode != CellMode::Code {
+                    return Err(reject_screen_mode_goat_bridge(&ctx, &mut b, "goat.parallel"));
                 }
                 if paths.len() != arg_lens.len() || paths.len() > CODE_PARALLEL_MAX {
                     return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Invalid goat.parallel batch.","retryable":false,"effectStarted":false}"#));
@@ -579,9 +586,21 @@ impl Engine {
                     remaining_ms,
                 ]
             })?;
+            let b=bridge.clone();
+            let goat_require_code_mode=Function::new(ctx.clone(), move |ctx: Ctx<'_>, api: String| -> rquickjs::Result<()> {
+                let mut b=b.borrow_mut();
+                if b.aborted.get() {
+                    return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
+                }
+                if b.mode != CellMode::Code {
+                    let name = if api.is_empty() { "goat.call" } else { api.as_str() };
+                    return Err(reject_screen_mode_goat_bridge(&ctx, &mut b, name));
+                }
+                Ok(())
+            })?;
             let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?; guest.set(5, guest_regexp.restore(&ctx)?)?;
-            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?; native_fns.set(4, native_sleep)?; native_fns.set(5, native_clear_sleep)?; native_fns.set(6, goat_budget_state)?;
-            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4], __nativeClearSleep = __natives[5], __goatBudgetState = __natives[6]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4], __guestRegExpPrototype = __guest[5]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine,remainingWallMs) => {{ const id=__goatNative(method,path,args,parallel,callLine,remainingWallMs); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{APP_BATCH}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; __resetCellTimers(); __resetGoatBudgets(); }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}, () => {{ try {{ return __screenEmitted.length ? __jsonStringify(__screenEmitted) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?; let read_emitted: Function=functions.get(4)?;
+            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?; native_fns.set(4, native_sleep)?; native_fns.set(5, native_clear_sleep)?; native_fns.set(6, goat_budget_state)?; native_fns.set(7, goat_require_code_mode)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4], __nativeClearSleep = __natives[5], __goatBudgetState = __natives[6], __goatRequireCodeMode = __natives[7]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4], __guestRegExpPrototype = __guest[5]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine,remainingWallMs) => {{ const id=__goatNative(method,path,args,parallel,callLine,remainingWallMs); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{APP_BATCH}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; __resetCellTimers(); __resetGoatBudgets(); }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}, () => {{ try {{ return __screenEmitted.length ? __jsonStringify(__screenEmitted) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?; let read_emitted: Function=functions.get(4)?;
             let screen: Value = ctx.globals().get("screen")?;
             let sleep_fn: Value = ctx.globals().get("sleep")?;
             let timers = Array::new(ctx.clone())?;
@@ -625,4 +644,27 @@ impl Engine {
             poisoned: false,
         })
     }
+}
+
+const SCREEN_CELL_BRIDGE_NEXT_STEP: &str = "Do not retry in goat_screen_run. Call GOAT tools directly with goat_call (for large workspace files, pass path on artifact.create or artifact.update), or use code.run (goat_run) when Code Mode is enabled in this session.";
+
+fn reject_screen_mode_goat_bridge(ctx: &Ctx<'_>, b: &mut Bridge, api: &str) -> rquickjs::Error {
+    let err = json!({
+        "code": "unsupported",
+        "reason": "code_mode_bridge_unsupported_in_screen_cell",
+        "message": format!("{api} is not supported inside goat_screen_run screen cells."),
+        "retryable": false,
+        "effectStarted": false,
+        "nothingSent": true,
+        "nextStep": SCREEN_CELL_BRIDGE_NEXT_STEP,
+    });
+    let size = serde_json::to_vec(&err).map_or(usize::MAX, |v| v.len());
+    if size <= (16 * 1024usize).saturating_sub(b.host_error_bytes) {
+        b.host_error_bytes += size;
+        b.host_errors.push(err.clone());
+    } else {
+        b.host_errors_truncated = true;
+    }
+    b.last_host_error = Some(err.clone());
+    throw_json_error(ctx, &err.to_string())
 }

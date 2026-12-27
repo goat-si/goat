@@ -32,7 +32,7 @@ final class ConnectAppsTextTests: XCTestCase {
     func testNoRowUsesATechnicalWord() {
         let projection = ConnectAppsProjection.make(ConnectAppsInput(
             connectors: [ConnectAppsFixtures.connector("notes-server", name: "Notes server")], builtIns: ConnectAppsFixtures.builtIns(),
-            catalog: SettingsConnectorCatalog(entries: ConnectAppsFixtures.entries + [ConnectAppsFixtures.entry("brand-new", "Brand New")])
+            catalog: ConnectAppsFixtures.catalog(ConnectAppsFixtures.entries + [ConnectAppsFixtures.entry("brand-new", "Brand New")])
         ))
         XCTAssertEqual(projection.apps.count, 18)
         for locale in locales {

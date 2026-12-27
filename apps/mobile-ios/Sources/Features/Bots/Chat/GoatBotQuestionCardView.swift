@@ -31,6 +31,7 @@ public struct GoatBotQuestionCardView: View {
     @Environment(\.locale) private var locale
     @State private var expandedCustomQuestions: Set<String> = []
     @FocusState private var focusedCustomQuestionID: String?
+    @Environment(\.goatBotDockReveal) private var dockReveal
 
     let request: GoatBotQuestionRequest
     let drafts: [String: ThreadUserInputDraftAnswer]
@@ -93,7 +94,19 @@ public struct GoatBotQuestionCardView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+        .onChange(of: focusedCustomQuestionID) { _, focused in
+            dockReveal?(focused.map { Self.revealID(request: request, focusedQuestionID: $0) })
+        }
     }
+
+    /// What stays in view while a typed answer has the keyboard: Submit when the card asks one question (its field sits
+    /// right above it), else the focused field.
+    static func revealID(request: GoatBotQuestionRequest, focusedQuestionID: String) -> String {
+        request.questions.count == 1 ? footerID(request.requestID) : fieldID(request.requestID, focusedQuestionID)
+    }
+
+    static func footerID(_ requestID: String) -> String { "goat-bot-question-footer-\(requestID)" }
+    static func fieldID(_ requestID: String, _ questionID: String) -> String { "goat-bot-question-field-\(requestID)-\(questionID)" }
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -119,6 +132,7 @@ public struct GoatBotQuestionCardView: View {
             }
 
             footerActions
+                .id(Self.footerID(request.requestID))
         }
         .padding(GoatBotFullMetrics.approvalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -317,6 +331,7 @@ public struct GoatBotQuestionCardView: View {
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
         )
         .disabled(controlsDisabled)
+        .id(Self.fieldID(request.requestID, question.id))
     }
 
     @ViewBuilder

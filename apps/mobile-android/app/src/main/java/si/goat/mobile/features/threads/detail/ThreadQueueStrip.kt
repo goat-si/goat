@@ -18,6 +18,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -69,6 +73,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatTextField
@@ -118,6 +123,21 @@ fun ThreadQueueStrip(
     var editDraft by remember { mutableStateOf(TextFieldValue()) }
     // Secrets the message names. The field never holds their markup, so they show as chips below it.
     var editSecrets by remember { mutableStateOf(emptyList<String>()) }
+    // Removing a queued message cannot be undone, so its × asks first instead of removing on the first tap.
+    var confirmingRemoveId by remember { mutableStateOf<String?>(null) }
+    confirmingRemoveId?.let { inputId ->
+        GoatConfirmDialog(
+            title = stringResource(R.string.hb_queue_remove_title),
+            message = stringResource(R.string.hb_queue_remove_message),
+            confirmLabel = stringResource(R.string.hb_queue_remove),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                confirmingRemoveId = null
+                if (queuedItems.any { it.id == inputId }) onCancel(inputId)
+            },
+            onDismiss = { confirmingRemoveId = null },
+        )
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -295,11 +315,14 @@ fun ThreadQueueStrip(
                                         onClick = { onMoveDown(item.id) },
                                     )
                                 }
+                                // Set apart from Edit and Move: each 36dp button takes touches 6dp past its edges, so 12dp
+                                // here leaves 8dp that belongs to neither, and a near miss does not land on Remove.
+                                Spacer(Modifier.width(12.dp))
                                 QueueStripIconAction(
                                     icon = Icons.Outlined.Close,
                                     label = copy(ComposerCopy.removeQueuedA11y(ko = false)),
                                     enabled = isMutable,
-                                    onClick = { onCancel(item.id) },
+                                    onClick = { confirmingRemoveId = item.id },
                                 )
                             }
                         }

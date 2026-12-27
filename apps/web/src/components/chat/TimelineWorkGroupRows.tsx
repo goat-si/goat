@@ -87,12 +87,14 @@ export const WorkGroupSection = memo(function WorkGroupSection({
   groupedEntries,
   isExpandedToolGroup,
   displayLabel,
+  repeatCount,
 }: {
   anchorKey: string;
   disclosureAnchorKey?: string;
   groupedEntries: Extract<MessagesTimelineRow, { kind: "work" }>["groupedEntries"];
   isExpandedToolGroup: boolean;
   displayLabel?: string | undefined;
+  repeatCount?: number | undefined;
 }) {
   const t = useWebT();
   const { workspaceRoot, routeThreadKey, onToggleWorkEntry, onWorkEntryContentReady } =
@@ -121,14 +123,18 @@ export const WorkGroupSection = memo(function WorkGroupSection({
 
   const deduplicatedIds = computeDeduplicatedWorkEntryIds(nonEmptyEntries, decorations);
 
+  const coalescedStandalone =
+    nonEmptyEntries.length === 1 && repeatCount !== undefined && repeatCount > 1;
+
   return (
     <section aria-label={t("botHome.peekActivity")}>
       {nonEmptyEntries.map((workEntry) => (
         <SimpleWorkEntryRow
-          key={workEntry.id}
+          key={coalescedStandalone ? anchorKey : workEntry.id}
           workEntry={workEntry}
           workspaceRoot={workspaceRoot}
           displayLabel={displayLabel}
+          repeatCount={coalescedStandalone ? repeatCount : undefined}
           deduplicatedGlyph={deduplicatedIds.has(workEntry.id)}
           onToggleEntry={(collapsed) =>
             onToggleWorkEntry(disclosureAnchorKey, collapsed, workEntry.id)

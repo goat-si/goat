@@ -15,11 +15,9 @@ public struct HistorySearchUnavailableHost: Sendable, Equatable, Hashable, Ident
 
     public func line(locale: Locale = GoatL10n.activeLocale) -> String {
         if timedOut {
-            return FindL10n.isKorean(locale)
-                ? "\(name)이(가) 제때 응답하지 않아 결과가 빠졌을 수 있습니다." : "\(name) did not answer in time. Its results may be missing."
+            return GoatL10n.sourceText("\(name) did not answer in time. Its results may be missing.", locale: locale)
         }
-        return FindL10n.isKorean(locale)
-            ? "\(name)이(가) 오프라인이라 결과가 빠졌습니다." : "\(name) is offline. Its results are missing."
+        return GoatL10n.sourceText("\(name) is offline. Its results are missing.", locale: locale)
     }
 
     static func list(fromRawJSON raw: String?) -> [Self] {

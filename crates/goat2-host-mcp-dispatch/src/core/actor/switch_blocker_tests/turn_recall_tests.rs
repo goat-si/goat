@@ -112,11 +112,14 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
+    // The engine has the turn before the host keeps its receipt.
+    let receipts = || host.secrets_state().memory().thread_turn_receipts(&tid);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while fake.active_turn(&tid).is_none() {
+        while fake.active_turn(&tid).is_none() || receipts().is_empty() {
             // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -145,7 +148,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     );
 
     // Both Provided and Recalled receipts captured on turn 1.
-    let receipts1 = host.secrets_state().memory().thread_turn_receipts(&tid);
+    let receipts1 = receipts();
     assert_eq!(receipts1.len(), 1);
     assert!(
         receipts1[0]
@@ -192,6 +195,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -242,6 +246,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

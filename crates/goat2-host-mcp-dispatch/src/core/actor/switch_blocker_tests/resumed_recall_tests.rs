@@ -143,6 +143,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

@@ -1945,3 +1945,56 @@ exit 0
         "{log}"
     );
 }
+
+/// Grok-only machines (both `agent` and `cursor-agent` linked to `~/.grok/bin/agent-host`) emit
+/// no spurious Cursor row in the fleet updater.
+#[cfg(unix)]
+#[tokio::test]
+async fn grok_only_machine_emits_no_cursor_update_row() {
+    let m = Machine::new();
+    let local_bin = m.home.join(".local/bin");
+    let grok_host = m.home.join(".grok/bin/agent-host");
+    m.runtime(
+        &grok_host,
+        "grok-host",
+        "grok 2.0.21 [unified]",
+        OnUpdate::Nothing,
+    );
+    link(&grok_host, &local_bin.join("agent"));
+    link(&grok_host, &local_bin.join("cursor-agent"));
+    m.record(&[&local_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    assert!(
+        rows.iter().all(|r| r.runtime != "cursor"),
+        "Grok-only machine must not emit a cursor row: {rows:#?}"
+    );
+}
+
+/// A writable standalone OpenCodex binary under `usr/local/bin/ocx` updates through `ocx`'s pinned
+/// orchestrated update flow.
+#[cfg(unix)]
+#[tokio::test]
+async fn standalone_writable_usr_local_ocx_updates_through_pinned_ocx() {
+    let m = Machine::new();
+    let sys_bin = m.root.join("usr/local/bin");
+    let ocx_bin = sys_bin.join("ocx");
+    m.runtime(
+        &ocx_bin,
+        "sys-ocx",
+        "opencodex 2.100.12",
+        OnUpdate::Bump("2.100.14"),
+    );
+    m.role(&ocx_bin, Some("{}"));
+    m.record(&[&sys_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable && ocx.update_available, "{ocx:?}");
+    let done = live.apply_runtime_update(&local(), ocx).await.unwrap();
+    assert_eq!(done.to_version.as_deref(), Some("2.100.14"));
+    assert_eq!(
+        m.changes(),
+        "sys-ocx update --yes --json --version 2.100.14 --expect-plan tok_0123456789abcdef\n"
+    );
+}

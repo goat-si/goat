@@ -62,7 +62,7 @@ public struct ThreadBoardScreenView: View {
     private var boardHeader: some View {
         HStack(spacing: 10) {
             // RN's sheet header is the word Board and Close board only (`MobileBoardSheet.tsx:79-88`).
-            Text("Board")
+            Text(GoatL10n.sourceText("Board", locale: effectiveLocale))
                 .font(GoatTokens.Typography.headerTitle)
                 .foregroundStyle(palette.foreground.color)
                 .lineLimit(1)
@@ -76,7 +76,7 @@ public struct ThreadBoardScreenView: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close board")
+                .accessibilityLabel(GoatL10n.sourceText("Close board", locale: effectiveLocale))
             }
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
@@ -103,7 +103,7 @@ public struct ThreadBoardScreenView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss board error")
+            .accessibilityLabel(GoatL10n.sourceText("Dismiss board error", locale: effectiveLocale))
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.vertical, 4)
@@ -115,11 +115,11 @@ public struct ThreadBoardScreenView: View {
     private var contentBody: some View {
         switch viewModel.loadState {
         case .idle, .loading:
-            GoatLoadingSkeletonView(label: "Loading board", rowCount: 3)
+            GoatLoadingSkeletonView(label: GoatL10n.sourceText("Loading board", locale: effectiveLocale), rowCount: 3)
         case .failed(let message):
             GoatErrorStateView(
                 symbolName: "rectangle.3.group",
-                title: "Board unavailable",
+                title: GoatL10n.sourceText("Board unavailable", locale: effectiveLocale),
                 message: message,
                 onRetry: { Task { await viewModel.load() } }
             )
@@ -203,7 +203,7 @@ public struct ThreadBoardScreenView: View {
         }
 
         if hasOutcomes {
-            overviewSectionHeader(title: "Outcomes", count: snapshot.outcomes.count)
+            overviewSectionHeader(title: GoatL10n.sourceText("Outcomes", locale: effectiveLocale), count: snapshot.outcomes.count)
                 .threadBoardCardSlice(
                     .forIndex(outcomesStart, count: totalSlices),
                     palette: palette,
@@ -232,7 +232,7 @@ public struct ThreadBoardScreenView: View {
                 Button {
                     viewModel.isOutcomesExpanded = true
                 } label: {
-                    Text("Show all \(snapshot.outcomes.count) outcomes")
+                    Text(GoatL10n.sourceText("Show all \(snapshot.outcomes.count) outcomes", locale: effectiveLocale))
                         .font(GoatTokens.Typography.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foreground.color)
@@ -304,7 +304,7 @@ public struct ThreadBoardScreenView: View {
             Image(systemName: "exclamationmark.circle")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.danger.color)
-            Text("Urgent escalations")
+            Text(GoatL10n.sourceText("Urgent escalations", locale: effectiveLocale))
                 .font(GoatTokens.Typography.sectionTitle)
                 .foregroundStyle(palette.foreground.color)
             Text("\(escalations.count)")
@@ -316,7 +316,7 @@ public struct ThreadBoardScreenView: View {
                 Button {
                     Task { _ = await viewModel.resolveAllUrgent() }
                 } label: {
-                    Text("Resolve all")
+                    Text(GoatL10n.sourceText("Resolve all", locale: effectiveLocale))
                         .font(GoatTokens.Typography.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foreground.color)
@@ -359,7 +359,7 @@ public struct ThreadBoardScreenView: View {
                 HStack(spacing: 8) {
                     ForEach(ThreadBoardFilter.allCases) { filter in
                         GoatFilterChip(
-                            filter.rawValue,
+                            filter.title(locale: effectiveLocale),
                             count: viewModel.count(for: filter),
                             isSelected: viewModel.selectedFilter == filter
                         ) {
@@ -377,7 +377,7 @@ public struct ThreadBoardScreenView: View {
                             Button {
                                 viewModel.selectedChannel = channel
                             } label: {
-                                Text(channel == "all" ? "All channels" : "#\(channel)")
+                                Text(channel == "all" ? GoatL10n.sourceText("All channels", locale: effectiveLocale) : "#\(channel)")
                                     .font(GoatTokens.Typography.caption)
                                     .fontWeight(selected ? .semibold : .regular)
                                     .foregroundStyle(
@@ -411,10 +411,10 @@ public struct ThreadBoardScreenView: View {
         if posts.isEmpty {
             GoatEmptyStateView(
                 symbolName: "bubble.left.and.bubble.right",
-                title: "No matching board posts",
-                subtitle: "Try switching filters or post a new update to coordinate agents on this thread.",
+                title: GoatL10n.sourceText("No matching board posts", locale: effectiveLocale),
+                subtitle: GoatL10n.sourceText("Try switching filters or post a new update to coordinate agents on this thread.", locale: effectiveLocale),
                 actionTitle: viewModel.selectedFilter != .all || viewModel.selectedChannel != "all"
-                    ? "Show All Posts"
+                    ? GoatL10n.sourceText("Show All Posts", locale: effectiveLocale)
                     : nil,
                 onAction: viewModel.selectedFilter != .all || viewModel.selectedChannel != "all"
                     ? { viewModel.clearFilters() }
@@ -427,13 +427,13 @@ public struct ThreadBoardScreenView: View {
             let totalSlices = 1 + (showLoadEarlier ? 1 : 0) + posts.count
 
             HStack {
-                Text("Activity")
+                Text(GoatL10n.sourceText("Activity", locale: effectiveLocale))
                     .font(GoatTokens.Typography.sectionTitle)
                     .foregroundStyle(palette.foreground.color)
                 Spacer()
                 Text(
                     showLoadEarlier
-                        ? "\(posts.count) of \(totalFilteredCount)"
+                        ? GoatL10n.sourceTextInContext("count", "\(posts.count) of \(totalFilteredCount)", locale: effectiveLocale)
                         : "\(totalFilteredCount)"
                 )
                 .font(GoatTokens.Typography.badge)
@@ -452,7 +452,7 @@ public struct ThreadBoardScreenView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.up.circle")
                             .font(.system(size: 14, weight: .medium))
-                        Text("Load earlier updates (\(viewModel.hiddenEarlierPostCount) earlier)")
+                        Text(GoatL10n.sourceText("Load earlier updates (\(viewModel.hiddenEarlierPostCount) earlier)", locale: effectiveLocale))
                             .font(GoatTokens.Typography.caption)
                             .fontWeight(.semibold)
                             .goatTabularDigits()

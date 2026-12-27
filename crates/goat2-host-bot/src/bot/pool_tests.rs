@@ -197,6 +197,7 @@ fn talk_command(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) -> 
                 })
             }),
         model_override: None,
+        quoted_message: None,
     }
 }
 
@@ -1291,6 +1292,7 @@ async fn assigned_member_never_reverts_to_an_unfenced_local_bot_on_restart() {
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             })
             .await;
         assert!(send.is_err(), "former owner accepted a stale member write");

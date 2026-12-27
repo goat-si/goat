@@ -715,6 +715,9 @@
     <string name="b23_srv_screen_code_detail">内蔵スキルです。接続した対象に対して、範囲を限定した画面操作コードを実行する方法をエージェントに教えます。</string>
     <string name="b23_srv_blocked_hosts">ブラウザでブロックするホスト</string>
     <string name="b23_srv_no_blocked_hosts">ブロックするホストは設定されていません。</string>
+    <string name="b23_srv_capture_redaction">キャプチャでパスワードと機密情報を隠す</string>
+    <string name="b23_srv_capture_all">すべてのサイト</string>
+    <string name="b23_srv_capture_skip_localhost">localhost 以外のすべてのサイト</string>
     <string name="b23_srv_inherit">継承</string>
     <string name="b23_srv_inherit_detail">リポジトリの goat.json に従います。なければ再帰的に初期化します。</string>
     <string name="b23_srv_recursive">再帰的</string>

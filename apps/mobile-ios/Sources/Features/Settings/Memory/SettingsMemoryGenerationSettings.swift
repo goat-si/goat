@@ -98,27 +98,32 @@ public final class SettingsMemoryGenerationViewModel {
                     configuredModelSelection: current.configuredModelSelection
                 )
             }
-            notice = "Memory settings updated."
+            notice = GoatL10n.sourceText("Memory settings updated.")
             return true
         } catch {
-            notice = "Could not update memory settings."
+            notice = GoatL10n.sourceText("Could not update memory settings.")
             return false
         }
     }
 }
 
 public struct SettingsMemoryGenerationSectionView: View {
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsMemoryGenerationViewModel
 
     public init(model: SettingsMemoryGenerationViewModel) { self.model = model }
 
+    private func text(_ en: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(en, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
+
     public var body: some View {
-        Section("Memory") {
+        Section(text("Memory")) {
             if model.supportsPause {
                 SettingsSymbolToggle(
                     symbol: "book",
-                    label: "Use GOAT memory in conversations",
-                    subtitle: "While paused, agents cannot read or save GOAT memories in this environment. Messages from this period are excluded from future summaries. A request that was already being sent when you paused may still finish.",
+                    label: text("Use GOAT memory in conversations"),
+                    subtitle: text("While paused, agents cannot read or save GOAT memories in this environment. Messages from this period are excluded from future summaries. A request that was already being sent when you paused may still finish."),
                     isOn: Binding(
                         get: { !model.paused },
                         set: { value in Task { _ = await model.update(conversationMemoryEnabled: value) } }
@@ -128,8 +133,8 @@ public struct SettingsMemoryGenerationSectionView: View {
             }
             SettingsSymbolToggle(
                 symbol: "text.book.closed",
-                label: "Remember conversations",
-                subtitle: "GOAT summarizes finished conversations into memory. Turning this off stops new summaries and keeps saved memories.",
+                label: text("Remember conversations"),
+                subtitle: text("GOAT summarizes finished conversations into memory. Turning this off stops new summaries and keeps saved memories."),
                 isOn: Binding(
                     get: { model.rememberConversations },
                     set: { value in Task { _ = await model.update(memoryEnabled: value) } }
@@ -137,11 +142,11 @@ public struct SettingsMemoryGenerationSectionView: View {
             )
             .disabled(model.disabled || model.paused)
         }
-        Section("Agent access") {
+        Section(text("Agent access")) {
             SettingsSymbolToggle(
                 symbol: "person.badge.shield.checkmark",
-                label: "Allow agent memory access",
-                subtitle: "Allow agents in this environment to use memory within their granted scope. This is separate from sharing memories between devices.",
+                label: text("Allow agent memory access"),
+                subtitle: text("Allow agents in this environment to use memory within their granted scope. This is separate from sharing memories between devices."),
                 isOn: Binding(
                     get: { model.allowAgentAccess },
                     set: { value in Task { _ = await model.update(enableAgentMemoryAccess: value) } }

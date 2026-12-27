@@ -41,6 +41,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.designsystem.components.GoatSwipeActionRow
 import si.goat.mobile.designsystem.components.GoatSwipeActionSpec
 import si.goat.mobile.designsystem.theme.GoatColorTokens
@@ -89,6 +90,21 @@ internal fun ThreadListV2Row(
 ) {
     val tr = appCopy()
     var snoozeMenuOpen by remember(entry.key) { mutableStateOf(false) }
+    // A full swipe that would stop a running thread waits for this answer (ThreadRowActionResolver.fullSwipeNeedsConfirmation).
+    var confirmingFullSwipe by remember(entry.key) { mutableStateOf<ThreadRowSwipeAction?>(null) }
+    confirmingFullSwipe?.let { pending ->
+        GoatConfirmDialog(
+            title = stringResource(R.string.hb_swipe_stop_title),
+            message = stringResource(R.string.hb_swipe_stop_message),
+            confirmLabel = stringResource(R.string.hb_swipe_stop),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                confirmingFullSwipe = null
+                if (swipeModel.primary?.action == pending.action) onRowAction(pending.action)
+            },
+            onDismiss = { confirmingFullSwipe = null },
+        )
+    }
 
     val stopLabel = stringResource(R.string.b29_stop_thread, entry.thread.title)
     val primarySpec = remember(swipeModel.primary, onRowAction) {
@@ -146,7 +162,9 @@ internal fun ThreadListV2Row(
     }
     val onFullSwipeCommit = remember(swipeModel.primary, onRowAction) {
         {
-            swipeModel.primary?.let { onRowAction(it.action) }
+            swipeModel.primary?.let { primary ->
+                if (ThreadRowActionResolver.fullSwipeNeedsConfirmation(primary)) confirmingFullSwipe = primary else onRowAction(primary.action)
+            }
             Unit
         }
     }

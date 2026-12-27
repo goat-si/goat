@@ -134,17 +134,20 @@ export const decideFrame = (
       placeholder: field.placeholder ?? null,
       title: field.title ?? null,
       label: field.label ?? null,
+      value: field.value,
     }) &&
     redactText(field.value) === field.value &&
     !matchesFilledSecret(field.value, options?.filledSecrets);
   const isHiddenEmpty = (field: CollectedField): boolean => field.hiddenEmpty === true && field.value === "";
   const plain = collected.fields.filter((field) => isHiddenEmpty(field) && isPlain(field)).map((field) => field.index);
+  const whileEmpty = collected.fields.filter((field) => field.value === "" && isPlain(field) && !isPlain({ ...field, value: "x" })).map((field) => field.index);
 
   return {
     show: collected.fields.filter((field) => isHiddenEmpty(field) || isPlain(field)).map((field) => field.index),
     mask: collected.texts.filter((text) => maskedTexts.has(text.index)).map((text) => text.index),
     maskAllText: collected.overflow,
     ...(plain.length > 0 ? { plain } : {}),
+    ...(whileEmpty.length > 0 ? { whileEmpty } : {}),
   };
 };
 

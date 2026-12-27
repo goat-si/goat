@@ -69,8 +69,6 @@ final class Build25SlowNetRenderTests: XCTestCase {
         }
         host.bridge.answersPages = false
         let screen = host.screen()
-        var offset: TimeInterval = 0
-        screen.opening.now = { Date().addingTimeInterval(offset) }
 
         let palette = GoatColorPalette.resolved(for: scheme)
         let window = UIWindow(frame: CGRect(origin: .zero, size: Self.size))
@@ -87,7 +85,7 @@ final class Build25SlowNetRenderTests: XCTestCase {
         } else {
             await eventually("the request left") { !host.bridge.pages.isEmpty }
         }
-        offset = shot.elapsed
+        screen.opening.now = { Date().addingTimeInterval(shot.elapsed) }
         screen.syncSocketStatus()
         // discipline-allow: test-fixed-sleep layout settles before a render; no child process or deadline
         try? await Task.sleep(for: .milliseconds(900))

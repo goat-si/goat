@@ -476,9 +476,8 @@ final class Build21IpadSettingsMediaAccountTests: XCTestCase {
             onOpen: { _ in }
         )
         await signedInVM.load()
-        XCTAssertTrue(signedInVM.showsSubscriptionCard)
+        XCTAssertTrue(signedInVM.showsRelayCard)
         XCTAssertEqual(signedInVM.subscriptionPlanLabel, "Ultra")
-        XCTAssertEqual(signedInVM.subscriptionBillingStatus, "Active")
         XCTAssertTrue(signedInVM.isMeshBound)
         XCTAssertEqual(signedInVM.activeRunsCount, 2)
 

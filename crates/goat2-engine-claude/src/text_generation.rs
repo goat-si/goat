@@ -11,9 +11,9 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use goat2_engine_api::vault_fence::HostFolder;
 use goat2_engine_api::{EngineError, ProviderTarget, TextGenerationRequest};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,39 +29,26 @@ const NO_SESSION_PERSISTENCE: &str = "--no-session-persistence";
 const NO_SESSION_PERSISTENCE_REJECTED: &str = "error: unknown option '--no-session-persistence'";
 
 /// Private temp folder holding `settings.json` and an empty `work/` cwd; removed on drop.
-struct Scratch(PathBuf);
+struct Scratch(HostFolder);
 
 impl Scratch {
     fn create() -> std::io::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        use std::hash::{BuildHasher, Hasher};
-        let mut random = std::collections::hash_map::RandomState::new().build_hasher();
-        random.write_u64(NEXT.fetch_add(1, Ordering::Relaxed));
-        let name = format!(
-            "goat2-claude-text-{}-{:016x}",
-            std::process::id(),
-            random.finish()
-        );
-        let dir = std::env::temp_dir().join(name);
+        let dir = HostFolder::new("goat2-claude-text-")?;
+        let work = dir.path().join("work");
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&dir)?;
-        let work = dir.join("work");
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&work)?;
         Ok(Self(dir))
     }
 
     fn work_dir(&self) -> PathBuf {
-        self.0.join("work")
+        self.0.path().join("work")
     }
 
     fn write_private_settings(&self, contents: &[u8]) -> std::io::Result<PathBuf> {
-        let path = self.0.join("settings.json");
+        let path = self.0.path().join("settings.json");
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -74,12 +61,6 @@ impl Scratch {
         file.write_all(contents)?;
         file.flush()?;
         Ok(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

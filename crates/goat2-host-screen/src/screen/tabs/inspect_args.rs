@@ -30,7 +30,7 @@ pub(super) fn emulate_request(
         })
         .map_err(|_| {
             invalid_arg(
-                "emulate takes viewport {width, height: 100..4096, deviceScaleFactor?: 0.5..4, isMobile?, hasTouch?}, colorScheme (light | dark | no-preference), reducedMotion (reduce | no-preference), offline, latencyMs (0..10000), or reset: true alone; nothing was sent.",
+                "emulate takes viewport {width, height: 100..4096, deviceScaleFactor?: 0.5..4, isMobile?, hasTouch?}, colorScheme (light | dark | no-preference), reducedMotion (reduce | no-preference), javaScriptEnabled, offline, latencyMs (0..10000), or reset: true alone; nothing was sent.",
                 "Pass at least one of those options, for example tab.emulate({ viewport: { width: 390, height: 844, isMobile: true }, colorScheme: \"dark\" }).",
             )
         })
@@ -87,7 +87,7 @@ pub(super) fn analyze_request(
 
 /// Forgets every picture of a tab whose page is about to be laid out again, whichever binding it
 /// was delivered to. Its pixels are then refused until the next screenshot.
-fn forget_pictures(table: &mut super::super::child::Bindings, tab_ref: &ScreenTabRef) {
+pub(super) fn forget_pictures(table: &mut super::super::child::Bindings, tab_ref: &ScreenTabRef) {
     for stored in table.tabs.values_mut() {
         if stored.tab.tab_id == tab_ref.tab_id {
             stored.shots.clear();
@@ -100,14 +100,19 @@ pub(super) fn note_emulated(
     tabs: &Mutex<super::super::child::Bindings>,
     tab_ref: &ScreenTabRef,
     emulation: &ScreenTabEmulation,
-) {
+) -> bool {
     // offline and latencyMs leave the page where it is.
-    let lays_out = emulation.viewport.is_some()
+    let lays_out = emulation.java_script_enabled.is_some()
+        || emulation.viewport.is_some()
         || emulation.color_scheme.is_some()
         || emulation.reduced_motion.is_some();
     let mut table = tabs
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let added = emulation.java_script_enabled == Some(false)
+        && table
+            .script_overrides
+            .insert(tab_ref.tab_id.as_str().to_owned());
     if lays_out {
         forget_pictures(&mut table, tab_ref);
     }
@@ -121,6 +126,7 @@ pub(super) fn note_emulated(
     table
         .emulated_tabs
         .push((tab_ref.clone(), lays_out || before));
+    added
 }
 
 /// Forgets a tab whose emulation was just cleared by the cell itself.
@@ -129,6 +135,7 @@ pub(super) fn note_reset(tabs: &Mutex<super::super::child::Bindings>, tab_ref: &
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     forget_pictures(&mut table, tab_ref);
+    table.script_overrides.remove(tab_ref.tab_id.as_str());
     table
         .emulated_tabs
         .retain(|(known, _)| known.tab_id != tab_ref.tab_id);
@@ -170,7 +177,7 @@ pub(in crate::screen) async fn reset_cell_emulation(
         let mut table = bindings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tabs = std::mem::take(&mut table.emulated_tabs);
+        let tabs = table.emulated_tabs.clone();
         for (tab_ref, _) in tabs.iter().filter(|(_, lays_out)| *lays_out) {
             forget_pictures(&mut table, tab_ref);
         }
@@ -187,12 +194,34 @@ pub(in crate::screen) async fn reset_cell_emulation(
             ..ScreenTabEmulation::default()
         };
         let request = ScreenTabRequest::Emulate {
-            tab_ref,
+            tab_ref: tab_ref.clone(),
             emulation: reset,
         };
-        let _ = port
+        use goat2_contracts::screen_relay::ScreenTabRefusalReason::{
+            StaleGeneration, TabClosed, UserInControl,
+        };
+        let cleared = match port
             .send(&thread, request, Instant::now() + EMULATION_RESET_BUDGET)
-            .await;
+            .await
+        {
+            TabSend::Answered(ScreenTabOutcome::Ok { value, .. }) => {
+                !value.is_some_and(|v| v.as_value()["clearPending"] == true)
+            }
+            TabSend::Answered(ScreenTabOutcome::Refused {
+                // Explicit takeover transfers cleanup to the desktop emulation
+                // keeper. Waiting here for another agent reset prevents claim().
+                reason: TabClosed | StaleGeneration | UserInControl,
+                ..
+            }) => true,
+            _ => false,
+        };
+        let mut table = bindings.lock().unwrap_or_else(|e| e.into_inner());
+        if cleared || !table.script_overrides.contains(tab_ref.tab_id.as_str()) {
+            table.script_overrides.remove(tab_ref.tab_id.as_str());
+            table
+                .emulated_tabs
+                .retain(|(known, _)| known.tab_id != tab_ref.tab_id);
+        }
         sent += 1;
     }
     sent

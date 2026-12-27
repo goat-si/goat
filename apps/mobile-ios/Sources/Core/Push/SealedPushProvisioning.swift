@@ -57,11 +57,38 @@ final class SealedPushProvisioner: @unchecked Sendable {
     /// ever say "New notification".
     private let storage: SealedPushStorage?
     private let defaults: UserDefaults
+    private let localReceiptFallback: ApprovalAlertReceiptLedger
     private var asked: [String: (ask: Ask, count: Int)] = [:]
 
-    init(storage: SealedPushStorage?, defaults: UserDefaults = .standard) {
+    init(
+        storage: SealedPushStorage?,
+        defaults: UserDefaults = .standard,
+        localReceiptFallback: ApprovalAlertReceiptLedger? = nil
+    ) {
         self.storage = storage
         self.defaults = defaults
+        if let localReceiptFallback {
+            self.localReceiptFallback = localReceiptFallback
+        } else if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let dir = appSupport.appendingPathComponent("GOAT2/PushSeal", isDirectory: true)
+            self.localReceiptFallback = ApprovalAlertReceiptLedger(directory: dir)
+        } else {
+            self.localReceiptFallback = ApprovalAlertReceiptLedger(inMemory: true)
+        }
+    }
+
+    /// Durable App-Group receipt ledger when sealed-push storage is available, or process-local ledger
+    /// for local host alerts when the extension is not embedded.
+    var receiptLedger: ApprovalAlertReceiptLedger {
+        storage?.receipts ?? localReceiptFallback
+    }
+
+    /// True when this phone expects sealed remote notifications (sealed storage active and either
+    /// at least one sealed key is provisioned or the Keychain cannot be read / is corrupt).
+    func shouldRejectUnsealedRemoteNotification() -> Bool {
+        guard let storage else { return false }
+        guard let keys = storage.keys.all() else { return true }
+        return !keys.isEmpty
     }
 
     static func live(identity: GoatAppIdentity, bundle: Bundle = .main) -> SealedPushProvisioner {

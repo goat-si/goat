@@ -18,7 +18,7 @@ public struct AgentStatusDot: View {
 /// provider icon is never empty (`SubagentRow.tsx:213-225`).
 func agentMetadataLabel(_ metadata: String?) -> String? {
     let trimmed = metadata?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    return trimmed.isEmpty ? "Not reported" : trimmed
+    return trimmed.isEmpty ? GoatL10n.sourceText("Not reported") : trimmed
 }
 
 /// RN SubagentStatusDot.tsx:6-18: adaptive-sky, -emerald and -rose (Tailwind 600 in Light, 400 in Dark), fixed
@@ -50,6 +50,7 @@ public struct SubagentRowStop {
 }
 
 public struct SubagentRowView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     private let row: AgentRowModel
@@ -62,6 +63,7 @@ public struct SubagentRowView: View {
     private let details: ThreadAgentRowDetails?
     private let providerDriver: String?
     @State private var confirming = false
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public init(
         row: AgentRowModel,
@@ -102,7 +104,7 @@ public struct SubagentRowView: View {
                 .accessibilityLabel(stop.confirmation.accessibilityLabel(stopping: stop.stopping))
                 .alert(stop.confirmation.title, isPresented: $confirming) {
                     Button(stop.confirmation.confirmLabel, role: .destructive) { stop.perform() }
-                    Button("Cancel", role: .cancel) {}
+                    Button(GoatL10n.sourceText("Cancel", locale: effectiveLocale), role: .cancel) {}
                 } message: {
                     Text(stop.confirmation.message)
                 }
@@ -168,10 +170,10 @@ public struct SubagentRowView: View {
                         Text(label).agentText(size: 13, relativeTo: .caption).lineLimit(1)
                     }
                     if let branch = details?.branch, !branch.isEmpty {
-                        workspaceItem("Branch", value: branch, symbol: "arrow.triangle.branch")
+                        workspaceItem(GoatL10n.sourceText("Branch", locale: effectiveLocale), value: branch, symbol: "arrow.triangle.branch")
                     }
                     if let folder = details?.folder, !folder.isEmpty {
-                        workspaceItem("Folder", value: folder, symbol: "folder")
+                        workspaceItem(GoatL10n.sourceText("Folder", locale: effectiveLocale), value: folder, symbol: "folder")
                     }
                 }
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -242,8 +244,7 @@ public struct ThreadAgentsSheetView: View {
     }
 
     public var body: some View {
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
-        let title = isKo ? "에이전트" : "Agents"
+        let title = GoatL10n.sourceText("Agents", locale: effectiveLocale)
         let visibleEntries = Array(rows.enumerated().map { (index: $0.offset, row: $0.element) })
             .filter { $0.row.model.childKind != .subthread }
         VStack(alignment: .leading, spacing: 0) {
@@ -266,14 +267,14 @@ public struct ThreadAgentsSheetView: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isKo ? "닫기" : "Close agents")
+                    .accessibilityLabel(GoatL10n.sourceText("Close agents", locale: effectiveLocale))
                 }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 4)
             if visibleEntries.isEmpty {
-                Text(isKo ? "이 턴에 실행된 에이전트가 없습니다." : "No agents in this turn.")
+                Text(GoatL10n.sourceText("No agents in this turn.", locale: effectiveLocale))
                     .agentText(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .center)

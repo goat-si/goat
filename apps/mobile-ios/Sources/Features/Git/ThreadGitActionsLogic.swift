@@ -141,8 +141,8 @@ public struct ThreadGitDefaultBranchConfirmCopy: Sendable, Equatable, Hashable {
 }
 
 public enum ThreadGitActionsLogic {
-    public static let pullUnavailableHint = "Branch is behind upstream. Pull or rebase in a terminal first."
-    public static let readOnlySourceControlReason = "This connection cannot change source control."
+    public static var pullUnavailableHint: String { GitL10n.pullUnavailableHint() }
+    public static var readOnlySourceControlReason: String { GitL10n.readOnlySourceControlReason() }
 
     public static func canCreateChangeRequest(_ status: ThreadGitStatusSnapshot?) -> Bool {
         status?.sourceControlProviderKind != .unknown

@@ -324,6 +324,16 @@ fn extract_artifact_result(value: Option<&Value>) -> Option<(String, Option<Stri
     Some((id, title, version))
 }
 
+/// The kind of the artifact a tool result names.
+pub(super) fn artifact_result_kind(output_json: &str) -> Option<String> {
+    let value = unwrap_result_value(&parse_json_maybe_wrapped(output_json)?, 0)?;
+    value
+        .get("artifact")?
+        .get("kind")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 fn unwrap_result_value(value: &Value, depth: u8) -> Option<Value> {
     if depth > 4 {
         return None;

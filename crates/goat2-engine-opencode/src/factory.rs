@@ -3,6 +3,8 @@
 //! dispatching to a generation as the helper's `apps/engine-helper/src/engines/opencode/index.ts`
 //! `opencodeEngine` did.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -13,15 +15,18 @@ use goat2_contracts::{
     ProviderProbeResult, ProviderSetup, ServerProviderAuthStatus, ServerProviderState,
 };
 use goat2_engine_api::{
-    EngineError, EngineFactory, EngineHandle, LaunchSpec, ProbeOptions, ProbeOutcome,
-    ProbeUsageUpdate, ProviderTarget, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec,
-    TextGenerationRequest,
+    EngineError, EngineFactory, EngineHandle, LaunchSpec, NativeForkSpec, ProbeOptions,
+    ProbeOutcome, ProbeUsageUpdate, ProviderTarget, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate,
+    SessionSpec, TerminalLaunch, TextGenerationRequest, WorkspaceProbeResult,
 };
 use goat2_engine_sdk::attachments::AttachmentResolver;
 use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
 use goat2_engine_sdk::event_redaction::EngineRedaction;
+use goat2_engine_sdk::process::Launch;
 use serde_json::Value;
 
+use crate::account_files;
+use crate::runtime::http::{Http, safe_origin};
 use crate::seam::{
     ExternalServer, ProbeParams, ProbeReport, Settings, StartParams, TextParams, UsageReport,
 };
@@ -33,7 +38,17 @@ use crate::sink::{EventSink, instance_of, iso_now};
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 /// One probe (the helper's `PROBE_TIMEOUT`).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The host waits 20 seconds for a fork that goes back to an earlier turn and 30 for others. What is left of them is for
+/// OpenCode's copy, because only before it is asked can the host safely fork in another way.
+const READY_TIMEOUT: Duration = Duration::from_secs(12);
+const NOT_READY: &str = "OpenCode was not ready in time";
 const SELECT_FAILED: &str = "OpenCode runtime generation could not be selected";
+/// What every OpenCode message id starts with. The turns of GOAT's own sessions are called `<session>:attempt:<uuid>`.
+const MESSAGE_ID: &str = "msg_";
+/// For a terminal on an external server that GOAT has not reached yet.
+const SERVER_UNCHECKED: &str = "GOAT has not reached this OpenCode server yet, so it does not know how to attach a terminal to it. Check the provider in Settings, then try again.";
+/// The address of a server is an argument of its terminal, which other programs of this computer can see.
+const URL_NOT_PLAIN: &str = "The OpenCode server URL holds a user name, a password or a query, which a terminal would show. Use the plain address and the server password setting.";
 
 /// The native OpenCode driver.
 #[derive(Clone, Default)]
@@ -41,6 +56,98 @@ pub struct OpencodeFactory {
     attachments: Option<AttachmentResolver>,
     /// Capabilities of the last successful probe (OpenCode 2 reports its own); None = static v1.
     probed_capabilities: Arc<Mutex<Option<ProviderCapabilities>>>,
+    /// The generation of each external server that answered, by its address.
+    external_generations: Arc<Mutex<BTreeMap<String, Generation>>>,
+}
+
+/// One native fork, for either generation.
+pub(crate) struct ForkParams {
+    /// The session to copy.
+    pub source: String,
+    /// The last message to keep, with everything up to the next user message. None = the whole session.
+    pub last_message: Option<String>,
+    pub cwd: PathBuf,
+    pub launch: Option<select::Cli>,
+    pub external: Option<ExternalServer>,
+    /// When everything before the fork itself has to be done.
+    pub ready_by: tokio::time::Instant,
+}
+
+impl ForkParams {
+    fn new(spec: &NativeForkSpec) -> Result<Self, EngineError> {
+        let is_own = |driver: &EngineDriver, id: &str| {
+            *driver == EngineDriver::Opencode && !id.trim().is_empty()
+        };
+        if !is_own(&spec.source.driver, &spec.source.id) {
+            return Err(nothing_forked("the source is not an OpenCode session"));
+        }
+        let last_message = match &spec.source_turn {
+            Some(turn)
+                if is_own(&turn.driver, &turn.id)
+                    && turn.id.len() > MESSAGE_ID.len()
+                    && turn.id.starts_with(MESSAGE_ID) =>
+            {
+                Some(turn.id.clone())
+            }
+            // A fork of the whole session would show the turns after this one.
+            Some(_) => {
+                return Err(nothing_forked(
+                    "the source turn does not name an OpenCode message",
+                ));
+            }
+            None => None,
+        };
+        Ok(Self {
+            source: spec.source.id.clone(),
+            last_message,
+            cwd: PathBuf::from(&spec.target_engine.cwd),
+            launch: spec.target_instance.launch.clone().map(Into::into),
+            external: external(&spec.target_instance),
+            ready_by: tokio::time::Instant::now() + READY_TIMEOUT,
+        })
+    }
+}
+
+/// Something that comes before the fork itself, as long as there is time for it.
+pub(crate) async fn before_fork<T, E: std::fmt::Display>(
+    ready_by: tokio::time::Instant,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, EngineError> {
+    match tokio::time::timeout_at(ready_by, work).await {
+        Ok(result) => result.map_err(nothing_forked),
+        Err(_) => Err(nothing_forked(NOT_READY)),
+    }
+}
+
+/// The first message that the person took back in this session, which both generations would copy otherwise.
+pub(crate) fn first_undone(source: &Value) -> Result<Option<String>, &'static str> {
+    let Some(undone) = source.get("revert").filter(|undone| undone.is_object()) else {
+        return Ok(None);
+    };
+    let has_part = undone.get("partID").is_some_and(|part| !part.is_null());
+    let message = undone.get("messageID").and_then(Value::as_str);
+    match (message, has_part) {
+        (Some(message), false) => Ok(Some(message.to_owned())),
+        _ => Err("a part of a message was undone, and a fork cannot leave that out"),
+    }
+}
+
+/// An error that lets the host fork in another way, because no native session was made ([EngineFactory::fork]).
+pub(crate) fn nothing_forked(reason: impl std::fmt::Display) -> EngineError {
+    EngineError::Unsupported(format!("fork: {reason}"))
+}
+
+/// An error after which a new session may exist.
+pub(crate) fn outcome_unknown(reason: impl std::fmt::Display) -> EngineError {
+    EngineError::Transport(format!("fork: {reason}"))
+}
+
+/// The id in OpenCode's answer to a fork of `source`.
+pub(crate) fn new_session(answer: &Value, source: &str) -> Result<String, EngineError> {
+    let id = answer.get("id").and_then(Value::as_str);
+    id.filter(|id| !id.trim().is_empty() && *id != source)
+        .map(str::to_owned)
+        .ok_or_else(|| outcome_unknown("OpenCode answered without a new session"))
 }
 
 impl std::fmt::Debug for OpencodeFactory {
@@ -80,12 +187,53 @@ fn sanitize_probe(
 }
 
 /// The configured external server of a target: a trimmed URL, and its password only with it.
-fn external(server_url: Option<&str>, server_password: Option<&str>) -> Option<ExternalServer> {
-    let url = server_url.map(str::trim).filter(|url| !url.is_empty())?;
+pub(crate) fn external(target: &ProviderTarget) -> Option<ExternalServer> {
+    let url = target.server_url.as_deref().map(str::trim);
     Some(ExternalServer {
-        url: url.to_owned(),
-        password: server_password.unwrap_or_default().to_owned(),
+        url: url.filter(|url| !url.is_empty())?.to_owned(),
+        password: target.server_password.clone().unwrap_or_default(),
     })
+}
+
+/// Sign-ins of other providers that GOAT can have been started with. A server that GOAT starts does not get them either
+/// ([crate::runtime::server]). The settings of the account can still set them.
+const OTHER_PROVIDERS: [&str; 8] = [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CURSOR_API_KEY",
+    "CURSOR_AUTH_TOKEN",
+    "MUSE_API_KEY",
+    "META_API_KEY",
+];
+
+/// The environment of a terminal: what GOAT was started with and what `launch` sets, without the names it removes.
+fn terminal_env(
+    launch: &Launch,
+    inherited: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<OsString, OsString> {
+    use goat2_engine_api::process::{
+        env_name_matches, env_prefix_matches, is_host_identity_env_key, is_mcp_auth_env_key,
+    };
+    let is_removed = |name: &OsString| {
+        let name = name.to_string_lossy();
+        let mut names = launch.env_remove.iter().filter_map(|name| name.to_str());
+        let mut prefixes = launch.env_remove_prefixes.iter();
+        names.any(|removed| env_name_matches(&name, removed))
+            || prefixes.any(|prefix| env_prefix_matches(&name, prefix))
+            || is_host_identity_env_key(&name)
+            || is_mcp_auth_env_key(&name)
+    };
+    let is_other = |name: &OsString| {
+        let name = name.to_string_lossy();
+        (OTHER_PROVIDERS.iter()).any(|other| env_name_matches(&name, other))
+    };
+    inherited
+        .filter(|(name, _)| !is_other(name))
+        .chain(launch.env_set.iter().cloned())
+        .filter(|(name, _)| !is_removed(name))
+        .collect()
 }
 
 /// The instance launch with the allowlisted skill env merged under it (helper driver
@@ -240,13 +388,15 @@ impl OpencodeFactory {
             native_subagent_limit: spec.native_subagent_limit,
             skills: spec.skills.clone(),
             instance_id: instance_of(spec).as_str().to_owned(),
-            external: instance.and_then(|target| {
-                external(
-                    target.server_url.as_deref(),
-                    target.server_password.as_deref(),
-                )
-            }),
+            external: instance.and_then(external),
         }
+    }
+
+    /// Keep what an external server is, for a terminal on it.
+    fn remember(&self, server: &ExternalServer, generation: &Generation) {
+        (self.external_generations.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(server.url.clone(), generation.clone());
     }
 
     /// The generation to run: the external server's own answer, else the installed CLI's.
@@ -295,10 +445,7 @@ impl OpencodeFactory {
             target.instance_id.as_str(),
             target.home.as_deref(),
             target.launch.as_ref(),
-            external(
-                target.server_url.as_deref(),
-                target.server_password.as_deref(),
-            ),
+            external(target),
             cwd,
         )
         .await
@@ -316,7 +463,8 @@ impl OpencodeFactory {
             external.as_ref().map(|server| server.password.as_str()),
             home,
         );
-        let is_external = external.is_some();
+        let server = external.clone();
+        let is_external = server.is_some();
         let params = ProbeParams {
             instance_id: instance_id.to_owned(),
             cwd: cwd.map(Path::to_path_buf),
@@ -329,6 +477,10 @@ impl OpencodeFactory {
             Err(_) => return Err(EngineError::Transport("OpenCode probe timed out".into())),
         };
         let mut probe = sanitize_probe(report.probe, &redaction);
+        let found = probe.version.as_deref().and_then(select::classify_cli);
+        if let (Some(server), Some(found)) = (&server, found) {
+            self.remember(server, &found.generation);
+        }
         // Only a successful probe changes what the factory reports (v1 OpenCode driver.ts).
         if matches!(
             probe.status,
@@ -365,10 +517,7 @@ impl OpencodeFactory {
         target: &ProviderTarget,
         request: TextGenerationRequest,
     ) -> Result<Value, EngineError> {
-        let external = external(
-            target.server_url.as_deref(),
-            target.server_password.as_deref(),
-        );
+        let external = external(target);
         let redaction = EngineRedaction::from_server_password(
             external.as_ref().map(|server| server.password.as_str()),
             target.home.as_deref(),
@@ -448,6 +597,9 @@ impl EngineFactory for OpencodeFactory {
         )
         .await
         .map_err(|error| EngineError::StartFailed(error.message(SELECT_FAILED)))?;
+        if let Some(server) = &params.external {
+            self.remember(server, &selected.generation);
+        }
         let permit = match &gate {
             Some(gate) => Some(gate.acquire().await.map_err(|_| refused())?),
             None => None,
@@ -495,14 +647,116 @@ impl EngineFactory for OpencodeFactory {
         })
     }
 
-    /// OpenCode's CLI resume of a session GOAT's server created could not be checked (helper).
+    /// A copy of the session, up to the turn that the host names, made by a server that lives as long as this call (or by the
+    /// configured external one).
+    ///
+    /// The turns of GOAT's own sessions have names that OpenCode does not know, so a fork from one of those is refused before
+    /// anything starts, and the host makes it from its own history.
+    async fn fork(&self, spec: NativeForkSpec) -> Result<EngineRef, EngineError> {
+        let mut params = ForkParams::new(&spec)?;
+        let password = params.external.as_ref().map(|server| &*server.password);
+        let redaction =
+            EngineRedaction::from_server_password(password, spec.target_instance.home.as_deref());
+        let selected = async {
+            let (launch, server) = (&mut params.launch, params.external.as_ref());
+            let selected = Self::generation(launch, Some(&params.cwd), server).await;
+            selected.map_err(|error| error.message(SELECT_FAILED))
+        };
+        let selected = before_fork(params.ready_by, selected)
+            .await
+            .map_err(|error| scrub_error(error, &redaction))?;
+        let forked = match selected.generation {
+            Generation::V2 => crate::v2::fork(params).await,
+            Generation::V1 => crate::v1::fork(params).await,
+        };
+        let id = forked.map_err(|error| scrub_error(error, &redaction))?;
+        Ok(EngineRef {
+            driver: EngineDriver::Opencode,
+            id,
+        })
+    }
+
+    /// OpenCode's own terminal on the session. It keeps the access rules of the last turn, because both generations store
+    /// those with the session. A mode that the person chose after it counts from the next turn on.
+    ///
+    /// The host shows the text of a [EngineError::NotAllowed] to the person, and of no other error.
+    ///
+    /// 1.x attaches to a server with `attach <url>` and 2.x with `--server <url>`, and neither knows the form of the other.
     fn terminal_resume(
         &self,
-        _target: &ProviderTarget,
-        _session: &EngineRef,
+        target: &ProviderTarget,
+        session: &EngineRef,
         _engine: &goat2_contracts::EngineConfig,
-    ) -> Result<goat2_engine_api::TerminalLaunch, EngineError> {
-        Err(EngineError::Unsupported("terminal_resume".into()))
+    ) -> Result<TerminalLaunch, EngineError> {
+        if session.driver != EngineDriver::Opencode || session.id.trim().is_empty() {
+            return Err(EngineError::Unsupported("terminal_resume".into()));
+        }
+        let own = target.launch.clone().unwrap_or_default();
+        let program = own.binary.filter(|binary| !binary.as_os_str().is_empty());
+        let mut launch =
+            Launch::new(program.unwrap_or_else(|| "opencode".into())).without_host_identity();
+        launch.args.extend(own.args.into_iter().map(Into::into));
+        let env = own.env.into_iter();
+        (launch.env_set).extend(env.map(|(name, value)| (name.into(), value.into())));
+        let mut credentials: &[&str] = &[];
+        let server = external(target);
+        if let Some(server) = &server {
+            Http::new(&server.url, Some(&server.password))
+                .map_err(|error| EngineError::NotAllowed(error.to_string()))?;
+            let is_plain = url::Url::parse(&server.url).is_ok_and(|url| {
+                url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            });
+            if !is_plain {
+                return Err(EngineError::NotAllowed(URL_NOT_PLAIN.into()));
+            }
+            let generation = (self.external_generations.lock())
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&server.url)
+                .cloned()
+                .ok_or_else(|| EngineError::NotAllowed(SERVER_UNCHECKED.into()))?;
+            let (attach, names): (&str, &[&str]) = match generation {
+                Generation::V1 => ("attach", &["OPENCODE_SERVER_PASSWORD"]),
+                Generation::V2 => (
+                    "--server",
+                    &["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"],
+                ),
+            };
+            credentials = names;
+            launch.args.extend([attach.into(), (&server.url).into()]);
+            // Those of another server, and proxies, which GOAT does not use for this one either: they would read the password
+            // of an http address.
+            launch.env_remove.extend(
+                [
+                    "OPENCODE_PASSWORD",
+                    "OPENCODE_SERVER_PASSWORD",
+                    "OPENCODE_SERVER_USERNAME",
+                    "HTTP_PROXY",
+                    "http_proxy",
+                    "HTTPS_PROXY",
+                    "https_proxy",
+                    "ALL_PROXY",
+                    "all_proxy",
+                ]
+                .map(Into::into),
+            );
+        }
+        launch
+            .args
+            .extend(["--session".into(), (&session.id).into()]);
+        let mut env = terminal_env(&launch, std::env::vars_os());
+        if let Some(server) = server.filter(|server| !server.password.is_empty()) {
+            let given = credentials.iter().map(|name| name.into());
+            env.extend(given.map(|name| (name, server.password.clone().into())));
+        }
+        Ok(TerminalLaunch {
+            program: launch.program,
+            args: launch.args,
+            env,
+            display_args: vec!["--session".into(), session.id.clone()],
+        })
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -517,14 +771,41 @@ impl EngineFactory for OpencodeFactory {
         goat2_engine_sdk::capabilities::opencode()
     }
 
-    /// Plan mode needs OpenCode 2 (helper factory).
+    /// Both generations have a plan agent. A version that could not be read counts as neither.
     fn supports_plan_mode(&self, probe: &ProviderProbeResult) -> bool {
         probe
             .version
             .as_deref()
             .and_then(|v| v.trim().trim_start_matches('v').split('.').next())
             .and_then(|major| major.parse::<u64>().ok())
-            .is_some_and(|major| major >= 2)
+            .is_some_and(|major| major >= 1)
+    }
+
+    /// Not even for a server that GOAT starts: that goes through [goat2_engine_sdk::process::ChildProcess], which knows no
+    /// fence and starts nothing while one holds agents back. With another answer the host would take the session for a
+    /// fenced one.
+    fn vault_fence_support(
+        &self,
+        _target: &ProviderTarget,
+    ) -> goat2_engine_api::vault_fence::VaultFenceSupport {
+        goat2_engine_api::vault_fence::VaultFenceSupport::Unsupported
+    }
+
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        account_files::account_files(target)
+    }
+
+    fn credential_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
+        account_files::credential_home(target)
+    }
+
+    /// The external server, through which every model of the account is reached. Without the parts of its address that can
+    /// hold a credential.
+    fn model_route(&self, target: &ProviderTarget) -> Option<String> {
+        external(target).map(|server| safe_origin(&server.url))
     }
 
     fn screen_approval_identity(&self) -> bool {
@@ -544,6 +825,41 @@ impl EngineFactory for OpencodeFactory {
         self.probe_instance_with_catalog(target, None)
             .await
             .map(|(outcome, _)| outcome.probe)
+    }
+
+    /// The skills and commands of one folder. An error keeps what the host showed for it before.
+    async fn probe_workspace(
+        &self,
+        target: &ProviderTarget,
+        cwd: &str,
+    ) -> Result<WorkspaceProbeResult, EngineError> {
+        let (outcome, catalog) = self
+            .probe_instance_with_catalog(target, Some(Path::new(cwd)))
+            .await?;
+        // The reason in a failed catalog names the folder.
+        let ProbeCatalogUpdate::Listed(catalog) = catalog else {
+            return Err(EngineError::Transport(
+                "OpenCode could not list the skills and commands of this folder".into(),
+            ));
+        };
+        let skills = catalog.skills.into_iter();
+        let skills = skills.map(|skill| goat2_contracts::ServerProviderSkill {
+            name: skill.name,
+            description: skill.description,
+            path: skill.path,
+            scope: skill.scope,
+            enabled: skill.enabled,
+            display_name: skill.display_name,
+            short_description: skill.short_description,
+            user_invocation_only: skill.user_invocation_only,
+            user_invocable: skill.user_invocable,
+        });
+        Ok(WorkspaceProbeResult {
+            slash_commands: Some(catalog.slash_commands),
+            slash_commands_pending: false,
+            skills: Some(skills.collect()),
+            checked_at: outcome.probe.checked_at,
+        })
     }
 
     async fn probe_instance_full(

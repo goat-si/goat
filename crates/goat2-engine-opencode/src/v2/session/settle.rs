@@ -2,7 +2,7 @@
 //! `apps/engine-helper/src/engines/opencode2/session.ts`). Every function here runs inside one
 //! locked section, as the TS ran them between `await`s.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +12,8 @@ use serde_json::{Map, Value, json};
 
 use super::Inner;
 use super::state::{
-    ChildStatus, Detached, State, SteerOutcome, Turn, WaitingReport, event_session, field, kind,
+    ChildStatus, Detached, NoticeSearch, State, SteerOutcome, Turn, WaitingReport, event_session,
+    field, kind, shell_notice,
 };
 use crate::common::items::{ItemBase, item};
 use crate::v2::events::FinishOutcome;
@@ -20,6 +21,8 @@ use crate::v2::timing::{Signal, bounded};
 
 /// The most child reports that may wait at once (`session.ts:447`).
 const MAX_WAITING_REPORTS: usize = 128;
+/// Messages per page of a search for a lost shell notice.
+const NOTICE_PAGE: u32 = 100;
 
 impl ChildStatus {
     pub(super) fn name(self) -> &'static str {
@@ -522,12 +525,14 @@ impl Inner {
                 .filter(|(id, child)| child.child_id == child_id && st.waiting(id).is_none())
                 .map(|(id, _)| (true, id.clone()))
                 .collect();
+            let early_ends = &st.early_ends;
             if let Some(turn) = &st.active {
                 running.extend(
                     turn.tools
                         .iter()
-                        .filter(|(_, tool)| {
-                            tool.child_id.as_deref() == Some(child_id) && tool.background
+                        .filter(|(id, tool)| {
+                            tool.child_id.as_deref() == Some(child_id)
+                                && (tool.background || early_ends.contains_key(id))
                         })
                         .map(|(id, _)| (false, id.clone())),
                 );
@@ -546,6 +551,55 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// Look for the notices of the shells the live stream can no longer settle
+    /// ([State::shell_in_doubt]), one check at a time. The host asks again while one is left, so a
+    /// failed read is only a later answer.
+    pub(super) fn check_shells(self: &Arc<Self>, st: &mut State) {
+        let mut sessions: HashMap<String, (Vec<String>, NoticeSearch)> = HashMap::new();
+        for shell in st.shells.iter().filter(|shell| st.shell_in_doubt(shell)) {
+            let (ids, search) = sessions.entry(shell.session.clone()).or_default();
+            ids.push(shell.id.clone());
+            search.calls.insert(shell.message.clone());
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if sessions.is_empty() || st.checking_shells || st.closed {
+            return;
+        }
+        st.checking_shells = true;
+        let generation = st.stream_generation;
+        let inner = self.clone();
+        runtime.spawn(async move {
+            for (session, (ids, mut search)) in sessions {
+                let complete = inner.find_notices(&session, &mut search).await;
+                inner
+                    .st()
+                    .settle_shells(&ids, &search.ended, complete, generation);
+            }
+            inner.st().checking_shells = false;
+        });
+    }
+
+    /// Search `session` for shell notices: the inbox first, since a notice moves from there into the
+    /// history. True when nothing since the shells' calls was left out.
+    async fn find_notices(&self, session: &str, search: &mut NoticeSearch) -> bool {
+        let bound = Duration::from_secs(5);
+        let Ok(inbox) = self.call(bound, self.api.inbox_list(session)).await else {
+            return false;
+        };
+        let waiting = inbox.as_array().into_iter().flatten();
+        let notices = waiting.filter_map(|entry| shell_notice(&entry["payload"]["metadata"]));
+        search.ended.extend(notices.map(str::to_owned));
+        walk_notices(search, |cursor| async move {
+            let read = self
+                .api
+                .message_list(session, NOTICE_PAGE, cursor.as_deref());
+            self.call(bound, read).await.ok()
+        })
+        .await
     }
 
     /// `session.ts:337-346` `offerWake`: offer a held execution as a continuation; deferred offers
@@ -575,6 +629,41 @@ impl Inner {
             }
         });
     }
+}
+
+/// Take the pages `read` gives, newest first, until `search` has passed every call or the history
+/// ends (an empty page: the cursor names the last message of a page). False when that is unknown: a
+/// page could not be read, or the history does not advance.
+pub(super) async fn walk_notices<F>(
+    search: &mut NoticeSearch,
+    mut read: impl FnMut(Option<String>) -> F,
+) -> bool
+where
+    F: Future<Output = Option<Value>>,
+{
+    let mut cursor: Option<String> = None;
+    loop {
+        let Some(page) = read(cursor.clone()).await else {
+            return false;
+        };
+        let Some(messages) = page["data"].as_array() else {
+            return false;
+        };
+        let next = next_page(&page);
+        if search.take(messages) || next.is_none() || messages.is_empty() {
+            return true;
+        }
+        if next == cursor {
+            return false;
+        }
+        cursor = next;
+    }
+}
+
+/// The cursor of the page after `page`.
+pub(super) fn next_page(page: &Value) -> Option<String> {
+    let next = page["cursor"]["next"].as_str()?;
+    (!next.is_empty()).then(|| next.to_owned())
 }
 
 /// `this.detached.set(id, child)` (a Map keeps an existing key's position).

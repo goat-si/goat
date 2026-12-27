@@ -266,7 +266,8 @@ extension LiveGoatCoreClientFeedProjection {
 
         if ["cancel", "cancelled", "canceled", "withdrawn", "expired", "dropped", "declined", "stopped"].contains(outcome) {
             let isDeclined = outcome == "declined"
-            let detail = outcome == "expired" ? "Expired" : (isDeclined ? "Declined" : "Dismissed")
+            let detail = outcome == "expired" ? GoatL10n.sourceText("Expired")
+                : isDeclined ? GoatL10n.sourceText("Declined") : GoatL10n.sourceText("Dismissed")
             return ThreadFeedActivity(
                 id: activityID,
                 createdAt: createdAt,
@@ -303,7 +304,7 @@ extension LiveGoatCoreClientFeedProjection {
                 action: .other,
                 label: only.question.feedTrimmedNonEmpty ?? opened?.summary.feedTrimmedNonEmpty ?? hostTitle ?? "",
                 detail: nil,
-                questionAnswer: formatted ?? "Answered"
+                questionAnswer: formatted ?? GoatL10n.sourceText("Answered")
             )
         }
 
@@ -337,7 +338,7 @@ extension LiveGoatCoreClientFeedProjection {
                 fallbackAnswers.append(formatted)
             }
         }
-        let chosen = fallbackAnswers.isEmpty ? (textFallback ?? "Answered") : fallbackAnswers.joined(separator: " · ")
+        let chosen = fallbackAnswers.isEmpty ? (textFallback ?? GoatL10n.sourceText("Answered")) : fallbackAnswers.joined(separator: " · ")
         return ThreadFeedActivity(
             id: activityID,
             createdAt: createdAt,
@@ -372,7 +373,7 @@ extension LiveGoatCoreClientFeedProjection {
 
         let outcome = resolved?.outcome.feedTrimmedNonEmpty ?? itemStatus
         let lifecycle: ThreadFeedLifecycle
-        let outcomeLabel: String
+        let outcomeLabel: GoatL10nSourceText
         let indicatesFailure: Bool
         switch outcome {
         case "accept", "approved", "completed":
@@ -405,7 +406,7 @@ extension LiveGoatCoreClientFeedProjection {
             indicatesFailure = true
         default:
             lifecycle = .completed
-            outcomeLabel = outcome.isEmpty ? "Resolved" : outcome.capitalized
+            outcomeLabel = outcome.isEmpty ? "Resolved" : GoatL10nSourceText(stringLiteral: outcome.capitalized)
             indicatesFailure = false
         }
 
@@ -417,11 +418,11 @@ extension LiveGoatCoreClientFeedProjection {
             ?? (item?["reason"] as? String)?.feedTrimmedNonEmpty
             ?? (item?["prompt"] as? String)?.feedTrimmedNonEmpty
         let feedback = (resolved?.rawEntry["text"] as? String)?.feedTrimmedNonEmpty
-        var detailParts: [String] = [outcomeLabel]
+        var detailParts: [String] = [GoatL10n.sourceText(outcomeLabel)]
         if let contextText, contextText != label {
             detailParts.append(contextText)
         }
-        if let feedback, feedback != outcomeLabel {
+        if let feedback, feedback != outcomeLabel.text {
             detailParts.append(feedback)
         }
         return ThreadFeedActivity(

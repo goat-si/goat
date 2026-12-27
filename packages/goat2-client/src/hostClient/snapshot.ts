@@ -96,20 +96,20 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (writes.length > 0) this.threadChunks = this.threadChunks.applyBatch(writes);
   }
   protected writeCard(id: string, card: ThreadCard | null) {
-    const write = stageCardWrite(this.cardDraft, this.snapshot.state.cards, this.cardsShared, id, card);
+    // Always copy on the first write of a new cardDraft batch: getSnapshot() no longer flushes cardDraft, so mutating
+    // snapshot.state.cards in place before rAF would silently corrupt cardRevisions and incremental card indexes.
+    const write = stageCardWrite(this.cardDraft, this.snapshot.state.cards, true, id, card);
     if (!write) return;
     this.cardDraft = write.draft;
     // The thread ended and then immediately became active again inside the same card batch:
     // clear the ended run's stale transient state now before any new run frames arrive.
     if (write.reopened) this.clearThreadTransientNow(id, write.reopened);
-    // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
-    // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
+    // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); watchCards
+    // flushes any pending cardDraft right before invoking its callback. The publish below then does not wake them again.
     markCardWatchers(this.cardClock, id, this.clock);
     if (this.cardPublishTimer !== null) return;
     const hidden = this.platform.documentHidden();
     this.cardPublishTimer = this.platform.timers.setTimeout(() => this.publishCards(), hidden ? CARD_PUBLISH_HIDDEN_MS : CARD_PUBLISH_MS);
-    // In an animation frame the listeners hear the cards in that same frame (not one frame later).
-    if (this.platform.hasAnimationFrames()) this.cardPublishFrame = this.platform.requestAnimationFrame(() => { this.publishCards(); this.notifyNow(); });
   }
   protected publishCards() {
     if (this.cardPublishTimer !== null) { this.platform.timers.clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
@@ -139,7 +139,6 @@ export abstract class HostClientSnapshot extends HostClientState {
   }
 
   getSnapshot = () => {
-    if (this.cardDraft) this.publishCards();
     this.flushStreamDrafts();
     this.cardsShared = true;
     return this.snapshot;
@@ -190,7 +189,15 @@ export abstract class HostClientSnapshot extends HostClientState {
    * intervalMs (one timer), each with what changed since the last wake, so a reader can look at those cards only. Thread
    * lines (a streamed answer) never wake it unless the host also changed the thread's card. */
   watchCards = (cb: (changes: CardChanges) => void, opts: { intervalMs?: number } = {}) =>
-    addCardWatcher(this.cardClock, cb, opts.intervalMs ?? CARD_WATCH_INTERVAL_MS, this.clock);
+    addCardWatcher(
+      this.cardClock,
+      (changes) => {
+        if (this.cardDraft) this.publishCards();
+        cb(changes);
+      },
+      opts.intervalMs ?? CARD_WATCH_INTERVAL_MS,
+      this.clock,
+    );
 
   protected set(patch: Partial<HostSnapshot>) {
     const before = this.snapshot;
@@ -232,6 +239,9 @@ export abstract class HostClientSnapshot extends HostClientState {
 
     const globalChanged =
       before.connection !== after.connection ||
+      before.everConnected !== after.everConnected ||
+      before.disconnectCount !== after.disconnectCount ||
+      before.intentionallyClosed !== after.intentionallyClosed ||
       before.fromCache !== after.fromCache ||
       before.accessRefused !== after.accessRefused;
 
@@ -258,6 +268,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (
       this.cardsListeners.size > 0 &&
       (globalChanged ||
+        before.computerUseState !== after.computerUseState ||
         prevCardsPublishVersion !== this.cardsPublishVersion ||
         before.state.cards !== after.state.cards ||
         before.state.bots !== after.state.bots ||

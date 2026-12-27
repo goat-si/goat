@@ -48,10 +48,10 @@ function builtModule(platform: "ios" | "android", abis: ReadonlyArray<string> = 
     write(moduleDir, "ios/Vendor/GoatClientCore.swift", "// swift bindings\n");
     write(moduleDir, XCFRAMEWORK + "Info.plist", "<plist/>\n");
     for (const slice of ["ios-arm64", "ios-arm64-simulator"]) {
-      const framework = XCFRAMEWORK + slice + "/GoatClientCoreFFI.framework/";
-      write(moduleDir, framework + "GoatClientCoreFFI", "!<arch>\n" + slice);
-      write(moduleDir, framework + "Headers/GoatClientCoreFFI.h", "// header\n");
-      write(moduleDir, framework + "Modules/module.modulemap", "framework module GoatClientCoreFFI {}\n");
+      const headers = XCFRAMEWORK + slice + "/Headers/GoatClientCoreFFI/";
+      write(moduleDir, XCFRAMEWORK + slice + "/libGoatClientCoreFFI.a", "!<arch>\n" + slice);
+      write(moduleDir, headers + "GoatClientCoreFFI.h", "// header\n");
+      write(moduleDir, headers + "module.modulemap", "module GoatClientCoreFFI {}\n");
     }
   } else {
     write(moduleDir, "android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt", "// kotlin bindings\n");
@@ -133,14 +133,14 @@ describe("goat-pen-rs link state", () => {
     write(moduleDir, "ios/Vendor/GoatClientCore.swift", "// other bindings\n");
     assert.deepEqual(state().problems, ["changed since the build: ios/Vendor/GoatClientCore.swift"]);
     write(moduleDir, "ios/Vendor/GoatClientCore.swift", "// swift bindings\n");
-    write(moduleDir, XCFRAMEWORK + "ios-arm64/GoatClientCoreFFI.framework/GoatClientCoreFFI", "!<arch>\nother");
-    assert.deepEqual(state().problems, ["changed since the build: " + XCFRAMEWORK + "ios-arm64/GoatClientCoreFFI.framework/GoatClientCoreFFI"]);
-    write(moduleDir, XCFRAMEWORK + "ios-arm64/GoatClientCoreFFI.framework/GoatClientCoreFFI", "!<arch>\nios-arm64");
+    write(moduleDir, XCFRAMEWORK + "ios-arm64/libGoatClientCoreFFI.a", "!<arch>\nother");
+    assert.deepEqual(state().problems, ["changed since the build: " + XCFRAMEWORK + "ios-arm64/libGoatClientCoreFFI.a"]);
+    write(moduleDir, XCFRAMEWORK + "ios-arm64/libGoatClientCoreFFI.a", "!<arch>\nios-arm64");
     assert.equal(state().ready, true);
 
     NodeFS.rmSync(NodePath.join(moduleDir, XCFRAMEWORK + "ios-arm64-simulator"), { recursive: true });
     assert.deepEqual(state().problems, [
-      "missing 3 linked files (" + XCFRAMEWORK + "ios-arm64-simulator/GoatClientCoreFFI.framework/GoatClientCoreFFI, ...)",
+      "missing 3 linked files (" + XCFRAMEWORK + "ios-arm64-simulator/libGoatClientCoreFFI.a, ...)",
     ]);
   });
 

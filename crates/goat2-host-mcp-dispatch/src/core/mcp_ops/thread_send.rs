@@ -720,6 +720,7 @@ impl McpSurface {
             mode: crate::core::actor::agent_send_mode(args.mode),
             client_request_id,
             model_override: None,
+            quoted_message: None,
         };
         // Every sender carries a ceiling the target actor checks under its own lock: a thread its
         // own runtime mode, an outside client its token's (none for a read-only token).

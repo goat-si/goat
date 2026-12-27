@@ -116,13 +116,50 @@ jobs:
       windows_route: ${{ steps.legs.outputs.windows_route }}
       desktop_other_legs: ${{ steps.legs.outputs.desktop_other_legs }}
       host_xbuild_legs: ${{ steps.legs.outputs.host_xbuild_legs }}
+      promoted_web_dist: ${{ steps.reuse.outputs.web_dist_reusable }}
+      promoted_web_dist_asset: ${{ steps.reuse.outputs.web_dist_asset }}
+      promoted_web_dist_sha256: ${{ steps.reuse.outputs.web_dist_sha256 }}
     steps:
       # The workflow's own commit, for the preflight script. The commit to build may be an older one.
       - name: Checkout the release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            scripts/release
+            scripts/goat2-release.ts
+            apps/desktop/resources/release-public-key.pem
+            crates/goat2-host-service/src/update
           persist-credentials: false
+
+      - name: Setup Node.js for trusted release verifiers
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Select trusted release verification keys
+        id: keys
+        shell: bash
+        env:
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            trusted="$RUNNER_TEMP/trusted-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$trusted"
+          else
+            trusted="apps/desktop/resources/release-public-key.pem"
+          fi
+          [ -f "$trusted" ] || { echo "::error::no trusted Ed25519 release public key"; exit 1; }
+          mldsa="crates/goat2-host-service/src/update/release-mldsa65-public-key.pem"
+          {
+            echo "trusted_public_key_file=$trusted"
+            if [ -f "$mldsa" ]; then
+              echo "trusted_mldsa65_public_key_file=$mldsa"
+              echo "require_mldsa65=true"
+            else
+              echo "require_mldsa65=false"
+            fi
+          } >> "$GITHUB_OUTPUT"
 
       # Every wrong input at once, in seconds. The next step checks them again with CI, promotion and soak.
       - name: Release input preflight
@@ -144,6 +181,30 @@ jobs:
           GOAT2_RELEASES_PUBLISH: ${{ vars.GOAT2_RELEASES_PUBLISH }}
         run: bash scripts/release/release-input-preflight.sh
 
+      - name: Resolve explicit promoted Nightly commit from signed metadata
+        id: promoted
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && inputs.nightly_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          TRUSTED_PUBLIC_KEY_FILE: ${{ steps.keys.outputs.trusted_public_key_file }}
+          TRUSTED_MLDSA65_PUBLIC_KEY_FILE: ${{ steps.keys.outputs.trusted_mldsa65_public_key_file }}
+          REQUIRE_MLDSA65: ${{ steps.keys.outputs.require_mldsa65 }}
+        run: |
+          set -euo pipefail
+          verify_args=(scripts/release/verify-nightly-release.ts \
+            --repo goat-si/goat2-releases \
+            --tag "$INPUT_NIGHTLY_TAG" \
+            --trusted-public-key-file "$TRUSTED_PUBLIC_KEY_FILE" \
+            --resolve-only --json)
+          if [ "$REQUIRE_MLDSA65" = "true" ]; then
+            verify_args+=(--trusted-mldsa65-public-key-file "$TRUSTED_MLDSA65_PUBLIC_KEY_FILE" --require-mldsa65)
+          fi
+          node "${verify_args[@]}" > "$RUNNER_TEMP/promoted-nightly-metadata.json"
+          sha="$(jq -er '.commit | select(type == "string" and test("^[0-9a-f]{40}$"))' "$RUNNER_TEMP/promoted-nightly-metadata.json")"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
       - name: Validate release trigger and metadata
         id: resolve
         shell: bash
@@ -160,6 +221,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          EXPLICIT_PROMOTED_SHA: ${{ steps.promoted.outputs.sha }}
         run: |
           set -euo pipefail
 
@@ -271,6 +333,8 @@ jobs:
                 exit 1
               fi
               sha="$(gh api "repos/goat-si/goat/commits/$INPUT_SHA" --jq .sha)"
+            elif [ "$channel" = "stable" ] && [ -n "${EXPLICIT_PROMOTED_SHA:-}" ]; then
+              sha="$EXPLICIT_PROMOTED_SHA"
             else
               sha="$(gh api "repos/goat-si/goat/commits/goat2" --jq .sha)"
             fi
@@ -490,6 +554,54 @@ jobs:
             echo "feed_channel=$feed_channel"
             echo "promoted_nightly_tag=$promoted_nightly_tag"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Verify promoted Nightly and prepare channel-safe artifacts
+        id: reuse
+        if: steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.promoted_nightly_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTED_NIGHTLY_TAG: ${{ steps.resolve.outputs.promoted_nightly_tag }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+          TRUSTED_PUBLIC_KEY_FILE: ${{ steps.keys.outputs.trusted_public_key_file }}
+          TRUSTED_MLDSA65_PUBLIC_KEY_FILE: ${{ steps.keys.outputs.trusted_mldsa65_public_key_file }}
+          REQUIRE_MLDSA65: ${{ steps.keys.outputs.require_mldsa65 }}
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/promoted-nightly-channel-safe"
+          result="$RUNNER_TEMP/promoted-nightly-full.json"
+          verify_args=(scripts/release/verify-nightly-release.ts \
+            --repo goat-si/goat2-releases \
+            --tag "$PROMOTED_NIGHTLY_TAG" \
+            --trusted-public-key-file "$TRUSTED_PUBLIC_KEY_FILE" \
+            --expected-sha "$SHA" \
+            --out-dir "$out_dir" --json)
+          if [ "$REQUIRE_MLDSA65" = "true" ]; then
+            verify_args+=(--trusted-mldsa65-public-key-file "$TRUSTED_MLDSA65_PUBLIC_KEY_FILE" --require-mldsa65)
+          fi
+          node "${verify_args[@]}" > "$result"
+          web_asset="$(jq -er 'if .webDistAssetName == null then "" elif (.webDistAssetName | type) == "string" then .webDistAssetName else error("invalid webDistAssetName") end' "$result")"
+          full_sha="$(jq -er '.commit | select(type == "string" and test("^[0-9a-f]{40}$"))' "$result")"
+          [ "$full_sha" = "$SHA" ] || { echo "::error::verified Nightly commit does not match prepared SHA"; exit 1; }
+          if [ -n "$web_asset" ] && [ -f "$out_dir/$web_asset" ]; then
+            {
+              echo "web_dist_reusable=true"
+              echo "web_dist_asset=$web_asset"
+              echo "web_dist_sha256=$(jq -er '.webDistSha256 | select(type == "string" and test("^[0-9a-f]{64}$"))' "$result")"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "web_dist_reusable=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Promoted Nightly has no signed channel-safe web-dist asset. Stable will rebuild the web bundle."
+          fi
+
+      - name: Upload verified promoted Nightly channel-safe artifacts
+        if: steps.reuse.outputs.web_dist_reusable == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promoted-nightly-channel-safe
+          path: ${{ runner.temp }}/promoted-nightly-channel-safe/*
+          retention-days: 3
+          if-no-files-found: error
 
       # R4-PQ-1: stable hosts refuse any update without the ML-DSA-65 SHA256SUMS signature, which is made only when the
       # release commit carries the ML-DSA-65 public key its binaries compile in. Stop here, before any build.
@@ -1122,7 +1234,7 @@ jobs:
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
               --target "${RUST_TARGET}.2.28" "${packages[@]}"
           else
-            env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
+            env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build ${xwin_args[@]+"${xwin_args[@]}"} --release --locked \
               --timings --target "$RUST_TARGET" "${packages[@]}"
           fi
           # The Rust Pen 2 node (Phase 4a-2) goes with the part that carries goat2 (aux, or all), stamped with the release
@@ -1133,7 +1245,7 @@ jobs:
                 --out "target/$RUST_TARGET/release/goat2-pen-rust"
             else
               env "${cc_env[@]}" bash scripts/release/build-pen-rust.sh --builder xwin --target "$RUST_TARGET" --version "$VERSION" \
-                --out "target/$RUST_TARGET/release/goat2-pen-rust.exe" -- "${xwin_args[@]}"
+                --out "target/$RUST_TARGET/release/goat2-pen-rust.exe" -- ${xwin_args[@]+"${xwin_args[@]}"}
             fi
           fi
 
@@ -1252,6 +1364,9 @@ jobs:
       # The cross-build parts of this leg (host_xbuild matrix part): one job each, all waited for and unpacked.
       XBUILD_PARTS: ${{ matrix.xbuild_parts }}
       XBUILD_NATIVE_HINT: set LIDGE_RUNNERS=off to build this leg natively
+      REUSE_WEB_DIST: ${{ needs.prepare.outputs.promoted_web_dist }}
+      WEB_DIST_ASSET: ${{ needs.prepare.outputs.promoted_web_dist_asset }}
+      WEB_DIST_SHA256: ${{ needs.prepare.outputs.promoted_web_dist_sha256 }}
     defaults:
       run:
         shell: bash
@@ -1322,6 +1437,13 @@ jobs:
         with:
           name: third-party-notices
           path: build
+
+      - name: Download verified promoted Nightly channel-safe artifacts
+        if: env.REUSE_WEB_DIST == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: promoted-nightly-channel-safe
+          path: ${{ runner.temp }}/promoted-nightly-channel-safe
 
       - name: Setup Rust 1.95
         if: env.HOST_PREBUILT != 'true'
@@ -1467,7 +1589,15 @@ jobs:
       - name: Build web, desktop, and stage helpers
         run: |
           set -euo pipefail
-          pnpm --filter @goat2/web build --base=./
+          if [ "$REUSE_WEB_DIST" = "true" ]; then
+            rm -rf apps/web/dist
+            node scripts/release/extract-web-dist.ts \
+              --archive "$RUNNER_TEMP/promoted-nightly-channel-safe/$WEB_DIST_ASSET" \
+              --output-dir apps/web --sha256 "$WEB_DIST_SHA256"
+            echo "Reused verified channel-safe web dist from the promoted Nightly"
+          else
+            pnpm --filter @goat2/web build --base=./
+          fi
           pnpm --filter @goat2/desktop build
           # Hoisted (link-free) on every platform: the server core archive ships these trees and
           # install-goat2-server.sh refuses links.
@@ -1774,6 +1904,24 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      - name: Bundle channel-safe web dist for the published release
+        if: matrix.key == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/goat2-web-dist-$SHORT_SHA.tar.gz"
+          tar -czf "$archive" -C apps/web dist
+          printf '%s\n' "$archive" > "$RUNNER_TEMP/goat2-web-dist-path"
+
+      - name: Upload channel-safe web dist
+        if: matrix.key == 'linux-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: channel-safe-web-dist
+          path: ${{ runner.temp }}/goat2-web-dist-*.tar.gz
+          retention-days: 3
+          if-no-files-found: error
+
   # With SignPath on (prepare's windows_route), the Windows legs are built and signed by goat2-windows-release.yml in a
   # workflow run of their own: SignPath Foundation signs only when every job of the run that submits the request ran on
   # a GitHub-hosted runner (docs.signpath.io/trusted-build-systems/github), and this run has self-hosted jobs. This job
@@ -1805,6 +1953,7 @@ jobs:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       PARENT_RUN_ID: ${{ github.run_id }}
       REQUEST_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
     defaults:
       run:
         shell: bash
@@ -1836,8 +1985,23 @@ jobs:
           fi
           GOAT2_TIP_SHA="$goat2_tip" node scripts/release/windows-handoff.ts dispatch-ref
 
+      - name: Choose the Windows run's promoted Nightly input
+        id: windows_input
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "stable" ] && [ -n "$PROMOTED_NIGHTLY_TAG" ] \
+            && grep -Eq '^[[:space:]]+nightly_tag:' .github/workflows/goat2-windows-release.yml; then
+            echo "nightly_tag=$PROMOTED_NIGHTLY_TAG" >> "$GITHUB_OUTPUT"
+          fi
+
       # What this run asks the Windows run to build; the Windows run refuses to sign unless its inputs match this record.
       - name: Record the Windows signing request
+        env:
+          PROMOTED_NIGHTLY_TAG: ${{ steps.windows_input.outputs.nightly_tag }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/request"
@@ -1856,12 +2020,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DISPATCH_REF: ${{ steps.ref.outputs.ref }}
+          PROMOTED_NIGHTLY_TAG: ${{ steps.windows_input.outputs.nightly_tag }}
         run: |
           set -euo pipefail
           since="$(date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)"
           jq -n --arg ref "$DISPATCH_REF" --arg sha "$SHA" --arg tag "$TAG" --arg version "$VERSION" --arg channel "$CHANNEL" \
-            --arg dry_run "$DRY_RUN" --arg parent "$PARENT_RUN_ID" --arg request "$REQUEST_ID" \
-            '{ref: $ref, return_run_details: true, inputs: {sha: $sha, tag: $tag, version: $version, channel: $channel, dry_run: $dry_run, parent_run_id: $parent, request_id: $request}}' \
+            --arg dry_run "$DRY_RUN" --arg parent "$PARENT_RUN_ID" --arg request "$REQUEST_ID" --arg nightly_tag "${PROMOTED_NIGHTLY_TAG:-}" \
+            '{ref: $ref, return_run_details: true, inputs: {sha: $sha, tag: $tag, version: $version, channel: $channel, dry_run: $dry_run, parent_run_id: $parent, request_id: $request}} | if $nightly_tag == "" then . else .inputs.nightly_tag = $nightly_tag end' \
             > "$RUNNER_TEMP/dispatch.json"
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/goat2-windows-release.yml/dispatches" \
             --input "$RUNNER_TEMP/dispatch.json" > "$RUNNER_TEMP/dispatch-response.json"
@@ -2193,6 +2358,7 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
+      WEB_DIST_ASSET: ${{ format('goat2-web-dist-{0}.tar.gz', needs.prepare.outputs.short_sha) }}
     steps:
       - name: Checkout tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2280,6 +2446,20 @@ jobs:
           if [ -f build/THIRD-PARTY-NOTICES.txt ]; then
             cp build/THIRD-PARTY-NOTICES.txt release/
           fi
+
+      - name: Download channel-safe web dist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: channel-safe-web-dist
+          path: channel-safe-web-dist
+
+      - name: Copy channel-safe web dist into the signed release bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="channel-safe-web-dist/$WEB_DIST_ASSET"
+          [ -f "$archive" ] || { echo "::error::channel-safe web dist artifact $WEB_DIST_ASSET is missing"; exit 1; }
+          cp "$archive" release/
 
       # Verified files of the newest earlier releases of this channel, to build delta patches from
       # (scripts/release/release-deltas.ts). This step has no signing key. The repository variable DELTA_PRIOR_RELEASES sets

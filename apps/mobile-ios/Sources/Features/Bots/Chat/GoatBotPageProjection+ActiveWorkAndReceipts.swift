@@ -43,7 +43,7 @@ extension GoatBotPageProjection {
                   !suppressedInputIDs.contains(entry.id),
                   existingIDs.insert(entry.id).inserted else { continue }
             let text = editedTextByInputID[entry.id] ?? entry.text
-            rows.append(GoatBotChatRow(
+            var row = GoatBotChatRow(
                 id: entry.id,
                 kind: .user,
                 text: text,
@@ -51,7 +51,9 @@ extension GoatBotPageProjection {
                 isStreaming: false,
                 delivery: .queued,
                 attachments: entry.attachments
-            ))
+            )
+            row.hostMessageID = entry.id
+            rows.append(row)
         }
     }
 

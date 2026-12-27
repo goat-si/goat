@@ -1,3 +1,4 @@
+import { shownQuotaWindows } from "@goat2/client/antigravity-quota";
 import type { ProviderWireUsage, UsageWindowKind } from "@goat2/contracts-rs";
 
 export type UsageSelection = {
@@ -16,7 +17,7 @@ const validTime = (value: string | undefined): string | null =>
   typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
 
 /** Select a single reported window; several pools have no defined effective relationship. */
-export function selectUsage(usage: ProviderWireUsage | null | undefined, modelId: string, now = Date.now()): UsageSelection {
+export function selectUsage(usage: ProviderWireUsage | null | undefined, modelId: string, now = Date.now(), driver?: string): UsageSelection {
   const checkedAt = validTime(usage?.checkedAt);
   const empty: UsageSelection = { state: "unknown", stale: usage?.status === "stale", checkedAt, label: null, kind: null, remainingPercent: null, low: false, exhausted: null, resetsAt: null };
   if (!usage) return empty;
@@ -30,7 +31,7 @@ export function selectUsage(usage: ProviderWireUsage | null | undefined, modelId
       (w.exhausted !== undefined && typeof w.exhausted !== "boolean") || ids.has(w.id)) return empty;
     ids.add(w.id);
   }
-  const applicable = usage.windows.filter((w) => w.modelIds === undefined || w.modelIds.includes(modelId));
+  const applicable = shownQuotaWindows(driver, usage.windows).filter((w) => w.modelIds === undefined || w.modelIds.includes(modelId));
   if (applicable.length !== 1) return empty;
   const w = applicable[0];
   if (!w || !Number.isFinite(w.usedPercent) || w.usedPercent < 0 || w.usedPercent > 100) return empty;

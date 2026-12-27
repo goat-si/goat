@@ -21,6 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::admin_entry::{self, Removed};
 use super::git::{Git, GitOptions, complete};
 use super::handles::OpenHandles;
 use super::snapshot::{CaptureInput, Captured, SnapshotStore, verify};
@@ -426,17 +427,27 @@ async fn forget_entry(_git: &Git, prepared: &Prepared) -> Result<(), String> {
                     .into(),
             );
         }
-        let gitdir = std::fs::read_to_string(prepared.admin_dir.join("gitdir"))
-            .map_err(|e| format!("could not read git's entry for the worktree: {e}"))?;
-        let named = Path::new(gitdir.trim());
-        if named
-            .parent()
-            .is_none_or(|p| !super::directory::same_real_path(p, &prepared.real_path))
-        {
-            return Err("git's entry for the worktree names another folder, so it was left".into());
+        let (Some(entries), Some(name)) =
+            (prepared.admin_dir.parent(), prepared.admin_dir.file_name())
+        else {
+            return Err("git's entry for the worktree has no name, so it was left".into());
+        };
+        let removed = admin_entry::remove(entries, name, |gitdir| {
+            let folder = Path::new(gitdir).parent();
+            folder.is_some_and(|p| super::directory::same_real_path(p, &prepared.real_path))
+        });
+        match removed {
+            Ok(Removed::Yes) => Ok(()),
+            Ok(Removed::Locked) => {
+                Err("git's entry for the worktree was locked meanwhile, so it was left".into())
+            }
+            Ok(Removed::Other) => {
+                Err("git's entry for the worktree names another folder, so it was left".into())
+            }
+            Err(e) => Err(format!(
+                "could not remove git's entry for the worktree: {e}"
+            )),
         }
-        std::fs::remove_dir_all(&prepared.admin_dir)
-            .map_err(|e| format!("could not remove git's entry for the worktree: {e}"))
     })
     .await
     .map_err(|e| format!("could not join git entry removal: {e}"))?

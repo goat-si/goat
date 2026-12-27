@@ -14,6 +14,7 @@ import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustRemoteCommandGateFlags
 import si.goat.mobile.core.ffi.Wave2DirectCorePlatformUniFfi
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.features.devtools.CoreValueResult
 
 /**
@@ -69,6 +70,8 @@ internal class LiveGoatCoreClientRpc(
             CoreValueResult.Success(change.resultJson ?: "{}")
         } else {
             val code = change.effectiveErrorCode
+            // The person reads plain words; the method and code stay here and on the result.
+            GoatCoreLog.w("rpc ${change.method} failed (code=${code ?: "none"}, hostMessage=${!change.errorMessage.isNullOrBlank()})")
             CoreValueResult.Failure(formatUserFacingHostRejection(change.method, code, change.errorMessage), errorCode = code)
         }
         val waiter = synchronized(lock) {
@@ -182,10 +185,12 @@ internal class LiveGoatCoreClientRpc(
                 clientRequestId = clientRequestId, timeoutMs = timeoutMs, sendViaPen = true, nowMs = clockMs(),
             )
         } catch (error: Throwable) {
+            // Only the class: the message of a native error can quote the request.
+            GoatCoreLog.w("rpc $canonicalMethod could not be sent (" + error::class.java.name + ")")
             return null to CoreValueResult.Failure(formatUserFacingRpcTransportError(error, canonicalMethod), isUnavailable = true)
         }
         val reqId = outbound.requestId?.takeIf { it.isNotBlank() }
-            ?: return null to CoreValueResult.Failure("The host request could not be confirmed.", isUnavailable = true)
+            ?: return null to CoreValueResult.Failure(notConfirmed(canonicalMethod), isUnavailable = true)
         return reqId to null
     }
 
@@ -209,8 +214,9 @@ internal class LiveGoatCoreClientRpc(
             // The native client drops an answer that comes after its own limit, so it gets the longest one.
             val (reqId, sendErr) = sendBridgeRequest(attached, canonicalMethod, params, clientRequestId, maxOf(timeoutMs, patience?.maxMs ?: 0L))
             if (sendErr != null || reqId == null) {
-                finishFlight(flight, sendErr ?: CoreValueResult.Failure("The host request could not be confirmed.", isUnavailable = true))
-                return sendErr ?: CoreValueResult.Failure("The host request could not be confirmed.", isUnavailable = true)
+                val failure = sendErr ?: CoreValueResult.Failure(notConfirmed(canonicalMethod), isUnavailable = true)
+                finishFlight(flight, failure)
+                return failure
             }
             val early = synchronized(lock) {
                 flight.reqId = reqId
@@ -227,7 +233,7 @@ internal class LiveGoatCoreClientRpc(
         return try {
             withTimeoutOrNull(timeoutMs) { flight.deferred.await() }
                 ?: patience?.awaitLonger(timeoutMs) { flight.deferred.await() }
-                ?: CoreValueResult.Failure(timeoutMessage(canonicalMethod), isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
+                ?: CoreValueResult.Failure(timeoutMessage(canonicalMethod, timeoutMs), isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
         } finally {
             val cancelledReqId = synchronized(lock) {
                 flight.activeWaiters = (flight.activeWaiters - 1).coerceAtLeast(0)
@@ -253,7 +259,7 @@ internal class LiveGoatCoreClientRpc(
         params: JSONObject, clientRequestId: String?, timeoutMs: Long,
     ): CoreValueResult<String> {
         val (reqId, sendErr) = sendBridgeRequest(attached, canonicalMethod, params, clientRequestId, timeoutMs)
-        if (sendErr != null || reqId == null) return sendErr ?: CoreValueResult.Failure("The host request could not be confirmed.", isUnavailable = true)
+        if (sendErr != null || reqId == null) return sendErr ?: CoreValueResult.Failure(notConfirmed(canonicalMethod), isUnavailable = true)
         val awaited = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<CoreValueResult<String>> { cont ->
                 val early = synchronized(lock) {
@@ -267,7 +273,7 @@ internal class LiveGoatCoreClientRpc(
         }
         if (awaited == null) {
             if (synchronized(lock) { pendingRpcs.remove(reqId) } != null) runCatching { bridge.cancelRpcRequest(reqId) }
-            return CoreValueResult.Failure(timeoutMessage(canonicalMethod), isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
+            return CoreValueResult.Failure(timeoutMessage(canonicalMethod, timeoutMs), isUnavailable = true, errorCode = RPC_OUTCOME_UNKNOWN)
         }
         return awaited
     }
@@ -306,7 +312,16 @@ internal class LiveGoatCoreClientRpc(
             // The computer gives a cloud provider 20 seconds.
             "cloud_agent" to 30_000L)
 
-        private fun timeoutMessage(canonicalMethod: String): String = "Request '$canonicalMethod' timed out."
+        /** The method name goes to the log only; the person reads [RpcUserCopy.noAnswer]. */
+        private fun timeoutMessage(canonicalMethod: String, timeoutMs: Long): String {
+            GoatCoreLog.w("rpc $canonicalMethod had no answer within ${timeoutMs}ms")
+            return RpcUserCopy.noAnswer()
+        }
+
+        private fun notConfirmed(canonicalMethod: String): String {
+            GoatCoreLog.w("rpc $canonicalMethod was not confirmed by the native client")
+            return RpcUserCopy.notConfirmed()
+        }
 
         private val BACKPRESSURE_TOKENS = arrayOf(
             "outbound queue full", "queue full", "queue_full", "backpressure",
@@ -352,8 +367,9 @@ internal class LiveGoatCoreClientRpc(
             return kind == "outbound_queue_full"
         }
 
+        /** [canonicalMethod] stays out of the text a person reads; the caller logs it with the error. */
         internal fun formatUserFacingRpcTransportError(
-            error: Throwable, canonicalMethod: String, locale: Locale = Locale.getDefault(),
+            error: Throwable, @Suppress("UNUSED_PARAMETER") canonicalMethod: String, locale: Locale = Locale.getDefault(),
         ): String {
             var cursor: Throwable? = error
             repeat(8) {
@@ -363,18 +379,18 @@ internal class LiveGoatCoreClientRpc(
                 }
                 cursor = cur.cause
             }
-            return SEND_FAIL_BY_LANG[locale.language.lowercase(Locale.US)]
-                ?: "Could not send request '$canonicalMethod'. Please try again."
+            return SEND_FAIL_BY_LANG[locale.language.lowercase(Locale.US)] ?: RpcUserCopy.SEND_FAILED_EN
         }
 
         internal fun formatUserFacingHostRejection(
-            method: String, errorCode: String?, errorMessage: String?, locale: Locale = Locale.getDefault(),
+            @Suppress("UNUSED_PARAMETER") method: String, errorCode: String?, errorMessage: String?, locale: Locale = Locale.getDefault(),
         ): String {
             if (isBackpressureText(errorCode) || isBackpressureText(errorMessage) || isRustBackpressureError(errorCode, errorMessage)) {
                 return localizedBackpressureMessage(locale)
             }
             errorMessage?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-            return "Host rejected '$method'${errorCode?.let { " (code $it)" }.orEmpty()}."
+            // No method name or error code for the person ([method] and [errorCode] are logged by handleRpcResponse).
+            return RpcUserCopy.refused(locale)
         }
 
         /** Not terminal_list: a list asked for after a close may not share the answer to one from before it. */

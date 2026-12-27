@@ -40,7 +40,7 @@ struct UsageChartCard: View {
 
             if let model = viewModel.periodOnlyModel {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("\(model.model), \(viewModel.range == .all ? GoatL10n.sourceText("All") : viewModel.range.rawValue)")
+                    Text("\(model.model), \(viewModel.range.periodLabel)")
                     Text(GoatL10n.sourceText("\(UsageFormatting.formatTokens(viewModel.mergedTokens)) tokens · \(model.costUsd == nil ? GoatL10n.sourceText("Unpriced") : UsageFormatting.formatUsd(viewModel.mergedCostUsd))"))
                         .font(GoatTokens.Typography.sectionTitle)
                     Text(GoatL10n.sourceText("Daily usage by model isn't available yet. This shows the total for the period."))
@@ -177,30 +177,35 @@ struct UsageColumnChart: View {
 
     var body: some View {
         let selection = usageChartSelection(columns: columns, selectedKey: selectedDayKey)
+        // VoiceOver reads these names with each value.
+        let when = GoatL10n.sourceTextInContext("chart", "When")
+        let bottom = GoatL10n.sourceTextInContext("chart", "Bottom")
+        let top = GoatL10n.sourceTextInContext("chart", "Top")
+        let provider = GoatL10n.sourceText("Provider")
         Chart {
             if kind == .line {
                 ForEach(usageProviderBands(columns)) { band in
                     ForEach(band.points) { point in
-                        AreaMark(x: .value("When", point.key), yStart: .value("Bottom", point.bottom),
-                                 yEnd: .value("Top", point.top), series: .value("Provider", band.provider.rawValue))
+                        AreaMark(x: .value(when, point.key), yStart: .value(bottom, point.bottom),
+                                 yEnd: .value(top, point.top), series: .value(provider, band.provider.rawValue))
                             .foregroundStyle(usageProviderInk(band.provider, palette: palette).opacity(0.3))
-                        LineMark(x: .value("When", point.key), y: .value(metric.label, point.top),
-                                 series: .value("Provider", band.provider.rawValue))
+                        LineMark(x: .value(when, point.key), y: .value(metric.label, point.top),
+                                 series: .value(provider, band.provider.rawValue))
                             .foregroundStyle(usageProviderInk(band.provider, palette: palette))
                     }
                 }
                 if let column = selection.inspected {
-                    RuleMark(x: .value("When", column.key))
+                    RuleMark(x: .value(when, column.key))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineStyle(StrokeStyle(lineWidth: 1))
-                    PointMark(x: .value("When", column.key), y: .value(metric.label, column.total))
+                    PointMark(x: .value(when, column.key), y: .value(metric.label, column.total))
                         .foregroundStyle(palette.foreground.color)
                 }
             } else {
                 ForEach(columns) { column in
                 ForEach(column.segments) { segment in
                     BarMark(
-                        x: .value("When", column.key),
+                        x: .value(when, column.key),
                         y: .value(metric.label, segment.value)
                     )
                     .foregroundStyle(usageProviderInk(segment.provider, palette: palette).opacity(selection.opacity(for: column)))

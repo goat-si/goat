@@ -1,0 +1,5 @@
+{
+  "boardId": "brd_thr_main",
+  "ownerThreadId": "thr_main",
+  "botIds": ["main", "reviewer", "writer"]
+}

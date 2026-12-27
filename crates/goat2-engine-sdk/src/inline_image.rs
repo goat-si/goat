@@ -8,7 +8,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{
     DynamicImage, GenericImageView, ImageDecoder, ImageReader, Limits, codecs::jpeg::JpegEncoder,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{cmp::Reverse, io::Cursor};
 
 /// Resends of one request, even if the provider keeps rejecting it.
@@ -160,7 +160,8 @@ struct Original {
     /// Its place in the request's parts.
     index: usize,
     data: String,
-    mime: Option<Value>,
+    /// The rest of the part, with what it says of the picture.
+    part: Value,
     /// It can be decoded within the limits.
     movable: bool,
 }
@@ -276,9 +277,9 @@ impl Recovery {
             let form = lower
                 .then(|| rendition(&picture.data, level, bounds))
                 .flatten()
-                .filter(|jpeg| jpeg.len() * 100 <= size * 95);
+                .filter(|form| form.jpeg.len() * 100 <= size * 95);
             if picture.movable {
-                sent += form.as_ref().map_or(size, String::len);
+                sent += form.as_ref().map_or(size, |form| form.jpeg.len());
             }
             forms.push(form);
         }
@@ -286,21 +287,22 @@ impl Recovery {
             return Err(SizeError::Exhausted);
         }
         for (picture, form) in self.originals.iter_mut().zip(forms) {
-            let (data, mime) = match form {
-                Some(jpeg) => (jpeg, Some(Value::String("image/jpeg".into()))),
-                // The last form needs no original after it.
-                None if last_form => (std::mem::take(&mut picture.data), picture.mime.clone()),
-                None => (picture.data.clone(), picture.mime.clone()),
-            };
-            let part = &mut request[names.parts][picture.index];
-            part[names.data] = Value::String(data);
-            match (mime, part.as_object_mut()) {
-                (Some(mime), _) => part[names.mime] = mime,
-                (None, Some(part)) => {
-                    part.remove(names.mime);
+            // From the original part each time, so what it says never describes a form that was refused.
+            let mut part = picture.part.clone();
+            part[names.data] = Value::String(match form {
+                Some(form) => {
+                    part[names.mime] = Value::String("image/jpeg".into());
+                    form.describe(&mut part);
+                    if let Some(metadata) = part.get_mut("imageMetadata") {
+                        form.describe(metadata);
+                    }
+                    form.jpeg
                 }
-                (None, None) => {}
-            }
+                // The last form needs no original after it.
+                None if last_form => std::mem::take(&mut picture.data),
+                None => picture.data.clone(),
+            });
+            request[names.parts][picture.index] = part;
         }
         self.epoch += 1;
         self.budget = budget;
@@ -328,7 +330,7 @@ fn take_pictures(request: &mut Value, names: Names) -> Vec<Original> {
             Some(Original {
                 index,
                 data,
-                mime: part.get(names.mime).cloned(),
+                part: part.clone(),
                 movable: false,
             })
         })
@@ -383,8 +385,38 @@ fn decoder(encoded: &str) -> Option<impl ImageDecoder> {
     fits.then_some(decoder)
 }
 
+/// A smaller JPEG of a picture.
+struct Rendition {
+    jpeg: String,
+    width: u32,
+    height: u32,
+}
+
+impl Rendition {
+    /// Rewrites what `about` already says of the picture's size and type. It gains no field.
+    fn describe(&self, about: &mut Value) {
+        let css_width = about["cssWidth"].as_f64().filter(|css| *css > 0.0);
+        let padding = self.jpeg.bytes().rev().take_while(|b| *b == b'=').count();
+        let facts = [
+            ("width", json!(self.width)),
+            ("height", json!(self.height)),
+            ("pixelWidth", json!(self.width)),
+            ("pixelHeight", json!(self.height)),
+            ("mimeType", json!("image/jpeg")),
+            ("mediaType", json!("image/jpeg")),
+            ("byteLen", json!(self.jpeg.len() / 4 * 3 - padding)),
+        ];
+        let ratio = css_width.map(|css| (f64::from(self.width) / css * 1000.0).round() / 1000.0);
+        for (key, fact) in facts.into_iter().chain(ratio.map(|r| ("dpr", json!(r)))) {
+            if let Some(said) = about.get_mut(key) {
+                *said = fact;
+            }
+        }
+    }
+}
+
 /// The best JPEG of a picture that fits `level` within `bounds`, else the smallest one.
-fn rendition(encoded: &str, level: usize, bounds: Bounds) -> Option<String> {
+fn rendition(encoded: &str, level: usize, bounds: Bounds) -> Option<Rendition> {
     let mut decoder = decoder(encoded)?;
     let orientation = decoder.orientation().ok()?;
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
@@ -401,7 +433,7 @@ fn rendition(encoded: &str, level: usize, bounds: Bounds) -> Option<String> {
         }
     }
     let image = DynamicImage::ImageRgba8(rgb);
-    let mut best: Option<String> = None;
+    let mut best: Option<Rendition> = None;
     for (edge, quality) in LADDER.into_iter().filter(|(edge, _)| *edge <= bounds.edge) {
         let side = edge.min(longest);
         let resized = if side < width.max(height) {
@@ -415,8 +447,15 @@ fn rendition(encoded: &str, level: usize, bounds: Bounds) -> Option<String> {
             .ok()?;
         let jpeg = STANDARD.encode(jpeg);
         let fits = jpeg.len() <= level;
-        if best.as_ref().is_none_or(|known| jpeg.len() < known.len()) {
-            best = Some(jpeg);
+        if best
+            .as_ref()
+            .is_none_or(|known| jpeg.len() < known.jpeg.len())
+        {
+            best = Some(Rendition {
+                jpeg,
+                width: resized.width(),
+                height: resized.height(),
+            });
         }
         if fits {
             break;
@@ -428,7 +467,6 @@ fn rendition(encoded: &str, level: usize, bounds: Bounds) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn only_recognizes_size_errors() {
@@ -529,6 +567,77 @@ mod tests {
     fn dimensions(part: &Value) -> (u32, u32) {
         let bytes = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
         image::load_from_memory(&bytes).unwrap().dimensions()
+    }
+
+    #[tokio::test]
+    async fn a_declared_size_follows_the_picture_that_is_sent() {
+        let mut declared = picture(900, 600);
+        for (key, value) in [
+            ("width", 900),
+            ("height", 600),
+            ("cssWidth", 450),
+            ("cssHeight", 300),
+            ("dpr", 2),
+        ] {
+            declared[key] = json!(value);
+        }
+        declared["imageMetadata"] = json!({"width": 900, "height": 600, "mimeType": "image/png", "byteLen": size(&declared)});
+        let small = {
+            let mut small = picture(40, 40);
+            small["width"] = json!(40);
+            small
+        };
+        let request = json!({"images": [declared, small, picture(700, 500)]});
+        let mut recovery = Recovery::default();
+        let mut sent = request.clone();
+        for _ in 0..MAX_EPOCHS {
+            sent = recovery.shrink(sent, "HTTP 413").await.unwrap();
+            let part = &sent["images"][0];
+            let (width, height) = dimensions(part);
+            assert!(width < 900);
+            assert_eq!(
+                (&part["width"], &part["height"]),
+                (&json!(width), &json!(height))
+            );
+            assert_eq!(
+                (&part["cssWidth"], &part["cssHeight"]),
+                (&json!(450), &json!(300))
+            );
+            let ratio = part["dpr"].as_f64().unwrap();
+            assert!((ratio - f64::from(width) / 450.0).abs() < 0.001, "{ratio}");
+            let bytes = STANDARD
+                .decode(part["data"].as_str().unwrap())
+                .unwrap()
+                .len();
+            assert_eq!(
+                part["imageMetadata"],
+                json!({"width": width, "height": height, "mimeType": "image/jpeg", "byteLen": bytes})
+            );
+            assert_eq!(sent["images"][1], request["images"][1]);
+            assert!(sent["images"][2].get("width").is_none(), "nothing is added");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_muse_part_keeps_its_own_names_for_the_new_picture() {
+        let source = picture(900, 600);
+        let request = json!({"input": [{
+            "type": "image", "mediaType": "image/png", "base64Data": source["data"],
+            "imageMetadata": {"mediaType": "image/png", "pixelWidth": 900, "pixelHeight": 600},
+        }]});
+        let mut recovery = Recovery::default();
+        let mut sent = request;
+        for _ in 0..MAX_EPOCHS {
+            sent = recovery.shrink(sent, "HTTP 413").await.unwrap();
+            let part = &sent["input"][0];
+            let (width, height) = dimensions(&json!({"data": part["base64Data"]}));
+            assert!(width < 900);
+            assert_eq!(part["mediaType"], "image/jpeg");
+            assert_eq!(
+                part["imageMetadata"],
+                json!({"mediaType": "image/jpeg", "pixelWidth": width, "pixelHeight": height})
+            );
+        }
     }
 
     #[test]

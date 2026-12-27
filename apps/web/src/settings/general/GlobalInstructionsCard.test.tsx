@@ -36,13 +36,13 @@ function setTextareaValue(el: HTMLTextAreaElement, value: string): void {
   el.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-async function mountCard() {
-  const fake = new FakeHost(demoWorld(), {
+async function mountCard(again?: { readonly fake: FakeHost; readonly client: HostClient }) {
+  const fake = again?.fake ?? new FakeHost(demoWorld(), {
     connect: "open",
     now: () => "2026-12-09T12:00:00.000Z",
   });
-  fake.enableMemoryScene("memory");
-  const client = new HostClient(fake, {
+  if (!again) fake.enableMemoryScene("memory");
+  const client = again?.client ?? new HostClient(fake, {
     outbox: memoryStorage(),
     cache: null,
     demo: "global-instructions-test",
@@ -121,6 +121,21 @@ describe("GlobalInstructionsCard", () => {
     expect(lastWrite?.allowShrink).toBe(true);
     expect(typeof lastWrite?.baseRevision).toBe("string");
     expect(container.querySelector("[data-global-instructions-saved]")).not.toBeNull();
+  });
+
+  it("keeps instructions in work while the page is away, until they are discarded", async () => {
+    const first = await mountCard();
+    const field = (container: HTMLElement) => container.querySelector<HTMLTextAreaElement>("[data-global-instructions-input]")!;
+    // Read-only until the file is read.
+    await vi.waitFor(() => expect(field(first.container)?.readOnly).toBe(false));
+    const saved = field(first.container).value;
+    await act(async () => setTextareaValue(field(first.container), "Half a rule"));
+    cleanups.pop()?.();
+    const second = await mountCard(first);
+    expect(field(second.container).value).toBe("Half a rule");
+    await act(async () => [...second.container.querySelectorAll("button")].find((b) => b.textContent === "Discard")!.click());
+    cleanups.pop()?.();
+    expect(field((await mountCard(first)).container).value).toBe(saved);
   });
 
   it("renders Korean copy when locale is ko", async () => {

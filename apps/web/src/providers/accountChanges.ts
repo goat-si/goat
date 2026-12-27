@@ -1,7 +1,7 @@
 // What a person can do with the accounts of one provider, and what a change looks like before the host answers it. Loaded
 // with the screens that offer it; which account is the default is in accounts.ts.
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
-import { NO_ACCOUNT_VIEW, accountRemaining, accountsOf, fullProviderOrder, heldBack, isPaused, leftOut, modelLimited, usesApiKey, type AccountView } from "./accounts.ts";
+import { NO_ACCOUNT_VIEW, accountFull, accountsOf, fullProviderOrder, heldBack, isPaused, leftOut, modelLimited, usesApiKey, type AccountView } from "./accounts.ts";
 import { isStartableProviderEntry } from "./defaultSelection.ts";
 import { isProbeChecking, moveProvider } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -127,7 +127,7 @@ export function nextOpenAccount(
   view: AccountView = NO_ACCOUNT_VIEW,
 ): ServerProviderEntry | null {
   return accounts.find((e) => canTakeOver(e, current, model, now, view) && !usesApiKey(e) &&
-    e.probe.auth.status === "authenticated" && e.accountHealth?.status !== "credits_active" && accountRemaining(e, now) !== 0) ?? null;
+    e.probe.auth.status === "authenticated" && e.accountHealth?.status !== "credits_active" && !accountFull(e, model, now)) ?? null;
 }
 
 /** An account of the same provider that bills per use and can run the model: a way on only when the person picks it. */

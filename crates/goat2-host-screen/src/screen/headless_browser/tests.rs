@@ -161,6 +161,7 @@ async fn fallback_cross_thread_tab_ref_refused_before_the_headless_browser() {
         TabSend::Answered(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::NotOwner,
             receipt: None,
+            diagnostic: None,
         })
     ));
     assert!(
@@ -217,6 +218,7 @@ async fn fallback_headless_backend_refuses_secret_fills_before_any_value_leaves_
                 TabSend::Answered(ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::UnsupportedOp,
                     receipt: None,
+                    diagnostic: None,
                 })
             ),
             "{sent:?}"
@@ -379,6 +381,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
         TabSend::Answered(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::Disconnected,
             receipt: None,
+            diagnostic: None,
         })
     ));
     assert!(
@@ -521,6 +524,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
         TabSend::Answered(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::Disconnected,
             receipt: None,
+            diagnostic: None,
         })
     ));
     assert_eq!(
@@ -554,6 +558,7 @@ async fn fallback_refuses_a_profile_tab_on_the_headless_browser_before_sending_i
             TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::UnsupportedOp,
                 receipt: None,
+                diagnostic: None,
             })
         ),
         "a named profile tab never falls back to the headless browser's default profile: {sent:?}"
@@ -834,6 +839,7 @@ async fn a_mentioned_tab_is_claimed_and_only_an_older_desktop_gets_the_select() 
                     ScreenTabOutcome::Refused {
                         reason: reason.clone(),
                         receipt: None,
+                        diagnostic: None,
                     }
                 }
                 _ => ScreenTabOutcome::Ok {

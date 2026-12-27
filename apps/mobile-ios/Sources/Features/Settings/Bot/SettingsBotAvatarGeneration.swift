@@ -2,6 +2,8 @@ import SwiftUI
 
 // RN: MobileBotProfileSheet.tsx:110-115, 153-182, 437-500.
 struct SettingsBotAvatarGeneration: View {
+    @Environment(\.locale) private var locale
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Bindable var model: SettingsBotProfileModel
     let name: String
     @Binding var avatarPath: String?
@@ -23,35 +25,45 @@ struct SettingsBotAvatarGeneration: View {
             }
         }
     }
+    private func styleLabel(_ style: Style) -> String {
+        switch style {
+        case .minimal: GoatL10n.sourceText("Minimal mascot", locale: copyLocale)
+        case .soft3d: GoatL10n.sourceText("Soft 3D", locale: copyLocale)
+        case .pixel: GoatL10n.sourceText("Pixel art", locale: copyLocale)
+        case .ink: GoatL10n.sourceText("Ink line", locale: copyLocale)
+        case .watercolor: GoatL10n.sourceText("Watercolor", locale: copyLocale)
+        }
+    }
+
     var body: some View {
         if let snapshot = model.snapshot {
-            Section("Generate bot face") {
+            Section(GoatL10n.sourceText("Generate bot face", locale: copyLocale)) {
                 if snapshot.imageModels.isEmpty {
-                    Text("Configure an image generator in Settings → Providers to generate bot avatars.")
+                    Text(GoatL10n.sourceText("Configure an image generator in Settings → Providers to generate bot avatars.", locale: copyLocale))
                 } else {
-                    Picker("Style", selection: $style) { ForEach(Style.allCases) { Text($0.rawValue).tag($0) } }
-                    TextField("Describe the bot face", text: $prompt)
+                    Picker(GoatL10n.sourceText("Style", locale: copyLocale), selection: $style) { ForEach(Style.allCases) { Text(styleLabel($0)).tag($0) } }
+                    TextField(GoatL10n.sourceText("Describe the bot face", locale: copyLocale), text: $prompt)
                     if snapshot.imageModels.count > 1 {
-                        Picker("Image model", selection: $selectedModel) {
-                            Text("Default").tag(Optional<String>.none)
+                        Picker(GoatL10n.sourceText("Image model", locale: copyLocale), selection: $selectedModel) {
+                            Text(GoatL10n.sourceText("Default", locale: copyLocale)).tag(Optional<String>.none)
                             ForEach(snapshot.imageModels, id: \.self) { Text($0).tag(Optional($0)) }
                         }
                     }
-                    Button(candidate == nil ? "Generate" : "Regenerate") {
+                    Button(candidate == nil ? GoatL10n.sourceText("Generate", locale: copyLocale) : GoatL10n.sourceText("Regenerate", locale: copyLocale)) {
                         let subject = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
                         let description = subject.isEmpty ? "\(name.isEmpty ? "assistant" : name) bot character" : subject
                         Task { candidate = await model.generateAvatar(prompt: "\(description), \(style.suffix)", model: selectedModel) }
                     }.disabled(model.busy)
                     if let candidate {
                         SettingsBotAvatarPreview(model: model, path: candidate.previewURL, size: 96)
-                        Button("Apply as bot face") {
+                        Button(GoatL10n.sourceText("Apply as bot face", locale: copyLocale)) {
                             Task {
                                 if let path = await model.adoptAvatar(mediaID: candidate.mediaID) {
                                     avatarPath = path; self.candidate = nil
                                 }
                             }
                         }.disabled(model.busy)
-                        Button("Discard") { self.candidate = nil }.disabled(model.busy)
+                        Button(GoatL10n.sourceText("Discard", locale: copyLocale)) { self.candidate = nil }.disabled(model.busy)
                     }
                 }
             }

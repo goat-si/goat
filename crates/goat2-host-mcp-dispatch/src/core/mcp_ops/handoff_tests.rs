@@ -263,26 +263,21 @@ async fn screen_cell_result_reports_exact_dropped_screenshot_count_and_refs() {
     assert!(value.get("droppedImageRefs").is_none(), "{value}");
     assert!(value.get("screenshotHint").is_none(), "{value}");
 
-    // 3. Failed cell took 2 screenshots -> both dropped and explicitly reported.
+    // 3. A cell that fails after 2 screenshots keeps both beside its error.
     let failed =
         run("await screen.list_apps(); await screen.list_apps(); throw new Error('boom')").await;
     let SurfaceResult::Ok { value, images, .. } = &failed else {
         panic!("{failed:?}")
     };
     assert_eq!(value["status"], "failed", "{value}");
-    assert!(images.is_empty());
-    assert_eq!(value["screenshotsDropped"], serde_json::json!(2), "{value}");
+    assert!(value["error"]["code"].is_string(), "{value}");
+    assert_eq!(images.as_slice(), [image("s6"), image("s7")]);
     assert_eq!(
-        value["droppedImageRefs"],
-        serde_json::json!(["s6", "s7"]),
+        value["imageMetadata"][1]["imageRef"],
+        serde_json::json!("s7"),
         "{value}"
     );
-    assert!(
-        value["screenshotHint"]
-            .as_str()
-            .is_some_and(|h| h.contains("2 of 2") && h.contains("did not complete")),
-        "incomplete cell dropping screenshots must report exact count and reason: {value}"
-    );
+    assert!(value.get("screenshotsDropped").is_none(), "{value}");
 }
 
 fn png(width: u32, height: u32, tag: u8) -> Vec<u8> {
@@ -393,7 +388,11 @@ async fn a_completed_cell_row_keeps_up_to_four_returned_thumbnails() {
             .unwrap();
         assert_eq!((bytes, mime.as_str()), (png(32, 24, n as u8), "image/png"));
     }
-    assert!(rows[1].is_empty(), "a failed cell keeps no thumbnails");
+    assert_eq!(
+        rows[1].len(),
+        1,
+        "a failed cell keeps what its answer carried"
+    );
 }
 
 /// G36: an app call refused while computer-use permission waits for the person answers
@@ -1229,6 +1228,10 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
             "imageRef": "img-shot-1",
             "observationId": "obs-1",
             "regionId": "reg-1",
+            "cssWidth": 4,
+            "cssHeight": 6,
+            "dpr": 2,
+            "pointsPerPixel": {"x": 2.0, "y": 2.0},
             "_observed": ["observed:window_opened:9001"]
         }),
         AppImage {
@@ -1270,6 +1273,9 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
             "width": 2,
             "height": 3,
             "byteLen": png.len(),
+            "cssWidth": 4,
+            "cssHeight": 6,
+            "dpr": 0.5,
         }]),
         "{value}"
     );
@@ -2439,6 +2445,67 @@ async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file(
     let heard = app.0.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(heard.len(), 2);
     assert!(heard[0]["log"].as_str().unwrap().contains("lines left out"));
+}
+
+/// An app engine that is busy for another thread does not hold up a finished cell, and the answer says
+/// where the cell's time went.
+#[tokio::test]
+async fn a_busy_engine_does_not_hold_up_a_finished_cell_and_the_time_adds_up() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    struct Busy;
+    #[async_trait::async_trait]
+    impl AppEngine for Busy {
+        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+        async fn note_cell_shown(&self, _: &ThreadId, _: &serde_json::Value) {
+            std::future::pending().await
+        }
+        async fn call(
+            &self,
+            _: AppCallCtx,
+            _: AppMethod,
+            _: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            unreachable!("the cell calls no app")
+        }
+    }
+    crate::screen::test_support::ensure_helper();
+    let (_dir, host, thread, caller) =
+        test_host_in_mode(Some(Arc::new(Busy)), RuntimeMode::FullAccess);
+    let request = serde_json::from_value(serde_json::json!({ "code": "return 7" })).unwrap();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        host.mcp().screen_run(&caller, request, true),
+    )
+    .await
+    .expect("the finished cell waited for the engine");
+    let SurfaceResult::Ok { value, .. } = answer else {
+        panic!("the cell did not answer")
+    };
+    assert_eq!(value["value"], 7);
+    let part = |key: &str| value["timing"][key].as_u64().expect(key);
+    assert!(part("finishMs") >= 1000, "{}", value["timing"]);
+    let sum: u64 = ["slotMs", "startMs", "laneMs", "runMs", "finishMs"]
+        .into_iter()
+        .map(part)
+        .sum();
+    let stored = host
+        .store()
+        .read_after(&thread, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|line| match line.event {
+            LogEvent::ItemCompleted(done) => match done.item.body {
+                goat2_contracts::TurnItemBody::ScreenCell { duration_ms, .. } => Some(duration_ms),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the stored cell");
+    assert_eq!(sum, stored, "{}", value["timing"]);
 }
 
 /// A saved answer goes into the thread's folder, and only for an agent that may read it there.

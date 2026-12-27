@@ -95,6 +95,9 @@ internal fun pinnedBotRows(pinned: List<BotRosterEntry>): List<List<BotRosterEnt
     else -> pinned.chunked(3)
 }
 
+/** The key of one row of pinned bots in the roster's LazyColumn. A bot is in one row only, and ids joined could read alike. */
+internal fun pinnedBotRowKey(line: List<BotRosterEntry>): String = "pinned-row:${line.firstOrNull()?.id.orEmpty()}"
+
 internal fun LazyListScope.botsRosterItems(
     sections: RosterSections,
     computer: String,
@@ -117,7 +120,7 @@ internal fun LazyListScope.botsRosterItems(
 
     items(
         items = pinnedRows,
-        key = { line -> "pinned-row:${line.joinToString(",") { it.id }}" },
+        key = ::pinnedBotRowKey,
         contentType = { "pinned-row" },
     ) { line ->
         val arrangement = when (line.size) {
@@ -172,7 +175,7 @@ internal fun LazyListScope.botsRosterItems(
                                 maxLines = rosterTextLines(), overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                             )
                         } else if (bot.unread && !status.needsYou && !status.working) {
-                            Text("Unread", fontSize = rosterTextSize(12), fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1)
+                            Text(stringResource(R.string.bot_home_task_unread), fontSize = rosterTextSize(12), fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1)
                         }
                     }
                     if (!bot.isMain) GoatRosterPin(unpinLabel, stringResource(R.string.bot_roster_unpin), enabled) { onUnpin(bot) }

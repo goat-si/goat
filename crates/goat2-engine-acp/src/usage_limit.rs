@@ -343,6 +343,15 @@ pub(crate) fn prompt_account_signal(
         AccountSignal::from_error
     };
     let mut read = read_error(status, &[&error.message], error.data.as_ref(), now_ms);
+    // The first condition in [AccountErrorCode]'s order wins, as among the shared markers.
+    if driver == "antigravity"
+        && let Some(code) = crate::agents::antigravity_recovery::account_error_code(error)
+        && read
+            .as_ref()
+            .is_none_or(|s| s.code.is_none_or(|c| c as u8 > code as u8))
+    {
+        read.get_or_insert_default().code = Some(code);
+    }
     let auth = auth && (error.code == AUTH_REQUIRED_CODE || states_refused_sign_in(&error.message));
     if driver == "grok"
         && error.code == GROK_RATE_LIMIT_CODE
@@ -467,6 +476,57 @@ mod tests {
         assert_eq!(
             read("fx", &error(-32603, "file not found", None), false),
             None
+        );
+    }
+
+    /// Antigravity's own words for spent AI credits and an ended sign-in reach the host as such, also
+    /// when no HTTP status comes with them; a bare 401 or 403 stays a passing refusal.
+    #[test]
+    fn antigravity_credits_and_ended_sign_ins_are_named_in_the_signal() {
+        use crate::flavor::AcpFlavor;
+        use goat2_engine_api::AccountErrorCode as C;
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let read = |driver, message: &str| {
+            let error = PromptError {
+                code: -32603,
+                message: message.into(),
+                data: None,
+            };
+            let limit = (driver == "antigravity")
+                .then(|| flavor.prompt_usage_limit(&error, &[]))
+                .flatten();
+            prompt_account_signal(driver, &error, false, limit.as_ref(), 0)
+                .map(|signal| (signal.code, signal.http_status))
+        };
+        for (message, want) in [
+            ("Out of AI credits", Some((Some(C::CreditsDepleted), None))),
+            (
+                "HTTP 429: out of AI credits",
+                Some((Some(C::CreditsDepleted), Some(429))),
+            ),
+            (
+                "RESOURCE_EXHAUSTED: model quota reached",
+                Some((Some(C::UsageLimit), None)),
+            ),
+            ("Please sign in", Some((Some(C::CredentialsRevoked), None))),
+            (
+                "Token has been expired or revoked.",
+                Some((Some(C::CredentialsRevoked), None)),
+            ),
+            (
+                "HTTP 403 TOS_VIOLATION: please sign in",
+                Some((Some(C::TosViolation), Some(403))),
+            ),
+            ("HTTP 401 Unauthorized", Some((None, Some(401)))),
+            ("HTTP 403 forbidden", Some((None, Some(403)))),
+            ("File not found", None),
+        ] {
+            assert_eq!(read("antigravity", message), want, "{message}");
+        }
+        assert_eq!(
+            read("cursor", "Please sign in"),
+            None,
+            "the words are Antigravity's"
         );
     }
 

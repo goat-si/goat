@@ -77,48 +77,47 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
 
     public func localizedTitle(locale: Locale? = nil) -> String {
         let effectiveLocale = locale ?? GoatL10n.activeLocale
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         func l10n(_ key: GoatL10nKey) -> String { GoatL10n.string(key, locale: effectiveLocale) }
         switch self {
         case .settings: return l10n(.settingsTitle)
         case .settingsAccount: return l10n(.settingsAccount)
-        case .settingsAccountDelete: return isKo ? "계정 삭제" : "Delete account"
+        case .settingsAccountDelete: return GoatL10n.sourceText("Delete account", locale: effectiveLocale)
         case .settingsEnvironments: return l10n(.machinesTitle)
-        case .settingsEnvironmentDetail: return isKo ? "환경" : "Environment"
-        case .settingsEnvironmentNew: return isKo ? "환경 추가" : "Add Environment"
-        case .settingsHubNodes: return isKo ? "허브 기기" : "Hub devices"
+        case .settingsEnvironmentDetail: return GoatL10n.sourceText("Environment", locale: effectiveLocale)
+        case .settingsEnvironmentNew: return GoatL10n.sourceText("Add Environment", locale: effectiveLocale)
+        case .settingsHubNodes: return GoatL10n.sourceText("Hub devices", locale: effectiveLocale)
         case .settingsNotifications: return l10n(.notificationsTitle)
         case .settingsAppearance: return l10n(.settingsAppearance)
         case .settingsLanguage: return l10n(.settingsLanguage)
-        case .settingsNavigation: return isKo ? "탐색 탭" : "Navigation tabs"
-        case .settingsKeyboard: return isKo ? "키보드" : "Keyboard"
-        case .settingsMicrophone: return isKo ? "마이크" : "Microphone"
+        case .settingsNavigation: return GoatL10n.sourceText("Navigation tabs", locale: effectiveLocale)
+        case .settingsKeyboard: return GoatL10n.sourceText("Keyboard", locale: effectiveLocale)
+        case .settingsMicrophone: return GoatL10n.sourceText("Microphone", locale: effectiveLocale)
         case .settingsGoatBot: return "GOAT Bot"
-        case .settingsChannels: return isKo ? "채널" : "Channels"
-        case .settingsConnectors: return isKo ? "커넥터" : "Connectors"
-        case .settingsDecisionInbox: return isKo ? "결정 요청함" : "Decision inbox"
+        case .settingsChannels: return GoatL10n.sourceText("Channels", locale: effectiveLocale)
+        case .settingsConnectors: return GoatL10n.sourceText("Connectors", locale: effectiveLocale)
+        case .settingsDecisionInbox: return GoatL10n.sourceText("Decision inbox", locale: effectiveLocale)
         case .settingsScheduledTasks: return GoatSupportedLocale.resolve(from: effectiveLocale) == .en ? "Scheduled Tasks" : l10n(.fleetScheduledTasks)
-        case .settingsScheduledTaskNew: return isKo ? "새 예약 작업" : "New scheduled task"
-        case .settingsScheduledTaskEdit: return isKo ? "예약 작업 편집" : "Edit scheduled task"
+        case .settingsScheduledTaskNew: return GoatL10n.sourceText("New scheduled task", locale: effectiveLocale)
+        case .settingsScheduledTaskEdit: return GoatL10n.sourceText("Edit scheduled task", locale: effectiveLocale)
         case .settingsScheduledTaskModel: return ""
-        case .settingsProjectOverview: return isKo ? "프로젝트 개요" : "Project overview"
-        case .settingsOrganization, .settingsProjectGrouping: return isKo ? "프로젝트 묶기" : "Project grouping"
-        case .settingsThreads: return isKo ? "스레드 동작" : "Thread behavior"
-        case .settingsFollowUp: return isKo ? "후속 메시지" : "Follow-ups"
+        case .settingsProjectOverview: return GoatL10n.sourceText("Project overview", locale: effectiveLocale)
+        case .settingsOrganization, .settingsProjectGrouping: return GoatL10n.sourceText("Project grouping", locale: effectiveLocale)
+        case .settingsThreads: return GoatL10n.sourceText("Thread behavior", locale: effectiveLocale)
+        case .settingsFollowUp: return GoatL10n.sourceText("Follow-ups", locale: effectiveLocale)
         case .settingsArchive: return l10n(.threadsArchivedTitle)
         case .settingsMemory: return l10n(.memoryTitle)
-        case .settingsProviderAccounts: return isKo ? "공급자 계정" : "Provider accounts"
-        case .settingsSecretProviders: return isKo ? "1Password 계정" : "1Password accounts"
+        case .settingsProviderAccounts: return GoatL10n.sourceText("Provider accounts", locale: effectiveLocale)
+        case .settingsSecretProviders: return GoatL10n.sourceText("1Password accounts", locale: effectiveLocale)
         case .settingsEnvironmentNewThreads: return GoatL10n.sourceText("New threads", locale: effectiveLocale)
         case .settingsEnvironmentSourceControl: return GoatL10n.sourceText("Source control", locale: effectiveLocale)
         case .settingsEnvironmentAgentBehavior: return GoatL10n.sourceText("Agent behavior", locale: effectiveLocale)
         case .settingsEnvironmentMaintenance: return GoatL10n.sourceText("Maintenance", locale: effectiveLocale)
-        case .settingsAbout: return isKo ? "GOAT2 정보" : "About GOAT2"
-        case .settingsClientStorage: return isKo ? "이 기기의 저장 공간" : "Storage on this device"
+        case .settingsAbout: return GoatL10n.sourceText("About GOAT2", locale: effectiveLocale)
+        case .settingsClientStorage: return GoatL10n.sourceText("Storage on this device", locale: effectiveLocale)
         case .settingsDiagnostics: return l10n(.diagnosticsTitle)
-        case .settingsOpenSourceLicenses: return isKo ? "오픈소스 라이선스" : "Open source licenses"
-        case .settingsOpenSourceLicense: return isKo ? "라이선스 고지" : "License notice"
-        case .settingsLegal: return isKo ? "법적 고지" : "Legal"
+        case .settingsOpenSourceLicenses: return GoatL10n.sourceText("Open source licenses", locale: effectiveLocale)
+        case .settingsOpenSourceLicense: return GoatL10n.sourceText("License notice", locale: effectiveLocale)
+        case .settingsLegal: return GoatL10n.sourceText("Legal", locale: effectiveLocale)
         case .settingsUsage: return l10n(.usageTitle)
         case .settingsUsageAccount: return l10n(.settingsAccount)
         }

@@ -98,6 +98,22 @@ impl CellState<'_> {
             }
             return Ok(Flow::Continue);
         }
+        let takes_desktop = batch_calls
+            .iter()
+            .any(|item| screen::lanes::takes_desktop(item.method));
+        if takes_desktop && !env.enter_lane(screen::lanes::Surface::Desktop).await {
+            let resp = screen::lanes::busy_response(screen::lanes::Surface::Desktop);
+            for item in batch_calls {
+                actions.locked().note_app(item.method);
+                send_frame(
+                    input,
+                    &json!({"t":"reply", "cellId":cell_id, "callId":item.frame["callId"], "error":resp["error"]}),
+                )
+                .await?;
+                record_screen_call(actions, &item.frame, &resp, item.started);
+            }
+            return Ok(Flow::Continue);
+        }
         struct ResolvedBatchItem {
             frame: Value,
             method: screen::app_port::AppMethod,

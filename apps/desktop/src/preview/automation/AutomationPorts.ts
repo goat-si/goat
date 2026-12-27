@@ -50,6 +50,10 @@ export function createAutomationPorts(deps: {
   readonly egress?: AgentEgressOptions;
   /** Notifies Manager when a tab's agent CDP lease or stepsInFlight transitions between idle and active. */
   readonly onAgentActivityChange?: (runtimeTabId: string, active: boolean) => void;
+  /** Whether the agent holds this tab may have changed (agentHoldsTab). */
+  readonly onAgentHoldChange?: (runtimeTabId: string) => void;
+  /** A paired person took live control of the tab or uses it. */
+  readonly onRemotePersonActs?: (runtimeTabId: string) => void;
   /** The agent, or the paired person driving its tab, uses the tab right now, reads included. */
   readonly onAgentTouch?: (runtimeTabId: string) => void;
 }) {
@@ -99,7 +103,7 @@ export function createAutomationPorts(deps: {
   const emit = (...args: Parameters<typeof stateEvent>) => {
     const [runtimeTabId, tab] = args, event = stateEvent(...args);
     for (const listener of [...listeners]) listener(event, tab.threadKey);
-    emulation.afterState(runtimeTabId, tab);
+    emulation.afterState(runtimeTabId, tab); deps.onAgentHoldChange?.(runtimeTabId);
   };
   /** The agent's hold on a tab ends: the page is gone, or (stillOpen) the person keeps it and only its secret fence stays. */
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, stillOpen = false) => {
@@ -336,7 +340,7 @@ export function createAutomationPorts(deps: {
     const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
     const liveControl = createAutomationLiveControl({
-      ...(deps.onAgentTouch ? { onTouch: deps.onAgentTouch } : {}),
+      onTouch: (id) => { deps.onAgentTouch?.(id); if (agentTabs.get(id)?.remoteHumanTakeover) deps.onRemotePersonActs?.(id); },
       threadKey,
       tabs: deps.tabs,
       agentTabs,
@@ -345,7 +349,7 @@ export function createAutomationPorts(deps: {
         return typeof res === "object" && res !== null ? res : null;
       },
       isDisposed: () => disposed || destroyed,
-      emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
+      emitState: (runtimeTabId, tab, state) => { emit(runtimeTabId, tab as AgentTab, state); if (tab.remoteHumanTakeover) deps.onRemotePersonActs?.(runtimeTabId); },
       validateNavigationUrl: async (url) => {
         const checkedUrl = checkAgentUrlSync(url, deps.egress);
         if ("kind" in checkedUrl) return checkedUrl;
@@ -738,7 +742,7 @@ export function createAutomationPorts(deps: {
               }
               if (error instanceof GuestInputRefusedError) return threadLedger().settle(requestId as string, truthful(refusal("unavailable", error.message))) as AutomationRefusal;
               if (method === "Page.handleJavaScriptDialog" && /No dialog is showing/i.test(error instanceof Error ? error.message : String(error))) {
-                return threadLedger().settle(requestId as string, refusal("unavailable", "No JavaScript dialog is currently open.")) as AutomationRefusal;
+                return threadLedger().settle(requestId as string, refusal("no_open_dialog", "No JavaScript dialog is currently open.")) as AutomationRefusal;
               }
               noteHeld(method, cdpParams, "unknown", inFlight.flight);
               collabGuards.latchUnknownEffect(ref.tabId, requestId as string, method, now());
@@ -973,7 +977,8 @@ export function createAutomationPorts(deps: {
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },
     /** Hibernation poster & live recording secret guard (P4-E / R1-P1-1 / B4). */
     posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
-      ({ fenced: fence.hasTabFence(runtimeTabId), filledSecrets: fence.allFilledSecrets() }),
+      ({ fenced: fence.hasTabFence(runtimeTabId) || fence.captureTaint(runtimeTabId, undefined).forgot, filledSecrets: fence.allFilledSecrets() }),
+    captureTaint: (runtimeTabId: string) => fence.captureTaint(runtimeTabId, agentTabs.get(runtimeTabId)?.threadKey),
     onFilledSecretsChanged: (listener: () => void): (() => void) => fence.onSecretsChanged(listener),
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {

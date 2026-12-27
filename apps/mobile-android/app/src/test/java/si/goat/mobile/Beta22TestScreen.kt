@@ -198,6 +198,29 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
 
     fun hasTag(tag: String) = tagged(tag).isNotEmpty()
 
+    /** Where the first node with [tag] is, in dp of the window. */
+    fun boundsOfTag(tag: String): androidx.compose.ui.geometry.Rect = tagged(tag).first().boundsInRoot.let { box ->
+        val density = activity.resources.displayMetrics.density
+        androidx.compose.ui.geometry.Rect(box.left / density, box.top / density, box.right / density, box.bottom / density)
+    }
+
+    /** A finger drawn [dx] dp to the right across the middle of the node with [tag], then lifted. */
+    fun dragAcrossTag(tag: String, dx: Float) {
+        val node = tagged(tag).first()
+        val view = (node.root as ViewRootForTest).view
+        val start = node.boundsInRoot.center
+        val distance = dx * activity.resources.displayMetrics.density
+        fun touch(action: Int, step: Int) {
+            val event = MotionEvent.obtain(0L, step * 16L, action, start.x + distance * step / 4f, start.y, 0)
+            view.dispatchTouchEvent(event)
+            event.recycle()
+            settle()
+        }
+        touch(MotionEvent.ACTION_DOWN, 0)
+        for (step in 1..4) touch(MotionEvent.ACTION_MOVE, step)
+        touch(MotionEvent.ACTION_UP, 4)
+    }
+
     /** Width and height in dp of every node with [tag]. */
     fun sizesOf(tag: String): List<Pair<Float, Float>> = tagged(tag).map { it.boundsInRoot }.map { box ->
         activity.resources.displayMetrics.density.let { box.width / it to box.height / it }
@@ -228,6 +251,33 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         val target = generateSequence(node) { it.parent }.firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null }
         assertNotNull("$label is not clickable", target)
         target!!.config[SemanticsActions.OnClick].action?.invoke()
+        settle()
+    }
+
+    /** dp to pixels of this window. */
+    val density: Float get() = activity.resources.displayMetrics.density
+
+    /** Where [label] is drawn, in pixels of the window. */
+    fun windowBoundsOf(label: String) = find(label)!!.boundsInWindow
+
+    /** Where a finger hits the control that shows [label], in pixels of the window, minimum touch size included. */
+    fun touchBoundsOf(label: String) = find(label)!!.let { node ->
+        val box = node.touchBoundsInRoot
+        val offset = node.boundsInWindow.topLeft - node.boundsInRoot.topLeft
+        box.translate(offset)
+    }
+
+    /** A real finger tap at a point of the window, in pixels: hit testing decides what takes it. */
+    fun tapAt(x: Float, y: Float) {
+        val down = android.os.SystemClock.uptimeMillis()
+        fun send(action: Int, at: Long) {
+            val event = MotionEvent.obtain(down, at, action, x, y, 0).apply { source = android.view.InputDevice.SOURCE_TOUCHSCREEN }
+            activity.window.decorView.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN, down)
+        ShadowLooper.idleMainLooper()
+        send(MotionEvent.ACTION_UP, down + 40)
         settle()
     }
 }

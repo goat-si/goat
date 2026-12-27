@@ -68,7 +68,6 @@ pub use backfill::{LoadPressure, Pressure, Step};
 use documents::queue::enqueue;
 use documents::source::{DocumentRef, attached, named};
 use heal::META_DAMAGED;
-pub use sqlite::SearchStorageCompaction;
 #[cfg(test)]
 use sqlite::is_trigram_table;
 use sqlite::{
@@ -76,6 +75,10 @@ use sqlite::{
     SEARCH_MAINTENANCE_WRITE_INTERVAL, SQLITE_BUSY_TIMEOUT_MS, SQLITE_INCREMENTAL_VACUUM_PAGES,
     SQLITE_WAL_AUTOCHECKPOINT_PAGES, configure_auto_vacuum, configure_connection, maintain_sqlite,
     message_tokenizer_ok,
+};
+pub use sqlite::{
+    PERIODIC_COMPACT_BUDGET, PERIODIC_COMPACT_IDLE_QUIET, PERIODIC_COMPACT_INTERVAL,
+    PERIODIC_COMPACT_RETRY_BACKOFF, SearchStorageCompaction,
 };
 pub use wrapper::{SearchingStore, catch_up_at_start, run_search};
 
@@ -443,6 +446,12 @@ pub struct SearchIndex {
     peer_search: std::sync::OnceLock<Arc<dyn federated::PeerSearchClient>>,
     /// Counts mutating index operations between best-effort incremental vacuum + WAL checkpoints.
     writes_since_maintenance: AtomicU64,
+    /// Unix seconds of the most recent index write (for periodic compaction idle gating).
+    last_index_write_at: AtomicU64,
+    /// Cached Unix seconds of the last completed storage compaction (`meta.last_compacted_at`).
+    last_compacted_at: AtomicU64,
+    /// Unix seconds of the most recent periodic compaction attempt (retry backoff when incomplete).
+    last_periodic_attempt: AtomicU64,
     /// One flag per FTS table. The idle indexer stops probing a table after a no-op.
     merge_pending: [AtomicBool; sqlite::FTS_TABLES],
     /// True when a pre-existing DB opened with `auto_vacuum != INCREMENTAL` and has not yet had
@@ -792,6 +801,15 @@ impl SearchIndex {
                 r.get(0)
             })
             .optional()?;
+        let last_compacted_at: u64 = write
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [sqlite::META_LAST_COMPACTED_AT],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
         let migration_attempted: Option<String> = if legacy_auto_vacuum {
             write
                 .query_row(
@@ -828,6 +846,9 @@ impl SearchIndex {
             generation: AtomicU64::new(0),
             pass: Mutex::new(()),
             writes_since_maintenance: AtomicU64::new(0),
+            last_index_write_at: AtomicU64::new(0),
+            last_compacted_at: AtomicU64::new(last_compacted_at),
+            last_periodic_attempt: AtomicU64::new(0),
             merge_pending: std::array::from_fn(|_| AtomicBool::new(existing)),
             needs_auto_vacuum_migration: AtomicBool::new(needs_auto_vacuum_migration),
             handoff: Handoff::default(),
@@ -882,6 +903,7 @@ impl SearchIndex {
     }
 
     pub(super) fn maybe_maintain_locked(&self, conn: &Connection) {
+        self.note_index_write();
         let prev = self
             .writes_since_maintenance
             .fetch_add(1, Ordering::Relaxed);

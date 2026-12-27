@@ -68,8 +68,11 @@ public struct SettingsConnectorApprovalOrigin: Equatable, Sendable {
         self.threadID = threadID; self.parentThreadID = parentThreadID; self.botName = botName; self.role = role; self.depth = depth
     }
     public var displayText: String {
-        if let botName, !botName.isEmpty { return "Requested by \(botName) (\(role ?? "subagent"))" }
-        return "Requested from thread \(threadID)"
+        if let botName, !botName.isEmpty {
+            let shownRole = role ?? GoatL10n.sourceText("subagent")
+            return GoatL10n.sourceText("Requested by \(botName) (\(shownRole))")
+        }
+        return GoatL10n.sourceText("Requested from thread \(threadID)")
     }
 }
 

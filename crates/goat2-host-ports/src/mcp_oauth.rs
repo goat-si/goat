@@ -92,6 +92,10 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     ) -> Result<(), McpOAuthErrorCode> {
         Err(McpOAuthErrorCode::Store)
     }
+    /// Whether a connector vault slot holds a secret. Never returns the value.
+    fn has_sealed_connector_secret(&self, _slot_key: &str) -> bool {
+        false
+    }
     /// Deletes every saved secret of a removed declarative connector.
     fn remove_connector_install_secrets(&self, _server: &str) -> Result<(), McpOAuthErrorCode> {
         Err(McpOAuthErrorCode::Store)

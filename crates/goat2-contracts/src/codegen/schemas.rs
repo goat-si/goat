@@ -447,6 +447,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SidecarOutboundMessage>(&mut files, "SidecarOutboundMessage");
     schema_file::<SidecarHealthPayload>(&mut files, "SidecarHealthPayload");
     schema_file::<DevImportStatus>(&mut files, "DevImportStatus");
+    schema_file::<VaultFenceHostStatus>(&mut files, "VaultFenceHostStatus");
     schema_file::<DevImportSectionStatus>(&mut files, "DevImportSectionStatus");
     schema_file::<DevImportReport>(&mut files, "DevImportReport");
     schema_file::<Goat1ImportProblem>(&mut files, "Goat1ImportProblem");
@@ -568,6 +569,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BoardSubscription>(&mut files, "BoardSubscription");
     schema_file::<BoardThreadBoard>(&mut files, "BoardThreadBoard");
     schema_file::<BoardThreadBoards>(&mut files, "BoardThreadBoards");
+    schema_file::<BotRoom>(&mut files, "BotRoom");
+    schema_file::<BotRooms>(&mut files, "BotRooms");
     schema_file::<BoardStallClass>(&mut files, "BoardStallClass");
     schema_file::<BoardStallStatus>(&mut files, "BoardStallStatus");
     schema_file::<BoardStatusMember>(&mut files, "BoardStatusMember");

@@ -6,6 +6,7 @@
 mod attachments;
 mod catalog;
 mod config;
+mod fork;
 mod goat_mcp;
 mod models_cache;
 mod permissions;
@@ -18,6 +19,7 @@ mod text_generation;
 mod turn_usage;
 mod usage_limits;
 
+pub(crate) use fork::fork;
 pub(crate) use probe::{variant_capabilities, version_failure};
 pub(crate) use usage_limits::read as read_go_usage;
 

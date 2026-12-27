@@ -670,6 +670,79 @@ async fn without_an_attached_desktop_tab_calls_say_how_to_attach_and_send_nothin
     assert!(result.possibly_landed_call_ids.is_empty());
 }
 
+/// A page that did not load leaves no tab and no doubt, so the cell goes on: it can wait for a development server.
+#[tokio::test]
+async fn an_open_that_did_not_load_is_an_error_the_cell_can_handle() {
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, |request| match request {
+        ScreenTabRequest::Open { url } if !url.as_str().contains(":3000") => {
+            let blocked = url.as_str().contains("blocked");
+            Some(ScreenTabOutcome::Unknown {
+                reason: serde_json::from_value(json!(if blocked {
+                    "navigation_blocked"
+                } else {
+                    "navigation_failed"
+                }))
+                .unwrap(),
+            })
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let result = cell(&s, "turn", "a", "const out = []; \
+        for (const url of ['http://localhost:3999', 'http://blocked.example']) { \
+          try { await screen.openTab({url}); out.push('opened'); } \
+          catch (e) { out.push({code: e.code, message: e.message, nextStep: e.nextStep, effectStarted: e.effectStarted, nothingSent: e.nothingSent}); } } \
+        const t = await screen.openTab({url:'http://localhost:3000'}); out.push(t.tabId); return out").await;
+    let out = &result.frame["value"];
+    for (index, code) in [(0, "navigation_failed"), (1, "navigation_blocked")] {
+        let told = &out[index];
+        assert_eq!(told["code"], code, "{}", result.frame);
+        assert_eq!(told["effectStarted"], true);
+        assert_eq!(told["nothingSent"], false);
+        let text = told.to_string();
+        assert!(text.contains("closed the new tab"), "{text}");
+        assert!(
+            !text.contains("bserve"),
+            "no tab is left to observe: {text}"
+        );
+    }
+    assert!(out[1]["nextStep"].as_str().unwrap().contains("Do not"));
+    assert_eq!(out[2], "tab-1", "the cell goes on: {}", result.frame);
+}
+
+/// No dialog is open: the browser is there, so nobody has to open the GOAT app.
+#[tokio::test]
+async fn a_missing_dialog_is_not_a_missing_browser() {
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, |request| match request {
+        ScreenTabRequest::Dialog { .. } => Some(ScreenTabOutcome::Refused {
+            reason: serde_json::from_value(json!("no_open_dialog")).unwrap(),
+            receipt: None,
+            diagnostic: None,
+        }),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let result = cell(&s, "turn", "a", "const t = await screen.openTab({url:'http://localhost:3000'}); \
+        try { await t.dialog('accept') } catch (e) { return ({code: e.code, message: e.message, nextStep: e.nextStep, nothingSent: e.nothingSent}) }").await;
+    let told = &result.frame["value"];
+    assert_eq!(told["code"], "no_open_dialog", "{}", result.frame);
+    assert_eq!(told["nothingSent"], true);
+    let message = told["message"].as_str().unwrap();
+    assert!(
+        message.contains("No JavaScript dialog is open"),
+        "{message}"
+    );
+    let step = told["nextStep"].as_str().unwrap();
+    // Not every browser accepts an alert by itself, so the step asks what the page shows.
+    assert!(step.starts_with("Observe the tab"), "{step}");
+    assert!(step.contains("recentAlerts"), "{step}");
+    assert!(!step.contains("GOAT desktop app"), "{step}");
+    // A browser that is really away keeps its advice.
+    assert!(super::refusal_step("unavailable").contains("GOAT desktop app"));
+}
+
 /// An unknown answer is possibly landed (never nothingSent) and halts later effecting calls in the
 /// same cell (`not_run`, G-06 3-surface interlock), while a desktop refusal is nothingSent with the
 /// desktop's reason and does not halt the cell.
@@ -683,6 +756,7 @@ async fn unknown_is_possibly_landed_and_only_a_refusal_is_nothing_sent() {
         ScreenTabRequest::History { .. } => Some(ScreenTabOutcome::Refused {
             reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
             receipt: None,
+            diagnostic: None,
         }),
         other => desktop(other),
     });
@@ -771,6 +845,7 @@ async fn a_refusal_with_a_dispatched_receipt_is_possibly_landed() {
     let port = Arc::new(Fixed(ScreenTabOutcome::Refused {
         reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::TabClosed,
         receipt: Some(receipt),
+        diagnostic: None,
     }));
     let s = Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
         .with_tab_port(Some(port as Arc<dyn TabPort>))
@@ -1559,10 +1634,12 @@ async fn browser_cursor_yields_on_takeover_settles_on_error_and_hides_on_cancel(
                 "takeover" => Some(ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::UserInControl,
                     receipt: None,
+                    diagnostic: None,
                 }),
                 "error" => Some(ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::Unavailable,
                     receipt: None,
+                    diagnostic: None,
                 }),
                 _ => Some(ok(Some(json!({"sent": true})))),
             }
@@ -2000,6 +2077,7 @@ async fn tab_screenshot_preserves_diagnostic_refusal_reasons_with_actionable_nex
             ScreenTabRequest::Screenshot { .. } => Some(ScreenTabOutcome::Refused {
                 reason: reason_clone.clone(),
                 receipt: None,
+                diagnostic: None,
             }),
             other => desktop(other),
         });
@@ -3581,6 +3659,7 @@ async fn fill_secret_thrice(
                 Some(ScreenTabOutcome::Refused {
                     reason,
                     receipt: None,
+                    diagnostic: None,
                 })
             } else {
                 Some(ok(Some(json!({"filled": true, "delivery": "complete"}))))
@@ -3922,7 +4001,7 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     )
     .await;
     assert!(!landed);
-    assert_eq!(denied_no_root["error"]["code"], "invalid_argument");
+    assert_eq!(denied_no_root["error"]["code"], "upload_path_not_allowed");
 
     let allowed_roots = vec![workspace.path().to_path_buf()];
     let scoped_ctx = super::TabCallCtx {
@@ -3941,7 +4020,50 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     )
     .await;
     assert!(!landed);
-    assert_eq!(denied_outside["error"]["code"], "invalid_argument");
+    let told = &denied_outside["error"];
+    assert_eq!(told["code"], "upload_path_not_allowed");
+    assert_eq!(told["effectStarted"], false);
+    let text = told.to_string();
+    for part in [
+        "home folder",
+        "project folder",
+        "ask the person",
+        "real path",
+    ] {
+        assert!(text.contains(part), "{part:?} is missing from {text}");
+    }
+    // It names no folder of this computer and offers no way around the rule.
+    for part in [
+        workspace.path().to_str().unwrap(),
+        outside.path().to_str().unwrap(),
+        "copy",
+        "Copy",
+    ] {
+        assert!(!text.contains(part), "{part:?} must not be in {text}");
+    }
+    // Neither answer tells whether a file exists.
+    for (path, code) in [
+        (
+            outside.path().join("missing.txt"),
+            "upload_path_not_allowed",
+        ),
+        (outside.path().join("id_rsa"), "invalid_argument"),
+        (workspace.path().join("missing.txt"), "invalid_argument"),
+        (workspace.path().join("../doc.txt"), "invalid_argument"),
+        ("doc.txt".into(), "invalid_argument"),
+    ] {
+        let (denied, landed) = super::call(
+            Some(relay.as_ref()),
+            &scoped_ctx,
+            super::TabMethod::Upload,
+            &json!({"method":"tab_upload","targetRef":tab_ref,"args":[{"targetRef":tab_ref,"selector":"#f","files":[path.to_str().unwrap()]}]}),
+            &bindings,
+            &images,
+        )
+        .await;
+        assert!(!landed);
+        assert_eq!(denied["error"]["code"], code, "{path:?}");
+    }
 
     // 3. Symlink escape inside root is refused via O_NOFOLLOW before touching TabPort
     #[cfg(unix)]
@@ -4275,6 +4397,7 @@ async fn site_notes_unverified_open_does_not_touch_while_desktop_sitenote_with_v
         ScreenTabRequest::Status { .. } => Some(ScreenTabOutcome::Refused {
             reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::Unavailable,
             receipt: None,
+            diagnostic: None,
         }),
         // Desktop supplies explicit siteNote AND verified tab.url.
         ScreenTabRequest::SelectTab { .. } => Some(ScreenTabOutcome::Ok {
@@ -4762,6 +4885,7 @@ async fn redaction_refusal_next_steps_never_loop_back_to_observe() {
             ScreenTabRequest::Observe { .. } => Some(ScreenTabOutcome::Refused {
                 reason: reason_clone.clone(),
                 receipt: None,
+                diagnostic: None,
             }),
             other => desktop(other),
         });
@@ -4793,6 +4917,43 @@ async fn redaction_refusal_next_steps_never_loop_back_to_observe() {
     }
 }
 
+/// The cell that asked for a screenshot can read why it was refused, and earlier screenshots of a cell that then
+/// fails are kept for its answer.
+#[tokio::test]
+async fn a_refused_screenshot_tells_the_cell_why_in_fixed_words() {
+    use goat2_contracts::screen_relay::{ScreenTabRefusalDiagnostic, ScreenTabRefusalReason};
+
+    let told = json!({"rule": "mask_moved", "category": "sensitive_field", "phase": "verify", "elementRole": "field", "frameKind": "top"});
+    let diagnostic: ScreenTabRefusalDiagnostic = serde_json::from_value(told.clone()).unwrap();
+    let relay = relay();
+    let _desk = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Screenshot { .. } => Some(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::RedactionRefused,
+            receipt: None,
+            diagnostic: Some(diagnostic),
+        }),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-refused-why",
+        "cell-refused-why",
+        "const t = await screen.openTab({url:'https://example.test/'}); \
+             try { await t.screenshot(); return { ok: true }; } \
+             catch (e) { return { code: e.code, nothingSent: e.nothingSent, why: e.detail?.diagnostic, nextStep: e.nextStep }; }",
+    )
+    .await;
+    let value = &res.frame["value"];
+    assert_eq!(value["code"], json!("redaction_refused"), "{}", res.frame);
+    assert_eq!(value["nothingSent"], json!(true));
+    assert_eq!(value["why"], told);
+    assert!(
+        value["nextStep"].as_str().unwrap().contains("settles"),
+        "{value}"
+    );
+}
+
 #[tokio::test]
 async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_with_possible_commit()
  {
@@ -4807,6 +4968,7 @@ async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_w
             ScreenTabRequest::Evaluate { .. } => Some(ScreenTabOutcome::Refused {
                 reason: syntax_reason.clone(),
                 receipt: None,
+                diagnostic: None,
             }),
             other => desktop(other),
         });
@@ -5538,6 +5700,7 @@ async fn transient_frame_navigation_refusal_is_retryable_and_distinct_from_redac
         ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::TransientFrameNavigation,
             receipt: None,
+            diagnostic: None,
         },
         false,
     ) else {
@@ -5557,6 +5720,7 @@ fn chrome_access_refusal_says_nothing_was_sent() {
     let outcome = ScreenTabOutcome::Refused {
         reason: ScreenTabRefusalReason::Unknown("chrome_access_refused".into()),
         receipt: None,
+        diagnostic: None,
     };
     let Err((body, landed)) = super::relay_send::unwrap_tab_outcome(outcome, true) else {
         panic!("expected refusal");
@@ -6337,6 +6501,7 @@ impl crate::screen::browser_policy::BrowserPolicySource for Switch {
             agent_access: self.0.load(std::sync::atomic::Ordering::SeqCst),
             skill_disabled: false,
             blocked_hosts: Vec::new(),
+            capture_redaction: Default::default(),
         }
     }
 }
@@ -6548,6 +6713,46 @@ async fn a_picture_of_an_emulated_layout_is_not_clickable_in_the_next_cell() {
         let sent = usize::from(wanted == "sent");
         assert_eq!(*clicks.lock().unwrap() - before, sent, "{look}");
     }
+}
+
+#[tokio::test]
+async fn script_reset_refusals_are_retried_before_the_next_cell() {
+    let relay = relay();
+    let resets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = resets.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { emulation, .. } => {
+            if emulation.is_reset()
+                && observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2
+            {
+                return Some(ScreenTabOutcome::Refused {
+                    reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::Unavailable,
+                    receipt: None,
+                    diagnostic: None,
+                });
+            }
+            Some(ok(Some(json!({}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-script",
+        "override",
+        r#"
+        const t = await screen.openTab({url:'http://localhost:3000'});
+        await t.emulate({javaScriptEnabled:false});
+        try { await t.emulate({reset:true}); } catch (error) { return error.code; }
+        return 'unexpected';
+    "#,
+    )
+    .await;
+    assert_ne!(res.frame["value"], "unexpected");
+    assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let res = cell(&s, "turn-script", "recover", "return 42;").await;
+    assert_eq!(res.frame["value"], 42);
+    assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
@@ -7062,6 +7267,7 @@ async fn open_tab_unavailable_refusal_is_definite_nothing_sent_never_unknown_out
                 Some(ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::Unavailable,
                     receipt: None,
+                    diagnostic: None,
                 })
             } else {
                 desktop(req)
@@ -7234,4 +7440,72 @@ async fn a_claim_without_an_engine_follows_the_tab_id() {
             "{id}: {got:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn unsupported_script_emulation_does_not_block_following_cells() {
+    let relay = relay();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { .. } => Some(ScreenTabOutcome::Refused {
+            reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UnsupportedOp,
+            receipt: None,
+            diagnostic: None,
+        }),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-script",
+        "unsupported",
+        r#"
+        const t = await screen.openTab({url:'http://localhost:3000'});
+        try { await t.emulate({javaScriptEnabled:false}); } catch (error) { return error.code; }
+    "#,
+    )
+    .await;
+    assert_eq!(res.frame["value"], "unsupported_op");
+    let res = cell(&s, "turn-script", "next", "return 42;").await;
+    assert_eq!(res.frame["value"], 42);
+}
+
+#[tokio::test]
+async fn desktop_takeover_leaves_the_next_cell_free_to_reclaim() {
+    let relay = relay();
+    let resets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = resets.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
+            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(ScreenTabOutcome::Refused {
+                reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
+                receipt: None,
+                diagnostic: None,
+            })
+        }
+        ScreenTabRequest::Emulate { .. } => Some(ok(Some(json!({})))),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "takeover",
+        "emulate",
+        r#"
+        const t = await screen.openTab({url:'http://localhost:3000'});
+        screen.state.t = t;
+        await t.emulate({javaScriptEnabled:false});
+    "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let res = cell(
+        &s,
+        "takeover",
+        "claim",
+        "await screen.state.t.claim(); return 'claimed';",
+    )
+    .await;
+    assert_eq!(res.frame["value"], "claimed", "{}", res.frame);
+    assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

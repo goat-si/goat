@@ -4,8 +4,9 @@
 use std::collections::HashSet;
 
 use goat2_client_core::feed_projection::{
-    ProjectedLogEvent, ProjectedLogLine, ProjectedMessageRole, ProjectedRequestOpened,
-    ProjectedRequestResolved, ProjectedTurnItem, is_human_input_source_kind,
+    ProjectedLogEvent, ProjectedLogLine, ProjectedMessageRole, ProjectedRequestKind,
+    ProjectedRequestOpened, ProjectedRequestResolved, ProjectedTurnItem,
+    is_human_input_source_kind,
 };
 use goat2_client_core::internal_delivery::{
     is_suppressed_assistant_message, sanitize_assistant_reply,
@@ -267,6 +268,11 @@ pub(super) fn build_completed_item(
         }
     };
 
+    let approval_exact = match item {
+        ProjectedTurnItem::ApprovalRequest { exact, .. } => Some(*exact),
+        _ => None,
+    };
+
     Some(ProjectedThreadPageItem {
         id,
         seq: line.seq,
@@ -288,6 +294,7 @@ pub(super) fn build_completed_item(
         resolved: host_request_id.as_ref().map(|_| false),
         host_request_id,
         is_notice_only,
+        approval_exact,
         resolution: None,
         projected_event: Some(line.event.clone()),
     })
@@ -433,6 +440,7 @@ fn resolve_host_request_id(
 pub(super) fn build_request_opened_item(
     line: &ProjectedLogLine,
     request: &ProjectedRequestOpened,
+    has_inline_item: bool,
     timestamp_ms: Option<i64>,
     active_run_id: Option<&str>,
     from_inherited: bool,
@@ -442,6 +450,8 @@ pub(super) fn build_request_opened_item(
     } else {
         request.context.clone().unwrap_or_default()
     };
+    let approval_exact = (request.kind == ProjectedRequestKind::Approval && has_inline_item)
+        .then_some(request.exact);
     ProjectedThreadPageItem {
         id: format!("request-{}", request.request_id),
         seq: line.seq,
@@ -465,9 +475,30 @@ pub(super) fn build_request_opened_item(
         context_record_mention_ids: Vec::new(),
         host_request_id: Some(request.request_id.clone()),
         is_notice_only: Some(request.is_notice_only),
+        approval_exact,
         resolved: Some(false),
         resolution: None,
         projected_event: Some(line.event.clone()),
+    }
+}
+
+fn sync_projected_event_exact(event: Option<&mut ProjectedLogEvent>, approval_exact: Option<bool>) {
+    let Some(exact_val) = approval_exact else {
+        return;
+    };
+    match event {
+        Some(ProjectedLogEvent::ItemCompleted {
+            item: ProjectedTurnItem::ApprovalRequest { exact, .. },
+            ..
+        }) => {
+            *exact = exact_val;
+        }
+        Some(ProjectedLogEvent::RequestOpened { request })
+            if request.kind == ProjectedRequestKind::Approval =>
+        {
+            request.exact = exact_val;
+        }
+        _ => {}
     }
 }
 
@@ -489,12 +520,19 @@ pub(super) fn insert_or_merge_item(
         } else if existing.is_notice_only.is_none() {
             existing.is_notice_only = incoming.is_notice_only;
         }
+        // Approval `exact` merges monotonically fail-closed: any explicit `false` wins.
+        existing.approval_exact = match (existing.approval_exact, incoming.approval_exact) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (None, None) => None,
+        };
         if should_replace_request_event(
             existing.projected_event.as_ref(),
             incoming.projected_event.as_ref(),
         ) {
             existing.projected_event = incoming.projected_event;
         }
+        sync_projected_event_exact(existing.projected_event.as_mut(), existing.approval_exact);
         if existing.run_id.is_none() {
             existing.run_id = incoming.run_id;
         }
@@ -663,6 +701,7 @@ pub(super) fn project_legacy_flat_line(
         context_record_mention_ids,
         host_request_id: None,
         is_notice_only: None,
+        approval_exact: None,
         resolved: None,
         resolution: None,
         projected_event: None,
@@ -782,6 +821,7 @@ pub(super) fn apply_active_markdown_override(
             context_record_mention_ids: Vec::new(),
             host_request_id: None,
             is_notice_only: None,
+            approval_exact: None,
             resolved: None,
             resolution: None,
             projected_event: None,

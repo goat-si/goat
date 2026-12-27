@@ -162,7 +162,8 @@ impl ControlPlaneHandle {
                 }
             }
         }
-        // Whoever reaches us is there to be reached.
+        // Whoever reaches us is there to be reached (avoid racing ahead of the async Pen snapshot).
+        self.peers.mark_member_online(&caller_pen_node_id);
         node.peer_returned(expected_node_id);
         let (mismatch_tx, mismatch_rx) = oneshot::channel::<()>();
         let mismatch_tx = Arc::new(Mutex::new(Some(mismatch_tx)));

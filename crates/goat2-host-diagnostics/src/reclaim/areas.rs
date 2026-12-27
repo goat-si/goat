@@ -17,16 +17,61 @@ const CACHE_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 /// How deep below `scratch/` a tagged folder is looked for.
 const CACHE_DEPTH: usize = 8;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CandidateKind {
+    /// Normal entry (temp, log, tagged cache) — no reference scan, standard idle/high-mark rules.
+    Standard,
+    /// Unreferenced provider conversation — requires reference scan before removal.
+    Conversation(String),
+    /// One-off conversation marked by GOAT — no reference scan, goes after `min_idle`.
+    OneOff,
+    /// Strictly ephemeral brain sub-artifact of a referenced conversation
+    /// (`steps/<n>/output.txt`, `tasks/`, `.tempmediaStorage/<entry>`,
+    /// `logs/transcript_full.jsonl`, `logs/chunks/transcript_full`).
+    /// Never deletes the conversation DB, UI media in `steps/`, or active/`<7d` threads.
+    BrainEphemera {
+        profile: PathBuf,
+        conversation_id: String,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Candidate {
     /// What goes together, each with the folder it is moved aside in.
     pub parts: Vec<(PathBuf, PathBuf)>,
-    /// Use that the files themselves do not show (the conversation a cache belongs to).
+    /// Additional paths whose open status protects this candidate without being deleted.
+    pub guard_paths: Vec<PathBuf>,
+    /// Use that the files themselves do not show (the conversation a cache or ephemeron belongs to).
     pub used: SystemTime,
     /// A run, a live session or a lock holds it.
     pub active: bool,
-    /// A conversation: it may go only when nothing names it. None once GOAT marked it as its own.
-    pub conversation: Option<String>,
+    pub kind: CandidateKind,
+}
+
+impl Candidate {
+    /// Whether the provider's presence lock for this conversation is currently held.
+    pub(super) fn is_locked_now(&self) -> bool {
+        match &self.kind {
+            CandidateKind::Conversation(id) => {
+                let Some((_, folder)) = self.parts.first() else {
+                    return false;
+                };
+                let Some(profile) = folder.parent() else {
+                    return false;
+                };
+                locked(&profile.join("presence").join(format!("{id}.lock")))
+            }
+            CandidateKind::BrainEphemera {
+                profile,
+                conversation_id,
+            } => locked(
+                &profile
+                    .join("presence")
+                    .join(format!("{conversation_id}.lock")),
+            ),
+            CandidateKind::Standard | CandidateKind::OneOff => false,
+        }
+    }
 }
 
 fn dirs(root: &Path) -> Vec<(String, PathBuf)> {
@@ -112,17 +157,46 @@ fn locked(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+pub(super) fn has_conversation(ctx: &Context, id: &str) -> bool {
+    ctx.conversations.contains_key(id) || {
+        let lower = id.to_ascii_lowercase();
+        lower != id && ctx.conversations.contains_key(&lower)
+    }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 /// When conversation `id` was last used, and whether it is in use now: its database and the log
-/// SQLite writes beside it, its own files, the thread that runs in it, and the provider's lock.
-fn conversation_use(profile: &Path, id: &str, ctx: &Context) -> (SystemTime, bool) {
+/// SQLite writes beside it, its protobuf record, its brain folder and compact transcript, the
+/// thread that runs in it, and the provider's lock.
+pub(super) fn conversation_use(profile: &Path, id: &str, ctx: &Context) -> (SystemTime, bool) {
     let db = profile.join("conversations").join(format!("{id}.db"));
     let mut wal = db.clone().into_os_string();
     wal.push("-wal");
-    let thread = ctx.conversations.get(id);
+    let pb = profile.join("conversations").join(format!("{id}.pb"));
+    let brain = profile.join("brain").join(id);
+    let transcript = brain
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let thread = ctx.conversations.get(id).or_else(|| {
+        let lower = id.to_ascii_lowercase();
+        (lower != id)
+            .then(|| ctx.conversations.get(&lower))
+            .flatten()
+    });
     let used = [
         modified(&db),
         modified(Path::new(&wal)),
-        modified(&profile.join("brain").join(id)),
+        modified(&pb),
+        modified(&brain),
+        modified(&transcript),
         thread.map_or(SystemTime::UNIX_EPOCH, |t| t.updated),
     ]
     .into_iter()
@@ -136,11 +210,18 @@ fn conversation_use(profile: &Path, id: &str, ctx: &Context) -> (SystemTime, boo
 fn is_tagged_cache(dir: &Path) -> bool {
     use std::io::Read;
     let tag = dir.join("CACHEDIR.TAG");
-    if !fs::symlink_metadata(&tag).is_ok_and(|meta| meta.is_file()) {
+    if !is_real_file(&tag) {
         return false;
     }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
     let mut head = [0u8; CACHE_TAG.len()];
-    fs::File::open(tag)
+    opts.open(tag)
         .and_then(|mut file| file.read_exact(&mut head))
         .is_ok()
         && head == *CACHE_TAG
@@ -163,9 +244,10 @@ fn tagged_caches(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 fn single(path: PathBuf, root: &Path) -> Candidate {
     Candidate {
         parts: vec![(path, root.to_path_buf())],
+        guard_paths: Vec::new(),
         used: SystemTime::UNIX_EPOCH,
         active: false,
-        conversation: None,
+        kind: CandidateKind::Standard,
     }
 }
 
@@ -273,7 +355,123 @@ pub(super) fn candidates(
     }
 }
 
-/// Conversations no thread card names, with all files of each.
+/// Strictly ephemeral brain sub-artifacts of a referenced conversation:
+/// - `.system_generated/steps/<n>` when it holds ONLY `output.txt` (or `.system_generated/steps/<n>/output.txt`
+///   when other files such as `media_*.png` served by thread media sit beside it),
+/// - `.system_generated/tasks`,
+/// - direct children of `.tempmediaStorage/` (never renaming `.tempmediaStorage` itself so `brain/<id>` mtime stays untouched),
+/// - `.system_generated/logs/transcript_full.jsonl`,
+/// - `.system_generated/logs/chunks/transcript_full`.
+///
+/// Every intermediate directory is verified with `symlink_metadata` (never following symlinks),
+/// and actual renames are anchored via `openat(O_NOFOLLOW)` + `renameat` in [super::tree].
+fn brain_ephemera(profile: &Path, id: &str, ctx: &Context) -> Vec<Candidate> {
+    let brain_root = profile.join("brain");
+    if !is_real_dir(&brain_root) {
+        return Vec::new();
+    }
+    let brain = brain_root.join(id);
+    if !is_real_dir(&brain) {
+        return Vec::new();
+    }
+    let (used, active) = conversation_use(profile, id, ctx);
+    let conversations_dir = profile.join("conversations");
+    let guard_paths = vec![
+        conversations_dir.join(format!("{id}.db")),
+        conversations_dir.join(format!("{id}.db-wal")),
+        conversations_dir.join(format!("{id}.db-shm")),
+        conversations_dir.join(format!("{id}.pb")),
+        profile.join("presence").join(format!("{id}.lock")),
+        brain.clone(),
+    ];
+    let make = |path: PathBuf| Candidate {
+        parts: vec![(path, brain_root.clone())],
+        guard_paths: guard_paths.clone(),
+        used,
+        active,
+        kind: CandidateKind::BrainEphemera {
+            profile: profile.to_path_buf(),
+            conversation_id: id.to_owned(),
+        },
+    };
+    let mut out = Vec::new();
+    let sysgen = brain.join(".system_generated");
+    if is_real_dir(&sysgen) {
+        let steps = sysgen.join("steps");
+        if is_real_dir(&steps) {
+            for (step_name, step_dir) in dirs(&steps) {
+                if step_name.starts_with(ASIDE_PREFIX) {
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(&step_dir) else {
+                    continue;
+                };
+                let mut total = 0usize;
+                let mut only_output_txt = false;
+                let mut has_output_txt = false;
+                let mut readable = true;
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        readable = false;
+                        break;
+                    };
+                    let Ok(kind) = entry.file_type() else {
+                        readable = false;
+                        break;
+                    };
+                    total += 1;
+                    if entry.file_name() == "output.txt" && kind.is_file() {
+                        has_output_txt = true;
+                        only_output_txt = total == 1;
+                    } else {
+                        only_output_txt = false;
+                    }
+                }
+                if !readable {
+                    continue;
+                }
+                if only_output_txt && total == 1 {
+                    out.push(make(step_dir));
+                } else if has_output_txt {
+                    let output_txt = step_dir.join("output.txt");
+                    if is_real_file(&output_txt) {
+                        out.push(make(output_txt));
+                    }
+                }
+            }
+        }
+        let tasks = sysgen.join("tasks");
+        if is_real_dir(&tasks) {
+            out.push(make(tasks));
+        }
+        let logs = sysgen.join("logs");
+        if is_real_dir(&logs) {
+            let full = logs.join("transcript_full.jsonl");
+            if is_real_file(&full) {
+                out.push(make(full));
+            }
+            let chunks = logs.join("chunks");
+            if is_real_dir(&chunks) {
+                let chunks_full = chunks.join("transcript_full");
+                if is_real_dir(&chunks_full) {
+                    out.push(make(chunks_full));
+                }
+            }
+        }
+    }
+    let tmp_media = brain.join(".tempmediaStorage");
+    if is_real_dir(&tmp_media) {
+        for (name, path) in list(&tmp_media, |_| true) {
+            if !name.starts_with(ASIDE_PREFIX) {
+                out.push(make(path));
+            }
+        }
+    }
+    out
+}
+
+/// Conversations no thread card names (whole), plus strictly ephemeral brain sub-artifacts for
+/// conversations referenced by thread cards.
 fn conversations(profile: &Path, ctx: &Context) -> Vec<Candidate> {
     let marked: HashSet<String> = list(&profile.join(ONE_OFF_DIR), |kind| kind.is_file())
         .into_iter()
@@ -290,7 +488,7 @@ fn conversations(profile: &Path, ctx: &Context) -> Vec<Candidate> {
             let kind = name[36..].split(KEPT_MARK).next().unwrap_or_default();
             let known = matches!(
                 kind,
-                "" | ".db" | ".db-wal" | ".db-shm" | ".db-journal" | ".pbtxt" | ".pb"
+                "" | ".db" | ".db-wal" | ".db-shm" | ".db-journal" | ".meta" | ".pbtxt" | ".pb"
             );
             if known {
                 let entry = parts.entry(id.to_owned()).or_default();
@@ -298,19 +496,26 @@ fn conversations(profile: &Path, ctx: &Context) -> Vec<Candidate> {
             }
         }
     }
-    let mut out: Vec<Candidate> = parts
-        .into_iter()
-        .filter(|(id, _)| !ctx.conversations.contains_key(id))
-        .map(|(id, parts)| {
+    let mut out = Vec::new();
+    for (id, parts) in parts {
+        if has_conversation(ctx, &id) {
+            out.extend(brain_ephemera(profile, &id, ctx));
+        } else {
             let (used, active) = conversation_use(profile, &id, ctx);
-            Candidate {
+            let kind = if marked.contains(&id) {
+                CandidateKind::OneOff
+            } else {
+                CandidateKind::Conversation(id)
+            };
+            out.push(Candidate {
                 parts,
+                guard_paths: Vec::new(),
                 used,
                 active,
-                conversation: (!marked.contains(&id)).then_some(id),
-            }
-        })
-        .collect();
+                kind,
+            });
+        }
+    }
     out.sort_by(|a, b| a.parts.cmp(&b.parts));
     out
 }

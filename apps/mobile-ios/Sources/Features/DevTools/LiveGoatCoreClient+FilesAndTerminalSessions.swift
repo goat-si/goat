@@ -382,7 +382,7 @@ extension LiveGoatCoreClient {
             )
         }()
         guard let script = resolvedScript else {
-            throw GoatCoreError.rpcFailure(message: "Project script '\(scriptID)' is not configured on this computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Project script '\(scriptID)' is not configured on this computer."))
         }
         let effectiveTerminalID = nextTerminalIDForThread(target: target)
         // Project scripts always run in the thread's worktree/workspace root (never hijacked

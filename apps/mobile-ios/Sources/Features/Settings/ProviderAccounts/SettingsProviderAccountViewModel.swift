@@ -69,7 +69,7 @@ final class SettingsProviderAccountViewModel {
             }
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
-            authError = SettingsProviderErrorText.message(error, fallback: "Could not check provider sign-in.")
+            authError = SettingsProviderErrorText.message(error, fallback: GoatL10n.sourceText("Could not check provider sign-in."))
         }
     }
     private func update(_ next: SettingsProviderAuthState) throws {
@@ -102,7 +102,7 @@ final class SettingsProviderAccountViewModel {
             return true
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return false }
-            errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update provider sign-in."); return false
+            errorMessage = SettingsProviderErrorText.message(error, fallback: GoatL10n.sourceText("Could not update provider sign-in.")); return false
         }
     }
     func chooseSignIn() async {
@@ -170,7 +170,7 @@ final class SettingsProviderAccountViewModel {
         }
         catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
-            errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update provider sign-in.")
+            errorMessage = SettingsProviderErrorText.message(error, fallback: GoatL10n.sourceText("Could not update provider sign-in."))
         }
     }
 }

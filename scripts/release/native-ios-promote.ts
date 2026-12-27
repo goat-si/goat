@@ -12,6 +12,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import NodeProcess from "node:process";
 import * as NodeURL from "node:url";
+import { getMobileReleaseConfig, type MobileReleaseChannel } from "./mobile-release-config.ts";
 
 export const PROMOTE_ENVIRONMENT = "goat2-ios-promote";
 export const PROMOTE_TAG_PATTERN = "goat2-ios-v*";
@@ -21,6 +22,7 @@ const PROJECT_FILE = "apps/mobile-ios/project.yml";
 const BUNDLE_FILE = "apps/mobile-ios/Configs/Preview.xcconfig";
 const STORE_ORIGIN = "https://api.appstoreconnect.apple.com";
 const GITHUB_ORIGIN = "https://api.github.com";
+const RAW_GITHUB_ORIGIN = "https://raw.githubusercontent.com";
 const REQUEST_TIMEOUT_MS = 30_000;
 
 /** A guard said no. Its message is safe to print. */
@@ -37,6 +39,10 @@ export interface IosRelease {
   readonly build: string;
 }
 
+export function iosPromotionConfig(channel: MobileReleaseChannel) {
+  return getMobileReleaseConfig(channel).ios;
+}
+
 export function parseIosReleaseTag(tag: string): IosRelease {
   const match = /^goat2-ios-v(\d+\.\d+\.\d+)-b([1-9]\d{0,8})$/u.exec(tag);
   if (!match?.[1] || !match[2]) refuse("Run this workflow on a tag named goat2-ios-v<version>-b<build>, for example goat2-ios-v1.0.0-b31.");
@@ -50,12 +56,15 @@ function onlyMatch(text: string, pattern: RegExp, what: string): string {
 }
 
 /** The version, build and bundle id the sources of this commit declare. */
-export function readDeclaredRelease(projectYml: string, previewXcconfig: string): IosRelease & { readonly bundleId: string } {
-  return {
+export function readDeclaredRelease(projectYml: string, previewXcconfig: string, channel: MobileReleaseChannel = "nightly"): IosRelease & { readonly bundleId: string } {
+  const declared = {
     version: onlyMatch(projectYml, /^\s+MARKETING_VERSION: "([^"]+)"\s*$/gmu, `MARKETING_VERSION in ${PROJECT_FILE}`),
     build: onlyMatch(projectYml, /^\s+CURRENT_PROJECT_VERSION: "([^"]+)"\s*$/gmu, `CURRENT_PROJECT_VERSION in ${PROJECT_FILE}`),
     bundleId: onlyMatch(previewXcconfig, /^PRODUCT_BUNDLE_IDENTIFIER = (\S+)\s*$/gmu, `PRODUCT_BUNDLE_IDENTIFIER in ${BUNDLE_FILE}`),
   };
+  const expected = iosPromotionConfig(channel).bundleId;
+  if (declared.bundleId !== expected) refuse(`The iOS config declares ${declared.bundleId}, expected ${expected} for the ${channel} channel.`);
+  return declared;
 }
 
 export function verifyDeclaredRelease(tag: string, declared: IosRelease): IosRelease {
@@ -119,6 +128,9 @@ export interface SourceInput {
   readonly execute: boolean;
   /** Repository variable GOAT2_IOS_PROMOTE. */
   readonly promotionSwitch: string;
+  readonly channel?: MobileReleaseChannel;
+  readonly declaredBundleId?: string;
+  readonly ascAppId?: string;
 }
 
 export interface SourceResult extends IosRelease {
@@ -158,6 +170,14 @@ async function protectionProblem(repo: string, github: GitHubRead): Promise<stri
 }
 
 export async function verifySource(input: SourceInput, github: GitHubRead): Promise<SourceResult> {
+  const channel = input.channel ?? "nightly";
+  const ios = iosPromotionConfig(channel);
+  if (input.declaredBundleId !== undefined && input.declaredBundleId !== ios.bundleId) {
+    refuse(`The declared bundle ID ${input.declaredBundleId} does not belong to the ${channel} channel.`);
+  }
+  if (input.ascAppId !== undefined && input.ascAppId !== ios.ascAppId) {
+    refuse(`The App Store Connect App ID ${input.ascAppId} does not belong to the ${channel} channel.`);
+  }
   const release = verifyDeclaredRelease(input.tag, input.declared);
   if (!/^[0-9a-f]{40}$/u.test(input.sha)) refuse("The dispatched commit is not a full commit id.");
   const repo = `/repos/${input.repository}`;
@@ -195,6 +215,8 @@ export interface TestFlightInput extends IosRelease {
   readonly bundleId: string;
   readonly group: string;
   readonly execute: boolean;
+  readonly ascAppId?: string;
+  readonly channel?: MobileReleaseChannel;
 }
 
 export interface TestFlightPlan {
@@ -228,6 +250,9 @@ export async function promoteToTestFlight(input: TestFlightInput, store: StoreRe
     (attributes) => text(field(attributes, "bundleId")) === input.bundleId,
   );
   const appId = text(field(app, "id"));
+  if (input.ascAppId !== undefined && appId !== input.ascAppId) {
+    refuse(`App Store Connect returned app ${appId}, expected ${input.ascAppId} for the ${input.channel ?? "nightly"} channel.`);
+  }
   const builds = await store("GET", query("/v1/builds", {
     "filter[app]": appId,
     "filter[version]": input.build,
@@ -313,8 +338,10 @@ async function readJson(response: Response, what: string): Promise<Json> {
 
 function githubReader(token: string): GitHubRead {
   return async (path) => {
+    const headers: Record<string, string> = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
+    if (token !== "") headers.authorization = "Bearer " + token;
     const response = await fetch(GITHUB_ORIGIN + path, {
-      headers: { accept: "application/vnd.github+json", authorization: "Bearer " + token, "x-github-api-version": "2022-11-28" },
+      headers,
       redirect: "error",
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -322,6 +349,18 @@ function githubReader(token: string): GitHubRead {
     if (!response.ok) refuse(`GitHub answered ${response.status} for ${path}.`);
     return readJson(response, "GitHub");
   };
+}
+
+async function projectAtCommit(repository: string, sha: string, token: string): Promise<string> {
+  if (token === "") {
+    const response = await fetch(`${RAW_GITHUB_ORIGIN}/${repository}/${sha}/${PROJECT_FILE}`, { redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    if (!response.ok) refuse(`GitHub answered ${response.status} while reading ${PROJECT_FILE}.`);
+    return response.text();
+  }
+  const answer = await githubReader(token)(`/repos/${repository}/contents/${PROJECT_FILE}?ref=${encodeURIComponent(sha)}`);
+  const encoded = text(field(answer, "content"));
+  if (text(field(answer, "encoding")) !== "base64") refuse(`GitHub did not return ${PROJECT_FILE} as base64.`);
+  return Buffer.from(encoded.replace(/\s+/gu, ""), "base64").toString("utf8");
 }
 
 function storeClient(key: StoreKey): StoreRequest {
@@ -358,16 +397,26 @@ function publish(output: Readonly<Record<string, string>>, summary: string): voi
 
 async function main(argv: readonly string[]): Promise<void> {
   const [command, ...flags] = argv;
-  const unknown = flags.filter((flag) => flag !== "--execute");
+  const unknown = flags.filter((flag) => flag !== "--execute" && flag !== "--wait-for-processing");
   if (unknown.length > 0) refuse(`Unknown argument ${unknown[0]}.`);
   const execute = flags.includes("--execute");
+  const waitForProcessing = flags.includes("--wait-for-processing");
   const root = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "../..");
-  const declared = readDeclaredRelease(NodeFS.readFileSync(NodePath.join(root, PROJECT_FILE), "utf8"), NodeFS.readFileSync(NodePath.join(root, BUNDLE_FILE), "utf8"));
-  const tag = required("RELEASE_TAG");
-  const sha = required("RELEASE_SHA");
+  const channel = (NodeProcess.env["MOBILE_RELEASE_CHANNEL"]?.trim() || "nightly") as MobileReleaseChannel;
+  const ios = iosPromotionConfig(channel);
+  const configFile = NodePath.join(root, "apps/mobile-ios/Configs", ios.xcconfig);
+  const projectPath = NodePath.join(root, PROJECT_FILE);
+  let declared = NodeFS.existsSync(projectPath)
+    ? readDeclaredRelease(NodeFS.readFileSync(projectPath, "utf8"), NodeFS.readFileSync(configFile, "utf8"), channel)
+    : { version: "", build: "", bundleId: getMobileReleaseConfig(channel).ios.bundleId };
   if (command === "verify-source") {
+    const tag = required("RELEASE_TAG");
+    const sha = required("RELEASE_SHA");
+    if (declared.version === "") {
+      declared = readDeclaredRelease(await projectAtCommit(required("GITHUB_REPOSITORY"), sha, NodeProcess.env["GH_TOKEN"]?.trim() ?? ""), NodeFS.readFileSync(configFile, "utf8"), channel);
+    }
     const result = await verifySource(
-      { tag, sha, repository: required("GITHUB_REPOSITORY"), declared, execute, promotionSwitch: NodeProcess.env["GOAT2_IOS_PROMOTE"] ?? "" },
+      { tag, sha, repository: required("GITHUB_REPOSITORY"), declared, execute, promotionSwitch: NodeProcess.env["GOAT2_IOS_PROMOTE"] ?? "", channel, declaredBundleId: declared.bundleId, ascAppId: ios.ascAppId },
       githubReader(required("GH_TOKEN")),
     );
     const store = result.environmentReady
@@ -377,15 +426,48 @@ async function main(argv: readonly string[]): Promise<void> {
     return;
   }
   if (command === "testflight") {
+    const tag = required("RELEASE_TAG");
+    const sha = required("RELEASE_SHA");
+    if (declared.version === "") {
+      declared = readDeclaredRelease(await projectAtCommit(required("GITHUB_REPOSITORY"), sha, NodeProcess.env["GH_TOKEN"]?.trim() ?? ""), NodeFS.readFileSync(configFile, "utf8"), channel);
+    }
     const release = verifyDeclaredRelease(tag, declared);
     const plan = await promoteToTestFlight(
-      { ...release, bundleId: declared.bundleId, group: required("BETA_GROUP"), execute },
+      { ...release, bundleId: declared.bundleId, group: required("BETA_GROUP"), execute, ascAppId: ios.ascAppId, channel },
       storeClient({ keyId: required("ASC_KEY_ID"), issuerId: required("ASC_ISSUER_ID"), privateKeyPem: required("ASC_PRIVATE_KEY") }),
     );
     publish({ outcome: plan.outcome }, describePlan({ ...release, tag, sha }, plan));
     return;
   }
-  refuse("Use verify-source or testflight.");
+  if (command === "testflight-build") {
+    const release = { version: required("MOBILE_VERSION"), build: required("MOBILE_BUILD_NUMBER") };
+    const input = {
+      ...release,
+      bundleId: ios.bundleId,
+      ascAppId: ios.ascAppId,
+      channel,
+      group: NodeProcess.env["BETA_GROUP"]?.trim() || ios.defaultTestFlightGroup,
+      execute,
+    } satisfies TestFlightInput;
+    const store = storeClient({ keyId: required("ASC_KEY_ID"), issuerId: required("ASC_ISSUER_ID"), privateKeyPem: required("ASC_PRIVATE_KEY") });
+    let plan: TestFlightPlan | undefined;
+    let lastProcessingError: PromotionRefused | undefined;
+    const attempts = waitForProcessing ? 45 : 1;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        plan = await promoteToTestFlight(input, store);
+        break;
+      } catch (error: unknown) {
+        if (!(error instanceof PromotionRefused) || !/(?:not VALID|found 0)/u.test(error.message) || attempt + 1 >= attempts) throw error;
+        lastProcessingError = error;
+        await new Promise<void>((resolve) => setTimeout(resolve, 20_000));
+      }
+    }
+    if (plan === undefined) throw lastProcessingError ?? new PromotionRefused("App Store Connect processing did not finish.");
+    publish({ outcome: plan.outcome }, describePlan({ ...release, tag: `${channel}-manual`, sha: NodeProcess.env["MOBILE_SOURCE_SHA"] ?? "manual" }, plan));
+    return;
+  }
+  refuse("Use verify-source, testflight or testflight-build.");
 }
 
 if (NodeProcess.argv[1] && import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {

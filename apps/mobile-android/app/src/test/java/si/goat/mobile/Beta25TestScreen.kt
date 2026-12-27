@@ -115,6 +115,9 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         Rect(it.left / density, it.top / density, it.right / density, it.bottom / density)
     }
 
+    /** How many controls have [label]. */
+    fun countOf(label: String): Int = nodes().count { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { said -> said == label } }
+
     /** True for a text that did not fit and ends early. */
     fun isCut(label: String): Boolean {
         val layouts = mutableListOf<TextLayoutResult>()
@@ -174,6 +177,9 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         field().config[SemanticsActions.InsertTextAtCursor].action!!.invoke(AnnotatedString(text))
         settle()
     }
+
+    /** What stands in the only field. */
+    fun fieldText(): String = nodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }.config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
 
     /** Types into the field labelled [field], or into the only one. */
     fun type(text: String, field: String? = null) {

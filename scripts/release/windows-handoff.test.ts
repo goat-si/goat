@@ -35,6 +35,7 @@ const NIGHTLY: RawBinding = {
   dryRun: "true", parentRunId: "4242", requestId: "4242-2",
 };
 const STABLE: RawBinding = { ...NIGHTLY, tag: "goat2-v0.2.0", version: "0.2.0", channel: "stable", dryRun: "false" };
+const STABLE_PROMOTED: RawBinding = { ...STABLE, promotedNightlyTag: "goat2-v0.1.0-nightly.20261211.4" };
 
 function io(env: Record<string, string>): { env: Record<string, string>; write: (text: string) => void; lines: string[] } {
   const lines: string[] = [];
@@ -60,10 +61,38 @@ async function readOutputs(path: string): Promise<Record<string, string>> {
 }
 
 describe("chooseDispatchRef", () => {
-  const push = { eventName: "push", refType: "tag", refName: NIGHTLY.tag, tag: NIGHTLY.tag, sha: SHA, goat2TipSha: "" };
+  const push = { eventName: "push", refType: "tag", refName: NIGHTLY.tag, tag: NIGHTLY.tag, sha: SHA, githubSha: SHA, goat2TipSha: "" };
+  const branchDispatch = { ...push, eventName: "workflow_dispatch", refType: "branch", refName: "goat2", goat2TipSha: SHA };
+  const tagDispatch = { ...push, eventName: "workflow_dispatch", refName: "goat2-v0.1.0", tag: "goat2-v0.1.0", goat2TipSha: OTHER_SHA };
   it("dispatches a tag push on its tag and a workflow_dispatch on goat2 while goat2 is at the release commit", () => {
     assert.deepEqual(chooseDispatchRef(push), { ref: NIGHTLY.tag });
-    assert.deepEqual(chooseDispatchRef({ ...push, eventName: "workflow_dispatch", refType: "branch", refName: "goat2", goat2TipSha: SHA }), { ref: "goat2" });
+    assert.deepEqual(chooseDispatchRef(branchDispatch), { ref: "goat2" });
+    assert.deepEqual(chooseDispatchRef({ ...branchDispatch, githubSha: OTHER_SHA }), { ref: "goat2" }, "goat2 may reach the release commit after the run started");
+  });
+  it("dispatches a workflow_dispatch on the release tag on that tag, wherever goat2 is", () => {
+    assert.deepEqual(chooseDispatchRef(tagDispatch), { ref: "goat2-v0.1.0" });
+    assert.deepEqual(chooseDispatchRef({ ...tagDispatch, goat2TipSha: SHA }), { ref: "goat2-v0.1.0" });
+  });
+  it("refuses a workflow_dispatch on the release tag unless the run's commit is the release commit", () => {
+    for (const bad of [
+      { githubSha: OTHER_SHA },
+      { githubSha: OTHER_SHA, goat2TipSha: SHA },
+      { githubSha: "" },
+      { githubSha: SHORT },
+      { sha: "", githubSha: "" },
+      { sha: SHORT, githubSha: SHORT },
+    ]) {
+      const choice = chooseDispatchRef({ ...tagDispatch, ...bad });
+      assert.equal(choice.ref, undefined, JSON.stringify(bad));
+      assert.match(choice.problem ?? "", /is not the release commit/u, JSON.stringify(bad));
+    }
+  });
+  it("refuses a workflow_dispatch on any other tag, even while goat2 is at the release commit", () => {
+    for (const refName of ["goat2-v0.1.0-nightly.20261226.4", "goat2-dryrun-v0.1.0", "goat2-v0.1.1", "goat2", ""]) {
+      const choice = chooseDispatchRef({ ...tagDispatch, refName, goat2TipSha: SHA });
+      assert.equal(choice.ref, undefined, refName);
+      assert.match(choice.problem ?? "", /must run on tag goat2-v0\.1\.0/u, refName);
+    }
   });
   it("refuses a branch push, a tag that is not the release tag, a malformed tag and other events", () => {
     for (const bad of [
@@ -80,9 +109,64 @@ describe("chooseDispatchRef", () => {
     }
   });
   it("refuses a workflow_dispatch whose commit is not goat2's tip, and says how to sign that commit", () => {
-    const choice = chooseDispatchRef({ ...push, eventName: "workflow_dispatch", goat2TipSha: OTHER_SHA });
+    const choice = chooseDispatchRef({ ...branchDispatch, goat2TipSha: OTHER_SHA });
     assert.equal(choice.ref, undefined);
     assert.match(choice.problem ?? "", new RegExp("goat2 is at " + OTHER_SHA.slice(0, 12) + ", not " + SHORT + ": push the tag goat2-dryrun-v<version>"));
+  });
+});
+
+describe("a Stable promotion dispatched on its release tag while goat2 is ahead", () => {
+  const stable: RawBinding = {
+    ...STABLE_PROMOTED, tag: "goat2-v0.1.0", version: "0.1.0",
+  };
+  const parentEnv = {
+    EVENT_NAME: "workflow_dispatch", REF_TYPE: "tag", REF_NAME: stable.tag, TAG: stable.tag, SHA, GITHUB_SHA: SHA, GOAT2_TIP_SHA: OTHER_SHA,
+  };
+  it("passes the ref choice, the Windows run's request and parent checks, and the finished run's check", async () => {
+    await withDir(async (dir) => {
+      const out = join(dir, "out");
+      await writeFile(out, "");
+      const chosen = io({ ...parentEnv, GITHUB_OUTPUT: out });
+      assert.equal(await runCli(["dispatch-ref"], chosen), 0, chosen.lines.join(""));
+      const { ref } = await readOutputs(out);
+      assert.equal(ref, stable.tag);
+
+      const childRequest = { eventName: "workflow_dispatch", githubSha: SHA, githubRef: "refs/tags/" + ref, raw: stable };
+      const request = checkRequest(childRequest);
+      assert.deepEqual(request.problems, []);
+      const moved = checkRequest({ ...childRequest, githubSha: OTHER_SHA });
+      assert.equal(moved.request, undefined, "the tag moved before the Windows run started");
+      assert.match(moved.problems.join("; "), /is not the release commit/u);
+      const sameNameBranch = checkRequest({ ...childRequest, githubRef: "refs/heads/" + ref });
+      assert.equal(sameNameBranch.request, undefined, "the ref name resolved to a branch");
+      assert.match(sameNameBranch.problems.join("; "), /is neither the release tag nor refs\/heads\/goat2/u);
+      const parent = {
+        id: 4242, path: RELEASE_WORKFLOW_PATH, event: "workflow_dispatch", repository: { full_name: REPO }, head_sha: SHA, head_branch: ref,
+        status: "in_progress", run_attempt: 2,
+      };
+      assert.deepEqual(checkParentRun(parent, { sha: SHA, parentRunId: "4242", parentRunAttempt: request.request?.parentRunAttempt ?? "", repository: REPO }), []);
+      const child = {
+        id: 777, path: WINDOWS_WORKFLOW_PATH, event: "workflow_dispatch", repository: { full_name: REPO }, head_repository: { full_name: REPO },
+        head_sha: SHA, head_branch: ref, display_title: "GOAT 2 Windows " + stable.tag + " [4242-2]", status: "completed", conclusion: "success",
+      };
+      const expected = { sha: SHA, requestId: "4242-2", dispatchRef: ref, windowsRunId: "777", repository: REPO };
+      assert.deepEqual(checkChildRun(child, expected), []);
+      assert.ok(checkChildRun({ ...child, head_sha: OTHER_SHA }, expected).length > 0, "the tag moved before the Windows run started");
+      assert.ok(checkChildRun({ ...child, head_branch: "goat2" }, expected).length > 0, "the Windows run started on goat2");
+    });
+  });
+  it("dispatch-ref writes no ref when GITHUB_SHA is another commit or missing", async () => {
+    await withDir(async (dir) => {
+      const out = join(dir, "out");
+      await writeFile(out, "");
+      const { GITHUB_SHA: _sha, ...withoutSha } = parentEnv;
+      for (const env of [{ ...parentEnv, GITHUB_SHA: OTHER_SHA }, withoutSha]) {
+        const refused = io({ ...env, GITHUB_OUTPUT: out });
+        assert.equal(await runCli(["dispatch-ref"], refused), 1);
+        assert.match(refused.lines.join(""), /^::error::windows-handoff dispatch-ref: /u);
+      }
+      assert.equal(await readFile(out, "utf8"), "");
+    });
   });
 });
 
@@ -93,6 +177,7 @@ describe("checkRequest", () => {
     assert.equal(checkRequest(ok).request?.parentRunAttempt, "2");
     assert.deepEqual(checkRequest({ ...ok, githubRef: "refs/tags/" + NIGHTLY.tag }).problems, []);
     assert.deepEqual(checkRequest({ ...ok, raw: STABLE, githubRef: "refs/tags/goat2-v0.2.0" }).problems, []);
+    assert.deepEqual(checkRequest({ ...ok, raw: STABLE_PROMOTED, githubRef: "refs/tags/goat2-v0.2.0" }).problems, []);
   });
   it("refuses another commit, event or ref, and inconsistent release inputs", () => {
     const cases: Array<[string, Partial<typeof ok> & { raw?: RawBinding }]> = [
@@ -164,6 +249,10 @@ describe("request record and the parent's windows_signpath job", () => {
     const record = buildRequest(NIGHTLY).request;
     assert.equal(record?.schema, REQUEST_SCHEMA);
     assert.deepEqual(checkRequestRecord(record, NIGHTLY), []);
+    const promotedRecord = buildRequest(STABLE_PROMOTED).request;
+    assert.equal(promotedRecord?.promotedNightlyTag, STABLE_PROMOTED.promotedNightlyTag);
+    assert.deepEqual(checkRequestRecord(promotedRecord, STABLE_PROMOTED), []);
+    assert.ok(checkRequestRecord(promotedRecord, { ...STABLE_PROMOTED, promotedNightlyTag: "goat2-v0.1.0-nightly.20261211.5" }).length > 0);
   });
   it("refuses a hand-made dispatch whose tag, dry run, version, channel, commit or request differ from the record", () => {
     const record = buildRequest(NIGHTLY).request;

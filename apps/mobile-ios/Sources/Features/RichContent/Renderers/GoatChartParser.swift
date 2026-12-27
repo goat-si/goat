@@ -21,6 +21,39 @@ public enum GoatChartKind: String, Sendable, Equatable, Hashable, CaseIterable {
         case .table: return "Data table"
         }
     }
+
+    func localizedName(locale: Locale) -> String {
+        switch self {
+        case .bar: return GoatL10n.sourceText("Bar chart", locale: locale)
+        case .horizontalBar: return GoatL10n.sourceText("Horizontal bar chart", locale: locale)
+        case .groupedBar: return GoatL10n.sourceText("Grouped bar chart", locale: locale)
+        case .stackedBar: return GoatL10n.sourceText("Stacked bar chart", locale: locale)
+        case .line: return GoatL10n.sourceText("Line chart", locale: locale)
+        case .area: return GoatL10n.sourceText("Area chart", locale: locale)
+        case .scatter: return GoatL10n.sourceText("Scatter plot", locale: locale)
+        case .donut: return GoatL10n.sourceText("Donut chart", locale: locale)
+        case .pie: return GoatL10n.sourceText("Pie chart", locale: locale)
+        case .kpi: return GoatL10n.sourceText("KPI metrics", locale: locale)
+        case .table: return GoatL10n.sourceText("Data table", locale: locale)
+        }
+    }
+}
+
+/// The names a parser gives to series and slices without one, in the app's language. Names written in the chart stay as they are.
+enum GoatChartFallbackName {
+    static func shown(_ name: String, rawJSON: String) -> String {
+        let text: String
+        switch name {
+        case "Value": text = GoatL10n.sourceText("Value")
+        case "Other": text = GoatL10n.sourceText("Other")
+        case "Share": text = GoatL10n.sourceTextInContext("chart", "Share")
+        case "Points": text = GoatL10n.sourceTextInContext("chart", "Points")
+        default:
+            guard name.hasPrefix("Series "), let number = Int(name.dropFirst(7)) else { return name }
+            text = GoatL10n.sourceText("Series \(number)")
+        }
+        return rawJSON.contains("\"\(name)\"") ? name : text
+    }
 }
 
 public enum GoatKPITrend: String, Sendable, Equatable, Hashable { case up, down, neutral }
@@ -283,7 +316,7 @@ public enum GoatChartParser {
         if let rawItems = (obj["items"] ?? obj["metrics"] ?? obj["kpis"] ?? obj["data"]) as? [Any] {
             for (idx, element) in rawItems.prefix(12).enumerated() {
                 guard let dict = element as? [String: Any] else { continue }
-                let label = clampString(dict["label"] ?? dict["title"] ?? dict["name"], maxChars: maxLabelChars) ?? "Metric \(idx + 1)"
+                let label = clampString(dict["label"] ?? dict["title"] ?? dict["name"], maxChars: maxLabelChars) ?? GoatL10n.sourceText("Metric \(idx + 1)")
                 let itemUnit = clampString(dict["unit"], maxChars: 16) ?? unit
                 let itemFormat = clampString(dict["format"], maxChars: 24) ?? format
                 let numeric = readFiniteDouble(dict["value"])
@@ -301,7 +334,7 @@ public enum GoatChartParser {
         } else if let numeric = readFiniteDouble(obj["value"]) {
             let delta = clampString(obj["delta"] ?? obj["change"], maxChars: 24)
             items.append(GoatKPIItem(
-                id: "kpi-0", label: clampString(obj["label"], maxChars: maxLabelChars) ?? title ?? "Value",
+                id: "kpi-0", label: clampString(obj["label"], maxChars: maxLabelChars) ?? title ?? GoatL10n.sourceText("Value"),
                 numericValue: numeric, formattedValue: GoatChartValueFormatter.format(numeric, unit: unit, format: format),
                 delta: delta, trend: parseTrend(obj["trend"], fallbackDelta: delta), subtitle: subtitle
             ))
@@ -311,7 +344,7 @@ public enum GoatChartParser {
             for idx in 0..<min(12, min(rawLabels.count, rawValues.count)) {
                 guard let numeric = readFiniteDouble(rawValues[idx]) else { continue }
                 items.append(GoatKPIItem(
-                    id: "kpi-\(idx)", label: clampString(rawLabels[idx], maxChars: maxLabelChars) ?? "Metric \(idx + 1)",
+                    id: "kpi-\(idx)", label: clampString(rawLabels[idx], maxChars: maxLabelChars) ?? GoatL10n.sourceText("Metric \(idx + 1)"),
                     numericValue: numeric, formattedValue: GoatChartValueFormatter.format(numeric, unit: unit, format: format)
                 ))
             }
@@ -323,11 +356,11 @@ public enum GoatChartParser {
     private static func normalizeTable(
         obj: [String: Any], title: String?, subtitle: String?, footer: String?, unit: String?, format: String?, rawJSON: String, repaired: Bool
     ) -> GoatChartParseResult {
-        var columns = (obj["columns"] as? [Any])?.prefix(maxTableColumns).enumerated().map { clampString($1, maxChars: maxLabelChars) ?? "Col \($0 + 1)" } ?? []
+        var columns = (obj["columns"] as? [Any])?.prefix(maxTableColumns).enumerated().map { clampString($1, maxChars: maxLabelChars) ?? GoatL10n.sourceText("Col \($0 + 1)") } ?? []
         var rows: [[String]] = []
         if let rawRows = obj["rows"] as? [[Any]], !rawRows.isEmpty {
             rows = rawRows.prefix(maxTableRows).map { $0.prefix(maxTableColumns).map(stringifyTableCell) }
-            if columns.isEmpty, let colCount = rows.first?.count { columns = (0..<colCount).map { "Col \($0 + 1)" } }
+            if columns.isEmpty, let colCount = rows.first?.count { columns = (0..<colCount).map { GoatL10n.sourceText("Col \($0 + 1)") } }
         } else if let rawData = (obj["data"] as? [Any])?.compactMap({ $0 as? [String: Any] }), !rawData.isEmpty {
             if columns.isEmpty { columns = Array(rawData[0].keys.sorted().prefix(maxTableColumns)) }
             rows = rawData.prefix(maxTableRows).map { dict in columns.map { stringifyTableCell(dict[$0]) } }
@@ -337,7 +370,7 @@ public enum GoatChartParser {
     }
 
     private static func stringifyTableCell(_ value: Any?) -> String {
-        if let b = readExplicitBool(value) { return b ? "Yes" : "No" }
+        if let b = readExplicitBool(value) { return b ? GoatL10n.sourceText("Yes") : GoatL10n.sourceText("No") }
         if let n = readFiniteDouble(value) { return GoatChartValueFormatter.format(n) }
         return clampString(value, maxChars: maxLabelChars) ?? "—"
     }

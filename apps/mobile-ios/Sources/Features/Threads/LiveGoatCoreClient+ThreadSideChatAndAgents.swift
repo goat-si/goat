@@ -54,7 +54,7 @@ extension LiveGoatCoreClient {
         } ?? ""
         return ThreadSummary(
             id: scopedID,
-            title: (sideChatObj["title"] as? String) ?? (root["title"] as? String) ?? (trimmedPrompt.isEmpty ? "Side chat" : String(trimmedPrompt.prefix(60))),
+            title: (sideChatObj["title"] as? String) ?? (root["title"] as? String) ?? (trimmedPrompt.isEmpty ? GoatL10n.sourceText("Side chat") : String(trimmedPrompt.prefix(60))),
             projectName: projectTitle,
             machineName: machineName,
             previewText: trimmedPrompt,
@@ -192,7 +192,9 @@ extension LiveGoatCoreClient {
             try Task.checkCancellation()
             let page = ThreadHistoryPageMerger.extractPageMeta(from: try await performCanonicalRPC(
                 environmentID: target.transportEnvironmentID, method: "read_page",
-                paramsJSON: buildReadPageParamsJSON(target: target, before: before, limit: 500)
+                paramsJSON: buildReadPageParamsJSON(
+                    target: target, before: before, limit: largestPage(environmentID: target.transportEnvironmentID)
+                )
             ))
             if let item = found(in: page.lines) { return item }
             guard page.hasMore, let oldest = page.oldestSeq, oldest < before else { return nil }

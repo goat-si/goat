@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_browser_hide_preview">Vorschau ausblenden</string>
+    <string name="hb_browser_close_tab_title">Diesen Tab auf dem Computer schließen?</string>
+    <string name="hb_browser_close_tab_message">Die Seite wird auf dem Computer geschlossen, auf dem sie läuft. Ein Agent, der sie noch nutzt, verliert sie.</string>
+    <string name="hb_queue_remove_title">Nachricht aus der Warteschlange entfernen?</string>
+    <string name="hb_queue_remove_message">Sie wird nicht gesendet.</string>
+    <string name="hb_queue_remove">Entfernen</string>
+    <string name="hb_swipe_stop_title">Diesen Thread stoppen?</string>
+    <string name="hb_swipe_stop_message">Der Agent hört sofort auf zu arbeiten. Was er schon getan hat, bleibt.</string>
+    <string name="hb_swipe_stop">Stoppen</string>
+    <string name="hb_swipe_discard_draft_title">Diesen Entwurf verwerfen?</string>
+    <string name="hb_swipe_delete_unsent_title">Diese nicht gesendete Nachricht löschen?</string>
+    <string name="hb_swipe_discard_message">Sie ist nirgendwo sonst gespeichert.</string>
+    <string name="hb_swipe_discard">Verwerfen</string>
+    <string name="hb_swipe_delete">Löschen</string>
+</resources>

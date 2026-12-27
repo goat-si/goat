@@ -196,6 +196,9 @@ pub struct Candidate {
     pub empty_version_exit_zero: bool,
     /// What an `ocx-child` answered to `status --json`; set only for an `ocx-child`.
     pub link_child: Option<LinkChildStatus>,
+    /// Whether this user may write the binary and its owning directory in place (`None` when not
+    /// probed).
+    pub writable: Option<bool>,
     /// Found by the Windows probe (runtime_install_windows), classified by its rules.
     pub windows: bool,
 }
@@ -404,9 +407,9 @@ pub const GOAT1_MANAGED: &str = "Managed by GOAT 1: this OpenCodex is the releas
 
 #[path = "runtime_install_classify.rs"]
 mod classify;
-use classify::is_desktop_path;
 pub(crate) use classify::is_valid_homebrew_name;
-pub use classify::{classify, is_cursor_ide_launcher, npm_global_prefix};
+pub use classify::{classify, is_cursor_ide_launcher, is_grok_cli, npm_global_prefix};
+use classify::{is_desktop_path, is_non_cursor_path};
 
 /// One install the fleet updater shows as one row, updatable or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,16 +494,20 @@ fn app_install(row: &str, app: &DesktopApp) -> RuntimeInstall {
 #[must_use]
 pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
     let mut out = Vec::new();
+    let is_skipped_cursor =
+        |c: &Candidate| c.runtime == "cursor" && (is_cursor_ide_launcher(c) || is_grok_cli(c));
     for (runtime, _) in RUNTIME_PROGRAMS {
         let of = |source: Source| {
-            facts.candidates.iter().find(|c| {
-                c.runtime == *runtime
-                    && c.source == source
-                    && !(c.runtime == "cursor" && is_cursor_ide_launcher(c))
-            })
+            facts
+                .candidates
+                .iter()
+                .find(|c| c.runtime == *runtime && c.source == source && !is_skipped_cursor(c))
         };
         if *runtime != OPENCODEX {
-            if let Some(chosen) = of(Source::Provider).or_else(|| of(Source::Path)) {
+            if let Some(chosen) = of(Source::Provider)
+                .or_else(|| of(Source::Path))
+                .or_else(|| of(Source::Next))
+            {
                 let cand = working_candidate(chosen, facts, runtime);
                 let mut install = install_of(runtime, cand);
                 with_other_copies(&mut install, facts, of(Source::Path));
@@ -553,13 +560,15 @@ fn working_candidate<'a>(
     facts: &'a ProbeFacts,
     runtime: &str,
 ) -> &'a Candidate {
+    let is_skipped_cursor =
+        |c: &Candidate| runtime == "cursor" && (is_cursor_ide_launcher(c) || is_grok_cli(c));
     // When another product owns the first alias (e.g. Grok's `agent` shadowing `cursor-agent`),
     // prefer a genuine copy found on PATH or via a later alias (`Source::Next`).
     if matches!(classify(runtime, chosen), InstallKind::OtherProgram(_))
         && let Some(real_copy) = facts.candidates.iter().find(|c| {
             c.runtime == runtime
                 && matches!(c.source, Source::Path | Source::Next)
-                && !(runtime == "cursor" && is_cursor_ide_launcher(c))
+                && !is_skipped_cursor(c)
                 && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
         })
     {
@@ -574,6 +583,7 @@ fn working_candidate<'a>(
         .find(|c| {
             c.runtime == runtime
                 && c.source == Source::Path
+                && !is_skipped_cursor(c)
                 && !c.version_text.is_empty()
                 && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
         })
@@ -581,6 +591,7 @@ fn working_candidate<'a>(
             facts.candidates.iter().find(|c| {
                 c.runtime == runtime
                     && c.source == Source::Next
+                    && !is_skipped_cursor(c)
                     && !c.version_text.is_empty()
                     && !matches!(classify(runtime, c), InstallKind::OtherProgram(_))
             })
@@ -640,6 +651,9 @@ fn with_other_copies(install: &mut RuntimeInstall, facts: &ProbeFacts, first: Op
                 .map(|(_, command, real)| (command.as_str(), real.as_str())),
         );
     for (command, real) in copies {
+        if install.runtime == "cursor" && is_non_cursor_path(command, real) {
+            continue;
+        }
         // One entry per file: /usr/bin/codex and /bin/codex (a /bin symlink) are the same copy.
         let known = others
             .iter()

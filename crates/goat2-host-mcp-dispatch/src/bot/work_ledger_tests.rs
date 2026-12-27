@@ -1673,6 +1673,7 @@ async fn child_report(
         mode: None,
         client_request_id: key,
         model_override: None,
+        quoted_message: None,
     };
     crate::core::commands::ask(host, launcher, |tx| {
         crate::core::actor::Msg::Wake(input, tx)
@@ -3029,6 +3030,7 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
         mode: None,
         client_request_id: format!("mcp:{}:start", slow.id),
         model_override: None,
+        quoted_message: None,
     };
     assert!(host.send(&slow.id, crate::core::actor::Msg::Input(task, tx)));
     drop(hold);
@@ -4149,6 +4151,7 @@ async fn work_stall_stop_interrupts_the_current_worker_run() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
     .await
@@ -4201,6 +4204,7 @@ async fn stall_send(host: &Host, thread: &ThreadId, key: &str) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
     .await

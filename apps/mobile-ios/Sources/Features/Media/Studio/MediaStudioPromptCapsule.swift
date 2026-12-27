@@ -297,10 +297,9 @@ public struct MediaStudioPromptCapsule: View {
 
     private var maskPillButton: some View {
         let hasMask = viewModel.draft.maskPath != nil
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         let title = hasMask
-            ? (isKo ? "마스크 적용됨" : "Mask active")
-            : (isKo ? "마스크" : "Mask")
+            ? GoatL10n.sourceText("Mask active", locale: effectiveLocale)
+            : GoatL10n.sourceText("Mask", locale: effectiveLocale)
         return HStack(spacing: 4) {
             Button {
                 viewModel.openMaskCanvas()
@@ -323,7 +322,7 @@ public struct MediaStudioPromptCapsule: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isKo ? "인페인팅 마스크 편집" : "Edit inpaint mask")
+            .accessibilityLabel(GoatL10n.sourceText("Edit inpaint mask", locale: effectiveLocale))
 
             if hasMask {
                 Button {
@@ -337,7 +336,7 @@ public struct MediaStudioPromptCapsule: View {
                         .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isKo ? "마스크 지우기" : "Clear mask")
+                .accessibilityLabel(GoatL10n.sourceText("Clear mask", locale: effectiveLocale))
             }
         }
     }

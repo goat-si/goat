@@ -385,7 +385,7 @@ public final class SettingsNotificationsViewModel {
         let rows = HostNotificationSettings.graceSeconds.map { seconds in
             SettingsDeviceRow(
                 id: "grace-\(seconds)",
-                title: seconds == 0 ? immediateLabel : (GoatL10n.isKoreanLocale(locale) ? "\(seconds)초" : "\(seconds)s"),
+                title: seconds == 0 ? immediateLabel : GoatL10n.sourceText("\(seconds)s", ko: "\(seconds)초", locale: locale),
                 isDisabled: disabled,
                 kind: .choice(selected: snapshot.settings.heldEscalationSecs == seconds)
             )

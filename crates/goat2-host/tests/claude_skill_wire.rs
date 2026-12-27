@@ -207,6 +207,7 @@ impl World {
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             })
             .await
             .unwrap();
@@ -317,6 +318,7 @@ async fn unavailable_discovery_keeps_host_skill_and_ordinary_bot_message() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

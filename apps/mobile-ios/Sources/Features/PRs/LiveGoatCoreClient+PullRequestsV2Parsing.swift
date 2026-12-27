@@ -199,7 +199,7 @@ extension LiveGoatCoreClient {
             }()
             return PrCheckRunItem(
                 checkID: (c["id"] as? String) ?? (c["checkId"] as? String) ?? "chk-\(idx)",
-                name: (c["name"] as? String) ?? "Check \(idx + 1)",
+                name: (c["name"] as? String) ?? GoatL10n.sourceText("Check \(idx + 1)"),
                 status: status,
                 conclusion: conclusion,
                 detailsURL: (c["url"] as? String) ?? (c["detailsUrl"] as? String),
@@ -619,7 +619,7 @@ extension LiveGoatCoreClient {
         }
         let truncated = (container["truncated"] as? Bool) ?? false
         let truncationNotice = (container["truncationNotice"] as? String)
-            ?? (truncated ? "Diff truncated — load more to view remaining files." : nil)
+            ?? (truncated ? GoatL10n.sourceText("Diff truncated — load more to view remaining files.") : nil)
         return PullRequestDiffPage(
             headSha: headSha,
             files: files,

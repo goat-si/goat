@@ -106,9 +106,24 @@
   if (settle === 0 || moved()) return Promise.resolve(read());
   return new Promise(function (resolve) {
     var done = false;
-    var finish = function () { if (done) return; done = true; resolve(read()); };
-    var timer = setTimeout(finish, settle);
+    var timer = null;
+    var wakeTimer = null;
+    var finish = function () {
+      if (done) return;
+      done = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      if (wakeTimer !== null) { clearTimeout(wakeTimer); wakeTimer = null; }
+      var idx = w.wake.indexOf(onWake);
+      if (idx !== -1) w.wake.splice(idx, 1);
+      resolve(read());
+    };
+    var onWake = function () {
+      if (done) return;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      if (wakeTimer === null) wakeTimer = setTimeout(finish, 0);
+    };
+    timer = setTimeout(finish, settle);
     // One task after the first change lets the rest of that update land before the read.
-    w.wake.push(function () { clearTimeout(timer); setTimeout(finish, 0); });
+    w.wake.push(onWake);
   });
 })

@@ -28,12 +28,12 @@ enum SettingsProviderAccountsSelection {
         return result
     }
 
-    static func prompt(foundLabel: String?, requestedLabel: String?) -> String {
-        if let foundLabel, !foundLabel.isEmpty { return "Set up \(foundLabel)." }
+    static func prompt(foundLabel: String?, requestedLabel: String?, locale: Locale? = nil) -> String {
+        if let foundLabel, !foundLabel.isEmpty { return GoatL10n.sourceText("Set up \(foundLabel).", locale: locale) }
         if let requestedLabel, !requestedLabel.isEmpty {
-            return "\(requestedLabel) isn't on this environment yet. Add it in web or desktop Settings, then sign in here."
+            return GoatL10n.sourceText("\(requestedLabel) isn't on this environment yet. Add it in web or desktop Settings, then sign in here.", locale: locale)
         }
-        return "The agent asked you to set up a provider on this environment."
+        return GoatL10n.sourceText("The agent asked you to set up a provider on this environment.", locale: locale)
     }
     /// Provider names from packages/contracts/src/model.ts:214-225.
     static func label(driver: String?, instanceID: String?) -> String? {

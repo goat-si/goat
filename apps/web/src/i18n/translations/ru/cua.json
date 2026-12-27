@@ -1,6 +1,7 @@
 {
   "cua.approvalDock.allowOnce": "Разрешить один раз",
   "cua.approvalDock.alwaysAllow": "Всегда разрешать",
+  "cua.approvalDock.appDetail": "GOAT хочет читать и управлять {app} в этом разговоре. Разрешить один раз: только на этот запуск. Всегда разрешать: до отзыва.",
   "cua.approvalDock.bringToFrontSubcopy": "Выводит окно вперёд, чтобы агент мог продолжить",
   "cua.approvalDock.deny": "Отклонить",
   "cua.approvalDock.foregroundSubcopy": "Во время действия может вывести окно вперёд и двигать курсор",

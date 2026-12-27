@@ -177,3 +177,118 @@ async fn warm_read_cost_with_and_without_reused_paths() {
         );
     }
 }
+
+/// Logs every git invocation (not just rev-parse) so tests can assert exact spawn counts.
+fn all_spawns_git(dir: &Path) -> (Arc<Git>, PathBuf) {
+    let log = dir.join("all-git-spawns");
+    let wrapper = dir.join("git-all-wrapper");
+    let quoted = format!("'{}'", log.display().to_string().replace('\'', "'\\''"));
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {quoted}\nexec git \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (Arc::new(Git::new(wrapper)), log)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn warm_feature_branch_status_uses_at_most_two_git_spawns() {
+    let (dir, _bare, work) = super::upstream_tests::repo();
+    super::upstream_tests::run(&work, &["checkout", "-b", "feat/cache-spawns"]);
+    super::upstream_tests::run(&work, &["commit", "--allow-empty", "-m", "one"]);
+    super::upstream_tests::run(&work, &["commit", "--allow-empty", "-m", "two"]);
+    let (git, log) = all_spawns_git(dir.path());
+
+    // Cold read populates RepoPaths + repo metadata + base-ref caches.
+    let cold = read_fresh_git_status_with_options(&git, &work, GitStatusOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(cold.ahead_count, 2);
+    assert_eq!(cold.ahead_of_default_count, 2);
+    assert!(cold.has_primary_remote);
+
+    // Clear log and perform a fresh (uncached-result) warm read.
+    std::fs::write(&log, "").unwrap();
+    let warm = read_fresh_git_status_with_options(&git, &work, GitStatusOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(warm.ahead_count, 2);
+    assert_eq!(warm.ahead_of_default_count, 2);
+    assert!(warm.has_primary_remote);
+    assert_eq!(warm.ref_name.as_deref(), Some("feat/cache-spawns"));
+
+    let spawns: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        spawns.len() <= 2,
+        "warm feature-branch status must use <= 2 git spawns (status + rev-list), got {}: {spawns:#?}",
+        spawns.len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cached_repo_meta_and_base_ref_invalidate_on_config_and_ref_changes() {
+    let (dir, bare, work) = super::upstream_tests::repo();
+    super::upstream_tests::run(&work, &["checkout", "-b", "feat/inv"]);
+    super::upstream_tests::run(&work, &["commit", "--allow-empty", "-m", "one"]);
+    let git = Git::default();
+
+    // Populate caches on initial read.
+    let s1 = read_fresh_git_status_with_options(&git, &work, GitStatusOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(s1.ahead_count, 1);
+    assert_eq!(s1.source_control_provider, None);
+
+    // 1. Changing remote URL invalidates cached source_control_provider.
+    super::upstream_tests::run(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/goat-si/goat.git",
+        ],
+    );
+    let s2 = read_fresh_git_status_with_options(&git, &work, GitStatusOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        s2.source_control_provider.as_ref().map(|p| p.kind.as_str()),
+        Some("github")
+    );
+    // Restore bare remote URL for push/ref checks.
+    super::upstream_tests::run(
+        &work,
+        &["remote", "set-url", "origin", bare.to_str().unwrap()],
+    );
+
+    // 2. Recording a custom merge-base in git config invalidates cached base ref.
+    super::upstream_tests::run(&work, &["branch", "base-alt", "HEAD"]);
+    super::upstream_tests::run(
+        &work,
+        &["config", "branch.feat/inv.goat2-merge-base", "base-alt"],
+    );
+    let s3 = read_fresh_git_status_with_options(&git, &work, GitStatusOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        s3.ahead_count, 0,
+        "custom merge-base at HEAD must yield 0 ahead"
+    );
+
+    // 3. Clearing the config key falls back to origin/main again.
+    super::upstream_tests::run(
+        &work,
+        &["config", "--unset", "branch.feat/inv.goat2-merge-base"],
+    );
+    let s4 = read_fresh_git_status_with_options(&git, &work, GitStatusOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(s4.ahead_count, 1);
+    let _ = dir;
+}

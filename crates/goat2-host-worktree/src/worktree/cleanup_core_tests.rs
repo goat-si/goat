@@ -929,3 +929,405 @@ async fn a_scan_resolves_each_thread_folder_once() {
         assert!(count <= 2, "{} was resolved {count} times", path.display());
     }
 }
+
+#[test]
+fn unseen_planned_cleanup_holds_before_72h_and_advances_after_expiry() {
+    use std::sync::Mutex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = Mutex::new(());
+    let t0 = 1_750_000_000_000_i64;
+    assert_eq!(UNSEEN_PREVIEW_EXPIRY_MS, 3 * DAY_MS);
+    let expiry_ms = UNSEEN_PREVIEW_EXPIRY_MS;
+    let initial = vec![
+        "/wt/headless-1".to_string(),
+        "/wt/headless-2".to_string(),
+        "/wt/headless-3".to_string(),
+    ];
+
+    // T0: unseen batch enters preview; all held.
+    let at_0 = gate(dir.path(), &initial, t0).unwrap();
+    let p0 = at_0.preview.as_ref().expect("initial preview");
+    assert_eq!(p0.planned_count, 3);
+    assert_eq!(p0.seen_at, None);
+    assert_eq!(p0.activates_at, None);
+    for p in &initial {
+        assert!(at_0.holds(Path::new(p)), "unseen {p} must be held at t0");
+    }
+
+    // Before 72h (24h, 48h): still held.
+    for elapsed in [DAY_MS, 2 * DAY_MS] {
+        let out = gate(dir.path(), &initial, t0 + elapsed).unwrap();
+        let preview = out.preview.as_ref().expect("still held before 72h");
+        assert_eq!(preview.planned_count, 3);
+        assert_eq!(preview.seen_at, None);
+        assert_eq!(preview.activates_at, None);
+        for p in &initial {
+            assert!(out.holds(Path::new(p)), "{p} held at +{elapsed}ms");
+        }
+    }
+
+    // T0 + 48h: a 4th unseen worktree joins.
+    let added = "/wt/headless-new".to_string();
+    let mut grown = initial.clone();
+    grown.push(added.clone());
+    let at_48h = gate(dir.path(), &grown, t0 + 2 * DAY_MS).unwrap();
+    assert_eq!(at_48h.preview.as_ref().unwrap().planned_count, 4);
+    for p in &grown {
+        assert!(at_48h.holds(Path::new(p)));
+    }
+
+    // T0 + 72h - 1ms: all 4 still held.
+    let just_before = gate(dir.path(), &grown, t0 + expiry_ms - 1).unwrap();
+    assert_eq!(just_before.preview.as_ref().unwrap().planned_count, 4);
+    for p in &grown {
+        assert!(
+            just_before.holds(Path::new(p)),
+            "{p} must remain held 1ms before 72h expiry"
+        );
+    }
+
+    // T0 + 72h: original 3 unseen worktrees expire and advance; newer worktree stays held.
+    let at_72h = gate(dir.path(), &grown, t0 + expiry_ms).unwrap();
+    for p in &initial {
+        assert!(
+            !at_72h.holds(Path::new(p)),
+            "unseen {p} must advance at 72h expiry"
+        );
+    }
+    assert!(
+        at_72h.holds(Path::new(&added)),
+        "newer unseen worktree must stay held until its own 72h expiry"
+    );
+    let remaining = at_72h
+        .preview
+        .as_ref()
+        .expect("newer unseen worktree stays in preview");
+    assert_eq!(remaining.planned_count, 1);
+    assert_eq!(remaining.seen_at, None);
+    assert_eq!(remaining.activates_at, None);
+
+    // Retire the 3 removed worktrees; newer worktree stays held until T0 + 48h + 72h = T0 + 120h.
+    retire_preview(dir.path(), &lock, &initial).unwrap();
+    let before_new_expiry = gate(
+        dir.path(),
+        std::slice::from_ref(&added),
+        t0 + 2 * DAY_MS + expiry_ms - 1,
+    )
+    .unwrap();
+    assert!(before_new_expiry.holds(Path::new(&added)));
+
+    let at_new_expiry = gate(
+        dir.path(),
+        std::slice::from_ref(&added),
+        t0 + 2 * DAY_MS + expiry_ms,
+    )
+    .unwrap();
+    assert!(!at_new_expiry.holds(Path::new(&added)));
+    assert!(at_new_expiry.preview.is_none());
+
+    retire_preview(dir.path(), &lock, std::slice::from_ref(&added)).unwrap();
+    assert!(!preview_file(dir.path()).exists());
+}
+
+#[test]
+fn legacy_unseen_preview_json_advances_after_72h_on_headless_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let t0 = 1_750_000_000_000_i64;
+    assert_eq!(UNSEEN_PREVIEW_EXPIRY_MS, 3 * DAY_MS);
+    let expiry_ms = UNSEEN_PREVIEW_EXPIRY_MS;
+
+    std::fs::write(
+        preview_file(dir.path()),
+        serde_json::json!({
+            "id": "legacydeadlock01",
+            "planned": ["/wt/lidge-1", "/wt/lidge-2"],
+            "startedAt": t0,
+            "seenAt": null,
+            "confirmed": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let planned = vec!["/wt/lidge-1".to_string(), "/wt/lidge-2".to_string()];
+    let before = gate(dir.path(), &planned, t0 + expiry_ms - 1).unwrap();
+    assert_eq!(before.preview.as_ref().unwrap().id.0, "legacydeadlock01");
+    assert!(before.holds(Path::new("/wt/lidge-1")));
+    assert!(before.holds(Path::new("/wt/lidge-2")));
+
+    let after = gate(dir.path(), &planned, t0 + expiry_ms).unwrap();
+    assert!(after.preview.is_none());
+    assert!(!after.holds(Path::new("/wt/lidge-1")));
+    assert!(!after.holds(Path::new("/wt/lidge-2")));
+}
+
+#[test]
+fn seen_preview_keeps_24h_grace_cancelled_resets_and_corrupted_timestamps_fail_closed() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = Mutex::new(());
+    let generation = AtomicU64::new(0);
+    let t0 = 1_750_000_000_000_i64;
+    assert_eq!(UNSEEN_PREVIEW_EXPIRY_MS, 3 * DAY_MS);
+    let expiry_ms = UNSEEN_PREVIEW_EXPIRY_MS;
+
+    // 1. Desktop user sees the preview at T0 + 70h: must keep full 24h post-seen window (until T0 + 94h),
+    // never cut short at T0 + 72h.
+    let desktop = vec!["/wt/desktop".to_string()];
+    let p0 = gate(dir.path(), &desktop, t0).unwrap().preview.unwrap();
+    let seen_at = t0 + 70 * HOUR_MS;
+    let (ans, _) = respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &p0.id.0,
+        &CleanupPreviewResponse::Seen,
+        seen_at,
+    )
+    .unwrap();
+    assert_eq!(ans, Answer::Changed);
+
+    let at_72h = gate(dir.path(), &desktop, t0 + expiry_ms).unwrap();
+    assert!(
+        at_72h.holds(Path::new("/wt/desktop")),
+        "seen preview must not expire early at 72h from started_at"
+    );
+    assert_eq!(
+        at_72h.preview.as_ref().unwrap().activates_at,
+        Some(iso(seen_at + DAY_MS))
+    );
+
+    let before_seen_due = gate(dir.path(), &desktop, seen_at + DAY_MS - 1).unwrap();
+    assert!(before_seen_due.holds(Path::new("/wt/desktop")));
+
+    let at_seen_due = gate(dir.path(), &desktop, seen_at + DAY_MS).unwrap();
+    assert!(!at_seen_due.holds(Path::new("/wt/desktop")));
+    assert!(at_seen_due.preview.is_none());
+
+    // 2. Seen-but-cancelled (cleanup turned off -> clear_preview): never deletes even past 72h,
+    // and re-enabling later starts a brand-new 72h window.
+    let cancel = vec!["/wt/cancel".to_string()];
+    clear_preview(dir.path(), &lock).unwrap();
+    let pc = gate(dir.path(), &cancel, t0).unwrap().preview.unwrap();
+    respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &pc.id.0,
+        &CleanupPreviewResponse::Seen,
+        t0 + HOUR_MS,
+    )
+    .unwrap();
+    clear_preview(dir.path(), &lock).unwrap();
+    assert!(!preview_file(dir.path()).exists());
+    let reenabled = gate(dir.path(), &cancel, t0 + 100 * HOUR_MS).unwrap();
+    assert!(
+        reenabled.holds(Path::new("/wt/cancel")),
+        "re-enabled worktree after cancellation must start a fresh preview window"
+    );
+    assert_eq!(
+        reenabled.preview.as_ref().unwrap().started_at,
+        iso(t0 + 100 * HOUR_MS)
+    );
+
+    // 3. Worktree that drops out of `planned` (e.g. became active/dirty) is pruned and never allowed,
+    // even past 72h; re-entering later starts a fresh 72h window.
+    clear_preview(dir.path(), &lock).unwrap();
+    let both = vec!["/wt/clean".to_string(), "/wt/became-active".to_string()];
+    let _ = gate(dir.path(), &both, t0).unwrap();
+    // At T0 + 50h, /wt/became-active is no longer in `planned`.
+    let pruned = gate(dir.path(), &["/wt/clean".into()], t0 + 50 * HOUR_MS).unwrap();
+    assert!(pruned.holds(Path::new("/wt/became-active")));
+    // At T0 + 100h, /wt/clean expires, /wt/became-active is STILL held (fail closed).
+    let expired = gate(dir.path(), &["/wt/clean".into()], t0 + 100 * HOUR_MS).unwrap();
+    assert!(!expired.holds(Path::new("/wt/clean")));
+    assert!(expired.holds(Path::new("/wt/became-active")));
+    // At T0 + 101h, /wt/became-active becomes idle again and re-enters `planned`: fresh 72h clock.
+    let reentered = gate(
+        dir.path(),
+        &["/wt/became-active".into()],
+        t0 + 101 * HOUR_MS,
+    )
+    .unwrap();
+    assert!(reentered.holds(Path::new("/wt/became-active")));
+    let still_held = gate(
+        dir.path(),
+        &["/wt/became-active".into()],
+        t0 + 101 * HOUR_MS + expiry_ms - 1,
+    )
+    .unwrap();
+    assert!(still_held.holds(Path::new("/wt/became-active")));
+
+    // 4. Corrupted non-positive started_at / seen_at, i64::MAX overflow, and backward clock skew
+    // all fail closed even far past 72h.
+    let far_future = t0 + 100 * DAY_MS;
+    for bad_started in [0_i64, -1_000_i64] {
+        std::fs::write(
+            preview_file(dir.path()),
+            serde_json::json!({
+                "id": "badstarted000001",
+                "planned": ["/wt/bad"],
+                "startedAt": bad_started,
+                "seenAt": null,
+                "confirmed": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out = gate(dir.path(), &["/wt/bad".into()], far_future).unwrap();
+        assert!(
+            out.holds(Path::new("/wt/bad")),
+            "non-positive started_at={bad_started} must fail closed"
+        );
+    }
+
+    // Extreme started_at near i64::MAX must not overflow.
+    std::fs::write(
+        preview_file(dir.path()),
+        serde_json::json!({
+            "id": "maxstarted000001",
+            "planned": ["/wt/max"],
+            "startedAt": i64::MAX - 10,
+            "seenAt": null,
+            "confirmed": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let max_out = gate(dir.path(), &["/wt/max".into()], i64::MAX).unwrap();
+    assert!(max_out.holds(Path::new("/wt/max")));
+
+    // Backward clock skew (now < started_at) must fail closed.
+    std::fs::write(
+        preview_file(dir.path()),
+        serde_json::json!({
+            "id": "skewed0000000001",
+            "planned": ["/wt/skew"],
+            "startedAt": t0,
+            "seenAt": null,
+            "confirmed": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let skewed = gate(dir.path(), &["/wt/skew".into()], t0 - HOUR_MS).unwrap();
+    assert!(skewed.holds(Path::new("/wt/skew")));
+
+    // Corrupted non-positive seen_at with valid started_at must fail closed even past 72h
+    // (must NOT fall through to unseen expiry) and preview_wire().activates_at must be None.
+    for bad_seen in [0_i64, -1_i64] {
+        let bad_state = PreviewState {
+            id: "badseen000000001".into(),
+            planned: vec!["/wt/badseen".into()],
+            started_at: t0,
+            seen_at: Some(bad_seen),
+            confirmed: false,
+            entries: std::collections::BTreeMap::from([(
+                "/wt/badseen".into(),
+                PreviewEntry {
+                    started_at: t0,
+                    seen_at: Some(bad_seen),
+                    confirmed: false,
+                },
+            )]),
+        };
+        write_preview(dir.path(), &bad_state).unwrap();
+        assert_eq!(
+            preview_wire(&bad_state).activates_at,
+            None,
+            "non-positive seen_at={bad_seen} must produce activates_at=None"
+        );
+        let out = gate(dir.path(), &["/wt/badseen".into()], far_future).unwrap();
+        assert!(
+            out.holds(Path::new("/wt/badseen")),
+            "non-positive seen_at={bad_seen} must fail closed even past 72h"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dirty_or_unpushed_worktrees_never_enter_planned_or_expire_past_72h() {
+    use crate::worktree::inventory_core::{InventoryContext, scan_with};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, wts) = five_worktrees(dir.path(), true);
+    // Make `tip` dirty with an uncommitted file; `lonely` already has an unpushed commit;
+    // `pushed` is clean and pushed to origin/main.
+    let dirty_wt = wts.join("tip");
+    std::fs::write(dirty_wt.join("wip.txt"), "uncommitted user work\n").unwrap();
+
+    let ctx = InventoryContext {
+        threads: vec![],
+        project_roots: vec![repo.clone()],
+        managed_roots: vec![wts.clone()],
+        managed_repos_root: None,
+        managed_records: vec![],
+    };
+    let git = Git::default();
+    let facts = scan_with(&git, &ctx, None, false).await.unwrap();
+    let pushed = facts
+        .iter()
+        .find(|f| f.entry.path.ends_with("pushed"))
+        .unwrap();
+    let dirty = facts
+        .iter()
+        .find(|f| f.entry.path.ends_with("tip"))
+        .unwrap();
+    let lonely = facts
+        .iter()
+        .find(|f| f.entry.path.ends_with("lonely"))
+        .unwrap();
+
+    let pending: Vec<PendingCheck<'_>> = [pushed, dirty, lonely]
+        .into_iter()
+        .map(|f| PendingCheck {
+            facts: f,
+            owner: None,
+            reason: Reason::Rule("inactive for 30 days".into()),
+            no_rule: "no rule applies".into(),
+            restorable: false,
+        })
+        .collect();
+    let refs: Vec<&PendingCheck<'_>> = pending.iter().collect();
+    let repos = RepoFacts::read_all(&git, &refs).await;
+
+    let mut planned = Vec::new();
+    for p in &pending {
+        let decision = p
+            .check(
+                &git,
+                repos.get(&p.facts.entry.repository),
+                &WorktreeKeepWhen::UncommittedChanges,
+                false,
+            )
+            .await;
+        if decision.remove.is_some() {
+            planned.push(decision.facts.entry.path.to_string_lossy().into_owned());
+        }
+    }
+
+    // Only `pushed` is safe to plan; `dirty` (uncommitted) and `lonely` (unpushed) are excluded.
+    assert_eq!(
+        planned.len(),
+        1,
+        "only clean pushed worktree is planned: {planned:?}"
+    );
+    assert_eq!(PathBuf::from(&planned[0]), pushed.entry.path);
+
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let t0 = 1_750_000_000_000_i64;
+    let first = gate(&data_dir, &planned, t0).unwrap();
+    assert!(first.holds(&pushed.entry.path));
+    assert!(first.holds(&dirty.entry.path));
+    assert!(first.holds(&lonely.entry.path));
+
+    // After 72h unseen: only `pushed` is allowed; `dirty` and `lonely` remain held.
+    let expired = gate(&data_dir, &planned, t0 + UNSEEN_PREVIEW_EXPIRY_MS).unwrap();
+    assert!(!expired.holds(&pushed.entry.path));
+    assert!(expired.holds(&dirty.entry.path));
+    assert!(expired.holds(&lonely.entry.path));
+}

@@ -176,7 +176,7 @@ final class GoatBotOutbox {
             guard attachments.allSatisfy(Self.isOnPhone) else { throw GoatCoreError.rpcFailure(message: "Attachment expired.") }
             try await service.send(
                 botID: record.serviceBotID, chatID: record.bot.threadId, text: record.text, attachments: attachments, clientKey: key,
-                mode: record.mode
+                mode: record.mode, quote: record.quotedMessage
             )
             GoatBotPendingSendTargetBridge.shared.remove(clientKey: key)
             _ = try? backend.apply(.accepted(clientKey: key), environmentID: environmentID)

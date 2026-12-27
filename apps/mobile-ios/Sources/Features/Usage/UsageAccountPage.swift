@@ -234,7 +234,7 @@ struct UsageAccountPage: View {
                     .background(palette.screen.color)
             } else if let error = model.error {
                 ScrollView {
-                    Text(error)
+                    Text(GoatCoreErrorText.shown(error, locale: effectiveLocale))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.danger.color)
                         .multilineTextAlignment(.center)
@@ -306,11 +306,6 @@ private struct UsageRoutePage: View {
             canOpenUsageAccount: { canOpen(.settingsUsageAccount) },
             onSelectMachine: { machine in
                 model.selectPeer(UsagePeer(id: machine.id, name: machine.name, viaEnvironmentID: "", online: machine.status == .reporting))
-            },
-            onManageChatGPTUsage: {
-                if let url = URL(string: "https://chatgpt.com/codex/settings/usage") {
-                    Task { _ = await SettingsSystemLinks.open(url) }
-                }
             }
         )
         .followingFleetLimits(state.fleetLimits)

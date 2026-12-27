@@ -7,24 +7,35 @@ import UIKit
 /// `ComposerDictationControl.tsx:391-461`), driven by the 11C `VoiceInputViewModel` presentation.
 struct ComposerDictationControl: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let voice: VoiceInputViewModel
+    /// False in Demo Mode: dictation may download the system's speech model, and the demo uses no network.
+    var isOffered = true
     let onStart: () -> Void
     let onConfirm: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
         let presentation = voice.presentation
-        HStack(spacing: 0) {
+        let showsBoth = presentation.leadingAction == .cancel && presentation.trailingAction == .confirm
+        HStack(spacing: showsBoth ? ComposerDictationLayout.cancelConfirmSpacing : 0) {
             if presentation.leadingAction == .cancel {
-                iconButton("xmark", label: "Cancel dictation", action: onCancel)
+                iconButton(
+                    "xmark", label: GoatL10n.sourceText("Cancel dictation", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                    tint: palette.iconMuted.color, action: onCancel
+                )
             }
             if presentation.trailingAction == .confirm {
                 Button(action: onConfirm) {
                     ZStack {
+                        // Filled ink disc: Confirm reads as the action, Cancel as a quiet mark beside it.
+                        Circle()
+                            .fill(presentation.confirmationEnabled ? palette.foreground.color : palette.groupedCard.color)
+                            .frame(width: ComposerDictationLayout.confirmDiameter, height: ComposerDictationLayout.confirmDiameter)
                         if presentation.confirmationEnabled {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(palette.icon.color)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.screen.color)
                         } else {
                             ProgressView().controlSize(.small)
                         }
@@ -36,12 +47,12 @@ struct ComposerDictationControl: View {
                 .disabled(!presentation.confirmationEnabled)
                 .accessibilityLabel(
                     presentation.confirmationEnabled
-                        ? "Finish dictation"
-                        : (presentation.statusLabel ?? "Preparing voice input")
+                        ? GoatL10n.sourceText("Finish dictation", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                        : (presentation.statusLabel ?? GoatL10n.sourceText("Preparing voice input", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 )
-            } else if voice.isAvailable {
+            } else if isOffered, voice.isAvailable {
                 let opensSettings = ComposerDictationButtons.opensSettings(voice.state)
-                iconButton("mic", label: opensSettings ? "Open microphone settings" : "Start dictation") {
+                iconButton("mic", label: opensSettings ? GoatL10n.sourceText("Open microphone settings", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Start dictation", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) {
                     if opensSettings {
                         onCancel()
                         ComposerAttachmentPickers.openSettings()
@@ -53,11 +64,11 @@ struct ComposerDictationControl: View {
         }
     }
 
-    private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, label: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(palette.icon.color)
+                .foregroundStyle(tint ?? palette.icon.color)
                 .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                 .contentShape(Rectangle())
         }
@@ -66,10 +77,18 @@ struct ComposerDictationControl: View {
     }
 }
 
+/// The recording pair's geometry. Cancel throws the recording away and Confirm keeps it, so their 44 pt touch areas never
+/// touch: a slip of a point or two lands in the gap, not on the other button.
+enum ComposerDictationLayout {
+    static let cancelConfirmSpacing: CGFloat = 12
+    static let confirmDiameter: CGFloat = 32
+}
+
 /// Dictation status above the capsule: "Preparing", "Recording m:ss on this device", "Transcribing…", or the error
 /// with "Dismiss voice input error" (RN `ComposerDictationControl.tsx:316-378`).
 struct ComposerDictationStatusRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let voice: VoiceInputViewModel
 
     var body: some View {
@@ -91,7 +110,7 @@ struct ComposerDictationStatusRow: View {
                             .goatMinTouchTarget()
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss voice input error")
+                    .accessibilityLabel(GoatL10n.sourceText("Dismiss voice input error", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 }
             }
             .padding(.horizontal, 6)
@@ -126,21 +145,22 @@ public struct ComposerDictationButtons: Sendable, Equatable {
         if presentation.trailingAction == .confirm {
             primary = .confirm(
                 accessibilityLabel: presentation.confirmationEnabled
-                    ? "Finish dictation"
-                    : (presentation.statusLabel ?? "Preparing voice input"),
+                    ? GoatL10n.sourceText("Finish dictation")
+                    : (presentation.statusLabel ?? GoatL10n.sourceText("Preparing voice input")),
                 enabled: presentation.confirmationEnabled
             )
         } else if isAvailable {
             let opensSettings = opensSettings(state)
             primary = .mic(
-                accessibilityLabel: opensSettings ? "Open microphone settings" : "Start dictation",
+                accessibilityLabel: opensSettings
+                    ? GoatL10n.sourceText("Open microphone settings") : GoatL10n.sourceText("Start dictation"),
                 opensSettings: opensSettings
             )
         } else {
             primary = nil
         }
         return ComposerDictationButtons(
-            cancelAccessibilityLabel: presentation.leadingAction == .cancel ? "Cancel dictation" : nil,
+            cancelAccessibilityLabel: presentation.leadingAction == .cancel ? GoatL10n.sourceText("Cancel dictation") : nil,
             primary: primary,
             showsStopAndSend: !presentation.showsSend && state.phase == .recording,
             showsSend: presentation.showsSend

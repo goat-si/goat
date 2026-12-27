@@ -8,10 +8,12 @@ final class GoatBotDraftState {
     fileprivate var isShowingStored = false
     /// The box and the stored words when they last agreed. Other stored words come from another screen of the same chat.
     fileprivate var agreed = (box: "", stored: "")
+    /// The same for the quote. The stored one can differ, because the drafts file never holds a key.
+    fileprivate var agreedQuote: (box: GoatQuotedMessage?, stored: GoatQuotedMessage?)
 }
 
 /// Unsent words of a bot chat. They are kept in the composer's draft file under the bot and the chat, so they are still there
-/// after another tab, another chat or a restart. Photos are not kept: a chat deletes its staged files when it is left.
+/// after another tab, another chat or a restart. Photos stay with their chat until the app ends (GoatBotUnsentFiles.swift).
 extension GoatBotFullViewModel {
     /// Where the words are kept. Nil keeps them only as long as the chat is open. The route hands over the app's store.
     var draftStore: ComposerDraftStore? {
@@ -23,7 +25,7 @@ extension GoatBotFullViewModel {
                     if isRead { self?.draftWasRead(key: key) } else { self?.draftWasChanged(key: key) }
                 }
             }
-            if composerText.isEmpty { showStoredDraft() }
+            if composerText.isEmpty, composerQuote == nil { showStoredDraft() }
         }
     }
 
@@ -37,13 +39,15 @@ extension GoatBotFullViewModel {
     /// The queued message being changed is not a draft. The draft from before it stays stored meanwhile.
     func saveDraft() {
         guard !draftState.isShowingStored, queuedEdit == nil, let draftStore, let draftKey else { return }
-        let before = storedWords
-        draftStore.setDraft(storableDraft, attachments: [], for: draftKey)
+        let before = storedWords, quoteBefore = storedQuote
+        draftStore.setDraft(storableDraft, attachments: [], quote: .some(composerQuote), for: draftKey)
         draftState.agreed = (composerText, storedWords)
-        if storedWords != before { draftStore.postDraftChange(for: draftKey) }
+        draftState.agreedQuote = (composerQuote, storedQuote)
+        if storedWords != before || storedQuote != quoteBefore { draftStore.postDraftChange(for: draftKey) }
     }
 
     private var storedWords: String { draftKey.flatMap { draftStore?.draft(for: $0)?.text } ?? "" }
+    private var storedQuote: GoatQuotedMessage? { draftKey.flatMap { draftStore?.draft(for: $0)?.quote } }
 
     /// The draft as text alone. Its recipient goes in front, the way a person types it, and Send reads it from there. A form that
     /// would reach another bot is not kept. When the bot has left the list, Send refuses the name, and the words stay.
@@ -65,7 +69,9 @@ extension GoatBotFullViewModel {
         defer { draftState.isShowingStored = false }
         clearAddressedBotTarget()
         composerText = storedWords
+        composerQuote = storedQuote
         draftState.agreed = (composerText, composerText)
+        draftState.agreedQuote = (composerQuote, composerQuote)
     }
 
     /// Ends the change of a queued message: the draft from before it comes back, with `words` that are still to be sent below it.
@@ -83,14 +89,16 @@ extension GoatBotFullViewModel {
 
     /// The store reads its file in the background. The chat can be open by then.
     func draftWasRead(key: String) {
-        guard key == draftKey, composerText.isEmpty, attachments.isEmpty, queuedEdit == nil else { return }
+        guard key == draftKey, composerText.isEmpty, composerQuote == nil, attachments.isEmpty, queuedEdit == nil else { return }
         showStoredDraft()
     }
 
     /// The same chat can be open twice, deeper in the navigation or in another window. A box that nobody typed in since then
     /// follows, so sent words are not offered again.
     private func draftWasChanged(key: String) {
-        guard key == draftKey, queuedEdit == nil, storedWords != draftState.agreed.stored, composerText == draftState.agreed.box else { return }
+        guard key == draftKey, queuedEdit == nil,
+              storedWords != draftState.agreed.stored || storedQuote != draftState.agreedQuote.stored,
+              composerText == draftState.agreed.box, composerQuote == draftState.agreedQuote.box else { return }
         showStoredDraft()
     }
 }

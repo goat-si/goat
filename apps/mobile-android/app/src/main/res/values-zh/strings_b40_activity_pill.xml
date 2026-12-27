@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The thread's one status pill above the composer and the sections of its sheet. -->
+<resources>
+    <plurals name="b40_pill_tabs_open">
+        <item quantity="other">已打开 %d 个标签页</item>
+    </plurals>
+    <plurals name="b40_pill_devices">
+        <item quantity="other">%d 台设备</item>
+    </plurals>
+    <string name="b40_pill_not_responding">未响应停止</string>
+    <string name="b40_pill_force_stop">强制停止</string>
+    <string name="b40_pill_force_stopping">正在强制停止…</string>
+    <string name="b40_pill_open">查看此对话中正在运行的内容</string>
+    <string name="b40_sheet_browser">浏览器</string>
+    <string name="b40_sheet_devices">设备</string>
+    <string name="b40_sheet_tab">标签页 %1$d</string>
+    <string name="b40_sheet_close_tab">关闭标签页 %1$d</string>
+    <string name="b40_sheet_allowed_apps">允许的应用：%1$s</string>
+    <string name="b40_sheet_open_devices">打开设备预览</string>
+</resources>

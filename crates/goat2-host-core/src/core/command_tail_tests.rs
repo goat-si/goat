@@ -1,5 +1,6 @@
 use super::*;
 use goat2_contracts::limits::{COMMAND_OUTPUT_LIVE_MAX, COMMAND_OUTPUT_TAIL_UTF16};
+use goat2_contracts::text::utf16_len;
 
 fn stream(item: &str, kind: ContentStreamKind) -> StreamingText {
     StreamingText {

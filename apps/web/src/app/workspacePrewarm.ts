@@ -14,6 +14,7 @@ const loadInbox = () => import("../inbox/InboxMode.tsx");
 const loadPulls = () => import("../pulls/PullsMode.tsx");
 const loadUsage = () => import("../usage/UsageMode.tsx");
 const loadNewBot = () => import("../bot-home/NewBot.tsx");
+const loadAppConnections = () => import("../app-connections/AppConnectionsDialog.tsx");
 const loadRoutines = () => import("../settings/routines/RoutinesMode.tsx");
 const loadArtifacts = () => import("../artifacts/ArtifactsMode.tsx");
 
@@ -23,6 +24,7 @@ export const InboxMode = lazy(() => loadInbox().then((m) => ({ default: m.InboxM
 export const PullsMode = lazy(() => loadPulls().then((m) => ({ default: m.PullsMode })));
 export const UsageMode = lazy(() => loadUsage().then((m) => ({ default: m.UsageMode })));
 export const NewBotDialog = lazy(() => loadNewBot().then((m) => ({ default: m.NewBotDialog })));
+export const AppConnectionsDialog = lazy(() => loadAppConnections().then((m) => ({ default: m.AppConnectionsDialog })));
 export const RoutinesMode = lazy(() => loadRoutines().then((m) => ({ default: m.RoutinesMode })));
 export const ArtifactsMode = lazy(() => loadArtifacts().then((m) => ({ default: m.ArtifactsMode })));
 
@@ -62,6 +64,8 @@ export function prewarmBotSidebarTarget(
     void runPerceivedPerfPrewarm("composer-palette", "palette", OpenCommandPaletteDialog.preload).catch(() => undefined);
   } else if (target === "\0new-bot") {
     void runPerceivedPerfPrewarm("composer-palette", "new-bot", loadNewBot).catch(() => undefined);
+  } else if (target === "\0app-connections") {
+    void runPerceivedPerfPrewarm("composer-palette", "app-connections", loadAppConnections).catch(() => undefined);
   } else if (client) {
     void import("../host/threadPrewarm.ts").then((m) => m.prewarmSidebarThread(client, target));
   }

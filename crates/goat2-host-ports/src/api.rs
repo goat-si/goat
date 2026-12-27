@@ -549,7 +549,7 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
     /// A complete status for subscribers, waiting for an in-progress control apply if needed.
-    async fn host_status_for_feed(&self) -> Option<HostStatusValue> {
+    async fn host_status_for_feed(&self, _local: bool) -> Option<HostStatusValue> {
         self.host_status()
     }
     /// This machine's automatic updates (S2/S3), published to peers in host status so an OpenCodex

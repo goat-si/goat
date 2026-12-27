@@ -173,6 +173,8 @@ function applyEvent(w: Work, line: LogLine): void {
             ? { contextRecords: line.contextRecords }
             : {}),
           ...(line.modelOverride !== undefined ? { modelOverride: line.modelOverride } : {}),
+          // Stays when the text is edited, as the host keeps it.
+          ...(line.quotedMessage !== undefined ? { quotedMessage: line.quotedMessage } : {}),
         });
         if (line.startsRun === true) w.startingInputIds.push(id);
       }

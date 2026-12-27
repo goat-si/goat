@@ -10,7 +10,7 @@
 use goat2_contracts::HostSettings;
 use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
 use goat2_host_gateway::mcp_servers::lazy::{
-    LAZY_CACHE_DIR, LazyStdioLaunch, load_or_create_cache_key, wrap_lazy_stdio,
+    LAZY_CACHE_DIR, LazyStdioLaunch, PRIVATE_STARTS_DIR, load_or_create_cache_key, wrap_lazy_stdio,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -122,6 +122,7 @@ fn apply_with(
     let launch = LazyStdioLaunch {
         bridge,
         cache_dir,
+        private_starts: data_dir.join(PRIVATE_STARTS_DIR),
         cache_key,
         idle: Duration::from_secs(goat2_contracts::limits::MCP_LAZY_IDLE_RECLAIM_SECS),
         driver_kind: driver_kind.to_owned(),

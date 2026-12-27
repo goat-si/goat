@@ -33,6 +33,13 @@ describe("settings access", () => {
     expect(SETTINGS_ACCESS.defaultExecutionMachine.access).toBe("person");
   });
 
+  it("keeps where browser captures are redacted with a person", () => {
+    expect(SETTINGS_ACCESS.browserCaptureRedaction).toEqual({
+      access: "person",
+      reason: "It decides where browser capture redaction runs; a person chooses in Settings.",
+    });
+  });
+
   it("classifies every server setting exactly once", () => {
     expect([...keys].sort()).toEqual(
       [

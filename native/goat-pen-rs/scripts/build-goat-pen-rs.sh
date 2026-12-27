@@ -16,6 +16,12 @@
 # iOS: one prelinked object per slice. "ld -r" with an exported-symbols list keeps only the UniFFI functions the
 # generated header declares global; the bundled SQLite (libsqlite3-sys), std and compiler-builtins become local, so
 # they can neither clash with nor bind to another SQLite in the app.
+# The slices are static libraries, not frameworks: Xcode copies an empty placeholder binary for a static framework into the
+# app and gives it a UUID of its own, for which App Store Connect then misses a dSYM. A library leaves nothing in the app
+# bundle. Its code is part of the app's binary, so the app's dSYM covers it: with file and line when Xcode archives on the
+# Mac that built the core (dsymutil reads target/), with function names otherwise. The macOS slice is a library as well,
+# because an xcframework cannot hold both kinds.
+# apps/mobile-ios/scripts/check-archive-symbols.sh checks an archive.
 # macos needs neither the iOS SDK nor the iOS Rust targets and leaves ios/Vendor and its stamp alone. Its output has the
 # layout of ios/Vendor, so apps/mobile-ios/scripts/sync-goat-client-core.sh --source target/goat-pen-rs/macos/Vendor
 # puts it where apps/mobile-ios/Package.swift looks. That replaces an xcframework with iOS slices there: use
@@ -51,6 +57,9 @@ rust_target_installed() {
 toolchain_channel() {
   sed -n 's/^channel *= *"\(.*\)"/\1/p' "$repo_root/rust-toolchain.toml"
 }
+
+# Line tables for the Apple slices only: the Android libraries keep the profile's "no debug info".
+apple_line_tables="CARGO_PROFILE_RELEASE_MOBILE_DEBUG=line-tables-only"
 
 # The sources' fingerprint when the build starts: the stamp records it, and a source edit during the build fails it.
 start_build() {
@@ -225,18 +234,17 @@ verify_prelinked() {
   echo "verified: $(wc -l <"$exports" | tr -d ' ') global UniFFI functions, SQLite local, no bitcode ($(basename "$(dirname "$object")"))"
 }
 
-# framework <out dir> <platform name> [framework root] [minimum OS key] [minimum OS]
-framework() {
-  local out="$1" platform_name="$2" fw="${3:-$1}/GoatClientCoreFFI.framework"
-  local min_key="${4:-MinimumOSVersion}" min_os="${5:-$ios_min}"
-  rm -rf "$fw"
-  mkdir -p "$fw/Headers" "$fw/Modules"
-  libtool -static -o "$fw/GoatClientCoreFFI" "$out/goat2_client_ffi.o"
-  cp "$header" "$fw/Headers/GoatClientCoreFFI.h"
-  # A framework module: its header is found in Headers/, so Swift imports it as GoatClientCoreFFI (the generated
-  # bindings' canImport(GoatClientCoreFFI)). The generated non-framework map would not resolve inside a framework.
-  cat >"$fw/Modules/module.modulemap" <<'MODULEMAP'
-framework module GoatClientCoreFFI {
+# library <out dir> [library root]: lib/libGoatClientCoreFFI.a and its lib/Headers.
+# The headers have a folder of their own: Xcode copies every package library's Headers into one include folder, where a
+# module.modulemap at the top would collide with GhosttyKit's.
+library() {
+  local out="$1" lib="${2:-$1}/lib"
+  rm -rf "$lib"
+  mkdir -p "$lib/Headers/GoatClientCoreFFI"
+  libtool -static -o "$lib/libGoatClientCoreFFI.a" "$out/goat2_client_ffi.o"
+  cp "$header" "$lib/Headers/GoatClientCoreFFI/GoatClientCoreFFI.h"
+  cat >"$lib/Headers/GoatClientCoreFFI/module.modulemap" <<'MODULEMAP'
+module GoatClientCoreFFI {
     header "GoatClientCoreFFI.h"
     export *
     use "Darwin"
@@ -244,24 +252,24 @@ framework module GoatClientCoreFFI {
     use "_Builtin_stdint"
 }
 MODULEMAP
-  cat >"$fw/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleExecutable</key><string>GoatClientCoreFFI</string>
-  <key>CFBundleIdentifier</key><string>si.goat.GoatClientCoreFFI</string>
-  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>GoatClientCoreFFI</string>
-  <key>CFBundlePackageType</key><string>FMWK</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleSupportedPlatforms</key><array><string>$platform_name</string></array>
-  <key>$min_key</key><string>$min_os</string>
-</dict>
-</plist>
-PLIST
+}
+
+# verify_line_tables <out dir> <clang target> <sdk name>: a binary that links the slice gets a dSYM that names Rust source lines.
+verify_line_tables() {
+  local out="$1" target="$2" sdk="$3" probe="$1/line-tables" lines
+  rm -rf "$probe"
+  mkdir -p "$probe"
+  xcrun --sdk "$sdk" clang -target "$target" -dynamiclib -Wl,-force_load,"$out/lib/libGoatClientCoreFFI.a" \
+    -framework Security -framework CoreFoundation -o "$probe/probe.dylib" ||
+    die "$out: the slice does not link"
+  xcrun dsymutil "$probe/probe.dylib" -o "$probe/probe.dSYM" 2>"$probe/dsymutil.log" ||
+    die "$out: dsymutil failed: $(tail -3 "$probe/dsymutil.log" | tr '\n' ' ')"
+  # The file names of the crate's line table, not only its symbols.
+  xcrun dwarfdump --debug-line "$probe/probe.dSYM" >"$probe/lines.txt"
+  lines="$(grep -c 'goat2-client-ffi' "$probe/lines.txt" || true)"
+  rm -rf "$probe"
+  [ "$lines" -gt 0 ] || die "$out: no Rust line tables reach a dSYM, so crash reports would not name source lines"
+  echo "verified: Rust line tables reach the dSYM ($(basename "$out"))"
 }
 
 # Apple slices ship with the profile's one codegen unit, for the smallest library. Splitting each crate compiles faster on
@@ -274,29 +282,22 @@ read_codegen_units() {
 
 # The macOS slice in $work/macos/slice, from the bindings already generated: the same prelink as the iOS slices.
 build_macos_slice() {
-  local slice="$work/macos/slice" fw name
+  local slice="$work/macos/slice" map
   read_codegen_units
   cargo_args=(--target "$macos_target")
-  mobile_cargo staticlib "MACOSX_DEPLOYMENT_TARGET=$macos_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
+  mobile_cargo staticlib "$apple_line_tables" "MACOSX_DEPLOYMENT_TARGET=$macos_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
   rm -rf "$slice"
   mkdir -p "$slice"
   write_roots "$slice"
   prelink "$slice" "$repo_root/target/$macos_target/release-mobile/libgoat2_client_ffi.a" \
     "arm64-apple-macos$macos_min" macos "$macos_min" macosx
-  framework "$slice" MacOSX "$slice" LSMinimumSystemVersion "$macos_min"
-  fw="$slice/GoatClientCoreFFI.framework"
+  library "$slice"
+  map="$slice/lib/Headers/GoatClientCoreFFI/module.modulemap"
   # The app links the two system frameworks itself; a Swift package has no such setting, so the module asks for them.
-  # Any link line turns off Clang's automatic one for the framework itself, so that is named too.
-  awk '{ print } /^    export \*$/ { print "    link framework \"GoatClientCoreFFI\""; print "    link framework \"Security\""; print "    link framework \"CoreFoundation\"" }' \
-    "$fw/Modules/module.modulemap" >"$slice/module.modulemap"
-  grep -q 'link framework "Security"' "$slice/module.modulemap" || die "$fw: the module map does not link Security"
-  mv "$slice/module.modulemap" "$fw/Modules/module.modulemap"
-  # macOS frameworks are versioned bundles; Xcode rejects the flat iOS layout there.
-  mkdir -p "$fw/Versions/A/Resources"
-  mv "$fw/Info.plist" "$fw/Versions/A/Resources/"
-  mv "$fw/GoatClientCoreFFI" "$fw/Headers" "$fw/Modules" "$fw/Versions/A/"
-  ln -s A "$fw/Versions/Current"
-  for name in GoatClientCoreFFI Headers Modules Resources; do ln -s "Versions/Current/$name" "$fw/$name"; done
+  awk '{ print } /^    export \*$/ { print "    link framework \"Security\""; print "    link framework \"CoreFoundation\"" }' \
+    "$map" >"$slice/module.modulemap"
+  grep -q 'link framework "Security"' "$slice/module.modulemap" || die "$map does not link Security"
+  mv "$slice/module.modulemap" "$map"
 }
 
 build_macos() {
@@ -308,7 +309,7 @@ build_macos() {
   build_macos_slice
   local vendor="$work/macos/Vendor"
   mkdir -p "$vendor"
-  xcodebuild -create-xcframework -framework "$work/macos/slice/GoatClientCoreFFI.framework" \
+  xcodebuild -create-xcframework -library "$work/macos/slice/lib/libGoatClientCoreFFI.a" -headers "$work/macos/slice/lib/Headers" \
     -output "$vendor/GoatClientCoreFFI.xcframework" >/dev/null
   cp "$generated/GoatClientCore.swift" "$vendor/GoatClientCore.swift"
   [ "$(node "$scripts/link-state.cjs" fingerprint)" = "$build_fingerprint" ] || {
@@ -366,7 +367,7 @@ build_ios() {
   read_codegen_units
   for target in "${ios_targets[@]}"; do
     cargo_args=(--target "$target")
-    mobile_cargo staticlib "IPHONEOS_DEPLOYMENT_TARGET=$ios_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
+    mobile_cargo staticlib "$apple_line_tables" "IPHONEOS_DEPLOYMENT_TARGET=$ios_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
   done
   rm -rf "$work/ios"
   mkdir -p "$work/ios/device" "$work/ios/simulator"
@@ -376,15 +377,17 @@ build_ios() {
     "arm64-apple-ios$ios_min" ios "$ios_min" iphoneos
   prelink "$work/ios/simulator" "$repo_root/target/aarch64-apple-ios-sim/release-mobile/libgoat2_client_ffi.a" \
     "arm64-apple-ios$ios_min-simulator" ios-simulator "$ios_min" iphonesimulator
-  framework "$work/ios/device" iPhoneOS
-  framework "$work/ios/simulator" iPhoneSimulator
+  library "$work/ios/device"
+  library "$work/ios/simulator"
+  verify_line_tables "$work/ios/device" "arm64-apple-ios$ios_min" iphoneos
+  verify_line_tables "$work/ios/simulator" "arm64-apple-ios$ios_min-simulator" iphonesimulator
   local slices=(
-    -framework "$work/ios/device/GoatClientCoreFFI.framework"
-    -framework "$work/ios/simulator/GoatClientCoreFFI.framework"
+    -library "$work/ios/device/lib/libGoatClientCoreFFI.a" -headers "$work/ios/device/lib/Headers"
+    -library "$work/ios/simulator/lib/libGoatClientCoreFFI.a" -headers "$work/ios/simulator/lib/Headers"
   )
   if [ "$with_macos" -eq 1 ]; then
     build_macos_slice
-    slices+=(-framework "$work/macos/slice/GoatClientCoreFFI.framework")
+    slices+=(-library "$work/macos/slice/lib/libGoatClientCoreFFI.a" -headers "$work/macos/slice/lib/Headers")
   fi
   out="$module_dir/ios/Vendor/GoatClientCoreFFI.xcframework"
   rm -rf "$out" "$module_dir/ios/Vendor/GoatClientCoreFFI.stamp.json" "$module_dir/ios/Vendor/GoatClientCore.swift"
@@ -433,7 +436,7 @@ build_android() {
 }
 
 # The iOS prelink, proven on this Mac's own arm64 target (same ld, same steps; no iOS SDK or Rust target needed), with a
-# panic probe and the Swift 6 smoke test linked against the packaged framework.
+# panic probe and the Swift 6 smoke test linked against the packaged library.
 check_host() {
   [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || unavailable "check-host needs an Apple silicon Mac"
   command -v swiftc >/dev/null 2>&1 || unavailable "swiftc not found"
@@ -441,9 +444,9 @@ check_host() {
   bindings
   bash "$scripts/check-apple-deps.sh"
   cargo_args=()
-  mobile_cargo staticlib
+  mobile_cargo staticlib "$apple_line_tables"
   rm -rf "$out"
-  mkdir -p "$out/prelinked" "$out/frameworks"
+  mkdir -p "$out/prelinked"
   write_roots "$out/prelinked"
   sdk="$(xcrun --show-sdk-version)"
   minos="${sdk%%.*}.0"
@@ -451,8 +454,12 @@ check_host() {
   xcrun ld -r -arch arm64 -platform_version macos "$minos" "$sdk" -exported_symbols_list "$out/prelinked/exports.txt" \
     "$out/prelinked/roots.o" "$repo_root/target/release-mobile/libgoat2_client_ffi.a" -o "$out/prelinked/goat2_client_ffi.o"
   verify_prelinked "$out/prelinked/goat2_client_ffi.o" "$out/prelinked/exports.txt"
-  # The same framework packaging as the iOS slices.
-  framework "$out/prelinked" MacOSX "$out/frameworks"
+  # The same library packaging as the iOS slices.
+  library "$out/prelinked" "$out"
+  local lib="$out/lib"
+  mkdir -p "$out/probe"
+  ln -s ../lib "$out/probe/lib"
+  verify_line_tables "$out/probe" "arm64-apple-macos$minos" macosx
 
   # A Rust panic must still unwind into UniFFI's catch inside the prelinked object (its personality routine is local
   # now): an EngineConfig buffer with no bytes makes the argument lift panic, which comes back as status 2, not an abort.
@@ -473,7 +480,7 @@ int main(void) {
   return 0;
 }
 PROBE
-  xcrun clang -target "arm64-apple-macos$minos" -F "$out/frameworks" -framework GoatClientCoreFFI -framework Security -framework CoreFoundation \
+  xcrun clang -target "arm64-apple-macos$minos" -I "$lib/Headers" -L "$lib" -lGoatClientCoreFFI -framework Security -framework CoreFoundation \
     "$out/prelinked/panic_probe.c" -o "$out/prelinked/panic_probe"
   "$out/prelinked/panic_probe" 2>"$out/prelinked/panic_probe.log" ||
     die "panic probe failed: $(tail -3 "$out/prelinked/panic_probe.log" | tr '\n' ' ')"
@@ -493,12 +500,12 @@ PROBE
     "$module_dir/ios/tests/SleepSmoke.swift" "$module_dir/ios/tests/OutboxSmoke.swift"
   )
   # Every archive member is forced in, the strictest link.
-  swiftc -swift-version 6 -parse-as-library -F "$out/frameworks" -framework GoatClientCoreFFI -framework Security -framework CoreFoundation \
+  swiftc -swift-version 6 -parse-as-library -I "$lib/Headers" -L "$lib" -lGoatClientCoreFFI -framework Security -framework CoreFoundation \
     -Xlinker -all_load "${sources[@]}" -o "$out/smoke-prelinked" >"$out/prelinked.log" 2>&1 ||
-    die "the prelinked framework does not link: $(grep -E 'error|duplicate' "$out/prelinked.log" | head -5 | tr '\n' ' ')"
+    die "the prelinked library does not link: $(grep -E 'error|duplicate' "$out/prelinked.log" | head -5 | tr '\n' ' ')"
   # The smoke test reads its fixtures by paths relative to the repository root.
   (cd "$repo_root" && "$out/smoke-prelinked")
-  echo "check-host: the prelinked GoatClientCoreFFI framework links with -all_load and the Swift 6 smoke test passes"
+  echo "check-host: the prelinked GoatClientCoreFFI library links with -all_load and the Swift 6 smoke test passes"
 }
 
 case "${1:-}" in

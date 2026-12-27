@@ -114,6 +114,33 @@ fn reply_outcomes_and_their_effects() {
     assert!(serde_json::from_value::<ClientFrame>(value).is_err());
 }
 
+/// A refusal says why in fixed words. Anything else a desktop sends there is refused.
+#[test]
+fn a_refusal_diagnostic_holds_only_known_words() {
+    use goat2_contracts::screen_relay::ScreenTabOutcome;
+    let refusal = |diagnostic: serde_json::Value| json!({"kind":"refused","reason":"redaction_refused","diagnostic":diagnostic});
+    let words = json!({"rule":"mask_moved","category":"sensitive_field","phase":"verify","elementRole":"field","frameKind":"same_process"});
+    let parsed: ScreenTabOutcome = serde_json::from_value(refusal(words.clone())).unwrap();
+    assert!(parsed.nothing_sent());
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap(),
+        refusal(words.clone())
+    );
+    for field in ["rule", "category", "phase", "elementRole", "frameKind"] {
+        for word in ["the page said hunter2", "other"] {
+            let mut unknown = words.clone();
+            unknown[field] = json!(word);
+            assert!(
+                serde_json::from_value::<ScreenTabOutcome>(refusal(unknown)).is_err(),
+                "{field}: {word}"
+            );
+        }
+    }
+    let mut extra = words;
+    extra["text"] = json!("hunter2");
+    assert!(serde_json::from_value::<ScreenTabOutcome>(refusal(extra)).is_err());
+}
+
 #[test]
 fn tab_events_round_trip_and_stay_closed() {
     let value = json!({"type":"screen_tab_event","threadKey":"env-1:thread-1","tabRef":tab(),"kind":"state","controller":"agent","reset":"navigated","navPhase":"loaded","canGoBack":true,"canGoForward":false,"surfaceGeneration":4});

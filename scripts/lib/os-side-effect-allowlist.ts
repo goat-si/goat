@@ -85,5 +85,6 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "pen/internal/netsim/netsim.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "network simulator for Pen tests, not linked into goat2-pen" },
   "pen/internal/phoneoracle/responder.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "reference Go responder for Go/Rust interop tests (pen/internal/interoptest): 127.0.0.1 only, not linked into goat2-pen" },
   "crates/goat2-sandbox/src/egress_proxy/dial.rs": { maxMatches: 1, rules: "OS-LISTEN", reason: "source address of a UDP socket that is only connected to learn the route and never sends or receives; the proxy itself listens on loopback" },
+  "crates/goat2-host-diagnostics/src/strays.rs": { maxMatches: 1, rules: "OS-ELEVATE", reason: "name in wrapper-command denylist table compared against ps argv[0] so stray cleanup never kills wrapped processes, never run" },
   "crates/goat2-sandbox/src/shell_policy/eval.rs": { maxMatches: 3, rules: "OS-ELEVATE, OS-SLEEP", reason: "names in a word table the shell policy compares commands with, never run" },
 };

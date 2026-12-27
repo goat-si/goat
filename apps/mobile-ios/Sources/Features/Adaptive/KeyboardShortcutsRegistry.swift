@@ -296,12 +296,12 @@ public enum GoatKeyboardShortcutRegistry {
         _ command: GoatKeyboardCommand,
         _ input: GoatKeyInput,
         _ modifiers: GoatKeyModifiers,
-        _ title: String
+        _ title: GoatL10nSourceText
     ) -> GoatKeyboardShortcut {
         GoatKeyboardShortcut(
             command: command,
             chord: GoatKeyChord(input: input, modifiers: modifiers),
-            title: title,
+            title: GoatL10n.sourceText(title),
             wantsPriorityOverSystemBehavior: true
         )
     }

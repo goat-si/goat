@@ -1,10 +1,13 @@
 {
   "dock.approval.dismiss": "Ausblenden",
   "dock.approval.header": "Genehmigung",
+  "dock.approval.incomplete": "Dieser Text ist möglicherweise unvollständig. Du kannst zustimmen, sobald die ganze Anfrage angezeigt wird.",
+  "dock.approval.loadWhole": "Ganze Anfrage laden",
   "dock.approval.option.accept": "Genehmigen",
   "dock.approval.option.acceptForSession": "In dieser Sitzung immer erlauben",
   "dock.approval.option.cancel": "Abbrechen",
   "dock.approval.option.decline": "Ablehnen",
+  "dock.approval.useButton": "Um diese Anfrage zu genehmigen, nutze die Schaltfläche auf der Karte.",
   "dock.decision.header": "Entscheidung",
   "dock.decision.headerProfile": "Entscheidung · {profile}",
   "dock.decision.recommended": "{consequence} (Empfohlen)",

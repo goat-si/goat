@@ -78,6 +78,12 @@ pub type OpenFuture = Pin<Box<dyn Future<Output = Result<Opened, OpenFailure>> +
 /// Opens outgoing sessions (lane P2-D). Dropping the future cancels the race.
 pub trait SessionOpener: Send + Sync {
     fn open(&self, request: OpenRequest) -> OpenFuture;
+
+    /// Opens a session, optionally using `OfflineMemory` fast-fail (`Mode::Any` daemon service
+    /// dials only; never `Mode::Direct`, `Mode::Primary`, pushes, or joins).
+    fn open_with_offline(&self, request: OpenRequest, _use_offline_memory: bool) -> OpenFuture {
+        self.open(request)
+    }
 }
 
 /// `mesh.ValidAddr`: an `ip:port` in canonical form, port not 0, no zone, no IPv4-mapped IPv6.

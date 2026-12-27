@@ -221,6 +221,23 @@ async fn capture_with_pool_ttl(
     }
 }
 
+/// The GPU arguments that give headless pages WebGL, as the agent browser's (goat2-host-screen direct_cdp/process.rs).
+#[cfg(unix)]
+fn webgl_args(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &[
+            "--use-gl=angle",
+            "--use-angle=metal",
+            "--enable-unsafe-swiftshader",
+        ],
+        _ => &[
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-unsafe-swiftshader",
+        ],
+    }
+}
+
 #[cfg(unix)]
 fn spawn_pooled(key: &PoolKey) -> Result<PooledBrowser, BrowserCaptureError> {
     let profile = super::browser_install::PoolProfile::create(&key.root)
@@ -233,14 +250,15 @@ fn spawn_pooled(key: &PoolKey) -> Result<PooledBrowser, BrowserCaptureError> {
         "--remote-debugging-pipe",
         "--no-first-run",
         "--no-default-browser-check",
-        "--disable-gpu",
         "--hide-scrollbars",
+        "--window-size=1440,900",
         "--mute-audio",
         "--block-new-web-contents",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     ]
     .into_iter()
+    .chain(webgl_args(std::env::consts::OS).iter().copied())
     .map(Into::into)
     .collect();
     args.push("--proxy-server=socks5://127.0.0.1:1".into());

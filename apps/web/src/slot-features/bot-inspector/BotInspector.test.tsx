@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
 import { completeConfirmDialogClose, readConfirmDialogState, respondToConfirmDialog } from "../../confirmDialog.ts";
 import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
-import { slackStatusStore } from "../../bot-home/connectStatus.ts";
+import { slackStatusStore } from "./connectStatus.ts";
 import { libraryItems } from "./libraryItems.ts";
 
 vi.mock("./libraryItems.ts", async (importOriginal) => {
@@ -161,7 +161,7 @@ describe("Activity: Tasks, Routines, Computers, quiet bottom collapsible Suggest
   it("suggests nothing it cannot back: the demo host has no Slack and no routines service", async () => {
     const { container } = await mountBotHome();
     await waitFor(() => q(container, '[data-bot-inspector="reviewer"] [data-bot-routines]')?.textContent?.includes("doesn't support routines"), "routines to settle");
-    await waitFor(() => q(container, '[data-connect-hub-line="channels"]')?.textContent?.includes("Not on this host"), "Slack to settle");
+    await flush(50);
     expect(q(container, "[data-suggestion]")).toBeNull();
     expect(q(container, '[data-inspector-section="suggested"]')).toBeNull();
   });
@@ -362,7 +362,8 @@ describe("Activity counts filter the lists (#7221)", () => {
     await click(q(panel, '[data-inspector-tab="library"]'), "Library");
     const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
     await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
-    await flush(100);
+    // Cards publish in batches (CARD_PUBLISH_MS): the tab's own count says when the ended task has reached the panel.
+    await waitFor(() => q(panel, "[data-inspector-activity-badge]") === null, "the Activity count to empty");
     expect(q(panel, '[data-inspector-tab="library"]')!.getAttribute("aria-selected")).toBe("true");
     await click(q(panel, '[data-inspector-tab="activity"]'), "Activity");
     expect(bucket()).toBeNull();

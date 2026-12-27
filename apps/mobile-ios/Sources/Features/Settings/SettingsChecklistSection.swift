@@ -47,10 +47,10 @@ struct SettingsChecklistSection: View {
                     Group {
                         // A step whose destination is not registered stays readable but is not a button.
                         if model.canOpen(item.request) {
-                            Button { model.open(item.request) } label: { stepRow(item, opens: true) }
+                            Button { model.open(item.request) } label: { SettingsChecklistStepRow(item: item, opens: true) }
                                 .buttonStyle(.plain)
                         } else {
-                            stepRow(item, opens: false)
+                            SettingsChecklistStepRow(item: item, opens: false)
                         }
                     }
                         .listRowBackground(SettingsRowSurface())
@@ -153,36 +153,75 @@ struct SettingsChecklistSection: View {
         .accessibilityLabel(label)
         .accessibilityValue(stateValue)
     }
+}
 
-    private func stepRow(_ item: SettingsChecklistItem, opens: Bool) -> some View {
+/// One step: its words, and its status beside them. In the list column of a portrait iPad a long status such as
+/// "Übersprungen" left so little room that words broke in the middle, so it takes the line below there.
+struct SettingsChecklistStepRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    /// Room for the longest word of a title, "Benachrichtigungen".
+    @ScaledMetric(relativeTo: .subheadline) private var wordsWidth: CGFloat = 150
+    let item: SettingsChecklistItem
+    let opens: Bool
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row {
+                HStack(spacing: 12) {
+                    words
+                    Spacer(minLength: 8)
+                    status.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            row {
+                VStack(alignment: .leading, spacing: 4) {
+                    words
+                    status
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private func row(@ViewBuilder _ content: () -> some View) -> some View {
         HStack(spacing: 12) {
             Image(systemName: item.symbol)
                 .font(.body)
                 .foregroundStyle(symbolColor(item.status))
                 .frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.localizedTitle(locale: effectiveLocale))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(palette.foreground.color)
-                Text(item.localizedDescription(locale: effectiveLocale))
-                    .font(.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            Text(item.localizedStatusLabel(locale: effectiveLocale))
-                .font(item.status == .attention ? .caption.weight(.medium) : .caption)
-                .foregroundStyle(item.status == .attention ? palette.danger.color : palette.foregroundMuted.color)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            content()
             if opens {
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(palette.iconMuted.color)
             }
         }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(item.localizedTitle(locale: effectiveLocale))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(palette.foreground.color)
+            Text(item.localizedDescription(locale: effectiveLocale))
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(idealWidth: wordsWidth, alignment: .leading)
+    }
+
+    private var status: some View {
+        Text(item.localizedStatusLabel(locale: effectiveLocale))
+            .font(item.status == .attention ? .caption.weight(.medium) : .caption)
+            .foregroundStyle(item.status == .attention ? palette.danger.color : palette.foregroundMuted.color)
     }
 
     private func symbolColor(_ status: SettingsChecklistStatus) -> Color {

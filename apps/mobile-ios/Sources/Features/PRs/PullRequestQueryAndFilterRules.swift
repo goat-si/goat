@@ -500,7 +500,7 @@ public final class PullRequestDiffTargetSeeker {
                 return nil
             }
             guard seenCursors.insert(cursor).inserted else {
-                moreError = "Pagination cursor repeated before finding \(pendingTargetPath ?? "target file")."
+                moreError = GoatL10n.sourceText("Pagination cursor repeated before finding \(pendingTargetPath ?? "target file").")
                 return nil
             }
             let succeeded = await fetchNextSinglePage(cursor: cursor, fetchPage: fetchPage)
@@ -558,19 +558,19 @@ public enum PullRequestStackMergeEvaluator {
         guard let stack else {
             let reason: String? = canMergeSingle ? nil : (
                 stackLoadError != nil
-                    ? "Couldn't check stack membership. Refresh before merging."
-                    : "Checking stack membership\u{2026}"
+                    ? GoatL10n.sourceText("Couldn't check stack membership. Refresh before merging.")
+                    : GoatL10n.sourceText("Checking stack membership…")
             )
             return PullRequestStackMergeEvaluation(layers: [], heads: [], blockedReason: reason, canMergeSingle: canMergeSingle)
         }
         guard supportsStackActions else {
-            return PullRequestStackMergeEvaluation(layers: [], heads: [], blockedReason: "This environment can display stacks but cannot merge them.", canMergeSingle: false)
+            return PullRequestStackMergeEvaluation(layers: [], heads: [], blockedReason: GoatL10n.sourceText("This environment can display stacks but cannot merge them."), canMergeSingle: false)
         }
         guard stack.isFresh && isStackLoaded && stackLoadError == nil else {
-            return PullRequestStackMergeEvaluation(layers: [], heads: [], blockedReason: "Refresh the stack before merging.", canMergeSingle: false)
+            return PullRequestStackMergeEvaluation(layers: [], heads: [], blockedReason: GoatL10n.sourceText("Refresh the stack before merging."), canMergeSingle: false)
         }
         guard let pos = stack.layers.firstIndex(where: { $0.number == number }) else {
-            return PullRequestStackMergeEvaluation(layers: [], heads: [], blockedReason: "This \(singular) is no longer in the stack. Refresh it.", canMergeSingle: false)
+            return PullRequestStackMergeEvaluation(layers: [], heads: [], blockedReason: leftStackReason(singular), canMergeSingle: false)
         }
         let layers = stack.layers[...pos].filter { $0.state != .merged }
         let heads: [PullRequestStackExpectedHead] = layers.compactMap { layer in
@@ -581,16 +581,32 @@ public enum PullRequestStackMergeEvaluator {
         let isDraftLayer: (PullRequestStackLayer) -> Bool = { $0.isDraft || $0.state == .draft }
         let reason: String?
         if !isOpenLayer(stack.layers[pos]) || layers.isEmpty {
-            reason = "There are no open layers to merge through this \(singular)."
+            reason = noOpenLayersReason(singular)
         } else if layers.contains(where: { !isOpenLayer($0) }) {
-            reason = "Reopen the closed layers before merging this stack."
+            reason = GoatL10n.sourceText("Reopen the closed layers before merging this stack.")
         } else if layers.contains(where: isDraftLayer) {
-            reason = "Mark every layer being merged ready for review."
+            reason = GoatL10n.sourceText("Mark every layer being merged ready for review.")
         } else if heads.count != layers.count {
-            reason = "Refresh the stack to load its latest revisions before merging."
+            reason = GoatL10n.sourceText("Refresh the stack to load its latest revisions before merging.")
         } else {
             reason = nil
         }
         return PullRequestStackMergeEvaluation(layers: layers, heads: heads, blockedReason: reason, canMergeSingle: false)
+    }
+
+    private static func leftStackReason(_ singular: String) -> String {
+        switch singular {
+        case "pull request": GoatL10n.sourceText("This pull request is no longer in the stack. Refresh it.")
+        case "merge request": GoatL10n.sourceText("This merge request is no longer in the stack. Refresh it.")
+        default: "This \(singular) is no longer in the stack. Refresh it."
+        }
+    }
+
+    private static func noOpenLayersReason(_ singular: String) -> String {
+        switch singular {
+        case "pull request": GoatL10n.sourceText("There are no open layers to merge through this pull request.")
+        case "merge request": GoatL10n.sourceText("There are no open layers to merge through this merge request.")
+        default: "There are no open layers to merge through this \(singular)."
+        }
     }
 }

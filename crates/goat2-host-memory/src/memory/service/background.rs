@@ -175,7 +175,12 @@ impl MemoryService {
         let svc_clone = Arc::clone(self);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                let _ = svc_clone.rebuild_fts_and_vectors(true).await;
+                if svc_clone.is_memory_pressure_active() {
+                    // Under memory pressure, refresh FTS only and leave vectors stale until clear.
+                    let _ = svc_clone.run_blocking(|s| s.rebuild_index()).await;
+                } else {
+                    let _ = svc_clone.rebuild_fts_and_vectors(true).await;
+                }
                 let _ = svc_clone.sync_triggers.send(SyncTrigger::LocalWrite);
             });
         }
@@ -311,6 +316,7 @@ impl MemoryService {
                 };
                 if !svc.is_enabled()
                     || !svc.is_semantic_enabled()
+                    || svc.is_memory_pressure_active()
                     || svc.rebuild_cancel.load(Ordering::Relaxed)
                     || !svc.model_manager.is_installed_on_disk()
                     || svc.model_manager.status().stale_files == 0
@@ -453,7 +459,9 @@ impl MemoryService {
         // Startup prewarm / non-blocking auto-download for local semantic search.
         if self.is_enabled() && self.is_semantic_enabled() {
             if self.model_manager.is_installed_on_disk() {
-                self.spawn_prewarm_and_sync_vectors();
+                if !self.is_memory_pressure_active() {
+                    self.spawn_prewarm_and_sync_vectors();
+                }
             } else if self.auto_download_on_startup.load(Ordering::SeqCst) {
                 let _ = self.spawn_background_download(false);
             }

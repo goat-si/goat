@@ -1,9 +1,23 @@
 import Foundation
 
-/// Korean and English copy of the secret screens. Route, skip and receipt lines are the text shared with web and Android.
+/// Copy of the secret screens. Route, skip and receipt lines are the text shared with web and Android.
 enum SecretVaultL10n {
-    static func pick(_ ko: String, _ en: String, _ locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    /// Korean comes from the code, because its particle depends on the name before it and a catalog entry cannot choose one.
+    /// Every other language comes from the catalog.
+    static func pick(_ ko: String, _ en: GoatL10nSourceText, _ locale: Locale = GoatL10n.activeLocale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? ko : GoatL10n.sourceText(en, locale: locale)
+    }
+
+    /// The same for English that has another meaning elsewhere in the app.
+    static func pick(_ ko: String, _ en: GoatL10nSourceText, context: String) -> String {
+        GoatL10n.isKoreanLocale() ? ko : GoatL10n.sourceTextInContext(context, en)
+    }
+
+    /// For text that is translated already. It is generic because Swift would prefer a plain String here for a literal, and
+    /// the literal would then never reach the catalog.
+    @_disfavoredOverload
+    static func pick(_ ko: String, _ translated: some StringProtocol, _ locale: Locale = GoatL10n.activeLocale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? ko : String(translated)
     }
 
     /// The Korean particle after a name: 맥북과, 스튜디오와. Latin names keep the shared text's form.
@@ -25,8 +39,9 @@ enum SecretVaultL10n {
     struct RouteCopy: Equatable { let badge: String; let detail: String? }
 
     static func route(_ tier: SecretRouteTrustTier, machine: String, hub: String?, locale: Locale = GoatL10n.activeLocale) -> RouteCopy {
-        let hub = hub ?? pick("이 허브", "this hub", locale)
-        func copy(_ ko: String, _ en: String, _ koDetail: String, _ enDetail: String) -> RouteCopy {
+        // A hub without a name has sentences of its own, because "this hub" changes its form inside a sentence in many languages.
+        let koHub = hub ?? "이 허브"
+        func copy(_ ko: String, _ en: GoatL10nSourceText, _ koDetail: String, _ enDetail: GoatL10nSourceText) -> RouteCopy {
             RouteCopy(badge: pick(ko, en, locale), detail: pick(koDetail, enDetail, locale))
         }
         return switch tier {
@@ -41,11 +56,15 @@ enum SecretVaultL10n {
                  "GOAT 중계 서버를 지나지만 일회용 봉투로 잠겨 \(machine)만 열 수 있어요. 서버는 연결 시각, IP, 패딩된 크기만 볼 수 있어요.",
                  "It passes a GOAT relay, sealed so that only \(machine) can open it. The relay sees the time, IP address and padded size.")
         case .hubForwardedSealed:
-            copy("\(particle(hub, "는", "은")) 전달만 하고 \(machine)만 열어요", "Forwarded via \(hub) · sealed for \(machine)",
-                 "\(particle(hub, "는", "은")) 암호화된 봉투를 전달할 뿐 내용을 열 수 없어요.", "\(capitalized(hub)) passes on a sealed envelope and cannot open it.")
+            copy("\(particle(koHub, "는", "은")) 전달만 하고 \(machine)만 열어요",
+                 hub.map { "Forwarded via \($0) · sealed for \(machine)" } ?? "Forwarded via this hub · sealed for \(machine)",
+                 "\(particle(koHub, "는", "은")) 암호화된 봉투를 전달할 뿐 내용을 열 수 없어요.",
+                 hub.map { "\($0) passes on a sealed envelope and cannot open it." } ?? "This hub passes on a sealed envelope and cannot open it.")
         case .hubWebRelayed:
-            copy("\(particle(hub, "를", "을")) 신뢰할 때만 입력하세요", "Only enter if you trust \(hub)",
-                 "이 웹 화면을 제공한 \(hub)도 신뢰할 수 있는 경우에만 입력하세요.", "\(capitalized(hub)) serves this page and could read what you enter.")
+            copy("\(particle(koHub, "를", "을")) 신뢰할 때만 입력하세요",
+                 hub.map { "Only enter if you trust \($0)" } ?? "Only enter if you trust this hub",
+                 "이 웹 화면을 제공한 \(koHub)도 신뢰할 수 있는 경우에만 입력하세요.",
+                 hub.map { "\($0) serves this page and could read what you enter." } ?? "This hub serves this page and could read what you enter.")
         case .directUnpinnedSas:
             copy("6자리 안전 번호 확인 필요", "Verify 6-digit safety code",
                  "\(machine) 화면의 6자리 번호와 일치하는지 먼저 확인해 주세요.", "Check that it matches the six digits on \(machine) first.")
@@ -95,8 +114,6 @@ enum SecretVaultL10n {
             route(intake.route.tier, machine: machine, hub: nil, locale: locale)
         }
     }
-
-    private static func capitalized(_ text: String) -> String { text == "this hub" ? "This hub" : text }
 
     /// The Inbox, which has no secret fields of its own.
     static func openThreadToAnswer(_ locale: Locale = GoatL10n.activeLocale) -> String {

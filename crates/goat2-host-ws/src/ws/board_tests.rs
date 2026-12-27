@@ -9,6 +9,7 @@ use goat2_host_ports::board::{
     AttachmentBlobIndex, BoardCaller, BoardEffectiveWakePolicy, BoardServiceError, HostBoardRuntime,
 };
 
+use super::actions::list_bot_rooms;
 use super::{BoardHub, Taken, command_error, take_frame};
 
 struct NoBlobs;
@@ -72,6 +73,97 @@ async fn the_hub_listens_while_it_lives_and_nudges_only_watched_boards() {
         0,
         "dropping the hub unregisters it"
     );
+}
+
+fn bot(id: &str, session: &str, extra: serde_json::Value) -> goat2_contracts::BotProfile {
+    let mut raw = serde_json::json!({
+        "botId": id, "name": id, "purpose": "", "role": "member", "sessionThreadId": session,
+        "face": {"color": "#336699", "goat": false, "shape": "circle"},
+        "defaultModelSelection": {"instanceId": "codex", "model": "m"},
+    });
+    raw.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    serde_json::from_value(raw).unwrap()
+}
+
+#[tokio::test]
+async fn bot_rooms_are_the_boards_two_or_more_live_bots_share() {
+    use goat2_contracts::BoardTrustPartition::Personal;
+    use goat2_host_ports::board::BoardService;
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = runtime(dir.path());
+    let board = async |owner: &str, members: &[&str]| {
+        let owner = ThreadId::new(owner);
+        let id = BoardId::for_owner(&owner);
+        runtime
+            .create_board(owner, Personal, BoardEffectiveWakePolicy::Always)
+            .await
+            .unwrap();
+        for member in members {
+            let input = goat2_contracts::BoardJoinInput {
+                alias: None,
+                channels: Vec::new(),
+                board_id: id.clone(),
+            };
+            runtime
+                .service()
+                .join(
+                    &BoardCaller::thread(ThreadId::new(*member), Personal),
+                    input,
+                )
+                .await
+                .unwrap();
+        }
+        id
+    };
+    let none = serde_json::json!({});
+    let bots = [
+        bot("a", "thr_a", none.clone()),
+        bot(
+            "b",
+            "thr_b",
+            serde_json::json!({"chatTabs": [{"threadId": "thr_b2"}]}),
+        ),
+        bot("c", "thr_c", none.clone()),
+        bot(
+            "gone",
+            "thr_gone",
+            serde_json::json!({"archivedAt": "2026-12-01T00:00:00Z"}),
+        ),
+    ];
+    // A coding thread owns this one. The second bot is there with another of its chats.
+    let shared = board("thr_work", &["thr_c", "thr_worker", "thr_b2"]).await;
+    // The bot whose chat it is comes first.
+    let own = board("thr_b", &["thr_a"]).await;
+    // One bot twice, one bot with a plain thread, and one with an archived bot are not rooms.
+    board("thr_solo", &["thr_b", "thr_b2"]).await;
+    board("thr_plain", &["thr_a", "thr_worker"]).await;
+    board("thr_old", &["thr_a", "thr_gone"]).await;
+
+    let found = list_bot_rooms(&runtime, &bots).await.unwrap();
+    assert!(!found.truncated);
+    let ids = |board: &BoardId| -> Vec<&str> {
+        found
+            .rooms
+            .iter()
+            .find(|room| &room.board_id == board)
+            .map(|room| room.bot_ids.iter().map(|id| id.as_str()).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(found.rooms.len(), 2);
+    assert_eq!(ids(&shared), ["c", "b"]);
+    assert_eq!(ids(&own), ["b", "a"]);
+    assert!(
+        found
+            .rooms
+            .windows(2)
+            .all(|pair| pair[0].last_event_at >= pair[1].last_event_at)
+    );
+
+    // A home with one bot is never asked to read its boards.
+    let alone = list_bot_rooms(&runtime, &bots[..1]).await.unwrap();
+    assert!(alone.rooms.is_empty());
 }
 
 #[test]

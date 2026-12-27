@@ -64,7 +64,7 @@ public struct AgentActivityRow: Codable, Hashable, Sendable {
 }
 
 public struct AgentActivityContent: Codable, Hashable, Sendable {
-    public static let staleHeaderStatus = "Out of date"
+    public static var staleHeaderStatus: String { GoatL10n.sourceText("Out of date") }
 
     public var title: String
     public var subtitle: String
@@ -144,28 +144,30 @@ public struct LocalActivityThread: Hashable, Sendable {
 }
 
 public struct LocalApprovalRef: Hashable, Sendable {
-    public var environmentID: String
-    public var threadID: String
-    public var requestID: String
+    public var environmentID: String, threadID: String, requestID: String
+    /// Full canonical redacted approval text shown to the user; `nil` means blind/ineligible.
+    public var shownText: String?
+    public var requiresBiometricApproval: Bool, isTruncated: Bool
 
-    public init(environmentID: String, threadID: String, requestID: String) {
-        self.environmentID = environmentID
-        self.threadID = threadID
-        self.requestID = requestID
+    public init(
+        environmentID: String, threadID: String, requestID: String,
+        shownText: String? = nil, requiresBiometricApproval: Bool = false, isTruncated: Bool = false
+    ) {
+        self.environmentID = environmentID; self.threadID = threadID; self.requestID = requestID
+        self.shownText = shownText; self.requiresBiometricApproval = requiresBiometricApproval; self.isTruncated = isTruncated
     }
 }
 
 public struct LocalApprovalAction: Hashable, Sendable {
-    public var environmentID: String
-    public var threadID: String
-    public var requestID: String
-    public var actionToken: String
+    public var environmentID: String, threadID: String, requestID: String, actionToken: String
+    public var shownText: String, shownTextHash: String
 
-    public init(environmentID: String, threadID: String, requestID: String, actionToken: String) {
-        self.environmentID = environmentID
-        self.threadID = threadID
-        self.requestID = requestID
-        self.actionToken = actionToken
+    public init(
+        environmentID: String, threadID: String, requestID: String, actionToken: String,
+        shownText: String = "", shownTextHash: String = ""
+    ) {
+        self.environmentID = environmentID; self.threadID = threadID; self.requestID = requestID
+        self.actionToken = actionToken; self.shownText = shownText; self.shownTextHash = shownTextHash
     }
 }
 
@@ -260,13 +262,13 @@ public enum LocalAgentActivity {
 
     public static func statusLabel(_ phase: AgentActivityPhase) -> String {
         switch phase {
-        case .starting: return "Connecting"
-        case .running: return "Working"
-        case .waitingForApproval: return "Approval"
-        case .waitingForInput: return "Input"
-        case .completed: return "Done"
-        case .failed: return "Failed"
-        case .stale: return "Waiting"
+        case .starting: return GoatL10n.sourceText("Connecting")
+        case .running: return GoatL10n.sourceText("Working")
+        case .waitingForApproval: return GoatL10n.sourceText("Approval")
+        case .waitingForInput: return GoatL10n.sourceText("Input")
+        case .completed: return GoatL10n.sourceText("Done")
+        case .failed: return GoatL10n.sourceText("Failed")
+        case .stale: return GoatL10n.sourceText("Waiting")
         }
     }
 
@@ -326,7 +328,7 @@ public enum LocalAgentActivity {
         let activeCount = ranked.filter { activePhases.contains($0.phase) }.count
         return fitted(AgentActivityContent(
             title: "GOAT",
-            subtitle: "Agent work in progress",
+            subtitle: GoatL10n.sourceText("Agent work in progress"),
             activeCount: activeCount,
             updatedAt: now,
             activities: withOneActionRow(Array(ranked.prefix(maxRows)))
@@ -378,12 +380,17 @@ public enum LocalAgentActivity {
             guard row.phase == .waitingForApproval else { return base }
             guard let approval = approvals.first(where: {
                 $0.environmentID == row.environmentID && $0.threadID == row.threadID
-            }) else {
-                return base
+            }), !approval.shownText.isEmpty else {
+                var handoff = base
+                handoff.requiresPhoneAuth = true
+                return handoff
             }
             var stamped = base
             stamped.approvalID = approval.requestID
             stamped.actionToken = approval.actionToken
+            stamped.approvalText = approval.shownText
+            stamped.approvalTruncated = false
+            stamped.requiresPhoneAuth = false
             return stamped
         }
         return WatchSnapshotInput(

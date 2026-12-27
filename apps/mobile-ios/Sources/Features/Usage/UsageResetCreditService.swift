@@ -37,9 +37,7 @@ extension LiveGoatCoreClient {
         }
 
         guard supportsResetCredits(environmentID: resolvedEnvID) else {
-            throw GoatCoreError.rpcFailure(message: GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-                ? "초기화 크레딧을 사용하려면 데스크톱의 GOAT가 더 새로운 버전이어야 해요."
-                : "Using a reset credit needs a newer version of GOAT on your desktop.")
+            throw GoatCoreError.rpcFailure(message: "Using a reset credit needs a newer version of GOAT on your desktop.")
         }
 
         var params: [String: Any] = [:]
@@ -146,7 +144,6 @@ extension LiveGoatCoreClient {
             let optCount = max(0, (item["availableCount"] as? Int) ?? (item["availableCount"] as? NSNumber)?.intValue ?? 0)
             let optExpires = RFC3339FastParser.parseDate(item["expiresAt"] as? String)
             let optDesc = (item["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? "Redeeming a reset credit clears your current rate-limit window."
             options.append(UsageResetCreditOption(
                 creditID: cid,
                 label: label,
@@ -156,13 +153,14 @@ extension LiveGoatCoreClient {
             ))
         }
         if options.isEmpty, let nextCreditID, count > 0 {
-            options.append(UsageResetCreditOption(
+            var option = UsageResetCreditOption(
                 creditID: nextCreditID,
                 label: "Reset window",
                 availableCount: count,
-                expiresAt: nextExpiresAt,
-                confirmDescription: "Redeeming a reset credit clears your current rate-limit window."
-            ))
+                expiresAt: nextExpiresAt
+            )
+            option.usesDefaultLabel = true
+            options.append(option)
         }
         let wireManage = (obj["canManage"] as? Bool) ?? canManage
         return UsageResetCredits(

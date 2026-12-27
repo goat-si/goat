@@ -5,7 +5,10 @@ use std::sync::Mutex;
 use goat2_contracts::{
     BlobRef, ChatAttachment, InputId, ModelSelection, ProviderInstanceId, RuntimeMode,
 };
-use goat2_engine_api::{EngineEvent, EngineInputKind, SendRefused, SteerStatus};
+use goat2_engine_api::{
+    EngineEvent, EngineInputKind, ProgramStatus, RunningProgram, SendRefused, SteerStatus,
+    SubagentDetail,
+};
 use goat2_engine_sdk::event_redaction::EngineRedaction;
 use tokio::sync::mpsc;
 
@@ -18,6 +21,9 @@ struct Script {
     steer: Mutex<Option<SteerResult>>,
     hang: AtomicBool,
     fail_with: Mutex<Option<String>>,
+    background: AtomicBool,
+    program: Mutex<Option<RunningProgram>>,
+    detail: Mutex<Option<SubagentDetail>>,
 }
 
 struct FakeBackend(Arc<Script>);
@@ -29,6 +35,25 @@ impl Backend for FakeBackend {
     }
     fn process_group_id(&self) -> Option<i32> {
         None
+    }
+    fn has_pending_background_work(&self) -> bool {
+        self.0.background.load(Ordering::SeqCst)
+    }
+    fn running_program(&self) -> Option<RunningProgram> {
+        self.0.program.lock().unwrap().clone()
+    }
+    fn program_status(&self) -> ProgramStatus {
+        ProgramStatus::Stale
+    }
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<SubagentDetail>, EngineError> {
+        match self.0.fail_with.lock().unwrap().clone() {
+            Some(message) => Err(EngineError::Transport(message)),
+            None if item_id == "child-item" => Ok(self.0.detail.lock().unwrap().clone()),
+            None => Ok(None),
+        }
     }
     async fn start_turn(&self, inputs: Vec<Input>, _settings: Settings) -> TurnStartResult {
         self.0.calls.lock().unwrap().push("start_turn".into());
@@ -82,6 +107,12 @@ impl Backend for FakeBackend {
     }
     async fn shutdown(&self) {
         self.0.calls.lock().unwrap().push("shutdown".into());
+    }
+    async fn force_shutdown(&self) {
+        self.0.calls.lock().unwrap().push("force_shutdown".into());
+        if self.0.hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -328,4 +359,152 @@ fn the_sink_trait_object_is_usable_from_backends() {
     let (sink, _rx) = EventSink::new(ThreadId::new("t"), EngineRedaction::default());
     let dynamic: Arc<dyn Sink> = sink;
     dynamic.log(crate::seam::LogLevel::Warn, "ok");
+}
+
+#[tokio::test]
+async fn the_host_sees_background_work_and_the_running_program_without_its_private_home() {
+    let script = Arc::new(Script::default());
+    let home = std::path::Path::new("/private/instances/opencode-home");
+    let (sink, _rx) = EventSink::new(
+        ThreadId::new("t1"),
+        EngineRedaction::from_server_password(None, Some(home)),
+    );
+    let session = NativeSession::new(
+        Arc::new(FakeBackend(Arc::clone(&script))),
+        sink,
+        ThreadId::new("t1"),
+        None,
+        None,
+    );
+    assert!(!session.has_pending_background_work());
+    script.background.store(true, Ordering::SeqCst);
+    assert!(session.has_pending_background_work());
+    assert_eq!(session.running_program(), None);
+    *script.program.lock().unwrap() = Some(RunningProgram {
+        path: "/private/instances/opencode-home/bin/opencode".into(),
+        version: Some("1.17.0".into()),
+    });
+    let program = session.running_program().expect("a program");
+    assert_eq!(program.path, "<instance home>/bin/opencode");
+    assert_eq!(program.version.as_deref(), Some("1.17.0"));
+    assert_eq!(session.program_status(), ProgramStatus::Stale);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forced_shutdown_is_bounded_ends_with_its_reason_and_leaves_nothing_to_stop() {
+    let (session, script, mut rx) = session(None, false);
+    script.hang.store(true, Ordering::SeqCst);
+    let started = tokio::time::Instant::now();
+    session.force_shutdown("stopped by hunter2-password").await;
+    assert!(started.elapsed() <= Duration::from_secs(2));
+    session.shutdown().await;
+    assert_eq!(*script.calls.lock().unwrap(), ["force_shutdown"]);
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+        matches!(&events[0], EngineEvent::Exited { reason }
+            if reason.starts_with("stopped by") && !reason.contains("hunter2")),
+        "{events:?}"
+    );
+    assert!(session.is_exited());
+}
+
+fn step(text: String) -> goat2_contracts::SubagentStep {
+    goat2_contracts::SubagentStep {
+        kind: goat2_contracts::SubagentStepKind::Model,
+        at: None,
+        model: Some("test\u{2028}model\n".into()),
+        text: Some(text),
+        tools: Some(vec!["ba\nsh".into(); 20]),
+        error: None,
+    }
+}
+
+fn detail(steps: Vec<goat2_contracts::SubagentStep>) -> SubagentDetail {
+    SubagentDetail {
+        activity: goat2_contracts::SubagentActivity {
+            steps,
+            truncated: false,
+        },
+        result: Some("done with hunter2-password".into()),
+        model: Some("test/model".into()),
+        duration_ms: Some(5),
+    }
+}
+
+#[tokio::test]
+async fn a_subagent_detail_is_scrubbed_before_it_is_cut_to_the_contract_limits() {
+    use goat2_contracts::limits::{
+        SUBAGENT_ACTIVITY_MAX_BYTES, SUBAGENT_ACTIVITY_MAX_STEPS, SUBAGENT_STEP_TEXT_MAX_UTF16,
+    };
+    let (session, script, _rx) = session(None, false);
+    assert_eq!(
+        session.read_subagent_detail("child-item").await.unwrap(),
+        None
+    );
+
+    // The password straddles the cut: cutting first would leave half of it readable.
+    let straddling = format!(
+        "{}hunter2-password{}",
+        "x".repeat(SUBAGENT_STEP_TEXT_MAX_UTF16 - 20),
+        "y".repeat(100)
+    );
+    *script.detail.lock().unwrap() = Some(detail(vec![step("short".into()), step(straddling)]));
+    let read = session
+        .read_subagent_detail("child-item")
+        .await
+        .unwrap()
+        .expect("a detail");
+    let wire = serde_json::to_string(&read.activity).expect("within the contract");
+    assert!(!wire.contains("hunter2"), "{wire}");
+    assert!(!read.result.unwrap().contains("hunter2-password"));
+    assert!(read.activity.truncated);
+    assert_eq!(read.activity.steps[0].text.as_deref(), Some("short"));
+    assert_eq!(read.activity.steps[0].model.as_deref(), Some("test model"));
+    assert_eq!(
+        read.activity.steps[0].tools.as_ref().map(Vec::len),
+        Some(16)
+    );
+    assert_eq!(read.activity.steps[0].tools.as_ref().unwrap()[0], "ba sh");
+    assert_eq!(read.duration_ms, Some(5));
+
+    // The final answer is bounded too, on a character boundary.
+    let mut long = detail(Vec::new());
+    long.result = Some("\u{d55c}".repeat(200_000));
+    *script.detail.lock().unwrap() = Some(long);
+    let read = session.read_subagent_detail("child-item").await.unwrap();
+    let result = read.unwrap().result.unwrap();
+    assert!(result.len() <= goat2_contracts::limits::TOOL_OUTPUT_BLOB_MAX_BYTES);
+    assert!(result.ends_with(TOOL_OUTPUT_TRUNCATED_MARKER));
+
+    // Too many steps: the newest stay, oldest first.
+    let many = (0..SUBAGENT_ACTIVITY_MAX_STEPS + 7).map(|n| step(format!("step {n}")));
+    *script.detail.lock().unwrap() = Some(detail(many.collect()));
+    let read = session.read_subagent_detail("child-item").await.unwrap();
+    let activity = read.unwrap().activity;
+    assert_eq!(activity.steps.len(), SUBAGENT_ACTIVITY_MAX_STEPS);
+    assert_eq!(activity.steps[0].text.as_deref(), Some("step 7"));
+    assert!(activity.truncated);
+
+    // Too many bytes.
+    let wide = (0..150).map(|_| step("\u{d55c}".repeat(SUBAGENT_STEP_TEXT_MAX_UTF16)));
+    *script.detail.lock().unwrap() = Some(detail(wide.collect()));
+    let read = session.read_subagent_detail("child-item").await.unwrap();
+    let activity = read.unwrap().activity;
+    let bytes = serde_json::to_vec(&activity).expect("within the contract");
+    assert!(bytes.len() <= SUBAGENT_ACTIVITY_MAX_BYTES);
+    assert!(activity.truncated && activity.steps.len() > 1);
+
+    assert_eq!(session.read_subagent_detail("other").await.unwrap(), None);
+    *script.fail_with.lock().unwrap() = Some("no answer for hunter2-password".into());
+    let error = session.read_subagent_detail("child-item").await;
+    assert!(!error.unwrap_err().to_string().contains("hunter2"));
+}
+
+/// Neither generation streams a running tool's output, so the flag must not promise it.
+#[test]
+fn the_static_capabilities_promise_started_tools_but_no_streamed_output() {
+    let capabilities = goat2_engine_sdk::capabilities::opencode();
+    assert!(capabilities.tools.emits_tool_started);
+    assert!(!capabilities.streaming.streams_tool_output);
 }

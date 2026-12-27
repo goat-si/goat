@@ -300,6 +300,22 @@ pub enum ScreenTabRequest {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
+        #[schemars(with = "bool")]
+        full_page: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        native_pixels: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
         #[schemars(with = "ScreenTabScreenshotRegion")]
         region: Option<ScreenTabScreenshotRegion>,
         #[serde(

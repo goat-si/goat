@@ -20,6 +20,7 @@ fn input(id: &str, mode: InputMode, is_child: bool) -> QueuedInput {
         sender_thread_id: None,
         creation_source: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 fn ids(items: &[QueuedInput]) -> Vec<InputId> {

@@ -245,12 +245,13 @@ public struct ThreadsTabView: View {
         var titles: [String: String] = [:]
         titles.reserveCapacity(allThreads.count * 2)
         for thread in allThreads {
+            let title = GoatThreadTitle.display(thread.title)
             if titles[thread.id] == nil {
-                titles[thread.id] = thread.title
+                titles[thread.id] = title
             }
             let raw = HostScopedThreadID.rawThreadID(from: thread.id)
             if titles[raw] == nil {
-                titles[raw] = thread.title
+                titles[raw] = title
             }
         }
         return ThreadsTerminalsView(
@@ -403,11 +404,14 @@ public struct ThreadsTabView: View {
         return false
     }
 
-    /// Where RN puts the Unsent rows (`threadListV2ListItems.ts:360-364`): after Priority and the Threads label, before
-    /// the active rows and shelves. With Priority rows but no Threads label yet, RN adds that label above them.
+    /// Where RN puts the Unsent rows (`threadListV2ListItems.ts:360-364`): after Pinned, Priority and the Threads label,
+    /// before the active rows and shelves. With Pinned or Priority rows but no Threads label yet, RN adds that label above them.
     static func pendingInsertion(in items: [ThreadListItem], hasPending: Bool) -> (index: Int, addsThreadsLabel: Bool) {
         if let divider = items.firstIndex(of: .threadsDivider) { return (divider + 1, false) }
-        guard case .priorityHeader? = items.first else { return (0, false) }
+        switch items.first {
+        case .pinnedHeader?, .priorityHeader?: break
+        default: return (0, false)
+        }
         let end = items.firstIndex { if case .shelfHeader = $0 { return true } else { return false } } ?? items.endIndex
         return (end, hasPending)
     }
@@ -420,6 +424,8 @@ public struct ThreadsTabView: View {
         resolvedMachines: [MachineSummary]
     ) -> some View {
         switch item {
+        case .pinnedHeader:
+            ThreadListSectionLabel(label: GoatL10n.string(.threadsPinned, locale: effectiveLocale))
         case .priorityHeader(let count):
             ThreadListPriorityHeader(
                 count: count,
@@ -512,7 +518,7 @@ public struct ThreadsTabView: View {
     }
 
     private func listEmpty(resolvedMachines: [MachineSummary], projectOptions: [ThreadProjectOption]) -> ThreadsListEmptyState? {
-        let machineLabel = viewModel.selectedMachineID.map { id in resolvedMachines.first { $0.id == id }?.name ?? "this environment" }
+        let machineLabel = viewModel.selectedMachineID.map { id in resolvedMachines.first { $0.id == id }?.name ?? GoatL10n.sourceTextInContext("threads-in", "this environment", locale: effectiveLocale) }
         // The host search page is RN's paging; native has no separate message search, so "Search failed" (RN
         // `threadSearch.failed`) has no source until the host reports message matches apart from titles.
         return ThreadsListEmptyState.derive(

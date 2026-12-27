@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.79.2-goat.4"
+version = "0.79.2-goat.7"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -2288,6 +2288,7 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -2355,6 +2356,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "flate2",
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
@@ -2375,6 +2377,7 @@ dependencies = [
  "goat2-thread-store",
  "libc",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3915,6 +3918,7 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-swift",
  "tree-sitter-typescript",
+ "zstd",
 ]
 
 [[package]]

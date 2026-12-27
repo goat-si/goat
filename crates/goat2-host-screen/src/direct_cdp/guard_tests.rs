@@ -10,6 +10,7 @@ fn open_policy() -> AgentPolicy {
     AgentPolicy {
         agent_access: true,
         blocked_hosts: Vec::new(),
+        capture_redaction: None,
     }
 }
 
@@ -147,6 +148,7 @@ fn the_agent_policy_blocks_hosts_subdomains_and_everything_when_off() {
     let blocked = AgentPolicy {
         agent_access: true,
         blocked_hosts: vec!["bank.example".to_owned()],
+        capture_redaction: None,
     };
     assert!(!allow_paused(
         &doc("https://bank.example/"),
@@ -169,6 +171,7 @@ fn the_agent_policy_blocks_hosts_subdomains_and_everything_when_off() {
     let off = AgentPolicy {
         agent_access: false,
         blocked_hosts: Vec::new(),
+        capture_redaction: None,
     };
     assert!(!allow_paused(
         &doc("https://ok.example/"),

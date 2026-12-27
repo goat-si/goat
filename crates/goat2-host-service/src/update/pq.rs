@@ -41,7 +41,8 @@ pub const POLICY_ENV: &str = "GOAT2_RELEASE_MLDSA65_POLICY";
 /// the release key (`release-mldsa65-public-key.pem` here, read with `include_str!`); the release
 /// workflow signs with ML-DSA-65 exactly when this file is committed
 /// (`scripts/release/release-types.ts` `RELEASE_MLDSA65_PUBLIC_KEY_REPO_PATH`).
-pub const EMBEDDED_RELEASE_MLDSA65_PUBLIC_KEY_PEM: Option<&str> = None;
+pub const EMBEDDED_RELEASE_MLDSA65_PUBLIC_KEY_PEM: Option<&str> =
+    Some(include_str!("release-mldsa65-public-key.pem"));
 
 pub const PUBLIC_KEY_BYTES: usize = 1952;
 pub const SIGNATURE_BYTES: usize = 3309;

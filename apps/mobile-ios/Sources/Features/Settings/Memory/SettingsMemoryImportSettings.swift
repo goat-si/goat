@@ -18,37 +18,37 @@ public enum SettingsMemoryImportHelpers {
 
     public static func issueReason(_ issue: String, context: String, format: String? = nil) -> String {
         switch issue {
-        case "unsupported_format": return "Unsupported source format"
+        case "unsupported_format": return GoatL10n.sourceText("Unsupported source format")
         case "source_missing":
             if context == "request", let format, let label = formatLabels[format] {
-                return "No \(label) profile was found on this environment."
+                return GoatL10n.sourceText("No \(label) profile was found on this environment.")
             }
-            return "Source no longer available"
-        case "source_unreadable": return "Source could not be read"
-        case "invalid_utf8": return "Source text encoding is not supported"
-        case "path_rejected": return "Source location is not allowed"
-        case "limit_exceeded": return "Import limit reached"
-        case "source_changed": return "Source changed; preview again"
-        case "scope_unmapped": return "Choose a destination scope"
-        case "mapping_changed": return "Destination changed; preview again"
-        case "bootstrap_required": return "Set up memory before importing"
-        case "secret_detected": return "Sensitive content blocked"
-        case "storage_failed": return "Could not save imported memory"
-        case "operation_id_reused": return "Import request expired; preview again"
-        case "capacity_exceeded": return "Storage limit reached"
+            return GoatL10n.sourceText("Source no longer available")
+        case "source_unreadable": return GoatL10n.sourceText("Source could not be read")
+        case "invalid_utf8": return GoatL10n.sourceText("Source text encoding is not supported")
+        case "path_rejected": return GoatL10n.sourceText("Source location is not allowed")
+        case "limit_exceeded": return GoatL10n.sourceText("Import limit reached")
+        case "source_changed": return GoatL10n.sourceText("Source changed; preview again")
+        case "scope_unmapped": return GoatL10n.sourceText("Choose a destination scope")
+        case "mapping_changed": return GoatL10n.sourceText("Destination changed; preview again")
+        case "bootstrap_required": return GoatL10n.sourceText("Set up memory before importing")
+        case "secret_detected": return GoatL10n.sourceText("Sensitive content blocked")
+        case "storage_failed": return GoatL10n.sourceText("Could not save imported memory")
+        case "operation_id_reused": return GoatL10n.sourceText("Import request expired; preview again")
+        case "capacity_exceeded": return GoatL10n.sourceText("Storage limit reached")
         default: return issue.replacingOccurrences(of: "_", with: " ")
         }
     }
 
     public static func outcomeLabel(_ outcome: String) -> String {
         switch outcome {
-        case "created": return "Added"
-        case "revised": return "Updated"
-        case "noop": return "Unchanged"
-        case "aliased": return "Linked to an existing memory"
-        case "suppressed": return "Previously forgotten; not imported"
-        case "rejected": return "Could not import"
-        case "conflicted": return "Conflicting memories on hold"
+        case "created": return GoatL10n.sourceText("Added")
+        case "revised": return GoatL10n.sourceText("Updated")
+        case "noop": return GoatL10n.sourceText("Unchanged")
+        case "aliased": return GoatL10n.sourceText("Linked to an existing memory")
+        case "suppressed": return GoatL10n.sourceText("Previously forgotten; not imported")
+        case "rejected": return GoatL10n.sourceText("Could not import")
+        case "conflicted": return GoatL10n.sourceText("Conflicting memories on hold")
         default: return outcome
         }
     }
@@ -140,7 +140,7 @@ public final class SettingsMemoryImportViewModel {
 
     public init(
         environmentID: String,
-        environmentLabel: String = "Selected environment",
+        environmentLabel: String? = nil,
         memorySpaceID: String,
         scope: GoatCoreLegacyMemoryScope?,
         projectRef: GoatCoreLegacyMemoryProjectRef? = nil,
@@ -151,7 +151,7 @@ public final class SettingsMemoryImportViewModel {
         client: any GoatCoreClientProtocol
     ) {
         self.environmentID = environmentID
-        self.environmentLabel = environmentLabel
+        self.environmentLabel = environmentLabel ?? GoatL10n.sourceText("Selected environment")
         self.memorySpaceID = memorySpaceID
         self.scope = scope
         self.projectRef = projectRef
@@ -171,12 +171,12 @@ public final class SettingsMemoryImportViewModel {
     public var destinationSummary: String {
         let scopeName: String
         switch scope {
-        case .user: scopeName = "User memories"
-        case .project: scopeName = "Selected project"
-        case .thread: scopeName = "Selected thread"
-        case nil: scopeName = "Choose a scope"
+        case .user: scopeName = GoatL10n.sourceText("User memories")
+        case .project: scopeName = GoatL10n.sourceText("Selected project")
+        case .thread: scopeName = GoatL10n.sourceText("Selected thread")
+        case nil: scopeName = GoatL10n.sourceText("Choose a scope")
         }
-        return "Destination: \(environmentLabel) · \(scopeName)"
+        return GoatL10n.sourceText("Destination: \(environmentLabel) · \(scopeName)")
     }
 
     public var canConfirmSelection: Bool {
@@ -275,7 +275,7 @@ public final class SettingsMemoryImportViewModel {
                 cursor = next
             }
             guard let sourceID = baselineSourceID ?? discoveredSources?.first?.sourceId else {
-                updateMessage = "No previously imported Codex profile to compare."
+                updateMessage = GoatL10n.sourceText("No previously imported Codex profile to compare.")
                 return
             }
             let previewRes = try await client.importLegacyMemory(
@@ -300,7 +300,7 @@ public final class SettingsMemoryImportViewModel {
                     }
                 }
                 previewItems = entries
-                updateMessage = entries.isEmpty ? "Codex memories are up to date." : nil
+                updateMessage = entries.isEmpty ? GoatL10n.sourceText("Codex memories are up to date.") : nil
             }
         } catch let importErr as GoatCoreLegacyMemoryImportError {
             error = SettingsMemoryImportHelpers.issueReason(importErr.issue.rawValue, context: "request", format: "codex")
@@ -425,24 +425,24 @@ public struct SettingsMemoryImportSectionView: View {
     public init(model: SettingsMemoryImportViewModel) { self.model = model }
 
     public var body: some View {
-        Section("Import memories") {
+        Section(GoatL10n.sourceText("Import memories")) {
             SettingsMemoryInlineCopy(
                 model.supportsAsideImport
-                    ? "Import from Codex, Claude, OMO or Aside. Other provider profiles are not supported. Choose a profile, preview its memories and confirm a destination before applying. Aside imports only the Current section of each page; project pages need a project scope."
-                    : "Import from Codex, Claude or OMO. Other provider profiles are not supported. Choose a profile, preview its memories and confirm a destination before applying."
+                    ? GoatL10n.sourceText("Import from Codex, Claude, OMO or Aside. Other provider profiles are not supported. Choose a profile, preview its memories and confirm a destination before applying. Aside imports only the Current section of each page; project pages need a project scope.")
+                    : GoatL10n.sourceText("Import from Codex, Claude or OMO. Other provider profiles are not supported. Choose a profile, preview its memories and confirm a destination before applying.")
             )
             SettingsMemoryInlineCopy(model.destinationSummary)
             if !model.allowed {
-                SettingsMemoryInlineCopy("Memory write and file read permissions are required.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Memory write and file read permissions are required."))
             }
             ForEach(model.formats, id: \.self) { format in
                 let label = SettingsMemoryImportHelpers.formatLabels[format] ?? format
-                SettingsMemoryActionRow(label: "Discover \(label) profiles", disabled: !model.writable) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Discover \(label) profiles"), disabled: !model.writable) {
                     Task { await model.discover(format: format) }
                 }
             }
             if model.canCompare && model.selectedFormat == "codex" {
-                SettingsMemoryActionRow(label: "Check for updates", disabled: !model.writable || model.scope == nil) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Check for updates"), disabled: !model.writable || model.scope == nil) {
                     Task { await model.checkCodexUpdates() }
                 }
             }
@@ -453,18 +453,18 @@ public struct SettingsMemoryImportSectionView: View {
             }
             ForEach(Array((model.discoveredSources ?? []).enumerated()), id: \.offset) { index, source in
                 let label = source.format == "aside"
-                    ? "Preview Aside \(source.label)"
-                    : "Preview \(SettingsMemoryImportHelpers.formatLabels[source.format] ?? source.format) profile \(index + 1)"
+                    ? GoatL10n.sourceText("Preview Aside \(source.label)")
+                    : GoatL10n.sourceText("Preview \(SettingsMemoryImportHelpers.formatLabels[source.format] ?? source.format) profile \(index + 1)")
                 SettingsMemoryActionRow(label: label, disabled: !model.writable) {
                     Task { await model.preview(sourceID: source.sourceId) }
                 }
             }
             if let previewItems = model.previewItems {
-                SettingsMemoryInlineCopy("\(previewItems.count) memories in this preview. Select the memories to import.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("\(previewItems.count) memories in this preview. Select the memories to import."))
                 ForEach(Array(previewItems.enumerated()), id: \.offset) { index, entry in
                     let isSelectable = entry.item.issue == nil && entry.item.sourceFingerprint != nil &&
                         SettingsMemoryImportHelpers.scopeMatches(originalScope: entry.originalScope, currentScope: model.scope)
-                    let title = entry.item.title ?? (model.selectedFormat == "aside" ? entry.item.sourceItemKey : "Memory \(index + 1)")
+                    let title = entry.item.title ?? (model.selectedFormat == "aside" ? entry.item.sourceItemKey : GoatL10n.sourceText("Memory \(index + 1)"))
                     SettingsSymbolToggle(
                         symbol: "doc.text",
                         label: entry.item.issue.map { "\(title): \(SettingsMemoryImportHelpers.issueReason($0, context: "item"))" } ?? title,
@@ -476,50 +476,50 @@ public struct SettingsMemoryImportSectionView: View {
                     .disabled(!model.writable || model.phase != .selecting || !isSelectable)
                     if model.canCompare && model.selectedFormat == "codex",
                        entry.item.memoryId != nil, entry.item.sourceFingerprint != nil {
-                        SettingsMemoryActionRow(label: "Compare saved and Codex memory", disabled: model.busy) {
+                        SettingsMemoryActionRow(label: GoatL10n.sourceText("Compare saved and Codex memory"), disabled: model.busy) {
                             Task { await model.compareCodexItem(entry) }
                         }
                         if let cmp = model.comparison, cmp.sourceItemKey == entry.item.sourceItemKey {
-                            SettingsMemoryInlineCopy("Saved memory")
+                            SettingsMemoryInlineCopy(GoatL10n.sourceText("Saved memory"))
                             SettingsMemoryInlineCopy(cmp.savedText)
-                            SettingsMemoryInlineCopy("Codex source")
+                            SettingsMemoryInlineCopy(GoatL10n.sourceText("Codex source"))
                             SettingsMemoryInlineCopy(cmp.sourceText)
                         }
                     }
                 }
                 SettingsSymbolToggle(
                     symbol: "checkmark.shield",
-                    label: "Use selected scope and this environment as the import destination",
+                    label: GoatL10n.sourceText("Use selected scope and this environment as the import destination"),
                     isOn: $model.destinationConfirmed
                 )
                 .disabled(!model.writable || model.phase != .selecting || model.scope == nil)
 
-                SettingsMemoryActionRow(label: "Confirm import selection", disabled: !model.canConfirmSelection) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Confirm import selection"), disabled: !model.canConfirmSelection) {
                     model.confirmSelection()
                 }
-                SettingsMemoryActionRow(label: "Apply selected memories", disabled: !model.canApplySelection) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Apply selected memories"), disabled: !model.canApplySelection) {
                     Task { await model.applySelection() }
                 }
-                SettingsMemoryActionRow(label: "Change import selection", disabled: !model.writable || model.phase == .selecting) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Change import selection"), disabled: !model.writable || model.phase == .selecting) {
                     model.invalidateSelection()
                 }
             }
-            SettingsMemoryActionRow(label: "Check saved import result", disabled: !model.allowed || !model.enabled || model.busy) {
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Check saved import result"), disabled: !model.allowed || !model.enabled || model.busy) {
                 Task { await model.checkSavedResult() }
             }
             if model.phase == .saveFailed {
-                SettingsMemoryActionRow(label: "Retry saving import", disabled: !model.allowed || !model.enabled || model.busy) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Retry saving import"), disabled: !model.allowed || !model.enabled || model.busy) {
                     Task { await model.applySelection() }
                 }
             }
             if model.phase == .completed {
-                SettingsMemoryInlineCopy("Import completed. Accepted memories may still be processing or waiting to sync.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Import completed. Accepted memories may still be processing or waiting to sync."))
             } else if model.phase == .partial {
-                SettingsMemoryInlineCopy("Import stopped with partial progress. Preview again before importing more.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Import stopped with partial progress. Preview again before importing more."))
             }
             if let receipt = model.latestReceipt {
-                SettingsMemoryInlineCopy("\(receipt.items.count) results in the latest batch; \(receipt.remaining) remaining. Completed batches: \(model.settledChunks). Accepted items may still be processing.")
-                SettingsMemoryInlineCopy("Totals across all import batches")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("\(receipt.items.count) results in the latest batch; \(receipt.remaining) remaining. Completed batches: \(model.settledChunks). Accepted items may still be processing."))
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Totals across all import batches"))
                 ForEach(SettingsMemoryImportHelpers.resultLines(from: receipt), id: \.self) { line in
                     SettingsMemoryInlineCopy(line)
                 }

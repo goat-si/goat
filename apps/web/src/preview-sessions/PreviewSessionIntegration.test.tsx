@@ -42,7 +42,7 @@ it("shows an agent-opened browser card without opening the panel, and removes it
 });
 
 it("renders host sessions, stops each surface without killing the thread, and takes over or resumes", async () => {
-  reloadPersonHoldsForTests();
+  reloadPersonHoldsForTests(); // Both threads are on screen (a split view): only a subscribed view follows its run.
   const now = new Date().toISOString();
   const state = emptyState();
   const image = { attachmentId: "pic", mimeType: "image/png", width: 320, height: 240, byteLen: 4 };
@@ -55,7 +55,7 @@ it("renders host sessions, stops each surface without killing the thread, and ta
     const runId = `run-${id}`;
     const call = item(id, runId, `call-${id}`, now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } });
     const cell = item(id, runId, `cell-${id}`, now, { type: "screen_cell", cellStatus: "completed", action: "observe", durationMs: 1, images: [image] });
-    state.threads[id] = { ...emptyThread(id, null), lines: [line(1, now, { type: "item.completed", runId, engineLocator: null, item: call }), line(2, now, { type: "item.completed", runId, engineLocator: null, item: cell })], running: { current: item(id, runId, "current", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } }) } };
+    state.threads[id] = { ...emptyThread(id, "s-" + id), caughtUp: true, lines: [line(1, now, { type: "item.completed", runId, engineLocator: null, item: call }), line(2, now, { type: "item.completed", runId, engineLocator: null, item: cell })], running: { current: item(id, runId, "current", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } }) } };
   }
   const setExplicitHumanTakeover = vi.fn().mockResolvedValue(undefined);
   const prevDesktop = (window as unknown as { goat2Desktop?: unknown }).goat2Desktop;
@@ -170,7 +170,7 @@ it("keeps an unlabeled hung call stoppable until target metadata resolves, witho
   const state = emptyState();
   state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
   const call = item("t", "run", "call", at, { type: "dynamic_tool", toolName: "goat_screen_run", title: "goat_screen_run" });
-  state.threads.t = { ...emptyThread("t", null), running: { call }, lines: [] };
+  state.threads.t = { ...emptyThread("t", "s1"), caughtUp: true, running: { call }, lines: [] };
   const cursor = { threadId: "t", targetId: "tab:abc", phase: "acting", runId: "run" };
   expect(collectComputerUseSessions(state, [cursor], Date.parse(at) + 3_600_000).map(c => c.kind)).toEqual(["unresolved"]);
   const listeners = new Set<() => void>();
@@ -280,6 +280,8 @@ it("triggers host-wide desktop emergency stop on the panic chords (never bare Es
     const call = item(id, runId, `call-${id}`, now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } });
     state.threads[id] = { ...emptyThread(id, null), lines: [line(1, now, { type: "item.completed", runId, engineLocator: null, item: call })], running: { current: { ...call, id: "current" } } };
   }
+  // Only the thread on screen has a subscription. Nobody watches app-thread, so the host sends this client neither its cursor nor its calls.
+  state.threads["tab-thread"] = { ...state.threads["tab-thread"]!, subId: "s1", caughtUp: true };
   let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
   const listeners = new Set<() => void>();
   const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {}, command: vi.fn().mockResolvedValue({ ok: true }), stopComputerUse: vi.fn().mockResolvedValue({ ok: true }), resumeComputerUse: vi.fn().mockResolvedValue({ ok: true }) };
@@ -331,11 +333,11 @@ it("triggers host-wide desktop emergency stop on the panic chords (never bare Es
   expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped computer use");
   expect(client.command).not.toHaveBeenCalled();
 
-  // 3. Desktop call completed (60s preview, no cursor) while the browser still runs: the chord stops the
-  // browser-only session, bare Escape stops nothing, and Stop pauses the browser (never stop_thread).
+  // 3. The person opens app-thread beside it and its view catches up: the desktop call completed (60s preview, no cursor) while the
+  // browser still runs. The chord stops the browser-only session, bare Escape stops nothing, and Stop pauses the browser (never stop_thread).
   reloadPersonHoldsForTests();
   client.stopComputerUse.mockClear();
-  const nextThreads: typeof state.threads = { ...state.threads, "app-thread": { ...state.threads["app-thread"]!, running: {} } };
+  const nextThreads: typeof state.threads = { ...state.threads, "app-thread": { ...state.threads["app-thread"]!, subId: "s2", caughtUp: true, running: {} } };
   snapshot = { ...snapshot, state: { ...state, threads: nextThreads } };
   await act(async () => { for (const listener of listeners) listener(); });
   expandBtn.focus();

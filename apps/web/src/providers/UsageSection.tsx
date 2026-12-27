@@ -1,5 +1,6 @@
 // The limits a provider account reports: each window's room left, when it resets and when the host last saw it.
 import type { ProviderUsageWindow } from "@goat2/contracts-rs";
+import { shownQuotaWindows } from "@goat2/client/antigravity-quota";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { localizeUsageWindowLabel } from "../usageWindowLabel.ts";
 import { formatAuthClockTime } from "./ProviderRemoteAuthPanel.tsx";
@@ -89,12 +90,13 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
     );
   }
 
-  if (!Array.isArray(usage.windows) || usage.windows.length === 0) return null;
+  const windows = Array.isArray(usage.windows) ? shownQuotaWindows(e.driver, usage.windows) : [];
+  if (windows.length === 0) return null;
   const isStale = usage.status === "stale";
 
   return (
     <Section title={tr("providers.usage.title")}>
-      {usage.windows.map((w) => (
+      {windows.map((w) => (
         <Row key={w.id} label={localizeUsageWindowLabel(w.label, locale)}><UsageWindowBar window={w} now={now} stale={isStale} /></Row>
       ))}
       {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: formatAuthClockTime(checkedAt) })}</div> : null}

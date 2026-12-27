@@ -531,8 +531,12 @@ async fn idle_reaper_unloads_after_idle_and_exits_when_manager_dropped() {
     tokio::time::advance(Duration::from_secs(idle - 1)).await;
     tokio::task::yield_now().await;
     assert!(mgr.is_vector_ready());
+    let mut status_rx = mgr.watch_status();
     tokio::time::advance(Duration::from_secs(1)).await;
-    tokio::task::yield_now().await;
+    status_rx
+        .wait_for(|st| st.state == MemorySemanticState::ReadyUnloaded)
+        .await
+        .expect("idle reaper unloads after deadline");
 
     assert!(!mgr.is_vector_ready());
     assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
@@ -871,4 +875,63 @@ async fn idle_reaper_does_not_tick_when_unloaded() {
     let ticks = mgr.reaper_ticks.load(Ordering::SeqCst);
     reaper.abort();
     assert_eq!(ticks, 0, "idle reaper ticks in one hour: {ticks}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trigger_pressure_unload_unloads_warm_model_off_thread_and_suppresses_prewarm() {
+    let dir = tempdir().unwrap();
+    let model_bytes = b"onnx-weights".to_vec();
+    let tok_bytes = b"tokenizer".to_vec();
+    let notice_bytes = b"MIT".to_vec();
+    let manifest = build_test_manifest(&model_bytes, &tok_bytes, &notice_bytes);
+
+    let mut files = HashMap::new();
+    files.insert(
+        manifest.artifacts[0].url.clone(),
+        MockArtifactData {
+            bytes: model_bytes,
+            fail_after_first_open: None,
+        },
+    );
+    files.insert(
+        manifest.artifacts[1].url.clone(),
+        MockArtifactData {
+            bytes: tok_bytes,
+            fail_after_first_open: None,
+        },
+    );
+    files.insert(
+        manifest.artifacts[2].url.clone(),
+        MockArtifactData {
+            bytes: notice_bytes,
+            fail_after_first_open: None,
+        },
+    );
+
+    let mgr = BekkoModelManager::with_manifest_and_source(
+        dir.path().to_path_buf(),
+        true,
+        manifest,
+        Arc::new(MockByteSource::new(files)),
+        Duration::from_secs(600),
+    );
+    mgr.download().await.unwrap();
+    mgr.set_inference_backend(Arc::new(FakeInferenceBackend::default()));
+    mgr.prewarm();
+    assert!(mgr.is_vector_ready());
+    assert!(!mgr.is_memory_pressure_active());
+
+    let mut status_rx = mgr.watch_status();
+    mgr.trigger_pressure_unload(Duration::from_secs(30));
+    assert!(mgr.is_memory_pressure_active());
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        status_rx.wait_for(|st| st.state == MemorySemanticState::ReadyUnloaded),
+    )
+    .await
+    .expect("timed out waiting for off-thread pressure unload")
+    .expect("status watch");
+    assert!(!mgr.is_vector_ready());
+    assert_eq!(mgr.status().ram_bytes, 0);
 }

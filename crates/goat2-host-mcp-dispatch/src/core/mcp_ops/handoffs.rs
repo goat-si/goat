@@ -431,8 +431,19 @@ impl McpSurface {
                     | RequestKind::Question
                     | RequestKind::Decision
             );
-            let allowed_origin = req.origin.is_none() || req.origin == Some(RequestOrigin::Agent);
-            if !allowed_kind || !allowed_origin || req.run_id.is_some() || req.item_id.is_some() {
+            // Owner ruling I-8: absent origin means engine. Only agent-opened thread-level
+            // requests are withdrawable; `request.ask { kind: "question", questions: [...] }`
+            // attaches a timeline `item_id` while staying `origin: Agent` and `run_id: None`.
+            let is_agent_origin = crate::bot::asks::is_agent_ask(req);
+            let allowed_item_id = req.item_id.is_none() || req.kind == RequestKind::Question;
+            if !allowed_kind
+                || !is_agent_origin
+                || req.run_id.is_some()
+                || !allowed_item_id
+                || req.item.is_some()
+                || req.resumed_after_restart == Some(true)
+                || req.response_mode == Some(goat2_contracts::RequestResponseMode::Message)
+            {
                 return Err(Box::new(err(
                     ErrorCode::InvalidRequest,
                     "invalid_request",
@@ -445,11 +456,33 @@ impl McpSurface {
             })
         };
 
-        if let Some(open) = self.store().fold(&caller.thread_id).and_then(|f| {
-            f.open_requests
+        // Bounded CAS loop against `card_cursor` so a concurrent user resolution via
+        // `actor::resolve_inner` (which does not take `fence_lock`) can never be overwritten
+        // by a duplicate `RequestResolved(Withdrawn)`.
+        const MAX_WITHDRAW_CAS_ATTEMPTS: usize = 8;
+        let mut cas_exhausted = false;
+        for _ in 0..MAX_WITHDRAW_CAS_ATTEMPTS {
+            let Some(card) = self.store().card(&caller.thread_id) else {
+                cas_exhausted = false;
+                break;
+            };
+            let cursor = goat2_host_core::store::card_cursor(&card);
+            let fold = match self.store().fold_checked(&caller.thread_id) {
+                Ok(Some(fold)) => fold,
+                Ok(None) => {
+                    cas_exhausted = false;
+                    break;
+                }
+                Err(e) => return internal(e),
+            };
+            let Some(open) = fold
+                .open_requests
                 .into_iter()
                 .find(|r| r.request_id == request_id)
-        }) {
+            else {
+                cas_exhausted = false;
+                break;
+            };
             let target_path = match check_withdrawable(&open) {
                 Ok(path) => path,
                 Err(refused) => return *refused,
@@ -461,20 +494,36 @@ impl McpSurface {
                 text: Some("Withdrawn by the agent.".to_owned()),
                 answers: None,
             };
-            if let Err(e) =
-                self.append(&caller.thread_id, vec![LogEvent::RequestResolved(resolved)])
-            {
-                return internal(e);
-            }
-            return SurfaceResult::ok(json!({
-                "handoff": {
-                    "handoffId": open.request_id,
-                    "kind": open.kind.as_str(),
-                    "title": open.summary,
-                    "state": "cancelled",
-                    "targetPath": target_path,
+            match self.append_if(
+                &caller.thread_id,
+                &cursor,
+                vec![LogEvent::RequestResolved(resolved)],
+            ) {
+                Ok(Some(_)) => {
+                    return SurfaceResult::ok(json!({
+                        "handoff": {
+                            "handoffId": open.request_id,
+                            "kind": open.kind.as_str(),
+                            "title": open.summary,
+                            "state": "cancelled",
+                            "targetPath": target_path,
+                        }
+                    }));
                 }
-            }));
+                Ok(None) => {
+                    cas_exhausted = true;
+                    continue;
+                }
+                Err(e) => return internal(e),
+            }
+        }
+        if cas_exhausted {
+            return SurfaceResult::err(
+                ErrorCode::Conflict,
+                "conflict",
+                "The thread updated concurrently; retry withdrawing the handoff.",
+                true,
+            );
         }
 
         let lines = match self.whole_log(&caller.thread_id).await {

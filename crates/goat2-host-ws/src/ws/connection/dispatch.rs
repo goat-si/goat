@@ -80,7 +80,13 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
             if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx.dropped); }
             let hidden = zero.as_ref().map(|zero| zero.shown.clone()).or_else(|| pages.as_ref().map(|feed| feed.hidden.clone()));
-            let feed = FeedOptions { local_management: phone.is_none(), pages, policy: app.options.push.then(|| push_policy.clone()), options: options.unwrap_or_default() };
+            let feed = FeedOptions {
+                local_management: phone.is_none(),
+                pages,
+                policy: app.options.push.then(|| push_policy.clone()),
+                options: options.unwrap_or_default(),
+                cold_unread_warmed: Some(app.cold_unread_warmed.clone()),
+            };
             let handle=tokio::spawn(async move {
                 match zero {
                     Some(zero) => project_pages_rollups::feed(host,tx,id,remote.is_some(),feed,zero).await,

@@ -22,6 +22,8 @@ public enum NewTaskDraftPresentation: Sendable {
         public let projectPrefix: String?
         public let projectButtonLabel: String
         public let projectSuffix: String?
+        /// The words under the project line, in languages that name the project first.
+        public let closingLine: String?
         public let projectAccessibilityLabel: String
         public let projectAccessibilityHint: String
         public let fullSummary: String
@@ -39,6 +41,7 @@ public enum NewTaskDraftPresentation: Sendable {
 
     public static func hero(isScratch: Bool, projectTitle: String?, locale: Locale? = nil) -> HeroContent {
         let noProject = GoatL10n.sourceText("No project", locale: locale)
+        let pickerHint = GoatL10n.sourceText("Opens the project picker", locale: locale)
         if isScratch {
             let question = GoatL10n.sourceText("What should we work on?", locale: locale)
             return HeroContent(
@@ -47,25 +50,36 @@ public enum NewTaskDraftPresentation: Sendable {
                 projectPrefix: nil,
                 projectButtonLabel: noProject,
                 projectSuffix: nil,
+                closingLine: nil,
                 projectAccessibilityLabel: noProject,
-                projectAccessibilityHint: "Opens the project picker",
+                projectAccessibilityHint: pickerHint,
                 fullSummary: question,
-                compactProjectAccessibilityLabel: "Project: \(noProject)"
+                compactProjectAccessibilityLabel: GoatL10n.sourceText("Project: \(noProject)", locale: locale)
             )
         }
         let resolvedTitle = (projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
         } ?? noProject
+        // One sentence per language. The slot marks where the project button goes, and a line break starts a new line.
+        let slot = "\u{FFFC}"
+        let sentence = GoatL10n.sourceText("What should we build\nin \(slot)?", locale: locale)
+        let parts = sentence.components(separatedBy: slot)
+        let before = parts[0].components(separatedBy: "\n")
+        let after = parts.dropFirst().joined().components(separatedBy: "\n")
+        let prefix = (before.last ?? "").trimmingCharacters(in: .whitespaces)
+        let suffix = after.first ?? ""
+        let closing = after.dropFirst().joined(separator: "\n")
         return HeroContent(
             isScratch: false,
-            headline: "What should we build",
-            projectPrefix: "in",
+            headline: before.dropLast().joined(separator: "\n"),
+            projectPrefix: prefix.isEmpty ? nil : prefix,
             projectButtonLabel: resolvedTitle,
-            projectSuffix: "?",
+            projectSuffix: suffix.isEmpty ? nil : suffix,
+            closingLine: closing.isEmpty ? nil : closing,
             projectAccessibilityLabel: resolvedTitle,
-            projectAccessibilityHint: "Opens the project picker",
-            fullSummary: "What should we build in \(resolvedTitle)?",
-            compactProjectAccessibilityLabel: "Project: \(resolvedTitle)"
+            projectAccessibilityHint: pickerHint,
+            fullSummary: sentence.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: slot, with: resolvedTitle),
+            compactProjectAccessibilityLabel: GoatL10n.sourceText("Project: \(resolvedTitle)", locale: locale)
         )
     }
 
@@ -85,14 +99,15 @@ public enum NewTaskDraftPresentation: Sendable {
     ) -> EnvironmentControlContent {
         let machine = (label?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
-        } ?? "Environment"
-        let status = isConnected ? "connected" : "offline"
+        } ?? GoatL10n.sourceText("Environment")
         return EnvironmentControlContent(
             machineLabel: machine,
             displayLabel: GoatL10n.sourceText("on \(machine)", locale: locale),
             symbolName: NewTaskEnvironmentPickerModel.symbolName(for: kind),
             isConnected: isConnected,
-            accessibilityLabel: "Choose environment, \(machine), \(status)"
+            accessibilityLabel: isConnected
+                ? GoatL10n.sourceText("Choose environment, \(machine), connected")
+                : GoatL10n.sourceText("Choose environment, \(machine), offline")
         )
     }
 
@@ -100,20 +115,20 @@ public enum NewTaskDraftPresentation: Sendable {
     public static func workspaceLabel(mode: NewTaskWorkspaceMode, worktreePath: String?) -> String {
         switch mode {
         case .worktree:
-            return "New worktree"
+            return GoatL10n.sourceText("New worktree")
         case .local:
             if let worktreePath, !worktreePath.isEmpty {
-                return "Worktree"
+                return GoatL10n.sourceText("Worktree")
             }
-            return "Local"
+            return GoatL10n.sourceText("Local")
         }
     }
 
     /// RN `NewTaskDraftScreen.tsx:1126-1128`.
     public static func workspaceToggleAccessibilityHint(mode: NewTaskWorkspaceMode) -> String {
         switch mode {
-        case .local: return "Switches to a new worktree"
-        case .worktree: return "Switches to Local"
+        case .local: return GoatL10n.sourceText("Switches to a new worktree")
+        case .worktree: return GoatL10n.sourceText("Switches to Local")
         }
     }
 
@@ -130,16 +145,16 @@ public enum NewTaskDraftPresentation: Sendable {
         isLoadingBranches: Bool
     ) -> String {
         if isLoadingBranches {
-            return "Loading branches..."
+            return GoatL10n.sourceText("Loading branches...")
         }
         guard let branchName, !branchName.isEmpty else {
-            return "Choose branch"
+            return GoatL10n.sourceText("Choose branch")
         }
         switch mode {
         case .local:
             return branchName
         case .worktree:
-            return startFromOrigin ? "From \(branchName) (remote)" : "From \(branchName)"
+            return startFromOrigin ? GoatL10n.sourceText("From \(branchName) (remote)") : GoatL10n.sourceText("From \(branchName)")
         }
     }
 
@@ -160,31 +175,34 @@ public enum NewTaskDraftPresentation: Sendable {
             return label
         }
         switch mode {
-        case .worktree: return "Base branch: \(label)"
-        case .local: return "Branch: \(label)"
+        case .worktree: return GoatL10n.sourceText("Base branch: \(label)")
+        case .local: return GoatL10n.sourceText("Branch: \(label)")
         }
     }
 
     /// RN `newTaskModelUnavailableMessage` (`new-task-context-presentation.ts:187-191`).
     /// `isSaved` false drops "Your draft is saved on this device." while the draft file cannot be written.
     public static func noModelMessage(isConnected: Bool, hasCatalog: Bool, machineLabel: String, isSaved: Bool = true) -> String {
-        let saved = isSaved ? "Your draft is saved on this device. " : ""
         if isConnected && hasCatalog {
-            return "\(saved)\(machineLabel) has no model available. Install or sign in to a provider there to choose one."
+            return isSaved
+                ? GoatL10n.sourceText("Your draft is saved on this device. \(machineLabel) has no model available. Install or sign in to a provider there to choose one.")
+                : GoatL10n.sourceText("\(machineLabel) has no model available. Install or sign in to a provider there to choose one.")
         }
-        return "\(saved)Connect to an environment to choose its first model."
+        return isSaved
+            ? GoatL10n.sourceText("Your draft is saved on this device. Connect to an environment to choose its first model.")
+            : GoatL10n.sourceText("Connect to an environment to choose its first model.")
     }
 
     /// RN `ProjectCloneBanner.tsx:27,52`.
     public static func cloneBannerTitle(projectTitle: String?, cloneState: NewTaskProjectOption.CloneState) -> String {
         let name = (projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
-        } ?? "project"
+        }
         switch cloneState {
         case .failed:
-            return "Failed to clone \(name)"
+            return name.map { GoatL10n.sourceText("Failed to clone \($0)") } ?? GoatL10n.sourceText("Failed to clone project")
         case .cloning, .none:
-            return "Cloning \(name)"
+            return name.map { GoatL10n.sourceText("Cloning \($0)") } ?? GoatL10n.sourceText("Cloning project")
         }
     }
 
@@ -220,8 +238,8 @@ public enum NewTaskDraftPresentation: Sendable {
     }
 
     public static func attachmentChip(_ attachment: NewTaskDraftAttachment) -> AttachmentChipPresentation {
-        let openLabel = "Open \(attachment.item.fileName)"
-        let removeLabel = "Remove \(attachment.item.fileName)"
+        let openLabel = GoatL10n.sourceText("Open \(attachment.item.fileName)")
+        let removeLabel = GoatL10n.sourceText("Remove \(attachment.item.fileName)")
         switch attachment.uploadState {
         case .idle, .uploaded:
             return AttachmentChipPresentation(
@@ -247,11 +265,11 @@ public enum NewTaskDraftPresentation: Sendable {
             )
         case .failed(let reason):
             return AttachmentChipPresentation(
-                statusText: "Retry",
+                statusText: GoatL10n.sourceText("Retry"),
                 isUploading: false,
                 isFailed: true,
                 openAccessibilityLabel: openLabel,
-                retryAccessibilityLabel: "Retry upload",
+                retryAccessibilityLabel: GoatL10n.sourceText("Retry upload"),
                 retryAccessibilityHint: reason,
                 removeAccessibilityLabel: removeLabel
             )
@@ -278,15 +296,19 @@ struct NewTaskDraftHeroView: View {
         .system(size: 24, weight: GoatL10n.fontWeight(for: .medium, locale: effectiveLocale))
     }
 
+    private func heroLine(_ text: String) -> some View {
+        Text(text)
+            .font(heroFont)
+            .tracking(NewTaskDraftPresentation.heroTracking(for: text, locale: effectiveLocale))
+            .lineSpacing(GoatTypography.hangulLineSpacing(for: text, locale: effectiveLocale))
+            .foregroundStyle(palette.foreground.color)
+            .multilineTextAlignment(.center)
+    }
+
     var body: some View {
         if hero.isScratch {
             VStack(spacing: 8) {
-                Text(hero.headline)
-                    .font(heroFont)
-                    .tracking(NewTaskDraftPresentation.heroTracking(for: hero.headline, locale: effectiveLocale))
-                    .lineSpacing(GoatTypography.hangulLineSpacing(for: hero.headline, locale: effectiveLocale))
-                    .foregroundStyle(palette.foreground.color)
-                    .multilineTextAlignment(.center)
+                heroLine(hero.headline)
 
                 HStack(spacing: 4) {
                     NewTaskDraftInlineControl(
@@ -309,12 +331,7 @@ struct NewTaskDraftHeroView: View {
         } else {
             VStack(spacing: 24) {
                 VStack(spacing: 6) {
-                    Text(hero.headline)
-                        .font(heroFont)
-                        .tracking(NewTaskDraftPresentation.heroTracking(for: hero.headline, locale: effectiveLocale))
-                        .lineSpacing(GoatTypography.hangulLineSpacing(for: hero.headline, locale: effectiveLocale))
-                        .foregroundStyle(palette.foreground.color)
-                        .multilineTextAlignment(.center)
+                    if !hero.headline.isEmpty { heroLine(hero.headline) }
 
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         if let prefix = hero.projectPrefix {
@@ -355,6 +372,8 @@ struct NewTaskDraftHeroView: View {
                                 .foregroundStyle(palette.foreground.color)
                         }
                     }
+
+                    if let closing = hero.closingLine { heroLine(closing) }
                 }
 
                 NewTaskDraftEnvironmentControl(

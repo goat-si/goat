@@ -69,6 +69,7 @@ async fn send(
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
 }
@@ -304,6 +305,7 @@ async fn a_send_already_in_the_mailbox_rechecks_ownership_before_append() {
         vec![],
         vec![],
         "mailbox-owner".into(),
+        None,
         None,
         None,
         Some(crate::core::actor::UiSend {

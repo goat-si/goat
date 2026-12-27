@@ -73,10 +73,270 @@ json_tool=''
 if python3_runs; then json_tool=python3
 elif command -v jq >/dev/null 2>&1; then json_tool=jq
 elif perl -MJSON::PP -e 1 </dev/null >/dev/null 2>&1; then json_tool=perl; fi
-fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; elif command -v wget >/dev/null 2>&1; then wget -q "$1" -O "$2"; else fail 'curl or wget is required'; fi; }
+# Strict URL validation and redirect SSRF guard (parity with scripts/install-goat2-server.ps1 and release_source.rs).
+url_has_bad_chars() {
+ case $1 in ''|*[[:space:]]*|*[[:cntrl:]]*) return 0;; *) return 1;; esac
+}
+extract_url_host() {
+ _rest=${1#*://}
+ _auth=${_rest%%[/?#]*}
+ [ -n "$_auth" ] || return 1
+ case $_auth in *@*|*\\*|*[!]A-Za-z0-9._:[-]* ) return 1;; esac
+ case $_auth in
+  \[*)
+   case $_auth in
+    \[*\]:*)
+     _h=${_auth%%]:*}]
+     _p=${_auth#*]:}
+     case $_p in ''|*[!0-9]*|??????*) return 1;; esac;;
+    \[*\])
+     _h=$_auth;;
+    *) return 1;;
+   esac
+   _inner=${_h#\[}; _inner=${_inner%\]}
+   canonicalize_ipv6 "$_inner" >/dev/null || return 1
+   printf '%s' "$_h";;
+  *:*)
+   _h=${_auth%%:*}
+   _p=${_auth#*:}
+   [ -n "$_h" ] || return 1
+   case $_h in *\[*|*\]*) return 1;; esac
+   case $_p in ''|*[!0-9]*|??????*) return 1;; esac
+   validate_non_ipv6_host "$_h" || return 1
+   printf '%s' "$_h";;
+  *)
+   case $_auth in *\[*|*\]*) return 1;; esac
+   validate_non_ipv6_host "$_auth" || return 1
+   printf '%s' "$_auth";;
+ esac
+}
+# Reject non-canonical numeric/octal/hex/short IPv4 forms (e.g. 0, 0.0, 127.1, 0177.0.0.1,
+# 2130706433, 0x7f000001, 0x7f.0.0.1). Real DNS TLDs never begin with a digit, so any host whose
+# final label starts with a digit must be a strict 4-octet decimal IPv4 with no leading zeros.
+validate_non_ipv6_host() {
+ _vh=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+ while [ "$_vh" != "${_vh%.}" ]; do _vh=${_vh%.}; done
+ [ -n "$_vh" ] || return 1
+ case $_vh in .*|*..*) return 1;; esac
+ _last=${_vh##*.}
+ case $_last in
+  [0-9]*)
+   awk -v h="$_vh" 'BEGIN {
+    n = split(h, a, ".")
+    if (n != 4) exit 1
+    for (i = 1; i <= 4; i++) {
+     if (a[i] !~ /^(0|[1-9][0-9]{0,2})$/ || a[i] + 0 > 255) exit 1
+    }
+    exit 0
+   }' || return 1;;
+ esac
+ return 0
+}
+# Parse an RFC 4291 IPv6 literal (with :: compression and optional embedded canonical IPv4) and
+# print its 8 canonical 16-bit integer hextets separated by spaces; exits non-zero if invalid.
+canonicalize_ipv6() {
+ awk -v s="$1" 'BEGIN {
+  s = tolower(s)
+  if (s == "" || s ~ /[^0-9a-f:.]/ || index(s, ":::") > 0) exit 1
+  # Expand optional trailing dotted-decimal IPv4 into two hextets.
+  if (index(s, ".") > 0) {
+   idx = 0
+   for (i = length(s); i >= 1; i--) {
+    if (substr(s, i, 1) == ":") { idx = i; break }
+   }
+   if (idx == 0) exit 1
+   v4 = substr(s, idx + 1)
+   m = split(v4, o, ".")
+   if (m != 4) exit 1
+   for (i = 1; i <= 4; i++) {
+    if (o[i] !~ /^(0|[1-9][0-9]{0,2})$/ || o[i] + 0 > 255) exit 1
+   }
+   hi = sprintf("%x", o[1] * 256 + o[2])
+   lo = sprintf("%x", o[3] * 256 + o[4])
+   s = substr(s, 1, idx) hi ":" lo
+  }
+  pos = index(s, "::")
+  if (pos > 0) {
+   left = substr(s, 1, pos - 1)
+   right = substr(s, pos + 2)
+   if (index(right, "::") > 0) exit 1
+   ln = (left == "") ? 0 : split(left, L, ":")
+   rn = (right == "") ? 0 : split(right, R, ":")
+   if (ln + rn >= 8) exit 1
+   z = 8 - ln - rn
+   k = 0
+   for (i = 1; i <= ln; i++) H[++k] = L[i]
+   for (i = 1; i <= z; i++) H[++k] = "0"
+   for (i = 1; i <= rn; i++) H[++k] = R[i]
+  } else {
+   k = split(s, H, ":")
+   if (k != 8) exit 1
+  }
+  out = ""
+  for (i = 1; i <= 8; i++) {
+   if (H[i] !~ /^[0-9a-f]{1,4}$/) exit 1
+   val = 0
+   for (j = 1; j <= length(H[i]); j++) {
+    c = substr(H[i], j, 1)
+    val = val * 16 + index("0123456789abcdef", c) - 1
+   }
+   out = (i == 1) ? val : (out " " val)
+  }
+  print out
+ }'
+}
+is_local_host() {
+ _lh=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+ case $_lh in
+  \[*\])
+   _inner=${_lh#\[}; _inner=${_inner%\]}
+   _hextets=$(canonicalize_ipv6 "$_inner") || return 0
+   awk -v h="$_hextets" 'BEGIN {
+    if (split(h, x, " ") != 8) exit 0
+    z5 = (x[1] == 0 && x[2] == 0 && x[3] == 0 && x[4] == 0 && x[5] == 0)
+    # :: (unspecified) or ::1 (loopback) or deprecated ::127.0.0.0/8
+    if (z5 && x[6] == 0) {
+     if (x[7] == 0 && (x[8] == 0 || x[8] == 1)) exit 0
+     if (int(x[7] / 256) == 127) exit 0
+    }
+    # ::ffff:0:0/96 IPv4-mapped loopback (127.0.0.0/8) or unspecified (0.0.0.0)
+    if (z5 && x[6] == 65535) {
+     if (int(x[7] / 256) == 127) exit 0
+     if (x[7] == 0 && x[8] == 0) exit 0
+    }
+    exit 1
+   }'
+   return $?;;
+ esac
+ while [ "$_lh" != "${_lh%.}" ]; do _lh=${_lh%.}; done
+ case $_lh in
+  localhost|*.localhost|127.*|0.0.0.0) return 0;;
+  *) return 1;;
+ esac
+}
+is_file_test_url() {
+ ! url_has_bad_chars "$1" || return 1
+ case $1 in
+  file:///*) [ -n "${GOAT2_RELEASE_FEED_BASE_URL:-}${GOAT2_GITHUB_API_BASE:-}" ];;
+  *) return 1;;
+ esac
+}
+validate_download_url() {
+ _u=$1
+ _o=${2:-$1}
+ ! url_has_bad_chars "$_u" || fail "unsafe download URL: $_u"
+ ! url_has_bad_chars "$_o" || fail "unsafe download URL: $_o"
+ case $_u in
+  file://*)
+   case $_o in
+    file://*) is_file_test_url "$_o" && is_file_test_url "$_u" && return 0;;
+   esac
+   fail "refusing non-HTTPS download URL: $_u";;
+ esac
+ case $_o in file://*) fail "unsafe download URL: $_u";; esac
+ case $_o in
+  https://*) _os=https;;
+  http://*) _os=http;;
+  *) fail "unsafe or non-HTTPS download URL: $_o";;
+ esac
+ case $_u in
+  https://*) _us=https;;
+  http://*) _us=http;;
+  *) fail "unsafe or non-HTTPS download URL: $_u";;
+ esac
+ _oh=$(extract_url_host "$_o") || fail "unsafe download URL: $_o"
+ _uh=$(extract_url_host "$_u") || fail "unsafe download URL: $_u"
+ if is_local_host "$_oh"; then
+  if [ "$_us" = https ] || { [ "$_us" = http ] && is_local_host "$_uh"; }; then
+   return 0
+  fi
+  fail "unsafe or non-HTTPS download URL: $_u"
+ fi
+ if [ "$_os" = https ] && [ "$_us" = https ] && ! is_local_host "$_uh"; then
+  return 0
+ fi
+ fail "unsafe or non-HTTPS download URL: $_u"
+}
+resolve_redirect_url() {
+ _cur=$1
+ _loc=$(printf '%s' "$2" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+ [ -n "$_loc" ] || return 1
+ case $_loc in
+  *://*) printf '%s' "$_loc";;
+  //*) printf '%s:%s' "${_cur%%://*}" "$_loc";;
+  /*)
+   _rest=${_cur#*://}
+   printf '%s://%s%s' "${_cur%%://*}" "${_rest%%[/?#]*}" "$_loc";;
+  *)
+   _base_no_q=${_cur%%[?#]*}
+   _after_scheme=${_base_no_q#*://}
+   case $_after_scheme in
+    */*) printf '%s/%s' "${_base_no_q%/*}" "$_loc";;
+    *) printf '%s/%s' "$_base_no_q" "$_loc";;
+   esac;;
+ esac
+}
+last_http_status() {
+ awk '{ sub(/\r$/, "") } $1 ~ /^HTTP\// { s=$2 } END { print s }' "$1" 2>/dev/null || :
+}
+last_http_location() {
+ awk '
+  { sub(/\r$/, "") }
+  $1 ~ /^HTTP\// { loc="" }
+  tolower($1) == "location:" { sub(/^[^:]*:[[:space:]]*/, ""); loc=$0 }
+  END { print loc }
+ ' "$1" 2>/dev/null || :
+}
+fetch() {
+ _cur=$1; _out=$2; _origin=${3:-$1}
+ validate_download_url "$_cur" "$_origin"
+ case $_cur in
+  file://*)
+   if command -v curl >/dev/null 2>&1; then
+    curl -fsS --proto '=file' --proto-redir '=file' --max-redirs 0 "$_cur" -o "$_out"
+   else
+    cp "${_cur#file://}" "$_out"
+   fi
+   return $?;;
+ esac
+ _hdr=$work/.fetch-headers
+ _hop=0
+ while [ "$_hop" -le 5 ]; do
+  validate_download_url "$_cur" "$_origin"
+  : > "$_hdr"
+  _rc=0
+  if command -v curl >/dev/null 2>&1; then
+   case $_cur in
+    https://*) curl -fsS --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 -D "$_hdr" "$_cur" -o "$_out" || _rc=$?;;
+    *) curl -fsS --proto '=http' --proto-redir '=https' --tlsv1.2 --max-redirs 0 -D "$_hdr" "$_cur" -o "$_out" || _rc=$?;;
+   esac
+  elif command -v wget >/dev/null 2>&1; then
+   case $_cur in
+    https://*) wget -q --https-only --max-redirect=0 -S "$_cur" -O "$_out" 2>"$_hdr" || _rc=$?;;
+    *) wget -q --max-redirect=0 -S "$_cur" -O "$_out" 2>"$_hdr" || _rc=$?;;
+   esac
+  else
+   fail 'curl or wget is required'
+  fi
+  _st=$(last_http_status "$_hdr")
+  case $_st in
+   301|302|303|307|308)
+    _loc=$(last_http_location "$_hdr")
+    [ -n "$_loc" ] || return 1
+    _next=$(resolve_redirect_url "$_cur" "$_loc") || return 1
+    validate_download_url "$_next" "$_origin"
+    _cur=$_next
+    _hop=$((_hop + 1))
+    continue;;
+  esac
+  return "$_rc"
+ done
+ fail "too many redirects downloading $_origin"
+}
 fetch_sums() {
- fetch "$1" "$work/SHA256SUMS" || fail 'checksum download failed'
- fetch "$2" "$work/SHA256SUMS.sig" || fail 'SHA256SUMS.sig download failed'
+ _origin=${3:-$1}
+ fetch "$1" "$work/SHA256SUMS" "$_origin" || fail 'checksum download failed'
+ fetch "$2" "$work/SHA256SUMS.sig" "$_origin" || fail 'SHA256SUMS.sig download failed'
 }
 # Trust only the installer pin (apps/desktop/resources/release-public-key.pem).
 # Verify the exact bytes we will parse, even when the manifest is beside a local archive.
@@ -297,33 +557,65 @@ signed_checksum() {
  sha=$signed_sha
 }
 # Every download goes through here: the archive is requested only after its signed checksum is known.
-# Arguments: asset name, asset URL, SHA256SUMS URL, SHA256SUMS.sig URL.
+# Arguments: asset name, asset URL, SHA256SUMS URL, SHA256SUMS.sig URL, [origin URL].
 download_release() {
- fetch_sums "$3" "$4"
+ _dl_origin=${5:-$2}
+ fetch_sums "$3" "$4" "$_dl_origin"
  verify_sums "$work/SHA256SUMS"
  signed_checksum "$1"
- fetch "$2" "$work/download/$1" || fail 'archive download failed'
+ fetch "$2" "$work/download/$1" "$_dl_origin" || fail 'archive download failed'
  archive=$work/download/$1
 }
 fetch_release_metadata() {
  headers=$work/release-headers
  payload=$work/release.json
- downloaded=0
- case $1 in
-  file://*) fetch "$1" "$payload" || fail "could not fetch release metadata for $version"; return 0;;
+ _cur=$1
+ _origin=$1
+ validate_download_url "$_cur" "$_origin"
+ case $_cur in
+  file://*) fetch "$_cur" "$payload" "$_origin" || fail "could not fetch release metadata for $version"; return 0;;
  esac
- if command -v curl >/dev/null 2>&1; then
-  # Preserve the GitHub error body and check the response status below.
-  curl -sSL -D "$headers" "$1" -o "$payload" && downloaded=1
- elif command -v wget >/dev/null 2>&1; then
-  if wget --help 2>&1 | grep -q -- '--content-on-error'; then
-   wget --content-on-error -S "$1" -O "$payload" 2>"$headers" && return 0
+ _hop=0
+ while [ "$_hop" -le 5 ]; do
+  validate_download_url "$_cur" "$_origin"
+  : > "$headers"
+  downloaded=0
+  if command -v curl >/dev/null 2>&1; then
+   # Preserve the GitHub error body and check the response status below.
+   case $_cur in
+    https://*) curl -sS --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 -D "$headers" "$_cur" -o "$payload" && downloaded=1;;
+    *) curl -sS --proto '=http' --proto-redir '=https' --tlsv1.2 --max-redirs 0 -D "$headers" "$_cur" -o "$payload" && downloaded=1;;
+   esac
+  elif command -v wget >/dev/null 2>&1; then
+   if wget --help 2>&1 | grep -q -- '--content-on-error'; then
+    case $_cur in
+     https://*) wget --https-only --max-redirect=0 --content-on-error -S "$_cur" -O "$payload" 2>"$headers" && downloaded=1 || :;;
+     *) wget --max-redirect=0 --content-on-error -S "$_cur" -O "$payload" 2>"$headers" && downloaded=1 || :;;
+    esac
+   else
+    case $_cur in
+     https://*) wget --https-only --max-redirect=0 -S "$_cur" -O "$payload" 2>"$headers" && downloaded=1 || :;;
+     *) wget --max-redirect=0 -S "$_cur" -O "$payload" 2>"$headers" && downloaded=1 || :;;
+    esac
+   fi
   else
-   wget -S "$1" -O "$payload" 2>"$headers" && return 0
+   fail 'curl or wget is required'
   fi
- else
-  fail 'curl or wget is required'
- fi
+  _st=$(last_http_status "$headers")
+  case $_st in
+   301|302|303|307|308)
+    _loc=$(last_http_location "$headers")
+    if [ -n "$_loc" ]; then
+     _next=$(resolve_redirect_url "$_cur" "$_loc") || fail "could not fetch release metadata for $version"
+     validate_download_url "$_next" "$_origin"
+     _cur=$_next
+     _hop=$((_hop + 1))
+     continue
+    fi;;
+  esac
+  break
+ done
+ [ "$_hop" -le 5 ] || fail "too many redirects downloading $_origin"
  # Both downloaders may record more than one response (e.g. a proxy or redirect).
  response=$(awk '
   { sub(/\r$/, "") }
@@ -345,16 +637,49 @@ fetch_release_metadata() {
 }
 # Report an unpublished Stable channel only on HTTP 404, including after redirects.
 fetch_stable_feed() {
- if command -v curl >/dev/null 2>&1; then
-  status=$(curl -fsSL -w '%{http_code}' "$1" -o "$2") && return 0
- elif command -v wget >/dev/null 2>&1; then
-  wget -S "$1" -O "$2" 2>"$work/stable-feed-wget.log" && return 0
-  status=$(awk '$1 ~ /^HTTP\// { code=$2 } END { print code }' "$work/stable-feed-wget.log")
- else
-  fail 'curl or wget is required'
- fi
- if [ "$status" = 404 ]; then fail 'no Stable host release is available yet; retry with --channel nightly'; fi
- return 1
+ _cur=$1; _out=$2; _origin=$1
+ validate_download_url "$_cur" "$_origin"
+ case $_cur in
+  file://*) fetch "$_cur" "$_out" "$_origin"; return $?;;
+ esac
+ _hdr=$work/stable-feed-headers
+ _hop=0
+ status=''
+ while [ "$_hop" -le 5 ]; do
+  validate_download_url "$_cur" "$_origin"
+  : > "$_hdr"
+  _rc=0
+  if command -v curl >/dev/null 2>&1; then
+   case $_cur in
+    https://*) status=$(curl -fsS --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 0 -D "$_hdr" -w '%{http_code}' "$_cur" -o "$_out") || _rc=$?;;
+    *) status=$(curl -fsS --proto '=http' --proto-redir '=https' --tlsv1.2 --max-redirs 0 -D "$_hdr" -w '%{http_code}' "$_cur" -o "$_out") || _rc=$?;;
+   esac
+  elif command -v wget >/dev/null 2>&1; then
+   case $_cur in
+    https://*) wget --https-only --max-redirect=0 -S "$_cur" -O "$_out" 2>"$_hdr" || _rc=$?;;
+    *) wget --max-redirect=0 -S "$_cur" -O "$_out" 2>"$_hdr" || _rc=$?;;
+   esac
+   status=$(last_http_status "$_hdr")
+  else
+   fail 'curl or wget is required'
+  fi
+  _hst=$(last_http_status "$_hdr")
+  [ -z "$_hst" ] || status=$_hst
+  case $status in
+   301|302|303|307|308)
+    _loc=$(last_http_location "$_hdr")
+    [ -n "$_loc" ] || return 1
+    _next=$(resolve_redirect_url "$_cur" "$_loc") || return 1
+    validate_download_url "$_next" "$_origin"
+    _cur=$_next
+    _hop=$((_hop + 1))
+    continue;;
+  esac
+  if [ "$_rc" -eq 0 ]; then return 0; fi
+  if [ "$status" = 404 ]; then fail 'no Stable host release is available yet; retry with --channel nightly'; fi
+  return 1
+ done
+ fail "too many redirects downloading $_origin"
 }
 # Private staging is on the same filesystem as the final versions for atomic rename.
 mkdir -p "$prefix/versions"
@@ -362,15 +687,6 @@ work=$(mktemp -d "$prefix/versions/.install.XXXXXXXX") || fail 'cannot create st
 trap '[ -z "${link:-}" ] || rm -f "$link"; rm -rf "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-validate_download_url() {
- case $1 in
-  https://*) return 0;;
-  http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*)
-   [ -n "${GOAT2_RELEASE_FEED_BASE_URL:-}${GOAT2_GITHUB_API_BASE:-}" ] && return 0
-   fail "refusing non-HTTPS download URL: $1";;
-  *) fail "unsafe download URL: $1";;
- esac
-}
 validate_asset_name() {
  case $1 in ''|.|..|*/*|*\\*|*..*|*[!A-Za-z0-9._-]*) fail "unsafe asset name: $1";; esac
 }
@@ -502,9 +818,10 @@ if [ -z "$archive$binary" ]; then
  [ -n "$version" ] || version=latest
  if [ -n "$base" ]; then
   base=${base%/}
+  validate_download_url "$base"
   case $base in
    *.json)
-    fetch "$base" "$work/host-feed.json" || fail "could not fetch release feed ($base)"
+    fetch "$base" "$work/host-feed.json" "$base" || fail "could not fetch release feed ($base)"
     parse_code=0; parsed=$(parse_host_feed "$os-$arch" < "$work/host-feed.json") || parse_code=$?
     [ "$parse_code" -ne 3 ] || fail "platform $os-$arch is not published in release feed ($base)"
     [ "$parse_code" -eq 0 ] || fail "invalid release feed JSON ($base)"
@@ -516,16 +833,20 @@ if [ -z "$archive$binary" ]; then
     validate_asset_name "$asset"
     if [ "$version" = latest ] || [ "$version" = "$feed_version" ]; then
      version=$feed_version
-     case $base in http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*) ;; *) validate_download_url "$asset_url"; validate_download_url "$sums_url";; esac
-     download_release "$asset" "$asset_url" "$sums_url" "$sums_url.sig"
+     validate_download_url "$asset_url" "$base"
+     validate_download_url "$sums_url" "$base"
+     validate_download_url "$sums_url.sig" "$base"
+     download_release "$asset" "$asset_url" "$sums_url" "$sums_url.sig" "$base"
     else
      case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
      case $sums_url in
       */"$feed_version"/SHA256SUMS)
        dl_base=${sums_url%/"$feed_version"/SHA256SUMS}/$version
        asset=goat2-host-$os-$arch.tar.gz
-       case $base in http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*) ;; *) validate_download_url "$dl_base/$asset"; validate_download_url "$dl_base/SHA256SUMS";; esac
-       download_release "$asset" "$dl_base/$asset" "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig"
+       validate_download_url "$dl_base/$asset" "$base"
+       validate_download_url "$dl_base/SHA256SUMS" "$base"
+       validate_download_url "$dl_base/SHA256SUMS.sig" "$base"
+       download_release "$asset" "$dl_base/$asset" "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig" "$base"
        ;;
       *) fail "release feed ($base) names $feed_version, not $version";;
      esac
@@ -533,7 +854,8 @@ if [ -z "$archive$binary" ]; then
     ;;
    *)
     if [ "$version" = latest ]; then
-     fetch "$base/latest" "$work/latest" || fail 'could not resolve latest version'
+     validate_download_url "$base/latest" "$base"
+     fetch "$base/latest" "$work/latest" "$base" || fail 'could not resolve latest version'
      version=$(tr -d '\r\n' < "$work/latest")
     fi
     case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
@@ -542,7 +864,10 @@ if [ -z "$archive$binary" ]; then
      *) dl_base=$base/$version;;
     esac
     asset=goat2-host-$os-$arch.tar.gz
-    download_release "$asset" "$dl_base/$asset" "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig"
+    validate_download_url "$dl_base/$asset" "$base"
+    validate_download_url "$dl_base/SHA256SUMS" "$base"
+    validate_download_url "$dl_base/SHA256SUMS.sig" "$base"
+    download_release "$asset" "$dl_base/$asset" "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig" "$base"
     ;;
   esac
  elif [ "$version" = latest ]; then
@@ -550,10 +875,11 @@ if [ -z "$archive$binary" ]; then
   feed_base=${GOAT2_RELEASE_FEED_BASE_URL:-https://raw.githubusercontent.com/$repo/main/feeds}
   feed_base=${feed_base%/}
   feed_url=$feed_base/host-$feed_channel.json
+  validate_download_url "$feed_url"
   if [ "$channel" = stable ]; then
    fetch_stable_feed "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
   else
-   fetch "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
+   fetch "$feed_url" "$work/host-feed.json" "$feed_url" || fail "could not fetch release feed ($feed_url)"
   fi
   parse_code=0; parsed=$(parse_host_feed "$os-$arch" < "$work/host-feed.json") || parse_code=$?
   [ "$parse_code" -ne 3 ] || fail "platform $os-$arch is not published in $channel feed ($feed_url)"
@@ -564,14 +890,16 @@ if [ -z "$archive$binary" ]; then
   sums_url=$(printf '%s\n' "$parsed" | sed -n '4p')
   case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version in release feed';; esac
   validate_asset_name "$asset"
-  validate_download_url "$asset_url"
-  validate_download_url "$sums_url"
-  download_release "$asset" "$asset_url" "$sums_url" "$sums_url.sig"
+  validate_download_url "$asset_url" "$feed_url"
+  validate_download_url "$sums_url" "$feed_url"
+  validate_download_url "$sums_url.sig" "$feed_url"
+  download_release "$asset" "$asset_url" "$sums_url" "$sums_url.sig" "$feed_url"
  else
   case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
   api_base=${GOAT2_GITHUB_API_BASE:-https://api.github.com}
   api_base=${api_base%/}
   rel_url=$api_base/repos/$repo/releases/tags/$version
+  validate_download_url "$rel_url"
   fetch_release_metadata "$rel_url"
   parse_code=0; parsed=$(parse_release_assets "$os" "$arch" < "$work/release.json") || parse_code=$?
   [ "$parse_code" -ne 3 ] || fail "platform $os-$arch asset is not published in release $version"
@@ -580,11 +908,11 @@ if [ -z "$archive$binary" ]; then
   asset_url=$(printf '%s\n' "$parsed" | sed -n '2p')
   sums_url=$(printf '%s\n' "$parsed" | sed -n '3p')
   sig_url=$(printf '%s\n' "$parsed" | sed -n '4p')
-  validate_download_url "$sig_url"
+  validate_download_url "$sig_url" "$rel_url"
   validate_asset_name "$asset"
-  validate_download_url "$asset_url"
-  validate_download_url "$sums_url"
-  download_release "$asset" "$asset_url" "$sums_url" "$sig_url"
+  validate_download_url "$asset_url" "$rel_url"
+  validate_download_url "$sums_url" "$rel_url"
+  download_release "$asset" "$asset_url" "$sums_url" "$sig_url" "$rel_url"
  fi
 fi
 [ -z "$version" ] || case $version in .|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac

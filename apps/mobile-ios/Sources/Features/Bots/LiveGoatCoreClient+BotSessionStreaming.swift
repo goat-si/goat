@@ -22,7 +22,11 @@ extension LiveGoatCoreClient {
             catch { continuation.finish(throwing: error); return }
             let opened = frames.botSettings.botChats.take(botID: botID, chatID: chatID)
             let feed = opened ?? botChatFeed(target, botID: botID, chatID: chatID)
-            let reloads = GoatBotChatReloads { [weak self, weak feed] in
+            let reloads = GoatBotChatReloads(connection: { [weak self] in
+                self?.goatBotConnectionID(botID: botID, chatID: chatID)
+            }, isPaused: { [weak self] in
+                self?.isEffectivelyBackgrounded() ?? false
+            }) { [weak self, weak feed] in
                 guard let self, let feed else { return true }
                 do {
                     let snapshot = try await self.readBotChat(botID: botID, chatID: chatID, feed: feed)

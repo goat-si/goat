@@ -394,7 +394,7 @@ struct GoatLinkAlertModifier: ViewModifier {
             isPresented: Binding(get: { shown != nil }, set: { if !$0 { navigator.linkAlert = nil } }),
             presenting: shown
         ) { _ in
-            Button(role: .cancel) {} label: { Text("OK") }
+            Button(role: .cancel) {} label: { Text(GoatL10n.sourceText("OK", locale: effectiveLocale)) }
         } message: { alert in
             Text(alert.message(locale: effectiveLocale))
         }

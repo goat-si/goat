@@ -245,7 +245,7 @@ extension View {
                 Button(confirm, role: presented.confirmIsDestructive ? .destructive : nil) { accept(presented) }
             }
             if presented.cancel == nil && presented.confirm == nil {
-                Button("OK", role: .cancel) { dismiss() }
+                Button(GoatL10n.sourceText("OK"), role: .cancel) { dismiss() }
             }
         } message: { presented in
             Text(presented.message)

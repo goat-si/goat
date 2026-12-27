@@ -59,7 +59,7 @@ enum ThreadRowVoiceOver {
         } else {
             word = isUnread(row) ? GoatL10n.string(forKey: "threads_unread", defaultValue: "Unread", locale: locale) : nil
         }
-        var label = row.thread.title
+        var label = GoatThreadTitle.display(row.thread.title)
         if let childKind = ThreadChildKind.classify(row.thread) {
             label += ", \(childKind.localizedLabel(locale: locale))"
         }

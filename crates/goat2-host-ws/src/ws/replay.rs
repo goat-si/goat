@@ -703,9 +703,15 @@ pub(super) fn replay_once(
             }
             Some(lines) => {
                 let upto = lines.last().map_or(last, |(line, _)| line.seq.max(last));
-                let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
-                    Some(native) => native,
-                    None => native_agents_at_seq(store, id, &epoch, upto)?,
+                let native = if upto == last
+                    && let Some((_, fold)) = card_fold.as_ref()
+                {
+                    NativeAgents::of(fold)
+                } else {
+                    match native_agents_from_tail(id, &epoch, &lines, upto) {
+                        Some(native) => native,
+                        None => native_agents_at_seq(store, id, &epoch, upto)?,
+                    }
                 };
                 return Ok(Replay {
                     epoch,
@@ -754,11 +760,19 @@ pub(super) fn replay_once(
     let (snapshot_card, snapshot_fold, native) =
         if (budget.compact || replay_gap.is_some()) && !has_base_line {
             if let Some((card, fold)) = card_fold {
-                let native = NativeAgents::of(&fold);
+                let native = if upto == last {
+                    NativeAgents::of(&fold)
+                } else {
+                    native_at_cursor()?
+                };
                 (Some(Box::new(card)), Some(Box::new(fold)), native)
             } else {
                 (None, None, native_at_cursor()?)
             }
+        } else if upto == last
+            && let Some((_, fold)) = card_fold.as_ref()
+        {
+            (None, None, NativeAgents::of(fold))
         } else {
             (None, None, native_at_cursor()?)
         };

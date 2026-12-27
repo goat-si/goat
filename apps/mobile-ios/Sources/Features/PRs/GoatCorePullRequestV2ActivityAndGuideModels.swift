@@ -197,11 +197,11 @@ public enum PullRequestGuideAttentionKind: String, Sendable, Equatable, Hashable
 
     public var label: String {
         switch self {
-        case .tradeoff: return "A tradeoff to weigh"
-        case .contract: return "A contract to check"
-        case .product: return "A product call"
-        case .risk: return "A risk to judge"
-        case .accessibility: return "An accessibility call"
+        case .tradeoff: return GoatL10n.sourceText("A tradeoff to weigh")
+        case .contract: return GoatL10n.sourceText("A contract to check")
+        case .product: return GoatL10n.sourceText("A product call")
+        case .risk: return GoatL10n.sourceText("A risk to judge")
+        case .accessibility: return GoatL10n.sourceText("An accessibility call")
         }
     }
 }

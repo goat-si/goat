@@ -59,6 +59,34 @@ public struct ThreadReviewCommentSheet: View {
         _viewModel = State(initialValue: ThreadReviewCommentViewModel(thread: thread, client: client))
     }
 
+    private func localizedSelectionLabel(for target: ReviewCommentTarget) -> String {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let lines = target.selectedLines
+        let first = lines.first?.unifiedLineNumber
+        let last = lines.last?.unifiedLineNumber
+        if lines.count == 1 {
+            if let first { return GoatL10n.sourceText("Line \(first)", locale: locale) }
+            return GoatL10n.sourceText("File comment", locale: locale)
+        }
+        if let first, let last, first < last {
+            return GoatL10n.sourceText("Lines \(first)-\(last)", locale: locale)
+        }
+        return GoatL10n.sourceText("\(lines.count) lines selected", locale: locale)
+    }
+
+    private func localizedErrorMessage(_ message: String) -> String {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let max = ThreadReviewCommentViewModel.maxAttachments
+        switch message {
+        case "Could not paste image": return GoatL10n.sourceText("Could not paste image", locale: locale)
+        case "Unsupported image format.": return GoatL10n.sourceText("Unsupported image format.", locale: locale)
+        case "Could not load selected image.": return GoatL10n.sourceText("Could not load selected image.", locale: locale)
+        case "You can attach up to \(max) files per message or question response.":
+            return GoatL10n.sourceText("You can attach up to \(max) files per message or question response.", locale: locale)
+        default: return message
+        }
+    }
+
     private var target: ReviewCommentTarget? {
         commentStore.activeTarget
     }
@@ -135,11 +163,11 @@ public struct ThreadReviewCommentSheet: View {
                     .contentShape(Circle())
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel("Close")
+            .accessibilityLabel(GoatL10n.sourceText("Close", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
 
             Spacer()
 
-            Text("Add Comment")
+            Text(GoatL10n.sourceText("Add Comment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
 
@@ -154,10 +182,10 @@ public struct ThreadReviewCommentSheet: View {
 
     private var emptySelectionCard: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("No selection")
+            Text(GoatL10n.sourceText("No selection", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
-            Text("Select a diff line or range first.")
+            Text(GoatL10n.sourceText("Select a diff line or range first.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -183,7 +211,7 @@ public struct ThreadReviewCommentSheet: View {
 
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(ReviewCommentFormatter.selectionLabel(for: target).uppercased())
+                Text(localizedSelectionLabel(for: target).uppercased())
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.foregroundMuted.color)
 
@@ -198,14 +226,14 @@ public struct ThreadReviewCommentSheet: View {
             codePreviewCard(lines: selectedLines, height: previewHeight)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Comment")
+                Text(GoatL10n.sourceText("Comment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
 
                 VStack(alignment: .leading, spacing: 0) {
                     ZStack(alignment: .topLeading) {
                         if viewModel.commentText.isEmpty {
-                            Text("Leave a comment...")
+                            Text(GoatL10n.sourceText("Leave a comment...", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                                 .font(GoatTokens.Typography.body)
                                 .foregroundStyle(palette.iconMuted.color)
                                 .padding(.horizontal, 16)
@@ -226,7 +254,7 @@ public struct ThreadReviewCommentSheet: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .frame(minHeight: 132, maxHeight: .infinity)
-                        .accessibilityLabel("Comment text")
+                        .accessibilityLabel(GoatL10n.sourceText("Comment text", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         #else
                         TextEditor(text: $bindableModel.commentText)
                             .font(GoatTokens.Typography.body)
@@ -237,7 +265,7 @@ public struct ThreadReviewCommentSheet: View {
                             .frame(minHeight: 132, maxHeight: .infinity)
                             .tint(palette.focus.color)
                             .focused($isCommentFocused)
-                            .accessibilityLabel("Comment text")
+                            .accessibilityLabel(GoatL10n.sourceText("Comment text", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         #endif
                     }
 
@@ -261,7 +289,7 @@ public struct ThreadReviewCommentSheet: View {
                 #endif
 
                 if let errorMessage = viewModel.errorMessage, !errorMessage.isEmpty {
-                    Text(errorMessage)
+                    Text(localizedErrorMessage(errorMessage))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.danger.color)
                         .padding(.horizontal, 4)
@@ -291,7 +319,7 @@ public struct ThreadReviewCommentSheet: View {
                                 )
                         }
                         .buttonStyle(GoatPlainChromeButtonStyle())
-                        .accessibilityLabel("Preview \(attachment.filename)")
+                        .accessibilityLabel(GoatL10n.sourceText("Preview \(attachment.filename)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
 
                         Button {
                             viewModel.removeAttachment(id: attachment.id)
@@ -306,7 +334,7 @@ public struct ThreadReviewCommentSheet: View {
                         }
                         .buttonStyle(GoatPlainChromeButtonStyle())
                         .offset(x: 11, y: -11)
-                        .accessibilityLabel("Remove \(attachment.filename)")
+                        .accessibilityLabel(GoatL10n.sourceText("Remove \(attachment.filename)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     }
                     .padding(.top, 6)
                     .padding(.trailing, 6)
@@ -413,7 +441,7 @@ public struct ThreadReviewCommentSheet: View {
                     .contentShape(Circle())
             }
             .disabled(viewModel.remainingAttachmentSlots == 0)
-            .accessibilityLabel("Add image")
+            .accessibilityLabel(GoatL10n.sourceText("Add image", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             #endif
 
             if viewModel.isPreparingImages {
@@ -424,7 +452,7 @@ public struct ThreadReviewCommentSheet: View {
             Spacer()
 
             GoatPrimaryButton(
-                "Comment",
+                GoatL10n.sourceText("Comment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                 systemImage: "arrow.up",
                 isDisabled: !viewModel.canSubmit(target: target)
             ) {

@@ -414,7 +414,7 @@ describe('desktop tray feed', () => {
     let wakeClient = () => {};
     let wakeUi = () => {};
     let action: ((a: DesktopTrayAction) => void) | undefined;
-    let pinned: string[] = [];
+    let opsPinned = false;
     let emergencyStopped = false;
     let openAsks = 0;
     const desktopToolItem = desktopCuaTool('a', 'computer_use.click');
@@ -427,7 +427,7 @@ describe('desktop tray feed', () => {
           cards: {
             a: card('a', { activeRunId: 'run-a', status: 'running', ...(openAsks > 0 ? { openAsks, needsYou: { kind: 'approval', summary: 'Approve' } } : {}) }),
             't-main': card('t-main', { kind: 'bot', botId: 'main' }),
-            't-ops': card('t-ops', { kind: 'bot', botId: 'ops' }),
+            't-ops': card('t-ops', { kind: 'bot', botId: 'ops', ...(opsPinned ? { pinnedAt: '2026-12-01T00:00:00Z' } : {}) }),
           },
           bots: {
             main: bot('main', 'Main', 'main', 't-main'),
@@ -450,7 +450,7 @@ describe('desktop tray feed', () => {
     const set = vi.fn();
     const ui = {
       set,
-      get: () => ({ pinned, railBots: [] }),
+      get: () => ({ pinned: [], railBots: [] }),
       subscribe: (fn: () => void) => {
         wakeUi = fn;
         return offUi;
@@ -478,7 +478,8 @@ describe('desktop tray feed', () => {
     // Tray needsYou tracks live host cards independently of OS notification badge muting.
     openAsks = 5;
     setNotificationBadge(0);
-    pinned = ['ops'];
+    // A pin made on any device.
+    opsPinned = true;
     wakeUi();
     wake();
     wake();
@@ -596,10 +597,10 @@ describe('desktop tray feed', () => {
     vi.runOnlyPendingTimers();
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]?.[0].computerUse).toBeUndefined();
-    // Watches local running background thread, never remote machines.
-    expect([...watched]).toEqual(['bg-1']);
+    // P0-1: tray never opens background transcript watches for ordinary running threads.
+    expect([...watched]).toEqual([]);
 
-    // Running-item start in view.running triggers tray refresh via client.subscribe without watchCards.
+    // Running-item start in an already-open view.running triggers tray refresh without background watchThread.
     vi.advanceTimersByTime(1500);
     threadsMap['bg-1'] = viewWithRunning('bg-1', {
       'tool-1': desktopCuaTool('bg-1', 'computer_use.click'),
@@ -609,7 +610,7 @@ describe('desktop tray feed', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]?.[0].computerUse).toEqual({ threadCount: 1 });
 
-    // Running-item completion clears computerUse via client.subscribe without watchCards.
+    // Running-item completion clears computerUse.
     vi.advanceTimersByTime(1500);
     threadsMap['bg-1'] = viewWithRunning('bg-1', {});
     wakeClient();
@@ -637,15 +638,15 @@ describe('desktop tray feed', () => {
     expect(send).toHaveBeenCalledTimes(5);
     expect(send.mock.calls[4]?.[0].computerUse).toBeUndefined();
 
-    // Finishing the run unwatches bg-1 cleanly.
+    // Finishing the run leaves watched empty.
     vi.advanceTimersByTime(1500);
     cardsMap['bg-1'] = card('bg-1', { status: 'idle', updatedAt: '2026-12-01T12:05:00Z' });
     wakeCards();
     vi.runOnlyPendingTimers();
     expect([...watched]).toEqual([]);
-    expect(unwatchedLog).toEqual(['bg-1']);
+    expect(unwatchedLog).toEqual([]);
 
-    // Bounded cap: 10 running local cards only watch the 8 most recently updated, and dispose unwatches all.
+    // 10 running local cards open zero background transcript watches (P0-1).
     for (let i = 1; i <= 10; i++) {
       const id = `run-${String(i).padStart(2, '0')}`;
       cardsMap[id] = card(id, {
@@ -657,10 +658,7 @@ describe('desktop tray feed', () => {
     vi.advanceTimersByTime(1500);
     wakeCards();
     vi.runOnlyPendingTimers();
-    expect(watched.size).toBe(8);
-    expect(watched.has('run-10')).toBe(true);
-    expect(watched.has('run-03')).toBe(true);
-    expect(watched.has('run-01')).toBe(false);
+    expect(watched.size).toBe(0);
 
     stop();
     expect(watched.size).toBe(0);
@@ -668,7 +666,7 @@ describe('desktop tray feed', () => {
 });
 
 describe('tray Needs you count (N-0)', () => {
-  it('keeps its background watches while their threads run, whatever thread was updated last', () => {
+  it('opens zero background transcript watches even when 12 threads run and churn updatedAt (P0-1)', () => {
     vi.useFakeTimers();
     let wakeCards = () => {};
     const log: string[] = [];
@@ -688,37 +686,31 @@ describe('tray Needs you count (N-0)', () => {
     const stop = startTrayMenuFeed(client, ui, bridge);
     const tick = () => { wakeCards(); vi.advanceTimersByTime(1500); };
     vi.advanceTimersByTime(1500);
-    expect(log).toHaveLength(8);
-    log.length = 0;
+    expect(log).toEqual([]);
     for (let n = 0; n < 24; n++) {
       put('t' + (10 + (n % 12)), { updatedAt: '2026-12-01T12:01:' + String(10 + n) + 'Z' });
       tick();
     }
     expect(log).toEqual([]);
-    // A thread that stops gives its place to one that still runs.
     cards = { ...cards, t21: card('t21', { status: 'idle' }) };
     tick();
-    expect(log).toHaveLength(2);
-    expect(log.map((entry) => entry[0]).sort()).toEqual(['+', '-']);
-    expect(log).toContain('-t21');
+    expect(log).toEqual([]);
     stop();
   });
 
-  it('keeps the Stop row while a running local thread is watched by nobody', () => {
+  it('does not show false-positive Stop row for ordinary background running threads and still tracks foreground CUA', () => {
     vi.useFakeTimers();
     let wakeCards = () => {};
     let wakeClient = () => {};
     let cards: Record<string, ThreadCard> = {};
     let threads: Record<string, ThreadView> = {};
     let emergencyStopped = false;
-    let catchesUp = true;
-    for (let i = 10; i < 18; i++) cards['t' + i] = card('t' + i, { activeRunId: 'r', status: 'running', updatedAt: '2026-12-01T12:00:' + i + 'Z' });
-    const live = (id: string, subId: string | null) => ({ ...viewWithRunning(id, {}), subId, caughtUp: true }) as ThreadView;
+    for (let i = 10; i < 19; i++) cards['t' + i] = card('t' + i, { activeRunId: 'r', status: 'running', updatedAt: '2026-12-01T12:00:' + i + 'Z' });
     const client = {
       getSnapshot: () => ({ connection: 'open', computerUseState: { emergencyStopped }, state: { cardsCaughtUp: true, cards, bots: {}, threads } }),
       watchCards: (fn: () => void) => { wakeCards = fn; return () => {}; },
       subscribe: (fn: () => void) => { wakeClient = fn; return () => {}; },
-      watchThread: (id: string) => { threads = { ...threads, [id]: { ...live(id, 's-' + id), caughtUp: catchesUp } }; return () => { threads = { ...threads, [id]: live(id, null) }; }; },
+      watchThread: vi.fn(() => () => {}),
     } as unknown as HostClient;
     const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
     const setTrayMenu = vi.fn();
@@ -728,18 +720,11 @@ describe('tray Needs you count (N-0)', () => {
     const shown = () => setTrayMenu.mock.calls.at(-1)?.[0].computerUse;
     const settle = () => vi.advanceTimersByTime(3000);
     settle();
-    // Eight run and all are watched: ordinary work shows no row.
+    // Ordinary running background threads do not open watches or show a false-positive Stop row.
     expect(shown()).toBeUndefined();
-    cards = { ...cards, old: card('old', { activeRunId: 'r', status: 'running', updatedAt: '2026-12-01T11:00:00Z' }) };
-    wakeCards();
-    settle();
-    expect(shown()).toEqual({ threadCount: 1 });
-    // Its own timeline opens, then closes and leaves the view behind.
-    threads = { ...threads, old: live('old', 'timeline') };
-    wakeClient();
-    settle();
-    expect(shown()).toBeUndefined();
-    threads = { ...threads, old: live('old', null) };
+    expect(client.watchThread).not.toHaveBeenCalled();
+    // Foreground view with active desktop CUA shows Stop row; emergency stop clears it.
+    threads = { ...threads, t10: viewWithRunning('t10', { 'tool-1': desktopCuaTool('t10', 'computer_use.click') }) };
     wakeClient();
     settle();
     expect(shown()).toEqual({ threadCount: 1 });
@@ -748,23 +733,9 @@ describe('tray Needs you count (N-0)', () => {
     settle();
     expect(shown()).toBeUndefined();
     emergencyStopped = false;
-    // Another run ends and gives its watch to this one, which has reported nothing yet: the row stays until it catches up.
-    catchesUp = false;
-    cards = { ...cards, t10: card('t10', { status: 'idle' }) };
     wakeCards();
     settle();
-    expect(threads.old).toMatchObject({ subId: 's-old', caughtUp: false });
     expect(shown()).toEqual({ threadCount: 1 });
-    threads = { ...threads, old: live('old', 's-old') };
-    wakeClient();
-    settle();
-    expect(shown()).toBeUndefined();
-    // A remote thread is never this machine's to stop.
-    cards = { ...cards, t10: card('t10', { activeRunId: 'r', status: 'running' }) };
-    cards = { ...cards, old: { ...cards.old!, machine: { nodeId: 'peer', name: 'Peer' } } as ThreadCard };
-    wakeCards();
-    settle();
-    expect(shown()).toBeUndefined();
     stop();
   });
 

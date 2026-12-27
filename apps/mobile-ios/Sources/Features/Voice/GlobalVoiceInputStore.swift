@@ -67,13 +67,13 @@ public final class GlobalVoiceInputStore {
 
     /// Why `voice` may not record now: the app-wide call or another app-wide dictation holds the microphone.
     public static func microphoneBlocker(for voice: VoiceInputViewModel) -> String? {
-        if ThreadLiveVoiceSessionStore.shared.isSessionActive { return "End the live voice call before dictating." }
+        if ThreadLiveVoiceSessionStore.shared.isSessionActive { return GoatL10n.sourceText("End the live voice call before dictating.") }
         return shared.microphoneBlocker(for: voice)
     }
 
     func microphoneBlocker(for voice: VoiceInputViewModel) -> String? {
         guard isBusy, let session, session.voice !== voice else { return nil }
-        return "Finish dictating into \(session.label) first."
+        return GoatL10n.sourceText("Finish dictating into \(session.label) first.")
     }
 
     // MARK: - Composers

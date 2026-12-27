@@ -67,7 +67,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
         } ?? ""
         return ThreadSummary(
             id: scopedID,
-            title: (forkedObj["title"] as? String) ?? title ?? "Forked thread",
+            title: (forkedObj["title"] as? String) ?? title ?? GoatL10n.sourceText("Forked thread"),
             projectName: projectTitle, machineName: machineName, previewText: "",
             runState: .idle, unreadCount: 0, isPinned: false, isArchived: false,
             machineID: envID, projectID: parentMeta?.projectID ?? "", updatedAt: Date()
@@ -92,7 +92,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
     public func editQueuedMessage(threadID: String, entryID: String, newText: String) async throws -> OutboxMessageEntry {
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Queued message text cannot be empty.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Queued message text cannot be empty."))
         }
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         let envID = target.transportEnvironmentID
@@ -116,7 +116,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             // The host does not have a new thread yet, so an edit changes only the queued message.
             let isNewThread = Self.newThreadMessageID(entryID: entryID) != nil
             guard persistedRecord != nil || tracked != nil else {
-                throw GoatCoreError.rpcFailure(message: "That queued message is no longer pending.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("That queued message is no longer pending."))
             }
             let preservedPaths = Self.localOutboxAttachmentPaths(for: entryID)
             // Uploaded files are named in the message, so only files that still have to be uploaded need their path.
@@ -126,7 +126,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             let allUploaded = !uploaded.isEmpty && uploaded.allSatisfy { $0.localURI.isEmpty }
             if (persistedRecord?.attachmentPathCount ?? 0) > 0, preservedPaths.isEmpty, !allUploaded {
                 throw GoatCoreError.rpcFailure(
-                    message: "Queued messages with attachments cannot be edited after restart. Cancel and resend instead."
+                    message: GoatL10n.sourceText("Queued messages with attachments cannot be edited after restart. Cancel and resend instead.")
                 )
             }
             let basePayloadJSON = tracked?.payloadJSON ?? persistedRecord?.payloadJSON
@@ -145,7 +145,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             // The outbox refuses the request ID of a message it has tried to send, so the edit is a new request.
             let clientRequestID = UUID().uuidString
             guard try bridge.cancelOutbox(entryID: entryID) else {
-                throw GoatCoreError.rpcFailure(message: "That queued message is no longer pending.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("That queued message is no longer pending."))
             }
             do {
                 _ = try bridge.enqueueOutbox(
@@ -183,7 +183,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             return OutboxMessageEntry(
                 id: entryID, threadID: target.cacheScopedID, text: trimmed,
                 attachments: LiveGoatCoreClientProjections.decodeOutboxAttachments(updatedPayload["attachments"]),
-                createdAt: createdAt, status: .queued
+                createdAt: createdAt, status: .queued, quote: GoatQuotedMessage(wire: updatedPayload["quotedMessage"])
             )
         }
 

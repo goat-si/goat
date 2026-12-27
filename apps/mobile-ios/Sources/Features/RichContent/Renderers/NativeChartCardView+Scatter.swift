@@ -246,17 +246,14 @@ extension NativeChartCardView {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        selectedIndex = GoatScatterPlotMath.nearestDatumIndex(
-                            to: value.location,
-                            data: data,
-                            bounds: bounds,
-                            plotRect: plotRect
-                        )
-                    }
-            )
+            .nativeChartScrub { location in
+                selectedIndex = GoatScatterPlotMath.nearestDatumIndex(
+                    to: location,
+                    data: data,
+                    bounds: bounds,
+                    plotRect: plotRect
+                )
+            }
         }
         .frame(height: 196)
         .accessibilityElement(children: .ignore)
@@ -343,7 +340,7 @@ extension NativeChartCardView {
             prefix: datum.valuePrefix,
             suffix: datum.valueSuffix
         )
-        let prefix = datum.point.label ?? (activeSeries.count > 1 ? datum.seriesName : "Point \(idx + 1)")
+        let prefix = datum.point.label ?? (activeSeries.count > 1 ? datum.seriesName : GoatL10n.sourceText("Point \(idx + 1)", locale: effectiveLocale))
         return "\(prefix): X \(xText), Y \(yText)"
     }
 }

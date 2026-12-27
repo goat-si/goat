@@ -359,6 +359,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_gets_no_picture_of_an_android_phone_that_does_not_name_its_app() {
         use super::super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+        // The fake hub answers a boot of "goat-dev" with a serial, so nothing asks the real adb for one.
         let phone = FakeHubDevice::android("goat-dev", "goat-dev");
         let fake = FakeDeviceHost::with_android(vec![phone]);
         let tmp = tempfile::tempdir().unwrap();
@@ -382,7 +383,7 @@ mod tests {
         })
         .await
         .unwrap();
-        // The fake phone is not on adb, so nothing says what it shows.
+        // The fake Android tools never say what a phone shows.
         let refused = svc.screenshot_for_agent(None, "goat-dev").await;
         let refused = refused.unwrap_err();
         assert!(

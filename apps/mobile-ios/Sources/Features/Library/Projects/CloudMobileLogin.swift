@@ -25,43 +25,51 @@ enum MobileLoginError: LocalizedError, Equatable, Sendable {
     var errorDescription: String? {
         switch self {
         case .alreadyInProgress:
-            return "Google sign-in is already in progress."
+            return GoatL10n.sourceText("Google sign-in is already in progress.")
         case .deviceStartFailed(let detail):
             if let safe = Self.safeDetail(detail) {
-                return "Could not start Google sign-in: \(safe)"
+                return GoatL10n.sourceText("Could not start Google sign-in: \(safe)")
             }
-            return "Could not start Google sign-in. Check your connection and try again."
+            return GoatL10n.sourceText("Could not start Google sign-in. Check your connection and try again.")
         case .invalidLoginChallenge(let reason):
-            return "Could not prepare Google sign-in (\(Self.safeDetail(reason) ?? "invalid challenge"))."
+            let shown = Self.safeDetail(reason) ?? "invalid challenge"
+            return GoatL10n.sourceText("Could not prepare Google sign-in (\(shown)).")
         case .browserPresentationUnavailable:
-            return "Could not open the sign-in window on this device. Bring GOAT to the foreground and try again."
+            return GoatL10n.sourceText("Could not open the sign-in window on this device. Bring GOAT to the foreground and try again.")
         case .browserStartFailed:
-            return "Could not open the system browser for Google sign-in. Try again."
+            return GoatL10n.sourceText("Could not open the system browser for Google sign-in. Try again.")
         case .browserSessionFailed(let code):
-            return "Browser sign-in could not be completed (session error \(code)). Try again."
+            return GoatL10n.sourceText("Browser sign-in could not be completed (session error \(code)). Try again.")
         case .callbackVerificationFailed(let reason):
-            return "Could not verify the Google sign-in callback (\(Self.safeDetail(reason) ?? "invalid response")). Try again."
+            if reason == "sign-in was declined" {
+                return GoatL10n.sourceText("Could not verify the Google sign-in callback (sign-in was declined). Try again.")
+            }
+            let shown = Self.safeDetail(reason) ?? "invalid response"
+            return GoatL10n.sourceText("Could not verify the Google sign-in callback (\(shown)). Try again.")
         case .handoffRejected(let statusCode):
-            return "Google sign-in handoff was rejected (HTTP \(statusCode)). Try again."
+            return GoatL10n.sourceText("Google sign-in handoff was rejected (HTTP \(statusCode)). Try again.")
         case .captivePortal:
-            return "Sign-in received a web page instead of GOAT Auth. Check your network connection and try again."
+            return GoatL10n.sourceText("Sign-in received a web page instead of GOAT Auth. Check your network connection and try again.")
         case .networkUnreachable(let stage):
-            return "Could not reach GOAT Auth during \(stage). Check your connection and try again."
+            if stage == "handoff" {
+                return GoatL10n.sourceText("Could not reach GOAT Auth during handoff. Check your connection and try again.")
+            }
+            return GoatL10n.sourceText("Could not reach GOAT Auth during \(stage). Check your connection and try again.")
         case .tokenPollFailed(let detail):
             if let safe = Self.safeDetail(detail) {
-                return "Could not finish Google sign-in: \(safe)"
+                return GoatL10n.sourceText("Could not finish Google sign-in: \(safe)")
             }
-            return "Could not finish Google sign-in. Try again."
+            return GoatL10n.sourceText("Could not finish Google sign-in. Try again.")
         case .tokenPollTimedOut:
-            return "Google sign-in timed out before completing. Try again."
+            return GoatL10n.sourceText("Google sign-in timed out before completing. Try again.")
         case .accountMismatch:
-            return "Signed-in Google account did not match the existing session."
+            return GoatL10n.sourceText("Signed-in Google account did not match the existing session.")
         case .keychainLocked:
-            return "Device is locked. Unlock your device and try again."
+            return GoatL10n.sourceText("Device is locked. Unlock your device and try again.")
         case .keychainFailed(let operation, let status):
-            return "Could not access Keychain during \(operation) (OSStatus \(status)). Try again."
+            return GoatL10n.sourceText("Could not access Keychain during \(operation) (OSStatus \(status)). Try again.")
         case .refused:
-            return "Could not complete account sign-in. Try again."
+            return GoatL10n.sourceText("Could not complete account sign-in. Try again.")
         }
     }
 

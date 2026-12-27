@@ -92,7 +92,7 @@ test("a reconnected desktop lists every open agent tab, then says the list is do
   const h = relayWith(t, fake.automation);
   for (const round of ["first attach", "after a lost connection"]) {
     const socket = h.attaching();
-    assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "tab_list"], round);
+    assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "tab_list"], round);
     h.accept(socket);
     const listed = socket.sent.slice(2);
     assert.deepEqual(
@@ -100,7 +100,7 @@ test("a reconnected desktop lists every open agent tab, then says the list is do
       [
         ["env:a", "tab-1", "state", "agent"],
         ["env:b", "tab-2", "state", "agent"],
-        ["blocked_browser_hosts", "tab_list", "tabs_listed"],
+        ["blocked_browser_hosts", "browser_capture_redaction", "tab_list", "tabs_listed"],
       ],
       round,
     );
@@ -126,13 +126,13 @@ test("a desktop with no open tab still ends its list", (t) => {
   const h = relayWith(t, fakeAutomation([]).automation);
   const socket = h.attaching();
   h.accept(socket);
-  assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "tab_list", "tabs_listed"]);
+  assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "tab_list", "tabs_listed"]);
 });
 
 test("a host from before in-place capability updates gets no list", (t) => {
   const h = relayWith(t, fakeAutomation([{ threadKey: "env:a", event: stateEvent("env:a", "tab-1") }]).automation);
   const socket = h.attaching(false);
-  assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts"]);
+  assert.deepEqual(socket.sent.at(-1)!["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction"]);
   h.accept(socket);
   assert.equal(socket.sent.length, 2, "status subscription and one attach");
 });
@@ -156,4 +156,28 @@ test("the automation ports name each open agent tab with its current owner, with
   h.remove(runtime);
   await flush();
   assert.deepEqual(h.ports.openAgentTabs(), [], "a closed tab is not listed");
+});
+
+test("a refusal's diagnostic goes only to a host that says it takes one", async (t) => {
+  const diagnostic = { rule: "mask_moved", category: "sensitive_field", phase: "verify", elementRole: "field", frameKind: "top" } as const;
+  for (const takes of [true, false]) {
+    const fake = fakeAutomation([]);
+    const portFor = fake.automation.portFor;
+    const h = relayWith(t, {
+      ...fake.automation,
+      portFor: (threadKey: string) =>
+        Object.assign(portFor(threadKey), { epoch: EPOCH, capturePng: async () => ({ kind: "refused", reason: "redaction_refused", nothingSent: true, message: "", diagnostic }) }) as unknown as AutomationPort,
+    });
+    const socket = h.attaching(false);
+    if (takes) socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true, screenRelayRefusalDiagnostic: true });
+    h.accept(socket);
+    socket.receive({
+      type: "screen_tab_request", id: EPOCH + ".host0123456789abcdef-1:1", threadKey: "env:a", budgetMs: 5_000, deadlineAtMs: Date.now() + 5_000,
+      browserPolicy: { generation: 1, agentAccess: true, blockedBrowserHosts: [] },
+      request: { op: "screenshot", tabRef: { threadId: "env:a", tabId: "tab-1", generation: 1 } },
+    });
+    await flush();
+    const reply = socket.sent.find((frame) => frame["type"] === "screen_tab_reply");
+    assert.deepEqual(reply?.["outcome"], { kind: "refused", reason: "redaction_refused", ...(takes ? { diagnostic } : {}) }, "takes: " + takes);
+  }
 });

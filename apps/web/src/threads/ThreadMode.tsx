@@ -63,6 +63,8 @@ import { EMPTY_CARDS } from "./thread-mode/constants.ts";
 import { RemoteThreadPending } from "./thread-mode/remotePending.tsx";
 import { ThreadNotFound } from "./thread-mode/threadNotFound.tsx";
 import { forgetLinkedThreadKey, isLinkedThreadKey } from "./linkedThreadKeys.ts";
+import { clearComposerDraft, composerDraftKeyForThread, getComposerDraft, setComposerDraft, useComposerDraft } from "../composer/composerDraftStore.ts";
+import { deletingHere, forgetDeletedHere, wasDeletedHere } from "./threadsDeletedHere.ts";
 import { LazyAgentsPanel, LazyNativeAgentView } from "./thread-mode/agentsPanelLazy.tsx";
 import { projectNamesOf, ThreadSidebarCards } from "./thread-mode/sidebarCards.tsx";
 import { PanelThreadContext } from "../rightPanel/panelThreadContext.ts";
@@ -80,6 +82,17 @@ export { executeReturnToBotAction, resolveThreadEmergencyStopState, sendComputer
 export { ThreadColumn } from "./thread-mode/ThreadColumn.tsx";
 
 const HIDDEN_PREPARE_MS = 1000;
+
+/** Takes the unsent message of a thread that is gone into the new-thread composer, after what is written there already. */
+function moveDraftToNewThread(threadId: string, unsent: string) {
+  const from = composerDraftKeyForThread(threadId), to = composerDraftKeyForThread(null);
+  const waiting = getComposerDraft(to);
+  setComposerDraft(to, {
+    text: waiting.text.trim() === "" ? unsent : waiting.text + "\n\n" + unsent,
+    contextRecords: [...(waiting.contextRecords ?? []), ...(getComposerDraft(from).contextRecords ?? [])],
+  });
+  clearComposerDraft(from);
+}
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -203,6 +216,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const selectedLoaded = selected !== null;
   const lookup = usePendingProjectCard(client, selectedLoaded ? null : ui.threadId, snap.cardsCaughtUp);
   const selectionSettled = snap.cardsCaughtUp && lookup !== "pending";
+  // The open thread went away and the person did not delete it here: ThreadNotFound says so, with their unsent message.
+  // A message left in the composer of a thread that is gone by the time it is opened again counts as well.
+  const [loadedThreadId, setLoadedThreadId] = useState<string | null>(null);
+  if (selectedLoaded && loadedThreadId !== ui.threadId) setLoadedThreadId(ui.threadId);
+  const leftDraft = useComposerDraft(selectedLoaded || ui.threadId === null ? null : composerDraftKeyForThread(ui.threadId));
+  const wasOpen = loadedThreadId === ui.threadId || leftDraft.text !== "" || leftDraft.largePastes.length > 0;
+  const gone = ui.threadId !== null && !selectedLoaded && selectionSettled && wasOpen && !wasDeletedHere(ui.threadId);
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
   // keeps that draft on screen instead of showing it as opening (opening is only for a card that has not arrived yet).
   // Cleared once the card is there, so a thread whose card came after its start_thread result is never a draft again.
@@ -210,7 +230,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Settled during render, so the frame that loses the card already knows whether it showed the draft.
   if (selectedLoaded) {
     if (draftThreadId !== null) setDraftThreadId(null);
-  } else if (ui.threadId !== null && selectionSettled && lookup !== "failed" && draftThreadId !== ui.threadId) {
+  } else if (ui.threadId !== null && selectionSettled && lookup !== "failed" && draftThreadId !== ui.threadId && !gone) {
     setDraftThreadId(ui.threadId);
   }
   const opening = ui.threadId !== null && !selectedLoaded && !selectionSettled && draftThreadId !== ui.threadId;
@@ -220,6 +240,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     const id = ui.threadId;
     if (!id) return;
     void markReadRef.current([id], readByPerson(client, id));
+    if (selectedLoaded) forgetDeletedHere(id);
     return () => {
       if (!isThreadManuallyUnread(id)) void markReadRef.current([id], readByPerson(client, id));
     };
@@ -503,7 +524,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       deleteContext: { softDeleteReceipts: client.softDeleteReceipts(), machine: machine ?? null },
       onConfirmed: () => {
         setSidebarError(null);
-        void client.deleteThread(threadId, machine).then((r) => {
+        void deletingHere(threadId, () => client.deleteThread(threadId, machine)).then((r) => {
           if (!r.ok) { setSidebarError(webT("threadView.withReason", { what: webT("thread.action.deleteFailed"), reason: refusal(r.error) })); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
@@ -711,6 +732,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         {mux.stage(jobId !== null
           ? <RootErrorBoundary key={jobId} route={"job:" + jobId}><V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}><JobMissionControlSlot client={client} jobId={jobId} projectName={jobProject} onOpenThread={openThreadKey}
               onNewChat={() => { beginNewThreadDraft({ intent: "default" }); setUi({ threadId: null }); }} /></V1Boundary></RootErrorBoundary>
+          : gone && ui.threadId !== null
+          ? <ThreadNotFound key={ui.threadId} threadId={ui.threadId} wasOpen
+              onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }}
+              onNewThread={(unsent) => {
+                beginNewThreadDraft({ intent: "default" });
+                if (unsent !== "" && ui.threadId !== null) moveDraftToNewThread(ui.threadId, unsent);
+                setUi({ threadId: null, nativeAgent: null });
+              }} />
           : !opening && selected === null && pendingRemote !== null
           ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} inferred={isInferredThreadKey(ui.threadId)}
               onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }} />

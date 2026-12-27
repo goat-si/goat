@@ -125,6 +125,7 @@ internal fun VoiceIconButton(
     enabled: Boolean = true,
     visualSize: Dp = VoiceControlVisualSize,
     iconSizeOverride: Dp? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
     val alpha = if (enabled) 1f else 0.38f
@@ -136,7 +137,7 @@ internal fun VoiceIconButton(
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(GoatTokens.MinTouchTarget),
+        modifier = modifier.size(GoatTokens.MinTouchTarget),
     ) {
         Box(
             modifier = when (variant) {
@@ -213,5 +214,5 @@ internal fun openApplicationDetailsSettings(context: Context) {
         data = Uri.fromParts("package", context.packageName, null)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    context.startActivity(intent)
+    runCatching { context.startActivity(intent) }
 }

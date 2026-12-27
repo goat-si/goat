@@ -12,12 +12,9 @@ public enum ThreadListBotsFold {
     }
 
     public static func accessibilityHint(expanded: Bool, locale: Locale = GoatL10n.activeLocale) -> String {
-        if GoatL10n.isKoreanLocale(locale) {
-            return expanded ? "봇이 실행 중인 스레드를 접습니다." : "봇이 실행 중인 스레드를 펼칩니다."
-        }
-        return expanded
-            ? "Collapses the coding threads bots are running."
-            : "Expands the coding threads bots are running."
+        expanded
+            ? GoatL10n.sourceText("Collapses the coding threads bots are running.", locale: locale)
+            : GoatL10n.sourceText("Expands the coding threads bots are running.", locale: locale)
     }
 
     /// Every thread by ID and by machine and raw ID. Built once for all the rows of an open fold.
@@ -250,7 +247,7 @@ struct ThreadListBotsFoldView: View {
         let bot = ThreadListBotsFold.dispatchingBot(for: thread, index: index, bots: bots)
         let botName = bot?.name ?? "GOAT"
         let trimmedTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = trimmedTitle.isEmpty
+        let title = trimmedTitle.isEmpty || trimmedTitle == "Untitled thread"
             ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
             : trimmedTitle
         let machine = showsMachineLabel && !thread.machineName.isEmpty ? thread.machineName : nil
@@ -286,6 +283,6 @@ struct ThreadListBotsFoldView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title), \(subtitle), \(GoatL10n.isKoreanLocale(effectiveLocale) ? "실행 중" : "running")")
+        .accessibilityLabel("\(title), \(subtitle), \(GoatL10n.sourceText("running", locale: effectiveLocale))")
     }
 }

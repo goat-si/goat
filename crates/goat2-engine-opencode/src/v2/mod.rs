@@ -16,6 +16,7 @@ mod capabilities;
 mod collate;
 mod config_content;
 mod events;
+mod fork;
 mod forms;
 mod goat_entry;
 mod model_ref;
@@ -31,6 +32,8 @@ mod text_generation;
 mod timing;
 mod usage;
 mod usage_limits;
+
+pub(crate) use fork::fork;
 
 /// Start (or resume) one thread's OpenCode 2 session: an owned server in the session's memory
 /// scope (or the configured external one), its credentials registered for redaction, then the

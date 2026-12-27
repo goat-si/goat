@@ -47,8 +47,8 @@ struct MountIdentity {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct MountBoundary {
-    pub(super) device: libc::dev_t,
+pub(crate) struct MountBoundary {
+    pub(crate) device: libc::dev_t,
     #[cfg(target_os = "macos")]
     mount: MountIdentity,
 }
@@ -60,7 +60,7 @@ thread_local! {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-pub(super) fn set_test_openat2_deny(names: &[&[u8]], errno: i32) {
+pub(crate) fn set_test_openat2_deny(names: &[&[u8]], errno: i32) {
     TEST_DENY_OPENAT2.with(|cell| {
         *cell.borrow_mut() = if names.is_empty() {
             None
@@ -83,7 +83,7 @@ fn errno_clear() {
     }
 }
 
-pub(super) fn fstat_fd(fd: libc::c_int) -> io::Result<libc::stat> {
+pub(crate) fn fstat_fd(fd: libc::c_int) -> io::Result<libc::stat> {
     // SAFETY: `libc::stat` is plain-old-data and zero-initialization is valid before `fstat`.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `fd` is open and `st` is a valid out-pointer.
@@ -117,7 +117,7 @@ fn mount_identity(fd: libc::c_int) -> io::Result<MountIdentity> {
 
 /// Opens an existing directory root without following symlinks and verifies its opened `(st_dev, st_ino)`
 /// matches `canonicalize(path)` so root swaps between canonicalization and open fail closed.
-pub(super) fn open_verified_root(
+pub(crate) fn open_verified_root(
     path: &Path,
 ) -> Result<(OwnedFd, MountBoundary, PathBuf), (CleanupOutcome, String)> {
     let meta = fs::symlink_metadata(path).map_err(|e| {
@@ -216,7 +216,7 @@ pub(super) fn open_verified_root(
 
 /// Resolves a single child entry beneath an opened parent directory fd without following symlinks
 /// or crossing mount boundaries. On Linux, uses `SYS_openat2` and NEVER downgrades to `openat`.
-pub(super) fn open_confined(
+pub(crate) fn open_confined(
     parent_fd: libc::c_int,
     name: &CStr,
     flags: libc::c_int,
@@ -300,7 +300,7 @@ pub(super) fn open_confined(
     }
 }
 
-pub(super) fn read_dir_entries(dir_fd: libc::c_int) -> io::Result<Vec<CString>> {
+pub(crate) fn read_dir_entries(dir_fd: libc::c_int) -> io::Result<Vec<CString>> {
     // SAFETY: duplicating an open fd with CLOEXEC is safe.
     let dup = unsafe { libc::fcntl(dir_fd, libc::F_DUPFD_CLOEXEC, 0) };
     if dup < 0 {
@@ -340,7 +340,7 @@ pub(super) fn read_dir_entries(dir_fd: libc::c_int) -> io::Result<Vec<CString>> 
     Ok(entries)
 }
 
-pub(super) fn stat_child_confined(
+pub(crate) fn stat_child_confined(
     parent_fd: libc::c_int,
     name: &CStr,
     boundary: &MountBoundary,

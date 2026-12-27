@@ -77,12 +77,32 @@ fn envelope_of(report: Value, is_error: bool) -> Value {
 /// A step the driver ran: its own effect decides the verdict, as for a single call.
 fn ran_step(tool: &str, report: Value, index: usize) -> AppReply {
     let ms = step_ms(&report);
-    let envelope = envelope_of(report, false);
+    let mut envelope = envelope_of(report, false);
+    if let Some(structured) = envelope
+        .pointer_mut("/result/structuredContent")
+        .filter(|value| value.is_object())
+    {
+        crate::cua::driver_outcome::normalize_driver_effect(structured);
+    }
     let result = without_unproven_close(tool, driver_result(tool, &envelope));
     let mut reply = input_reply_from_result(tool, &envelope, result, None);
     if let Some(body) = reply.value.as_object_mut() {
         // The driver's own words can hold typed text; the verdict and evidence carry what counts.
-        body.insert("result".into(), json!({}));
+        let metadata = [
+            "active_sheet",
+            "acts_on_window_id",
+            "attached_sheet",
+            "opened_surfaces",
+        ]
+        .into_iter()
+        .filter_map(|key| {
+            envelope
+                .pointer(&format!("/result/structuredContent/{key}"))
+                .cloned()
+                .map(|value| (key.to_owned(), value))
+        })
+        .collect::<serde_json::Map<_, _>>();
+        body.insert("result".into(), Value::Object(metadata));
         if let Some(evidence) = body.get_mut("evidence").and_then(Value::as_array_mut) {
             evidence.push(json!("run_steps:action_batch"));
         }

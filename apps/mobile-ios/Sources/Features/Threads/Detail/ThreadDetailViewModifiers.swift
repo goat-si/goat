@@ -18,6 +18,7 @@ struct ThreadNavigationSubtitle: ViewModifier {
 }
 
 struct ThreadSessionActionsModifier: ViewModifier {
+    @Environment(\.locale) private var locale
     let viewModel: ThreadDetailViewModel
     let onOpenForked: ((ThreadSummary) -> Void)?
 
@@ -31,7 +32,7 @@ struct ThreadSessionActionsModifier: ViewModifier {
                 ),
                 presenting: viewModel.sessionActionAlert
             ) { _ in
-                Button("OK", role: .cancel) {}
+                Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {}
             } message: { alert in
                 Text(alert.message)
             }

@@ -4,13 +4,35 @@ import Foundation
 /// translations (ko.json). The model and the presentation rules keep speaking English and the page translates what it
 /// draws, so words the computer sent that have no entry show as they came.
 struct SettingsChannelsL10n {
-    private let isKorean: Bool
+    private let locale: Locale
+    private var isKorean: Bool { GoatL10n.isKoreanLocale(locale) }
 
-    init(_ locale: Locale) { isKorean = GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) }
+    init(_ locale: Locale) { self.locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     func callAsFunction(_ english: String) -> String {
-        guard isKorean else { return english }
-        return Self.words[english] ?? Self.fill(english) ?? english
+        if isKorean { return Self.words[english] ?? Self.fill(english) ?? english }
+        if Self.words[english] != nil {
+            return GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: english), locale: locale)
+        }
+        return translatedTemplate(english) ?? english
+    }
+
+    private func translatedTemplate(_ english: String) -> String? {
+        for template in Self.patterns {
+            guard let match = template.pattern.firstMatch(in: english, range: NSRange(english.startIndex..., in: english)) else { continue }
+            var interpolation = GoatL10nSourceText.StringInterpolation(literalCapacity: english.count, interpolationCount: template.names.count)
+            var start = english.startIndex
+            for index in template.names.indices {
+                guard let range = Range(match.range(at: index + 1), in: english) else { return nil }
+                interpolation.appendLiteral(String(english[start..<range.lowerBound]))
+                let value = String(english[range])
+                interpolation.appendInterpolation(template.names[index] == "mode" ? callAsFunction(value) : value)
+                start = range.upperBound
+            }
+            interpolation.appendLiteral(String(english[start...]))
+            return GoatL10n.sourceText(GoatL10nSourceText(stringInterpolation: interpolation), locale: locale)
+        }
+        return nil
     }
 
     /// Words around a name or a count. What stands in the braces is carried over, translated when it is known.
@@ -101,11 +123,30 @@ struct SettingsChannelsL10n {
             "{computer}: 확인 중...",
         "{computer}: Couldn't read Slack settings":
             "{computer}: Slack 설정을 읽지 못했어요",
+        "Could not read channel capabilities from {computer}. Try again.":
+            "{computer}에서 채널 기능을 읽지 못했어요. 다시 시도하세요.",
         "{platform} did not answer the ping.":
             "{platform}이(가) 핑에 응답하지 않았어요.",
     ]
 
     private static let words: [String: String] = [
+        "No paired computer available.": "연결된 컴퓨터가 없어요.",
+        "GOAT Bot home is still loading. Try again.": "GOAT Bot 홈을 불러오는 중이에요. 다시 시도하세요.",
+        "GOAT Bot home changed while loading channels. Try again.": "채널을 불러오는 동안 GOAT Bot 홈이 바뀌었어요. 다시 시도하세요.",
+        "Permission required to manage channel settings.": "채널 설정을 관리하려면 권한이 필요해요.",
+        "Host did not return a valid OAuth onboarding URL.": "컴퓨터가 올바른 OAuth 온보딩 URL을 반환하지 않았어요.",
+        "Couldn't open system browser.": "시스템 브라우저를 열지 못했어요.",
+        "Couldn't reach the computer. Try again.": "컴퓨터에 연결하지 못했어요. 다시 시도하세요.",
+        "Issued link code.": "연결 코드를 만들었어요.",
+        "Authentication is already active": "이미 인증이 진행 중이에요",
+        "Could not open authentication": "인증을 열지 못했어요",
+        "Authentication cancelled": "인증이 취소되었어요",
+        "System authentication unavailable": "시스템 인증을 사용할 수 없어요",
+        "Sign-in was declined.": "로그인이 거부되었어요.",
+        "OAuth callback did not match the allowlisted app redirect URI.": "OAuth 콜백이 허용된 앱 리디렉션 URI와 일치하지 않아요.",
+        "OAuth callback did not include a handoff code.": "OAuth 콜백에 핸드오프 코드가 없어요.",
+        "OAuth state reference missing. Please try connecting again.": "OAuth 상태 참조가 없어요. 다시 연결해 주세요.",
+        "OAuth state mismatch. Please try connecting again.": "OAuth 상태가 일치하지 않아요. 다시 연결해 주세요.",
         "Hide": "숨기기",
         "Manage": "관리",
         "Route specific channels or chats to a dedicated GOAT bot.": "특정 채널이나 채팅을 전용 GOAT 봇으로 보내요.",

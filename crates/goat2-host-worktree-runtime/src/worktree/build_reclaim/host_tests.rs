@@ -80,7 +80,19 @@ impl Home {
             card.latest_run_completed_at.is_some() && card.active_run_id.is_none()
         })
         .await;
-        self.session(false);
+        // The actor still writes that its session lives until it is idle, so the end goes through it.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while (self
+                .host
+                .stop_idle_session_for_workspace(&self.thread)
+                .await)
+                .is_err()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the session ends");
     }
 
     fn session(&self, alive: bool) {

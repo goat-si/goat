@@ -44,11 +44,28 @@ enum SealedPushContent {
 
     private static let sealedKey = "phone_alert_hidden_unopened"
 
-    /// The alert the extension hands to iOS, with \`words\` looking a string key up in its catalog. It cannot hide one, so a push that is not news keeps the neutral words and
+    /// The alert the extension hands to iOS, with `words` looking a string key up in its catalog. It cannot hide one, so a push that is not news keeps the neutral words and
     /// makes no sound.
-    static func content(for outcome: SealedPushProcessor.Outcome, original: UNNotificationContent, privacy: SealedPushPrivacy, quietBurst: () -> Bool = { false }, words: (String) -> String) -> UNNotificationContent {
+    static func content(
+        for outcome: SealedPushProcessor.Outcome,
+        original: UNNotificationContent,
+        privacy: SealedPushPrivacy,
+        notificationIdentifier: String = "",
+        receiptLedger: ApprovalAlertReceiptLedger? = nil,
+        quietBurst: () -> Bool = { false },
+        words: (String) -> String
+    ) -> UNNotificationContent {
         switch outcome {
-        case .show(let payload): alert(payload, original: original, privacy: privacy, quietBurst: quietBurst, words: words)
+        case .show(let payload):
+            alert(
+                payload,
+                original: original,
+                privacy: privacy,
+                notificationIdentifier: notificationIdentifier,
+                receiptLedger: receiptLedger,
+                quietBurst: quietBurst,
+                words: words
+            )
         case .unopened: neutral(original, silent: false, words: words)
         case .clear, .notNews: neutral(original, silent: true, words: words)
         }
@@ -67,19 +84,53 @@ enum SealedPushContent {
     }
 
     /// A push the relay could not have sealed names only the kind of alert, so the phone says that in its own language.
-    static func unsealed(_ original: UNNotificationContent, quietBurst: () -> Bool = { false }, words: (String) -> String) -> UNNotificationContent {
-        guard let kind = original.userInfo["kind"] as? String, PhoneAlertPresentation.hiddenKey(kind) != "hidden_unopened",
-              let content = original.mutableCopy() as? UNMutableNotificationContent else { return original }
+    ///
+    /// Security (P0-1):
+    /// - When `hasProvisionedSealedKeys` is `true` (any sealed key provisioned) or `nil` (Keychain locked/corrupt/storage
+    ///   unavailable), fails closed to `neutral(...)` to block sealed-to-unsealed downgrade attacks.
+    /// - Never returns `original` or `original.mutableCopy()` verbatim: unknown/missing `kind` fails closed to `neutral(...)`,
+    ///   untrusted `requestId`/`decisionId`/`data`/`goat` are stripped, and quick-action buttons are never attached.
+    static func unsealed(
+        _ original: UNNotificationContent,
+        hasProvisionedSealedKeys: Bool? = false,
+        quietBurst: () -> Bool = { false },
+        words: (String) -> String
+    ) -> UNNotificationContent {
+        guard hasProvisionedSealedKeys == false,
+              let kind = original.userInfo["kind"] as? String,
+              PhoneAlertPresentation.hiddenKey(kind) != "hidden_unopened" else {
+            return neutral(original, silent: false, words: words)
+        }
+        let content = UNMutableNotificationContent()
         PhoneAlertPresentation.make(PhoneAlertFacts(kind: kind), privacy: .generic, words: words)
             .apply(to: content, conversation: original.threadIdentifier, quietBurst: quietBurst)
-        // It may name no conversation, and a later reply of another bot takes its place, so an answer opens the app.
-        if kind == "bot_reply" { content.categoryIdentifier = "GOAT_UPDATE" }
+        // Unsealed pushes never offer quick-approve or quick-reply actions.
+        content.categoryIdentifier = (kind == "needs_you") ? "needs_you" : "GOAT_UPDATE"
+        content.badge = original.badge
+        var safeInfo: [String: Any] = ["v": 1, "kind": kind]
+        for safeKey in ["eventId", "environmentId", "threadId", "botId"] {
+            if let value = original.userInfo[safeKey] as? String,
+               !value.isEmpty, value.utf8.count <= 256,
+               !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+                safeInfo[safeKey] = value
+            }
+        }
+        content.userInfo = safeInfo
         return content
     }
 
-    private static func alert(_ payload: SealedPushPayload, original: UNNotificationContent, privacy: SealedPushPrivacy, quietBurst: () -> Bool, words: (String) -> String) -> UNNotificationContent {
+    private static func alert(
+        _ payload: SealedPushPayload,
+        original: UNNotificationContent,
+        privacy: SealedPushPrivacy,
+        notificationIdentifier: String,
+        receiptLedger: ApprovalAlertReceiptLedger?,
+        quietBurst: () -> Bool,
+        words: (String) -> String
+    ) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
-        PhoneAlertPresentation.make(payload.facts, privacy: privacy, words: words)
+        let redactedFacts = payload.redactedFacts
+        PhoneAlertPresentation.make(redactedFacts, privacy: privacy, words: words)
             .apply(to: content, conversation: "\(payload.environmentId):\(payload.threadId)", quietBurst: quietBurst)
         content.badge = payload.badgeCount.map { NSNumber(value: $0) }
         var info: [String: Any] = [
@@ -89,6 +140,34 @@ enum SealedPushContent {
         info["botId"] = payload.botId
         info["requestId"] = payload.requestId
         info[SealedPushEnvelope.userInfoKey] = mark(original)
+        if content.categoryIdentifier == "GOAT_NEEDS_YOU_APPROVAL" {
+            let (expiresAt, overflow) = payload.tsMs.addingReportingOverflow(payload.ttlSec * 1000 + SealedPushLedger.staleSkewMs)
+            if let requestID = payload.requestId,
+               !notificationIdentifier.isEmpty,
+               !overflow,
+               let receiptLedger,
+               let receiptID = ApprovalAlertReceipt.generateReceiptID(),
+               receiptLedger.record(ApprovalAlertReceipt(
+                   receiptID: receiptID,
+                   source: .sealedPush,
+                   notificationIdentifier: notificationIdentifier,
+                   eventID: payload.eventId,
+                   environmentID: payload.environmentId,
+                   threadID: payload.threadId,
+                   requestID: requestID,
+                   categoryIdentifier: content.categoryIdentifier,
+                   shownTitle: content.title,
+                   shownSubtitle: content.subtitle,
+                   shownBody: content.body,
+                   issuedAtMs: payload.tsMs,
+                   expiresAtMs: expiresAt
+               )) {
+                info[ApprovalAlertReceipt.userInfoReceiptIDKey] = receiptID
+            } else {
+                // Receipt could not be durably recorded -> strip quick-approve actions (fail closed).
+                content.categoryIdentifier = "needs_you"
+            }
+        }
         content.userInfo = info
         return content
     }
@@ -97,6 +176,24 @@ enum SealedPushContent {
 extension SealedPushPayload {
     var facts: PhoneAlertFacts {
         PhoneAlertFacts(kind: kind, title: title, subtitle: subtitle, body: body, detail: detail, bodyCut: bodyCut ?? false, hasRequest: requestId != nil)
+    }
+
+    /// Applies defense-in-depth secret redaction before rendering on the lock screen.
+    /// Any redaction in an approval payload forces `bodyCut = true`, disabling quick-approve buttons.
+    var redactedFacts: PhoneAlertFacts {
+        let rTitle = PushSecretRedactor.redactOptional(title)
+        let rSubtitle = PushSecretRedactor.redactOptional(subtitle)
+        let rBody = PushSecretRedactor.redactOptional(body)
+        let didRedact = rTitle.redacted || rSubtitle.redacted || rBody.redacted
+        return PhoneAlertFacts(
+            kind: kind,
+            title: rTitle.text,
+            subtitle: rSubtitle.text,
+            body: rBody.text,
+            detail: detail,
+            bodyCut: (bodyCut ?? false) || didRedact,
+            hasRequest: requestId != nil
+        )
     }
 }
 

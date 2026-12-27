@@ -168,6 +168,7 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "workspaceStrategy",
             "contextRecords",
             "modelOverride",
+            "quotedMessage",
             "expectedPoolOwner",
         ],
         Some("stop_thread") => &[
@@ -458,6 +459,7 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "contextRecords",
             "restoreCheckpointTurn",
             "expectedPlanHash",
+            "editedInputId",
         ],
         Some("switch_branch") => &[
             "type",

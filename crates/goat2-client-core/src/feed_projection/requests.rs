@@ -203,6 +203,8 @@ pub struct ProjectedRequestOpened {
     pub approvable: bool,
     pub is_notice_only: bool,
     pub supports_accept_always: bool,
+    #[serde(default)]
+    pub exact: bool,
     pub summary: String,
     pub context: Option<String>,
     pub origin: String,
@@ -260,6 +262,8 @@ pub struct ProjectedInboxItem {
     pub is_live_answerable: bool,
     pub should_open_thread_instead: bool,
     pub supports_accept_always: bool,
+    #[serde(default)]
+    pub exact: bool,
     pub allow_custom_answer: bool,
     pub handoff_target_kind: Option<String>,
     pub summary: String,
@@ -448,6 +452,11 @@ pub fn project_request_opened(
     let supports_accept_always = approval_options
         .iter()
         .any(|o| o.decision == "acceptAlways");
+    let exact = kind == ProjectedRequestKind::Approval
+        && item
+            .and_then(|i| i.get("exact"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     let decision_options = parse_decision_options(obj.get("options"));
     let questions = {
         let from_item = parse_questions(item.and_then(|i| i.get("questions")));
@@ -505,6 +514,7 @@ pub fn project_request_opened(
         approvable,
         is_notice_only,
         supports_accept_always,
+        exact,
         summary,
         context: obj
             .get("context")
@@ -615,6 +625,36 @@ pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedPro
     Ok(project_inbox_object(obj))
 }
 
+/// Fail-closed resolution of approval `exact` across inbox item sources (`pending.approval`,
+/// `pending.item`, `dock.item`).
+///
+/// `pending.item` and `dock.item` are authoritative `TurnItem` payloads whose wire contract omits
+/// `exact` when `false`, so a present `pending.item` or `dock.item` without `"exact": true` always
+/// fails closed to `false`. `pending.approval` (`DecisionPendingApproval`) may not carry `exact`,
+/// but any explicit non-`true` `"exact"` on it also fails closed to `false`.
+pub(crate) fn resolve_inbox_approval_exact(
+    approval: Option<&serde_json::Map<String, Value>>,
+    pending_item: Option<&serde_json::Map<String, Value>>,
+    dock_item: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    if approval
+        .and_then(|a| a.get("exact"))
+        .is_some_and(|v| v != &Value::Bool(true))
+    {
+        return false;
+    }
+    if pending_item.is_some_and(|item| item.get("exact") != Some(&Value::Bool(true))) {
+        return false;
+    }
+    if dock_item.is_some_and(|item| item.get("exact") != Some(&Value::Bool(true))) {
+        return false;
+    }
+    [approval, pending_item, dock_item]
+        .into_iter()
+        .flatten()
+        .any(|obj| obj.get("exact") == Some(&Value::Bool(true)))
+}
+
 /// [project_inbox_item] for an item that is already read.
 pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> ProjectedInboxItem {
     let id = obj
@@ -670,13 +710,15 @@ pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> Proj
         });
     let kind = ProjectedRequestKind::from_wire(raw_kind);
 
-    let item_obj = pending
+    let pending_item = pending
         .and_then(|p| p.get("item"))
-        .or_else(|| dock.and_then(|d| d.get("item")))
         .and_then(Value::as_object);
-    let pending_approval_kind = pending
+    let dock_item = dock.and_then(|d| d.get("item")).and_then(Value::as_object);
+    let item_obj = pending_item.or(dock_item);
+    let pending_approval = pending
         .and_then(|p| p.get("approval"))
-        .and_then(Value::as_object)
+        .and_then(Value::as_object);
+    let pending_approval_kind = pending_approval
         .and_then(|a| a.get("kind"))
         .and_then(Value::as_str)
         .map(ProjectedProviderRequestKind::from_wire);
@@ -686,9 +728,7 @@ pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> Proj
     );
 
     let approval_options = parse_approval_options(
-        pending
-            .and_then(|p| p.get("approval"))
-            .and_then(Value::as_object)
+        pending_approval
             .and_then(|a| a.get("options"))
             .or_else(|| item_obj.and_then(|i| i.get("options")))
             .or_else(|| obj.get("approvalOptions")),
@@ -696,6 +736,8 @@ pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> Proj
     let supports_accept_always = approval_options
         .iter()
         .any(|o| o.decision == "acceptAlways");
+    let exact = kind == ProjectedRequestKind::Approval
+        && resolve_inbox_approval_exact(pending_approval, pending_item, dock_item);
 
     // `DecisionPending.questions` sits directly under `pending` (no `.item` wrapper).
     let questions = parse_questions(
@@ -767,6 +809,7 @@ pub(crate) fn project_inbox_object(obj: &serde_json::Map<String, Value>) -> Proj
         is_live_answerable,
         should_open_thread_instead,
         supports_accept_always,
+        exact,
         allow_custom_answer,
         handoff_target_kind,
         summary,

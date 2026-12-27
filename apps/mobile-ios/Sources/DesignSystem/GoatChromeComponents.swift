@@ -424,8 +424,7 @@ public struct GoatSearchField: View {
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
                 .accessibilityLabel(
-                    GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                        ? "검색어 지우기" : "Clear search"
+                    GoatL10n.sourceText("Clear search", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
                 )
             }
         }

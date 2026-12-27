@@ -119,6 +119,7 @@ fn key_lists_match_the_structs() {
         action: Some("input".into()),
         action_count: Some(2.into()),
         duration_ms: Some(100.into()),
+        waited_ms: Some(40.into()),
         steps: Some(vec!["bindApp".into(), "click".into()]),
         targets: Some(vec![screen_target.clone()]),
         error_code: Some("none".into()),

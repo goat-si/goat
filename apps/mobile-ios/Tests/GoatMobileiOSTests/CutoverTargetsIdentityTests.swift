@@ -15,7 +15,7 @@ struct CutoverTargetsIdentityTests {
     func cutoverStaticIdentitiesMatchRN() {
         #expect(GoatAppIdentity.devCutover == GoatAppIdentity(
             bundleIdentifier: "si.goat.goat2.mobile.dev",
-            displayName: "GOAT 2 Dev",
+            displayName: "GOAT2 Dev",
             urlScheme: "goat2-dev",
             keychainAccessGroup: "U9ATA49N28.si.goat.goat2.mobile.dev",
             appGroupIdentifier: "group.si.goat.goat2.mobile.dev",
@@ -33,7 +33,7 @@ struct CutoverTargetsIdentityTests {
         let resolvedDevCutover = GoatAppIdentity.from(
             infoDictionary: [
                 "CFBundleIdentifier": "si.goat.goat2.mobile.dev",
-                "CFBundleDisplayName": "GOAT 2 Dev",
+                "CFBundleDisplayName": "GOAT2 Dev",
                 "GOATURLScheme": "goat2-dev",
                 "GOATPenChannel": "dev",
                 "GOATKeychainAccessGroup": "U9ATA49N28.si.goat.goat2.mobile.dev",
@@ -149,7 +149,7 @@ struct CutoverTargetsIdentityTests {
                 xcconfig: "Configs/Dev.xcconfig",
                 entitlements: "SupportingFiles/GOAT2NativeDev.entitlements",
                 bundleID: "si.goat.goat2.native.dev",
-                displayName: "GOAT 2 Native Dev",
+                displayName: "GOAT2 Native Dev",
                 urlScheme: "goat2-native-dev",
                 penChannel: "dev",
                 xcconfigKeychainGroup: "$(DEVELOPMENT_TEAM).si.goat.goat2.native.dev",
@@ -173,7 +173,7 @@ struct CutoverTargetsIdentityTests {
                 xcconfig: "Configs/DevCutover.xcconfig",
                 entitlements: "SupportingFiles/GOAT2DevCutover.entitlements",
                 bundleID: "si.goat.goat2.mobile.dev",
-                displayName: "GOAT 2 Dev",
+                displayName: "GOAT2 Dev",
                 urlScheme: "goat2-dev",
                 penChannel: "dev",
                 xcconfigKeychainGroup: "$(DEVELOPMENT_TEAM).si.goat.goat2.mobile.dev",

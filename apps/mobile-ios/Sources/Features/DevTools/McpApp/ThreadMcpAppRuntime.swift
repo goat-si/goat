@@ -84,9 +84,9 @@ final class ThreadMcpAppRuntime: ObservableObject {
                     return self.viewModel.loadTaskKey + ":\(current)"
                 },
                 confirm: { [weak self] request in await self?.ask(request) ?? false },
-                send: { [weak viewModel] text in
+                send: { [weak self, weak viewModel] text in
                     guard let viewModel else { throw ThreadMcpAppHostRefusal(message: "The conversation changed. Try again.") }
-                    try await viewModel.queueMcpAppMessage(text)
+                    try await viewModel.queueMcpAppMessage(text, in: self?.displayMode == .fullscreen ? viewModel.aiDataAppScope : nil)
                 }, open: openURL, share: share)
             // Posts and size changes belong to this document only (independent review P2-2).
             let options = bridge.options(sandbox: sandbox(), post: { [weak self] data in

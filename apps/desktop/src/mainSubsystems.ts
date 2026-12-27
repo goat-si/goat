@@ -32,10 +32,15 @@ export { handleChromiumSandboxStatus } from "./app/chromiumSandbox.ts";
 export { chromiumSandbox, createChromiumSandboxPageGate } from "./app/chromiumSandboxRuntime.ts";
 export { requestComputerUsePermissionPrompt } from "./permissions/requestPermissionPrompt.ts";
 export { installAppWindowContextMenu, installGuestContextMenu } from "./window/guestContextMenu.ts";
+export { idleReclaimEnabled } from "./window/idleMemoryReclaim.ts";
+export { createIdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
 export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
 export { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
 export { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
 export { createBrowserSessionManager } from "./preview/BrowserSession.ts";
+export { installAppWindowPermissions } from "./security/appWindowPermissionsPolicy.ts";
+export { createAuthFlowActivationTracker, evaluateAuthCallbackGate } from "./app/oauthCallbackGate.ts";
+export { isVerifiedOAuthStartUrl } from "./app/oauthStartUrl.ts";
 export { createDocViewerIsolation, installDocViewerIpc } from "./security/docViewerIsolation.ts";
 export {
   AGENT_DOWNLOADS_DIR_NAME,

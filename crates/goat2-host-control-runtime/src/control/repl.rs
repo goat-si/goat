@@ -425,8 +425,12 @@ async fn post_run(
         .await;
     drop(cursor_run_guard);
 
+    let mut waited_ms = None;
     let (frame, context_reset) = match outcome {
-        Ok(res) => (res.frame, res.context_reset),
+        Ok(res) => {
+            waited_ms = Some(res.timing.waited_ms()).filter(|ms| *ms > 0);
+            (res.frame, res.context_reset)
+        }
         Err(error) => {
             let (status, code, message) = if !landed_calls.lock().unwrap().is_empty() {
                 (
@@ -451,6 +455,11 @@ async fn post_run(
                         "failed",
                         "pending_limit",
                         "A screen cell is already pending.",
+                    ),
+                    crate::screen::supervisor::SupervisorError::ScreenBusy => (
+                        "failed",
+                        "screen_busy",
+                        "This computer is running as many screen cells as it can; nothing ran. Try again shortly.",
                     ),
                     _ => (
                         "failed",
@@ -549,6 +558,7 @@ async fn post_run(
         action: Some(action_str.to_owned()),
         action_count: (action_count > 0).then(|| serde_json::Number::from(action_count)),
         duration_ms: Some(serde_json::Number::from(elapsed_ms)),
+        waited_ms: waited_ms.map(serde_json::Number::from),
         steps: (!steps.is_empty()).then_some(steps),
         calls: (!scrubbed_calls.is_empty()).then_some(scrubbed_calls.clone()),
         targets: (!scrubbed_targets.is_empty()).then_some(scrubbed_targets),

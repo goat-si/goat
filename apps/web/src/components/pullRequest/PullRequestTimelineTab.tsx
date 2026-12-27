@@ -594,7 +594,10 @@ function ReviewVerdictEvent({
   const controls = useContext(PullRequestDiscussionContext);
   const t = useWebT();
   const [dismissOpen, setDismissOpen] = useState(false);
-  const [dismissReason, setDismissReason] = useState("");
+  const [localReason, setLocalReason] = useState("");
+  const reasonKey = `dismiss:${event.id}`;
+  const dismissReason = controls?.draft(reasonKey, localReason) ?? localReason;
+  const setDismissReason = (reason: string) => { setLocalReason(reason); controls?.setDraft(reasonKey, reason === "" ? null : reason); };
   return (
     <div className="group relative mb-5 pl-12 [contain-intrinsic-block-size:48px] [content-visibility:auto]">
       <ActorTimelineMarker
@@ -642,7 +645,7 @@ function ReviewVerdictEvent({
         {controls?.canDismissReview && event.comment?.kind === "review" && (outcome === "approved" || outcome === "changes-requested") && !dismissOpen ? <Button size="xs" variant="ghost" disabled={controls.pending || controls.blocked} onClick={() => setDismissOpen(true)}>{t("pullRequestPanel.dismissReview")}</Button> : null}
         {controls && event.comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(event.comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(event.comment?.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
       </div>
-      {dismissOpen && controls?.canDismissReview && event.comment?.kind === "review" && (outcome === "approved" || outcome === "changes-requested") ? <div className="space-y-2 pb-2"><label className="block text-xs"><span className="mb-1 block text-muted-foreground">{t("pullRequestPanel.dismissalReason")}</span><textarea value={dismissReason} maxLength={1024} onChange={(change) => setDismissReason(change.target.value)} disabled={controls.pending} className="w-full rounded-md border border-input bg-background p-2 text-xs" /></label><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => setDismissOpen(false)}>{t("pullRequestPanel.cancelDeleteComment")}</Button><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked || !controls.canDismissReview || !dismissReason.trim() || dismissReason.length > 1024} onClick={() => { void controls.dismissReview(event.id, dismissReason).then((ok) => { if (ok) { setDismissOpen(false); setDismissReason(""); } }); }}>{t("pullRequestPanel.confirmDismissal")}</Button></div></div> : null}
+      {dismissOpen && controls?.canDismissReview && event.comment?.kind === "review" && (outcome === "approved" || outcome === "changes-requested") ? <div className="space-y-2 pb-2"><label className="block text-xs"><span className="mb-1 block text-muted-foreground">{t("pullRequestPanel.dismissalReason")}</span><textarea value={dismissReason} maxLength={1024} onChange={(change) => setDismissReason(change.target.value)} disabled={controls.pending} className="w-full rounded-md border border-input bg-background p-2 text-xs" /></label><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { setDismissReason(""); setDismissOpen(false); }}>{t("pullRequestPanel.cancelDeleteComment")}</Button><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked || !controls.canDismissReview || !dismissReason.trim() || dismissReason.length > 1024} onClick={() => { void controls.dismissReview(event.id, dismissReason).then((ok) => { if (ok) { setDismissOpen(false); setDismissReason(""); } }); }}>{t("pullRequestPanel.confirmDismissal")}</Button></div></div> : null}
       {event.body ? (
         <TimelineBody
           body={event.body}

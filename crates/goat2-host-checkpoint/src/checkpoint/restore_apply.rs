@@ -10,10 +10,18 @@
 //! folder, flushed, renamed over the path, and the folder flushed (Unix).
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use goat2_contracts::CheckpointRedoPhase;
+#[cfg(unix)]
+use goat2_host_kit::anchored::EntryKind;
+#[cfg(unix)]
+use goat2_host_kit::fenced_files::named_by_git;
+#[cfg(unix)]
+use goat2_host_kit::held_tree::HeldTree;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
@@ -494,6 +502,14 @@ pub(crate) fn apply_changes(
     check: bool,
 ) -> Result<(), (usize, std::io::Error)> {
     changes.sort_by_key(|c| (c.write.is_some(), c.path.clone()));
+    // Agents may write to the working tree and could swap a folder for a link while this runs, so on Unix every change is
+    // made from the held root.
+    #[cfg(unix)]
+    let held = named_by_git::hold(root).map_err(|err| (0, err))?;
+    #[cfg(unix)]
+    let to: &HeldTree = &held;
+    #[cfg(not(unix))]
+    let to = root;
     for (done, change) in changes.iter().enumerate() {
         let step = || -> std::io::Result<()> {
             if check {
@@ -517,8 +533,8 @@ pub(crate) fn apply_changes(
                 }
             }
             match &change.write {
-                None => remove_path(root, &change.path),
-                Some((mode, bytes)) => write_atomic(root, &change.path, *mode, bytes),
+                None => remove_path(to, &change.path),
+                Some((mode, bytes)) => write_atomic(to, &change.path, *mode, bytes),
             }
         };
         step().map_err(|err| (done, err))?;
@@ -526,8 +542,101 @@ pub(crate) fn apply_changes(
     Ok(())
 }
 
+/// The last name of `path` and the folders above it.
+#[cfg(unix)]
+fn names_of(path: &str) -> std::io::Result<(&OsStr, Vec<&OsStr>)> {
+    let mut names: Vec<&OsStr> = path.split('/').map(OsStr::new).collect();
+    match names.pop() {
+        Some(name) if is_safe_rel_path(path) => Ok((name, names)),
+        _ => Err(std::io::Error::other(format!(
+            "unsafe restore path: {path}"
+        ))),
+    }
+}
+
+/// Opens the folder `name`, or creates it; a link, a file, or a differently cased folder in the way is
+/// an error (never followed, never written into under another spelling).
+#[cfg(unix)]
+fn enter(folder: &HeldTree, name: &OsStr, path: &str) -> std::io::Result<HeldTree> {
+    match folder.entry(name)?.map(|entry| entry.kind) {
+        None => folder.make_child(name)?,
+        Some(EntryKind::Folder) if folder.names()?.iter().any(|exact| exact == name) => {}
+        Some(EntryKind::Folder) => {
+            return Err(std::io::Error::other(format!(
+                "{name:?} exists with a different spelling on disk"
+            )));
+        }
+        Some(_) => {
+            return Err(std::io::Error::other(format!(
+                "{name:?} is in the way of {path}"
+            )));
+        }
+    }
+    folder.child(name)
+}
+
+#[cfg(unix)]
+fn write_atomic(root: &HeldTree, path: &str, mode: u32, bytes: &[u8]) -> std::io::Result<()> {
+    let (name, parents) = names_of(path)?;
+    let mut above = None;
+    for parent in parents {
+        above = Some(enter(above.as_ref().unwrap_or(root), parent, path)?);
+    }
+    let folder = above.as_ref().unwrap_or(root);
+    let temp = OsString::from(format!(
+        ".{}.goat2-restore-{}",
+        name.to_string_lossy(),
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    ));
+    let written = (|| -> std::io::Result<()> {
+        if mode == MODE_LINK {
+            return folder.make_link(&temp, bytes);
+        }
+        let mode = if mode == MODE_EXEC { 0o777 } else { 0o666 };
+        let mut file = folder.create_new_as(&temp, mode)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()
+    })();
+    if let Err(err) = written.and_then(|()| folder.rename_over(&temp, name)) {
+        let _ = folder.remove(&temp);
+        return Err(err);
+    }
+    let _ = folder.sync();
+    Ok(())
+}
+
+/// Removes the file or link and then the folders above it that are empty now.
+#[cfg(unix)]
+fn remove_path(root: &HeldTree, path: &str) -> std::io::Result<()> {
+    let (name, parents) = names_of(path)?;
+    let mut chain: Vec<HeldTree> = Vec::with_capacity(parents.len());
+    for parent in &parents {
+        match chain.last().unwrap_or(root).child(parent) {
+            Ok(folder) => chain.push(folder),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        }
+    }
+    let folder = chain.last().unwrap_or(root);
+    match folder.remove(name) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        removed => removed?,
+    }
+    let _ = folder.flush();
+    for parent in parents.iter().rev() {
+        chain.pop();
+        let folder = chain.last().unwrap_or(root);
+        if folder.remove_empty(parent).is_err() {
+            break;
+        }
+        let _ = folder.flush();
+    }
+    Ok(())
+}
+
 /// Creates the folders above `path`; a link, a file, or a differently cased folder in the way is
 /// an error (never followed, never written into under another spelling).
+#[cfg(not(unix))]
 fn ensure_parents(root: &Path, path: &str) -> std::io::Result<()> {
     let parts: Vec<&str> = path.split('/').collect();
     let mut at = root.to_path_buf();
@@ -559,16 +668,13 @@ fn ensure_parents(root: &Path, path: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(unix))]
 fn sync_dir(dir: &Path) {
-    #[cfg(unix)]
-    if let Ok(handle) = std::fs::File::open(dir) {
-        let _ = handle.sync_all();
-    }
-    #[cfg(not(unix))]
     let _ = dir;
 }
 
-fn write_atomic(root: &Path, path: &str, mode: u32, bytes: &[u8]) -> std::io::Result<()> {
+#[cfg(not(unix))]
+fn write_atomic(root: &Path, path: &str, _mode: u32, bytes: &[u8]) -> std::io::Result<()> {
     if !is_safe_rel_path(path) {
         return Err(std::io::Error::other(format!(
             "unsafe restore path: {path}"
@@ -586,21 +692,8 @@ fn write_atomic(root: &Path, path: &str, mode: u32, bytes: &[u8]) -> std::io::Re
         &uuid::Uuid::new_v4().simple().to_string()[..12]
     ));
     let written = (|| -> std::io::Result<()> {
-        #[cfg(unix)]
-        if mode == MODE_LINK {
-            use std::os::unix::ffi::OsStrExt;
-            std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(bytes), &temp)?;
-            return Ok(());
-        }
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(if mode == MODE_EXEC { 0o777 } else { 0o666 });
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
         let mut file = options.open(&temp)?;
         std::io::Write::write_all(&mut file, bytes)?;
         file.sync_all()
@@ -610,98 +703,6 @@ fn write_atomic(root: &Path, path: &str, mode: u32, bytes: &[u8]) -> std::io::Re
         return Err(err);
     }
     sync_dir(&parent);
-    Ok(())
-}
-
-#[cfg(unix)]
-fn remove_path(root: &Path, path: &str) -> std::io::Result<()> {
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-
-    if !is_safe_rel_path(path) {
-        return Err(std::io::Error::other(format!(
-            "unsafe restore path: {path}"
-        )));
-    }
-    let root_c = CString::new(root.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::other("root path contains NUL"))?;
-    // SAFETY: `root_c` is a valid NUL-terminated path; the returned fd is immediately owned.
-    let root_fd = unsafe {
-        libc::open(
-            root_c.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if root_fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `root_fd >= 0` is a freshly opened file descriptor owned exclusively here.
-    let root_fd = unsafe { OwnedFd::from_raw_fd(root_fd) };
-
-    let parts: Vec<&str> = path.split('/').collect();
-    let Some((leaf, parents)) = parts.split_last() else {
-        return Ok(());
-    };
-    // Walk parent directories component-by-component with O_NOFOLLOW so a concurrent symlink swap
-    // on any parent component cannot redirect unlinkat outside the worktree.
-    let mut chain: Vec<(OwnedFd, CString)> = Vec::with_capacity(parents.len());
-    for part in parents {
-        let name_c = CString::new(*part)
-            .map_err(|_| std::io::Error::other("path component contains NUL"))?;
-        let dir_fd = chain
-            .last()
-            .map_or(root_fd.as_raw_fd(), |(fd, _)| fd.as_raw_fd());
-        // SAFETY: `dir_fd` is a valid open directory fd and `name_c` is NUL-terminated.
-        let next = unsafe {
-            libc::openat(
-                dir_fd,
-                name_c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if next < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::NotFound {
-                return Ok(());
-            }
-            return Err(err);
-        }
-        // SAFETY: `next >= 0` is a freshly opened directory fd owned exclusively here.
-        chain.push((unsafe { OwnedFd::from_raw_fd(next) }, name_c));
-    }
-
-    let leaf_c =
-        CString::new(*leaf).map_err(|_| std::io::Error::other("leaf component contains NUL"))?;
-    let parent_fd = chain
-        .last()
-        .map_or(root_fd.as_raw_fd(), |(fd, _)| fd.as_raw_fd());
-    // SAFETY: `parent_fd` is a pinned directory fd and `leaf_c` is a single component name.
-    // `unlinkat(..., 0)` refuses to unlink a directory and never follows a leaf symlink.
-    let rc = unsafe { libc::unlinkat(parent_fd, leaf_c.as_ptr(), 0) };
-    if rc < 0 {
-        let err = std::io::Error::last_os_error();
-        if err.kind() == std::io::ErrorKind::NotFound {
-            return Ok(());
-        }
-        return Err(err);
-    }
-    // SAFETY: `parent_fd` is a valid open directory fd.
-    let _ = unsafe { libc::fsync(parent_fd) };
-
-    while let Some((dir_fd, name_c)) = chain.pop() {
-        drop(dir_fd);
-        let upper_fd = chain
-            .last()
-            .map_or(root_fd.as_raw_fd(), |(fd, _)| fd.as_raw_fd());
-        // SAFETY: `upper_fd` is a pinned parent directory fd and `name_c` is a single component.
-        let rc = unsafe { libc::unlinkat(upper_fd, name_c.as_ptr(), libc::AT_REMOVEDIR) };
-        if rc != 0 {
-            break;
-        }
-        // SAFETY: `upper_fd` is a valid open directory fd.
-        let _ = unsafe { libc::fsync(upper_fd) };
-    }
     Ok(())
 }
 
@@ -731,3 +732,7 @@ fn remove_path(root: &Path, path: &str) -> std::io::Result<()> {
     sync_dir(full.parent().unwrap_or(root));
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+#[path = "restore_apply_tests.rs"]
+mod tests;

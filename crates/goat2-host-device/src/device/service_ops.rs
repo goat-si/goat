@@ -343,7 +343,7 @@ impl DeviceService {
 
     async fn agent_may_see_android(&self, host: &str, serial: &str) -> Result<(), DeviceError> {
         use crate::physical_ios::PhysicalIosError;
-        let refused = match super::actions_android::apps_on_screen(serial).await {
+        let refused = match self.host.android_tools().apps_on_screen(serial).await {
             None => PhysicalIosError::ForegroundUnknown,
             Some(apps) if apps.iter().any(|app| self.phone_guards.denies(app)) => {
                 PhysicalIosError::BlockedBundle

@@ -4,6 +4,48 @@
   var EXCLUDED_TYPES = { checkbox: true, radio: true, button: true, submit: true, reset: true, image: true, range: true, color: true, file: true };
   var CARD_RE = /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4}){3}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{4,5}|[0-9]{13,19})(?![0-9]|-[0-9])/g;
   var ISSUER_RE = /^(?:4|5[1-5]|2[2-7]|3[47]|3[0689]|6[0-9]|9)/;
+  var tracker = globalThis.__goat2_sensitive_tracker__ || null;
+  if (tracker && typeof tracker.ensureDocument === "function") {
+    try { tracker.ensureDocument(document); } catch (_) {}
+  }
+  var nativeInputValueGet = (function () {
+    try {
+      var d = typeof HTMLInputElement !== "undefined" ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value") : null;
+      return d && typeof d.get === "function" ? d.get : null;
+    } catch (_) { return null; }
+  })();
+  var nativeTextareaValueGet = (function () {
+    try {
+      var d = typeof HTMLTextAreaElement !== "undefined" ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value") : null;
+      return d && typeof d.get === "function" ? d.get : null;
+    } catch (_) { return null; }
+  })();
+  var nativeGetAttr = typeof Element !== "undefined" && Element.prototype && typeof Element.prototype.getAttribute === "function"
+    ? Element.prototype.getAttribute
+    : null;
+  function safeAttr(el, name) {
+    try {
+      if (tracker && typeof tracker.readAttr === "function") return tracker.readAttr(el, name) || "";
+      if (nativeGetAttr) return nativeGetAttr.call(el, name) || "";
+      return el.getAttribute(name) || "";
+    } catch (_) { return ""; }
+  }
+  function safeVal(el, tag) {
+    try {
+      if (tracker && typeof tracker.readInputValue === "function" && (tag === "INPUT" || tag === "TEXTAREA")) {
+        return tracker.readInputValue(el);
+      }
+      if (tag === "INPUT" && nativeInputValueGet) {
+        var iv = nativeInputValueGet.call(el);
+        return typeof iv === "string" ? iv : "";
+      }
+      if (tag === "TEXTAREA" && nativeTextareaValueGet) {
+        var tv = nativeTextareaValueGet.call(el);
+        return typeof tv === "string" ? tv : "";
+      }
+      return (tag === "INPUT" || tag === "TEXTAREA") ? (typeof el.value === "string" ? el.value : "") : (el.textContent || "");
+    } catch (_) { return ""; }
+  }
   function passesLuhn(d) {
     if (d.length < 13 || d.length > 19) return false;
     var s = 0;
@@ -70,29 +112,34 @@
     if (!root) return;
     var els = root.querySelectorAll ? root.querySelectorAll('input, textarea, [contenteditable]:not([contenteditable="false"])') : [];
     for (var i = 0; i < els.length; i += 1) {
-      var el = els[i];
-      var tag = el.tagName ? el.tagName.toUpperCase() : "";
-      var type = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
-      if (tag === "INPUT" && EXCLUDED_TYPES[type]) continue;
-      var val = (tag === "INPUT" || tag === "TEXTAREA") ? (typeof el.value === "string" ? el.value : "") : (el.textContent || "");
-      if (!val) continue;
-      var style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
-      var ts = String(style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "").trim().toLowerCase();
-      var sensitive = type === "password" || (ts !== "" && ts !== "none");
-      if (!sensitive && val.length < 3) continue;
-      if (!sensitive) sensitive = SENSITIVE_AC.test(el.getAttribute("autocomplete") || "");
-      if (!sensitive) {
-        var hints = collectHints(el, root);
-        for (var h = 0; h < hints.length; h += 1) {
-          if (hints[h] && SENSITIVE_HINT.test(hints[h])) { sensitive = true; break; }
+      try {
+        var el = els[i];
+        var tag = el.tagName ? el.tagName.toUpperCase() : "";
+        var type = tag === "INPUT" ? (safeAttr(el, "type") || "text").toLowerCase() : "";
+        var tracked = tracker && typeof tracker.isTrackedSensitive === "function" ? Boolean(tracker.isTrackedSensitive(el)) : false;
+        if (!tracked && tag === "INPUT" && EXCLUDED_TYPES[type]) continue;
+        var val = safeVal(el, tag);
+        if (!val) continue;
+        var style = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+        var ts = String(style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "").trim().toLowerCase();
+        var sensitive = tracked || type === "password" || (ts !== "" && ts !== "none");
+        if (!sensitive && val.length < 3) continue;
+        if (!sensitive) sensitive = SENSITIVE_AC.test(safeAttr(el, "autocomplete"));
+        if (!sensitive) {
+          var hints = collectHints(el, root);
+          for (var h = 0; h < hints.length; h += 1) {
+            if (hints[h] && SENSITIVE_HINT.test(hints[h])) { sensitive = true; break; }
+          }
         }
-      }
-      if (!sensitive && hasLuhn(val)) sensitive = true;
-      if (sensitive && val.length > MAX_CHARS) { complete = false; continue; }
-      if (sensitive && !seen.has(val) && out.length >= MAX_VALUES) { complete = false; return; }
-      if (sensitive && !seen.has(val)) {
-        seen.add(val);
-        out.push(val);
+        if (!sensitive && hasLuhn(val)) sensitive = true;
+        if (sensitive && val.length > MAX_CHARS) { complete = false; continue; }
+        if (sensitive && !seen.has(val) && out.length >= MAX_VALUES) { complete = false; return; }
+        if (sensitive && !seen.has(val)) {
+          seen.add(val);
+          out.push(val);
+        }
+      } catch (_) {
+        complete = false;
       }
     }
     var hosts = root.querySelectorAll ? root.querySelectorAll("*") : [];

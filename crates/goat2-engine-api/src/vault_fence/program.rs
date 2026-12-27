@@ -112,17 +112,32 @@ fn of_system(fence: &dyn HostFence, name: &Path) -> Option<PathBuf> {
 /// The folders of this process's `PATH` in which agents can put nothing. For a program that looks others up itself and runs without
 /// the fence. None without an installed fence: leave its `PATH` as it is.
 pub fn unchangeable_path() -> Option<std::ffi::OsString> {
-    let fence = installed()?;
+    std::env::join_paths(unchangeable_folders(&*installed()?)).ok()
+}
+
+/// The folders of [unchangeable_path]. Reads the file system.
+pub(super) fn unchangeable_folders(fence: &dyn super::HostFence) -> Vec<PathBuf> {
     let own = std::env::var_os("PATH").unwrap_or_default();
     // A name that nobody has, because a program that is there already can be protected by itself.
     let is_closed = |folder: &PathBuf| {
         folder.is_absolute() && !fence.agent_writable(&folder.join("goat2-not-there"))
     };
     let folders = crate::path_env::split_paths(&own).filter(is_closed);
-    let folders: Vec<_> = folders
+    folders
         .chain(SYSTEM_FOLDERS.iter().map(PathBuf::from))
-        .collect();
-    std::env::join_paths(folders).ok()
+        .collect()
+}
+
+/// `path` with the folders `first` before all others. An agent session without the fence needs the person's own tools, which lie where
+/// agents can write. This way none of those stands in for a program that the system or an administrator installed.
+pub(super) fn with_folders_first(first: &[PathBuf], path: &OsStr) -> Option<std::ffi::OsString> {
+    let mut all = first.to_vec();
+    for folder in crate::path_env::split_paths(path) {
+        if folder.is_absolute() && !all.contains(&folder) {
+            all.push(folder);
+        }
+    }
+    std::env::join_paths(all).ok()
 }
 
 /// A program and how to start it.

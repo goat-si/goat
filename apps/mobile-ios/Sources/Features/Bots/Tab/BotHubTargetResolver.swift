@@ -58,22 +58,21 @@ public enum BotHubCreationTarget: Sendable, Equatable, Hashable {
     }
 
     public func blockNotice(locale: Locale = GoatL10n.activeLocale) -> String? {
-        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
         switch self {
         case .standalone, .direct:
             return nil
         case .waiting:
-            return ko ? "기본 기기를 찾는 중…" : "Finding your default machine…"
+            return GoatL10n.sourceText("Finding your default machine…", locale: locale)
         case .offline(let name):
             let host = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = host.isEmpty ? (ko ? "허브 컴퓨터" : "Hub computer") : host
-            return ko ? "\(label)이(가) 오프라인입니다." : "\(label) is offline."
+            let label = host.isEmpty ? GoatL10n.sourceText("Hub computer", locale: locale) : host
+            return GoatL10n.sourceText("\(label) is offline.", locale: locale)
         case .unpaired(let name):
             let host = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = host.isEmpty ? (ko ? "이 컴퓨터" : "this computer") : host
-            return ko
-                ? "\(label)의 봇은 컴퓨터에서 만들거나 이 기기와 페어링해야 합니다."
-                : "Bots on \(label) are created from a computer, or pair this phone with it."
+            if host.isEmpty {
+                return GoatL10n.sourceText("Bots on this computer are created from a computer, or pair this phone with it.", locale: locale)
+            }
+            return GoatL10n.sourceText("Bots on \(host) are created from a computer, or pair this phone with it.", locale: locale)
         }
     }
 }

@@ -16,19 +16,27 @@ public struct WatchApprovalTokenIssuer: Sendable {
         var next: [String: LocalApprovalAction] = [:]
         var ordered: [LocalApprovalAction] = []
         for ref in approvals.prefix(Self.maxApprovals) {
+            // P0-2: Refuse blind, truncated, or biometric-required Watch approvals.
+            guard WatchApprovalSecurityPolicy.isEligibleForToken(ref),
+                  let shownText = ref.shownText?.trimmingCharacters(in: .whitespacesAndNewlines)
+            else { continue }
             let key = ref.environmentID + "\u{0}" + ref.requestID
             if next[key] != nil {
                 continue
             }
+            let hash = WatchApprovalSecurityPolicy.shownTextHash(shownText)
             let action: LocalApprovalAction
-            if let kept = issued[key], kept.threadID == ref.threadID {
+            // Rotate token whenever thread OR canonical shown text changes.
+            if let kept = issued[key], kept.threadID == ref.threadID, kept.shownTextHash == hash {
                 action = kept
             } else {
                 action = LocalApprovalAction(
                     environmentID: ref.environmentID,
                     threadID: ref.threadID,
                     requestID: ref.requestID,
-                    actionToken: newToken()
+                    actionToken: newToken(),
+                    shownText: shownText,
+                    shownTextHash: hash
                 )
             }
             next[key] = action
@@ -40,6 +48,18 @@ public struct WatchApprovalTokenIssuer: Sendable {
     }
 
     public func action(matching reply: WatchApprovalReply) -> LocalApprovalRef? {
+        guard let action = matchedAction(for: reply) else { return nil }
+        return LocalApprovalRef(
+            environmentID: action.environmentID,
+            threadID: action.threadID,
+            requestID: action.requestID,
+            shownText: action.shownText,
+            requiresBiometricApproval: false,
+            isTruncated: false
+        )
+    }
+
+    public func matchedAction(for reply: WatchApprovalReply) -> LocalApprovalAction? {
         guard let action = byToken[reply.actionToken],
               action.requestID == reply.approvalID,
               action.environmentID == reply.environmentID,
@@ -47,11 +67,12 @@ public struct WatchApprovalTokenIssuer: Sendable {
         else {
             return nil
         }
-        return LocalApprovalRef(
-            environmentID: action.environmentID,
-            threadID: action.threadID,
-            requestID: action.requestID
-        )
+        if reply.decision == .approve {
+            guard let hash = reply.shownTextHash, !hash.isEmpty, hash == action.shownTextHash else {
+                return nil
+            }
+        }
+        return action
     }
 }
 
@@ -78,6 +99,7 @@ public struct WatchApprovalReply: Equatable, Hashable, Sendable {
     public var threadID: String
     public var nonce: String
     public var issuedAtMs: Int64
+    public var shownTextHash: String?
 
     public init(
         approvalID: String,
@@ -87,6 +109,7 @@ public struct WatchApprovalReply: Equatable, Hashable, Sendable {
         threadID: String,
         nonce: String,
         issuedAtMs: Int64,
+        shownTextHash: String? = nil,
         v: Int = 1
     ) {
         self.v = v
@@ -97,6 +120,7 @@ public struct WatchApprovalReply: Equatable, Hashable, Sendable {
         self.threadID = threadID
         self.nonce = nonce
         self.issuedAtMs = issuedAtMs
+        self.shownTextHash = shownTextHash
     }
 
     public static func decode(_ raw: Any?) -> WatchApprovalReply? {
@@ -115,6 +139,7 @@ public struct WatchApprovalReply: Equatable, Hashable, Sendable {
         else {
             return nil
         }
+        let shownTextHash = field(record["shownTextHash"])
         return WatchApprovalReply(
             approvalID: approvalID,
             actionToken: actionToken,
@@ -122,7 +147,8 @@ public struct WatchApprovalReply: Equatable, Hashable, Sendable {
             environmentID: environmentID,
             threadID: threadID,
             nonce: nonce,
-            issuedAtMs: issuedAtMs
+            issuedAtMs: issuedAtMs,
+            shownTextHash: shownTextHash
         )
     }
 
@@ -205,6 +231,8 @@ public actor WatchApprovalReplyHandler {
     private let onApprovalDecision: @Sendable (WatchApprovalReply) async throws -> Void
     private var appliedOrder: [String] = []
     private var appliedSet: Set<String> = []
+    private var appliedNonceOrder: [String] = []
+    private var appliedNonces: Set<String> = []
     private var inflight: [String: InflightBox] = [:]
 
     public init(
@@ -223,6 +251,12 @@ public actor WatchApprovalReplyHandler {
         guard let reply = WatchApprovalReply.decode(incoming.payload) else {
             return .rejectedInvalid(reason: "malformed_watch_approval_reply")
         }
+        if let securityRejection = WatchApprovalSecurityPolicy.validateTransportAndBinding(
+            reply: reply,
+            transport: incoming.transport
+        ) {
+            return securityRejection
+        }
         let current = await now()
         if reply.issuedAtMs > current {
             if reply.issuedAtMs - current > 60_000 {
@@ -231,7 +265,7 @@ public actor WatchApprovalReplyHandler {
         } else if current - reply.issuedAtMs > maxTokenAgeMs {
             return .rejectedExpired(approvalID: reply.approvalID)
         }
-        if appliedSet.contains(reply.actionToken) {
+        if appliedSet.contains(reply.actionToken) || appliedNonces.contains(reply.nonce) {
             return .duplicate(approvalID: reply.approvalID)
         }
         if let existing = inflight[reply.actionToken] {
@@ -247,7 +281,7 @@ public actor WatchApprovalReplyHandler {
         inflight[reply.actionToken] = nil
         switch outcome {
         case .applied, .closed:
-            remember(reply.actionToken)
+            remember(token: reply.actionToken, nonce: reply.nonce)
         case .duplicate, .rejectedInvalid, .rejectedExpired, .failed:
             break
         }
@@ -265,19 +299,29 @@ public actor WatchApprovalReplyHandler {
             return .applied(approvalID: reply.approvalID, decision: reply.decision)
         } catch is WatchApprovalClosedError {
             return .closed(approvalID: reply.approvalID)
+        } catch is WatchApprovalLockedError {
+            return .failed(approvalID: reply.approvalID, message: "iphone_locked")
+        } catch let authErr as WatchApprovalAuthRequiredError {
+            return .rejectedInvalid(reason: authErr.reason)
         } catch {
             let message = error.localizedDescription
             return .failed(approvalID: reply.approvalID, message: message.isEmpty ? String(describing: error) : message)
         }
     }
 
-    private func remember(_ token: String) {
-        guard appliedSet.insert(token).inserted else { return }
-        appliedOrder.append(token)
+    private func remember(token: String, nonce: String) {
         let limit = max(16, maxTrackedTokens)
-        while appliedOrder.count > limit {
-            let oldest = appliedOrder.removeFirst()
-            appliedSet.remove(oldest)
+        if appliedSet.insert(token).inserted {
+            appliedOrder.append(token)
+            while appliedOrder.count > limit {
+                appliedSet.remove(appliedOrder.removeFirst())
+            }
+        }
+        if appliedNonces.insert(nonce).inserted {
+            appliedNonceOrder.append(nonce)
+            while appliedNonceOrder.count > limit {
+                appliedNonces.remove(appliedNonceOrder.removeFirst())
+            }
         }
     }
 }

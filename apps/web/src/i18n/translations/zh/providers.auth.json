@@ -53,6 +53,6 @@
   "providers.auth.terminalPlaceholder": "输入内容，然后发送",
   "providers.auth.tryAgain": "重试",
   "providers.auth.tryAlternative": "或尝试其他登录方式",
-  "providers.auth.usesOwn": "使用其自带的登录",
-  "providers.auth.usesPi": "使用你的 Pi 登录"
+  "providers.auth.usesOmo": "使用你的 OmO 登录",
+  "providers.auth.usesOwn": "使用其自带的登录"
 }

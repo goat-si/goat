@@ -162,3 +162,84 @@ fn sealed_push_ledger_clears_and_ages() {
     assert!(ledger.cleared.contains_key("env:env_1/thr:t299"));
     assert!(!ledger.cleared.contains_key("env:env_1/thr:t0"));
 }
+
+#[test]
+fn p2_9c_sealed_push_rejects_oversized_inputs_before_decode_or_decrypt() {
+    use goat2_contracts::sealed_push::{MAX_SEALED_PUSH_CT_CHARS, MAX_SEALED_PUSH_SEQ};
+
+    let f = fixture();
+    let good = &f["vectors"][0];
+    let seal_key = key(good);
+    let good_env = envelope(good);
+
+    // 1. PushSealKey::new rejects wrong-length / oversized root_b64 and oversized identifiers pre-decode.
+    assert!(PushSealKey::new("acct", "dev", "env", 1, &"A".repeat(1024 * 1024)).is_none());
+    assert!(PushSealKey::new(&"a".repeat(300), "dev", "env", 1, &root_b64(good)).is_none());
+    assert!(PushSealKey::new("acct", &"d".repeat(300), "env", 1, &root_b64(good)).is_none());
+    assert!(PushSealKey::new("acct", "dev", &"e".repeat(300), 1, &root_b64(good)).is_none());
+    assert!(PushSealKey::new("", "dev", "env", 1, &root_b64(good)).is_none());
+
+    // 2. Oversized ct is rejected as OpenError::Envelope before base64 decode / decrypt.
+    let mut oversized_ct = good_env.clone();
+    oversized_ct.ct = "A".repeat(MAX_SEALED_PUSH_CT_CHARS + 1);
+    assert_eq!(
+        seal_key.open_bytes(&oversized_ct).unwrap_err(),
+        OpenError::Envelope
+    );
+    let mut huge_ct = good_env.clone();
+    huge_ct.ct = "A".repeat(1024 * 1024);
+    assert_eq!(seal_key.open(&huge_ct).unwrap_err(), OpenError::Envelope);
+
+    // 3. Undersized ct (too short to contain >0 plaintext + 16-byte tag) rejected pre-decode.
+    let mut short_ct = good_env.clone();
+    short_ct.ct = "AAAAAAAAAAAAAAAAAAAAAA".into(); // 22 chars = 16 bytes (tag only, 0 plaintext)
+    assert_eq!(
+        seal_key.open_bytes(&short_ct).unwrap_err(),
+        OpenError::Envelope
+    );
+
+    // 4. Oversized or non-hex collapse_token rejected as OpenError::Envelope BEFORE HKDF/AAD/AEAD
+    //    (previously reached AEAD and returned OpenError::Authentication after allocating huge AAD).
+    let mut oversized_collapse = good_env.clone();
+    oversized_collapse.collapse_token = std::iter::repeat_n('a', 1024).collect();
+    assert_eq!(
+        seal_key.open_bytes(&oversized_collapse).unwrap_err(),
+        OpenError::Envelope
+    );
+    let mut bad_hex_collapse = good_env.clone();
+    bad_hex_collapse.collapse_token = std::iter::repeat_n('Z', 32).collect();
+    assert_eq!(
+        seal_key.open_bytes(&bad_hex_collapse).unwrap_err(),
+        OpenError::Envelope
+    );
+
+    // 5. Out-of-range seq (0 or > MAX_SEALED_PUSH_SEQ) rejected as OpenError::Envelope pre-decrypt.
+    let mut zero_seq = good_env.clone();
+    zero_seq.seq = 0;
+    assert_eq!(
+        seal_key.open_bytes(&zero_seq).unwrap_err(),
+        OpenError::Envelope
+    );
+    let mut huge_seq = good_env.clone();
+    huge_seq.seq = MAX_SEALED_PUSH_SEQ + 1;
+    assert_eq!(
+        seal_key.open_bytes(&huge_seq).unwrap_err(),
+        OpenError::Envelope
+    );
+
+    // 6. Oversized device_id rejected as OpenError::Envelope pre-decode.
+    let mut oversized_dev = good_env.clone();
+    oversized_dev.device_id = "d".repeat(300);
+    assert_eq!(
+        seal_key.open_bytes(&oversized_dev).unwrap_err(),
+        OpenError::Envelope
+    );
+
+    // 7. Oversized kid rejected as OpenError::Key immediately.
+    let mut oversized_kid = good_env;
+    oversized_kid.kid = "K".repeat(1024);
+    assert_eq!(
+        seal_key.open_bytes(&oversized_kid).unwrap_err(),
+        OpenError::Key
+    );
+}

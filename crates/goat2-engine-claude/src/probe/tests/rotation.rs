@@ -129,3 +129,77 @@ async fn control_timeout_keeps_rotation_exclusive() {
 async fn cancelled_control_keeps_rotation_exclusive() {
     rotation(true, true).await;
 }
+
+#[tokio::test]
+async fn hung_control_child_releases_rotation_lock_after_drain_timeout() {
+    let home = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(home.path().join("ready")).unwrap();
+    let options = LaunchOptions {
+        binary: home.path().join("claude"),
+        env: vec![
+            (
+                "CLAUDE_CONFIG_DIR".into(),
+                home.path().display().to_string(),
+            ),
+            ("HOME".into(), home.path().display().to_string()),
+            ("CLAUDE_CODE_USE_BEDROCK".into(), String::new()),
+            ("CLAUDE_CODE_USE_VERTEX".into(), String::new()),
+            ("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()),
+        ],
+        ..Default::default()
+    };
+    install_fake_cli(
+        &options.binary,
+        r#"#!/usr/bin/env python3
+import os, socket, sys
+from pathlib import Path
+if sys.argv[1:] == ["--version"]:
+    print("2.1.348 (Claude Code)")
+    sys.exit()
+home = Path(os.environ["CLAUDE_CONFIG_DIR"])
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(30)
+    s.connect(str(home / "ready"))
+    # Ignore stdin EOF and hang until terminated by drain timeout.
+    s.recv(1)
+"#,
+    );
+
+    let first = options.clone();
+    let task = tokio::spawn(async move {
+        let result = probe_control_initialize_and_usage(&first, true, PROBE_TIMEOUT, None).await;
+        assert!(result.init.is_none());
+        assert!(matches!(result.usage, Some(Err(UsageProbeError::TimedOut))));
+    });
+
+    // Wait for child to prove startup via Unix socket before advancing virtual time.
+    let (mut signal, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+
+    tokio::time::pause();
+    tokio::time::advance(PROBE_TIMEOUT + Duration::from_secs(1)).await;
+    task.await.unwrap();
+    // Yield so the spawned drain task starts and arms its drain timeout.
+    tokio::task::yield_now().await;
+    tokio::time::advance(control::CONTROL_DRAIN_TIMEOUT + Duration::from_secs(1)).await;
+    tokio::time::resume();
+
+    // Rotation lock must now be released and the hung child terminated (socket EOF).
+    let permit = crate::probe::rotation::acquire(
+        &options,
+        tokio::time::Instant::now() + Duration::from_secs(3),
+    )
+    .await;
+    assert!(
+        permit.is_some(),
+        "rotation lock must be released after bounded drain timeout"
+    );
+    drop(permit);
+
+    let eof = tokio::time::timeout(Duration::from_secs(3), signal.read_u8())
+        .await
+        .expect("hung child socket must close after cleanup");
+    assert!(eof.is_err(), "hung child must be terminated (EOF)");
+}

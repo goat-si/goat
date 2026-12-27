@@ -1,10 +1,93 @@
 import Foundation
 
-/// Feature-local EN/KO localization for `Features/Git/**` (S2-P1-14), reusing existing `GoatL10nKey`
-/// entries where available and providing canonical Korean copy aligned with RN `ko.json` & Android `values-ko`.
+/// Feature-local localization for `Features/Git/**`.
 public enum GitL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
+    }
+
+    private static func pickFixedKorean(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        if GoatL10n.isKoreanLocale(locale) { return ko }
+        return GoatL10n.sourceText(en, ko: ko, locale: locale)
+    }
+
+    static func displayedMessage(_ message: String, locale: Locale) -> String {
+        switch message {
+        case "Enter a valid pull request URL or number.": return GoatL10n.sourceText("Enter a valid pull request URL or number.", locale: locale)
+        case "Specify owner/repo#number or a full pull request URL.": return GoatL10n.sourceText("Specify owner/repo#number or a full pull request URL.", locale: locale)
+        case "Select at least one file to stage.": return GoatL10n.sourceText("Select at least one file to stage.", locale: locale)
+        case "Commit message cannot be empty.": return GoatL10n.sourceText("Commit message cannot be empty.", locale: locale)
+        case "Commit message exceeds length limit.": return GoatL10n.sourceText("Commit message exceeds length limit.", locale: locale)
+        case "No staged files to commit.": return GoatL10n.sourceText("No staged files to commit.", locale: locale)
+        case "Invalid worktree path.": return GoatL10n.sourceText("Invalid worktree path.", locale: locale)
+        case "No files selected to discard.": return GoatL10n.sourceText("No files selected to discard.", locale: locale)
+        case "No paths selected to discard.": return GoatL10n.sourceText("No paths selected to discard.", locale: locale)
+        case "Confirmation required.": return GoatL10n.sourceText("Confirmation required.", locale: locale)
+        case "Invalid or expired confirmation token.": return GoatL10n.sourceText("Invalid or expired confirmation token.", locale: locale)
+        case "Linking pull requests is only available from GOAT on desktop or web.": return GoatL10n.sourceText("Linking pull requests is only available from GOAT on desktop or web.", locale: locale)
+        case "Unlinking pull requests is only available from GOAT on desktop or web.": return GoatL10n.sourceText("Unlinking pull requests is only available from GOAT on desktop or web.", locale: locale)
+        default: return displayedRefusal(message, locale: locale) ?? message
+        }
+    }
+
+    /// Refusals of the local Git checks that name a branch or path, and those of the Rust store, which arrive as
+    /// "GoatClientCore.FfiParityStoreError.Conflict(reason: ...)". Nil in English and for any other text.
+    private static func displayedRefusal(_ message: String, locale: Locale) -> String? {
+        guard GoatSupportedLocale.resolve(from: locale) != .en else { return nil }
+        let quoted = message.split(separator: "`", omittingEmptySubsequences: false).dropFirst().first.map(String.init)
+        if let quoted {
+            switch message {
+            case "Branch `\(quoted)` already exists.": return GoatL10n.sourceText("Branch `\(quoted)` already exists.", locale: locale)
+            case "Invalid git branch name `\(quoted)`.": return GoatL10n.sourceText("Invalid git branch name `\(quoted)`.", locale: locale)
+            case "Invalid repository-relative path `\(quoted)`.": return GoatL10n.sourceText("Invalid repository-relative path `\(quoted)`.", locale: locale)
+            case "Path `\(quoted)` is not in the working tree.": return GoatL10n.sourceText("Path `\(quoted)` is not in the working tree.", locale: locale)
+            default: break
+            }
+        }
+        guard message.contains("FfiParityStoreError."), let start = message.range(of: #"reason: ""#) else { return nil }
+        let reason = message[start.upperBound...]
+        if let quoted, reason.hasPrefix("branch `") { return GoatL10n.sourceText("Branch `\(quoted)` already exists.", locale: locale) }
+        if let quoted, reason.hasPrefix("invalid repository path `") {
+            return GoatL10n.sourceText("Invalid repository-relative path `\(quoted)`.", locale: locale)
+        }
+        if reason.hasPrefix("invalid git branch name") { return GoatL10n.sourceText("The branch name is not valid.", locale: locale) }
+        if reason.hasPrefix("invalid worktree path") { return GoatL10n.sourceText("Invalid worktree path.", locale: locale) }
+        if reason.hasPrefix("git commit message cannot be empty") { return GoatL10n.sourceText("Commit message cannot be empty.", locale: locale) }
+        if reason.hasPrefix("git commit message exceeds limit") { return GoatL10n.sourceText("Commit message exceeds length limit.", locale: locale) }
+        if reason.hasPrefix("git commit rejected: no staged files") { return GoatL10n.sourceText("No staged files to commit.", locale: locale) }
+        if reason.hasPrefix("git write rejected: working tree has unresolved conflicts") {
+            return GoatL10n.sourceText("The working tree has unresolved conflicts.", locale: locale)
+        }
+        return nil
+    }
+
+    /// The title of a running or finished Git action. This app's client and the computer (goat2-host-forge) make these in English.
+    static func displayedNotice(_ title: String, locale: Locale) -> String {
+        switch title {
+        case "Committed changes": return GoatL10n.sourceText("Committed changes", locale: locale)
+        case "Pushed branch": return GoatL10n.sourceText("Pushed branch", locale: locale)
+        case "Created pull request": return GoatL10n.sourceText("Created pull request", locale: locale)
+        case "Updated pull request": return GoatL10n.sourceText("Updated pull request", locale: locale)
+        case "Committed and pushed": return GoatL10n.sourceText("Committed and pushed", locale: locale)
+        case "Committed, pushed, and opened PR": return GoatL10n.sourceText("Committed, pushed, and opened PR", locale: locale)
+        case "Committed, pushed, and updated PR": return GoatL10n.sourceText("Committed, pushed, and updated PR", locale: locale)
+        case "Pulled latest changes": return GoatL10n.sourceText("Pulled latest changes", locale: locale)
+        case "Preparing feature branch...": return GoatL10n.sourceText("Preparing feature branch...", locale: locale)
+        case "Generating commit message...": return GoatL10n.sourceText("Generating commit message...", locale: locale)
+        case "Committing...": return GoatL10n.sourceText("Committing...", locale: locale)
+        case "Pushing...": return GoatL10n.sourceText("Pushing...", locale: locale)
+        case "Preparing PR...": return GoatL10n.sourceText("Preparing PR...", locale: locale)
+        case "Generating PR content...": return GoatL10n.sourceText("Generating PR content...", locale: locale)
+        case "Creating pull request...": return GoatL10n.sourceText("Creating pull request...", locale: locale)
+        case "Starting…": return GoatL10n.sourceText("Starting…", locale: locale)
+        case "Working…": return GoatL10n.sourceText("Working…", locale: locale)
+        // The computer names the first phase before the phase itself has a label.
+        case "Branch": return GoatL10n.sourceText("Branch", locale: locale)
+        case "Commit": return GoatL10n.sourceText("Commit", locale: locale)
+        case "Push": return GoatL10n.sourceText("Push", locale: locale)
+        case "Pr": return GoatL10n.sourceText("Pr", locale: locale)
+        default: return title
+        }
     }
 
     // MARK: - Common & Headers
@@ -194,11 +277,11 @@ public enum GitL10n {
     }
 
     public static func linkChangeRequest(singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Link \(singular)", ko: "PR 연결", locale: locale)
+        pickFixedKorean("Link \(singular)", ko: "PR 연결", locale: locale)
     }
 
     public static func linkChangeRequestDescription(singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
+        pickFixedKorean(
             "Attach a \(singular) by URL or number",
             ko: "URL 또는 번호로 PR을 연결해요",
             locale: locale
@@ -206,7 +289,7 @@ public enum GitL10n {
     }
 
     public static func linkPromptMessage(singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
+        pickFixedKorean(
             "Paste a \(singular) URL, or enter 123 / #123 for this thread's repository.",
             ko: "PR URL을 붙여넣거나 이 스레드 저장소의 번호(123 또는 #123)를 입력하세요.",
             locale: locale
@@ -218,7 +301,7 @@ public enum GitL10n {
     }
 
     public static func linkedChangeRequests(plural: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Linked \(plural)", ko: "연결된 PR", locale: locale)
+        pickFixedKorean("Linked \(plural)", ko: "연결된 PR", locale: locale)
     }
 
     public static func copyLink(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -248,7 +331,7 @@ public enum GitL10n {
     // MARK: - Commit Sheet
 
     public static func commitChanges(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Commit changes", ko: "변경 사항 커밋", locale: locale)
+        GoatL10n.sourceTextInContext("git-action", "Commit changes", locale: locale)
     }
 
     public static func cancelCommit(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -400,31 +483,28 @@ public enum GitL10n {
     }
 
     public static func cleanStatus(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Clean", ko: "깨끗함", locale: locale)
+        GoatL10n.sourceTextInContext("git-status", "Clean", locale: locale)
     }
 
     public static func filesChanged(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
-            "\(count) file\(count == 1 ? "" : "s") changed",
-            ko: "파일 \(count)개 변경됨",
-            locale: locale
-        )
+        if count == 1 {
+            return pick("\(count) file changed", ko: "파일 \(count)개 변경됨", locale: locale)
+        }
+        return GoatL10n.sourceTextInContext("git-status", "\(count) files changed", locale: locale)
     }
 
     public static func commitsAhead(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
-            "\(count) commit\(count == 1 ? "" : "s") ahead",
-            ko: "커밋 \(count)개 앞섬",
-            locale: locale
-        )
+        if count == 1 {
+            return pick("\(count) commit ahead", ko: "커밋 \(count)개 앞섬", locale: locale)
+        }
+        return pick("\(count) commits ahead", ko: "커밋 \(count)개 앞섬", locale: locale)
     }
 
     public static func commitsBehindUpstream(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
-            "\(count) commit\(count == 1 ? "" : "s") behind upstream",
-            ko: "업스트림보다 커밋 \(count)개 뒤처짐",
-            locale: locale
-        )
+        if count == 1 {
+            return pick("\(count) commit behind upstream", ko: "업스트림보다 커밋 \(count)개 뒤처짐", locale: locale)
+        }
+        return pick("\(count) commits behind upstream", ko: "업스트림보다 커밋 \(count)개 뒤처짐", locale: locale)
     }
 
     public static func aheadCount(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
@@ -474,7 +554,7 @@ public enum GitL10n {
     }
 
     public static func linkFieldPlaceholder(singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("\(singular.capitalized) URL or #42", ko: "PR URL 또는 #42", locale: locale)
+        pickFixedKorean("\(singular.capitalized) URL or #42", ko: "PR URL 또는 #42", locale: locale)
     }
 
     public static func actionInProgress(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -527,20 +607,20 @@ public enum GitL10n {
         case "an MR": GoatL10n.sourceText("Detached HEAD: checkout a branch before creating an MR.", locale: locale)
         case "a change request":
             GoatL10n.sourceText("Detached HEAD: checkout a branch before creating a change request.", locale: locale)
-        default: "Detached HEAD: checkout a branch before creating \(shortLabelWithArticle)."
+        default: GoatL10n.sourceText("Detached HEAD: checkout a branch before creating \(shortLabelWithArticle).", locale: locale)
         }
     }
 
     public static func addOriginBeforePR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(#"Add an "origin" remote before creating \#(shortLabelWithArticle)."#, ko: #"PR을 만들려면 먼저 "origin" 원격 저장소를 추가하세요."#, locale: locale)
+        pickFixedKorean(#"Add an "origin" remote before creating \#(shortLabelWithArticle)."#, ko: #"PR을 만들려면 먼저 "origin" 원격 저장소를 추가하세요."#, locale: locale)
     }
 
     public static func noLocalCommitsForPR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("No local commits to include in \(shortLabelWithArticle).", ko: "PR에 포함할 로컬 커밋이 없어요.", locale: locale)
+        pickFixedKorean("No local commits to include in \(shortLabelWithArticle).", ko: "PR에 포함할 로컬 커밋이 없어요.", locale: locale)
     }
 
     public static func behindBeforePR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Branch is behind upstream. Pull/rebase before creating \(shortLabelWithArticle).", ko: "브랜치가 업스트림보다 뒤처져 있어요. PR 생성 전에 pull/rebase하세요.", locale: locale)
+        pickFixedKorean("Branch is behind upstream. Pull/rebase before creating \(shortLabelWithArticle).", ko: "브랜치가 업스트림보다 뒤처져 있어요. PR 생성 전에 pull/rebase하세요.", locale: locale)
     }
 
     public static func createPRUnavailable(_ shortLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
@@ -574,7 +654,7 @@ public enum GitL10n {
     }
 
     public static func createAndCheckoutBeforePushOrPR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
+        pickFixedKorean(
             "Create and checkout a branch before pushing or opening \(shortLabelWithArticle).",
             ko: "푸시하거나 PR을 열기 전에 브랜치를 만들고 체크아웃하세요.",
             locale: locale
@@ -582,7 +662,7 @@ public enum GitL10n {
     }
 
     public static func addOriginBeforePushOrPR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
+        pickFixedKorean(
             #"Add an "origin" remote before pushing or creating \#(shortLabelWithArticle)."#,
             ko: #"푸시하거나 PR을 만들기 전에 "origin" 원격 저장소를 추가하세요."#,
             locale: locale
@@ -606,7 +686,7 @@ public enum GitL10n {
     }
 
     public static func noOpenPRMessage(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("This branch does not have an open \(singular).", ko: "이 브랜치에는 열린 PR이 없어요.", locale: locale)
+        pickFixedKorean("This branch does not have an open \(singular).", ko: "이 브랜치에는 열린 PR이 없어요.", locale: locale)
     }
 
     public static func unableToOpenPRTitle(_ shortLabel: String, locale: Locale = GoatL10n.activeLocale) -> String {
@@ -614,19 +694,19 @@ public enum GitL10n {
     }
 
     public static func unableToOpenPRMessage(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("The \(singular) could not be opened.", ko: "PR을 열 수 없었어요.", locale: locale)
+        pickFixedKorean("The \(singular) could not be opened.", ko: "PR을 열 수 없었어요.", locale: locale)
     }
 
     public static func couldNotLinkPRTitle(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Couldn't link this \(singular)", ko: "PR을 연결할 수 없었어요", locale: locale)
+        pickFixedKorean("Couldn't link this \(singular)", ko: "PR을 연결할 수 없었어요", locale: locale)
     }
 
     public static func couldNotLinkPRHint(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Use a \(singular) URL, 123, or #123.", ko: "PR URL이나 123, #123 형식으로 입력하세요.", locale: locale)
+        pickFixedKorean("Use a \(singular) URL, 123, or #123.", ko: "PR URL이나 123, #123 형식으로 입력하세요.", locale: locale)
     }
 
     public static func couldNotUnlinkPRTitle(_ singular: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Couldn't unlink this \(singular)", ko: "PR 연결을 해제할 수 없었어요", locale: locale)
+        pickFixedKorean("Couldn't unlink this \(singular)", ko: "PR 연결을 해제할 수 없었어요", locale: locale)
     }
 
     public static func couldNotUpdateWatchTitle(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -656,61 +736,36 @@ public enum GitL10n {
         locale: Locale = GoatL10n.activeLocale
     ) -> ThreadGitDefaultBranchConfirmCopy {
         let includesCommit = action == .commitPush || action == .commitPushPR
-        if GoatL10n.isKoreanLocale(locale) {
-            let suffix = #"("\#(branchName)" 브랜치). 이 브랜치에서 계속하거나 새 기능 브랜치를 만들어 같은 작업을 실행할 수 있어요."#
-            if action == .push || action == .commitPush {
-                if includesCommit {
-                    return ThreadGitDefaultBranchConfirmCopy(
-                        title: "기본 브랜치에 커밋하고 푸시할까요?",
-                        description: "변경 사항을 커밋하고 푸시해요 \(suffix)",
-                        continueLabel: "\(branchName)에 커밋 및 푸시"
-                    )
-                }
-                return ThreadGitDefaultBranchConfirmCopy(
-                    title: "기본 브랜치에 푸시할까요?",
-                    description: "로컬 커밋을 푸시해요 \(suffix)",
-                    continueLabel: "\(branchName)에 푸시"
-                )
-            }
-            if includesCommit {
-                return ThreadGitDefaultBranchConfirmCopy(
-                    title: "기본 브랜치에서 커밋, 푸시 및 \(terminology.shortLabel)을(를) 만들까요?",
-                    description: "변경 사항을 커밋·푸시하고 \(terminology.shortLabel)을(를) 만들어요 \(suffix)",
-                    continueLabel: "커밋, 푸시 및 \(terminology.shortLabel) 만들기"
-                )
-            }
-            return ThreadGitDefaultBranchConfirmCopy(
-                title: "기본 브랜치에서 푸시하고 \(terminology.shortLabel)을(를) 만들까요?",
-                description: "로컬 커밋을 푸시하고 \(terminology.shortLabel)을(를) 만들어요 \(suffix)",
-                continueLabel: "푸시 및 \(terminology.shortLabel) 만들기"
-            )
-        }
-        let suffix = #" on "\#(branchName)". You can continue on this branch or create a feature branch and run the same action there."#
+        let suffix = pick(
+            #" on "\#(branchName)". You can continue on this branch or create a feature branch and run the same action there."#,
+            ko: #" ("\#(branchName)" 브랜치). 이 브랜치에서 계속하거나 새 기능 브랜치를 만들어 같은 작업을 실행할 수 있어요."#,
+            locale: locale
+        )
         if action == .push || action == .commitPush {
             if includesCommit {
                 return ThreadGitDefaultBranchConfirmCopy(
-                    title: "Commit & push to default branch?",
-                    description: "This action will commit and push changes\(suffix)",
-                    continueLabel: "Commit & push to \(branchName)"
+                    title: pick("Commit & push to default branch?", ko: "기본 브랜치에 커밋하고 푸시할까요?", locale: locale),
+                    description: pick("This action will commit and push changes\(suffix)", ko: "변경 사항을 커밋하고 푸시해요\(suffix)", locale: locale),
+                    continueLabel: pick("Commit & push to \(branchName)", ko: "\(branchName)에 커밋 및 푸시", locale: locale)
                 )
             }
             return ThreadGitDefaultBranchConfirmCopy(
-                title: "Push to default branch?",
-                description: "This action will push local commits\(suffix)",
-                continueLabel: "Push to \(branchName)"
+                title: pick("Push to default branch?", ko: "기본 브랜치에 푸시할까요?", locale: locale),
+                description: pick("This action will push local commits\(suffix)", ko: "로컬 커밋을 푸시해요\(suffix)", locale: locale),
+                continueLabel: pick("Push to \(branchName)", ko: "\(branchName)에 푸시", locale: locale)
             )
         }
         if includesCommit {
             return ThreadGitDefaultBranchConfirmCopy(
-                title: "Commit, push & create \(terminology.shortLabel) from default branch?",
-                description: "This action will commit, push, and create \(terminology.shortLabelWithArticle)\(suffix)",
-                continueLabel: "Commit, push & create \(terminology.shortLabel)"
+                title: pick("Commit, push & create \(terminology.shortLabel) from default branch?", ko: "기본 브랜치에서 커밋, 푸시 및 \(terminology.shortLabel)을(를) 만들까요?", locale: locale),
+                description: pickFixedKorean("This action will commit, push, and create \(terminology.shortLabelWithArticle)\(suffix)", ko: "변경 사항을 커밋·푸시하고 \(terminology.shortLabel)을(를) 만들어요\(suffix)", locale: locale),
+                continueLabel: pick("Commit, push & create \(terminology.shortLabel)", ko: "커밋, 푸시 및 \(terminology.shortLabel) 만들기", locale: locale)
             )
         }
         return ThreadGitDefaultBranchConfirmCopy(
-            title: "Push & create \(terminology.shortLabel) from default branch?",
-            description: "This action will push local commits and create \(terminology.shortLabelWithArticle)\(suffix)",
-            continueLabel: "Push & create \(terminology.shortLabel)"
+            title: pick("Push & create \(terminology.shortLabel) from default branch?", ko: "기본 브랜치에서 푸시하고 \(terminology.shortLabel)을(를) 만들까요?", locale: locale),
+            description: pickFixedKorean("This action will push local commits and create \(terminology.shortLabelWithArticle)\(suffix)", ko: "로컬 커밋을 푸시하고 \(terminology.shortLabel)을(를) 만들어요\(suffix)", locale: locale),
+            continueLabel: pick("Push & create \(terminology.shortLabel)", ko: "푸시 및 \(terminology.shortLabel) 만들기", locale: locale)
         )
     }
 }

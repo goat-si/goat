@@ -102,10 +102,10 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
                             throw CancellationError()
                         } catch {
                             let msg = error.localizedDescription
-                            let lower = msg.lowercased()
+                            let raw = error.englishDescription, lower = raw.lowercased()
                             let missingScope: Bool = {
                                 #if canImport(GoatClientCore)
-                                if let kind = ArtifactsClientError.classifyWireRPCErrorKind(rawMessage: msg),
+                                if let kind = ArtifactsClientError.classifyWireRPCErrorKind(rawMessage: raw),
                                    kind == "forbidden" || kind == "unauthorized" {
                                     return true
                                 }

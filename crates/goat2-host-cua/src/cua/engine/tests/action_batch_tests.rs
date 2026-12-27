@@ -1,5 +1,5 @@
 // Mixed action batches through the engine. The fake driver answers run_steps the way the pinned driver
-// does (observed on 0.79.2-goat.4): a closed list of step tools, one effect per step, a stale token
+// does (observed on 0.79.2-goat.7): a closed list of step tools, one effect per step, a stale token
 // without an effect, and a failed step's code repeated for the whole call.
 
 #[cfg(unix)]

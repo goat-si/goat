@@ -6,7 +6,7 @@
 //! - [`AntigravityMidTurnFailure::QuotaExhausted`]: HTTP 429 / `RESOURCE_EXHAUSTED`, or a plain
 //!   "quota reached" message that carries neither, with optional `quotaResetTimeStamp` extracted
 //!   from nested `error.data` or inline text; surfaces structured reset metadata without thrashing
-//!   process restarts.
+//!   process restarts. Spent AI credits are this stop too, with their own message.
 //! - [`AntigravityMidTurnFailure::CorruptedThinkingSignature`]: Gemini thinking/thought signature
 //!   mismatch on resume or continuation; retires the poisoned session id so the next turn opens a
 //!   fresh session (`session/new`) instead of looping on `session/resume`.
@@ -18,6 +18,7 @@ pub(crate) mod history;
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use goat2_engine_api::AccountErrorCode;
 use serde_json::Value;
 
 use crate::agents::antigravity_auth;
@@ -186,21 +187,7 @@ pub(crate) fn classify_prompt_error_for(
 
     let safe_msg =
         sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
-    let mut data_strings = Vec::new();
-    if let Some(data) = error.data.as_ref() {
-        let mut budget = MAX_JSON_NODES;
-        collect_json_strings(data, 0, &mut budget, &mut data_strings);
-    }
-    let combined = if data_strings.is_empty() {
-        safe_msg.clone()
-    } else {
-        let joined_data = sanitize_error_text(
-            bounded_slice(&data_strings.join(" "), MAX_SCAN_BYTES),
-            extra_secrets,
-        );
-        format!("{safe_msg} {joined_data}")
-    };
-    let lower = combined.to_ascii_lowercase();
+    let lower = error_text(error, extra_secrets).to_ascii_lowercase();
 
     if is_corrupted_thinking_signature(&lower) {
         return Some(AntigravityRecoveryPlan {
@@ -217,14 +204,15 @@ pub(crate) fn classify_prompt_error_for(
         });
     }
 
-    if is_quota_exhausted(&lower) {
+    let credits_depleted = is_credits_depleted(&lower);
+    if credits_depleted || is_quota_exhausted(&lower) {
         let reset_timestamp = error
             .data
             .as_ref()
             .and_then(|d| extract_timestamp_from_json(d, 0, &mut { MAX_JSON_NODES }))
             .or_else(|| extract_timestamp_from_text(&error.message))
             .or_else(|| {
-                data_strings
+                data_strings(error)
                     .iter()
                     .find_map(|s| extract_timestamp_from_text(s))
             })
@@ -236,6 +224,11 @@ pub(crate) fn classify_prompt_error_for(
             .map(str::to_owned);
 
         let user_message = match usage_limit_reset_at.as_deref() {
+            Some(ts) if credits_depleted => format!(
+                "Antigravity AI credits are used up (resets at {ts}). Add credits, wait until reset or switch models before retrying."
+            ),
+            None if credits_depleted => "Antigravity AI credits are used up. Add credits or switch models before retrying."
+                .to_owned(),
             Some(ts) => format!(
                 "Antigravity quota or rate limit reached (resets at {ts}). Wait until reset or switch models before retrying."
             ),
@@ -276,6 +269,44 @@ pub(crate) fn classify_prompt_error_for(
 
     // Last: a limit or a dropped stream leaves the session as it was.
     history::classify(error, replay_id, extra_secrets)
+}
+
+/// What an Antigravity prompt error says about the account in Antigravity's own words, which the shared
+/// markers of [goat2_engine_api::AccountSignal] do not know: a sign-in that ended for good, or spent AI
+/// credits. None for anything else, a bare 401 or 403 included: Antigravity answers those for passing
+/// trouble too.
+pub(crate) fn account_error_code(error: &PromptError) -> Option<AccountErrorCode> {
+    let lower = error_text(error, &[]).to_ascii_lowercase();
+    if is_sign_in_revoked(&lower) {
+        Some(AccountErrorCode::CredentialsRevoked)
+    } else if is_credits_depleted(&lower) {
+        Some(AccountErrorCode::CreditsDepleted)
+    } else {
+        None
+    }
+}
+
+fn data_strings(error: &PromptError) -> Vec<String> {
+    let mut strings = Vec::new();
+    if let Some(data) = error.data.as_ref() {
+        let mut budget = MAX_JSON_NODES;
+        collect_json_strings(data, 0, &mut budget, &mut strings);
+    }
+    strings
+}
+
+/// The error's message and every string of its data, scrubbed and bounded.
+fn error_text(error: &PromptError, extra_secrets: &[String]) -> String {
+    let message = sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
+    let strings = data_strings(error);
+    if strings.is_empty() {
+        return message;
+    }
+    let data = sanitize_error_text(
+        bounded_slice(&strings.join(" "), MAX_SCAN_BYTES),
+        extra_secrets,
+    );
+    format!("{message} {data}")
 }
 
 /// Returns true when `text` reports a corrupted/invalid thinking or thought signature failure.
@@ -427,6 +458,52 @@ fn is_quota_exhausted(lower: &str) -> bool {
                 || lower.contains("reach")
                 || lower.contains("exhaust")
                 || lower.contains("retry")))
+}
+
+/// Whether the account's AI credits, which pay for use past the plan quota, are spent.
+fn is_credits_depleted(lower: &str) -> bool {
+    const SPENT: &[&str] = &[
+        "out of ai credits",
+        "credits depleted",
+        "credit limit",
+        // The reason agy 1.6.4 names in the error's details.
+        "insufficient_g1_credits_balance",
+    ];
+    // agy 1.6.4 says these of the setting that lets it spend credits.
+    const SETTING: &[&str] = &["ai credits are on", "enable ai credits"];
+    if SPENT.iter().any(|m| lower.contains(m)) {
+        return true;
+    }
+    // A plan quota's stop can offer the credits as the way on.
+    names_ai_credits(lower)
+        && !SETTING.iter().any(|m| lower.contains(m))
+        && !is_quota_exhausted(lower)
+}
+
+/// "ai credits" as words of their own: "xai credits" are another provider's.
+fn names_ai_credits(lower: &str) -> bool {
+    lower.match_indices("ai credits").any(|(at, _)| {
+        !lower[..at]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// Whether the text says that the sign-in itself ended, which no retry can mend.
+fn is_sign_in_revoked(lower: &str) -> bool {
+    if lower.contains("invalid_grant") {
+        return true;
+    }
+    // Plain sentences that a tool's or an MCP server's own sign-in fails with too.
+    let quotes_a_tool = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "mcp" | "tool"));
+    !quotes_a_tool
+        && (lower.contains("token has been expired or revoked")
+            // The usage page's own text; the account still works.
+            || (lower.contains("please sign in")
+                && !lower.contains("sign in to view account usage")))
 }
 
 fn has_http_429_marker(lower: &str) -> bool {
@@ -994,6 +1071,116 @@ mod tests {
             assert!(
                 classify_prompt_error(&err).is_none(),
                 "{message:?} must keep the default -32603 restart path"
+            );
+        }
+    }
+
+    #[test]
+    fn spent_ai_credits_are_a_usage_limit_that_names_the_credits() {
+        for (message, data) in [
+            ("Out of AI credits", None),
+            (
+                "Internal error: AI credits are required for this model",
+                None,
+            ),
+            ("Organization prepaid AI credits are empty", None),
+            ("Your credits depleted before the turn finished", None),
+            ("Credit limit reached for this billing period", None),
+            (
+                "Internal error",
+                Some(json!({"details": [{"reason": "INSUFFICIENT_G1_CREDITS_BALANCE"}]})),
+            ),
+        ] {
+            let err = prompt_err(-32603, message, data);
+            let plan = classify_prompt_error(&err)
+                .unwrap_or_else(|| panic!("{message:?} must be a usage limit"));
+            assert!(
+                matches!(
+                    plan.failure,
+                    AntigravityMidTurnFailure::QuotaExhausted { .. }
+                ),
+                "{message:?}: {plan:?}"
+            );
+            assert!(!plan.restart_process && !plan.retire_session, "{message:?}");
+            assert!(
+                plan.user_message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("AI credits")),
+                "{message:?}: {plan:?}"
+            );
+            assert_eq!(
+                account_error_code(&err),
+                Some(AccountErrorCode::CreditsDepleted),
+                "{message:?}"
+            );
+        }
+        let with_reset = prompt_err(
+            -32603,
+            "Out of AI credits",
+            Some(json!({"quotaResetTimeStamp": "2026-12-28T00:00:00Z"})),
+        );
+        assert_eq!(
+            classify_prompt_error(&with_reset)
+                .and_then(|plan| plan.usage_limit_reset_at)
+                .as_deref(),
+            Some("2026-12-28T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn a_plan_quota_that_only_offers_ai_credits_stays_a_quota_stop() {
+        let err = prompt_err(
+            -32603,
+            "Model quota reached. Turn on AI credits to keep going.",
+            None,
+        );
+        let plan = classify_prompt_error(&err).expect("a quota stop");
+        assert!(
+            !plan.user_message.unwrap_or_default().contains("AI credits"),
+            "the plan quota ended, not the credits"
+        );
+        assert_eq!(account_error_code(&err), None);
+        // Another provider's credits, and agy's own notes about the setting, are no exhaustion.
+        for message in [
+            "billing export failed: xai credits report missing",
+            "AI credits are on. Send your message again to continue.",
+            "Failed to enable AI credits: request timed out",
+        ] {
+            let err = prompt_err(-32603, message, None);
+            assert_eq!(classify_prompt_error(&err), None, "{message:?}");
+            assert_eq!(account_error_code(&err), None, "{message:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_stated_revocation_closes_the_sign_in() {
+        for (message, data) in [
+            ("oauth2: invalid_grant", None),
+            ("Token has been expired or revoked.", None),
+            ("HTTP 401: Please sign in again to continue", None),
+            (
+                "Internal error",
+                Some(json!({"error": {"error_description": "Token has been expired or revoked."}})),
+            ),
+        ] {
+            assert_eq!(
+                account_error_code(&prompt_err(-32603, message, data)),
+                Some(AccountErrorCode::CredentialsRevoked),
+                "{message:?}"
+            );
+        }
+        for message in [
+            "HTTP 401 Unauthorized",
+            "403 forbidden",
+            "Authentication required",
+            "Please sign in to view account usage",
+            "MCP server drive failed: Token has been expired or revoked.",
+            "tool web_fetch failed: please sign in",
+        ] {
+            assert_eq!(
+                account_error_code(&prompt_err(-32603, message, None)),
+                None,
+                "{message:?}"
             );
         }
     }

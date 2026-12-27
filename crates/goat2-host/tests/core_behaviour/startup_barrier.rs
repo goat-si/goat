@@ -82,6 +82,7 @@ fn resend(
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     tokio::spawn(async move { host.command(frame).await })
 }

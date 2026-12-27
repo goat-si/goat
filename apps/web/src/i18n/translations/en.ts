@@ -3,6 +3,7 @@
 import ns_agents from "./en/agents.json";
 import ns_alertBurst from "./en/alertBurst.json";
 import ns_app from "./en/app.json";
+import ns_appConnections from "./en/appConnections.json";
 import ns_appError from "./en/appError.json";
 import ns_artifactAi from "./en/artifactAi.json";
 import ns_artifactOffline from "./en/artifactOffline.json";
@@ -155,6 +156,7 @@ import ns_settings_slack from "./en/settings.slack.json";
 import ns_settings_snapshots from "./en/settings.snapshots.json";
 import ns_settings_sourceControl from "./en/settings.sourceControl.json";
 import ns_settings_storage from "./en/settings.storage.json";
+import ns_settings_vaultFence from "./en/settings.vaultFence.json";
 import ns_settings_voice from "./en/settings.voice.json";
 import ns_setupChecklist from "./en/setupChecklist.json";
 import ns_shortcuts from "./en/shortcuts.json";
@@ -199,6 +201,7 @@ const catalog = {
   ...ns_agents,
   ...ns_alertBurst,
   ...ns_app,
+  ...ns_appConnections,
   ...ns_appError,
   ...ns_artifactAi,
   ...ns_artifactOffline,
@@ -351,6 +354,7 @@ const catalog = {
   ...ns_settings_snapshots,
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
+  ...ns_settings_vaultFence,
   ...ns_settings_voice,
   ...ns_setupChecklist,
   ...ns_shortcuts,

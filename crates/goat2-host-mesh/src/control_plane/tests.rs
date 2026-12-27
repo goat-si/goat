@@ -1636,3 +1636,103 @@ async fn cancelled_6212_join_still_rolls_back() {
     );
     cp.shutdown().await;
 }
+
+/// Audit #6 P1-3 + liveness invariant: when the attached live Pen snapshot marks a member offline
+/// (`online == false`), `PeerDirectory::resolve_dial_target` allows one cold-start / bounded
+/// recovery probe per `OFFLINE_PROBE_INTERVAL` (preventing Learner/cold-start blackholes),
+/// fast-fails intermediate dials without touching Pen, and immediately resets on `came_online`
+/// or `mark_member_online` (even if an older offline snapshot arrives afterward).
+#[tokio::test(start_paused = true)]
+async fn peer_directory_offline_probe_gate_fast_fails_allows_bounded_probe_and_wakes_on_came_online()
+ {
+    use super::transport::{DialTarget, OFFLINE_PROBE_INTERVAL};
+
+    let peers = PeerDirectory::new();
+    let bindings = Bindings::in_memory();
+    let pen_b = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let key = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
+    let expected = ServiceTarget {
+        node_id: pen_b.into(),
+        noise_pub: key.into(),
+    };
+
+    peers.upsert_peer(PeerEndpoint {
+        node_id: 2,
+        machine_id: "travel-mbp".into(),
+        pen_node_id: pen_b.into(),
+        noise_pub: Some(key.into()),
+    });
+
+    let off_snapshot = [SnapshotMember {
+        node_id: pen_b.into(),
+        noise_pub: key.into(),
+        name: "travel-mbp".into(),
+        online: false,
+    }];
+    let on_snapshot = [SnapshotMember {
+        node_id: pen_b.into(),
+        noise_pub: key.into(),
+        name: "travel-mbp".into(),
+        online: true,
+    }];
+
+    // Offline in live Pen snapshot => first probe allowed (cold-start / add_learner / direct LAN),
+    // then immediate follow-ups fast-fail without dialing Pen.
+    let off = peers.sync_snapshot_members(&off_snapshot, &bindings);
+    assert!(off.came_online.is_empty());
+    assert_eq!(
+        peers.resolve_dial_target(2, "travel-mbp", Some(&bindings)),
+        DialTarget::Ready(expected.clone()),
+        "initial offline probe must be allowed to avoid cold-start and Learner blackholes"
+    );
+    assert_eq!(
+        peers.resolve_dial_target(2, "travel-mbp", Some(&bindings)),
+        DialTarget::OfflineFastFail {
+            pen_node_id: pen_b.into(),
+        },
+        "immediate follow-up dials while offline must fast-fail without touching Pen"
+    );
+
+    // After OFFLINE_PROBE_INTERVAL elapses, one bounded unannounced recovery probe is allowed.
+    tokio::time::advance(OFFLINE_PROBE_INTERVAL).await;
+    assert_eq!(
+        peers.resolve_dial_target(2, "travel-mbp", Some(&bindings)),
+        DialTarget::Ready(expected.clone()),
+        "bounded recovery probe must open after OFFLINE_PROBE_INTERVAL"
+    );
+    assert_eq!(
+        peers.resolve_dial_target(2, "travel-mbp", Some(&bindings)),
+        DialTarget::OfflineFastFail {
+            pen_node_id: pen_b.into(),
+        }
+    );
+
+    // Coming back online => came_online reports the peer and clears the probe gate immediately.
+    let on = peers.sync_snapshot_members(&on_snapshot, &bindings);
+    assert_eq!(on.came_online, vec![pen_b.to_owned()]);
+    assert_eq!(
+        peers.resolve_dial_target(2, "travel-mbp", Some(&bindings)),
+        DialTarget::Ready(expected.clone())
+    );
+
+    // Going offline again and exhausting the probe gate, then proving reachability via
+    // `mark_member_online` clears the gate immediately even if a stale offline snapshot arrives.
+    peers.sync_snapshot_members(&off_snapshot, &bindings);
+    assert_eq!(
+        peers.resolve_dial_target(2, "travel-mbp", Some(&bindings)),
+        DialTarget::Ready(expected.clone())
+    );
+    assert_eq!(
+        peers.resolve_dial_target(2, "travel-mbp", Some(&bindings)),
+        DialTarget::OfflineFastFail {
+            pen_node_id: pen_b.into(),
+        }
+    );
+    peers.mark_member_online(pen_b);
+    // Even if a stale snapshot flips online back to false, the cleared gate permits the next dial.
+    peers.sync_snapshot_members(&off_snapshot, &bindings);
+    assert_eq!(
+        peers.resolve_dial_target(2, "travel-mbp", Some(&bindings)),
+        DialTarget::Ready(expected)
+    );
+}

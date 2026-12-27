@@ -22,6 +22,10 @@ pub struct FixedFence {
     pub is_busy: bool,
     /// Counted twice for as long as an install holds agents back.
     pub held: Arc<()>,
+    /// Where it makes private folders. None = it makes none, as on a machine that cannot fence.
+    pub private: Option<PathBuf>,
+    /// None = one hidden folder that is not there.
+    pub folders: Option<FolderList>,
 }
 
 impl FixedFence {
@@ -34,6 +38,8 @@ impl FixedFence {
             updated: Arc::default(),
             is_busy: false,
             held: Arc::default(),
+            private: None,
+            folders: None,
         }
     }
 
@@ -52,10 +58,10 @@ impl HostFence for FixedFence {
     }
 
     fn folders(&self) -> FolderList {
-        FolderList {
+        self.folders.clone().unwrap_or_else(|| FolderList {
             private: vec!["/home/me/.goat2".into()],
             ..FolderList::default()
-        }
+        })
     }
 
     fn denied_ports(&self) -> Vec<u16> {
@@ -92,7 +98,12 @@ impl HostFence for FixedFence {
     }
 
     fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
-        Ok(None)
+        let Some(parent) = &self.private else {
+            return Ok(None);
+        };
+        let folder = parent.join(uuid::Uuid::new_v4().simple().to_string());
+        std::fs::create_dir(&folder)?;
+        Ok(Some(PrivateFolder::new(folder)))
     }
 
     fn claim_account(&self, homes: &[PathBuf], settings: &[PathBuf]) -> Result<(), ProgramRefusal> {

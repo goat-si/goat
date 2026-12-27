@@ -38,6 +38,16 @@ const PRESETS = {
       );
     },
   },
+  "vault-fence": {
+    group: "secrets",
+    apply: (fake: FakeHost) => {
+      fake.enableSecretsScene();
+      fake.serveVaultFence({
+        enforced: 2,
+        notEnforced: [{ threadId: "review", title: "Review the docs", message: "The Vault fence is for sessions with full access. This session runs in the sandbox of its own access mode, and GOAT asks you before it uses a saved secret." }],
+      });
+    },
+  },
   lan: { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections({ setting: true }) },
   "lan-off": { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections({ setting: false }) },
   "lan-relayless": { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections({ relayless: true, setting: true }) },

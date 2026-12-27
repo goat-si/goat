@@ -70,6 +70,7 @@ pub fn plan_mode_allows_path(path: &str, entry: &Value) -> bool {
 /// must still be able to ask the person and report its result to its parent.
 pub(super) const PLAN_MODE_ASK_REPORT_PATHS: &[&str] = &[
     "request.ask",
+    "handoff.withdraw",
     "decision.escalate",
     "origin.report",
     "thread.report_result",

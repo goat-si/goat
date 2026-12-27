@@ -403,6 +403,11 @@ async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own
         .go_file
         .clone()
         .expect("the finalizer waits for B to leave");
+    assert_eq!(
+        go.parent(),
+        Some(fx._remote.options().data_dir.as_path()),
+        "agents see nothing of the data folder"
+    );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !go.exists() {
         assert!(

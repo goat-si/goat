@@ -61,8 +61,9 @@ extension LiveGoatCoreClient {
         if !waiting.text.isEmpty { params["text"] = waiting.text }
         if !waiting.title.isEmpty { params["title"] = waiting.title }
         // The machine knows the folder of its project.
-        if !waiting.projectID.isEmpty { params["projectId"] = waiting.projectID } else if let root = waiting.projectRoot { params["cwd"] = root }
+        StartThreadPlace(projectID: waiting.projectID, cwd: waiting.projectID.isEmpty ? waiting.projectRoot : nil).apply(to: &params)
         if let machine = target.remoteMachineWire { params["machine"] = machine }
+        params = try await placedStart(params, transportEnvironmentID: target.transportEnvironmentID) ?? params
         let records = contextRecords(of: waiting.inputIDs, scopedThreadID: target.cacheScopedID)
         if !records.isEmpty { params["contextRecords"] = records }
         let files = try await sendAgain(waiting.attachments, of: owner, to: target.transportEnvironmentID)

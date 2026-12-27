@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   describePlan,
   environmentProblem,
+  iosPromotionConfig,
   NATIVE_IOS_CHECK,
   parseIosReleaseTag,
   promoteToTestFlight,
@@ -60,6 +61,9 @@ describe("native iOS promotion source", () => {
     NodeAssert.match(declared.version, /^\d+\.\d+\.\d+$/u);
     NodeAssert.match(declared.build, /^[1-9]\d*$/u);
     NodeAssert.equal(declared.bundleId, "si.goat.goat2.native");
+    NodeAssert.deepEqual(iosPromotionConfig("stable"), { scheme: "GOAT2ProductionCutover", xcconfig: "ProductionCutover.xcconfig", bundleId: "si.goat.goat2.mobile", ascAppId: "6841968709", defaultTestFlightGroup: "GOAT 2 Beta" });
+    const stable = readDeclaredRelease(read("apps/mobile-ios/project.yml"), read("apps/mobile-ios/Configs/ProductionCutover.xcconfig"), "stable");
+    NodeAssert.equal(stable.bundleId, "si.goat.goat2.mobile");
     NodeAssert.throws(() => readDeclaredRelease("", ""), refused(/exactly one MARKETING_VERSION/u));
   });
 
@@ -73,6 +77,13 @@ describe("native iOS promotion source", () => {
   it("passes a tag that matches the app, on goat2, with a green native job and a protected environment", async () => {
     NodeAssert.deepEqual(await verifySource(SOURCE, github()), { version: "1.0.0", build: "31", environmentReady: true, environmentProblem: null });
     NodeAssert.equal((await verifySource(SOURCE, github({ compare: "identical" }))).environmentReady, true);
+  });
+
+  it("checks the selected App Store Connect identity for stable source verification", async () => {
+    const stable = { ...SOURCE, channel: "stable" as const, declaredBundleId: "si.goat.goat2.mobile", ascAppId: "6841968709" };
+    NodeAssert.equal((await verifySource(stable, github())).environmentReady, true);
+    await NodeAssert.rejects(verifySource({ ...stable, declaredBundleId: "si.goat.goat2.native" }, github()), refused(/does not belong/u));
+    await NodeAssert.rejects(verifySource({ ...stable, ascAppId: "6849753575" }, github()), refused(/App Store Connect App ID/u));
   });
 
   it("refuses another build, a commit off goat2 and a native job that did not run and pass on it", async () => {
@@ -123,6 +134,8 @@ interface StoreWorld {
   member?: boolean;
   builds?: number;
   loses?: boolean;
+  appBundleId?: string;
+  appId?: string;
 }
 function appStore(world: StoreWorld = {}): { readonly store: StoreRequest; readonly posts: [string, unknown][] } {
   const posts: [string, unknown][] = [];
@@ -141,10 +154,10 @@ function appStore(world: StoreWorld = {}): { readonly store: StoreRequest; reado
     const url = new URL(path, "https://store.test");
     if (url.pathname === "/v1/apps") {
       // The filter also returns apps whose id only starts with the asked one.
-      return { data: [{ type: "apps", id: "app-1", attributes: { bundleId: "si.goat.goat2.native" } }, { type: "apps", id: "app-2", attributes: { bundleId: "si.goat.goat2.native.dev" } }] };
+      return { data: [{ type: "apps", id: world.appId ?? "app-1", attributes: { bundleId: world.appBundleId ?? "si.goat.goat2.native" } }, { type: "apps", id: "app-2", attributes: { bundleId: "si.goat.goat2.native.dev" } }] };
     }
     if (url.pathname === "/v1/betaGroups") {
-      NodeAssert.equal(url.searchParams.get("filter[app]"), "app-1");
+      NodeAssert.equal(url.searchParams.get("filter[app]"), world.appId ?? "app-1");
       return { data: [{ type: "betaGroups", id: "group-1", attributes: { name: "Friends", isInternalGroup: false, hasAccessToAllBuilds: null, ...world.group } }] };
     }
     if (url.searchParams.has("filter[betaGroups]")) return { data: member ? [build] : [] };
@@ -182,6 +195,13 @@ describe("native iOS promotion in TestFlight", () => {
     const { store, posts } = appStore({ group: { isInternalGroup: true, hasAccessToAllBuilds: true } });
     NodeAssert.equal((await promoteToTestFlight(INPUT, store)).outcome, "already_promoted");
     NodeAssert.equal(posts.length, 0);
+  });
+
+  it("selects the Stable App Store Connect App ID and bundle ID", async () => {
+    const { store } = appStore({ appBundleId: "si.goat.goat2.mobile", appId: "6841968709" });
+    const plan = await promoteToTestFlight({ ...INPUT, bundleId: "si.goat.goat2.mobile", ascAppId: "6841968709", channel: "stable" }, store);
+    NodeAssert.equal(plan.outcome, "promoted");
+    await NodeAssert.rejects(promoteToTestFlight({ ...INPUT, bundleId: "si.goat.goat2.mobile", ascAppId: "6849753575", channel: "stable" }, store), refused(/expected 6849753575/u));
   });
 
   it("refuses a build that is not ready, and never submits one for review", async () => {

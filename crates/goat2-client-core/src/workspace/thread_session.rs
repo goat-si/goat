@@ -11,7 +11,7 @@ use crate::workspace::session_types::{
 };
 use crate::workspace::streaming::{AppliedTextDelta, apply_delta_to_item};
 use crate::workspace::types::WorkspaceError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Maximum conversation items retained per open session to guarantee bounded mobile RAM.
 pub const MAX_SESSION_ITEMS: usize = 8_192;
@@ -30,7 +30,7 @@ struct SessionState {
     turn_id: Option<String>,
     raw_turn_status: TurnLifecycleStatus,
     error_message: Option<String>,
-    item_order: Vec<String>,
+    item_order: VecDeque<String>,
     items: BTreeMap<String, HeldItem>,
     approval_order: Vec<String>,
     pending_approvals: BTreeMap<String, PendingApprovalCard>,
@@ -40,12 +40,12 @@ struct SessionState {
 
 impl SessionState {
     fn from_snapshot(snapshot: ThreadSessionSnapshot) -> Self {
-        let mut item_order = Vec::with_capacity(snapshot.items.len());
+        let mut item_order = VecDeque::with_capacity(snapshot.items.len());
         let mut items = BTreeMap::new();
         for mut item in snapshot.items {
             item.text_utf16_len = utf16_len(&item.text);
             if !items.contains_key(&item.item_id) {
-                item_order.push(item.item_id.clone());
+                item_order.push_back(item.item_id.clone());
             }
             items.insert(
                 item.item_id.clone(),
@@ -138,12 +138,39 @@ impl SessionState {
         }
     }
 
+    /// Compares two normalized session states by reference with zero snapshot allocations/clones,
+    /// matching `self.to_snapshot() == other.to_snapshot()` (including `effective_turn_status()`).
+    fn equals_snapshot_state(&self, other: &Self) -> bool {
+        if self.key != other.key
+            || self.base_revision != other.base_revision
+            || self.turn_id != other.turn_id
+            || self.effective_turn_status() != other.effective_turn_status()
+            || self.error_message != other.error_message
+            || self.item_order.len() != other.item_order.len()
+            || self.approval_order != other.approval_order
+            || self.ask_order != other.ask_order
+            || self.pending_approvals != other.pending_approvals
+            || self.pending_asks != other.pending_asks
+        {
+            return false;
+        }
+        self.item_order
+            .iter()
+            .zip(other.item_order.iter())
+            .all(|(a_id, b_id)| {
+                a_id == b_id
+                    && self.items.get(a_id).map(|h| &h.item)
+                        == other.items.get(b_id).map(|h| &h.item)
+            })
+    }
+
     fn enforce_item_cap(&mut self) -> Vec<String> {
         let mut evicted = Vec::new();
         while self.item_order.len() > MAX_SESSION_ITEMS {
-            let id = self.item_order.remove(0);
-            self.items.remove(&id);
-            evicted.push(id);
+            if let Some(id) = self.item_order.pop_front() {
+                self.items.remove(&id);
+                evicted.push(id);
+            }
         }
         evicted
     }
@@ -221,33 +248,38 @@ impl ThreadSessionStore {
         for ask in &snapshot.pending_asks {
             validate_request_id(&ask.request_id)?;
         }
-        let candidate = SessionState::from_snapshot(snapshot);
-        if !force && let Some(existing) = self.sessions.get(&candidate.key) {
-            if candidate.base_revision < existing.base_revision {
+        if !force && let Some(existing) = self.sessions.get(&snapshot.key) {
+            if snapshot.base_revision < existing.base_revision {
                 return Err(WorkspaceError::StaleBase {
-                    scope: format!(
-                        "{}:{}",
-                        candidate.key.environment_id, candidate.key.thread_id
-                    ),
+                    scope: format!("{}:{}", snapshot.key.environment_id, snapshot.key.thread_id),
                     expected_base: existing.base_revision,
-                    got_base: candidate.base_revision,
+                    got_base: snapshot.base_revision,
                 });
             }
-            if candidate.base_revision == existing.base_revision {
-                if !existing.has_applied_mutations
-                    && existing.to_snapshot() == candidate.to_snapshot()
-                {
-                    return Ok(None);
-                }
+            if snapshot.base_revision == existing.base_revision && existing.has_applied_mutations {
                 return Err(WorkspaceError::StaleBase {
-                    scope: format!(
-                        "{}:{}",
-                        candidate.key.environment_id, candidate.key.thread_id
-                    ),
+                    scope: format!("{}:{}", snapshot.key.environment_id, snapshot.key.thread_id),
                     expected_base: existing.base_revision.saturating_add(1),
-                    got_base: candidate.base_revision,
+                    got_base: snapshot.base_revision,
                 });
             }
+        }
+        let candidate = SessionState::from_snapshot(snapshot);
+        if !force
+            && let Some(existing) = self.sessions.get(&candidate.key)
+            && candidate.base_revision == existing.base_revision
+        {
+            if !existing.has_applied_mutations && existing.equals_snapshot_state(&candidate) {
+                return Ok(None);
+            }
+            return Err(WorkspaceError::StaleBase {
+                scope: format!(
+                    "{}:{}",
+                    candidate.key.environment_id, candidate.key.thread_id
+                ),
+                expected_base: existing.base_revision.saturating_add(1),
+                got_base: candidate.base_revision,
+            });
         }
         let base = candidate.base_revision;
         let key = candidate.key.clone();
@@ -287,7 +319,7 @@ impl ThreadSessionStore {
             session.has_applied_mutations = true;
             return Ok(Some((item, Vec::new())));
         }
-        session.item_order.push(item.item_id.clone());
+        session.item_order.push_back(item.item_id.clone());
         session.items.insert(
             item.item_id.clone(),
             HeldItem {

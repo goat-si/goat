@@ -59,6 +59,7 @@ final class BotAvatarGeneratorModel: Identifiable {
     private(set) var error: String?
     private(set) var isDone = false
     private var isClosed = false
+    let aiDataScope = "bot-picture:\(UUID().uuidString)"
 
     init(service: BotLookService, machineID: String, botName: String, onUse: @escaping (String) -> Void) {
         self.service = service
@@ -74,6 +75,11 @@ final class BotAvatarGeneratorModel: Identifiable {
     }
 
     func generate() async {
+        guard !isWorking, !isClosed else { return }
+        let recipient = AIDataRecipient(
+            imageModel: selectedModel, among: imageModels ?? [], computerID: machineID, computerName: GoatMachineNameDirectory.shared.name(for: machineID)
+        )
+        guard await AIDataConsentGate.shared.confirm(recipient, in: aiDataScope) else { return }
         let subject = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let description = subject.isEmpty ? "\(botName.isEmpty ? "assistant" : botName) bot character" : subject
         await work {

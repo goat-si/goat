@@ -192,7 +192,7 @@ describe("100-machine v1 seam renderer perf defenses", () => {
 
     act(() => {
       remote.slice(50, 60).forEach(emit);
-      vi.advanceTimersByTime(50);
+      vi.advanceTimersByTime(200);
     });
     const waiting = [local[0]!, ...remote.slice(0, 60)];
     expect(subscriptions()).toEqual(waiting.map(route));
@@ -204,7 +204,7 @@ describe("100-machine v1 seam renderer perf defenses", () => {
       for (const card of remote.slice(0, 30)) {
         emit({ ...card, id: `busy-${card.id}`, status: "running", openAsks: 0, needsYouAt: null });
       }
-      vi.advanceTimersByTime(50);
+      vi.advanceTimersByTime(200);
     });
     expect(currentGoat2InboxSource()).toBe(listed);
     expect(transport.sent).toHaveLength(sentBeforeChurn);
@@ -213,7 +213,7 @@ describe("100-machine v1 seam renderer perf defenses", () => {
       // Newer cards arrive first. Each group's oldest 200 still get its watches.
       local.slice(1).reverse().forEach(emit);
       remote.slice(60).reverse().forEach(emit);
-      vi.advanceTimersByTime(50);
+      vi.advanceTimersByTime(200);
     });
     const capped = currentGoat2InboxSource();
     const watched = [...local.slice(0, 200), ...remote.slice(0, 200)];

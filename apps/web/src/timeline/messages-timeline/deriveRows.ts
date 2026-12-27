@@ -36,6 +36,10 @@ import { attachTurnThreadCards } from "../../components/chat/turnThreadTargets";
 import { workGroupDurationMs } from "../../components/chat/TimelineWorkEntryRow.logic";
 import { scanCompactionRuns } from "./compaction";
 import {
+  coalesceConsecutiveFailedWorkRows,
+  deriveSupersededFailedToolEntryIds,
+} from "./retryCoalescing";
+import {
   attachTrailingToolGroupsToAssistant,
   insertWorktreeSetupRow,
   joinRunAssistantCopyTexts,
@@ -117,6 +121,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
     isWorking,
   });
   const runlessWorkActive = isWorking && input.runlessWorkActive === true;
+  const supersededFailedToolEntryIds = deriveSupersededFailedToolEntryIds(input.timelineEntries);
   const foldsByAnchorEntryId =
     input.toolCallVisibility === "zen"
       ? new Map<string, TurnFold>()
@@ -131,6 +136,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
           hostFoldedTurns: input.hostFoldedTurns,
           openRequestIds: input.openRequestIds,
           answeredRequestIds: input.answeredRequestIds,
+          supersededFailedToolEntryIds,
         });
   const timelineEntryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));
   const collapsedEntryIds = new Set<string>();
@@ -171,7 +177,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
       const entry = timelineEntries[index]!;
       if (
         entry.kind !== "work" ||
-        entry.entry.tone === "error" ||
+        (entry.entry.tone === "error" && !supersededFailedToolEntryIds.has(entry.id)) ||
         entry.entry.sourceActivityKind === "runtime.error" ||
         entry.entry.itemType === "system_notice" ||
         entry.entry.itemType === "notification" ||
@@ -211,6 +217,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
     latestRunningToolEntry === undefined &&
     latestVisibleToolEntry !== undefined &&
     latestVisibleToolEntry.entry.toolLifecycleStatus !== "declined" &&
+    !supersededFailedToolEntryIds.has(latestVisibleToolEntry.id) &&
     workEntryDisplayIndicatesToolFailure(latestVisibleToolEntry.entry);
 
   const latestThoughtEntry = visibleActiveToolEntries.findLast(
@@ -459,11 +466,13 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
     }
 
     if (timelineEntry.kind === "work") {
+      const breaksWorkGroupOnFailure = (entry: Extract<TimelineEntry, { kind: "work" }>) =>
+        !supersededFailedToolEntryIds.has(entry.id) &&
+        ((entry.entry.itemType === "error" && entry.entry.toolLifecycleStatus === "failed") ||
+          entry.entry.tone === "error");
       if (
         (timelineEntry.entry.runId != null && itemizedRunIds.has(timelineEntry.entry.runId)) ||
-        (timelineEntry.entry.itemType === "error" &&
-          timelineEntry.entry.toolLifecycleStatus === "failed") ||
-        timelineEntry.entry.tone === "error" ||
+        breaksWorkGroupOnFailure(timelineEntry) ||
         timelineEntry.entry.sourceActivityKind === "runtime.error" ||
         timelineEntry.entry.itemType === "system_notice" ||
         timelineEntry.entry.itemType === "notification" ||
@@ -487,9 +496,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
           !nextEntry ||
           nextEntry.kind !== "work" ||
           nextEntry.entry.sourceActivityKind === "context-compaction" ||
-          (nextEntry.entry.itemType === "error" &&
-            nextEntry.entry.toolLifecycleStatus === "failed") ||
-          nextEntry.entry.tone === "error" ||
+          breaksWorkGroupOnFailure(nextEntry) ||
           nextEntry.entry.sourceActivityKind === "runtime.error" ||
           nextEntry.entry.itemType === "system_notice" ||
           nextEntry.entry.itemType === "notification" ||
@@ -609,6 +616,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
             ...(durationMs !== undefined ? { durationMs } : {}),
             hasFailure:
               latestToolEntry !== undefined &&
+              !supersededFailedToolEntryIds.has(latestToolEntry.id) &&
               workEntryDisplayIndicatesToolFailure(latestToolEntry),
           });
           if (expanded) {
@@ -810,10 +818,12 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
 
   joinRunAssistantCopyTexts(nextRows);
 
+  const coalescedRows = coalesceConsecutiveFailedWorkRows(nextRows, timelineEntryById);
+
   const result = placeCloudRunCard(
     attachTrailingToolGroupsToAssistant(
       attachTurnArtifactCards(
-        attachTurnThreadCards(nextRows, timelineEntries, collapsedFoldMemberIds),
+        attachTurnThreadCards(coalescedRows, timelineEntries, collapsedFoldMemberIds),
         timelineEntries,
       ),
     ),

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_browser_hide_preview">Masquer l’aperçu</string>
+    <string name="hb_browser_close_tab_title">Fermer cet onglet sur l’ordinateur ?</string>
+    <string name="hb_browser_close_tab_message">La page se ferme sur l’ordinateur qui l’exécute. Un agent qui l’utilise encore la perd.</string>
+    <string name="hb_queue_remove_title">Retirer le message en file d’attente ?</string>
+    <string name="hb_queue_remove_message">Il ne sera pas envoyé.</string>
+    <string name="hb_queue_remove">Retirer</string>
+    <string name="hb_swipe_stop_title">Arrêter ce fil ?</string>
+    <string name="hb_swipe_stop_message">L’agent arrête de travailler maintenant. Ce qu’il a déjà fait reste.</string>
+    <string name="hb_swipe_stop">Arrêter</string>
+    <string name="hb_swipe_discard_draft_title">Supprimer ce brouillon ?</string>
+    <string name="hb_swipe_delete_unsent_title">Supprimer ce message non envoyé ?</string>
+    <string name="hb_swipe_discard_message">Il n’est enregistré nulle part ailleurs.</string>
+    <string name="hb_swipe_discard">Supprimer</string>
+    <string name="hb_swipe_delete">Supprimer</string>
+</resources>

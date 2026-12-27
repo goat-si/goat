@@ -579,7 +579,7 @@ impl Providers {
 /// own path or the file it resolves to is in the package folder, or it is one of the package's links in
 /// `prefix/bin`.
 fn uses_package(path: &str, prefix: &Path, recipe: &install_recipes::Recipe) -> bool {
-    let Some(package) = install_recipes::npm_package(recipe) else {
+    let Some(package) = install_recipes::known_npm_package(recipe) else {
         return false;
     };
     let path = Path::new(path.trim());

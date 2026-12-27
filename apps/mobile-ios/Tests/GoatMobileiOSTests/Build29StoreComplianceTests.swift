@@ -40,16 +40,21 @@ struct Build29StoreComplianceTests {
     @Test func privacyManifestDeclaresTheAccountDataOfThePolicy() throws {
         let manifest = try plist("Resources/PrivacyInfo.xcprivacy")
         let entries = try #require(manifest["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
-        #expect(entries.count == 5)
+        #expect(entries.count == 7)
         #expect(Set(entries.compactMap { $0["NSPrivacyCollectedDataType"] as? String }) == [
             "NSPrivacyCollectedDataTypeEmailAddress",
             "NSPrivacyCollectedDataTypeName",
             "NSPrivacyCollectedDataTypeUserID",
             "NSPrivacyCollectedDataTypeDeviceID",
             "NSPrivacyCollectedDataTypeCoarseLocation",
+            "NSPrivacyCollectedDataTypeCustomerSupport",
+            "NSPrivacyCollectedDataTypeOtherDiagnosticData",
         ])
+        // A report about an AI answer has a note, the provider, the app version and the language, and goes out without an account.
+        let report: Set = ["NSPrivacyCollectedDataTypeCustomerSupport", "NSPrivacyCollectedDataTypeOtherDiagnosticData"]
         for entry in entries {
-            #expect(entry["NSPrivacyCollectedDataTypeLinked"] as? Bool == true)
+            let type = try #require(entry["NSPrivacyCollectedDataType"] as? String)
+            #expect(entry["NSPrivacyCollectedDataTypeLinked"] as? Bool == !report.contains(type))
             #expect(entry["NSPrivacyCollectedDataTypeTracking"] as? Bool == false)
             #expect(entry["NSPrivacyCollectedDataTypePurposes"] as? [String] == ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
         }
@@ -83,23 +88,25 @@ struct Build29StoreComplianceTests {
 
     // MARK: - Account card
 
+    /// Since Build 33 the page opens in the app, where a page that does not load says why (Build33StoreHygieneTests).
     @MainActor
-    @Test func deleteAccountOpensTheDeletionPageWithoutAComputer() async {
+    @Test func deleteAccountOpensTheDeletionPageWithoutAComputer() async throws {
         let signedIn = CloudAccountSnapshot(status: .signedIn, roomState: .paused, email: "ada@example.com", accountId: "acct-1")
-        for succeeds in [true, false] {
-            var opened: [URL] = []
-            let model = CloudWorkspacesViewModel(
-                accountClient: PreviewCloudAccountClient(snapshot: signedIn), runClient: PreviewCloudRunClient(), now: { 0 },
-                openURL: { opened.append($0); return succeeds }
-            )
-            await model.refresh()
-            #expect(model.account.machines.isEmpty)
-            await model.openAccountDeletion()
-            #expect(opened.map(\.absoluteString) == ["https://trygoat.ai/account/delete/"])
-            #expect(model.account.hasAccount)
-            // A page that did not open is not silent.
-            #expect(model.accountError?.contains("https://trygoat.ai/account/delete/") == (succeeds ? nil : true))
-        }
+        let model = CloudWorkspacesViewModel(
+            accountClient: PreviewCloudAccountClient(snapshot: signedIn), runClient: PreviewCloudRunClient(), now: { 0 }
+        )
+        await model.refresh()
+        #expect(model.account.machines.isEmpty)
+        #expect(model.account.hasAccount)
+        #expect(!model.showsAccountDeletion)
+        // The card of a signed-in account has the button, and the button opens the page.
+        let card = try String(contentsOf: Self.root.appendingPathComponent("Sources/Features/Library/Projects/CloudWorkspacesView.swift"), encoding: .utf8)
+        let signedInBody = try #require(card.components(separatedBy: "func signedInBody(").last?.components(separatedBy: "\n    }\n").first)
+        let button = try #require(signedInBody.components(separatedBy: "GoatSecondaryButton(CloudAccountCopy.deleteAccount").last)
+        #expect(signedInBody != button)
+        #expect(button.contains("viewModel.showsAccountDeletion = true"))
+        #expect(card.contains(".sheet(isPresented: $viewModel.showsAccountDeletion) { LegalDocumentSheet(document: .accountDeletion) }"))
+        #expect(LegalDocument.accountDeletion.url.absoluteString == "https://trygoat.ai/account/delete/")
     }
 
     @Test func signedOutTitleNamesNoProvider() {

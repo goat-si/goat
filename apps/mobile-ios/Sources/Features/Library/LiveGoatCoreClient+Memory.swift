@@ -183,7 +183,7 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.environmentOffline(environmentID: id)
         }
         guard session.readable, session.scopes.contains(scope) else {
-            throw GoatCoreError.rpcFailure(message: "This phone does not have permission to use memory on this computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("This phone does not have permission to use memory on this computer."))
         }
         return session
     }
@@ -289,7 +289,7 @@ extension LiveGoatCoreClient {
         let result: GoatCoreMemoryRemoveResult = try await memoryCommand(environmentID, "memory_remove_file", "memoryRemove", [
             "path": path, "baseRevision": baseRevision,
         ], write: true)
-        guard result.path == path, result.removed else { throw GoatCoreError.rpcFailure(message: "Memory file was not removed.") }
+        guard result.path == path, result.removed else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Memory file was not removed.")) }
         LiveMemoryStoreRegistry.shared.store(for: environmentID).recordRemoveCommit(path: path, baseRevision: baseRevision)
         return result
     }

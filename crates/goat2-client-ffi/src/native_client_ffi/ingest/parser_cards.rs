@@ -271,6 +271,12 @@ raw_last_key_wins_struct! {
         project_id: "projectId",
         archived_at: "archivedAt",
         archived: "archived",
+        pinned: "pinned",
+        pinned_at: "pinnedAt",
+        parent_thread_id: "parentThreadId",
+        parent: "parent",
+        launched_by: "launchedBy",
+        forked_from: "forkedFrom",
         needs_you: "needsYou",
         open_asks: "openAsks",
         open_resends: "openResends",
@@ -286,6 +292,49 @@ raw_last_key_wins_struct! {
         last_activity_at: "lastActivityAt",
         updated_at: "updatedAt",
     }
+}
+
+fn extract_lineage_fields(
+    parent_thread_id_raw: Option<&RawValue>,
+    parent_raw: Option<&RawValue>,
+    launched_by_raw: Option<&RawValue>,
+    forked_from_raw: Option<&RawValue>,
+) -> (Option<String>, Option<String>) {
+    let extract_ref_thread = |raw: Option<&RawValue>| -> Option<(String, Option<String>)> {
+        let r = raw?;
+        let s = r.get().trim_start();
+        if s.starts_with('"') {
+            return raw_non_empty_str(Some(r)).map(|id| (id, None));
+        }
+        if s.starts_with('{')
+            && let Ok(obj) = serde_json::from_str::<RawThreadRef<'_>>(r.get())
+        {
+            return raw_non_empty_str(obj.thread_id)
+                .map(|id| (id, raw_non_empty_str(obj.environment_id)));
+        }
+        None
+    };
+
+    let launched = extract_ref_thread(launched_by_raw);
+    let parent_ref = extract_ref_thread(parent_raw);
+    let forked_ref = extract_ref_thread(forked_from_raw);
+
+    let parent_thread_id = raw_non_empty_str(parent_thread_id_raw)
+        .or_else(|| parent_ref.as_ref().map(|(id, _)| id.clone()))
+        .or_else(|| launched.as_ref().map(|(id, _)| id.clone()))
+        .or_else(|| forked_ref.as_ref().map(|(id, _)| id.clone()));
+
+    let launcher_key = launched
+        .map(|(tid, env)| {
+            if let Some(env_id) = env {
+                format!("{env_id}:{tid}")
+            } else {
+                goat2_client_core::indexes::child_list_key(&tid)
+            }
+        })
+        .or_else(|| parent_thread_id.clone());
+
+    (parent_thread_id, launcher_key)
 }
 
 pub(super) fn parse_thread_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
@@ -308,6 +357,15 @@ pub(super) fn parse_thread_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
     let project_id = raw_non_empty_str(obj.project_id).unwrap_or_default();
     let is_archived =
         raw_non_empty_str(obj.archived_at).is_some() || raw_bool(obj.archived).unwrap_or(false);
+    let is_pinned = raw_bool(obj.pinned).unwrap_or(false)
+        || raw_non_empty_str(obj.pinned_at).is_some()
+        || raw_i64(obj.pinned_at).is_some_and(|v| v > 0);
+    let (parent_thread_id, launcher_key) = extract_lineage_fields(
+        obj.parent_thread_id,
+        obj.parent,
+        obj.launched_by,
+        obj.forked_from,
+    );
     let has_needs_you_field =
         is_json_object(obj.needs_you) || raw_bool(obj.needs_you).unwrap_or(false);
     let open_asks = raw_u32(obj.open_asks).unwrap_or(0);
@@ -380,6 +438,9 @@ pub(super) fn parse_thread_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
         is_running,
         needs_you,
         is_archived,
+        is_pinned,
+        parent_thread_id,
+        launcher_key,
     })
 }
 
@@ -469,6 +530,9 @@ pub(super) fn parse_bot_card_raw(raw: &RawValue) -> Option<ParsedShellCard> {
         is_running: false,
         needs_you: false,
         is_archived,
+        is_pinned: pinned,
+        parent_thread_id: None,
+        launcher_key: None,
     })
 }
 
@@ -658,63 +722,7 @@ raw_last_key_wins_struct! {
 }
 
 raw_last_key_wins_struct! {
-    struct RawCardLineage<'a> {
-        parent_thread_id: "parentThreadId",
-        parent: "parent",
-        launched_by: "launchedBy",
-        forked_from: "forkedFrom",
-    }
-}
-
-/// Extract `(parent_thread_id, launcher_key)` from a thread card's raw JSON blob for live
-/// [`crate::indexes::CardIndexes`] root/child filtering without constructing a `serde_json::Value`.
-pub(super) fn extract_card_lineage(json_blob: &str) -> (Option<String>, Option<String>) {
-    if !json_blob.trim_start().starts_with('{') {
-        return (None, None);
-    }
-    let Ok(lineage) = serde_json::from_str::<RawCardLineage<'_>>(json_blob) else {
-        return (None, None);
-    };
-
-    let extract_ref_thread = |raw: Option<&RawValue>| -> Option<(String, Option<String>)> {
-        let r = raw?;
-        let s = r.get().trim_start();
-        if s.starts_with('"') {
-            return raw_non_empty_str(Some(r)).map(|id| (id, None));
-        }
-        if s.starts_with('{')
-            && let Ok(obj) = serde_json::from_str::<RawThreadRef<'_>>(r.get())
-        {
-            return raw_non_empty_str(obj.thread_id)
-                .map(|id| (id, raw_non_empty_str(obj.environment_id)));
-        }
-        None
-    };
-
-    let launched = extract_ref_thread(lineage.launched_by);
-    let parent_ref = extract_ref_thread(lineage.parent);
-    let forked_ref = extract_ref_thread(lineage.forked_from);
-
-    let parent_thread_id = raw_non_empty_str(lineage.parent_thread_id)
-        .or_else(|| parent_ref.as_ref().map(|(id, _)| id.clone()))
-        .or_else(|| launched.as_ref().map(|(id, _)| id.clone()))
-        .or_else(|| forked_ref.as_ref().map(|(id, _)| id.clone()));
-
-    let launcher_key = launched
-        .map(|(tid, env)| {
-            if let Some(env_id) = env {
-                format!("{env_id}:{tid}")
-            } else {
-                crate::indexes::child_list_key(tid)
-            }
-        })
-        .or_else(|| parent_thread_id.clone());
-
-    (parent_thread_id, launcher_key)
-}
-
-raw_last_key_wins_struct! {
-    struct RawCardV3Meta<'a> {
+    struct RawCardV3Combined<'a> {
         pinned: "pinned",
         pinned_at: "pinnedAt",
         needs_you: "needsYou",
@@ -727,6 +735,10 @@ raw_last_key_wins_struct! {
         status: "status",
         unread: "unread",
         unread_count: "unreadCount",
+        parent_thread_id: "parentThreadId",
+        parent: "parent",
+        launched_by: "launchedBy",
+        forked_from: "forkedFrom",
     }
 }
 
@@ -741,12 +753,15 @@ pub(super) struct CardV3Meta {
     pub(super) unread: bool,
 }
 
-pub(super) fn extract_card_v3_meta(json_blob: &str) -> CardV3Meta {
+/// Extracts both [`CardV3Meta`] and `(parent_thread_id, launcher_key)` in a single `RawValue` pass.
+pub(super) fn extract_card_v3_meta_and_lineage(
+    json_blob: &str,
+) -> (CardV3Meta, Option<String>, Option<String>) {
     if !json_blob.trim_start().starts_with('{') {
-        return CardV3Meta::default();
+        return (CardV3Meta::default(), None, None);
     }
-    let Ok(obj) = serde_json::from_str::<RawCardV3Meta<'_>>(json_blob) else {
-        return CardV3Meta::default();
+    let Ok(obj) = serde_json::from_str::<RawCardV3Combined<'_>>(json_blob) else {
+        return (CardV3Meta::default(), None, None);
     };
     let pinned = raw_bool(obj.pinned).unwrap_or(false)
         || raw_non_empty_str(obj.pinned_at).is_some()
@@ -772,11 +787,21 @@ pub(super) fn extract_card_v3_meta(json_blob: &str) -> CardV3Meta {
         || raw_u32(obj.unread_count).unwrap_or(0) > 0
         || open_asks > 0
         || open_resends > 0;
-    CardV3Meta {
-        pinned,
-        archived,
-        needs_you,
-        running,
-        unread,
-    }
+    let (parent_thread_id, launcher_key) = extract_lineage_fields(
+        obj.parent_thread_id,
+        obj.parent,
+        obj.launched_by,
+        obj.forked_from,
+    );
+    (
+        CardV3Meta {
+            pinned,
+            archived,
+            needs_you,
+            running,
+            unread,
+        },
+        parent_thread_id,
+        launcher_key,
+    )
 }

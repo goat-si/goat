@@ -366,6 +366,7 @@ async fn parked_thread_wait_refuses_reply_if_caller_tainted_or_peer_downgraded()
                 request_hash: None,
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::InputSteering(InputSteering {
                 input_id: InputId::new("in_taint_mid_wait"),

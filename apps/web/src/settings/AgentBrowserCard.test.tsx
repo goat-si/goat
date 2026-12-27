@@ -3,7 +3,7 @@
 // patches the host enforces in both browsers; a bad entry is refused before anything is sent.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { AgentBrowserCard } from "./AgentBrowserCard.tsx";
 import { addBlockedBrowserHost, normalizeBlockedBrowserHost } from "./blockedBrowserHosts.ts";
@@ -74,6 +74,41 @@ describe("Settings > Computer use > Agent browser", () => {
     const remove = container.querySelector<HTMLButtonElement>('[aria-label="Remove old.test"]');
     await act2(() => remove?.click());
     expect(patches.at(-1)).toEqual({ blockedBrowserHosts: ["news.example.com"] });
+  });
+
+  const option = (container: HTMLElement, mode: string) =>
+    container.querySelector<HTMLInputElement>('[data-agent-browser-capture] input[value="' + mode + '"]')!;
+
+  it("keeps localhost out of capture redaction by default, asks before turning it off and never before turning it on", async () => {
+    const { container, patches } = await mount(DEFAULT_HOST_SETTINGS);
+    expect(option(container, "skip-localhost").checked).toBe(true);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await act2(() => option(container, "off").click());
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls[0]?.[0]).toContain("Stop hiding passwords");
+    expect(patches).toEqual([]);
+    expect(option(container, "skip-localhost").checked).toBe(true);
+
+    confirm.mockReturnValue(true);
+    await act2(() => option(container, "off").click());
+    expect(patches).toEqual([{ browserCaptureRedaction: "off" }]);
+    expect(option(container, "off").checked).toBe(true);
+
+    confirm.mockClear();
+    await act2(() => option(container, "skip-localhost").click());
+    await act2(() => option(container, "all").click());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(patches.slice(1)).toEqual([{ browserCaptureRedaction: "skip-localhost" }, { browserCaptureRedaction: "all" }]);
+    confirm.mockRestore();
+  });
+
+  it("claims no capture mode for a machine whose GOAT does not have the setting", async () => {
+    const { browserCaptureRedaction: _absent, ...older } = DEFAULT_HOST_SETTINGS;
+    const { container, patches } = await mount(older);
+    const options = [...container.querySelectorAll<HTMLInputElement>("[data-agent-browser-capture] input")];
+    expect(options.map((input) => [input.checked, input.disabled])).toEqual([[false, true], [false, true], [false, true]]);
+    expect(container.querySelector("[data-agent-browser-capture]")?.textContent).toContain("Update GOAT on this machine");
+    expect(patches).toEqual([]);
   });
 
   it("is read only with all environments selected, since each machine keeps its own list", async () => {

@@ -169,7 +169,9 @@ public enum LegacySecureStoreNamespace: Sendable, Equatable {
 public enum KeychainAccessibility: String, Sendable, Equatable {
     case whenUnlocked
     case whenUnlockedThisDeviceOnly
+    case whenPasscodeSetThisDeviceOnly
     case afterFirstUnlock
+    case afterFirstUnlockThisDeviceOnly
 
     public var secAttrValue: CFString {
         switch self {
@@ -177,8 +179,74 @@ public enum KeychainAccessibility: String, Sendable, Equatable {
             return kSecAttrAccessibleWhenUnlocked
         case .whenUnlockedThisDeviceOnly:
             return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        case .whenPasscodeSetThisDeviceOnly:
+            return kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
         case .afterFirstUnlock:
             return kSecAttrAccessibleAfterFirstUnlock
+        case .afterFirstUnlockThisDeviceOnly:
+            return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        }
+    }
+
+    public var isThisDeviceOnly: Bool {
+        switch self {
+        case .whenUnlockedThisDeviceOnly, .whenPasscodeSetThisDeviceOnly, .afterFirstUnlockThisDeviceOnly:
+            return true
+        case .whenUnlocked, .afterFirstUnlock:
+            return false
+        }
+    }
+
+    public var isUnlockedOnly: Bool {
+        switch self {
+        case .whenUnlocked, .whenUnlockedThisDeviceOnly, .whenPasscodeSetThisDeviceOnly:
+            return true
+        case .afterFirstUnlock, .afterFirstUnlockThisDeviceOnly:
+            return false
+        }
+    }
+
+    /// Upgrades backup-able accessibility attributes to their `*ThisDeviceOnly` equivalents without
+    /// weakening unlocked-only or passcode-set protection.
+    public var upgradedToThisDeviceOnly: KeychainAccessibility {
+        switch self {
+        case .whenPasscodeSetThisDeviceOnly:
+            return .whenPasscodeSetThisDeviceOnly
+        case .whenUnlocked, .whenUnlockedThisDeviceOnly:
+            return .whenUnlockedThisDeviceOnly
+        case .afterFirstUnlock, .afterFirstUnlockThisDeviceOnly:
+            return .afterFirstUnlockThisDeviceOnly
+        }
+    }
+
+    /// Returns the strictest `*ThisDeviceOnly` accessibility between an existing stored attribute
+    /// and a requested target, guaranteeing unlocked-only / passcode-set protection is never downgraded.
+    public static func stronger(
+        existing: KeychainAccessibility?,
+        target: KeychainAccessibility
+    ) -> KeychainAccessibility {
+        if existing == .whenPasscodeSetThisDeviceOnly || target == .whenPasscodeSetThisDeviceOnly {
+            return .whenPasscodeSetThisDeviceOnly
+        }
+        if (existing?.isUnlockedOnly == true) || target.isUnlockedOnly {
+            return .whenUnlockedThisDeviceOnly
+        }
+        return .afterFirstUnlockThisDeviceOnly
+    }
+
+    public init?(secAttrString raw: String) {
+        if raw == (kSecAttrAccessibleWhenUnlocked as String) {
+            self = .whenUnlocked
+        } else if raw == (kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String) {
+            self = .whenUnlockedThisDeviceOnly
+        } else if raw == (kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String) {
+            self = .whenPasscodeSetThisDeviceOnly
+        } else if raw == (kSecAttrAccessibleAfterFirstUnlock as String) {
+            self = .afterFirstUnlock
+        } else if raw == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String) {
+            self = .afterFirstUnlockThisDeviceOnly
+        } else {
+            return nil
         }
     }
 }
@@ -248,6 +316,23 @@ public enum KeychainLookupOutcome: Sendable, Equatable {
     case osError(OSStatus)
 }
 
+public struct KeychainItemRecord: Sendable, Equatable {
+    public let data: Data
+    public let accessibility: KeychainAccessibility?
+
+    public init(data: Data, accessibility: KeychainAccessibility?) {
+        self.data = data
+        self.accessibility = accessibility
+    }
+}
+
+public enum KeychainRecordLookupOutcome: Sendable, Equatable {
+    case found(KeychainItemRecord)
+    case notFound
+    case interactionNotAllowed
+    case osError(OSStatus)
+}
+
 public enum LegacySecureStoreError: Error, Sendable, Equatable {
     case protectedDataUnavailable
     case interactionNotAllowed
@@ -267,8 +352,31 @@ public enum LegacyMigrationOutcome: Sendable, Equatable {
 
 /// Injectable backend over `Security.framework` for deterministic unit testing.
 public protocol KeychainStorageBackend: Sendable {
+    /// True when the backend persists and reports real `KeychainAccessibility` attributes
+    /// (`SecurityFrameworkKeychainBackend`, `InMemoryKeychainBackend`). Minimal test mocks that
+    /// only implement `copyMatching` leave this `false`.
+    var supportsAccessibilityAttributes: Bool { get }
     func copyMatching(_ query: LegacyKeychainLookupQuery) -> KeychainLookupOutcome
+    func copyMatchingWithAttributes(_ query: LegacyKeychainLookupQuery) -> KeychainRecordLookupOutcome
     func upsert(_ item: NativeKeychainWriteItem) -> OSStatus
+    /// Atomically updates ONLY `kSecAttrAccessible` on an existing local Keychain item (never writes
+    /// `kSecValueData` and never inserts a missing item). When `expectedAccessibility` is provided,
+    /// performs a conditional CAS match on `kSecAttrAccessible` so concurrent strengthening by another
+    /// instance or process is never weakened (returns `errSecItemNotFound` on mismatch).
+    func updateAccessibility(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility?,
+        to accessibility: KeychainAccessibility
+    ) -> OSStatus
+    /// Atomically updates `kSecValueData` (and optionally `kSecAttrAccessible`) on an existing local
+    /// Keychain item, conditionally matching `expectedAccessibility` when provided. Passing
+    /// `newAccessibility == nil` leaves the item's existing `kSecAttrAccessible` untouched.
+    func updateDataConditional(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility?,
+        valueData: Data,
+        newAccessibility: KeychainAccessibility?
+    ) -> OSStatus
     /// Insert-only atomic write (`SecItemAdd`). Returns `errSecDuplicateItem` if an entry already exists,
     /// preventing TOCTOU overwrites of concurrently rotated native credentials.
     func addIfAbsent(_ item: NativeKeychainWriteItem) -> OSStatus
@@ -277,6 +385,46 @@ public protocol KeychainStorageBackend: Sendable {
 }
 
 public extension KeychainStorageBackend {
+    var supportsAccessibilityAttributes: Bool { false }
+
+    func copyMatchingWithAttributes(_ query: LegacyKeychainLookupQuery) -> KeychainRecordLookupOutcome {
+        switch copyMatching(query) {
+        case .found(let data):
+            return .found(KeychainItemRecord(data: data, accessibility: nil))
+        case .notFound:
+            return .notFound
+        case .interactionNotAllowed:
+            return .interactionNotAllowed
+        case .osError(let status):
+            return .osError(status)
+        }
+    }
+
+    func updateAccessibility(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility?,
+        to accessibility: KeychainAccessibility
+    ) -> OSStatus {
+        _ = (query, expectedAccessibility, accessibility)
+        return errSecUnimplemented
+    }
+
+    func updateDataConditional(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility?,
+        valueData: Data,
+        newAccessibility: KeychainAccessibility?
+    ) -> OSStatus {
+        _ = expectedAccessibility
+        return upsert(NativeKeychainWriteItem(
+            service: query.service,
+            logicalKey: String(decoding: query.accountData, as: UTF8.self),
+            valueData: valueData,
+            accessGroup: query.accessGroup,
+            accessibility: newAccessibility ?? .afterFirstUnlockThisDeviceOnly
+        ))
+    }
+
     func addIfAbsent(_ item: NativeKeychainWriteItem) -> OSStatus {
         let lookup = LegacyKeychainLookupQuery(
             service: item.service,
@@ -301,30 +449,67 @@ public extension KeychainStorageBackend {
 }
 
 /// Production `Security.framework` implementation matching `expo-secure-store@58.0.2`.
+/// Pins `kSecAttrSynchronizable = false` on all operations so `*ThisDeviceOnly` items never collide
+/// with iCloud Keychain sync semantics or resurrect signed-out credentials.
 public struct SecurityFrameworkKeychainBackend: KeychainStorageBackend {
+    public var supportsAccessibilityAttributes: Bool { true }
     public init() {}
 
     public func copyMatching(_ query: LegacyKeychainLookupQuery) -> KeychainLookupOutcome {
+        switch copyMatchingWithAttributes(query) {
+        case .found(let record):
+            return .found(record.data)
+        case .notFound:
+            return .notFound
+        case .interactionNotAllowed:
+            return .interactionNotAllowed
+        case .osError(let status):
+            return .osError(status)
+        }
+    }
+
+    public static func matchQuery(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility? = nil
+    ) -> [String: Any] {
         var dict: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: query.service,
             kSecAttrAccount as String: query.accountData,
             kSecAttrGeneric as String: query.genericData,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
         if let accessGroup = query.accessGroup, !accessGroup.isEmpty {
             dict[kSecAttrAccessGroup as String] = accessGroup
         }
+        if let expectedAccessibility {
+            dict[kSecAttrAccessible as String] = expectedAccessibility.secAttrValue
+        }
+        return dict
+    }
+
+    public static func updateAccessibilityAttributes(to accessibility: KeychainAccessibility) -> [String: Any] {
+        [kSecAttrAccessible as String: accessibility.secAttrValue]
+    }
+
+    public func copyMatchingWithAttributes(_ query: LegacyKeychainLookupQuery) -> KeychainRecordLookupOutcome {
+        var dict = Self.matchQuery(query)
+        dict[kSecReturnData as String] = true
+        dict[kSecReturnAttributes as String] = true
+        dict[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var result: CFTypeRef?
         let status = SecItemCopyMatching(dict as CFDictionary, &result)
         switch status {
         case errSecSuccess:
-            if let data = result as? Data {
-                return .found(data)
+            guard let attrs = result as? [String: Any],
+                  let data = attrs[kSecValueData as String] as? Data else {
+                return .osError(errSecDecode)
             }
-            return .osError(errSecDecode)
+            // Unknown/missing accessibility yields `nil`: reads still return the user's secret
+            // without modifying accessibility, while attribute-aware writes fail closed (`errSecParam`).
+            let acc = (attrs[kSecAttrAccessible as String] as? String).flatMap(KeychainAccessibility.init(secAttrString:))
+            return .found(KeychainItemRecord(data: data, accessibility: acc))
         case errSecItemNotFound:
             return .notFound
         case errSecInteractionNotAllowed:
@@ -340,6 +525,7 @@ public struct SecurityFrameworkKeychainBackend: KeychainStorageBackend {
             kSecAttrService as String: item.service,
             kSecAttrAccount as String: item.accountData,
             kSecAttrGeneric as String: item.genericData,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
         if let accessGroup = item.accessGroup, !accessGroup.isEmpty {
             matchQuery[kSecAttrAccessGroup as String] = accessGroup
@@ -364,12 +550,37 @@ public struct SecurityFrameworkKeychainBackend: KeychainStorageBackend {
         return SecItemAdd(addQuery as CFDictionary, nil)
     }
 
+    public func updateAccessibility(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility?,
+        to accessibility: KeychainAccessibility
+    ) -> OSStatus {
+        let matchQuery = Self.matchQuery(query, expectedAccessibility: expectedAccessibility)
+        let updateAttrs = Self.updateAccessibilityAttributes(to: accessibility)
+        return SecItemUpdate(matchQuery as CFDictionary, updateAttrs as CFDictionary)
+    }
+
+    public func updateDataConditional(
+        _ query: LegacyKeychainLookupQuery,
+        expectedAccessibility: KeychainAccessibility?,
+        valueData: Data,
+        newAccessibility: KeychainAccessibility?
+    ) -> OSStatus {
+        let matchQuery = Self.matchQuery(query, expectedAccessibility: expectedAccessibility)
+        var updateAttrs: [String: Any] = [kSecValueData as String: valueData]
+        if let newAccessibility {
+            updateAttrs[kSecAttrAccessible as String] = newAccessibility.secAttrValue
+        }
+        return SecItemUpdate(matchQuery as CFDictionary, updateAttrs as CFDictionary)
+    }
+
     public func addIfAbsent(_ item: NativeKeychainWriteItem) -> OSStatus {
         var addQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: item.service,
             kSecAttrAccount as String: item.accountData,
             kSecAttrGeneric as String: item.genericData,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
             kSecValueData as String: item.valueData,
             kSecAttrAccessible as String: item.accessibility.secAttrValue,
         ]
@@ -385,6 +596,7 @@ public struct SecurityFrameworkKeychainBackend: KeychainStorageBackend {
             kSecAttrService as String: query.service,
             kSecAttrAccount as String: query.accountData,
             kSecAttrGeneric as String: query.genericData,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
         ]
         if let accessGroup = query.accessGroup, !accessGroup.isEmpty {
             deleteQuery[kSecAttrAccessGroup as String] = accessGroup

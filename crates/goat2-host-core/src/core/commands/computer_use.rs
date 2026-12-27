@@ -579,7 +579,7 @@ pub(crate) const DRIVER_INSTALL_FAILED: &str = "computer_use_driver_install_fail
 #[cfg(any(test, feature = "test-support"))]
 impl Host {
     pub fn set_machine_for_test(&self, machine: goat2_contracts::MachineRef) {
-        let _ = self.inner.mesh.machine().set(Ok(machine));
+        self.inner.mesh.set_machine_pinned(machine);
     }
 }
 

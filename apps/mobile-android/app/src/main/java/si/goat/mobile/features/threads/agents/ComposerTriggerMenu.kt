@@ -49,6 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -240,7 +242,7 @@ internal fun AgentAlertDialog(alert: AgentAlert, dismiss: () -> Unit) {
         containerColor = colors.card,
         confirmButton = {
             TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("OK", color = colors.foreground, fontSize = 14.sp)
+                Text(stringResource(R.string.action_ok), color = colors.foreground, fontSize = 14.sp)
             }
         },
     )

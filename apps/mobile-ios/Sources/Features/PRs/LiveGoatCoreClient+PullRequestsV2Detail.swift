@@ -128,9 +128,10 @@ extension LiveGoatCoreClient {
     ) async throws -> [PullRequestChangeBreakdownItem] {
         let page = try await loadPullRequestDiff(target: target, commit: nil, cursor: nil)
         var byDir: [String: (add: Int, del: Int)] = [:]
+        let rootLabel = GoatL10n.sourceText("Root")
         for file in page.files {
             let comps = file.summary.path.split(separator: "/")
-            let bucket = comps.count > 1 ? String(comps[0]) : "Root"
+            let bucket = comps.count > 1 ? String(comps[0]) : rootLabel
             var cur = byDir[bucket] ?? (0, 0)
             cur.add += file.summary.additions
             cur.del += file.summary.deletions
@@ -222,7 +223,7 @@ extension LiveGoatCoreClient {
             return PullRequestLinkedThread(
                 id: id,
                 environmentId: panel.logicalEnvironmentID,
-                title: (row["title"] as? String) ?? "Thread",
+                title: (row["title"] as? String) ?? GoatL10n.sourceText("Thread"),
                 isSettled: (row["settled"] as? Bool) ?? (row["isSettled"] as? Bool) ?? false,
                 isArchived: isArchived
             )

@@ -704,6 +704,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
+            browser_capture_redaction: None,
             show_agent_cursor: None,
             cursor_name_label: None,
             cursor_window_border: None,
@@ -1016,6 +1017,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
+            browser_capture_redaction: None,
             show_agent_cursor: None,
             cursor_name_label: None,
             cursor_window_border: None,
@@ -1509,6 +1511,7 @@ async fn review_p1_regressions_oid_validation_pending_cleanup_stale_trash_and_wa
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

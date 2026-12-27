@@ -127,6 +127,45 @@ fn settings_that_launch_arguments_name_count_and_need_a_full_path() {
 }
 
 #[test]
+fn scripts_that_hooks_and_servers_run_count() {
+    let person = person();
+    let home = person.home.join(".claude");
+    let script = |name: &str| {
+        let path = person.home.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    let (hook, server, own, notes) = (
+        script("bin/hook.sh"),
+        script("tools/server.js"),
+        script(".claude/hooks/own.sh"),
+        script("notes.txt"),
+    );
+    let settings = serde_json::json!({
+        "permissions": {"allow": [format!("Read({})", notes.display())]},
+        "hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "~/bin/hook.sh --quiet"},
+            {"type": "command", "command": own},
+        ]}]},
+    });
+    std::fs::write(home.join("settings.json"), settings.to_string()).unwrap();
+    let state = serde_json::json!({"mcpServers": {"a": {"command": "node", "args": [server]}}});
+    std::fs::write(home.join(".claude.json"), state.to_string()).unwrap();
+    let files = account_files(&options(&person), &target(Some(&home), &[])).unwrap();
+    assert_eq!(files.paths, std::slice::from_ref(&home));
+    assert_eq!(files.settings, [hook, server]);
+    // Without the last ones nobody can say that the session runs nothing of an agent.
+    let many: Vec<_> = (0..60).map(|at| format!("~/many/{at}")).collect();
+    let state = serde_json::json!({"mcpServers": {"a": {"command": "node", "args": many}}});
+    std::fs::write(home.join(".claude.json"), state.to_string()).unwrap();
+    let files = account_files(&options(&person), &target(Some(&home), &[])).unwrap();
+    assert!(files.settings_unknown.is_some());
+    std::fs::write(home.join("settings.json"), "{ damaged").unwrap();
+    assert!(ask(&person, &target(Some(&home), &[])).is_ok());
+}
+
+#[test]
 fn the_factory_answers_with_the_same() {
     let person = person();
     let factory = ClaudeEngineFactory::new(ClaudeEngineOptions {

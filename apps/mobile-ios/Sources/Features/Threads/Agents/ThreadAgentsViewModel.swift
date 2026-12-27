@@ -17,7 +17,7 @@ public final class ThreadAgentsViewModel {
     public var permissionFailure: String?
     public var stoppingAgentIDs: Set<String> = []
     public var stopFailure: String?
-    public var stopFailureTitle = "Could not stop agent"
+    public var stopFailureTitle = agentStopFailureTitle(isWorkflow: false)
     public var retryID = 0
 
     public init(environmentID: String, threadID: String, client: any GoatCoreClientProtocol,
@@ -61,7 +61,7 @@ public final class ThreadAgentsViewModel {
                 if Task.isCancelled { return }
                 receive(value)
             }
-            if !Task.isCancelled, case .loading = state { receiveFailure("The agents stream ended before a roster arrived.") }
+            if !Task.isCancelled, case .loading = state { receiveFailure(GoatL10n.sourceText("The agents stream ended before a roster arrived.")) }
         } catch {
             if !Task.isCancelled { receiveFailure(error.localizedDescription) }
         }
@@ -74,8 +74,8 @@ public final class ThreadAgentsViewModel {
         defer { stoppingAgentIDs.remove(id) }
         do { try await stopOperation(environmentID, target) }
         catch {
-            if case .workflow = target { stopFailureTitle = "Could not stop workflow" }
-            else { stopFailureTitle = "Could not stop agent" }
+            let isWorkflow = if case .workflow = target { true } else { false }
+            stopFailureTitle = agentStopFailureTitle(isWorkflow: isWorkflow)
             stopFailure = error.localizedDescription
         }
     }

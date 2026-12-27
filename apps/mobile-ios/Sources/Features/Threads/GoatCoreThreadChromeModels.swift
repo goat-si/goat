@@ -495,10 +495,12 @@ public struct ThreadQueuedInputSummary: Identifiable, Sendable, Equatable, Hasha
     /// The reply runs on another model, alone in its run, so it cannot join the running turn.
     public let hasModelOverride: Bool
     public let attachments: [ThreadMessageAttachment]
+    /// The message this one quotes. The host keeps it when the text is edited.
+    public let quote: GoatQuotedMessage?
 
     public init(
         inputID: String, text: String, mode: String = "followup", isFromPerson: Bool = true, hasModelOverride: Bool = false,
-        attachments: [ThreadMessageAttachment] = []
+        attachments: [ThreadMessageAttachment] = [], quote: GoatQuotedMessage? = nil
     ) {
         self.inputID = inputID
         self.text = text
@@ -506,6 +508,7 @@ public struct ThreadQueuedInputSummary: Identifiable, Sendable, Equatable, Hasha
         self.isFromPerson = isFromPerson
         self.hasModelOverride = hasModelOverride
         self.attachments = attachments
+        self.quote = quote
     }
 }
 

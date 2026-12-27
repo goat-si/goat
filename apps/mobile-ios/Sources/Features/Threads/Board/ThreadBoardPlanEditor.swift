@@ -39,8 +39,8 @@ public enum ThreadBoardPlanError: Error, LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .conflict: return "The plan changed. Review it before saving."
-        case .unreadable: return "The board plan could not be read. Try again."
+        case .conflict: return GoatL10n.sourceText("The plan changed. Review it before saving.")
+        case .unreadable: return GoatL10n.sourceText("The board plan could not be read. Try again.")
         }
     }
 }
@@ -117,22 +117,22 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
     public var problem: String? {
         let title = goalTitle.trimmed
         let line = goalLine.trimmed
-        if title.isEmpty != line.isEmpty { return "Give the goal both a title and what done looks like." }
+        if title.isEmpty != line.isEmpty { return GoatL10n.sourceText("Give the goal both a title and what done looks like.") }
         if title.unicodeScalars.count > Self.goalTitleLimit {
-            return "Keep the goal title within \(Self.goalTitleLimit) characters."
+            return GoatL10n.sourceText("Keep the goal title within \(Self.goalTitleLimit) characters.")
         }
         if line.unicodeScalars.count > Self.goalLineLimit {
-            return "Keep what done looks like within \(Self.goalLineLimit) characters."
+            return GoatL10n.sourceText("Keep what done looks like within \(Self.goalLineLimit) characters.")
         }
         let kept = Dictionary((baseline?.outcomes ?? []).map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
         if outcomes.contains(where: { $0.text.trimmed.isEmpty && kept[$0.id] != $0.text }) {
-            return "Enter text for each outcome, or remove it."
+            return GoatL10n.sourceText("Enter text for each outcome, or remove it.")
         }
         if (outcomes.map(\.text) + [newOutcomeText]).contains(where: { $0.unicodeScalars.count > Self.outcomeTextLimit }) {
-            return "Keep each outcome within \(Self.outcomeTextLimit) characters."
+            return GoatL10n.sourceText("Keep each outcome within \(Self.outcomeTextLimit) characters.")
         }
         if outcomes.count + (newOutcomeText.trimmed.isEmpty ? 0 : 1) > Self.outcomeLimit {
-            return "A plan holds up to \(Self.outcomeLimit) outcomes."
+            return GoatL10n.sourceText("A plan holds up to \(Self.outcomeLimit) outcomes.")
         }
         return nil
     }
@@ -225,7 +225,7 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
         var changes: [String: String] = [:]
         func compare(_ field: String, _ old: String, _ mine: String, _ theirs: String?) {
             guard mine != old, theirs != old, theirs != mine else { return }
-            changes[field] = theirs.flatMap { $0.isEmpty ? nil : "Changed elsewhere to “\($0)”." } ?? "Removed elsewhere."
+            changes[field] = theirs.flatMap { $0.isEmpty ? nil : GoatL10n.sourceText("Changed elsewhere to “\($0)”.") } ?? GoatL10n.sourceText("Removed elsewhere.")
         }
         compare(goalTitleField, base.goal?.title ?? "", title, latest.goal?.title ?? "")
         compare(goalLineField, base.goal?.summary ?? "", line, latest.goal?.summary ?? "")
@@ -233,7 +233,7 @@ public final class ThreadBoardPlanEditorModel: Identifiable {
         let mine = Dictionary(edited.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
         for item in base.outcomes {
             if let own = mine[item.id] { compare(item.id, item.text, own, theirs[item.id]) }
-            else if let text = theirs[item.id], text != item.text { changes[item.id] = "You removed this. It was changed elsewhere." }
+            else if let text = theirs[item.id], text != item.text { changes[item.id] = GoatL10n.sourceText("You removed this. It was changed elsewhere.") }
         }
         return changes
     }
@@ -276,6 +276,7 @@ private extension String {
 
 /// The plan editor sheet, opened from the Board header.
 struct ThreadBoardPlanEditorView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: ThreadBoardPlanEditorModel
@@ -285,25 +286,25 @@ struct ThreadBoardPlanEditorView: View {
         NavigationStack {
             content
                 .background(palette.screen.color.ignoresSafeArea())
-                .navigationTitle("Edit plan")
+                .navigationTitle(GoatL10n.sourceText("Edit plan", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        Text("Edit plan")
+                        Text(GoatL10n.sourceText("Edit plan", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                             .font(GoatTokens.Typography.headerTitle)
                             .foregroundStyle(palette.foreground.color)
                     }
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
+                        Button(GoatL10n.sourceText("Cancel", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) {
                             if model.isDirty { confirmsDiscard = true } else { dismiss() }
                         }
                         .tint(palette.foreground.color)
                         .disabled(model.isSaving)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(model.isSaving ? "Saving…" : "Save") {
+                        Button(model.isSaving ? GoatL10n.sourceText("Saving…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Save", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) {
                             Task { if await model.save() { dismiss() } }
                         }
                         .tint(palette.foreground.color)
@@ -313,22 +314,22 @@ struct ThreadBoardPlanEditorView: View {
         }
         .interactiveDismissDisabled(model.isDirty || model.isSaving)
         .task { if model.phase == .loading { await model.load() } }
-        .alert("Discard your changes?", isPresented: $confirmsDiscard) {
-            Button("Discard", role: .destructive) { dismiss() }
-            Button("Keep editing", role: .cancel) { }
+        .alert(GoatL10n.sourceText("Discard your changes?", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), isPresented: $confirmsDiscard) {
+            Button(GoatL10n.sourceText("Discard", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .destructive) { dismiss() }
+            Button(GoatL10n.sourceText("Keep editing", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) { }
         } message: {
-            Text("The plan stays as it was.")
+            Text(GoatL10n.sourceText("The plan stays as it was.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
     }
 
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .loading:
-            GoatLoadingSkeletonView(label: "Loading plan", rowCount: 3)
+            GoatLoadingSkeletonView(label: GoatL10n.sourceText("Loading plan", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), rowCount: 3)
         case .failed(let message):
             GoatErrorStateView(
                 symbolName: "rectangle.3.group",
-                title: "Plan unavailable",
+                title: GoatL10n.sourceText("Plan unavailable", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                 message: message,
                 onRetry: { Task { await model.load() } }
             )
@@ -354,7 +355,7 @@ struct ThreadBoardPlanEditorView: View {
                 .foregroundStyle(palette.foreground.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if model.needsReload {
-                Button("Try again") { Task { await model.reviewLatest() } }
+                Button(GoatL10n.sourceText("Try again", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { Task { await model.reviewLatest() } }
                     .buttonStyle(.plain)
                     .font(GoatTokens.Typography.pill)
                     .foregroundStyle(palette.foreground.color)
@@ -366,11 +367,11 @@ struct ThreadBoardPlanEditorView: View {
 
     private var goalCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            label("Goal")
-            field("Goal title", text: $model.goalTitle)
+            label(GoatL10n.sourceText("Goal", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+            field(GoatL10n.sourceText("Goal title", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), text: $model.goalTitle)
             elsewhere(ThreadBoardPlanEditorModel.goalTitleField)
             hairline
-            field("What done looks like", text: $model.goalLine)
+            field(GoatL10n.sourceText("What done looks like", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), text: $model.goalLine)
             elsewhere(ThreadBoardPlanEditorModel.goalLineField)
         }
         .goatCardStyle(palette, radius: GoatTokens.Radius.pairingCard)
@@ -378,10 +379,10 @@ struct ThreadBoardPlanEditorView: View {
 
     private var outcomesCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            label("Outcomes")
+            label(GoatL10n.sourceText("Outcomes", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             ForEach($model.outcomes) { $outcome in
                 HStack(spacing: 0) {
-                    field("Outcome", text: $outcome.text)
+                    field(GoatL10n.sourceText("Outcome", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), text: $outcome.text)
                     Button { model.removeOutcome(id: outcome.id) } label: {
                         Image(systemName: "minus.circle")
                             .font(.system(size: 16, weight: .medium))
@@ -389,14 +390,14 @@ struct ThreadBoardPlanEditorView: View {
                             .goatMinTouchTarget()
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Remove outcome \(outcome.text)")
+                    .accessibilityLabel(GoatL10n.sourceText("Remove outcome \(outcome.text)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .padding(.trailing, 4)
                 }
                 elsewhere(outcome.id)
                 hairline
             }
             HStack(spacing: 0) {
-                field("Add outcome", text: $model.newOutcomeText)
+                field(GoatL10n.sourceText("Add outcome", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), text: $model.newOutcomeText)
                 Button { model.addOutcome() } label: {
                     Image(systemName: "plus.circle")
                         .font(.system(size: 16, weight: .medium))
@@ -406,7 +407,7 @@ struct ThreadBoardPlanEditorView: View {
                 .buttonStyle(.plain)
                 .disabled(!canAdd)
                 .opacity(canAdd ? 1 : 0.45)
-                .accessibilityLabel("Add outcome")
+                .accessibilityLabel(GoatL10n.sourceText("Add outcome", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .padding(.trailing, 4)
             }
         }

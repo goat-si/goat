@@ -155,14 +155,14 @@ extension LiveGoatCoreClient {
                 maxBytes: maxBytes
             )
             guard (200..<300).contains(sinkResp.status) else {
-                throw GoatCoreError.rpcFailure(message: "Could not download media file (HTTP \(sinkResp.status)).")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not download media file (HTTP \(sinkResp.status))."))
             }
             try requirePairedMachine(environmentID)
             return Self.nonEmptyTrimmedMedia(sinkResp.contentType) ?? fallbackContentType
         }
         let binary = try await bridge.penHttpFetchData(request: request, maxBytes: maxBytes)
         guard (200..<300).contains(binary.status) else {
-            throw GoatCoreError.rpcFailure(message: "Could not download media file (HTTP \(binary.status)).")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not download media file (HTTP \(binary.status))."))
         }
         try requirePairedMachine(environmentID)
         try binary.data.write(to: URL(fileURLWithPath: partPath))
@@ -326,7 +326,7 @@ extension LiveGoatCoreClient {
                         )
                         return MediaDownloadedFile(localFileURL: exportURL, fileName: resolvedName, mimeType: effectiveMime)
                     }
-                    throw GoatCoreError.rpcFailure(message: "Failed to persist downloaded media file.")
+                    throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Failed to persist downloaded media file."))
                 } catch {
                     for partPath in activePartPaths { _ = imageCache.abortDiskPart(partPath: partPath) }
                     throw error
@@ -336,7 +336,7 @@ extension LiveGoatCoreClient {
 
         let resp = try await bridge.penHttpFetchData(request: req, maxBytes: 100 * 1024 * 1024)
         guard (200..<300).contains(resp.status) else {
-            throw GoatCoreError.rpcFailure(message: "Could not download media file (HTTP \(resp.status)).")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not download media file (HTTP \(resp.status))."))
         }
         try requirePairedMachine(target.transportEnvironmentID)
         let effectiveMime = Self.nonEmptyTrimmedMedia(mimeType) ?? Self.nonEmptyTrimmedMedia(resp.contentType)

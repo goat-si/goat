@@ -3,6 +3,7 @@
 // instead of running on this host. Everything else (connection state, host status) reads this host's client.
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "./client.ts";
+import { scopedFrom } from "./scopedClients.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
 import { webT } from "../i18n/index.ts";
 
@@ -28,7 +29,7 @@ export function machineScopedClient(base: HostClient, machine: MachineRef, types
     return send(scoped ? ({ ...body, machine } as CommandBody) : body, ...rest);
   };
   const bound = new Map<PropertyKey, unknown>();
-  return new Proxy(base, {
+  return scopedFrom(base, new Proxy(base, {
     get(target, prop) {
       if (prop === "command") return command;
       const value: unknown = Reflect.get(target, prop, target);
@@ -37,5 +38,5 @@ export function machineScopedClient(base: HostClient, machine: MachineRef, types
       if (!bound.has(prop)) bound.set(prop, (value as (...args: unknown[]) => unknown).bind(target));
       return bound.get(prop);
     },
-  });
+  }));
 }

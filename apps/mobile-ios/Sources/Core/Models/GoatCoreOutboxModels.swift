@@ -25,6 +25,8 @@ public struct OutboxMessageEntry: Identifiable, Sendable, Equatable, Hashable {
     public let createdAt: Date
     public let waitReason: OutboxMessageWaitReason?
     public let status: OutboxEntryStatus
+    /// The message this one quotes.
+    public let quote: GoatQuotedMessage?
 
     public init(
         id: String,
@@ -33,7 +35,8 @@ public struct OutboxMessageEntry: Identifiable, Sendable, Equatable, Hashable {
         attachments: [ComposerAttachmentItem] = [],
         createdAt: Date = Date(),
         waitReason: OutboxMessageWaitReason? = nil,
-        status: OutboxEntryStatus = .queued
+        status: OutboxEntryStatus = .queued,
+        quote: GoatQuotedMessage? = nil
     ) {
         self.id = id
         self.threadID = threadID
@@ -42,6 +45,7 @@ public struct OutboxMessageEntry: Identifiable, Sendable, Equatable, Hashable {
         self.createdAt = createdAt
         self.waitReason = waitReason
         self.status = status
+        self.quote = quote
     }
 }
 

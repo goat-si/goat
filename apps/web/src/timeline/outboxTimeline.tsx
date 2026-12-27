@@ -1,6 +1,7 @@
 // GOAT 2 seam (Finding 30a): immediate pending/failed outbox user bubbles and inline status rows.
 import { MessageId, type OrchestrationMessageContext } from "@goat2/contracts";
-import type { ChatAttachment, ChatAttachmentInput } from "@goat2/contracts-rs";
+import type { ChatAttachment, ChatAttachmentInput, QuotedMessage } from "@goat2/contracts-rs";
+import { shownQuote } from "../quote/quotedMessage.ts";
 import type { MessagesTimelineRow } from "../components/chat/MessagesTimeline.logic.ts";
 import type { ChatMessage } from "../types.ts";
 import type { OutboxStatus } from "../host/outbox.ts";
@@ -28,6 +29,7 @@ export interface PendingTimelineMessage {
   readonly text: string;
   readonly createdAt: string;
   readonly attachments?: ReadonlyArray<ChatAttachment | ChatAttachmentInput> | undefined;
+  readonly quotedMessage?: QuotedMessage | undefined;
   readonly outbox?: PendingOutboxMeta | undefined;
   /** A steer into the running turn: v1's optimistic steer carried inputIntent "steer" (useComposerSend.ts:1236-1238). */
   readonly inputIntent?: "steer" | undefined;
@@ -97,13 +99,15 @@ export function buildOptimisticUserMessages(
 ): ReadonlyArray<ChatMessage> {
   if (!pending || pending.length === 0) return [];
   return pending.map((entry) => {
-    const display = buildUserMessageDisplay(entry.text);
     const attachments = toTimelineAttachments(entry.attachments);
+    const shown = shownQuote(entry.text, entry.quotedMessage, attachments !== undefined);
+    const display = buildUserMessageDisplay(shown.text);
     return {
       id: MessageId.make(resolvePendingMessageId(entry)),
       role: "user" as const,
       text: display.text,
       ...(display.context ? { context: display.context } : {}),
+      ...(shown.quotedMessage ? { quotedMessage: shown.quotedMessage } : {}),
       ...(attachments ? { attachments } : {}),
       runId: null,
       streaming: false,

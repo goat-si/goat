@@ -81,6 +81,8 @@ const SIDECAR_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const TOMBSTONE_ACKS_REL_PATH: &str = ".sync/tombstone_acks.json";
 /// Idle reaper poll interval for the Bekko idle auto-unload.
 const BEKKO_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
+/// Minimum prewarm suppression window after an H-23 low-memory watchdog trigger.
+const WATCHDOG_PREWARM_SUPPRESS_DURATION: Duration = Duration::from_secs(60);
 /// Maximum tombstones retained in `.sync/tombstone_acks.json` (pending tombstones are prioritized
 /// and oldest fully-acked tombstones are pruned above this cap).
 const MAX_TRACKED_TOMBSTONES: usize = 64;
@@ -590,9 +592,44 @@ impl MemoryService {
             && self.is_semantic_enabled()
             && self.model_manager.is_installed_on_disk()
             && !self.rebuild_cancel.load(Ordering::Relaxed)
+            && !self.is_memory_pressure_active()
         {
             self.vector_sync_dirty.notify_one();
         }
+    }
+
+    /// Wires the H-23 low-memory watchdog on `monitor` to unload the local embedding worker off-thread
+    /// and installs `pressure_rx` so background prewarms stay off while host memory pressure is active.
+    pub fn attach_pressure_monitor(
+        self: &Arc<Self>,
+        monitor: &goat2_host_kit::pressure::Monitor,
+        pressure_rx: watch::Receiver<goat2_host_kit::pressure::Snapshot>,
+    ) {
+        let weak_mm = Arc::downgrade(&self.model_manager);
+        monitor.add_watchdog_hook(goat2_host_kit::low_memory_watchdog::WatchdogHook::new(
+            move |trigger| {
+                let Some(mm) = weak_mm.upgrade() else {
+                    return;
+                };
+                if mm.is_vector_ready() {
+                    tracing::warn!(
+                        severity = ?trigger.severity,
+                        reason = trigger.reason,
+                        "unloading memory embedding worker due to H-23 low-memory watchdog"
+                    );
+                }
+                mm.trigger_pressure_unload(WATCHDOG_PREWARM_SUPPRESS_DURATION);
+            },
+        ));
+        self.model_manager
+            .set_memory_pressure_probe(Arc::new(move || {
+                goat2_host_kit::idle_reclaim::memory_pressure_active(&pressure_rx.borrow())
+            }));
+    }
+
+    /// True when host memory pressure or a recent H-23 watchdog trigger suppresses embedder prewarm.
+    pub fn is_memory_pressure_active(&self) -> bool {
+        self.model_manager.is_memory_pressure_active()
     }
 
     /// Installs the host's lookup of project names, thread titles and bot names, overlaid on
@@ -624,6 +661,7 @@ impl MemoryService {
     fn maybe_schedule_background_prewarm(&self) {
         if self.is_enabled()
             && self.is_semantic_enabled()
+            && !self.is_memory_pressure_active()
             && !self.model_manager.is_vector_ready()
             && self.model_manager.status().state
                 == goat2_contracts::MemorySemanticState::ReadyUnloaded

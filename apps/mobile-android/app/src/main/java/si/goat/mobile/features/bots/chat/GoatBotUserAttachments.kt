@@ -41,9 +41,13 @@ internal fun GoatBotUserAttachments(attachments: List<GoatBotUserAttachment>, mo
         AttachmentNames(attachments, modifier)
         return
     }
-    val refs = remember(attachments) { attachments.map { MessageAttachmentRef(it.id, it.name, it.mimeType, it.sizeBytes) } }
+    val refs = remember(attachments) { goatBotAttachmentRefs(attachments) }
     MessageAttachmentList(refs, modifier)
 }
+
+/** The shared viewer's references. A file still on this phone keeps its address, so a waiting message can show it. */
+internal fun goatBotAttachmentRefs(attachments: List<GoatBotUserAttachment>): List<MessageAttachmentRef> =
+    attachments.map { MessageAttachmentRef(it.id, it.name, it.mimeType, it.sizeBytes, localUri = it.localUri) }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

@@ -72,7 +72,8 @@ PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_NODE, PEN_RELAY, PEN_CLI = (
     "goat2-pen-cli",
 )
 CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("packages/contracts-rs/", ("goat2-contracts",)),
+    # goat2-host-cli's build script packs the generated schemas and TypeScript for goat2 schema.
+    ("packages/contracts-rs/", ("goat2-contracts", "goat2-host-cli")),
     # goat2-bot-face embeds the rig and replays the golden files, and the phone library carries both.
     ("packages/bot-face/rig/", ("goat2-bot-face", "goat2-client-ffi")),
     ("packages/bot-face/fixtures/", ("goat2-bot-face", "goat2-client-ffi")),

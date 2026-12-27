@@ -149,7 +149,8 @@ pub(crate) async fn generate_text(
                 transport("Muse Code text generation failed.")
             }
         })?;
-        let result = generate_in_host(&mut host, &scratch, &request).await;
+        let provider_id = super::probe::resolve_provider(&host.client, &launch).await;
+        let result = generate_in_host(&mut host, &scratch, &request, &provider_id).await;
         host.close().await;
         result
     })
@@ -164,9 +165,10 @@ async fn generate_in_host(
     host: &mut super::launch::MuseHost,
     scratch: &Scratch,
     request: &TextGenerationRequest,
+    provider_id: &str,
 ) -> Result<Value, EngineError> {
     let mut params =
-        json!({"workspaceRoot":scratch.0,"providerId":"meta","approvalMode":"denyUnmatched"});
+        json!({"workspaceRoot":scratch.0,"providerId":provider_id,"approvalMode":"denyUnmatched"});
     let model = request.model.trim();
     if !model.is_empty() && model != "default" {
         params["modelId"] = json!(model);

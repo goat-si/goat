@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -64,6 +65,8 @@ fun GoatPrimaryButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     fullWidth: Boolean = false,
+    /** More than one for words that must stay whole at the largest text. */
+    maxLines: Int = 1,
 ) {
     val colors = GoatTheme.colors
     val backgroundColor = if (enabled) colors.primary else colors.navSelectedIndicator
@@ -80,6 +83,7 @@ fun GoatPrimaryButton(
         icon = icon,
         enabled = enabled,
         fullWidth = fullWidth,
+        maxLines = maxLines,
         modifier = modifier,
     )
 }
@@ -138,6 +142,8 @@ fun GoatPillButton(
     enabled: Boolean = true,
     destructive: Boolean = false,
     fullWidth: Boolean = false,
+    /** More than one for words that must stay whole at the largest text. */
+    maxLines: Int = 1,
 ) {
     val colors = GoatTheme.colors
     val contentColor = if (destructive) colors.danger else colors.foreground
@@ -153,6 +159,7 @@ fun GoatPillButton(
         enabled = enabled,
         fullWidth = fullWidth,
         alphaWhenDisabled = DisabledAlpha,
+        maxLines = maxLines,
         modifier = modifier,
     )
 }
@@ -419,6 +426,7 @@ private fun GoatCapsuleButtonBody(
     fullWidth: Boolean,
     modifier: Modifier = Modifier,
     alphaWhenDisabled: Float = 1f,
+    maxLines: Int = 1,
 ) {
     val visualAlpha = if (enabled) 1f else alphaWhenDisabled
     Row(
@@ -443,7 +451,7 @@ private fun GoatCapsuleButtonBody(
                     Modifier
                 },
             )
-            .padding(horizontal = horizontalPadding),
+            .padding(horizontal = horizontalPadding, vertical = if (maxLines > 1) 8.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
@@ -459,7 +467,8 @@ private fun GoatCapsuleButtonBody(
             text = text,
             style = GoatType.Pill,
             color = contentColor,
-            maxLines = 1,
+            maxLines = maxLines,
+            textAlign = if (maxLines > 1) TextAlign.Center else null,
             overflow = TextOverflow.Ellipsis,
         )
     }

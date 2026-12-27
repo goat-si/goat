@@ -499,6 +499,27 @@ final class Build26TerminalLiveViewArtifactsTests: XCTestCase {
         XCTAssertEqual(model.version, 2)
     }
 
+    /// Build 33: the editor stays open for text typed while the save runs. It was thrown away before.
+    func testTypingDuringASaveStaysInTheEditor() async throws {
+        let (model, client) = await editor()
+        model.beginEditing()
+        model.draft?.text = "mine"
+        client.duringUpdate = { await MainActor.run { model.draft?.text = "mine and more" } }
+        let saved = await model.saveDraft()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(client.currentText, "mine")
+        XCTAssertEqual(model.draft?.text, "mine and more")
+        XCTAssertEqual(model.sheet, .edit)
+        XCTAssertTrue(model.canSaveDraft)
+        client.duringUpdate = nil
+        let savedAgain = await model.saveDraft()
+        XCTAssertTrue(savedAgain)
+        XCTAssertEqual(client.currentText, "mine and more")
+        XCTAssertEqual(client.updates.map(\.expectedVersion), [1, 2], "it goes on from the version just written")
+        XCTAssertNil(model.draft)
+        XCTAssertNil(model.sheet)
+    }
+
     /// Before the fix a save always named the newest version it had heard of, so it could write over unseen work.
     func testAnEditNeverWritesOverUnseenWork() async throws {
         let (model, client) = await editor()
@@ -790,7 +811,13 @@ private final class EditableArtifactsClient: GoatArtifactsClientProtocol, @unche
     private var createLog: [Create] = []
     private var updateLog: [Update] = []
     private var nextFailure: ArtifactsClientError?
+    private var updateHook: (@Sendable () async -> Void)?
 
+    /// Runs while a save is on its way.
+    var duringUpdate: (@Sendable () async -> Void)? {
+        get { lock.withLock { updateHook } }
+        set { lock.withLock { updateHook = newValue } }
+    }
     var creates: [Create] { lock.withLock { createLog } }
     var updates: [Update] { lock.withLock { updateLog } }
     var currentText: String { lock.withLock { texts[texts.count - 1] } }
@@ -833,7 +860,8 @@ private final class EditableArtifactsClient: GoatArtifactsClientProtocol, @unche
     }
 
     func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String, requestKey: String) async throws -> ArtifactWrite {
-        try lock.withLock {
+        await duringUpdate?()
+        return try lock.withLock {
             updateLog.append(Update(expectedVersion: expectedVersion, requestKey: requestKey))
             if let nextFailure { throw nextFailure }
             guard expectedVersion == texts.count else { throw ArtifactsClientError.versionConflict(message: "version_conflict") }

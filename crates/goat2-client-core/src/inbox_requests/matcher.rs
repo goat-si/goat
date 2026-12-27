@@ -138,16 +138,19 @@ fn read(opened: &Value, items: &[LoggedItem<'_>]) -> Option<InboxThreadRequest> 
     let line = opened.as_object()?;
     let request_id = text(line, "requestId");
     let kind = InboxRequestKind::from_wire(&text(line, "kind"))?;
-    let item_value = line
-        .get("item")
-        .filter(|item| item.is_object())
-        .or_else(|| {
-            let (run, id) = (text(line, "runId"), text(line, "itemId"));
+    let inline_item_value = line.get("item").filter(|item| item.is_object());
+    let logged_item_value = {
+        let (run, id) = (text(line, "runId"), text(line, "itemId"));
+        if id.is_empty() {
+            None
+        } else {
             items
                 .iter()
                 .rfind(|item| item.id == id && (run.is_empty() || item.run == run))
                 .map(|item| item.item)
-        });
+        }
+    };
+    let item_value = inline_item_value.or(logged_item_value);
     let item = item_value.and_then(Value::as_object);
     let object = |key: &str| {
         line.get(key).and_then(Value::as_object).or_else(|| {
@@ -240,6 +243,22 @@ fn read(opened: &Value, items: &[LoggedItem<'_>]) -> Option<InboxThreadRequest> 
             approval_decisions = ONE_CALL.map(str::to_owned).to_vec();
         }
     }
+    let exact = if kind == InboxRequestKind::Approval {
+        let item_exact = |value: &Value| {
+            value
+                .as_object()
+                .and_then(|obj| obj.get("exact"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        match (inline_item_value, logged_item_value) {
+            (Some(a), Some(b)) => item_exact(a) && item_exact(b),
+            (Some(only), None) | (None, Some(only)) => item_exact(only),
+            (None, None) => false,
+        }
+    } else {
+        false
+    };
     Some(InboxThreadRequest {
         facts: InboxRequestFacts {
             kind,
@@ -248,6 +267,7 @@ fn read(opened: &Value, items: &[LoggedItem<'_>]) -> Option<InboxThreadRequest> 
             secret_kind: secret
                 .map(|secret| text(secret, "kind"))
                 .filter(|kind| !kind.is_empty()),
+            exact,
         },
         open: InboxOpenRequest {
             request_id,

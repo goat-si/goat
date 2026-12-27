@@ -20,6 +20,7 @@ import {
 } from "@goat2/contracts";
 import type { ThreadCard } from "../host/wire.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { EMPTY_V2_ITEM_SUPPORT, type V2ItemSupport } from "@goat2/client/runtime/state/itemSupport";
 import {
   useTimelineIsGitRepo,
@@ -256,7 +257,7 @@ export function useV2ItemSupport(input: {
   );
 
   const card = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     client && threadId ? () => {
       const cards = client.getSnapshot().state.cards;
       // Exact keys only: a local inspector never borrows a remote card with the same id (GOAT 1 scopes item
@@ -268,7 +269,7 @@ export function useV2ItemSupport(input: {
     READ_NULL_CARD,
   );
   const connected = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? (client.subscribeConnection ?? cardsSubscribeOf(client)) : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
     READ_FALSE,
   );

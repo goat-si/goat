@@ -85,3 +85,33 @@ fn file_systems_of_open_files_and_processes_are_recognised_by_their_type() {
     let file = hold(&ordinary).open_file(OsStr::new("a")).unwrap();
     assert!(!is_on_system_files(&file).unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn moving_a_file_in_follows_no_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap();
+    let [closed, open] = ["closed", "open"].map(|name| path.join(name));
+    std::fs::create_dir(&open).unwrap();
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::write(closed.join("kept"), "kept").unwrap();
+    let folder = HeldFolder::at(&open).unwrap();
+    // The path leads elsewhere now, and the held folder is still the old one.
+    std::fs::rename(&open, path.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&closed, &open).unwrap();
+    std::fs::write(path.join("new"), "new").unwrap();
+    let source = HeldFolder::at(&path).unwrap();
+    let [new, kept] = ["new", "kept"].map(OsStr::new);
+    folder.copy_from(&source, new, kept).unwrap();
+    assert!(folder.copy_from(&source, new, kept).is_err());
+    folder.take(&source, new, kept).unwrap();
+    assert!(!path.join("new").exists());
+    assert_eq!(
+        std::fs::read_to_string(path.join("moved/kept")).unwrap(),
+        "new"
+    );
+    assert_eq!(
+        std::fs::read_to_string(closed.join("kept")).unwrap(),
+        "kept"
+    );
+}

@@ -1,4 +1,73 @@
 use super::*;
+use base64::Engine as _;
+use std::io::Read as _;
+
+/// Exact base64 ceiling for a single `CHUNK` (64 KiB -> 87,384 bytes).
+pub(super) const MAX_BLOCK_B64_BYTES: usize = CHUNK.div_ceil(3) * 4;
+/// Zstd decoder window cap (2^18 = 256 KiB) preventing 128 MiB frame-window memory DoS.
+const ZSTD_BLOCK_WINDOW_LOG_MAX: u32 = 18;
+
+pub(super) fn encode_block(
+    operation: String,
+    index: usize,
+    digest: String,
+    bytes: &[u8],
+    transfer_zstd: bool,
+) -> Request {
+    if !transfer_zstd {
+        return Request::Block {
+            operation,
+            index,
+            digest,
+            data: Some(bytes.to_vec()),
+        };
+    }
+    let (encoding, data_b64) = match zstd::bulk::compress(bytes, 3) {
+        Ok(compressed) if compressed.len() < bytes.len() => (
+            BlockEncoding::Zstd,
+            base64::engine::general_purpose::STANDARD.encode(&compressed),
+        ),
+        _ => (
+            BlockEncoding::Raw,
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        ),
+    };
+    Request::BlockEncoded {
+        operation,
+        index,
+        digest,
+        encoding,
+        data_b64,
+    }
+}
+
+pub(super) fn decode_block(encoding: BlockEncoding, data_b64: &str) -> Outcome<Vec<u8>> {
+    require(
+        data_b64.len() <= MAX_BLOCK_B64_BYTES,
+        "oversized Hub block payload",
+    )?;
+    let wire = base64::engine::general_purpose::STANDARD
+        .decode(data_b64)
+        .map_err(|_| "invalid Hub block base64")?;
+    require(wire.len() <= CHUNK, "oversized Hub block payload")?;
+    match encoding {
+        BlockEncoding::Raw => Ok(wire),
+        BlockEncoding::Zstd => {
+            let mut decoder = zstd::stream::read::Decoder::new(wire.as_slice())
+                .map_err(|_| "invalid Hub block zstd header")?;
+            decoder
+                .window_log_max(ZSTD_BLOCK_WINDOW_LOG_MAX)
+                .map_err(|_| "invalid Hub block zstd window")?;
+            let mut out = Vec::new();
+            decoder
+                .take(CHUNK as u64 + 1)
+                .read_to_end(&mut out)
+                .map_err(|_| "invalid Hub block zstd payload")?;
+            require(out.len() <= CHUNK, "oversized Hub block payload")?;
+            Ok(out)
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +89,78 @@ pub(super) struct Message {
     pub(super) request: Request,
 }
 
+pub(super) fn encode(data: &impl Serialize) -> Outcome<Vec<u8>> {
+    serde_json::to_vec(data).map_err(|_| "invalid Hub metadata".into())
+}
+
+pub(super) fn capacity(host: &Host, len: usize) -> Outcome<()> {
+    require(
+        (1..=archive::MAX_BYTES).contains(&len),
+        "invalid Hub archive size",
+    )?;
+    let (free, _) = goat2_fleet::probe::read_disk(&host.options().data_dir)
+        .ok_or("unknown Hub disk capacity")?;
+    require(
+        free >= len as u64 * 5 + 16 * 1024 * 1024,
+        "insufficient Hub storage",
+    )
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Manifest {
+    pub(super) cluster: String,
+    pub(super) owner: String,
+    pub(super) rank: rank::Rank,
+    pub(super) revision: u64,
+    pub(super) dirty: HubDirty,
+    pub(super) bytes: usize,
+    pub(super) body_hash: String,
+}
+
+impl Manifest {
+    pub(super) fn check(&self, v: &View) -> Outcome<()> {
+        require(
+            self.cluster == v.node.lineage().id
+                && self.owner == v.hub.owner
+                && self.revision == v.hub.revision
+                && v.hub.dirty.as_ref() == Some(&self.dirty)
+                && self.dirty.generation == v.hub.generation
+                && self.dirty.roster_revision == v.hub.roster_revision
+                && self.body_hash.len() == 64
+                && (1..=archive::MAX_BYTES).contains(&self.bytes),
+            SUPERSEDED,
+        )
+    }
+
+    pub(super) fn digest(&self) -> Outcome<String> {
+        Ok(hash(&encode(&("goat2-hub-copy-v1", self))?))
+    }
+
+    pub(super) fn receipt(&self, replica: &str) -> Outcome<HubReceipt> {
+        require(
+            self.dirty.replicas.contains(replica),
+            "unexpected Hub replica",
+        )?;
+        Ok(HubReceipt {
+            generation: self.dirty.generation,
+            revision: self.revision,
+            roster_revision: self.dirty.roster_revision,
+            operation: self.dirty.operation.clone(),
+            fence: self.dirty.fence,
+            digest: self.digest()?,
+            replica: replica.into(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BlockEncoding {
+    Zstd,
+    Raw,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub(super) enum Request {
@@ -34,6 +175,14 @@ pub(super) enum Request {
         index: usize,
         digest: String,
         data: Option<Vec<u8>>,
+    },
+    /// Base64 (+ optional zstd) encoded block, sent only to peers advertising `hub/transfer_zstd/1`.
+    BlockEncoded {
+        operation: String,
+        index: usize,
+        digest: String,
+        encoding: BlockEncoding,
+        data_b64: String,
     },
     /// Proactive settings and history of the main bot, for a peer that advertises them.
     Proactive {
@@ -194,6 +343,58 @@ pub(super) async fn call_with_features(
         "stale Hub reply",
     )?;
     Ok((frame.reply, features))
+}
+
+/// Reusable scoped Hub transfer RPC session over a single Pen stream.
+pub(super) struct Session {
+    to: String,
+    inner: super::super::TransferSession,
+}
+
+impl Session {
+    pub(super) async fn open(host: &Host, v: &View, to: &str) -> Outcome<Self> {
+        require(
+            v.members.contains(to) && to != v.me,
+            "unbound Hub recipient",
+        )?;
+        let inner = super::super::TransferSession::open(host, to).await?;
+        Ok(Self {
+            to: to.to_owned(),
+            inner,
+        })
+    }
+
+    pub(super) fn features(&self) -> super::super::FleetHubFeatures {
+        self.inner.features()
+    }
+
+    pub(super) async fn call(&mut self, host: &Host, v: &View, request: Request) -> Outcome<Reply> {
+        require(
+            v.members.contains(&self.to) && self.to != v.me,
+            "unbound Hub recipient",
+        )?;
+        let scope = v.scope(&v.me, &self.to);
+        let value = serde_json::to_value(Message {
+            scope: scope.clone(),
+            request,
+        })
+        .map_err(|_| "invalid Hub request")?;
+        let response = self.inner.call(host, value).await?;
+        let frame: ResponseFrame =
+            serde_json::from_value(response).map_err(|_| "invalid Hub reply")?;
+        let current = host.control_plane().node().ok_or("Hub stopped")?;
+        require(
+            frame.scope == scope
+                && Arc::ptr_eq(&current, &v.node)
+                && current.metrics_view().term == v.term,
+            "stale Hub reply",
+        )?;
+        Ok(frame.reply)
+    }
+
+    pub(super) async fn close(self) {
+        self.inner.close().await;
+    }
 }
 
 pub(in crate::bot::auto_hub) async fn receive(

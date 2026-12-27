@@ -139,7 +139,7 @@ describe("buildQuotaView", () => {
     expect(view.eligibleCount).toBe(4);
   });
 
-  it("sorts and groups Antigravity windows with gemini-* first and base-id then kind order", () => {
+  it("shows Antigravity's Gemini windows only, in base-id then kind order", () => {
     const entry = makeProvider("antigravity", "antigravity", {
       usage: {
         providerInstanceId: "antigravity",
@@ -187,14 +187,23 @@ describe("buildQuotaView", () => {
       "gemini-flash-5h",
       "gemini-pro-5h",
       "gemini-pro-weekly",
-      "claude-sonnet-5h",
     ]);
     expect(section?.groups.map((g) => g.heading)).toEqual([
       "Gemini Flash",
       "Gemini Pro",
-      "Claude Sonnet",
     ]);
     expect(section?.groups[1]?.windows.map((w) => w.label)).toEqual(["5-hour", "Weekly"]);
+  });
+
+  it("calls Antigravity exhausted by its Gemini windows only, and quiet when it reports none", () => {
+    const claude = { id: "3p-weekly", kind: "weekly" as const, label: "Claude and GPT models · Weekly", usedPercent: 100, exhausted: true };
+    const gemini = { id: "gemini-weekly", kind: "weekly" as const, label: "Gemini Models · Weekly", usedPercent: 14 };
+    const view = (driver: string, ...windows: Array<typeof claude | typeof gemini>) =>
+      buildQuotaView([makeProvider(driver, driver, { usage: { providerInstanceId: driver, checkedAt: CHECKED_AT, windows } })], NOW);
+    expect(view("antigravity", gemini, claude).sections[0]).toMatchObject({ status: "live", windows: [{ id: "gemini-weekly", remainingPercent: 86 }] });
+    expect(view("codex", gemini, claude).sections[0]?.status).toBe("exhausted");
+    expect(view("antigravity", claude).sections).toEqual([]);
+    expect(view("antigravity", claude).quiet).toMatchObject([{ instanceId: "antigravity", reason: "no_reading" }]);
   });
 
   it("hides Cursor totalPercentUsed when both autoPercentUsed and apiPercentUsed exist and sorts canonically", () => {

@@ -2,6 +2,7 @@ import type { RunId } from "@goat2/contracts";
 import { deriveTerminalAssistantMessageIds } from "../../components/chat/terminalAssistantMessages";
 import { failedTimelineRunIds } from "../../components/chat/timelineFailedRuns";
 import { deriveUnsettledRunId, timelineIsWorking } from "../../components/chat/timelineLiveRun";
+import { deriveSupersededFailedToolEntryIds } from "./retryCoalescing";
 import {
   deriveActiveVisualResponseRunIds,
   deriveTurnFolds,
@@ -23,6 +24,7 @@ function deriveTimelineTurnFolds(input: TimelineFoldInput) {
     unsettledRunId,
     isWorking,
   });
+  const supersededFailedToolEntryIds = deriveSupersededFailedToolEntryIds(input.timelineEntries);
   return deriveTurnFolds({
     timelineEntries,
     terminalAssistantMessageIds: deriveTerminalAssistantMessageIds(timelineEntries),
@@ -33,6 +35,7 @@ function deriveTimelineTurnFolds(input: TimelineFoldInput) {
     retainedAssistantReplyEntryIds: retainedAssistantReplyEntryIds(timelineEntries),
     openRequestIds: input.openRequestIds,
     answeredRequestIds: input.answeredRequestIds,
+    supersededFailedToolEntryIds,
   });
 }
 

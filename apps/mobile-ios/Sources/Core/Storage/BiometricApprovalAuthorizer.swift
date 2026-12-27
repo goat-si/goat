@@ -18,10 +18,13 @@ public protocol BiometricApprovalAuthorizer: Sendable {
 
 /// Fail-closed default used when no platform authenticator is available: never auto-approves.
 public struct FailClosedBiometricAuthorizer: BiometricApprovalAuthorizer {
-    public let reason: String
+    private let customReason: String?
+    public var reason: String {
+        customReason ?? GoatL10n.sourceText("Biometric authentication is required to approve this action.")
+    }
 
-    public init(reason: String = "Biometric authentication is required to approve this action.") {
-        self.reason = reason
+    public init(reason: String? = nil) {
+        customReason = reason
     }
 
     public func authorizeApproval(reason: String) async -> BiometricAuthorizationOutcome {
@@ -41,7 +44,7 @@ public struct LocalAuthenticationBiometricAuthorizer: BiometricApprovalAuthorize
         context.localizedFallbackTitle = ""
         var policyError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &policyError) else {
-            return .unavailable(policyError?.localizedDescription ?? "Biometric authentication is unavailable.")
+            return .unavailable(policyError?.localizedDescription ?? GoatL10n.sourceText("Biometric authentication is unavailable."))
         }
 
         return await withCheckedContinuation { continuation in
@@ -61,7 +64,7 @@ public struct LocalAuthenticationBiometricAuthorizer: BiometricApprovalAuthorize
                     }
                 } else {
                     continuation.resume(
-                        returning: .denied(error?.localizedDescription ?? "Biometric authentication failed.")
+                        returning: .denied(error?.localizedDescription ?? GoatL10n.sourceText("Biometric authentication failed."))
                     )
                 }
             }

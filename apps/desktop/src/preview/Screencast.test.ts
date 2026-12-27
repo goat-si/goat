@@ -22,6 +22,16 @@ import { calls, flush, makeClock, makeTestHostWebContents } from "../test-fixtur
 // which may hand back a fake-IP proxy address (198.18.0.0/15) that the egress guard rightly refuses.
 const PUBLIC_DNS_EGRESS = { lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] };
 
+const makePngHeader = (width: number, height: number): Buffer => {
+  const buf = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write("IHDR", 12, "ascii");
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+};
+
 /** Real timers (capture retries wait 120 ms), a fixed clock for the artifact names. */
 const makeManager = (clock?: ReturnType<typeof makeClock>) => {
   const logs: string[] = [];
@@ -515,16 +525,36 @@ describe("PreviewManager artifacts", () => {
     await assert.rejects(kit.manager.copyArtifactToClipboard("/tmp/t3/dev/browser-artifacts/b.png"), (error: unknown) => (error as { _tag?: string })._tag === "PreviewArtifactImageLoadError");
   });
 
+  for (const [width, height, factor, fullPage] of [[1440, 900, 1, false], [390, 844, 2, false], [900, 600, 1, true]] as const) {
+    it(`captures requested pixels from a 1280x800 guest at ${width}x${height}@${factor}, fullPage=${fullPage}`, async () => {
+      const kit = makeManager();
+      const documentHeight = 1900;
+      const clipHeight = fullPage ? documentHeight : height;
+      const cdp = makeFakeCdp({
+        frames: [TOP_FRAME],
+        layoutMetrics: {
+          cssContentSize: { x: 0, y: 0, width, height: documentHeight },
+          cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: width, clientHeight: height, scale: 1 },
+          cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: width, clientHeight: height },
+        },
+        captureScreenshot: () => ({ data: makePngHeader(width * factor, clipHeight * factor).toString("base64") }),
+      });
+      const guest = makeCaptureGuest({ cdp, capturePage: async () => pngImage(makePngHeader(1280, 800)) });
+      kit.setFromId(() => guest.wc);
+      await register(kit, "tab_emulated", guest);
+      const shot = await kit.manager.screencast.captureRedactedPng("tab_emulated", {
+        viewport: { width, height, deviceScaleFactor: factor, isMobile: factor === 2 }, fullPage,
+      });
+      assert.deepEqual([shot.width, shot.height, shot.dpr], [width * factor, clipHeight * factor, factor]);
+      const capture = cdp.commands.find((c) => c.method === "Page.captureScreenshot");
+      assert.deepEqual(capture?.params["clip"], { x: 0, y: 0, width, height: clipHeight, scale: 1 });
+      assert.equal(capture?.params["captureBeyondViewport"], fullPage);
+      assert.equal(guest.wc.capturePage.mock.callCount(), 0);
+      assert.equal(cdp.helperCalls.at(-1)?.method, "cleanup");
+    });
+  }
+
   it("resizes Retina 2x and >1280px automation captures via captureRedactedPng while reporting CSS viewport size", async () => {
-    const makePngHeader = (width: number, height: number): Buffer => {
-      const buf = Buffer.alloc(33);
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
-      buf.writeUInt32BE(13, 8);
-      buf.write("IHDR", 12, "ascii");
-      buf.writeUInt32BE(width, 16);
-      buf.writeUInt32BE(height, 20);
-      return buf;
-    };
     const resizableImage = (pxW: number, pxH: number, dipW: number, dipH: number) => ({
       toPNG: () => makePngHeader(pxW, pxH),
       getSize: () => ({ width: dipW, height: dipH }),
@@ -648,15 +678,6 @@ describe("PreviewManager artifacts", () => {
   });
 
   it("crops by region and encodes JPEG with SOF dimensions in captureRedactedPng (S2-08)", async () => {
-    const makePngHeader = (width: number, height: number): Buffer => {
-      const buf = Buffer.alloc(33);
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
-      buf.writeUInt32BE(13, 8);
-      buf.write("IHDR", 12, "ascii");
-      buf.writeUInt32BE(width, 16);
-      buf.writeUInt32BE(height, 20);
-      return buf;
-    };
     const makeJpegHeader = (width: number, height: number): Buffer => {
       const buf = Buffer.alloc(20);
       buf[0] = 0xff;
@@ -705,15 +726,6 @@ describe("PreviewManager artifacts", () => {
   });
 
   it("falls back to redacted CDP Page.captureScreenshot when capturePage fails or returns empty, still verifying masks before and after", async () => {
-    const makePngHeader = (width: number, height: number): Buffer => {
-      const buf = Buffer.alloc(33);
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
-      buf.writeUInt32BE(13, 8);
-      buf.write("IHDR", 12, "ascii");
-      buf.writeUInt32BE(width, 16);
-      buf.writeUInt32BE(height, 20);
-      return buf;
-    };
     const fallbackPng = makePngHeader(640, 480);
     const kit = makeManager();
     const cdp = makeFakeCdp({

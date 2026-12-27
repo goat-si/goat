@@ -4,13 +4,16 @@
 use super::*;
 use crate::api::WsHost as _;
 
-/// How long a move whose copy keeps failing may hold bot writes before it is called off.
+/// How long a move a person asked for may keep failing and hold bot writes before it is called off.
 const MOVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 /// The same for a leader that does not own the bots: it cannot see the owner's copy fail.
 const MOVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// The same for a joining machine whose bots the Hub is to take over. Calling that off gives up its
+/// history for the fleet, so a machine that only restarts or sleeps for a moment gets longer.
+const ADOPTION_PATIENCE: std::time::Duration = MOVE_LIMIT;
 
-/// A requested move whose copy is pending: its operation, when it was first seen, and since when
-/// its copy has been failing.
+/// A move that is not committed yet: its operation, when it was first seen, and since when it has
+/// been failing.
 type Moving = (String, tokio::time::Instant, Option<tokio::time::Instant>);
 
 /// What the coordinator remembers between its passes.
@@ -203,14 +206,44 @@ pub(super) async fn request(host: &Host, v: &View) -> Outcome<()> {
     Ok(())
 }
 
-/// A requested move copies on demand, so its target can turn out to be full or gone. Call the move
-/// off instead of holding this machine's bots until that target returns.
+fn out_of_patience(pin: bool, failing: Option<std::time::Duration>) -> bool {
+    let patience = if pin {
+        MOVE_PATIENCE
+    } else {
+        ADOPTION_PATIENCE
+    };
+    failing.is_some_and(|failing| failing >= patience)
+}
+
+/// The move is not failing now: it went on, or it waits for the owner's lease to end.
+pub(super) fn went_on(host: &Host) {
+    let mut moving = memory(host)
+        .moving
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, _, failing)) = moving.as_mut() {
+        *failing = None;
+    }
+}
+
+/// Whether the move `operation` can still be called off without leaving nobody able to write: this
+/// machine leads, the record still waits for that move, and the voters are neither changing nor
+/// already without the Hub's owner. The caller holds the coordinator's transition lock, as every
+/// voter change does, so this stays true until its abort.
+async fn may_call_off(host: &Host, operation: &str) -> Outcome<bool> {
+    let now = View::read(host).await?;
+    now.require_leader()?;
+    let pending = now.hub.transfer.as_ref();
+    Ok(!now.node.voters_changing()
+        && now.voters.contains(&now.hub.owner)
+        && pending.is_some_and(|t| t.operation == operation))
+}
+
+/// A requested move copies on demand, so its target can turn out to be full or gone, and it can
+/// disappear after it confirmed its copy. Call the move off instead of holding this machine's bots
+/// until that target returns.
 pub(super) async fn give_up(host: &Host, v: &View, failed: bool) -> Outcome<()> {
-    let pending = v
-        .hub
-        .transfer
-        .as_ref()
-        .filter(|t| t.pin && v.me == v.leader && v.hub.dirty.is_some());
+    let pending = v.hub.transfer.as_ref().filter(|_| v.me == v.leader);
     let expired = {
         let mut moving = memory(host)
             .moving
@@ -227,12 +260,34 @@ pub(super) async fn give_up(host: &Host, v: &View, failed: bool) -> Outcome<()> 
         };
         let failing = failed.then(|| failing.unwrap_or(now));
         *moving = Some((t.operation.clone(), began, failing));
-        failing.is_some_and(|since| now.duration_since(since) >= MOVE_PATIENCE)
+        out_of_patience(t.pin, failing.map(|since| now.duration_since(since)))
             || (v.me != v.hub.owner && now.duration_since(began) >= MOVE_LIMIT)
     };
-    if expired && let Some(t) = pending {
-        tracing::warn!("Hub move called off, its target did not take the copy");
+    if expired
+        && let Some(t) = pending
+        && may_call_off(host, &t.operation).await?
+    {
+        tracing::warn!(target_machine = %t.target, adoption = !t.pin, "Hub move called off, its target stopped answering");
         cancel(host, &t.operation).await?;
     }
     Ok(())
+}
+
+/// Tests: the pending move has been failing for `since` already.
+#[cfg(test)]
+pub(in crate::bot::auto_hub) fn failing_since(host: &Host, since: std::time::Duration) {
+    let mut moving = memory(host).moving.lock().unwrap();
+    let (_, _, failing) = moving.as_mut().expect("a pending move");
+    *failing = Some(tokio::time::Instant::now().checked_sub(since).unwrap());
+}
+
+#[cfg(test)]
+#[test]
+fn a_failing_move_is_called_off_at_its_limit_and_not_before() {
+    let seconds = |s| Some(std::time::Duration::from_secs(s));
+    for (pin, limit) in [(true, 60), (false, 15 * 60)] {
+        assert!(!out_of_patience(pin, None));
+        assert!(!out_of_patience(pin, seconds(limit - 1)));
+        assert!(out_of_patience(pin, seconds(limit)));
+    }
 }

@@ -3,7 +3,7 @@
 // not send one now; the side chat's button uses both. A main thread whose composer is not on screen publishes nothing.
 // P3-B: the published composer also takes text into its draft (insert): a Browser tab's Ask puts "<title> <url>" there.
 import { useSyncExternalStore } from "react";
-import type { ComposerContextRecord } from "@goat2/contracts-rs";
+import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
 
 export interface MainComposerSend {
   /** Why the main composer could not send a follow-up now, or null when it could. */
@@ -11,14 +11,14 @@ export interface MainComposerSend {
   /** Sends text as the main composer would; resolves false when it did not go out (the text stays where it is). */
   readonly send: (
     text: string,
-    options?: { readonly contextRecords?: ReadonlyArray<ComposerContextRecord> },
+    options?: { readonly contextRecords?: ReadonlyArray<ComposerContextRecord>; readonly quotedMessage?: QuotedMessage },
   ) => Promise<boolean>;
   /** Appends text to the composer's draft (after a space when the draft has text) and focuses the composer. */
   readonly insert: (text: string) => void;
   /** Replaces the composer's draft with text and focuses at end (used by "Edit from here" checkpoint rollback). */
   readonly replaceDraft?: (text: string) => void;
-  /** Reads the composer's current draft markdown (optional; used by quote-reply handle). */
-  readonly getDraft?: () => string;
+  /** Puts a quoted message above the draft and focuses the composer; false while its text answers a question. */
+  readonly quote?: (quote: QuotedMessage) => boolean;
   /** Focuses the composer at the end of its content (optional; used by ComposerHandleContext). */
   readonly focusAtEnd?: () => void;
 }

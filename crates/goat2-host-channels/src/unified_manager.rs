@@ -281,17 +281,22 @@ impl UnifiedBotChannelsManager {
     pub fn has_managed_connections(&self) -> bool {
         self.supervisor.has_managed_connections()
     }
-    pub fn enabled_channel_flags(&self) -> (bool, bool, bool) {
+    /// Whether Slack, Discord and Telegram each have a connection that works right now. One that is
+    /// switched on but still connecting, dropped or failing does not count.
+    pub fn connected_channel_flags(&self) -> (bool, bool, bool) {
+        let connected = |platform| {
+            matches!(
+                self.list_connections(Some(platform)),
+                Ok(BotChannelResult::Connections { connections })
+                    if connections.iter().any(|c| {
+                        c.enabled && c.status == ChannelConnectionStatus::Connected
+                    })
+            )
+        };
         (
-            self.slack
-                .list_connections(0)
-                .is_ok_and(|v| v.iter().any(|c| c.enabled)),
-            self.discord
-                .list_connections()
-                .is_ok_and(|v| v.iter().any(|c| c.enabled)),
-            self.telegram
-                .list_connections()
-                .is_ok_and(|v| v.iter().any(|c| c.enabled)),
+            connected(ChannelPlatform::Slack),
+            connected(ChannelPlatform::Discord),
+            connected(ChannelPlatform::Telegram),
         )
     }
     pub fn start(&self, sink: Arc<dyn UnifiedChannelInboundSink>) {

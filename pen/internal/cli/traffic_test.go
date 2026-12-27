@@ -172,8 +172,9 @@ func TestPipeReportsTheBytesOfASessionTheRelayCut(t *testing.T) {
 	wantTraffic(t, "b's count for a after the cut", trafficOf(t, b, "a"), len("partial"), sent)
 }
 
-// setTrafficHooks makes sessions tick on ticks and tells reported the result of each report.
-func setTrafficHooks(t *testing.T, ticks chan time.Time, reported func(error)) {
+// setTrafficHooks makes sessions tick on ticks and tells reported the result of each report. The counters it returns
+// hold the bytes the session has counted in each direction.
+func setTrafficHooks(t *testing.T, ticks chan time.Time, reported func(error)) *countedBytes {
 	t.Helper()
 	oldTicks, oldReported := trafficTicks, trafficReported
 	t.Cleanup(func() { trafficTicks, trafficReported = oldTicks, oldReported })
@@ -182,7 +183,18 @@ func setTrafficHooks(t *testing.T, ticks chan time.Time, reported func(error)) {
 	oldPeriodic := trafficPeriodic
 	t.Cleanup(func() { trafficPeriodic = oldPeriodic })
 	trafficPeriodic = func(ctx context.Context) (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }
+	counted := &countedBytes{in: newSignalWriter(), out: newSignalWriter()}
+	oldCounted := trafficCounted
+	t.Cleanup(func() { trafficCounted = oldCounted })
+	trafficCounted = func(in, out uint64) {
+		counted.in.Write(make([]byte, in))
+		counted.out.Write(make([]byte, out))
+	}
+	return counted
 }
+
+// countedBytes are the bytes a session has counted, in and out.
+type countedBytes struct{ in, out *signalWriter }
 
 func TestPipeReportsWhileItRunsAndCountsNothingTwice(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -193,7 +205,7 @@ func TestPipeReportsWhileItRunsAndCountsNothingTwice(t *testing.T) {
 	_ = a
 	ticks := make(chan time.Time)
 	reported := make(chan error, 8)
-	setTrafficHooks(t, ticks, func(err error) { reported <- err })
+	moved := setTrafficHooks(t, ticks, func(err error) { reported <- err })
 	port := echoPort(t)
 
 	t.Setenv("GOAT2_PEN_HOME", b.Dir)
@@ -208,7 +220,7 @@ func TestPipeReportsWhileItRunsAndCountsNothingTwice(t *testing.T) {
 	if _, err := inW.Write(make([]byte, 100)); err != nil {
 		t.Fatal(err)
 	}
-	echoedAndCounted(out, inW, 100)
+	echoedAndCounted(out, moved, 100)
 	ticks <- time.Now()
 	if err := <-reported; err != nil {
 		t.Fatalf("interval report: %v", err)
@@ -407,7 +419,7 @@ func TestPipeDoesNotReportBytesTwiceWhenAnAnswerIsLost(t *testing.T) {
 	})
 	ticks := make(chan time.Time)
 	reported := make(chan error, 8)
-	setTrafficHooks(t, ticks, func(err error) { reported <- err })
+	moved := setTrafficHooks(t, ticks, func(err error) { reported <- err })
 	port := echoPort(t)
 
 	t.Setenv("GOAT2_PEN_HOME", b.Dir)
@@ -420,7 +432,7 @@ func TestPipeDoesNotReportBytesTwiceWhenAnAnswerIsLost(t *testing.T) {
 	code := make(chan int, 1)
 	go func() { code <- RunPipe([]string{"a", strconv.Itoa(port)}, out, &errOut) }()
 	inW.Write(make([]byte, 100))
-	echoedAndCounted(out, inW, 100)
+	echoedAndCounted(out, moved, 100)
 	ticks <- time.Now()
 	if err := <-reported; err == nil {
 		t.Fatal("the report whose answer was dropped succeeded")
@@ -526,7 +538,7 @@ func TestPipeShutdownEndsAtOneDeadlineWhenTheDaemonHoldsItsAnswers(t *testing.T)
 	_, b := founderAndJoiner(t, ctx, rs)
 	got := holdingDaemon(t, b)
 	ticks := make(chan time.Time)
-	setTrafficHooks(t, ticks, nil)
+	moved := setTrafficHooks(t, ticks, nil)
 	shutdown, endShutdown := context.WithCancel(context.Background())
 	oldShutdown := trafficShutdown
 	t.Cleanup(func() { trafficShutdown = oldShutdown })
@@ -543,7 +555,7 @@ func TestPipeShutdownEndsAtOneDeadlineWhenTheDaemonHoldsItsAnswers(t *testing.T)
 	code := make(chan int, 1)
 	go func() { code <- RunPipe([]string{"a", strconv.Itoa(port)}, out, &errOut) }()
 	inW.Write(make([]byte, 100))
-	echoedAndCounted(out, inW, 100)
+	echoedAndCounted(out, moved, 100)
 	ticks <- time.Now()
 	<-got
 	// More bytes after the periodic report took its count, so the end has a report of its own to send.
@@ -582,7 +594,7 @@ func TestPipeDropsBytesTheDaemonDidNotTakeWithinOneBucket(t *testing.T) {
 	set(start, 0)
 	ticks := make(chan time.Time)
 	reported := make(chan error, 8)
-	setTrafficHooks(t, ticks, func(err error) { reported <- err })
+	moved := setTrafficHooks(t, ticks, func(err error) { reported <- err })
 	port := echoPort(t)
 
 	t.Setenv("GOAT2_PEN_HOME", b.Dir)
@@ -595,12 +607,12 @@ func TestPipeDropsBytesTheDaemonDidNotTakeWithinOneBucket(t *testing.T) {
 	code := make(chan int, 1)
 	go func() { code <- RunPipe([]string{"a", strconv.Itoa(port)}, out, &errOut) }()
 	inW.Write(make([]byte, 100))
-	echoedAndCounted(out, inW, 100)
+	echoedAndCounted(out, moved, 100)
 	set(start.Add(2*time.Minute), 2*time.Minute)
 	ticks <- time.Now()
 	<-reported // refused: those 100 bytes wait
 	inW.Write(make([]byte, 50))
-	echoedAndCounted(out, inW, 150)
+	echoedAndCounted(out, moved, 150)
 	// The daemon answers again only a bucket after the refused bytes began: they are dropped, not counted now.
 	set(start.Add(traffic.Span+time.Minute), traffic.Span+time.Minute)
 	ticks <- time.Now()
@@ -672,7 +684,7 @@ func TestPipeKeepsNewerRefusedBytesWhenAnOlderBatchExpires(t *testing.T) {
 	set(start, 0)
 	ticks := make(chan time.Time)
 	reported := make(chan error, 8)
-	setTrafficHooks(t, ticks, func(err error) { reported <- err })
+	moved := setTrafficHooks(t, ticks, func(err error) { reported <- err })
 	port := echoPort(t)
 
 	t.Setenv("GOAT2_PEN_HOME", b.Dir)
@@ -685,12 +697,12 @@ func TestPipeKeepsNewerRefusedBytesWhenAnOlderBatchExpires(t *testing.T) {
 	code := make(chan int, 1)
 	go func() { code <- RunPipe([]string{"a", strconv.Itoa(port)}, out, &errOut) }()
 	inW.Write(make([]byte, 100))
-	echoedAndCounted(out, inW, 100)
+	echoedAndCounted(out, moved, 100)
 	set(start.Add(2*time.Minute), 2*time.Minute)
 	ticks <- time.Now()
 	<-reported // refused: 100 bytes from the start
 	inW.Write(make([]byte, 50))
-	echoedAndCounted(out, inW, 150)
+	echoedAndCounted(out, moved, 150)
 	set(start.Add(14*time.Minute), 14*time.Minute)
 	ticks <- time.Now()
 	<-reported // refused: 150, of which 50 from +2 min
@@ -729,7 +741,7 @@ func TestPipeDropsBytesWhoseReportCameABucketLate(t *testing.T) {
 	set := testClock(t)
 	set(start, 0)
 	ticks := make(chan time.Time)
-	setTrafficHooks(t, ticks, nil)
+	moved := setTrafficHooks(t, ticks, nil)
 	port := echoPort(t)
 
 	t.Setenv("GOAT2_PEN_HOME", b.Dir)
@@ -742,7 +754,7 @@ func TestPipeDropsBytesWhoseReportCameABucketLate(t *testing.T) {
 	code := make(chan int, 1)
 	go func() { code <- RunPipe([]string{"a", strconv.Itoa(port)}, out, &errOut) }()
 	inW.Write(make([]byte, 100))
-	echoedAndCounted(out, inW, 100)
+	echoedAndCounted(out, moved, 100)
 	set(start.Add(traffic.Span+time.Minute), traffic.Span+time.Minute)
 	ticks <- time.Now() // the first report comes a bucket late
 	ticks <- time.Now() // taken only once the late report has finished
@@ -818,7 +830,7 @@ func TestPipeDropsBytesPendingWhenTheWallClockGoesBack(t *testing.T) {
 	set(noon, 0)
 	ticks := make(chan time.Time)
 	reported := make(chan error, 8)
-	setTrafficHooks(t, ticks, func(err error) { reported <- err })
+	moved := setTrafficHooks(t, ticks, func(err error) { reported <- err })
 	port := echoPort(t)
 
 	t.Setenv("GOAT2_PEN_HOME", b.Dir)
@@ -831,7 +843,7 @@ func TestPipeDropsBytesPendingWhenTheWallClockGoesBack(t *testing.T) {
 	code := make(chan int, 1)
 	go func() { code <- RunPipe([]string{"a", strconv.Itoa(port)}, out, &errOut) }()
 	inW.Write(make([]byte, 100))
-	echoedAndCounted(out, inW, 100)
+	echoedAndCounted(out, moved, 100)
 	set(noon.Add(2*time.Minute), 2*time.Minute)
 	ticks <- time.Now()
 	if err := <-reported; err != nil {
@@ -839,12 +851,12 @@ func TestPipeDropsBytesPendingWhenTheWallClockGoesBack(t *testing.T) {
 	}
 	// The wall clock goes back to 11:58 a minute later; 50 bytes cross at 11:59.
 	inW.Write(make([]byte, 50))
-	echoedAndCounted(out, inW, 150)
+	echoedAndCounted(out, moved, 150)
 	set(noon.Add(-time.Minute), 4*time.Minute)
 	ticks <- time.Now()
 	ticks <- time.Now() // taken once the report above returned
 	inW.Write(make([]byte, 30))
-	echoedAndCounted(out, inW, 180)
+	echoedAndCounted(out, moved, 180)
 	set(noon.Add(time.Minute), 6*time.Minute)
 	ticks <- time.Now()
 	if err := <-reported; err == nil {
@@ -882,7 +894,7 @@ func TestPipeShutdownWaitsForThePeriodicReportThenEndsTheLastOneOnTheSameDeadlin
 	})
 	t.Cleanup(func() { answers <- "" })
 	ticks := make(chan time.Time)
-	setTrafficHooks(t, ticks, nil)
+	moved := setTrafficHooks(t, ticks, nil)
 	shutdown, endShutdown := context.WithCancel(context.Background())
 	began := make(chan struct{}, 4)
 	oldShutdown := trafficShutdown
@@ -903,7 +915,7 @@ func TestPipeShutdownWaitsForThePeriodicReportThenEndsTheLastOneOnTheSameDeadlin
 	code := make(chan int, 1)
 	go func() { code <- RunPipe([]string{"a", strconv.Itoa(port)}, out, &errOut) }()
 	inW.Write(make([]byte, 100))
-	echoedAndCounted(out, inW, 100)
+	echoedAndCounted(out, moved, 100)
 	ticks <- time.Now()
 	<-lines // the periodic report, held
 	inW.Write(make([]byte, 50))
@@ -1008,12 +1020,13 @@ func TestPipeKeepsBytesWhenTheWallClockSlewsHalfASecond(t *testing.T) {
 	}
 }
 
-// echoedAndCounted waits until the echo of n bytes in all reached stdout and the pipe has read its stdin again. The pipe
-// reads stdin, sends, then reads again, and the session counts a send before the call returns, so once that empty
-// write is taken every byte written before it is counted both ways; the echo alone can come back first.
-func echoedAndCounted(out *signalWriter, inW *io.PipeWriter, n int) {
+// echoedAndCounted waits until the echo of n bytes in all reached stdout and the session has counted them both ways.
+// Nothing on stdin or stdout tells that: a send is counted after it returns, on a goroutine of its own, so the echo can
+// come back and stdin can be read again before.
+func echoedAndCounted(out *signalWriter, moved *countedBytes, n int) {
 	out.wait(n)
-	inW.Write(nil)
+	moved.in.wait(n)
+	moved.out.wait(n)
 }
 
 // The limits are exact and use both clocks: bytes are kept one nanosecond short of keepFor and dropped at it, when

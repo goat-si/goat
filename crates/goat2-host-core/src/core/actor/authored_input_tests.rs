@@ -12,6 +12,7 @@ fn queued(source: InputSource, text: &str) -> QueuedInput {
         sender_thread_id: None,
         creation_source: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 

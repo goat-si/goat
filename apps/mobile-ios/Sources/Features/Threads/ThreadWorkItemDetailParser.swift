@@ -144,9 +144,9 @@ public enum ThreadWorkItemDetailParser {
         guard let dict = value as? [String: Any] else { return nil }
         let blockType = (dict["type"] as? String)?.lowercased()
         if blockType == "text", let text = dict["text"] as? String { return text }
-        if blockType == "image" { return omitImages ? "" : "[image]" }
+        if blockType == "image" { return omitImages ? "" : GoatL10n.sourceText("[image]") }
         if blockType == "image_omitted" {
-            return omitImages && viewedImagePath(in: dict) != nil ? "" : "[image not available]"
+            return omitImages && viewedImagePath(in: dict) != nil ? "" : GoatL10n.sourceText("[image not available]")
         }
         if omitLinks, parseOutputLink(dict) != nil { return "" }
         if blockType == "resource_link", let uri = dict["uri"] as? String { return uri }

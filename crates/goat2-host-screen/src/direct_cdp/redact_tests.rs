@@ -70,6 +70,100 @@ fn encoded_filled_secret_is_masked() {
     );
 }
 #[test]
+fn an_instruction_not_to_write_a_secret_does_not_make_an_empty_field_one() {
+    let field = |placeholder: &str, value: Option<&str>| FieldDescriptor {
+        type_: Some("text".into()),
+        placeholder: Some(placeholder.into()),
+        value: value.map(str::to_owned),
+        ..Default::default()
+    };
+    for hint in [
+        "현관 비밀번호는 여기 적지 마세요",
+        "비밀번호를 입력하지 마세요",
+        "카드번호는 메모에 남기지 말아 주세요",
+        "Do not write passwords here",
+        "Please don’t enter your card number in the notes",
+    ] {
+        assert!(!is_sensitive_field(&field(hint, Some(""))), "{hint}");
+        assert!(is_sensitive_field(&field(hint, Some("1234*"))), "{hint}");
+        assert!(is_sensitive_field(&field(hint, None)), "{hint}");
+        for sensitive in [
+            FieldDescriptor {
+                type_: Some("password".into()),
+                ..field(hint, Some(""))
+            },
+            FieldDescriptor {
+                name: Some("password".into()),
+                ..field(hint, Some(""))
+            },
+            FieldDescriptor {
+                label_texts: vec!["비밀번호".into()],
+                ..field(hint, Some(""))
+            },
+            FieldDescriptor {
+                masked_by_css: true,
+                ..field(hint, Some(""))
+            },
+        ] {
+            assert!(is_sensitive_field(&sensitive), "{hint}: {sensitive:?}");
+        }
+    }
+    for hint in [
+        "비밀번호 (공백은 입력하지 마세요)",
+        "비밀번호를 타인에게 알려주지 마세요",
+        "비밀번호는 생일로 입력하지 마세요",
+        "Password (do not enter spaces)",
+        "Never share your password",
+        "비밀번호는 여기 적지 마세요. 인증번호",
+    ] {
+        assert!(is_sensitive_field(&field(hint, Some(""))), "{hint}");
+    }
+}
+
+#[test]
+fn a_word_that_holds_a_hint_is_not_one_and_a_real_one_stays() {
+    let labelled = |label: &str| {
+        is_sensitive_field(&FieldDescriptor {
+            type_: Some("text".into()),
+            label_texts: vec![label.into()],
+            value: Some("x".into()),
+            ..Default::default()
+        })
+    };
+    for plain in [
+        "Discard reason",
+        "Wildcard pattern",
+        "relationCardinality",
+        "가까운 주민센터에서 수령",
+        "인증샷 설명",
+        "carbon footprint",
+    ] {
+        assert!(!labelled(plain), "{plain}");
+    }
+    for secret in [
+        "Card number",
+        "cardNumber",
+        "postCardNumber",
+        "creditcard",
+        "discardToken",
+        "wildcard password",
+        "wildcardnumber",
+        "주민등록번호",
+        "주민센터 인증번호",
+        "비밀글 비밀번호",
+        "비밀글",
+        "비밀댓글",
+        "카드번호",
+        "계좌",
+        "인증번호",
+        "CVC",
+        "otp",
+    ] {
+        assert!(labelled(secret), "{secret}");
+    }
+}
+
+#[test]
 fn sensitive_fields_and_cards() {
     assert!(is_sensitive_field(&FieldDescriptor {
         type_: Some("password".into()),

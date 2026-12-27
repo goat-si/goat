@@ -9,7 +9,7 @@ fn the_capture_script_keeps_the_page_it_is_given_and_goes_with_its_flow() {
         .unwrap();
     assert!(status.success());
     assert_eq!(capture.url().as_deref(), Some(page));
-    let dir = capture.dir.clone();
+    let dir = capture.dir.path().to_path_buf();
     drop(capture);
     assert!(!dir.exists(), "the folder goes with the flow");
 }

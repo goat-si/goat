@@ -8,10 +8,11 @@
 //! GOAT 1 ran the same job for remote machines (provider host sync,
 //! `apps/server/src/provider/ProviderHostSyncRecipes.ts:66-140` at 916b5ccc1b2): npm packages
 //! `@openai/codex`, `@xai-official/grok`, `omo-ai`, Pi's package, and Cursor's release layout.
-//! GOAT 2 follows it for the npm-distributed CLIs. For Claude Code, Cursor and OpenCode it runs the
+//! GOAT 2 follows it for the npm-distributed CLIs. For Claude Code, Cursor, OpenCode and OmO it runs the
 //! vendor's documented installer (owner 2026-12-07: "use each provider's official installer
 //! path"): Claude's native installer (`claude.ai/install.sh`, the vendor's recommended method),
-//! Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`. None needs Node.js.
+//! Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`, OmO's `get.omo.dev/install.sh`. None
+//! needs Node.js.
 //! Antigravity, Muse Code and fx have no npm package; each vendor's install page gives one script
 //! (antigravity.google/docs/cli/getting-started, dev.meta.ai/docs/muse-code,
 //! fx.sh/docs/getting-started/installation), and each puts its CLI in `~/.local/bin`.
@@ -34,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
+use goat2_engine_api::vault_fence::HostFolder;
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Semaphore, mpsc, watch};
 
@@ -78,9 +80,8 @@ pub struct Recipe {
     /// A folder (under the home folder) the vendor installer puts the binary in, linked into
     /// `~/.local/bin` when it is not already there, so the host finds it without a restart.
     pub vendor_bin_dir: Option<&'static str>,
-    /// The CLI updates itself and its installer does nothing once it is installed (it exits 0
-    /// without a change): a reinstall or update of an installed copy is refused, never reported as
-    /// done ([reinstall_refusal]).
+    /// The CLI updates itself, by itself or with its own command: GOAT does not run the installer over an
+    /// installed copy, where some do nothing and exit 0 ([reinstall_refusal]).
     pub self_updating: bool,
 }
 
@@ -174,12 +175,11 @@ pub(super) const RECIPES: &[Recipe] = &[
         display_name: "OmO",
         binary: "omo",
         aliases: &[],
-        method: Method::Npm {
-            package: "omo-ai",
-            extra_args: &[],
+        method: Method::VendorScript {
+            url: "https://get.omo.dev/install.sh",
         },
         vendor_bin_dir: None,
-        self_updating: false,
+        self_updating: true,
     },
     Recipe {
         driver: "muse",
@@ -229,10 +229,13 @@ pub(super) fn all() -> impl Iterator<Item = &'static Recipe> {
     RECIPES.iter().filter(|r| recipe_for(r.driver).is_some())
 }
 
-/// Why `recipe` is not run again over the CLI it installs, when it is `installed` here: a
-/// [Recipe::self_updating] installer would end at once and change nothing.
+/// Why `recipe` is not run again over the CLI it installs, when it is `installed` here
+/// ([Recipe::self_updating]).
 pub fn reinstall_refusal(recipe: &Recipe, installed: bool) -> Option<String> {
     (recipe.self_updating && installed).then(|| {
+        if recipe.driver == "omo" {
+            return "OmO updates itself: run `omo update` in a terminal. To install it again, remove the omo that is there first, then Install.".to_owned();
+        }
         format!(
             "{name} updates itself when it runs, and its installer does not reinstall over an existing copy. To install it again, delete {binary} first, then Install.",
             name = recipe.display_name,
@@ -264,7 +267,7 @@ pub fn npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
 
 /// The repair prefix for `recipe` when the check found its CLI at `found` ([npm_prefix_of]).
 pub fn repair_prefix(recipe: &Recipe, found: Option<&str>) -> Option<PathBuf> {
-    let package = support::npm_package(recipe)?;
+    let package = support::known_npm_package(recipe)?;
     let found = Path::new(found?);
     found
         .is_absolute()
@@ -518,22 +521,12 @@ impl RecipeInstalls {
         let operation_id = uuid::Uuid::new_v4().to_string();
         // A private folder for this install (the downloaded vendor script), removed by this host
         // when the install ends however it ends; the script gets it as its first argument.
-        let work = std::env::temp_dir().join(format!("goat2-install-{operation_id}"));
-        {
-            #[cfg_attr(not(unix), allow(unused_mut))]
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.create(&work).map_err(|e| {
-                format!(
-                    "Could not start the {} installer: {e}.",
-                    recipe.display_name
-                )
-            })?;
-        }
+        let work = HostFolder::new("goat2-install-").map_err(|e| {
+            format!(
+                "Could not start the {} installer: {e}.",
+                recipe.display_name
+            )
+        })?;
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.running
             .lock()
@@ -602,7 +595,7 @@ struct Run {
     program: PathBuf,
     args: Vec<String>,
     repair_prefix: Option<PathBuf>,
-    work: PathBuf,
+    work: HostFolder,
     timeout: Duration,
     cancel: watch::Receiver<bool>,
     updates: mpsc::UnboundedSender<ProviderInstallState>,
@@ -644,7 +637,7 @@ impl Run {
             .next()
             .is_none();
         let ended = self.run(installs, state, first_message).await;
-        let _ = std::fs::remove_dir_all(&self.work);
+        let _ = std::fs::remove_dir_all(self.work.path());
         match ended {
             Ended::Cancelled => state(
                 ProviderInstallPhase::Cancelled,
@@ -787,7 +780,7 @@ impl Run {
         {
             let mut ps_args = self.args.clone();
             if ps_args.len() >= 2 && ps_args[ps_args.len() - 2] == "-File" {
-                let wrapper = self.work.join("wrapper.ps1");
+                let wrapper = self.work.path().join("wrapper.ps1");
                 if let Err(e) = std::fs::write(&wrapper, &ps_args[ps_args.len() - 1]) {
                     return Ended::NotStarted(e.to_string());
                 }
@@ -797,7 +790,7 @@ impl Run {
             command
                 .args(&ps_args)
                 .arg("-WorkDir")
-                .arg(&self.work)
+                .arg(self.work.path())
                 .arg("-RepairPrefix")
                 .arg(&repair)
                 .arg("-AfterStop")
@@ -811,7 +804,7 @@ impl Run {
         command
             .args(&self.args)
             .arg("goat2-install")
-            .arg(&self.work)
+            .arg(self.work.path())
             .arg(repair)
             .arg(after_stop);
         command
@@ -946,7 +939,7 @@ pub use windows::{describe_failure, describe_remove_failure, remove_for_host, st
 
 pub use posix::{remove_script, script};
 pub use support::manager_command;
-pub(super) use support::{is_on_host_path, npm_package};
+pub(super) use support::{is_on_host_path, known_npm_package, npm_package};
 
 #[path = "install_recipes_posix.rs"]
 mod posix;

@@ -58,8 +58,9 @@ extension Build24BotsTests {
         XCTAssertEqual(loads, 1)
     }
 
-    func testTheWaitGrowsToHalfAMinute() {
-        XCTAssertEqual((1...7).map(GoatBotChatRecovery.delay(afterFailures:)), [1, 2, 4, 8, 16, 30, 30].map { .seconds($0) })
+    /// Build 33 shortened it. It was 1, 2, 4 … 30 seconds.
+    func testTheWaitGrowsToEightSeconds() {
+        XCTAssertEqual((1...7).map(GoatBotChatRecovery.delay(afterFailures:)), [500, 1_000, 2_000, 4_000, 8_000, 8_000, 8_000].map { .milliseconds($0) })
     }
 
     // MARK: - Stored text never shows (RM-02, UX-04)

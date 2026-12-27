@@ -47,6 +47,7 @@ impl RemoteDispatchService {
                 persisted,
                 watchers: HashMap::new(),
                 in_flight_launches: HashMap::new(),
+                vouched_sends: Default::default(),
                 in_flight_organize: HashSet::new(),
                 local_run_wait_delivered: HashMap::new(),
                 local_run_wait_resolvers: HashMap::new(),

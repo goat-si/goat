@@ -148,10 +148,7 @@ public enum GoatDateFormatters {
         locale: Locale? = nil
     ) -> String {
         let effectiveLocale = resolvedLocale(locale)
-        if GoatTypography.isKoreanLocale(effectiveLocale) {
-            return "\(relativeTime) 업데이트"
-        }
-        return "Updated \(relativeTime)"
+        return GoatL10n.sourceText("Updated \(relativeTime)", locale: effectiveLocale)
     }
 
     /// Localized short weekday symbols starting from Sunday (`0...6`).

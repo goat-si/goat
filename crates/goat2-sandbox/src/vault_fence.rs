@@ -33,7 +33,11 @@ mod probe;
 #[path = "vault_fence_session.rs"]
 mod session;
 #[cfg(unix)]
-pub use install::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
+pub use install::{
+    InstallInputs, if_there, install_paths, prepare_terminal_folders, terminal_folders,
+};
+#[cfg(target_os = "macos")]
+pub(crate) use paths::real_path;
 pub use places::{ToolEnv, display_sockets, system_tool_paths, tmux_folders};
 #[cfg(all(test, unix))]
 pub(crate) use plan::plan_for_homes;
@@ -43,19 +47,25 @@ pub(crate) use plan::step_path;
 pub use probe::MachineProbe;
 
 /// The only [VaultFencePolicy::version] this build accepts.
-pub const VAULT_FENCE_POLICY_VERSION: u32 = 4;
+pub const VAULT_FENCE_POLICY_VERSION: u32 = 5;
 /// Most entries in one list of a policy.
 pub const MAX_VAULT_FENCE_PATHS: usize = 512;
 
-/// Data subfolders an agent works in: managed worktrees, title-only projects, the bare repositories managed
-/// worktrees commit into, and files its browser downloaded.
-pub const FENCE_WRITABLE_DIRS: &[&str] = &["worktrees", "projects", "repos", "agent-downloads"];
+/// Data subfolders an agent works in: managed worktrees, title-only projects, and the bare repositories managed
+/// worktrees commit into.
+pub const FENCE_WRITABLE_DIRS: &[&str] = &["worktrees", "projects", "repos"];
 
 /// Data subfolders an agent only reads: attachments, skill guides, skills, and the shell prefix Claude runs
 /// its commands through. Other processes trust these files, so a fenced agent cannot change them. The host
-/// reads a thread back from its log, so this includes the session's own thread folder.
-pub const FENCE_READ_ONLY_DIRS: &[&str] =
-    &["threads", "builtin-skills", "skills", "claude-processes"];
+/// reads a thread back from its log, so this includes the session's own thread folder. The app saves an agent's browser
+/// downloads by their path, and a link that the agent put there would lead it elsewhere.
+pub const FENCE_READ_ONLY_DIRS: &[&str] = &[
+    "threads",
+    "builtin-skills",
+    "skills",
+    "claude-processes",
+    "agent-downloads",
+];
 
 /// Subfolders of a session's own thread folder that its agent writes to. Only the host writes the others
 /// (`blobs`, `uploads`, `checkpoints`, `board`) and the files beside them.
@@ -439,6 +449,10 @@ pub struct VaultFencePolicy {
     /// Sockets, or folders that hold them, outside the data folders.
     #[serde(default)]
     pub hidden_sockets: Vec<PathBuf>,
+    /// How the paths of more hidden folders begin, whether they exist or not. The part after the last slash is the beginning
+    /// of a name. Only macOS can do this.
+    #[serde(default)]
+    pub hidden_prefixes: Vec<PathBuf>,
     /// Every folder this session works in, its working folder and additional ones. The launcher refuses when a link
     /// in or at a data folder would hide one of them, make it read-only, or do so to something in it.
     #[serde(default)]
@@ -480,6 +494,8 @@ pub struct FenceInputs<'a> {
     pub session_read_only_dirs: &'a [PathBuf],
     /// Further sockets, such as a terminal socket set by hand.
     pub extra_hidden_sockets: &'a [PathBuf],
+    /// For [VaultFencePolicy::hidden_prefixes].
+    pub hidden_prefixes: &'a [PathBuf],
     /// Every folder this session works in, its working folder and additional ones.
     pub workspaces: &'a [PathBuf],
     /// `ZDOTDIR`, when set: where zsh looks for its startup files instead of the home folder.
@@ -563,6 +579,7 @@ impl VaultFencePolicy {
             visible_subdirs,
             read_only_subdirs,
             hidden_sockets,
+            hidden_prefixes: inputs.hidden_prefixes.to_vec(),
             read_only_paths: inputs.install_paths.to_vec(),
             host_program: inputs.host_program.to_path_buf(),
             required_folders: inputs.terminal_folders.to_vec(),
@@ -631,6 +648,7 @@ impl VaultFencePolicy {
             ("visible_subdirs", self.visible_subdirs.len()),
             ("read_only_subdirs", self.read_only_subdirs.len()),
             ("hidden_sockets", self.hidden_sockets.len()),
+            ("hidden_prefixes", self.hidden_prefixes.len()),
             ("workspaces", self.workspaces.len()),
             ("startup_paths", self.startup_paths.len()),
         ] {
@@ -650,6 +668,7 @@ impl VaultFencePolicy {
             ("visible_subdirs", &self.visible_subdirs),
             ("read_only_subdirs", &self.read_only_subdirs),
             ("hidden_sockets", &self.hidden_sockets),
+            ("hidden_prefixes", &self.hidden_prefixes),
             ("workspaces", &self.workspaces),
             ("startup_paths", &self.startup_paths),
         ] {
@@ -731,13 +750,15 @@ pub struct FencePlan {
     pub aliases: Vec<(PathBuf, PathBuf)>,
     /// Every hidden path as given and as resolved, existing or not, for rules that follow paths.
     pub denied: Vec<PathBuf>,
+    /// The beginnings of hidden paths, as given and in the folder's resolved place.
+    pub denied_prefixes: Vec<PathBuf>,
     pub denied_loopback_ports: Vec<u16>,
     pub host_program: PathBuf,
     /// Startup files as given and as resolved, existing or not, for rules that follow paths.
     pub startup: Vec<PathBuf>,
-    /// Missing folders on the way to a missing one of [Self::startup]. Whoever moves a prepared folder there makes the
-    /// startup file with it.
-    pub startup_parents: Vec<PathBuf>,
+    /// Missing folders on the way to a missing one of [Self::startup] or to a socket that a service makes later. Whoever moves a
+    /// prepared folder or a link there makes the startup file with it, or decides where the socket goes.
+    pub missing_parents: Vec<PathBuf>,
 }
 
 #[cfg(unix)]

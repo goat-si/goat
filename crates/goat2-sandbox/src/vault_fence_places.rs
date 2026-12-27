@@ -18,6 +18,11 @@ const STARTUP_NAMES: &[&str] = &[
     ".config/fish",
     ".ssh/config",
     ".ssh/authorized_keys",
+    // Git runs what these name, also for programs without the fence.
+    ".gitconfig",
+    ".config/git",
+    // It starts nothing. GOAT's extension saves an agent's downloads here, and the person's browser would follow a link.
+    "Downloads/goat-downloads",
 ];
 
 /// An app in a simulator runs outside the fence and reads this Mac's files. GOAT's device tools can open one, so an agent must not

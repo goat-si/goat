@@ -2,13 +2,15 @@
 // without changing the v1 lift: small slot elements are added to each bot answer's row (Reply/Copy, Show more, the
 // unread divider) and to each table (Copy table), and React portals render into them. The list virtualizes, so a
 // MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
-import { useEffect, useLayoutEffect, useState } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { answerFor, botBubbleHasLiveVisual, isLongBotBubble, tableToTsv, type BotAnswer } from "./botChatText.ts";
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
 import { useThreadFindQueryForId } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { EllipsisIcon } from "~/components/solar";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import {
   ArrowDownGlyph,
   BotActionChip,
@@ -36,6 +38,8 @@ interface SlotEntry {
   readonly el: HTMLElement;
   readonly answerKey: string | null;
   readonly table: HTMLTableElement | null;
+  /** An answer with another of its group under it: its actions are a menu beside the bubble. */
+  readonly inGroup: boolean;
 }
 
 const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
@@ -129,7 +133,7 @@ function placeTableSlots(scope: Element, answerKey: string | null, out: SlotEntr
       slot ??= makeSlot("table");
       if (container.lastElementChild !== slot) container.append(slot);
     }
-    out.push({ id: slotId(slot), kind: "table", el: slot, answerKey, table });
+    out.push({ id: slotId(slot), kind: "table", el: slot, answerKey, table, inGroup: false });
   }
 }
 
@@ -154,7 +158,7 @@ function placeSlots(
   foldLong: boolean,
 ): SlotEntry[] {
   const out: SlotEntry[] = [];
-  const push = (kind: SlotKind, el: HTMLElement, answerKey: string | null) => out.push({ id: slotId(el), kind, el, answerKey, table: null });
+  const push = (kind: SlotKind, el: HTMLElement, answerKey: string | null, inGroup = false) => out.push({ id: slotId(el), kind, el, answerKey, table: null, inGroup });
 
   for (const row of root.querySelectorAll<HTMLElement>(ANSWER_ROW)) {
     const answer = answerFor(answers, row.dataset.messageId);
@@ -193,8 +197,8 @@ function placeSlots(
     }
 
     // Mark v1's bottom meta container so CSS hides duplicate Copy/time below the bubble (preserving any
-    // AssistantStatusBadge such as Interrupted), and always place the unified right-side hover action slot
-    // inside `body` beside the bubble so consecutive bubbles keep zero vertical bloat.
+    // AssistantStatusBadge such as Interrupted), and place the bot chat's own actions at the end of `body`. CSS puts them
+    // under the last bubble of a group and beside the ones before it.
     const metaCopy = body.querySelector<HTMLElement>(V1_META_COPY) ?? metaRowCopy(root, answer);
     const v1Meta = metaCopy?.parentElement ?? null;
     if (v1Meta) {
@@ -211,7 +215,7 @@ function placeSlots(
     body.querySelector('[data-bot-slot="meta-actions"]')?.remove();
     const slot = childSlot(body, "actions") ?? makeSlot("actions");
     if (body.lastElementChild !== slot) body.append(slot);
-    push("actions", slot, answer.key);
+    push("actions", slot, answer.key, row.dataset.botGroup === "first" || row.dataset.botGroup === "middle");
     placeTableSlots(row, answer.key, out);
   }
 
@@ -266,7 +270,7 @@ function userBubble(body: HTMLElement): HTMLElement | null {
 function sameSlots(a: readonly SlotEntry[], b: readonly SlotEntry[]): boolean {
   return a.length === b.length && a.every((entry, i) => {
     const other = b[i];
-    return other !== undefined && other.el === entry.el && other.kind === entry.kind && other.answerKey === entry.answerKey && other.table === entry.table;
+    return other !== undefined && other.el === entry.el && other.kind === entry.kind && other.answerKey === entry.answerKey && other.table === entry.table && other.inGroup === entry.inGroup;
   });
 }
 
@@ -316,29 +320,34 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   useLayoutEffect(() => {
     if (!root) return;
     let disposed = false;
-    // Rows paint once with their slots and fold state: the first pass runs before paint (layout effect), and later
-    // passes run from the observer's microtask, still before the browser paints the rows that triggered them. No row
-    // is measured (speaker gaps and bubble groups come from data: timeline/botChatRhythm.ts).
-    const scan = (sync: boolean) => {
+    let scheduled = false;
+    let frame = 0;
+    // The first pass runs before paint (layout effect); subsequent DOM mutations (e.g. streamed words) coalesce
+    // into a single animation frame without synchronous flushSync calls.
+    const scan = () => {
       if (disposed) return;
       const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong);
       // The slots this pass placed are not new rows.
       observer.takeRecords();
       const nextScroller = root.querySelector<HTMLElement>(SCROLLER);
-      const apply = () => {
-        setSlots((prev) => (sameSlots(prev, next) ? prev : next));
-        setScroller(nextScroller);
-      };
-      // Outside React's commit the portals would otherwise fill a frame later (an unread divider would push rows down);
-      // an unchanged pass returns the previous state, so the sync render does no work.
-      if (sync) flushSync(apply);
-      else apply();
+      setSlots((prev) => (sameSlots(prev, next) ? prev : next));
+      setScroller((prev) => (prev === nextScroller ? prev : nextScroller));
+    };
+    const scheduleScan = () => {
+      if (disposed || scheduled) return;
+      scheduled = true;
+      const id = requestAnimationFrame(() => {
+        scheduled = false;
+        frame = 0;
+        scan();
+      });
+      if (scheduled) frame = id;
     };
     const observer = new MutationObserver((records) => {
       if (records.every((record) => insideSlot(record.target))) return;
-      scan(true);
+      scheduleScan();
     });
-    scan(false);
+    scan();
     const onBeforeMatch = (event: Event) => {
       const target = event.target instanceof Element ? event.target : null;
       const row = target?.closest<HTMLElement>(ANSWER_ROW);
@@ -355,9 +364,13 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
       });
     };
     root.addEventListener("beforematch", onBeforeMatch, true);
-    observer.observe(root, { childList: true, subtree: true });
+    // A dismissed unread divider joins two groups by a row's data-bot-group alone, and an answer's actions depend on it.
+    observer.observe(root, { childList: true, subtree: true, attributeFilter: ["data-bot-group"] });
     return () => {
       disposed = true;
+      if (scheduled && frame !== 0) cancelAnimationFrame(frame);
+      scheduled = false;
+      frame = 0;
       root.removeEventListener("beforematch", onBeforeMatch, true);
       observer.disconnect();
     };
@@ -461,7 +474,8 @@ function SlotContent({
       </BotActionChip>
     );
   }
-  return <MessageActions answer={answer} copy={copy} onReply={() => polish.startReply(answer)} />;
+  const Actions = slot.inGroup ? MessageMenu : MessageActions;
+  return <Actions answer={answer} copy={copy} onReply={() => polish.startReply(answer)} />;
 }
 
 function formatBubbleTime(at: string, locale: WebLocale, timestampFormat: TimestampFormat): string | null {
@@ -493,11 +507,49 @@ function CopyTableButton({ table, copy }: { readonly table: HTMLTableElement; re
   );
 }
 
-function MessageActions({ answer, copy, onReply }: {
+interface MessageActionsProps {
   readonly answer: BotAnswer;
   readonly copy: BotHomeCopy;
   readonly onReply: () => void;
-}) {
+}
+
+/** Copy, Reply and the time of an answer that is not the last of its group, behind one button beside its bubble. */
+function MessageMenu({ answer, copy, onReply }: MessageActionsProps) {
+  const feedback = useCopyFeedback();
+  const locale = useWebLocale();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const timeText = formatBubbleTime(answer.at, locale, timestampFormat);
+  const label = copyLabel(copy, feedback.state, copy.messageActions);
+  // Reply puts the keyboard in the composer, so the button does not take it back.
+  const replying = useRef(false);
+  return (
+    <Menu onOpenChange={(open) => { if (open) replying.current = false; }}>
+      <HintTooltip label={label}>
+        <MenuTrigger
+          render={
+            <BotActionChip
+              variant="icon"
+              className="bot-bubble-action-btn"
+              data-bot-message-menu=""
+              data-copy-active={feedback.state !== "idle" ? "true" : undefined}
+              aria-label={label}
+              icon={feedback.state === "copied" ? <CheckGlyph /> : <EllipsisIcon className="size-3.5" aria-hidden="true" />}
+            />
+          }
+        >
+          <span className="bot-chip-sep" aria-live="polite">{feedback.state === "idle" ? "" : label}</span>
+        </MenuTrigger>
+      </HintTooltip>
+      <MenuPopup align="end" width="content" finalFocus={() => !replying.current} data-bot-message-menu-popup="">
+        <MenuItem data-bot-copy="" onClick={() => feedback.run(() => writeClipboardText(answer.text))}><CopyGlyph />{copy.copy}</MenuItem>
+        <MenuItem data-bot-reply="" onClick={() => { replying.current = true; onReply(); }}><ReplyGlyph />{copy.reply}</MenuItem>
+        {timeText ? <MenuGroup><MenuGroupLabel data-bot-time="">{timeText}</MenuGroupLabel></MenuGroup> : null}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+function MessageActions({ answer, copy, onReply }: MessageActionsProps) {
   const feedback = useCopyFeedback();
   const locale = useWebLocale();
   const timestampFormat = useClientSettings((s) => s.timestampFormat);

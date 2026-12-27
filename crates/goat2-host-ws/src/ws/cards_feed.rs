@@ -25,6 +25,7 @@ pub(super) async fn cards(
         pages,
         policy,
         options,
+        cold_unread_warmed,
     } = options.unwrap_or_default();
     let mut client = CardsClient {
         local_management,
@@ -38,7 +39,15 @@ pub(super) async fn cards(
         whole_next: true,
         pages_due: None,
     };
-    let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
+    let mut seen = cards_answer(
+        &host,
+        &full,
+        &sub_id,
+        &mut client,
+        remote.as_mut(),
+        cold_unread_warmed.as_deref(),
+    )
+    .await;
     // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill). A peer stream's writer
     // (ws/peer.rs) skips this marker: a peer's cards never start the UI backfill.
     let _ = full.inner.send(Outgoing {
@@ -199,7 +208,15 @@ pub(super) async fn cards(
             if let Some(r) = remote.as_mut() {
                 r.rx = r.hub.subscribe();
             }
-            seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
+            seen = cards_answer(
+                &host,
+                &full,
+                &sub_id,
+                &mut client,
+                remote.as_mut(),
+                cold_unread_warmed.as_deref(),
+            )
+            .await;
             if let Some(pages) = &client.pages {
                 cards_remote::send_child_keys_raw(&host, None, &full, &sub_id, pages.resend());
                 pages.hidden.send_page_updates(&full, &sub_id);

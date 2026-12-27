@@ -181,7 +181,8 @@
             "private",
             "cleanup_failed",
             "context_reset",
-            "not_run"
+            "not_run",
+            "screen_busy"
           ],
           "type": "string"
         },

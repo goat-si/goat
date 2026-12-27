@@ -4,6 +4,7 @@
 // account pauses by being off. A registry agent is one provider each, never an account of another agent. The first frame
 // loads this file, so what only an open picker, Settings or the limit bar needs is in accountChanges.ts.
 import { resolveProviderLoginState } from "@goat2/client";
+import { quotaWindowsForModel, summaryQuotaWindows } from "@goat2/client/antigravity-quota";
 import { REFUSED_BY_NAME } from "./defaultSelection.ts";
 import { addedProviders, isUnserved } from "./view.ts";
 import type { AccountPolicy, AccountPrefs } from "./hostAccounts.ts";
@@ -97,15 +98,28 @@ export function accountIndexOf(
   return accounts.length < 2 ? undefined : accounts.indexOf(entry) + 1;
 }
 
-/** The room left in the account's tightest limit, 0 to 100; null when the host has no current number. */
-export function accountRemaining(e: ServerProviderEntry, now: number): number | null {
-  const usage = e.usage;
-  if (!usage || usage.status !== undefined || !Array.isArray(usage.windows)) return null;
-  const left = usage.windows
-    .filter((w) => w.modelIds === undefined && Number.isFinite(w.usedPercent) && !(w.resetsAt && Date.parse(w.resetsAt) <= now))
+type UsageWindows = NonNullable<ServerProviderEntry["usage"]>["windows"];
+
+/** The current reading's limits of the whole account; a limit of single models is modelLimited's. */
+const accountWindows = (e: ServerProviderEntry): UsageWindows =>
+  !e.usage || e.usage.status !== undefined || !Array.isArray(e.usage.windows) ? [] : e.usage.windows.filter((w) => w.modelIds === undefined);
+
+function tightest(windows: Readonly<UsageWindows>, now: number): number | null {
+  const left = windows
+    .filter((w) => Number.isFinite(w.usedPercent) && !(w.resetsAt && Date.parse(w.resetsAt) <= now))
     .map((w) => (w.exhausted === true ? 0 : Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)))));
   return left.length > 0 ? Math.min(...left) : null;
 }
+
+/** The room left to show for the account, 0 to 100: its tightest limit, for Antigravity its Gemini week. Null when the host
+ * has no current number. */
+export const accountRemaining = (e: ServerProviderEntry, now: number): number | null =>
+  tightest(summaryQuotaWindows(e.driver, accountWindows(e)), now);
+
+/** Whether a limit that counts for the model is used up. It also reads limits the number above leaves out, such as
+ * Antigravity's 5 hours. */
+export const accountFull = (e: ServerProviderEntry, model: string, now: number): boolean =>
+  tightest(quotaWindowsForModel(e.driver, accountWindows(e), model), now) === 0;
 
 /** Whether the host holds the account back now: cooling down after a limit, or closed. The list is not sent again when a
  * limit ends, so a stated end that has passed counts as over. */

@@ -49,6 +49,7 @@ pub mod outbox_delivery;
 pub mod pipeline;
 pub mod preferences;
 pub mod projection;
+pub mod quoted_reply;
 pub mod routing;
 pub mod rpc;
 pub mod scope;

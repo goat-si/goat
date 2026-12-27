@@ -4579,3 +4579,114 @@ async fn sync_memory_peer_distinguishes_remote_disabled_from_unauthorized_403() 
     pen.stop();
     memory.shutdown();
 }
+
+/// Audit #9 P0-1: a permanently refused hello (`DeviceHeld`) must notify & warn only on state
+/// transitions (not every identical retry), back off exponentially up to 1 h, ignore unrelated
+/// binding changes, and wake immediately when the conflicting binding changes.
+#[tokio::test(start_paused = true)]
+async fn refused_hello_notifies_only_on_transition_backs_off_and_wakes_on_relevant_binding_change()
+{
+    struct CountingHelloTransport {
+        device: String,
+        opens: AtomicU64,
+    }
+    impl PeerTransport for CountingHelloTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            let device = self.device.clone();
+            Box::pin(async move {
+                let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(server_io).await else {
+                        return;
+                    };
+                    let h = hello(&device);
+                    let frame = HostFrame::MeshHello {
+                        hello: h.hello,
+                        machine: h.machine,
+                    };
+                    let _ = ws
+                        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+                        .await;
+                });
+                Ok(Box::pin(client_io) as PeerIo)
+            })
+        }
+    }
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-x", A, T).unwrap();
+    let alerts = Arc::new(IdentityAlerts::default());
+    let changes = Arc::new(AtomicU64::new(0));
+    let changes_hook = Arc::clone(&changes);
+    let transport = Arc::new(CountingHelloTransport {
+        device: "device-x".into(),
+        opens: AtomicU64::new(0),
+    });
+
+    let pen = PenLinks::with_transport(
+        transport.clone(),
+        "self".into(),
+        RemoteLinks::new(),
+        Arc::clone(&bindings),
+        Arc::clone(&alerts),
+        Some(Arc::new(move || {
+            changes_hook.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    pen.sync(&[member(A), member(B)]);
+
+    // Wait for the initial refusal of node B claiming device-x (already held by A).
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real wall time
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(alerts.claimed(B).as_deref(), Some("device-x"));
+    let opens_after_first = transport.opens.load(Ordering::SeqCst);
+    let changes_after_first = changes.load(Ordering::SeqCst);
+    assert!(opens_after_first >= 1, "initial probe must run");
+    assert!(
+        changes_after_first >= 1,
+        "initial refusal transition must notify"
+    );
+
+    // Over 2 hours of identical refusals:
+    // - Exponential backoff (60s -> 120s -> 240s -> 480s -> 960s -> 1920s -> 3600s) means far
+    //   fewer than the old 120 retries (1/min): at most 10 total opens in 2 hours.
+    // - State did not change, so `on_change` must NOT fire on identical retries!
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real wall time
+    tokio::time::sleep(Duration::from_secs(2 * 60 * 60)).await;
+    let extra_opens = transport.opens.load(Ordering::SeqCst) - opens_after_first;
+    let extra_changes = changes.load(Ordering::SeqCst) - changes_after_first;
+    assert!(
+        extra_opens <= 10,
+        "expected exponential backoff to 1 h (<= 10 opens in 2 h), got {extra_opens}"
+    );
+    assert_eq!(
+        extra_changes, 0,
+        "identical repeated refusals must not fire notify_change(), got {extra_changes}"
+    );
+
+    // An unrelated peer binding must NOT wake node B out of its 1 h refusal backoff.
+    let opens_before_unrelated = transport.opens.load(Ordering::SeqCst);
+    bindings
+        .check_and_bind("device-unrelated", "cccccccccccccccccccccccccc", T)
+        .unwrap();
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real wall time
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        transport.opens.load(Ordering::SeqCst) - opens_before_unrelated,
+        0,
+        "unrelated binding change must not wake a refused peer early"
+    );
+
+    // Forgetting the conflicting binding (`device-x`) IS relevant and must wake node B promptly.
+    let opens_before_forget = transport.opens.load(Ordering::SeqCst);
+    bindings.forget_device("device-x");
+    // discipline-allow: test-fixed-sleep start_paused virtual clock; no real wall time
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        transport.opens.load(Ordering::SeqCst) > opens_before_forget,
+        "forgetting the conflicting binding must wake the refused peer immediately"
+    );
+
+    pen.stop();
+}

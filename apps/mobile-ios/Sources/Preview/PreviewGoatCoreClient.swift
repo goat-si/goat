@@ -6,6 +6,8 @@ import Foundation
 /// until `M3-INT` attaches live UniFFI + `GoatMobileKit` handles.
 public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     var previewMcpStatus = "Ready"
+    /// Set only for Demo Mode (`DemoModeFixtures.makeClient`). Nil keeps the plain preview for tests and design renders.
+    var demoMode: DemoModeScript?
     var previewBotProfiles: [SettingsBotProfile] = [
         .init(id: "main", name: "GOAT Bot", isMain: true, archived: false, sessionThreadID: "thr-ios-scaffold"),
         .init(id: "member", name: "Research", isMain: false, archived: false),

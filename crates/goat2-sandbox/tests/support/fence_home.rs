@@ -99,6 +99,7 @@ impl Fixture {
             session_dirs: &[],
             session_read_only_dirs: &[],
             extra_hidden_sockets: &[],
+            hidden_prefixes: &[],
             workspaces: &[],
             zdotdir: None,
             settings_paths: &Vec::from_iter(goat2_sandbox::system_tool_paths()),

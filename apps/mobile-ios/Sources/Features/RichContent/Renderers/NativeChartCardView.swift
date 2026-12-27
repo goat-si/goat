@@ -141,6 +141,7 @@ public enum GoatChartScaleMath {
 public struct NativeChartCardView: View {
     @Environment(\.goatPalette) var palette
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.locale) private var locale
 
     private let rawJSON: String?
     private let directSpec: GoatChartSpec?
@@ -167,6 +168,8 @@ public struct NativeChartCardView: View {
         self.fallbackTitle = spec.title
         self.isFinal = isFinal
     }
+
+    var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public var body: some View {
         let parsedCurrent = currentParsedSpec
@@ -262,7 +265,7 @@ public struct NativeChartCardView: View {
                 }
                 Spacer(minLength: 8)
                 if !isFinal {
-                    Text("Live")
+                    Text(GoatL10n.sourceTextInContext("streaming", "Live", locale: effectiveLocale))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 8)
@@ -349,12 +352,12 @@ public struct NativeChartCardView: View {
 
     func defaultReadoutHint(for spec: GoatChartSpec, activeCount: Int) -> String {
         if activeCount == 0 && !spec.series.isEmpty {
-            return "All series hidden — tap a legend item to restore"
+            return GoatL10n.sourceText("All series hidden — tap a legend item to restore", locale: effectiveLocale)
         }
         if let yLabel = spec.yLabel, !yLabel.isEmpty {
-            return "\(yLabel) · Tap or drag to inspect"
+            return GoatL10n.sourceText("\(yLabel) · Tap or drag to inspect", locale: effectiveLocale)
         }
-        return "Tap or drag chart to inspect values"
+        return GoatL10n.sourceText("Tap or drag chart to inspect values", locale: effectiveLocale)
     }
 
     // MARK: - Plot Router
@@ -562,15 +565,11 @@ public struct NativeChartCardView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            let localX = value.location.x - yAxisWidth
-                            guard count > 0, localX >= 0, localX <= plotWidth else { return }
-                            let idx = min(count - 1, max(0, Int(localX / stepX)))
-                            selectedIndex = idx
-                        }
-                )
+                .nativeChartScrub { location in
+                    let localX = location.x - yAxisWidth
+                    guard count > 0, localX >= 0, localX <= plotWidth else { return }
+                    selectedIndex = min(count - 1, max(0, Int(localX / stepX)))
+                }
             }
             .frame(height: 196)
             .accessibilityElement(children: .ignore)

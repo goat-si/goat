@@ -162,8 +162,8 @@ export interface CardChanges {
 /** At most one card-watcher wake per this many ms (owner 2026-11-30: background wakes are coalesced, so a thread
  * streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_WATCH_INTERVAL_MS = 250;
-/** Card frames are published together at most this often while no animation frame runs. */
-export const CARD_PUBLISH_MS = 16;
+/** Card frames are published together at most this often while visible (coalesces bursts to avoid 60Hz full-map clones). */
+export const CARD_PUBLISH_MS = 150;
 /** ... and at most this often while the document is hidden (owner 2026-11-30, P5-N: the same 250 ms as the card
  * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_PUBLISH_HIDDEN_MS = 250;

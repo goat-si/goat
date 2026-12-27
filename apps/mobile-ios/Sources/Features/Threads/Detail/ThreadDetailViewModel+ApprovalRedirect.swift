@@ -49,15 +49,18 @@ extension ThreadDetailViewModel {
                 return .blocked
             }
             guard !feedback.isEmpty else { return .blocked }
+            let quote = composerQuote
             let answered = await declineForRedirect(first.decisionID) {
                 try await responder.declineThreadApprovalRequest(
                     threadID: self.threadID, machineID: self.machineID, requestID: first.decisionID,
-                    feedback: ComposerContextSerializer.prepareForSend(text: feedback).text
+                    // Feedback has no field for a quote.
+                    feedback: ComposerContextSerializer.prepareForSend(text: quote?.fallbackText(feedback) ?? feedback).text
                 )
             }
             guard answered else { return .blocked }
             // Text typed while the answer was on its way is a new draft and stays.
             if draftText == draft { draftText = "" }
+            if composerQuote == quote { composerQuote = nil }
             await refreshSilently()
             return .responded
         }
@@ -87,20 +90,18 @@ extension ThreadDetailViewModel {
     /// (`goat2-host-core/src/core/actor/resolve.rs:134`, "request is not open").
     static func isRequestSettledError(_ error: any Error) -> Bool {
         if isApprovalNoLongerOpenError(error) { return true }
-        let message = error.localizedDescription.lowercased()
+        let message = error.englishDescription.lowercased()
         return message.contains("request is not open") || message.contains("no longer pending")
     }
 
     static func feedbackAttachmentsMessage(locale: Locale) -> String {
-        ThreadResendCardCopy.isKorean(locale)
-            ? "승인 피드백은 첨부 파일 없이 보내세요."
-            : "Send approval feedback without attachments or added context."
+        GoatL10n.sourceText("Send approval feedback without attachments or added context.",
+                            locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     private static func closedApprovalMessage(locale: Locale) -> String {
-        ThreadResendCardCopy.isKorean(locale)
-            ? "이 요청은 이미 닫혔습니다. 다시 보내면 메시지가 전송됩니다."
-            : "This request is no longer open. Send again to post your message."
+        GoatL10n.sourceText("This request is no longer open. Send again to post your message.",
+                            locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     private func declineForRedirect(_ decisionID: String, _ operation: () async throws -> Void) async -> Bool {

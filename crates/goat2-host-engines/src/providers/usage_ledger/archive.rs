@@ -331,7 +331,7 @@ pub(super) fn compact_archived_files(
     let mut existing_rollup: Vec<UsageEvent> = Vec::new();
     let mut individual: Vec<FileCursor> = Vec::with_capacity(archived.len());
     for mut entry in archived.drain(..) {
-        if !entry.has_events() {
+        if !entry.retains_history() {
             continue;
         }
         if is_rollup_archive_cursor(&entry) {

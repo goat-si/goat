@@ -40,7 +40,7 @@ final class SettingsBotApiModel {
             bots = listed; hasNoBots = listed.isEmpty
         } catch {
             guard !(error is CancellationError), !Task.isCancelled else { return }
-            statusError = SettingsBotErrorFormatter.message(error, fallback: SettingsBotApiCopy.failed())
+            statusError = SettingsBotErrorFormatter.message(error, fallback: SettingsBotApiCopy.failed(Locale(identifier: "en")))
             return
         }
         guard let id = bots.first(where: { $0.id == selectedID })?.id ?? bots.first?.id else {
@@ -66,7 +66,7 @@ final class SettingsBotApiModel {
         } catch {
             guard started == revision else { return }
             if !(error is CancellationError) {
-                attemptsError = SettingsBotErrorFormatter.message(error, fallback: SettingsBotApiCopy.failed())
+                attemptsError = SettingsBotErrorFormatter.message(error, fallback: SettingsBotApiCopy.failed(Locale(identifier: "en")))
             }
         }
         attemptsLoading = false
@@ -83,7 +83,7 @@ final class SettingsBotApiModel {
         } catch {
             guard started == revision else { return }
             if !(error is CancellationError) {
-                statusError = SettingsBotErrorFormatter.message(error, fallback: SettingsBotApiCopy.failed())
+                statusError = SettingsBotErrorFormatter.message(error, fallback: SettingsBotApiCopy.failed(Locale(identifier: "en")))
             }
         }
         loading = false
@@ -96,9 +96,9 @@ final class SettingsBotApiModel {
     }
 }
 
-/// The Web card's words (`settings.bot.api.*`), in English and Korean.
+/// The Web card's words (`settings.bot.api.*`).
 enum SettingsBotApiCopy {
-    private static func pick(_ locale: Locale, _ en: String, _ ko: String) -> String { GoatL10n.isKoreanLocale(locale) ? ko : en }
+    private static func pick(_ locale: Locale, _ en: GoatL10nSourceText, _ ko: String) -> String { GoatL10n.sourceText(en, ko: ko, locale: locale) }
 
     static func title(_ l: Locale) -> String { pick(l, "External HTTP API", "외부 HTTP API") }
     static func description(_ l: Locale) -> String {

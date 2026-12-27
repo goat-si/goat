@@ -149,39 +149,83 @@ fn homebrew_kind(runtime: &str, name: &str, cand: &Candidate) -> Option<InstallK
     })
 }
 
-/// Whether `cand` is Grok's CLI (or its unified `agent-host`) answering to `agent` rather than
-/// Cursor Agent.
-fn is_grok_cli(cand: &Candidate) -> bool {
-    let real = cand.real.as_str();
-    let basename = real.rsplit('/').next().unwrap_or("");
+/// Whether `real` is Anthropic's native macOS Claude Code installer bundle
+/// (`<data>/claude/versions/.../claude.app/Contents/MacOS/claude`), as opposed to a standalone
+/// GUI app bundle such as `/Applications/Claude.app/...`.
+fn is_claude_native_app_bundle(runtime: &str, real: &str) -> bool {
+    if runtime != "claude" {
+        return false;
+    }
+    let Some(app_pos) = real.find(".app/Contents/") else {
+        return false;
+    };
+    let before_app = &real[..app_pos];
+    let under_native_versions =
+        before_app.contains("/.local/share/claude/") || before_app.contains("/claude/versions/");
+    let is_claude_app = before_app
+        .rsplit('/')
+        .next()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("claude"))
+        && app_bundle(real).is_some_and(|app| app.eq_ignore_ascii_case("claude.app"));
+    under_native_versions && is_claude_app && !before_app.contains("/node_modules/")
+}
+
+fn is_grok_path(command: &str, real: &str) -> bool {
+    let norm_real = real.replace('\\', "/").to_ascii_lowercase();
+    let norm_cmd = command.replace('\\', "/").to_ascii_lowercase();
+    let basename = norm_real.rsplit('/').next().unwrap_or("");
+    norm_real.contains("/.grok/")
+        || norm_cmd.contains("/.grok/")
+        || norm_real.contains("/node_modules/@xai-official/grok/")
+        || norm_real
+            .split('/')
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|parts| parts[0] == "caskroom" && parts[1].starts_with("grok"))
+        || basename.starts_with("grok")
+        || basename == "agent-host"
+        || basename == "agent-host.exe"
+        || basename.starts_with("agent-host-")
+}
+
+/// Whether `cand` is Grok's CLI (or its unified `agent-host`) answering to `agent` or
+/// `cursor-agent` rather than Cursor Agent.
+#[must_use]
+pub fn is_grok_cli(cand: &Candidate) -> bool {
+    if is_grok_path(&cand.command, &cand.real) {
+        return true;
+    }
     let lower_ver = cand.version_text.to_ascii_lowercase();
     let first_line = lower_ver
         .lines()
         .find(|line| !line.trim().is_empty())
         .map(str::trim)
         .unwrap_or("");
-    real.contains("/.grok/")
-        || real.contains("/node_modules/@xai-official/grok/")
-        || real
-            .split('/')
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|parts| parts[0] == "Caskroom" && parts[1].starts_with("grok"))
-        || basename.starts_with("grok")
-        || basename == "agent-host"
-        || basename.starts_with("agent-host-")
-        || first_line.starts_with("grok ")
+    first_line.starts_with("grok ")
         || first_line == "grok"
         || first_line.contains("[unified]")
         || first_line.contains("grok-cli")
         || lower_ver.contains("xai-official/grok")
 }
 
+/// Whether a PATH copy `(command, real)` for Cursor belongs to Grok or the Cursor IDE launcher
+/// rather than the standalone Cursor Agent CLI.
+pub(super) fn is_non_cursor_path(command: &str, real: &str) -> bool {
+    let base = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let stem = base.split('.').next().unwrap_or("");
+    let norm_real = real.replace('\\', "/").to_ascii_lowercase();
+    stem == "cursor" || norm_real.contains("/resources/app/bin/") || is_grok_path(command, real)
+}
+
 /// A manager that owns the install even where its layout looks like a global npm prefix (Homebrew
 /// formulae under `Cellar/<f>/<v>/libexec/lib/node_modules`, Nix's `buildNpmPackage`, Volta's
 /// package images, an app's bundled `lib/node_modules`), so it is checked before the npm kinds.
 /// mise's and asdf's own Node keep their npm globals (`npm install -g` into that Node).
-fn foreign_manager(name: &str, command: &str, real: &str) -> Option<String> {
+fn foreign_manager(runtime: &str, name: &str, command: &str, real: &str) -> Option<String> {
     if real.starts_with("/nix/store/") {
         return Some(format!(
             "{name} at {command} lives in the Nix store; update it through Nix."
@@ -243,7 +287,9 @@ fn foreign_manager(name: &str, command: &str, real: &str) -> Option<String> {
             "{name} at {command} was installed with pipx; update it with pipx upgrade."
         ));
     }
-    if let Some(app) = app_bundle(real) {
+    if !is_claude_native_app_bundle(runtime, real)
+        && let Some(app) = app_bundle(real)
+    {
         return Some(format!(
             "{name} at {command} is bundled inside {app}; update that app."
         ));
@@ -253,8 +299,8 @@ fn foreign_manager(name: &str, command: &str, real: &str) -> Option<String> {
 
 /// [foreign_manager], then the bun and pnpm layouts GOAT updates only for OpenCodex (or through
 /// [bun_kind]), checked after those kinds.
-fn managed_elsewhere(name: &str, command: &str, real: &str) -> Option<String> {
-    if let Some(reason) = foreign_manager(name, command, real) {
+fn managed_elsewhere(runtime: &str, name: &str, command: &str, real: &str) -> Option<String> {
+    if let Some(reason) = foreign_manager(runtime, name, command, real) {
         return Some(reason);
     }
     if real.contains("/.bun/install/global/") {
@@ -440,7 +486,7 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
     if let Some(kind) = homebrew_kind(runtime, name, cand) {
         return kind;
     }
-    if let Some(reason) = foreign_manager(name, &cand.command, real) {
+    if let Some(reason) = foreign_manager(runtime, name, &cand.command, real) {
         return InstallKind::Refused(reason);
     }
     if runtime == "pi"
@@ -465,7 +511,7 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
     {
         return kind;
     }
-    if let Some(reason) = managed_elsewhere(name, &cand.command, real) {
+    if let Some(reason) = managed_elsewhere(runtime, name, &cand.command, real) {
         return InstallKind::Refused(reason);
     }
     if real.contains("/node_modules/") {
@@ -533,7 +579,7 @@ fn classify_opencodex(cand: &Candidate) -> InstallKind {
     if let Some(kind) = vite_plus_kind(OPENCODEX, "OpenCodex", cand) {
         return kind;
     }
-    if let Some(reason) = foreign_manager("OpenCodex", &cand.command, real) {
+    if let Some(reason) = foreign_manager(OPENCODEX, "OpenCodex", &cand.command, real) {
         return InstallKind::Refused(reason);
     }
     // Prefer OpenCodex's own orchestrated `ocx update` when its prefix's npm reports the same
@@ -574,7 +620,7 @@ fn classify_opencodex(cand: &Candidate) -> InstallKind {
             npm_prefix: None,
         };
     }
-    if let Some(reason) = managed_elsewhere("OpenCodex", &cand.command, real) {
+    if let Some(reason) = managed_elsewhere(OPENCODEX, "OpenCodex", &cand.command, real) {
         return InstallKind::Refused(reason);
     }
     // GOAT 1 installs its pinned OpenCodex release under ~/.local/share/goat/opencodex and updates
@@ -588,8 +634,70 @@ fn classify_opencodex(cand: &Candidate) -> InstallKind {
                 .into(),
         );
     }
+    if let Some(loc) = standalone_opencodex_location(real) {
+        match (loc, cand.writable) {
+            (_, Some(true)) | (StandaloneOcxLocation::User, None) => {
+                return InstallKind::OpenCodexPackage {
+                    installer: "native",
+                    npm_prefix: None,
+                };
+            }
+            (_, Some(false)) => {
+                let target = if cand.command == real {
+                    cand.command.clone()
+                } else {
+                    format!("{} (resolving to {real})", cand.command)
+                };
+                return InstallKind::Refused(format!(
+                    "OpenCodex at {target} is a standalone install, but this user cannot write it (it belongs to another user, often root). Update it as that owner (for example with sudo {} update), or reinstall it under a folder this user owns.",
+                    cand.command
+                ));
+            }
+            (StandaloneOcxLocation::System, None) => {
+                return InstallKind::Refused(format!(
+                    "OpenCodex at {} is a standalone install under a system folder, and GOAT could not confirm this user can write {real}. Update it as its owner (for example with sudo {} update), or reinstall it under a folder this user owns.",
+                    cand.command, cand.command
+                ));
+            }
+        }
+    }
     InstallKind::Refused(format!(
         "GOAT cannot tell how OpenCodex at {} was installed (not an npm, bun or pnpm package, not OpenCodex Desktop), so it will not update it.",
         cand.command
     ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandaloneOcxLocation {
+    User,
+    System,
+}
+
+fn standalone_opencodex_location(real: &str) -> Option<StandaloneOcxLocation> {
+    if real.contains("/node_modules/") {
+        return None;
+    }
+    let (real_dir, base) = real.rsplit_once('/')?;
+    if base == "ocx-child" || base.ends_with(".mjs") {
+        return None;
+    }
+    let is_ocx_bin = base == "ocx" || base.starts_with("ocx-");
+    if !is_ocx_bin {
+        return None;
+    }
+    if real_dir.ends_with("/.local/bin")
+        || real.contains("/.opencodex/")
+        || real.contains("/.local/share/opencodex/")
+    {
+        return Some(StandaloneOcxLocation::User);
+    }
+    if real_dir == "/usr/local/bin"
+        || real_dir.ends_with("/usr/local/bin")
+        || real.contains("/usr/local/lib/opencodex/")
+        || real.contains("/usr/local/share/opencodex/")
+        || real.contains("/opt/opencodex/")
+    {
+        return Some(StandaloneOcxLocation::System);
+    }
+    None
 }

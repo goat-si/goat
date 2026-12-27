@@ -290,7 +290,7 @@ public struct PullRequestDetailView: View {
         let detail = viewModel.detail
         let entry = detail?.entry
         let capabilities = detail?.capabilities
-        let providerName = entry?.providerName ?? "provider"
+        let providerName = entry?.providerName ?? GoatL10n.sourceText("provider", locale: effectiveLocale)
         let prURLString = entry?.url ?? viewModel.target.navigationUrl ?? ""
         let prURL = URL(string: prURLString)
         let isOpen = entry?.state == .open || entry?.state == .draft

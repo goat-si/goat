@@ -100,25 +100,28 @@ public struct ShareExtensionOmittedFiles: Codable, Equatable, Hashable, Sendable
     public var isEmpty: Bool { overCount + overSize + unreadable <= 0 }
 
     /// One sentence per reason.
-    public func notices(isKorean: Bool = GoatL10n.isKoreanLocale()) -> [String] {
+    public func notices(isKorean: Bool) -> [String] {
+        notices(locale: Locale(identifier: isKorean ? "ko" : "en"))
+    }
+
+    public func notices(locale: Locale = GoatL10n.activeLocale) -> [String] {
         let limit = ShareExtensionHandoffPayload.maxAttachments
         let megabytes = ShareExtensionHandoffPayload.maxAttachmentBytes / (1024 * 1024)
-        func files(_ count: Int) -> String { count == 1 ? "1 file was" : "\(count) files were" }
         var notices: [String] = []
         if overCount > 0 {
-            notices.append(isKorean
-                ? "한 번에 \(limit)개까지만 공유할 수 있어 파일 \(overCount)개를 첨부하지 않았습니다."
-                : "\(files(overCount)) not attached. You can share up to \(limit) at a time.")
+            notices.append(overCount == 1
+                ? GoatL10n.sourceText("1 file was not attached. You can share up to \(limit) at a time.", locale: locale)
+                : GoatL10n.sourceText("\(overCount) files were not attached. You can share up to \(limit) at a time.", locale: locale))
         }
         if overSize > 0 {
-            notices.append(isKorean
-                ? "\(megabytes) MB를 넘는 파일 \(overSize)개를 첨부하지 않았습니다."
-                : "\(files(overSize)) not attached because \(overSize == 1 ? "it is" : "they are") larger than \(megabytes) MB.")
+            notices.append(overSize == 1
+                ? GoatL10n.sourceText("1 file was not attached because it is larger than \(megabytes) MB.", locale: locale)
+                : GoatL10n.sourceText("\(overSize) files were not attached because they are larger than \(megabytes) MB.", locale: locale))
         }
         if unreadable > 0 {
-            notices.append(isKorean
-                ? "읽을 수 없는 파일 \(unreadable)개를 첨부하지 않았습니다."
-                : "\(files(unreadable)) not attached because \(unreadable == 1 ? "it" : "they") could not be read.")
+            notices.append(unreadable == 1
+                ? GoatL10n.sourceText("1 file was not attached because it could not be read.", locale: locale)
+                : GoatL10n.sourceText("\(unreadable) files were not attached because they could not be read.", locale: locale))
         }
         return notices
     }

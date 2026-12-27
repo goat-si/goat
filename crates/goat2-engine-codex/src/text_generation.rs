@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use goat2_engine_api::vault_fence::{ProgramFence, active};
+use goat2_engine_api::vault_fence::{HostFolder, ProgramFence, active};
 use goat2_engine_api::{EngineError, ProviderTarget, TextGenerationRequest};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -160,11 +160,8 @@ impl Scratch {
         use std::hash::{BuildHasher, Hasher};
         let mut random = std::collections::hash_map::RandomState::new().build_hasher();
         random.write_u64(NEXT.fetch_add(1, Ordering::Relaxed));
-        let name = format!(
-            "goat2-codex-text-{}-{:016x}",
-            std::process::id(),
-            random.finish()
-        );
+        // Not a name of a [HostFolder], because Codex may run behind the fence and reads this.
+        let name = format!("goat2-text-{}-{:016x}", std::process::id(), random.finish());
         let dir = std::env::temp_dir().join(name);
         #[cfg(unix)]
         let builder = {
@@ -324,17 +321,17 @@ async fn run(
     fence::set(&mut base, options, Some(target), Purpose::Text)
         .map_err(EngineError::StartFailed)?;
     let own_folder = match active() {
-        Some(fence) if matches!(base.fence, ProgramFence::Unfenced { .. }) => {
+        Some(_) if matches!(base.fence, ProgramFence::Unfenced { .. }) => {
             // Agents write to the project folder, and the program would read its settings there.
-            let made = tokio::task::spawn_blocking(move || fence.private_folder()).await;
+            let made = tokio::task::spawn_blocking(|| HostFolder::new("goat2-codex-text-")).await;
             let made = made.map_err(std::io::Error::other).and_then(|made| made);
-            made.map_err(|e| EngineError::StartFailed(format!("Failed to make a folder: {e}")))?
+            let made = made
+                .map_err(|e| EngineError::StartFailed(format!("Failed to make a folder: {e}")))?;
+            base.cwd = Some(made.path().to_path_buf());
+            Some(made)
         }
         _ => None,
     };
-    if let Some(folder) = &own_folder {
-        base.cwd = Some(folder.path().to_path_buf());
-    }
     let launch_args: Vec<String> =
         crate::launch_control::config_form(&instance.extra_args, &request.cwd)
             .iter()
@@ -347,10 +344,19 @@ async fn run(
             .is_some_and(|i| a[i + "mcp_servers".len()..].trim_start().starts_with('='))
     });
 
-    let scratch = Scratch::create()
-        .map_err(|e| EngineError::StartFailed(format!("Failed to write a temporary file: {e}")))?;
-    let schema_path = scratch.0.join("codex-schema.json");
-    let output_path = scratch.0.join("codex-output.json");
+    // Without a folder of its own it runs behind the fence, when there is one, and sees only an ordinary folder.
+    let made;
+    let scratch = match &own_folder {
+        Some(folder) => folder.path(),
+        None => {
+            made = Scratch::create().map_err(|e| {
+                EngineError::StartFailed(format!("Failed to write a temporary file: {e}"))
+            })?;
+            &made.0
+        }
+    };
+    let schema_path = scratch.join("codex-schema.json");
+    let output_path = scratch.join("codex-output.json");
     let schema = serde_json::to_vec(&request.output_schema).map_err(|e| {
         EngineError::StartFailed(format!("Failed to encode the output schema: {e}"))
     })?;
@@ -512,9 +518,7 @@ async fn run(
         };
         return Err(EngineError::Transport(message));
     }
-    let answer = read_answer(&output_path)?;
-    drop(scratch);
-    Ok(answer)
+    read_answer(&output_path)
 }
 
 fn read_answer(path: &Path) -> Result<serde_json::Value, EngineError> {
@@ -527,6 +531,17 @@ fn read_answer(path: &Path) -> Result<serde_json::Value, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex may run behind the fence, which hides whatever has the name of a folder of GOAT's helpers.
+    #[test]
+    fn its_folder_has_no_name_that_the_fence_hides() {
+        let scratch = Scratch::create().unwrap();
+        let hidden = goat2_engine_api::vault_fence::host_folder_names();
+        assert!(!hidden.is_empty());
+        let own = scratch.0.to_str().unwrap();
+        let is_hidden = |name: &PathBuf| own.starts_with(name.to_str().unwrap());
+        assert!(!hidden.iter().any(is_hidden), "{own}");
+    }
 
     fn s(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()

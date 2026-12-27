@@ -63,7 +63,7 @@ function makeProvider(
       ...(opts.accountLabel ? { accountLabel: opts.accountLabel } : {}),
       windows: [
         {
-          id: "5h",
+          id: driver === "antigravity" ? "gemini-5h" : "5h",
           kind: "session",
           label: "5h window",
           usedPercent: opts.usedPercent ?? 20,

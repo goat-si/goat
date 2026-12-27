@@ -37,6 +37,7 @@ public struct LiveHtmlCrashRecovery: Equatable, Sendable {
 /// Fix only when the caller can fix it, and Dismiss, which hides the banner and keeps the visual.
 struct LiveHtmlErrorBanner: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let message: String
     let onFix: ((String) -> Void)?
     let onDismiss: () -> Void
@@ -44,8 +45,14 @@ struct LiveHtmlErrorBanner: View {
     static func actionLabels(canFix: Bool) -> [String] { canFix ? ["Fix", "Dismiss"] : ["Dismiss"] }
 
     var body: some View {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let shownMessage: String = switch message {
+        case LiveHtmlRuntimeError.fallbackMessage: GoatL10n.sourceText("Render error", locale: locale)
+        case LiveHtmlCrashRecovery.repeatedTerminationMessage: GoatL10n.sourceText("Visual process terminated repeatedly.", locale: locale)
+        default: message
+        }
         HStack(spacing: 8) {
-            Text("Visual error: \(message)")
+            Text(GoatL10n.sourceText("Visual error: \(shownMessage)", locale: locale))
                 .font(.caption)
                 .foregroundStyle(palette.danger.color)
                 .lineLimit(2)
@@ -53,7 +60,7 @@ struct LiveHtmlErrorBanner: View {
             HStack(spacing: 6) {
                 if let onFix {
                     Button { onFix(message) } label: {
-                        Text("Fix")
+                        Text(GoatL10n.sourceText("Fix", locale: locale))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.primaryForeground.color)
                             .padding(.horizontal, 12)
@@ -61,10 +68,10 @@ struct LiveHtmlErrorBanner: View {
                             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.primary.color))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Fix visual error")
+                    .accessibilityLabel(GoatL10n.sourceText("Fix visual error", locale: locale))
                 }
                 Button(action: onDismiss) {
-                    Text("Dismiss")
+                    Text(GoatL10n.sourceText("Dismiss", locale: locale))
                         .font(.caption)
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 10)
@@ -73,7 +80,7 @@ struct LiveHtmlErrorBanner: View {
                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss visual error")
+                .accessibilityLabel(GoatL10n.sourceText("Dismiss visual error", locale: locale))
             }
         }
         .padding(.horizontal, 12)

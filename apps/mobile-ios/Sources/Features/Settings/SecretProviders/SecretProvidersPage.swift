@@ -234,7 +234,7 @@ extension SettingsPageDestinations {
     @MainActor static func secretProvidersBuilder(_ context: SettingsPageContext) -> Builder {
         { request, _ in
             let id = request.params["environmentId"] ?? "", client = context.client
-            let machine = context.machines().first { $0.id == id }?.label ?? SecretVaultL10n.pick("이 컴퓨터", "This computer")
+            let machine = context.machines().first { $0.id == id }?.label ?? GoatL10n.sourceText("This computer")
             return AnyView(SettingsStatefulPage(SecretProvidersViewModel(machine: machine) { call in
                 guard let providers = client as? any SecretProvidersClient else { throw SecretProvidersProblem.notSupported }
                 return try await providers.secretProviders(call, at: .machine(id))

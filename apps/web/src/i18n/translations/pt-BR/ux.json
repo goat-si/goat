@@ -22,6 +22,7 @@
   "ux.runtime.askAnswer.dismissed": "Dispensado",
   "ux.runtime.askAnswer.dropped": "Não enviado",
   "ux.runtime.askAnswer.resent": "Reenviado",
+  "ux.runtime.askAnswer.withNote": "{answer} · Observação: {note}",
   "ux.runtime.askResolved": "Pergunta: {question} · {answer}",
   "ux.runtime.askWaiting": "Pergunta: {question} · aguardando",
   "ux.runtime.commandDeclined": "{command} recusado",

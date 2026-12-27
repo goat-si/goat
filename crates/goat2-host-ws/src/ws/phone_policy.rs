@@ -647,6 +647,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             prompt_suggestions,
             enable_agent_browser_access,
             blocked_browser_hosts,
+            browser_capture_redaction,
             show_agent_cursor,
             cursor_name_label,
             cursor_window_border,
@@ -724,6 +725,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && final_confirm.is_none()
                 && enable_agent_browser_access.is_none()
                 && blocked_browser_hosts.is_none()
+                && browser_capture_redaction.is_none()
                 && show_agent_cursor.is_none()
                 && cursor_name_label.is_none()
                 && cursor_window_border.is_none()

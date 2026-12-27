@@ -32,6 +32,7 @@ export interface TabEmulationState {
   readonly viewport?: EmulatedViewport;
   readonly colorScheme?: EmulatedColorScheme;
   readonly reducedMotion?: EmulatedReducedMotion;
+  readonly javaScriptEnabled?: boolean;
   readonly offline?: boolean;
   readonly latencyMs?: number;
 }
@@ -45,7 +46,7 @@ export interface CdpStep {
 
 const COLOR_SCHEMES: ReadonlySet<string> = new Set(["light", "dark", "no-preference"]);
 const REDUCED_MOTION: ReadonlySet<string> = new Set(["reduce", "no-preference"]);
-const REQUEST_KEYS: ReadonlySet<string> = new Set(["viewport", "colorScheme", "reducedMotion", "offline", "latencyMs", "reset"]);
+const REQUEST_KEYS: ReadonlySet<string> = new Set(["viewport", "colorScheme", "reducedMotion", "offline", "latencyMs", "javaScriptEnabled", "reset"]);
 const VIEWPORT_KEYS: ReadonlySet<string> = new Set(["width", "height", "deviceScaleFactor", "isMobile", "hasTouch"]);
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -94,6 +95,10 @@ export function parseEmulateRequest(raw: unknown): TabEmulationRequest | null {
   if (raw["reducedMotion"] !== undefined) {
     if (typeof raw["reducedMotion"] !== "string" || !REDUCED_MOTION.has(raw["reducedMotion"])) return null;
     out.reducedMotion = raw["reducedMotion"] as EmulatedReducedMotion;
+  }
+  if (raw["javaScriptEnabled"] !== undefined) {
+    if (typeof raw["javaScriptEnabled"] !== "boolean") return null;
+    out.javaScriptEnabled = raw["javaScriptEnabled"];
   }
   if (raw["offline"] !== undefined) {
     if (typeof raw["offline"] !== "boolean") return null;
@@ -146,6 +151,9 @@ export function emulationPlan(
               height: after.viewport.height,
               deviceScaleFactor: after.viewport.deviceScaleFactor ?? 0,
               mobile: after.viewport.isMobile === true,
+              // Else the page reads the machine's own screen size and lays itself out for it.
+              screenWidth: after.viewport.width,
+              screenHeight: after.viewport.height,
             },
           }
         : { method: "Emulation.clearDeviceMetricsOverride", params: {} },
@@ -161,6 +169,9 @@ export function emulationPlan(
   }
   if (before.colorScheme !== after.colorScheme || before.reducedMotion !== after.reducedMotion) {
     steps.push({ method: "Emulation.setEmulatedMedia", params: { media: "", features: composeMediaFeatures(next, preview) } });
+  }
+  if ((before.javaScriptEnabled === false) !== (after.javaScriptEnabled === false)) {
+    steps.push({ method: "Emulation.setScriptExecutionDisabled", params: { value: after.javaScriptEnabled === false } });
   }
   const networkBefore = { offline: before.offline === true, latency: before.latencyMs ?? 0 };
   const networkAfter = { offline: after.offline === true, latency: after.latencyMs ?? 0 };

@@ -3,6 +3,7 @@
 // Wire-compatible with `WatchConnectivitySessionDriver` (`payload` context + `approvalReply` interactive reply).
 
 #if os(watchOS)
+import CryptoKit
 import Foundation
 import SwiftUI
 import WatchConnectivity
@@ -25,8 +26,30 @@ private struct WatchCompanionItem: Codable, Identifiable, Sendable {
     var status: String
     var approvalId: String?
     var actionToken: String?
+    var approvalText: String?
+    var approvalTruncated: Bool?
+    var requiresPhoneAuth: Bool?
 
     var id: String { "\(environmentId)::\(threadId)" }
+
+    /// Fail-closed gate (P0-2): Watch may offer Approve ONLY when full non-truncated command
+    /// details are present and iPhone biometric/auth review is not required.
+    var canApproveOnWatch: Bool {
+        guard phase == "waiting_for_approval",
+              approvalId != nil,
+              actionToken != nil,
+              approvalTruncated != true,
+              requiresPhoneAuth != true,
+              let text = approvalText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else { return false }
+        return true
+    }
+
+    var shownTextHash: String? {
+        guard let text = approvalText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 private final class WatchOutboundPayloadBox: @unchecked Sendable {
@@ -39,12 +62,18 @@ private final class WatchOutboundPayloadBox: @unchecked Sendable {
 private enum WatchSessionDispatcher {
     private static let queue = DispatchQueue(label: "si.goat.watch-companion")
 
+    /// Sends a live approval/deny reply over interactive `WCSession.sendMessage`.
+    /// P0-2: NEVER falls back to queued `transferUserInfo` for `.approve` (fail closed if iPhone is unreachable).
     static func sendApproval(
         _ box: WatchOutboundPayloadBox,
+        isApprove: Bool,
         onStatus: @escaping @Sendable (String) -> Void
     ) {
         queue.async {
-            guard WCSession.isSupported() else { return }
+            guard WCSession.isSupported() else {
+                onStatus("open_on_iphone")
+                return
+            }
             let session = WCSession.default
             if session.isReachable {
                 session.sendMessage(
@@ -54,12 +83,18 @@ private enum WatchSessionDispatcher {
                         onStatus(status)
                     },
                     errorHandler: { _ in
-                        queue.async {
-                            WCSession.default.transferUserInfo(box.payload)
-                            onStatus("queued")
+                        if isApprove {
+                            onStatus("iphone_unreachable_review_on_iphone")
+                        } else {
+                            queue.async {
+                                WCSession.default.transferUserInfo(box.payload)
+                                onStatus("queued")
+                            }
                         }
                     }
                 )
+            } else if isApprove {
+                onStatus("iphone_unreachable_review_on_iphone")
             } else {
                 session.transferUserInfo(box.payload)
                 onStatus("queued")
@@ -86,13 +121,19 @@ private final class WatchCompanionSessionStore: NSObject, ObservableObject {
     }
 
     func sendApproval(item: WatchCompanionItem, decision: String) {
+        let isApprove = (decision == "approve")
+        if isApprove && !item.canApproveOnWatch {
+            statusNote = "review_on_iphone"
+            return
+        }
         guard let approvalId = item.approvalId,
               let actionToken = item.actionToken,
               WCSession.isSupported()
         else {
+            statusNote = "review_on_iphone"
             return
         }
-        let reply: [String: Any] = [
+        var reply: [String: Any] = [
             "v": 1,
             "approvalId": approvalId,
             "actionToken": actionToken,
@@ -102,8 +143,15 @@ private final class WatchCompanionSessionStore: NSObject, ObservableObject {
             "nonce": UUID().uuidString.lowercased(),
             "issuedAtMs": Int64(Date().timeIntervalSince1970 * 1000),
         ]
+        if isApprove {
+            guard let hash = item.shownTextHash else {
+                statusNote = "review_on_iphone"
+                return
+            }
+            reply["shownTextHash"] = hash
+        }
         let box = WatchOutboundPayloadBox(["approvalReply": reply])
-        WatchSessionDispatcher.sendApproval(box) { [weak self] status in
+        WatchSessionDispatcher.sendApproval(box, isApprove: isApprove) { [weak self] status in
             Task { @MainActor in
                 self?.statusNote = status
             }
@@ -144,6 +192,57 @@ extension WatchCompanionSessionStore: WCSessionDelegate {
     }
 }
 
+private struct WatchApprovalDetailView: View {
+    let item: WatchCompanionItem
+    let onDecision: (String) -> Void
+    @State private var confirmApprove = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(item.title)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("\(item.project) · \(item.status)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if let details = item.approvalText?.trimmingCharacters(in: .whitespacesAndNewlines), !details.isEmpty {
+                    Text(details)
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("Approval details: \(details)")
+                }
+                if item.canApproveOnWatch {
+                    Button("Approve…") {
+                        confirmApprove = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Deny", role: .destructive) {
+                        onDecision("deny")
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    Text("Review on iPhone")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .confirmationDialog(
+            "Confirm Approval",
+            isPresented: $confirmApprove,
+            titleVisibility: .visible
+        ) {
+            Button("Approve") { onDecision("approve") }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(item.approvalText ?? "")
+        }
+    }
+}
+
 @main
 struct GoatWatchCompanionApp: App {
     @StateObject private var store = WatchCompanionSessionStore()
@@ -159,24 +258,29 @@ struct GoatWatchCompanionApp: App {
                     }
                     if let items = store.snapshot?.items, !items.isEmpty {
                         ForEach(items) { item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.title)
-                                    .font(.headline)
-                                    .lineLimit(2)
-                                Text("\(item.project) · \(item.status)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                if item.phase == "waiting_for_approval", item.approvalId != nil, item.actionToken != nil {
-                                    HStack(spacing: 8) {
-                                        Button("Approve") {
-                                            store.sendApproval(item: item, decision: "approve")
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        Button("Deny") {
-                                            store.sendApproval(item: item, decision: "deny")
-                                        }
-                                        .buttonStyle(.bordered)
+                            if item.phase == "waiting_for_approval" {
+                                NavigationLink {
+                                    WatchApprovalDetailView(item: item) { decision in
+                                        store.sendApproval(item: item, decision: decision)
                                     }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.title)
+                                            .font(.headline)
+                                            .lineLimit(2)
+                                        Text("\(item.project) · \(item.canApproveOnWatch ? "Tap to review" : "Review on iPhone")")
+                                            .font(.caption2)
+                                            .foregroundStyle(item.canApproveOnWatch ? Color.secondary : Color.orange)
+                                    }
+                                }
+                            } else {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.title)
+                                        .font(.headline)
+                                        .lineLimit(2)
+                                    Text("\(item.project) · \(item.status)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
                         }

@@ -409,7 +409,7 @@ describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
     sock.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true, screenRelayCapUpdate: true });
     const attach1 = sock.sent.at(-1)!;
     assert.equal(attach1["type"], "desktop_screen_attach");
-    assert.deepEqual(attach1["capabilities"], ["blocked_browser_hosts", "permission_guide", "tabs_unavailable"]);
+    assert.deepEqual(attach1["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide", "tabs_unavailable"]);
     sock.receive({ type: "command_result", reqId: attach1["reqId"], ok: true });
 
     // Recovery: desktop can host tabs again -> re-attaches without tabs_unavailable.
@@ -417,7 +417,7 @@ describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
     relay.setTabHostAvailable(true);
     const attach2 = sock.sent.at(-1)!;
     assert.equal(attach2["type"], "desktop_screen_attach");
-    assert.deepEqual(attach2["capabilities"], ["blocked_browser_hosts", "permission_guide"]);
+    assert.deepEqual(attach2["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide"]);
     sock.receive({ type: "command_result", reqId: attach2["reqId"], ok: true });
 
     // Unavailable again -> re-attaches with tabs_unavailable.
@@ -425,7 +425,7 @@ describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
     relay.setTabHostAvailable(false);
     const attach3 = sock.sent.at(-1)!;
     assert.equal(attach3["type"], "desktop_screen_attach");
-    assert.deepEqual(attach3["capabilities"], ["blocked_browser_hosts", "permission_guide", "tabs_unavailable"]);
+    assert.deepEqual(attach3["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide", "tabs_unavailable"]);
     relay.stop();
   });
 
@@ -467,7 +467,7 @@ describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
     sock.onopen?.({});
     sock.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true, screenRelayCapUpdate: true });
     const attach1 = sock.sent.at(-1)!;
-    assert.deepEqual(attach1["capabilities"], ["blocked_browser_hosts"]);
+    assert.deepEqual(attach1["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction"]);
     // Transition happens BEFORE command_result arrives (!attached).
     canHost = false;
     relay.setTabHostAvailable(false);
@@ -476,7 +476,7 @@ describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
     sock.receive({ type: "command_result", reqId: attach1["reqId"], ok: true });
     const attach2 = sock.sent.at(-1)!;
     assert.equal(attach2["type"], "desktop_screen_attach");
-    assert.deepEqual(attach2["capabilities"], ["blocked_browser_hosts", "tabs_unavailable"]);
+    assert.deepEqual(attach2["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "tabs_unavailable"]);
     relay.stop();
   });
 

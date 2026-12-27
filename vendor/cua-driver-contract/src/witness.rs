@@ -89,7 +89,7 @@ pub struct RuntimeWitnessV0 {
 }
 
 impl RuntimeWitnessV0 {
-    // discipline-allow: suppression-reason upstream goat-cu code, vendored unchanged (vendor/cua-driver-contract/README.md)
+    // discipline-allow: suppression-reason GOAT 2 keeps the upstream witness shape for contract parity. This constructor's argument count is part of the vendored contract and is intentionally exempt.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         driver_version: impl Into<String>,

@@ -262,6 +262,7 @@ pub(super) mod keys {
         "action",
         "actionCount",
         "durationMs",
+        "waitedMs",
         "steps",
         "targets",
         "errorCode",

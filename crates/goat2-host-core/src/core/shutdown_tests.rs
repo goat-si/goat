@@ -342,3 +342,76 @@ async fn a_read_reservation_and_a_command_never_both_take_one_key() {
     }
     host.shutdown().await;
 }
+
+/// Audit #6 P1-2: `Host::shutdown()` must shut down `screen.supervisor()` (closing admission and
+/// killing any live/idle screen-cell children) and run independent shutdown phases (e.g. Pen
+/// service stop + engine shutdown) in parallel instead of serially hitting desktop's 10s timeout.
+#[tokio::test(start_paused = true)]
+async fn shutdown_stops_screen_supervisor_and_parallelizes_pen_and_engine_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+
+    // Pen service stop takes 2.5s.
+    let (pen_stop, mut pen_stopping) = tokio::sync::watch::channel(false);
+    let pen_task = tokio::spawn(async move {
+        let _ = pen_stopping.wait_for(|stop| *stop).await;
+        // discipline-allow: test-fixed-sleep simulated Pen stop duration under tokio start_paused = true
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+    });
+    assert!(
+        host.set_pen_service(PenServiceTask::new(pen_task, pen_stop))
+            .is_ok()
+    );
+
+    // A merge task triggered when shutdown signals `merge_shutdown`, taking 1.5s.
+    // Under the old serial shutdown this started only after Pen's 2.5s stop finished (total 4.0s).
+    let merge_host = host.clone();
+    let merge_task = tokio::spawn(async move {
+        merge_host.inner.merge_shutdown.notified().await;
+        // discipline-allow: test-fixed-sleep simulated merge drain duration under tokio start_paused = true
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    });
+    host.inner.merge_tasks.lock().unwrap().push(merge_task);
+
+    // A retiring engine task taking 2.5s (waited on in parallel with Pen and merge).
+    let retiring_task = tokio::spawn(async {
+        // discipline-allow: test-fixed-sleep simulated retiring engine duration under tokio start_paused = true
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+    });
+    host.inner
+        .engine_lifecycle
+        .retiring_engines
+        .lock()
+        .unwrap()
+        .insert(
+            1,
+            RetiringEngine {
+                group: None,
+                host_stopped: None,
+                task: retiring_task,
+            },
+        );
+
+    let started = tokio::time::Instant::now();
+    host.shutdown().await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_millis(3000),
+        "pen (2.5s), merge (1.5s) and engine (2.5s) shutdown must run in parallel, took {elapsed:?}"
+    );
+    assert!(
+        matches!(
+            host.inner.screen.supervisor().admit("after-shutdown"),
+            Err(crate::screen::supervisor::SupervisorError::Stopped)
+        ),
+        "Host::shutdown() must shut down screen.supervisor() and reject new admissions"
+    );
+}

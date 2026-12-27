@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const locateThread = vi.fn();
 const client = { locateThread };
-vi.mock("../../host/HostProvider.tsx", () => ({ useClient: () => client, useHostSelector: () => true }));
+vi.mock("../../host/HostProvider.tsx", () => ({ useClient: () => client, useHostSelector: () => true, getActiveHostClient: () => null }));
+const { threadKey } = await import("../../host/threadIdentity.ts");
 const { ThreadNotFound } = await import("./threadNotFound.tsx");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,6 +40,19 @@ describe("ThreadNotFound", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("needs every machine's word for a link, and only this machine's for a thread that was open here", async () => {
+    const partly = { ok: true, value: { outcome: "not_found", unreachable: [{ nodeId: "n1", name: "mini" }] } };
+    locateThread.mockResolvedValue(partly);
+    const view = (threadId: string, wasOpen: boolean) => act(async () => root.render(<ThreadNotFound key={threadId} threadId={threadId} wasOpen={wasOpen} onRedirect={() => {}} onNewThread={() => {}} />));
+    await view("linked", false);
+    expect(container.textContent).toContain("Couldn't check this thread");
+    await view("open here", true);
+    expect(container.textContent).toContain("This thread was deleted");
+    await view(threadKey("open there", { nodeId: "n1" }), true);
+    expect(container.textContent).toContain("Couldn't check this thread");
+    expect(locateThread).toHaveBeenLastCalledWith("open there");
   });
 
   it("opens a thread found on another machine with the latest handler", async () => {

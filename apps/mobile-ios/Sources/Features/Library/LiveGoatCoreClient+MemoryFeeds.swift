@@ -55,7 +55,7 @@ extension LiveGoatCoreClient {
         let session = try memorySession(environmentID, requiring: "orchestration:read")
         return try frames.memory.subscribe(session, bridge: bridge, topic: "subscribe_settings", response: "settings") { frame in
             guard let settings = frame["settings"], frame["settingsReadIssue"] == nil else {
-                throw GoatCoreError.rpcFailure(message: "The host could not read its memory settings.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The host could not read its memory settings."))
             }
             let values: GoatCoreMemorySettingsPatch = try Self.decodeMemory(settings)
             // HostSettings omits default fields. Match goat2MemorySettingsFrom in memoryMethods.ts.
@@ -70,7 +70,7 @@ extension LiveGoatCoreClient {
     public func updateMemorySettings(environmentID: String, patch: GoatCoreMemorySettingsPatch) async throws {
         let session = try memorySession(environmentID, requiring: "settings:write")
         guard session.settingsAccess == "writable", !frames.botSettings.snapshot(for: environmentID).settingsReadIssuePresent else {
-            throw GoatCoreError.rpcFailure(message: "Memory settings cannot be changed on this host.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Memory settings cannot be changed on this host."))
         }
         guard patch != GoatCoreMemorySettingsPatch() else {
             throw GoatCoreError.rpcFailure(message: "No memory settings were provided.")

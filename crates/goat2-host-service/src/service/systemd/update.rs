@@ -173,6 +173,8 @@ pub(super) fn update_checked(
         .filter(|v| !v.is_empty())
         .unwrap_or("")
         .to_owned();
+    let mut old_identity: Option<String> = None;
+    let mut stop_error_for_rollback: Option<String> = None;
     if let Some(pid) = pid {
         if old_version.is_empty() {
             return Err("running service has no verifiable version; refusing update".into());
@@ -185,20 +187,12 @@ pub(super) fn update_checked(
             return Err("service changed before update; refusing stop".into());
         }
         // Read before the stop: a pid the kernel hands to another process is not the old host.
-        let identity = runner.pid_identity(pid);
-        let stop = runner.stop_host(dir, pid, ctx.remaining()?);
-        let confirmed = stop.as_ref().is_ok_and(|stopped| {
-            stopped["stopped"] == true && stopped["pid"].as_u64() == Some(pid.into())
-        });
-        if !confirmed {
+        old_identity = runner.pid_identity(pid);
+        // Stop via systemd FIRST so `Restart=always` / `RestartSec=5` is disarmed before the host
+        // process exits (stopping the host directly lets systemd respawn the old PID mid-update).
+        if let Err(error) = ctx.stop_unit() {
             // A stop may consume the update deadline. Reinspection still needs its own budget.
             ctx.deadline = Instant::now() + Duration::from_secs(180);
-            let error = match stop {
-                Err(error) => error,
-                Ok(value) => {
-                    format!("service stop did not confirm the expected pid exited: {value}")
-                }
-            };
             let inspection = (|| -> Result<bool, String> {
                 ctx.verify_fragment()?;
                 ctx.verify_loaded_values(&old.body)?;
@@ -215,20 +209,12 @@ pub(super) fn update_checked(
                 {
                     return Ok(true);
                 }
-                let until = Instant::now() + runner.verification_timeout().min(ctx.remaining()?);
-                while !runner.pid_gone(pid, identity.as_deref()) {
-                    let remaining = until.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(format!("old pid {pid} has not been proven to exit"));
-                    }
-                    runner.wait_for_stop_poll(remaining.min(Duration::from_millis(200)));
-                }
+                ctx.wait_for_inactive(Some((pid, old_identity.as_deref())))?;
                 ctx.verify_fragment()?;
                 ctx.verify_loaded_values(&old.body)?;
                 if !displaced_matches(&ctx.unit_path, &old, dir) {
                     return Err("unit identity changed".into());
                 }
-                ctx.require_idle(true)?;
                 runner.ensure_host_absent(dir)?;
                 Ok(false)
             })();
@@ -241,7 +227,12 @@ pub(super) fn update_checked(
                         recovery_commands(&ctx, &old.body, true)
                     ));
                 }
-                Ok(false) => {}
+                Ok(false) => {
+                    // The unit did stop cleanly even though `systemctl --user stop` failed/timed
+                    // out. Route through rollback so the old service is cleanly restarted instead
+                    // of being left stopped.
+                    stop_error_for_rollback = Some(error);
+                }
                 Err(inspect_error) => {
                     return Err(format!(
                         "stop failed: {error}; service state uncertain: {inspect_error}; manual recovery after verifying no foreign host or unit is present: {}",
@@ -263,24 +254,26 @@ pub(super) fn update_checked(
     let mut replace_attempted = false;
     let mut replacement: Option<UnitSnapshot> = None;
     let result = (|| -> Result<Value, String> {
-        if pid.is_some() {
+        if let Some(stop_error) = stop_error_for_rollback {
+            return Err(stop_error);
+        }
+        if let Some(old_pid) = pid {
+            ctx.wait_for_inactive(Some((old_pid, old_identity.as_deref())))?;
             ctx.verify_fragment()?;
             ctx.verify_loaded_values(&old.body)?;
             ctx.unchanged(&old.body)?;
-            ctx.require_idle(true)?;
+            ctx.require_idle()?;
             runner.ensure_host_absent(dir)?;
-            // Cancel systemd's automatic restart only after confirming no process is in the job.
-            ctx.run("systemctl", &["--user", "stop", &ctx.unit])?;
         } else {
             // A failed health check is not evidence that the data directory has no live host.
             // Never stop the manager job on this path: it may have started in the meantime.
-            ctx.require_idle(false)?;
+            ctx.require_idle()?;
             runner.ensure_host_absent(dir)?;
             ctx.verify_fragment()?;
             ctx.verify_loaded_values(&old.body)?;
         }
         ctx.unchanged(&old.body)?;
-        ctx.require_idle(false)?;
+        ctx.require_idle()?;
         runner.ensure_host_absent(dir)?;
         let tmp = unit_dir.join(format!(
             ".{}.goat2-conflict-{}",
@@ -312,8 +305,12 @@ pub(super) fn update_checked(
         replace_unit(&ctx, &tmp, Some(&old))?;
         replacement = Some(new_snapshot);
         ctx.run("systemctl", &["--user", "daemon-reload"])?;
-        ctx.require_idle(false)?;
+        ctx.require_idle()?;
         runner.ensure_host_absent(dir)?;
+        // Rotate oversized service.log only while locked and confirmed stopped, right before start.
+        if let Err(err) = super::super::rotate_service_log(dir) {
+            tracing::warn!(%err, dir = %dir.display(), "systemd update: service.log rotation failed");
+        }
         ctx.mutate("start")?;
         let until = Instant::now() + runner.verification_timeout();
         loop {
@@ -326,6 +323,7 @@ pub(super) fn update_checked(
                         "updated service reports unexpected version: {report}"
                     ));
                 }
+                super::super::updater_fence::sweep_fences(dir, std::time::SystemTime::now());
                 return Ok(report);
             }
             if Instant::now() >= until {
@@ -409,12 +407,25 @@ pub(super) fn rollback_update(
         ctx.verify_loaded_values(new_body)?;
     }
     let report = ctx.report()?;
-    if report["running"] == true {
-        let pid = report["mainPid"]
-            .as_u64()
-            .and_then(|p| u32::try_from(p).ok())
-            .filter(|p| *p != 0)
-            .ok_or("invalid running PID")?;
+    let (state, main_pid) = ctx.unit_state()?;
+    if report["server"]["running"] == true && report["server"]["owner"] != "service" {
+        return Err("foreign host running; refusing rollback".into());
+    }
+    let unit_active = !matches!(state.as_str(), "inactive" | "dead" | "failed") || main_pid != 0;
+    if report["running"] == true || unit_active {
+        let running_pid = if report["running"] == true {
+            Some(
+                report["mainPid"]
+                    .as_u64()
+                    .and_then(|p| u32::try_from(p).ok())
+                    .filter(|p| *p != 0)
+                    .ok_or("invalid running PID")?,
+            )
+        } else if main_pid != 0 {
+            Some(main_pid)
+        } else {
+            None
+        };
         ctx.verify_fragment()?;
         if let Err(error) = ctx.verify_loaded_values(&old.body) {
             if replacement.is_none() {
@@ -425,34 +436,23 @@ pub(super) fn rollback_update(
         if !displaced_matches(&ctx.unit_path, current, ctx.dir) {
             return Err("unit identity changed; refusing stop".into());
         }
-        let again = ctx.report()?;
-        if again["running"] != true || again["mainPid"].as_u64() != Some(pid.into()) {
-            return Err("host changed; refusing stop".into());
-        }
-        let stopped = ctx.runner.stop_host(ctx.dir, pid, ctx.remaining()?)?;
-        if stopped["stopped"] != true || stopped["pid"].as_u64() != Some(pid.into()) {
-            return Err("rollback stop did not confirm expected PID".into());
-        }
-        ctx.require_idle(true)?;
-        ctx.runner.ensure_host_absent(ctx.dir)?;
-        ctx.verify_fragment()?;
-        if let Err(error) = ctx.verify_loaded_values(&old.body) {
-            if replacement.is_none() {
-                return Err(error);
+        if report["running"] == true {
+            let again = ctx.report()?;
+            if again["running"] != true || again["mainPid"].as_u64() != running_pid.map(u64::from) {
+                return Err("host changed; refusing stop".into());
             }
-            ctx.verify_loaded_values(new_body)?;
         }
-        if !displaced_matches(&ctx.unit_path, current, ctx.dir) {
-            return Err("unit identity changed; refusing manager stop".into());
-        }
-        ctx.require_idle(true)?;
+        let running_identity = running_pid.and_then(|pid| ctx.runner.pid_identity(pid));
+        // Stop via systemd FIRST to disarm `Restart=always` / `RestartSec=5` (including when the
+        // failed new unit is stuck in `activating` / `auto-restart` or `deactivating`).
+        ctx.stop_unit()?;
+        ctx.wait_for_inactive(running_pid.map(|pid| (pid, running_identity.as_deref())))?;
         ctx.runner.ensure_host_absent(ctx.dir)?;
-        ctx.run("systemctl", &["--user", "stop", &ctx.unit])?;
     } else {
-        ctx.require_idle(false)?;
+        ctx.require_idle()?;
         ctx.runner.ensure_host_absent(ctx.dir)?;
     }
-    ctx.require_idle(false)?;
+    ctx.require_idle()?;
     ctx.runner.ensure_host_absent(ctx.dir)?;
     if !displaced_matches(&ctx.unit_path, current, ctx.dir) {
         return Err("unit identity changed; refusing restore".into());
@@ -488,13 +488,13 @@ pub(super) fn rollback_update(
         replace_unit(ctx, &tmp, Some(current))?;
     }
     ctx.run("systemctl", &["--user", "daemon-reload"])?;
-    ctx.require_idle(false)?;
+    ctx.require_idle()?;
     ctx.runner.ensure_host_absent(ctx.dir)?;
     if old_pid.is_none() {
         ctx.verify_fragment()?;
         ctx.verify_loaded_values(&old.body)?;
         ctx.unchanged(&old.body)?;
-        ctx.require_idle(false)?;
+        ctx.require_idle()?;
         ctx.runner.ensure_host_absent(ctx.dir)?;
         return Ok(());
     }

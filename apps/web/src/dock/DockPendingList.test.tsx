@@ -200,6 +200,20 @@ describe("the pending request list", () => {
     expect(resolved).toEqual([{ requestId: "a-lint", outcome: "decline" }]);
   });
 
+  it("says that a message declines only of the approval that was open when the dock was folded", () => {
+    const note = "Send a message to decline and redirect the agent";
+    const cap = (host: ParentNode) => host.querySelector("[data-dock-deferred-cap]")?.textContent;
+    // Their items are not loaded, so neither is whole.
+    const first = approval("a-first", "pnpm test"), second = approval("a-second", "pnpm lint");
+    const cut = ([request]: Entry): Entry => [request, undefined as unknown as TurnItem];
+    const { host, state, show } = mount([cut(first), cut(second)]);
+    act(() => state.dock?.onInput("Run the tests first"));
+    expect(cap(host)).toContain(note);
+    show([cut(second)]);
+    expect(cap(host)).toContain("Approval");
+    expect(cap(host)).not.toContain(note);
+  });
+
   it("marks a request that takes the place of the one set aside", () => {
     const { host, show } = mount([region]);
     act(() => host.querySelector<HTMLButtonElement>("[data-dock-defer]")?.click());

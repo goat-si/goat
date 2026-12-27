@@ -95,6 +95,7 @@ mod tests {
             sender_thread_id: None,
             creation_source: None,
             model_override: None,
+            quoted_message: None,
         });
         fold
     }

@@ -564,48 +564,89 @@ mod tests {
         (archive, sha)
     }
 
-    /// R4-UPDATE-MLDSA review: `goat2 update apply` honours GOAT2_RELEASE_MLDSA65_POLICY. Under
-    /// require this test build (no built-in ML-DSA-65 key) refuses before any signature check; under
-    /// the default prefer the same archive fails on its missing Ed25519 signature instead.
+    /// Run the named test again in its own process with a release trusted by a new Ed25519 key:
+    /// SHA256SUMS lists the archive and only Ed25519 signs it. The child gets the scratch folder.
+    fn with_ed25519_signed_release(name: &str, version: &str) -> Option<PathBuf> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        use ring::signature::KeyPair as _;
+        const MARK: &str = "GOAT2_TEST_SIGNED_RELEASE_DIR";
+        if let Some(dir) = std::env::var_os(MARK) {
+            return Some(PathBuf::from(dir));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, sha) = make_test_archive(dir.path(), version);
+        let archive_name = archive.file_name().unwrap().to_str().unwrap();
+        let sums = format!("{sha}  {archive_name}\n");
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public_key = dir.path().join("release.pub");
+        fs::write(&public_key, key.public_key().as_ref()).unwrap();
+        fs::write(dir.path().join("SHA256SUMS"), &sums).unwrap();
+        let signature = key.sign(sums.as_bytes());
+        fs::write(dir.path().join("SHA256SUMS.sig"), signature.as_ref()).unwrap();
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        goat2_engine_api::process::scrub_host_runtime_env(&mut again);
+        let output = again
+            .no_console_window()
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(MARK, dir.path())
+            .env("GOAT2_RELEASE_PUBLIC_KEY_PATH", &public_key)
+            .env_remove("GOAT2_RELEASE_PUBLIC_KEY")
+            .env_remove(crate::update::pq::PUBLIC_KEY_PATH_ENV)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{text}\n{errors}");
+        assert!(text.contains("1 passed"), "{text}");
+        None
+    }
+
+    /// R4-UPDATE-MLDSA review: `goat2 update apply` gives the policy it read to the update. On a
+    /// release that only Ed25519 signs, require refuses for the missing ML-DSA-65 signature and
+    /// stages nothing; the default prefer stages that same release.
     #[tokio::test]
     async fn update_apply_carries_the_ml_dsa_policy_into_the_update() {
         use crate::update::pq::Policy;
-        let dir = tempfile::tempdir().unwrap();
-        let data_dir = dir.path().join("data");
-        let prefix = dir.path().join("prefix");
+        let Some(dir) = with_ed25519_signed_release(
+            "cli::update_cmd::tests::update_apply_carries_the_ml_dsa_policy_into_the_update",
+            "2.4.1",
+        ) else {
+            return;
+        };
+        let data_dir = dir.join("data");
+        let prefix = dir.join("prefix");
         fs::create_dir_all(&data_dir).unwrap();
-        let (archive, sha) = make_test_archive(dir.path(), "2.4.1");
+        let archive = dir.join("goat2-host-2.4.1.tar.gz");
         let apply = |policy: Option<Policy>| {
-            let (archive, sha, data_dir, prefix) = (
-                archive.clone(),
-                sha.clone(),
-                data_dir.clone(),
-                prefix.clone(),
-            );
-            async move {
-                execute_apply_with_policy(
-                    &data_dir,
-                    Some(&archive),
-                    Some(&sha),
-                    None,
-                    None,
-                    Some(&prefix),
-                    true,
-                    false,
-                    policy,
-                )
-                .await
+            execute_apply_with_policy(
+                &data_dir,
+                Some(&archive),
+                None,
+                None,
+                None,
+                Some(&prefix),
+                true,
+                false,
+                policy,
+            )
+        };
+        let staged = prefix.join("versions/2.4.1/goat2-host");
+        match apply(Some(Policy::Require)).await {
+            CliOutcome::Error { code, message, .. } => {
+                assert_eq!(code, "update_failed", "{message}");
+                assert!(
+                    message.contains("requires the ML-DSA-65 release signature"),
+                    "{message}"
+                );
             }
-        };
-        let message = |outcome: &CliOutcome| match outcome {
-            CliOutcome::Error { code, message, .. } if code == "update_failed" => message.clone(),
             other => panic!("expected update_failed, got {other:?}"),
-        };
-        let required = message(&apply(Some(Policy::Require)).await);
-        assert!(required.contains("ML-DSA-65"), "{required}");
-        let preferred = message(&apply(None).await);
-        assert!(!preferred.contains("ML-DSA-65"), "{preferred}");
-        assert!(!prefix.join("versions/2.4.1/goat2-host").exists());
+        }
+        assert!(!staged.exists());
+        let preferred = apply(None).await;
+        assert!(matches!(preferred, CliOutcome::Applied(_)), "{preferred:?}");
+        assert!(staged.exists());
     }
 
     #[tokio::test]

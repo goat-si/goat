@@ -38,6 +38,26 @@ describe("P0 #2 (BD-203): Unicode Korean/CJK sensitive field matcher", () => {
     }
   });
 
+  it("does not take an instruction not to write a secret for a secret field, while the field is empty", () => {
+    const warnings = ["현관 비밀번호는 여기 적지 마세요", "비밀번호를 입력하지 마세요", "카드번호는 메모에 남기지 말아 주세요", "Do not write your password here", "Please don\u2019t type your password in the comments"];
+    for (const placeholder of warnings) {
+      expect(isSensitiveField({ type: "text", placeholder, value: "" }), placeholder).toBe(false);
+      expect(isSensitiveField({ type: "textarea", label: placeholder, value: "" }), placeholder).toBe(false);
+      // A person can write the secret there all the same, and a caller that does not know the value may not guess.
+      expect(isSensitiveField({ type: "text", placeholder, value: "1234*" }), placeholder + " (filled)").toBe(true);
+      expect(isSensitiveField({ type: "text", placeholder }), placeholder + " (unknown)").toBe(true);
+      expect(isSensitiveField({ type: "password", placeholder, value: "" }), placeholder + " (password)").toBe(true);
+      expect(isSensitiveField({ type: "text", name: "password", placeholder, value: "" }), placeholder + " (name)").toBe(true);
+      expect(isSensitiveField({ type: "text", label: "비밀번호", placeholder, value: "" }), placeholder + " (label)").toBe(true);
+      expect(isSensitiveField({ type: "text", autocomplete: "one-time-code", placeholder, value: "" }), placeholder + " (code)").toBe(true);
+    }
+  });
+
+  it("keeps a secret field whose hint only forbids something else", () => {
+    for (const placeholder of ["비밀번호 (공백은 입력하지 마세요)", "비밀번호를 타인에게 알려주지 마세요", "비밀번호는 생일로 입력하지 마세요", "Password (do not enter spaces)", "Never share your password", "Do not enter your password twice", "비밀번호는 여기 적지 마세요. 인증번호"])
+      expect(isSensitiveField({ type: "text", placeholder, value: "" }), placeholder).toBe(true);
+  });
+
   it("does not flag ordinary Korean or English non-sensitive fields", () => {
     for (const benign of ["이름", "이메일", "검색어", "닉네임", "배송지 주소", "search", "opinion"]) {
       expect(isSensitiveFieldLabel(benign), `benign=${benign}`).toBe(false);

@@ -319,6 +319,8 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
         "model_favorites",
         "usage_ledger",
         "bot_chat_tabs",
+        // Replies that quote a message (#7404).
+        "quoted_reply/1",
         // An owner phone's model change of a Pool-mapped Hub bot, relayed by this host.
         "hub_bot_model",
         "effective_cwd/1",
@@ -334,6 +336,8 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
             .map(|cap| json!(cap)),
     );
     caps.as_array_mut().unwrap().extend([
+        // Moving a thread to a project, as on the mesh (#7376).
+        json!(goat2_host::ws::peer::MESH_CAP_UI_SET_PROJECT),
         json!(goat2_contracts::LAUNCH_PAGES_CAPABILITY),
         json!(goat2_contracts::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY),
         json!(goat2_contracts::DESCENDANT_PAGES_CAPABILITY),

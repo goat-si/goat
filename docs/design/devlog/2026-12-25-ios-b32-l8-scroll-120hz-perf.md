@@ -64,8 +64,8 @@ the review.
 On `21a46dd64dfe02e18a9eeceb899894a67be88c4d`:
 
 - `swift build --build-tests`: 0 warnings.
-- `swift test`: three full runs, each with 6,905 XCTest tests, 92 skipped and **1 failure**, and 904 Swift Testing tests without one. **No run was free of
-  failures.** It was another test each time, and all three also fail now and then on the baseline when run alone:
+- `swift test`: five full runs, each with 6,905 XCTest tests, 92 skipped and **1 failure**, and 904 Swift Testing tests without one. **No run was free of
+  failures.** It was another test each time. The first three also fail now and then on the baseline when run alone:
 
   | Test | Failed on the baseline | Failed on this branch |
   |---|---|---|
@@ -73,11 +73,15 @@ On `21a46dd64dfe02e18a9eeceb899894a67be88c4d`:
   | `Build26LiveVoiceWebRTCTests.testThePageTalksWebRTCWithTheSystemWebView` | 4 of 25 | 1 of 10 |
   | `Build31HistoryOscillationTests` (`testARefreshAfterTheStoreLostTheThreadReadsItAgain`) | 6 of 25 | 4 of 25 |
 
+  The fourth, `testCGateR1_P1_3_WatchdogRespectsHealthyExponentialBackoffWithoutClobbering`, failed in 2 of 25 runs alone on this branch. The fifth was
+  `testReconnectRetriesPastThree4404FailuresAndShowsOfflineWhileDown`. Neither was compared with the baseline. The load was 20 to 50. The record of
+  Build 32 has a full run without a failure on another Mac, for the other eight lanes without this one.
+
   The history test uses the store and the view model without a feed, and this branch changes neither.
 - `GOAT Dev iPhone` simulator, debug build: 1,289 tests of 116 classes (Builds 15 to 32, `ThreadFeed*`), 2 skipped, 0 failures.
 - Native ratchets for iOS and the discipline check: 0 findings. No touched Swift file has more than 800 lines.
 
-The commit after it changes this file and the wording of one test comment.
+The commit after it (`d0539361e9`) changes this file and the wording of one test comment. Build 32 took the branch there.
 
 Reviews:
 
@@ -91,10 +95,89 @@ NOT RUN: three tests of `Build26NewTaskListInboxTests` on macOS, which hang ther
 NOT RUN: screenshots in Light and Dark. The PR that takes this branch needs them.
 NOT RUN: tests after a merge with the current `goat2`.
 
+## After Build 32: the first thread of a process
+
+Not in Build 32. For Build 33.
+
+The runs above had twice evaluated mounted rows again, both times in the first launch after a build. On the joined Build 32 code (`3ebdadcc79`, debug
+build) it could be reproduced with the mixed thread as the first test of its process. SwiftUI reported `ThreadFeedRowHost` as changed at nearly every
+step of the window, although it was equal. It was seen only early in a process. Runs with other tests before it did not show it.
+
+| `ThreadFeedRowHost` holds | First launches with repeated evaluations |
+|---|---|
+| the row itself (Build 32) | 6 of 9 |
+| one object, a new one each time, compared by its content | 5 of 10 |
+| one object, the same one while nothing changes | 0 of 13 |
+
+So the actions of the feed now remember, weakly, what each mounted row is made from. The numbers show that the same object
+matters. Why is a guess: SwiftUI may compare bytes until it knows the layout of a type. The palette had a similar fault (`009d00126f`).
+
+`testAFastScrollThroughAMixedThread` checks the first pass again. It only proves this as the first test of its process, so run it alone and
+several times before a release: `xcodebuild test-without-building ... -only-testing:GoatMobileiOSTests/Build32ScrollFrameTests/testAFastScrollThroughAMixedThread`.
+
+Verification: `swift build --build-tests` with 0 warnings and 47 focused macOS tests with 0 failures on this branch. On `3ebdadcc79` with this change,
+476 simulator tests of 59 feed and Build 32 files, 3 skipped, 0 failures.
+
+Review by Claude Opus 5.6 at high effort on `07329435e3`: PASS, no P0 or P1. One P2 (the test of the weak reference proved nothing) and the wording here
+were corrected after it.
+
+`swift test` on `1d0ca86e26` (load 26 to 82 on the same Mac): 6,906 XCTest tests, 92 skipped, 2 failures, and 904 Swift Testing tests, 0 failures.
+The failures were `testP0_3_…` from the table above and `testARefreshThatGetsAnOlderAnswerCatchesUpByItself`, a history test that was not compared
+with the baseline.
+
+The Native iOS job on a GitHub Mac (run 51746109232, `aff7b029d1`, macOS runner with Xcode 27.2): the build with warnings as errors passed. 6,909 XCTest
+tests, 93 skipped, 3 failures, and 904 Swift Testing tests, 0 failures. The six tests that failed now and then on the loaded Mac passed, and so did the three that hang there. The failures:
+
+- `HostMarksRenderTests.testThreadRowsInTheComputersArrangement`: ImageRenderer on macOS 27.2, corrected on the Build 32 branch (see
+  `2026-12-25-ios-build32-ship.md`). This branch is older than that.
+- `Build28PerfPacingTests`, two tests just over a limit of time: 0.102 s of 0.1 s, and 12 page reads of 11. They test the pace of events and not the feed.
+  They were not compared with the baseline.
+
+The job stopped there, so its iOS Simulator build has no result. No run of this branch has been free of failures.
+
+NOT RUN: a benchmark against the baseline with this change, a Release build, and a real iPhone.
+
+## What is left to 120 Hz
+
+A profile of the thread of short messages (main thread, app code built with `-O`, without the time of the test itself): about 63 % of the busy time is
+SwiftUI updating its graph, and about 5 % is the creation of text views. More caching of text would not change much.
+
+Two experiments on `1d0ca86e26`, each in three alternating pairs, load 40 to 190. Neither is in the code. Median time over budget, now / experiment, in ms:
+
+| Pass | Rows in groups of about 8 | A hosting controller for each row |
+|---|---|---|
+| mixed, up, cold | 2382 / 2259 | 1747 / 2655 |
+| mixed, down | 2145 / 1865 | 1435 / 1764 |
+| mixed, up again | 1767 / 1686 | 1602 / 1566 |
+| mixed, slow | 186 / 153 | 153 / 134 |
+| short, up, cold | 2859 / 2703 | 2703 / 2205 |
+| short, down | 1928 / 1708 | 1794 / 1940 |
+| short, common speed | 1021 / 907 | 931 / 885 |
+| short, very fast | 1067 / 1043 | 928 / 1223 |
+
+Groups save 2 to 18 %, and separate rows help in some passes and hurt in others. A step with one short row took 11 to 15 ms in all of them, and the limit
+is 8.3 ms.
+
+What it costs to show one row by itself, outside of the feed and with all text prepared (simulator, app code with `-O`, load 26 to 54). The range of the
+medians of three runs with 36 rows each, in ms:
+
+| Row | New SwiftUI row | Reused SwiftUI row | New text view | Reused text view |
+|---|---|---|---|---|
+| short question | 5.8 to 6.4 | 5.9 to 7.6 | 2.8 to 3.1 | 1.2 to 1.5 |
+| short answer | 6.6 to 8.2 | 5.4 to 7.0 | 2.4 to 3.2 | 1.1 to 1.3 |
+| question in the mixed thread | 5.5 to 6.9 | 4.8 to 6.5 | 2.2 to 2.7 | 1.0 to 1.3 |
+| long answer in the mixed thread | 55 to 56 | 57 to 60 | 19 to 20 | 19 to 21 |
+
+- To use a SwiftUI row again saves little or nothing, so a list that reuses its cells would not be enough while the rows are SwiftUI.
+- One SwiftUI row takes most of a frame before the feed has done anything. Rows of plain text views leave room for the rest.
+- A long answer is too much for one frame in every form. It has to come in parts.
+- The text views are a lower bound. They show the bare text without its Markdown, bubble, buttons or time.
+
+So 120 Hz needs the usual messages drawn without SwiftUI, and long answers split into parts. That is a change of how messages are drawn, with a risk for
+the stability of Builds 27 to 31 and for selection, links and VoiceOver. It needs the owner's decision, and numbers from an iPhone first.
+
 ## Known limits
 
-- Twice, both times in the first launch after a new build, mounted rows were evaluated again in the first pass (120 and 42 evaluations). The cause is not
-  known. The test reports the number and does not fail on it in the first pass.
 - The end of the display link after a feed change removes a half built reply was checked by reading only.
 - The test for a setting that changes under the parser changes the text size, which clears the same caches. It does not change Render math itself.
 - Times on delivery cards and titles of scheduled tasks can stay old a little longer, because a drag no longer draws every row again.

@@ -43,7 +43,7 @@ extension LiveGoatCoreClientProjections {
             ?? (entry["label"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["summary"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["title"] as? String)?.parityTrimmedNonEmpty
-            ?? "Secret"
+            ?? GoatL10n.sourceText("Secret")
         let reason = (secretObj?["reason"] as? String)?.parityTrimmedNonEmpty
             ?? (itemObj?["reason"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["context"] as? String)?.parityTrimmedNonEmpty
@@ -109,7 +109,7 @@ extension LiveGoatCoreClientProjections {
         let title = (handoffObj?["title"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["title"] as? String)?.parityTrimmedNonEmpty
             ?? (entry["summary"] as? String)?.parityTrimmedNonEmpty
-            ?? "Finish a step"
+            ?? GoatL10n.sourceText("Finish a step")
         let location = (handoffObj?["location"] as? String)?.parityTrimmedNonEmpty
         let reason = (entry["context"] as? String)?.parityTrimmedNonEmpty
             ?? (handoffObj?["reason"] as? String)?.parityTrimmedNonEmpty
@@ -194,7 +194,7 @@ extension LiveGoatCoreClientProjections {
                 ?? ((req["usageLimit"] as? [String: Any])?["resetAt"] as? String)?.parityTrimmedNonEmpty
             let context = (req["context"] as? String)?.parityTrimmedNonEmpty
             let summary = (req["summary"] as? String)?.parityTrimmedNonEmpty
-                ?? "The provider reached a usage limit."
+                ?? GoatL10n.sourceText("The provider reached a usage limit.")
             let parsedRun = parseUsageLimitRequestID(reqID)?.runID
                 ?? (req["runId"] as? String)?.parityTrimmedNonEmpty
             let errorCode = (req["errorCode"] as? String)?.parityTrimmedNonEmpty

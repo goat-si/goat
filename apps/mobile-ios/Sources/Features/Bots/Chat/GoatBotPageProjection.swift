@@ -202,7 +202,7 @@ enum GoatBotPageProjection {
         )
 
         // Pass 3: emit ordered GoatBotChatRow list and open approvals (guaranteeing unique row IDs).
-        var rows: [GoatBotChatRow] = []
+        var rows: [GoatBotChatRow] = [], artifacts = GoatBotReplyArtifacts()
         rows.reserveCapacity(rawEntries.count)
         var seenRowIDs: Set<String> = []
         func uniqueRowID(_ base: String, seq: UInt64?, index: Int) -> String {
@@ -491,6 +491,7 @@ enum GoatBotPageProjection {
                         nested: nested, entry: entry, itemID: itemID, at: itemDate, runID: rid, isStartedOnly: false
                     ) { stepsBuilder.recordStep(step) }
                     activePhaseHint = .working
+                    artifacts.note(nested, id: itemID, runID: rid, at: itemDate, after: rows)
                     if let page = GoatBotHtmlRenderRef(completedItem: nested), seenRowIDs.insert("html-render:\(itemID)").inserted {
                         rows.append(GoatBotChatRow(id: "html-render:\(itemID)", kind: .htmlRender(page), text: page.title, createdAt: itemDate))
                     }
@@ -552,6 +553,7 @@ enum GoatBotPageProjection {
             }
         }
 
+        artifacts.place(in: &rows, machineID: botMachineID)
         if recordRunning(runningItems, entries: rawEntries, activeRunID: activeRunID, steps: &stepsBuilder) { activePhaseHint = .working }
         let hasOpenRun = activeRunID != nil
         if let activeMarkdownOverride, let trimmed = trimmedStreamingOverride, !trimmed.isEmpty,
@@ -570,6 +572,7 @@ enum GoatBotPageProjection {
             rows: &rows
         )
         for (index, row) in rows.enumerated() where row.attachments.isEmpty { rows[index].attachments = queuedAttachmentsByID[row.id] ?? [] }
+        markQuotes(in: &rows, from: rawEntries)
 
         // RN `rows.ts:1011-1033` backward-pass read-receipt correlation.
         correlateUserReadReceipts(

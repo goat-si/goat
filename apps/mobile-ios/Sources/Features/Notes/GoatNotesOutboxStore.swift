@@ -73,6 +73,9 @@ public struct GoatNoteOutboxEntry: Sendable, Equatable {
         self.lastError = lastError
     }
 
+    /// `lastError` of a conflict. It stays English here and is translated where it is shown.
+    static let changedOnHubError = "This note changed on the hub. Compare versions to resolve."
+
     public var isConflict: Bool { conflictCurrent != nil || conflictRemoteJSON != nil }
 
     /// The row the Notes list adds for a new note nobody has written in yet. It holds no text.
@@ -241,7 +244,7 @@ private final class EphemeralNotesOutboxBackend: GoatNotesOutboxBackend, @unchec
                 status: row.entry.status,
                 revision: nil
             )
-            row.entry.lastError = "This note changed on the hub. Compare versions to resolve."
+            row.entry.lastError = GoatNoteOutboxEntry.changedOnHubError
             row.flightTs = nil
             rows[k] = row
             return row.entry

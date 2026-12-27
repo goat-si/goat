@@ -11,6 +11,8 @@ final class ThreadBranchResend {
         let text: String?
         let turn: Int?
         let planHash: String?
+        /// The edited message, when the run may have several.
+        var inputID: String?
     }
 
     static let shared = ThreadBranchResend()
@@ -41,7 +43,7 @@ final class ThreadBranchResend {
             return ["unknown_outcome", "timeout", "remote_unreachable"].contains(refusal.reason)
         }
         if case GoatCoreError.environmentOffline? = error as? GoatCoreError { return true }
-        return error.localizedDescription.lowercased().contains("timed out")
+        return error.englishDescription.lowercased().contains("timed out")
     }
 }
 

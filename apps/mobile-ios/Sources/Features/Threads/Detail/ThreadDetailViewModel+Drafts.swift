@@ -15,6 +15,7 @@ extension ThreadDetailViewModel {
             if ComposerSecretScanner.redactedForStorage(record.text) != record.text { persistDraft() }
         }
         draftText = record.text
+        composerQuote = record.quote
         stagedAttachments = record.attachmentItems.filter { item in
             guard let url = URL(string: item.localURI), url.isFileURL else { return false }
             return FileManager.default.fileExists(atPath: url.path)
@@ -24,7 +25,7 @@ extension ThreadDetailViewModel {
     func persistDraft() {
         guard !isRestoringDraft, let draftStore else { return }
         // Until the thread (and so its outbox) has loaded, a save never prunes saved copies an outbox entry may read.
-        draftStore.setDraft(draftText, attachments: stagedAttachments, for: draftKey, pruneUnlisted: hasAppliedDetail)
+        draftStore.setDraft(draftText, attachments: stagedAttachments, quote: .some(composerQuote), for: draftKey, pruneUnlisted: hasAppliedDetail)
         draftPersistenceError = draftStore.lastWriteError
     }
 
@@ -34,6 +35,7 @@ extension ThreadDetailViewModel {
         if keepingSavedCopy { turnControl.heldDraft = (draftText, Set(stagedAttachments.map(\.id))) }
         isRestoringDraft = keepingSavedCopy
         draftText = ""
+        composerQuote = nil
         stagedAttachments = []
         isRestoringDraft = false
     }
@@ -85,7 +87,7 @@ extension ThreadDetailViewModel {
     }
 
     private func applyHydratedDraftIfUntouched() {
-        guard draftText.isEmpty && stagedAttachments.isEmpty else { return }
+        guard draftText.isEmpty && stagedAttachments.isEmpty && composerQuote == nil else { return }
         restoreDraft()
     }
 

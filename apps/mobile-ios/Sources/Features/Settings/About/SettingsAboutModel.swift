@@ -77,14 +77,34 @@ public enum SettingsExternalURL {
 @MainActor
 public final class SettingsAboutViewModel {
     public let build: SettingsAboutBuildInfo
+    let reporter: ProblemReporter
+    @ObservationIgnored private let consent: AIDataConsentStore
+    @ObservationIgnored private let voiceConsent: LiveVoiceConsentStore
 
+    @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
 
-    public init(
+    /// Rows whose page `canOpen` refuses are left out.
+    public convenience init(
         build: SettingsAboutBuildInfo,
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
+        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
+    ) {
+        self.init(
+            build: build, consent: .shared, voiceConsent: .shared, reporter: ProblemReporter(), canOpen: canOpen, onOpen: onOpen
+        )
+    }
+
+    init(
+        build: SettingsAboutBuildInfo, consent: AIDataConsentStore, voiceConsent: LiveVoiceConsentStore, reporter: ProblemReporter,
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.build = build
+        self.consent = consent
+        self.voiceConsent = voiceConsent
+        self.reporter = reporter
+        self.canOpen = canOpen
         self.onOpen = onOpen
     }
 
@@ -94,7 +114,7 @@ public final class SettingsAboutViewModel {
 
     public func sections(locale: Locale? = nil) -> [SettingsDeviceSection] {
         let effectiveLocale = locale ?? GoatL10n.activeLocale
-        let rows = [
+        var rows = [
             SettingsDeviceRow(
                 id: "storage", symbol: "internaldrive",
                 title: SettingsRouteName.settingsClientStorage.localizedTitle(locale: effectiveLocale),
@@ -115,26 +135,41 @@ public final class SettingsAboutViewModel {
                 title: SettingsRouteName.settingsLegal.localizedTitle(locale: effectiveLocale),
                 kind: .button
             ),
+            SettingsDeviceRow(id: "report", symbol: "flag", title: AppStoreComplianceL10n.report(effectiveLocale), kind: .button),
             SettingsDeviceRow(
                 id: "version", symbol: "info.circle",
                 title: GoatL10n.string(.diagnosticsVersion, locale: effectiveLocale),
                 trailing: build.versionValue, kind: .value
             ),
         ]
+        // The way back from Agree. Nothing to take back shows nothing. Leaving Demo Mode would undo it, so the row waits for the real app.
+        if consent.hasAgreements || voiceConsent.hasAccepted, !AIDataConsentGate.shared.showsSampleData(),
+           let version = rows.firstIndex(where: { $0.id == "version" }) {
+            rows.insert(SettingsDeviceRow(
+                id: "ai-consent", symbol: "hand.raised", title: AppStoreComplianceL10n.withdrawConsent(effectiveLocale),
+                subtitle: AppStoreComplianceL10n.withdrawConsentDetail(effectiveLocale), kind: .button
+            ), at: version)
+        }
         return [SettingsDeviceSection(
             id: "app",
             title: SettingsL10n.pair(en: "App", ko: "앱", locale: effectiveLocale),
-            rows: rows
+            rows: rows.filter { row in Self.pages[row.id].map(canOpen) ?? true }
         )]
     }
 
     public func perform(_ id: String) {
         switch id {
-        case "storage": onOpen(SettingsRouteRequest(.settingsClientStorage))
-        case "diagnostics": onOpen(SettingsRouteRequest(.settingsDiagnostics))
-        case "licenses": onOpen(SettingsRouteRequest(.settingsOpenSourceLicenses))
-        case "legal": onOpen(SettingsRouteRequest(.settingsLegal))
-        default: break
+        case "report": Task { await reporter.start(.app, locale: GoatL10n.activeLocale) }
+        case "ai-consent":
+            consent.withdrawAll()
+            voiceConsent.withdrawAll()
+        default:
+            if let page = Self.pages[id] { onOpen(SettingsRouteRequest(page)) }
         }
     }
+
+    private static let pages: [String: SettingsRouteName] = [
+        "storage": .settingsClientStorage, "diagnostics": .settingsDiagnostics,
+        "licenses": .settingsOpenSourceLicenses, "legal": .settingsLegal,
+    ]
 }

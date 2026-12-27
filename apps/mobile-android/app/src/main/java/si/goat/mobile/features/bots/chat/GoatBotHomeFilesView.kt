@@ -1,7 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,11 +50,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -68,7 +68,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.bots.BotLibraryContent
+import si.goat.mobile.features.library.memory.shareBotLibraryFile
 import si.goat.mobile.features.media.studio.decodeBoundedMediaBitmap
+import si.goat.mobile.features.media.viewer.ZoomableImagePreview
 import java.util.Locale
 
 /**
@@ -642,14 +645,25 @@ internal fun GoatBotFilePreviewSheet(
                                     color = colors.foregroundMuted,
                                 )
                             }
-                            is BotImageDecodeState.Ready -> Image(
-                                bitmap = current.bitmap,
-                                contentDescription = state.file.fileName,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp)),
-                            )
+                            is BotImageDecodeState.Ready -> {
+                                val context = LocalContext.current
+                                val image = state.preview
+                                val shareFailed = if (isKo) "공유 시트를 열 수 없어요. 다시 시도해 주세요." else "Could not open the share sheet. Try again."
+                                ZoomableImagePreview(
+                                    bitmap = current.bitmap,
+                                    contentDescription = state.file.fileName,
+                                    title = state.file.fileName,
+                                    mimeType = image.mimeType,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp)),
+                                    onShare = {
+                                        runCatching {
+                                            shareBotLibraryFile(context, state.file.fileName, BotLibraryContent(image.mimeType, image.bytes))
+                                        }.onFailure { Toast.makeText(context, shareFailed, Toast.LENGTH_SHORT).show() }
+                                    },
+                                )
+                            }
                             BotImageDecodeState.Failed -> Text(
                                 text = if (isKo) "이미지를 디코딩할 수 없습니다." else "Could not decode image preview.",
                                 style = MaterialTheme.typography.bodyMedium,

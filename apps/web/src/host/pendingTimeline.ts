@@ -1,5 +1,5 @@
 // Shared projection of host outbox + starting inputs into V1ThreadTimeline's `pending` list.
-import type { ChatAttachment, ChatAttachmentInput } from "@goat2/contracts-rs";
+import type { ChatAttachment, ChatAttachmentInput, QuotedMessage } from "@goat2/contracts-rs";
 import type { StartingInput, SteeringInput } from "./deriveThread.ts";
 import type { OutboxEntry, OutboxStatus } from "./outbox.ts";
 import type { ConnectionState } from "./transport.ts";
@@ -20,6 +20,7 @@ export interface PendingTimelineInput {
   readonly text: string;
   readonly createdAt: string;
   readonly attachments?: ReadonlyArray<ChatAttachment | ChatAttachmentInput> | undefined;
+  readonly quotedMessage?: QuotedMessage | undefined;
   readonly outbox?: PendingOutboxActionMeta | undefined;
   /** A steer into the running turn: drawn with v1's small inline Steer marker (UserMessageIntentMarker). */
   readonly inputIntent?: "steer" | undefined;
@@ -54,6 +55,7 @@ export function buildPendingTimelineMessages(params: {
       text: s.text,
       createdAt: s.at,
       ...(s.attachments ? { attachments: s.attachments } : {}),
+      ...(s.quotedMessage ? { quotedMessage: s.quotedMessage } : {}),
     })),
     ...steeringItems.filter(bubbleSource).map((s) => ({
       id: s.clientRequestId,
@@ -61,6 +63,7 @@ export function buildPendingTimelineMessages(params: {
       text: s.text,
       createdAt: s.at,
       ...(s.attachments ? { attachments: s.attachments } : {}),
+      ...(s.quotedMessage ? { quotedMessage: s.quotedMessage } : {}),
       inputIntent: "steer" as const,
     })),
     ...params.outbox
@@ -71,6 +74,7 @@ export function buildPendingTimelineMessages(params: {
         text: o.text,
         createdAt: o.createdAt,
         ...(o.attachments ? { attachments: o.attachments } : {}),
+        ...(o.quotedMessage ? { quotedMessage: o.quotedMessage } : {}),
         ...(steerOutbox && o.mode === "steer" ? { inputIntent: "steer" as const } : {}),
         outbox: {
           status: o.status,

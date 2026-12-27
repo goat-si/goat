@@ -220,10 +220,22 @@ public enum UsageLimitStatus: String, Sendable, Equatable {
 public struct UsageResetCreditOption: Identifiable, Sendable, Equatable {
     public var id: String { creditID }
     public var creditID: String
-    public var label: String
+    public var label: String { didSet { usesDefaultLabel = false } }
     public var availableCount: Int
     public var expiresAt: Date?
-    public var confirmDescription: String
+    public var confirmDescription: String { didSet { usesDefaultDescription = false } }
+    var usesDefaultLabel = false
+    private var usesDefaultDescription = false
+
+    func displayLabel(locale: Locale) -> String {
+        usesDefaultLabel ? GoatL10n.sourceText("Reset window", locale: locale) : label
+    }
+
+    func displayDescription(locale: Locale) -> String {
+        usesDefaultDescription
+            ? GoatL10n.sourceText("Redeeming a reset credit clears your current rate-limit window.", locale: locale)
+            : confirmDescription
+    }
 
     public init(
         creditID: String,
@@ -236,6 +248,7 @@ public struct UsageResetCreditOption: Identifiable, Sendable, Equatable {
         self.label = label
         self.availableCount = availableCount
         self.expiresAt = expiresAt
+        self.usesDefaultDescription = confirmDescription == nil
         self.confirmDescription = confirmDescription
             ?? GoatL10n.sourceText("Redeeming a reset credit clears your current rate-limit window.")
     }

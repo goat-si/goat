@@ -241,7 +241,12 @@ const STARTS: &[(&str, usize, Why)] = &[
     ),
     (
         "goat2-host-service/src/service/fleet_updater/live_backend.rs",
-        4,
+        3,
+        Asks,
+    ),
+    (
+        "goat2-host-service/src/service/fleet_updater/live_backend_ops.rs",
+        1,
         Asks,
     ),
     (

@@ -281,18 +281,21 @@ async fn external_mcp_servers_are_forwarded_goat_last_and_failures_warn_without_
         },
     )
     .await;
-    let adds = fake.calls_of("mcp.add");
+    // External servers register at once and may arrive in any order; GOAT's own is always last.
+    let mut adds = fake.calls_of("mcp.add");
+    assert_eq!(adds.pop().unwrap()["name"], "goat");
+    adds.sort_by_key(|add| add["name"].as_str().unwrap().to_owned());
     let names: Vec<&str> = adds
         .iter()
         .map(|add| add["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["fs_goat", "linear_goat", "broken_goat", "goat"]);
+    assert_eq!(names, ["broken_goat", "fs_goat", "linear_goat"]);
     assert_eq!(
-        adds[0]["config"],
+        adds[1]["config"],
         json!({"type": "local", "command": ["npx", "-y", "@mcp/fs"], "environment": {"API_KEY": "sk-oc1-stdio-secret-98765"}})
     );
     assert_eq!(
-        adds[1]["config"],
+        adds[2]["config"],
         json!({"type": "remote", "url": "https://linear_goat.example/mcp".replace('_', "x"), "headers": {"Authorization": "Bearer oc1-http-secret-54321"}, "oauth": false})
     );
     let logs = h.sink.logs();
@@ -379,12 +382,14 @@ async fn reserved_and_unsafe_external_mcp_names_are_skipped_with_warnings() {
         },
     )
     .await;
-    let names: Vec<String> = fake
+    let mut names: Vec<String> = fake
         .calls_of("mcp.add")
         .iter()
         .map(|add| add["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["valid_fs_goat", "linear_goat", "goat"]);
+    assert_eq!(names.pop().as_deref(), Some("goat"));
+    names.sort();
+    assert_eq!(names, ["linear_goat", "valid_fs_goat"]);
     let logs = h.sink.logs();
     for name in skipped {
         let quoted = serde_json::to_string(name).unwrap();
@@ -455,28 +460,414 @@ async fn withdraw_memory_replaces_the_instructions_later_prompts_carry() {
     h.shutdown().await;
 }
 
+fn in_mode(mode: RuntimeMode, interaction_mode: ProviderInteractionMode) -> Settings {
+    Settings {
+        interaction_mode,
+        ..settings_for("test/model", mode)
+    }
+}
+
+fn rule(permission: &str, action: &str) -> Value {
+    json!({"permission": permission, "pattern": "*", "action": action})
+}
+
+/// What OpenCode does for permission in an update: the last matching rule wins.
+fn effective(update: &Value, permission: &str) -> String {
+    update["permission"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|r| (r["permission"] == permission || r["permission"] == "*") && r["pattern"] == "*")
+        .and_then(|r| r["action"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+impl Harness {
+    fn ended(&self) -> usize {
+        self.sink.count(|event| matches!(event, Ev::Exited { .. }))
+    }
+
+    /// One accepted turn that ran to its end.
+    async fn whole_turn(&self, settings: Settings) {
+        let before = self.sink.count(is_finished);
+        let started = self.session.start_turn(input("hello"), settings).await;
+        assert!(
+            matches!(started, TurnStartResult::Accepted { .. }),
+            "{started:?}"
+        );
+        self.sink
+            .wait(|events| events.iter().filter(|e| is_finished(e)).count() > before)
+            .await;
+    }
+}
+
 #[tokio::test]
-async fn plan_mode_is_declined_before_prompting() {
+async fn a_plan_turn_denies_edits_before_its_prompt_and_the_next_turn_gives_them_back() {
+    use ProviderInteractionMode::{Default as Build, Plan};
     let h = start().await;
-    let plan = Settings {
-        interaction_mode: ProviderInteractionMode::Plan,
-        ..settings()
-    };
-    let result = h
-        .session
-        .start_turn(input("write a file"), plan.clone())
-        .await;
-    assert_eq!(
-        result,
-        TurnStartResult::Declined {
-            reason: "OpenCode 1.x does not support Plan mode".into()
-        }
+    h.whole_turn(in_mode(RuntimeMode::FullAccess, Plan)).await;
+    let calls = h.fake.calls();
+    let position = |method: &str| calls.iter().position(|(name, _)| name == method).unwrap();
+    assert!(position("update") < position("prompt"), "{calls:?}");
+    let update = &h.fake.updates_of("session-fake")[0];
+    assert_eq!(effective(update, "edit"), "deny");
+    assert_eq!(effective(update, "bash"), "allow");
+    assert_eq!(h.fake.calls_of("prompt")[0]["agent"], "plan");
+
+    // The same mode again writes nothing.
+    h.whole_turn(in_mode(RuntimeMode::FullAccess, Plan)).await;
+    assert_eq!(h.fake.count("update"), 1);
+
+    h.whole_turn(in_mode(RuntimeMode::FullAccess, Build)).await;
+    let update = &h.fake.updates_of("session-fake")[1];
+    assert_eq!(effective(update, "edit"), "allow");
+    assert!(
+        !update["permission"]
+            .as_array()
+            .unwrap()
+            .contains(&rule("edit", "deny"))
     );
-    assert_eq!(h.fake.count("prompt"), 0);
+    assert!(h.fake.calls_of("prompt")[2].get("agent").is_none());
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_explicit_agent_stays_selected_in_plan_mode() {
+    let h = start().await;
+    let mut settings = in_mode(RuntimeMode::Auto, ProviderInteractionMode::Plan);
+    settings.model_selection.options = Some(vec![goat2_contracts::ProviderOptionSelection {
+        id: "agent".into(),
+        value: goat2_contracts::ProviderOptionSelectionValue::Text("architect".into()),
+    }]);
+    h.whole_turn(settings).await;
+    assert_eq!(h.fake.calls_of("prompt")[0]["agent"], "architect");
+    let update = &h.fake.updates_of("session-fake")[0];
+    assert_eq!(effective(update, "edit"), "deny");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_started_or_resumed_in_plan_mode_denies_edits_and_can_leave_it() {
+    use ProviderInteractionMode::{Default as Build, Plan};
+    let fake = Fake::start().await;
+    let plan = StartParams {
+        settings: in_mode(RuntimeMode::AutoAcceptEdits, Plan),
+        native_subagent_limit: Some(0),
+        ..params()
+    };
+    let h = start_with(&fake, plan.clone()).await;
+    let created = &fake.calls_of("create")[0];
+    assert_eq!(effective(created, "edit"), "deny");
+    assert_eq!(effective(created, "task"), "deny");
+    h.whole_turn(plan.settings.clone()).await;
+    assert_eq!(fake.count("update"), 0, "the policy was already right");
+    h.shutdown().await;
+
+    let resumed = StartParams {
+        resume: Some("session-fake".into()),
+        settings: in_mode(RuntimeMode::AutoAcceptEdits, Build),
+        ..plan
+    };
+    let h = start_with(&fake, resumed).await;
+    let update = &fake.updates_of("session-fake")[0];
+    assert_eq!(effective(update, "edit"), "allow");
+    assert_eq!(effective(update, "task"), "deny");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_runtime_mode_switch_rewrites_the_root_and_its_tracked_children_live() {
+    use ProviderInteractionMode::{Default as Build, Plan};
+    let h = start().await;
+    h.whole_turn(settings()).await;
+    h.send(
+        "session.created",
+        json!({"info": {"id": "child-1", "parentID": "session-fake", "permission": [{"permission": "read", "pattern": "/private/*", "action": "deny"}]}}),
+    )
+    .await;
+    assert_eq!(effective(&h.fake.updates_of("child-1")[0], "bash"), "allow");
+
+    h.whole_turn(in_mode(RuntimeMode::ApprovalRequired, Build))
+        .await;
+    let root = h.fake.updates_of("session-fake").pop().unwrap();
+    let child = h.fake.updates_of("child-1").pop().unwrap();
+    for update in [&root, &child] {
+        assert_eq!(effective(update, "bash"), "ask");
+        assert_eq!(effective(update, "edit"), "ask");
+    }
+    let own = json!({"permission": "read", "pattern": "/private/*", "action": "deny"});
+    assert!(child["permission"].as_array().unwrap().contains(&own));
+    let calls = h.fake.calls();
+    let last = |method: &str| calls.iter().rposition(|(name, _)| name == method).unwrap();
+    assert!(last("update") < last("prompt"));
+
+    // Plan reaches the children too, and leaving it gives them back what they had.
+    h.whole_turn(in_mode(RuntimeMode::Auto, Plan)).await;
+    let child = h.fake.updates_of("child-1").pop().unwrap();
+    assert_eq!(effective(&child, "edit"), "deny");
+    h.whole_turn(in_mode(RuntimeMode::Auto, Build)).await;
+    let child = h.fake.updates_of("child-1").pop().unwrap();
+    assert_eq!(effective(&child, "edit"), "allow");
+    assert_eq!(effective(&child, "bash"), "ask");
+    assert!(child["permission"].as_array().unwrap().contains(&own));
+    assert_eq!(h.ended(), 0);
+    h.shutdown().await;
+}
+
+impl Harness {
+    /// OpenCode's task tool creates a child: it gives it the edit denies of the parent's agent, every deny and
+    /// folder rule the parent's session ever got, and its own denies for a subagent.
+    async fn spawn_child(&self, id: &str, agent_denies_edits: bool) {
+        let mut rules: Vec<Value> = Vec::new();
+        if agent_denies_edits {
+            rules.push(rule("edit", "deny"));
+        }
+        rules.extend(
+            self.fake
+                .stored_rules("session-fake")
+                .into_iter()
+                .filter(|r| r["permission"] == "external_directory" || r["action"] == "deny"),
+        );
+        rules.push(rule("todowrite", "deny"));
+        self.fake.set_permission(id, json!(rules));
+        self.send(
+            "session.created",
+            json!({"info": {"id": id, "parentID": "session-fake", "permission": rules}}),
+        )
+        .await;
+    }
+
+    /// Give spawned work time to reach the held update.
+    async fn settle_spawned(&self) {
+        tokio::time::sleep(Duration::from_millis(60)).await; // discipline-allow: test-fixed-sleep only lets the turn start run into the held update; the result is asserted after its release
+    }
+
+    /// What OpenCode now does for permission in session id.
+    fn allowed(&self, id: &str, permission: &str) -> String {
+        effective(
+            &json!({"permission": self.fake.stored_rules(id)}),
+            permission,
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_child_created_in_plan_mode_cannot_edit_until_plan_ends() {
+    use ProviderInteractionMode::{Default as Build, Plan};
+    for mode in [RuntimeMode::FullAccess, RuntimeMode::Auto] {
+        let h = start().await;
+        h.whole_turn(in_mode(mode.clone(), Plan)).await;
+        h.spawn_child("child-1", true).await;
+        assert_eq!(h.allowed("child-1", "edit"), "deny");
+        h.whole_turn(in_mode(mode.clone(), Plan)).await;
+        assert_eq!(h.allowed("child-1", "edit"), "deny");
+        h.whole_turn(in_mode(mode.clone(), Build)).await;
+        assert_eq!(h.allowed("child-1", "edit"), "allow", "{mode:?}");
+        assert_eq!(h.allowed("child-1", "todowrite"), "deny");
+        // The denies of the finished Plan turns are still in the parent's rules, but no longer in force.
+        h.spawn_child("child-2", false).await;
+        assert_eq!(h.allowed("child-2", "edit"), "allow", "{mode:?}");
+        // An agent that may not edit has no child that may.
+        h.spawn_child("child-3", true).await;
+        assert_eq!(h.allowed("child-3", "edit"), "deny", "{mode:?}");
+        h.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn children_after_a_mode_switch_get_the_new_mode_and_nothing_piles_up() {
+    use ProviderInteractionMode::Default as Build;
+    let h = start().await;
+    h.whole_turn(in_mode(RuntimeMode::ApprovalRequired, Build))
+        .await;
+    h.whole_turn(in_mode(RuntimeMode::FullAccess, Build)).await;
+    h.spawn_child("child-1", false).await;
+    for permission in ["bash", "edit", "webfetch", "external_directory"] {
+        assert_eq!(h.allowed("child-1", permission), "allow", "{permission}");
+    }
+    h.whole_turn(in_mode(RuntimeMode::ApprovalRequired, Build))
+        .await;
+    assert_eq!(h.allowed("child-1", "bash"), "ask");
+    assert_eq!(h.allowed("session-fake", "bash"), "ask");
+    let written = h.fake.count("update");
+    for _ in 0..3 {
+        h.whole_turn(in_mode(RuntimeMode::ApprovalRequired, Build))
+            .await;
+    }
+    assert_eq!(h.fake.count("update"), written);
+    let sizes: Vec<usize> = h
+        .fake
+        .updates_of("child-1")
+        .iter()
+        .map(|update| update["permission"].as_array().unwrap().len())
+        .collect();
+    h.whole_turn(in_mode(RuntimeMode::FullAccess, Build)).await;
+    h.whole_turn(in_mode(RuntimeMode::ApprovalRequired, Build))
+        .await;
+    let last = h.fake.updates_of("child-1").pop().unwrap();
+    assert_eq!(
+        last["permission"].as_array().map(Vec::len),
+        sizes.last().copied()
+    );
+    h.shutdown().await;
+}
+
+/// The first policy of a new child is still on its way, with the old mode, when the mode changes.
+#[tokio::test]
+async fn a_child_whose_first_policy_is_in_flight_ends_with_the_new_mode() {
+    let h = start().await;
+    let gate = h.fake.hold_update("child-1");
+    h.fake.push(
+        "session.created",
+        json!({"info": {"id": "child-1", "parentID": "session-fake"}}),
+    );
+    gate.reached().await;
+    let session = Arc::clone(&h.session);
+    let starting = tokio::spawn(async move {
+        let strict = in_mode(
+            RuntimeMode::ApprovalRequired,
+            ProviderInteractionMode::Default,
+        );
+        session.start_turn(input("hello"), strict).await
+    });
+    h.eventually(|h| !h.fake.updates_of("session-fake").is_empty())
+        .await;
+    h.settle_spawned().await;
+    gate.release();
+    let started = tokio::time::timeout(WAIT, starting).await.unwrap().unwrap();
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    h.routed().await;
+    assert_eq!(h.allowed("child-1", "bash"), "ask");
+    assert_eq!(h.allowed("child-1", "edit"), "ask");
+    h.shutdown().await;
+}
+
+/// The server has a child whose event GOAT did not see yet.
+#[tokio::test]
+async fn a_child_only_the_server_knows_follows_plan_mode_and_its_late_event_changes_nothing() {
+    let h = start().await;
+    h.fake.set_children("session-fake", &["child-1"]);
+    h.whole_turn(in_mode(
+        RuntimeMode::FullAccess,
+        ProviderInteractionMode::Plan,
+    ))
+    .await;
+    assert_eq!(h.allowed("child-1", "edit"), "deny");
+    h.send(
+        "session.created",
+        json!({"info": {"id": "child-1", "parentID": "session-fake", "permission": []}}),
+    )
+    .await;
+    assert_eq!(h.allowed("child-1", "edit"), "deny");
+    h.shutdown().await;
+}
+
+/// The settings a switch without a turn recorded say nothing about the server's policy.
+#[tokio::test]
+async fn a_plan_turn_is_enforced_after_the_mode_was_already_set() {
+    let h = start().await;
+    let plan = in_mode(RuntimeMode::FullAccess, ProviderInteractionMode::Plan);
+    h.session.set_config(plan.clone()).await.unwrap();
+    h.whole_turn(plan).await;
+    let update = &h.fake.updates_of("session-fake")[0];
+    assert_eq!(effective(update, "edit"), "deny");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_refused_mode_switch_declines_the_turn_and_a_partial_one_ends_the_session() {
+    let h = start().await;
+    let strict = in_mode(
+        RuntimeMode::ApprovalRequired,
+        ProviderInteractionMode::Default,
+    );
+    h.fake.fail_update("session-fake", 400);
+    let refused = h.session.start_turn(input("hello"), strict.clone()).await;
+    assert!(
+        matches!(refused, TurnStartResult::Declined { .. }),
+        "{refused:?}"
+    );
+    assert_eq!((h.fake.count("prompt"), h.ended()), (0, 0));
+    h.shutdown().await;
+
+    let h = start().await;
+    h.send(
+        "session.created",
+        json!({"info": {"id": "child-1", "parentID": "session-fake"}}),
+    )
+    .await;
+    h.fake.fail_update("child-1", 400);
+    let partial = h.session.start_turn(input("hello"), strict).await;
+    assert!(
+        matches!(partial, TurnStartResult::Declined { .. }),
+        "{partial:?}"
+    );
+    assert_eq!((h.fake.count("prompt"), h.ended()), (0, 1));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_mode_switch_never_touches_a_session_that_runs_work_goat_does_not_own() {
+    let h = start().await;
+    h.fake.set_status("session-fake", "busy");
+    let plan = in_mode(RuntimeMode::FullAccess, ProviderInteractionMode::Plan);
+    assert!(matches!(
+        h.session.start_turn(input("hello"), plan.clone()).await,
+        TurnStartResult::RefusedUnowned { .. }
+    ));
+    assert_eq!((h.fake.count("update"), h.fake.count("prompt")), (0, 0));
     assert!(matches!(
         h.session.start_continuation("key", input("x"), plan).await,
         TurnStartResult::Declined { .. }
     ));
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn external_mcp_servers_register_eight_at_a_time_and_goat_after_all_of_them() {
+    let fake = Fake::start().await;
+    let gate = fake.hold_external_mcp();
+    let names: Vec<String> = (0..11).map(|i| format!("server_{i}")).collect();
+    let servers = names.iter().map(|name| http_server(name, &[])).collect();
+    let starting = tokio::spawn({
+        let fake = fake.clone();
+        async move {
+            start_with(
+                &fake,
+                StartParams {
+                    external_mcp_servers: servers,
+                    ..mcp_params()
+                },
+            )
+            .await
+        }
+    });
+    let eight = async {
+        while fake.count("mcp.add") < 8 {
+            tokio::time::sleep(Duration::from_millis(5)).await; // discipline-allow: test-fixed-sleep poll interval inside the bounded WAIT timeout
+        }
+    };
+    tokio::time::timeout(WAIT, eight)
+        .await
+        .expect("registrations did not run at once");
+    tokio::time::sleep(Duration::from_millis(40)).await; // discipline-allow: test-fixed-sleep only precedes the check that no ninth registration started
+    assert_eq!(fake.count("mcp.add"), 8);
+    gate.release();
+    let h = tokio::time::timeout(WAIT, starting).await.unwrap().unwrap();
+    let mut added: Vec<String> = fake
+        .calls_of("mcp.add")
+        .iter()
+        .map(|add| add["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(added.pop().as_deref(), Some("goat"));
+    added.sort();
+    let mut names = names;
+    names.sort();
+    assert_eq!(added, names);
     h.shutdown().await;
 }
 

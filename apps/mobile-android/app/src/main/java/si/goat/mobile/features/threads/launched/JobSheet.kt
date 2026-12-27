@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -44,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.R
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.core.ffi.RustJobPullRequest
 import si.goat.mobile.core.ffi.RustJobStatus
 import si.goat.mobile.core.models.GoatCoreClient
@@ -128,6 +130,7 @@ private fun LazyListScope.threads(threads: List<LaunchedThread>, section: String
 @Composable
 private fun JobChips(state: JobSheetState) {
     val links = LocalUriHandler.current
+    val context = LocalContext.current
     val navigator = LocalGoatNavigator.current
     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         state.pullRequests.forEach { pr ->
@@ -135,7 +138,7 @@ private fun JobChips(state: JobSheetState) {
             val spoken = stringResource(R.string.thread_pr_single, pr.number, stringResource(word)) + ", " + pr.title
             GoatChip(
                 "#" + pr.number, Modifier.semantics { contentDescription = spoken },
-                leading = { Icon(icon, null, Modifier.size(14.dp), tint = GoatTheme.colors.iconMuted) }, onClick = { runCatching { links.openUri(pr.url) } },
+                leading = { Icon(icon, null, Modifier.size(14.dp), tint = GoatTheme.colors.iconMuted) }, onClick = { RichContentWebLinks.openBrowserOrSay(context, links, pr.url) },
             )
         }
         state.artifacts.forEach { artifact ->

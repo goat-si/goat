@@ -50,7 +50,8 @@ public struct HostNotificationDismissEvent: Sendable, Equatable {
 
 public extension HostPhoneAlertEvent {
     var deepLink: GoatDeepLink {
-        if kind == .botReply, let botID, !botID.isEmpty {
+        // The thread names the chat of the bot, and opens in Bot Chat. An alert without one can only open the bot.
+        if threadID.isEmpty, kind == .botReply, let botID, !botID.isEmpty {
             return .detail(.goatBot(botId: botID, rosterEnvironmentId: environmentID.isEmpty ? nil : environmentID))
         }
         let scoped = environmentID.isEmpty ? threadID : HostScopedThreadID.format(environmentID: environmentID, threadID: threadID)

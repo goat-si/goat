@@ -510,18 +510,18 @@ public final class SettingsProjectOverviewModel {
         let inherited = projectScriptsInheritDefaults(environment: env, member: member)
         let sourceLabel: String
         if effective.source == .projectFile {
-            sourceLabel = "Repository setup from \(file.relativePath)"
+            sourceLabel = GoatL10n.sourceText("Repository setup from \(file.relativePath)")
         } else if inherited {
-            sourceLabel = "Inherited from environment defaults"
+            sourceLabel = GoatL10n.sourceText("Inherited from environment defaults")
         } else {
-            sourceLabel = "Project"
+            sourceLabel = GoatL10n.sourceText("Project")
         }
         let canTurnOff = !optedOut && !effective.scripts.isEmpty && (effective.source == .projectFile || inherited)
         let refusal: String?
         if !env.supportsProjectSettingsOverrides {
-            refusal = "Update this environment's server to change project actions."
+            refusal = GoatL10n.sourceText("Update this environment's server to change project actions.")
         } else if !env.canWriteSettings {
-            refusal = "This connection cannot change environment settings."
+            refusal = GoatL10n.sourceText("This connection cannot change environment settings.")
         } else {
             refusal = nil
         }
@@ -533,15 +533,15 @@ public final class SettingsProjectOverviewModel {
             case .unread:
                 notice = nil
             case .unreadable:
-                notice = "This connection cannot read this checkout's repository actions."
+                notice = GoatL10n.sourceText("This connection cannot read this checkout's repository actions.")
             case .loading:
-                notice = "Loading repository actions…"
+                notice = GoatL10n.sourceText("Loading repository actions…")
             case .missing:
-                notice = "No actions. This checkout has no goat.json."
+                notice = GoatL10n.sourceText("No actions. This checkout has no goat.json.")
             case .invalid:
-                notice = "\(file.relativePath) is invalid, so its actions are ignored. Check the JSON syntax and icon values."
+                notice = GoatL10n.sourceText("\(file.relativePath) is invalid, so its actions are ignored. Check the JSON syntax and icon values.")
             case .valid:
-                notice = "No actions. \(file.relativePath) declares no worktree setup action."
+                notice = GoatL10n.sourceText("No actions. \(file.relativePath) declares no worktree setup action.")
             }
         }
         return SettingsProjectOverviewActionsPresentation(

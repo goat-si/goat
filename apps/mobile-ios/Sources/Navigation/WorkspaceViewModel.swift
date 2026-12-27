@@ -247,7 +247,9 @@ public final class WorkspaceViewModel {
             self.cutoverGate = nil
             self.client = client
         }
-        self.threadBoardService = (self.client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
+        // The demo has no sample board, and without a service its threads offer none.
+        let isDemo = (self.client as? PreviewGoatCoreClient)?.demoMode != nil
+        self.threadBoardService = isDemo ? nil : (self.client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
         self.liveSurfaceClients = LiveSurfaceClients.resolve(for: self.client)
         self.cloudAccountClient = (self.client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
         self.qrApprovalClient = (self.client as? any GoatQrApprovalProviding)?.makeQrApprovalClient()
@@ -650,13 +652,13 @@ public final class WorkspaceViewModel {
                 guard bootstrapState.allowsClientStartup else {
                     switch uiState {
                     case .waitingForDeviceUnlock:
-                        setFailedPhase("Unlock your iPhone to complete Keychain cutover migration.")
+                        setFailedPhase(GoatL10n.sourceText("Unlock your iPhone to complete Keychain cutover migration."))
                     case .postponed(let report):
                         setFailedPhase(report.summaryText)
                     case .failed(let message):
                         setFailedPhase(message)
                     default:
-                        setFailedPhase("Keychain cutover migration must complete before connecting.")
+                        setFailedPhase(GoatL10n.sourceText("Keychain cutover migration must complete before connecting."))
                     }
                     return
                 }

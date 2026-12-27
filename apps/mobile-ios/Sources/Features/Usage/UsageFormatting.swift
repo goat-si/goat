@@ -17,6 +17,22 @@ func usageProcessedTokensDetail(tokens: Int, sessions: Int, activeCount: Int, is
 
 /// Copy and number shapes from `packages/shared/src/usageFormat.ts` and the limits rows.
 public enum UsageFormatting {
+    static func resetCreditError(_ message: String, locale: Locale) -> String {
+        switch message {
+        case "Using a reset credit needs a newer version of GOAT on your desktop.":
+            return GoatL10n.sourceText("Using a reset credit needs a newer version of GOAT on your desktop.", locale: locale)
+        case "Could not use the reset credit.":
+            return GoatL10n.sourceText("Could not use the reset credit.", locale: locale)
+        case "Host did not confirm reset credit redemption.":
+            return GoatL10n.sourceText("Host did not confirm reset credit redemption.", locale: locale)
+        case "Provider account is required to redeem a reset credit.":
+            return GoatL10n.sourceText("Provider account is required to redeem a reset credit.", locale: locale)
+        case "A reset credit identifier is required for this account.":
+            return GoatL10n.sourceText("A reset credit identifier is required for this account.", locale: locale)
+        default: return GoatCoreErrorText.shown(message, locale: locale)
+        }
+    }
+
     public static func formatTokens(_ value: Int) -> String {
         formatTokens(Double(value))
     }
@@ -82,6 +98,13 @@ public enum UsageFormatting {
 
     public static func formatDayLong(_ day: String, locale: Locale? = nil) -> String {
         GoatDateFormatters.longWeekdayDate(isoDay: day, locale: locale, timeZone: .gmt)
+    }
+
+    /// The day and the time. While the app and the phone use one language, the phone's region and 24-hour setting apply.
+    static func dateTime(_ date: Date, locale: Locale) -> String {
+        let phone = Locale.autoupdatingCurrent
+        let isSameLanguage = phone.language.languageCode == locale.language.languageCode
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: isSameLanguage ? phone : locale))
     }
 
     /// `usageDuration.ts:5-12`.

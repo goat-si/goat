@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { closeAppConnections, getAppConnectionsState } from "../app-connections/appConnectionsOpen.ts";
 import type { McpOAuthSnapshot, McpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
 import { McpSignInCard, type McpSignInCardProps } from "./McpSignInCard.tsx";
 import { mcpSignInTarget } from "./dockItems.ts";
@@ -95,6 +96,25 @@ describe("MCP sign-in card", () => {
     });
     await press(container, "Sign in again");
     expect(fake.signIn).toHaveBeenLastCalledWith("linear", "client-1", "work");
+  });
+
+  it("opens App Connections for a Google app, where its question about the content is", async () => {
+    const fake = fakeStore();
+    const { container } = mount({ target: { server: "gmail" }, store: fake.store });
+    await press(container, "Sign in");
+    expect(fake.signIn).not.toHaveBeenCalled();
+    expect(getAppConnectionsState()).toMatchObject({ open: true, appId: "gmail" });
+    act(() => closeAppConnections());
+
+    // App Connections signs in the first account only, so another one starts here until the host asks for the agreement.
+    const work = mount({ target: { server: "gmail", accountId: "work" }, store: fake.store });
+    await press(work.container, "Sign in");
+    expect(fake.signIn).toHaveBeenCalledWith("gmail", undefined, "work");
+    expect(getAppConnectionsState().open).toBe(false);
+    fake.set({ failure: { server: "gmail", code: "google_ai_transfer_consent_required" } });
+    await press(work.container, "Sign in again");
+    expect(getAppConnectionsState()).toMatchObject({ open: true, appId: "gmail" });
+    act(() => closeAppConnections());
   });
 
   it("dismisses without signing in", async () => {

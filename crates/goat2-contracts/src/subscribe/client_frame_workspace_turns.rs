@@ -90,6 +90,15 @@ macro_rules! client_frame_workspace_turns {
                 #[ts(as = "Option<crate::ReplyModelOverride>")]
                 #[schemars(with = "Option<crate::ReplyModelOverride>")]
                 model_override: Option<Box<crate::ReplyModelOverride>>,
+                /// The message this input quotes. Send it only to a host with `host_status.quotedReply` (or
+                /// hello capability [crate::QUOTED_REPLY_CAPABILITY]); an older host refuses the frame, and
+                /// gets [crate::fallback_text] as `text` instead. Over a limit it is refused with
+                /// `invalid_request`.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[ts(as = "Option<crate::QuotedMessage>")]
+                #[schemars(with = "Option<crate::QuotedMessage>")]
+                quoted_message: Option<Box<crate::QuotedMessage>>,
             },
             /// Fork an existing thread. An absent runId selects the latest stable boundary. The
             /// command_result returns the target in CommandValue.threadId. clientRequestId makes retries

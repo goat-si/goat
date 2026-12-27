@@ -1,10 +1,13 @@
 #include "Base.xcconfig"
 
 // Side-by-side preview identity (M2-M4): installs alongside RN si.goat.goat2.mobile
-// without colliding on URL schemes, Keychain access groups, or App Groups.
+// without colliding on Keychain access groups or App Groups.
 PRODUCT_BUNDLE_IDENTIFIER = si.goat.goat2.native
 GOAT_DISPLAY_NAME = GOAT2
 GOAT_URL_SCHEME = goat2-native
+// Computers show goat2://pair?... as a QR code, and the iPhone Camera opens it only in an app that registers goat2. The
+// React Native app and the production cutover register it too: with one of them installed as well, iOS picks the app.
+GOAT_PAIR_LINK_SCHEME = goat2
 GOAT_PEN_CHANNEL = release
 // Info.plist expands build settings, not the entitlements-only $(AppIdentifierPrefix), so the team comes from $(DEVELOPMENT_TEAM).
 GOAT_KEYCHAIN_ACCESS_GROUP = $(DEVELOPMENT_TEAM).si.goat.goat2.native

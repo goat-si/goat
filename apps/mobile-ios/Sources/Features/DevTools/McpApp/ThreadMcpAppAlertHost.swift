@@ -75,7 +75,7 @@ final class ThreadMcpAppAlertPresenter: ObservableObject, ThreadMcpAppConfirmati
 
         let reply = ThreadMcpAppAlertReply(id: request.id, completion: completion)
         let alert = UIAlertController(title: request.title, message: request.detail, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply.finish(false) })
+        alert.addAction(UIAlertAction(title: GoatL10n.sourceText("Cancel"), style: .cancel) { _ in reply.finish(false) })
         alert.addAction(UIAlertAction(title: request.action, style: .default) { [weak alert] _ in
             // Save may present a share sheet immediately. Wait for UIKit's own dismissal,
             // including the case where the action runs after the alert has already gone.

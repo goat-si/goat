@@ -48,7 +48,7 @@ public struct ThreadOpenFailure: Sendable, Equatable {
 
     public init(_ error: any Error) {
         let refusal = error as? LiveStructuredRPCError
-        details = refusal.map { "\($0.reason): \($0.message)" } ?? error.localizedDescription
+        details = refusal.map { "\($0.reason): \($0.message)" } ?? error.englishDescription
         switch error {
         case ThreadOpenError.timedOut: kind = .slow
         case ThreadOpenError.signInRequired, GoatCoreError.authExpired: kind = .signInRequired
@@ -232,7 +232,7 @@ struct ThreadOpenPresentation: Equatable {
         let saved = savedAt.map { copy.saved(age: copy.age(from: $0, to: now)) } ?? copy.showingSaved
         return switch link {
         case .quiet, .syncing: nil
-        case .slow: Row(text: "\(copy.slow) · \(copy.showingSaved)", symbolName: nil, showsSpinner: false, showsRetry: false, needsSignIn: false)
+        case .slow: Row(text: "\(copy.slow) · \(copy.showingSaved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
         case .stale: Row(text: "\(copy.couldNotUpdate) · \(saved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
         case .offline: Row(text: "\(copy.isOffline) · \(saved)", symbolName: "wifi.slash", showsSpinner: false, showsRetry: false, needsSignIn: false)
         case .reconnecting: Row(text: copy.reconnectingToMachine, symbolName: nil, showsSpinner: true, showsRetry: false, needsSignIn: false)

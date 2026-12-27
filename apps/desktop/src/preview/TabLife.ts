@@ -6,6 +6,7 @@ import { createBrowserJavaScriptDialogs, type BeforeUnloadPrompt, type JavaScrip
 import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
+import { committedMark, watchCommittedLoads } from "./committedLoads.ts";
 import { createRendererCrashRecovery } from "./RendererCrashRecovery.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
@@ -440,7 +441,7 @@ export const createTabLife = (deps: {
       }
       const state: PreviewTabState = {
         ...current,
-        navStatus: { kind: "LoadFailed", url, title: wc.getTitle(), code, description },
+        navStatus: { kind: "LoadFailed", url, title: wc.getTitle(), code, description, ...committedMark(wc) },
         updatedAt: store.nowIso(),
       };
       store.set(tabId, state);
@@ -786,7 +787,7 @@ export const createTabLife = (deps: {
     trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
     ensurePaintWatch(wc);
-    crashRecovery.watch(wc);
+    crashRecovery.watch(wc); watchCommittedLoads(wc);
     const previousDownload = downloadListeners.get(webContentsId);
     if (previousDownload) { try { previousDownload.session.off("will-download", previousDownload.listener); } catch { /* destroyed */ } }
     const willDownload = (
@@ -816,7 +817,7 @@ export const createTabLife = (deps: {
     });
     wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
       if (code === -3 || !isMainFrame) return;
-      guestLoadFailures.set(webContentsId, { url: stripPreviewUrlUserinfo(validatedUrl || (wc.isDestroyed() ? "" : wc.getURL())), code, description });
+      guestLoadFailures.set(webContentsId, { url: stripPreviewUrlUserinfo(validatedUrl || (wc.isDestroyed() ? "" : wc.getURL())), code, description, ...committedMark(wc) });
     });
     const onDestroyed = () => {
       try { if (downloadListeners.get(webContentsId)?.listener === willDownload) cleanupDownloadListener(webContentsId); }

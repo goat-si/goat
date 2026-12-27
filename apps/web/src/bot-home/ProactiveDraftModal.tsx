@@ -13,6 +13,8 @@ import { useClient } from "../host/HostProvider.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { KeptTextChanged } from "../ui-state/KeptTextChanged.tsx";
+import { keptPlace, useKeptEdit } from "../ui-state/keptText.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { XIcon } from "../components/solar/index.tsx";
 import { runProactiveAction } from "./proactiveClient.ts";
@@ -34,7 +36,9 @@ export function ProactiveDraftModal({
   const noteId = useId();
   const textareaId = useId();
 
-  const [text, setText] = useState(draft.draftText);
+  // The person's changes to the bot's reply. Closing keeps them; sending or discarding the draft ends them.
+  const edit = useKeptEdit(keptPlace("proactive-draft", draft.id), draft.draftText);
+  const text = edit.text;
   const [challenge, setChallenge] = useState<ProactiveDraftApprovalChallenge | null>(null);
   const [preparing, setPreparing] = useState(true);
   const [busy, setBusy] = useState<"send" | "discard" | null>(null);
@@ -152,6 +156,7 @@ export function ProactiveDraftModal({
         onResolved?.(nextDraft, res.result?.status);
         return;
       }
+      edit.drop();
       onResolved?.(nextDraft, res.result?.status);
       onClose();
     } catch (err: unknown) {
@@ -175,6 +180,7 @@ export function ProactiveDraftModal({
         setError(res.errorMessage ?? tr("botHome.proactive.draftDiscardFailed"));
         return;
       }
+      edit.drop();
       onResolved?.({ ...draft, status: "discarded" }, res.result?.status);
       onClose();
     } catch (err: unknown) {
@@ -289,10 +295,11 @@ export function ProactiveDraftModal({
               className="goat2-modal-textarea"
               value={text}
               disabled={busy !== null}
-              onChange={(e) => setText(e.currentTarget.value)}
+              onChange={(e) => edit.write(e.currentTarget.value)}
               rows={4}
               style={{ minHeight: 96, resize: "vertical" }}
             />
+            {edit.newer ? <KeptTextChanged disabled={busy !== null} onUseNew={edit.drop} /> : null}
           </div>
 
           {preparing ? (

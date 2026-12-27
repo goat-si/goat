@@ -1,0 +1,378 @@
+name: Mobile Android release
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        required: true
+        type: choice
+        options: [nightly, stable]
+      version_code:
+        description: Monotonic Android versionCode above the RN floor
+        required: true
+        type: string
+      version_name:
+        description: Android semantic version used in the release tag
+        required: false
+        default: 1.0.0
+        type: string
+      play_track:
+        description: Stable Google Play upload track, or none
+        required: true
+        default: none
+        type: choice
+        options: [none, internal, alpha]
+      promote_from_track:
+        description: Existing Play track for zero-rebuild promotion, or none
+        required: false
+        default: none
+        type: choice
+        options: [none, internal, alpha]
+      promote_to_track:
+        description: Next Play track for zero-rebuild promotion, or none
+        required: false
+        default: none
+        type: choice
+        options: [none, alpha, production]
+      source_nightly_tag:
+        description: Optional published Nightly tag to promote exactly to Stable
+        required: false
+        default: ""
+        type: string
+      ffi_run_id:
+        description: Optional successful mobile Android workflow run whose SHA-bound FFI artifact should be reused
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: Publish the signed artifact and feed
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: Verify and print the plan without publishing
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mobile-android-release-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  resolve_source:
+    name: Resolve immutable mobile source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      source_nightly_tag: ${{ steps.resolve.outputs.source_nightly_tag }}
+      ffi_run_id: ${{ steps.resolve.outputs.ffi_run_id }}
+      ffi_manifest_sha: ${{ steps.resolve.outputs.ffi_manifest_sha }}
+      run_date: ${{ steps.resolve.outputs.run_date }}
+    steps:
+      - name: Checkout workflow source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+      - name: Resolve and validate source
+        id: resolve
+        shell: bash
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          SOURCE_NIGHTLY_TAG: ${{ inputs.source_nightly_tag }}
+          FFI_RUN_ID: ${{ inputs.ffi_run_id }}
+          DISPATCH_SHA: ${{ github.sha }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          source_sha="$DISPATCH_SHA"
+          if [ "$CHANNEL" = stable ] && [ -n "$SOURCE_NIGHTLY_TAG" ]; then
+            release_json="$(gh api "repos/goat-si/goat2-releases/releases/tags/$SOURCE_NIGHTLY_TAG")"
+            mkdir -p "$RUNNER_TEMP/nightly-manifest"
+            gh release download "$SOURCE_NIGHTLY_TAG" --repo goat-si/goat2-releases --pattern 'mobile-release-manifest-*.json' --dir "$RUNNER_TEMP/nightly-manifest"
+            mapfile -t manifests < <(find "$RUNNER_TEMP/nightly-manifest" -type f -name 'mobile-release-manifest-*.json' -print)
+            [ "${#manifests[@]}" -eq 1 ]
+            manifest="${manifests[0]}"
+            source_sha="$(jq -r '.sourceSha' "$manifest")"
+            printf '%s' "$release_json" | jq -e --arg sha "$source_sha" '.body | contains($sha)' >/dev/null
+            jq -e --arg sha "$source_sha" --arg tag "$SOURCE_NIGHTLY_TAG" '.sourceSha == $sha and .tag == $tag and .channel == "nightly" and (.runId | test("^[1-9][0-9]*$"))' "$manifest" >/dev/null
+            ffi_manifest_sha="$(jq -r '.ffiManifestSha256' "$manifest")"
+          else
+            ffi_manifest_sha=""
+          fi
+          git fetch --force origin refs/heads/goat2:refs/remotes/origin/goat2
+          if ! git cat-file -e "$source_sha^{commit}" 2>/dev/null; then git fetch --force origin "$source_sha"; fi
+          git merge-base --is-ancestor "$source_sha" refs/remotes/origin/goat2
+          ci_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$source_sha&status=success&per_page=100")"
+          printf '%s' "$ci_runs" | jq -e --arg sha "$source_sha" 'any(.workflow_runs[]?; .head_sha == $sha and .conclusion == "success" and ((.display_title // "") | contains("lane=full")))' >/dev/null
+          if [ -n "$FFI_RUN_ID" ]; then
+            run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FFI_RUN_ID")"
+            printf '%s' "$run_json" | jq -e --arg sha "$source_sha" '.conclusion == "success" and .head_sha == $sha and (.path | endswith("mobile-android-release.yml"))' >/dev/null
+          fi
+          MOBILE_RELEASE_CHANNEL="$CHANNEL" MOBILE_SOURCE_NIGHTLY_TAG="$SOURCE_NIGHTLY_TAG" MOBILE_SOURCE_SHA="$source_sha" MOBILE_FFI_RUN_ID="$FFI_RUN_ID" MOBILE_VERSION_CODE="$VERSION_CODE" node scripts/release/mobile-release-config.ts validate >/dev/null
+          run_date="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at | cut -c1-10 | tr -d '-')"
+          {
+            printf 'source_sha=%s\n' "$source_sha"
+            printf 'source_nightly_tag=%s\n' "$SOURCE_NIGHTLY_TAG"
+            printf 'ffi_run_id=%s\n' "$FFI_RUN_ID"
+            printf 'ffi_manifest_sha=%s\n' "$ffi_manifest_sha"
+            printf 'run_date=%s\n' "$run_date"
+          } >> "$GITHUB_OUTPUT"
+
+  build_android:
+    name: Build and verify ${{ inputs.channel }} Android app
+    needs: [resolve_source]
+    if: ${{ !(inputs.channel == 'stable' && inputs.promote_from_track != 'none' && inputs.promote_to_track != 'none' && inputs.publish && !inputs.dry_run) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: goat2-android-release
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      VERSION_NAME: ${{ inputs.version_name }}
+      PLAY_TRACK: ${{ inputs.play_track }}
+      PROMOTE_FROM_TRACK: ${{ inputs.promote_from_track }}
+      PROMOTE_TO_TRACK: ${{ inputs.promote_to_track }}
+      PUBLISH: ${{ inputs.publish }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      SOURCE_SHA: ${{ needs.resolve_source.outputs.source_sha }}
+      SOURCE_NIGHTLY_TAG: ${{ needs.resolve_source.outputs.source_nightly_tag }}
+      FFI_RUN_ID: ${{ needs.resolve_source.outputs.ffi_run_id }}
+      EXPECTED_FFI_MANIFEST_SHA: ${{ needs.resolve_source.outputs.ffi_manifest_sha }}
+      RUN_DATE: ${{ needs.resolve_source.outputs.run_date }}
+      GOAT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.GOAT_ANDROID_KEYSTORE_PASSWORD }}
+      GOAT_ANDROID_KEY_ALIAS: ${{ secrets.GOAT_ANDROID_KEY_ALIAS }}
+      GOAT_ANDROID_KEY_PASSWORD: ${{ secrets.GOAT_ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Checkout resolved source SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve_source.outputs.source_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+      - name: Materialize protected Android signing inputs
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.GOAT_ANDROID_KEYSTORE_B64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOAT_ANDROID_GOOGLE_SERVICES_JSON }}
+          GOAT_ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
+          GOAT_ANDROID_GOOGLE_SERVICES_FILE: ${{ runner.temp }}/google-services.json
+        run: |
+          set -euo pipefail
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$GOAT_ANDROID_KEYSTORE_FILE"
+          printf '%s' "$GOOGLE_SERVICES_JSON" > "$GOAT_ANDROID_GOOGLE_SERVICES_FILE"
+          printf 'GOAT_ANDROID_KEYSTORE_FILE=%s\n' "$GOAT_ANDROID_KEYSTORE_FILE" >> "$GITHUB_ENV"
+          printf 'GOAT_ANDROID_GOOGLE_SERVICES_FILE=%s\n' "$GOAT_ANDROID_GOOGLE_SERVICES_FILE" >> "$GITHUB_ENV"
+      - name: Download verified FFI from Nightly run
+        if: ${{ env.FFI_RUN_ID != '' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mobile-ffi-android-${{ needs.resolve_source.outputs.source_sha }}
+          path: ${{ runner.temp }}/ffi
+          run-id: ${{ needs.resolve_source.outputs.ffi_run_id }}
+          github-token: ${{ github.token }}
+      - name: Build Rust FFI when no verified reusable artifact was supplied
+        if: ${{ env.FFI_RUN_ID == '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOAT_PEN_RS_ANDROID_ABIS=arm64-v8a,x86_64 native/goat-pen-rs/scripts/build-goat-pen-rs.sh android
+          mkdir -p "$RUNNER_TEMP/ffi/jniLibs" "$RUNNER_TEMP/ffi/bindings"
+          cp -R native/goat-pen-rs/android/src/main/jniLibs/. "$RUNNER_TEMP/ffi/jniLibs/"
+          cp -R native/goat-pen-rs/android/bindings/. "$RUNNER_TEMP/ffi/bindings/"
+      - name: Verify or write the FFI manifest
+        shell: bash
+        env:
+          MOBILE_FFI_DIR: ${{ runner.temp }}/ffi
+          MOBILE_SOURCE_SHA: ${{ needs.resolve_source.outputs.source_sha }}
+          MOBILE_SOURCE_NIGHTLY_TAG: ${{ needs.resolve_source.outputs.source_nightly_tag }}
+          MOBILE_FFI_RUN_ID: ${{ needs.resolve_source.outputs.ffi_run_id }}
+          MOBILE_FFI_PLATFORM: android
+          MOBILE_FFI_ABIS: arm64-v8a,x86_64
+        run: |
+          set -euo pipefail
+          if [ -n "$FFI_RUN_ID" ]; then
+            if [ -n "$EXPECTED_FFI_MANIFEST_SHA" ]; then [ "$(sha256sum "$RUNNER_TEMP/ffi/ffi-manifest.json" | awk '{print $1}')" = "$EXPECTED_FFI_MANIFEST_SHA" ]; fi
+            node scripts/release/mobile-android-publish.ts verify-ffi
+          else
+            manifest_run_id="${FFI_RUN_ID:-$GITHUB_RUN_ID}"
+            RUST_TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" MOBILE_FFI_RUN_ID="$manifest_run_id" node scripts/release/mobile-android-publish.ts write-ffi-manifest
+          fi
+      - name: Upload Nightly FFI artifact for Stable reuse
+        if: ${{ inputs.channel == 'nightly' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-ffi-android-${{ needs.resolve_source.outputs.source_sha }}
+          path: ${{ runner.temp }}/ffi
+          if-no-files-found: error
+          retention-days: 30
+      - name: Build selected Android release flavor
+        shell: bash
+        env:
+          MOBILE_GRADLE_TASK: ${{ inputs.channel == 'nightly' && ':app:assemblePreviewRelease' || ':app:bundleProductionRelease' }}
+          MOBILE_FLAVOR: ${{ inputs.channel == 'nightly' && 'preview' || 'production' }}
+        run: |
+          set -euo pipefail
+          cd apps/mobile-android
+          ./gradlew "$MOBILE_GRADLE_TASK" -PgoatMobileVersionCode="$VERSION_CODE" -PgoatMobileVersionName="$VERSION_NAME" -PgoatRequireNativeFfi=true -PgoatPenRsBindingsDir="$RUNNER_TEMP/ffi/bindings" -PgoatPenRsJniLibsDir="$RUNNER_TEMP/ffi/jniLibs"
+      - name: Determine immutable Android release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = nightly ]; then
+            printf 'RELEASE_TAG=goat2-native-android-v%s-nightly.%s.%s\n' "$VERSION_NAME" "$RUN_DATE" "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          else
+            printf 'RELEASE_TAG=goat2-android-v%s\n' "$VERSION_NAME" >> "$GITHUB_ENV"
+          fi
+      - name: Verify signed artifact, checksum it and render the channel feed
+        shell: bash
+        env:
+          MOBILE_RELEASE_CHANNEL: ${{ inputs.channel }}
+          MOBILE_CERT_SHA256: ${{ inputs.channel == 'nightly' && secrets.GOAT_ANDROID_NIGHTLY_CERT_SHA256 || secrets.GOAT_ANDROID_STABLE_CERT_SHA256 }}
+          MOBILE_RELEASE_VERSION: ${{ inputs.version_name }}
+          MOBILE_ARTIFACT_DIR: ${{ runner.temp }}/android-release
+          MOBILE_FEED_FILE: ${{ runner.temp }}/android-release/${{ inputs.channel == 'nightly' && 'android-nightly.json' || 'android-latest.json' }}
+          MOBILE_FEED_SERIAL: ${{ inputs.version_code }}
+          MOBILE_FFI_MANIFEST_SHA256: ${{ runner.temp }}/ffi/ffi-manifest.json
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          download_base="https://github.com/goat-si/goat2-releases/releases/download/$RELEASE_TAG"
+          export MOBILE_RELEASE_DOWNLOAD_BASE="$download_base"
+          mkdir -p "$MOBILE_ARTIFACT_DIR"
+          if [ "$CHANNEL" = nightly ]; then
+            find apps/mobile-android/app/build/outputs/apk/preview/release -maxdepth 1 -type f -name '*.apk' -exec cp {} "$MOBILE_ARTIFACT_DIR/" \;
+          else
+            cp apps/mobile-android/app/build/outputs/bundle/productionRelease/app-production-release.aab "$MOBILE_ARTIFACT_DIR/"
+          fi
+          find "$MOBILE_ARTIFACT_DIR" -type f -print | sort > "$RUNNER_TEMP/android-artifacts.txt"
+          MOBILE_RELEASE_CHANNEL="$CHANNEL" MOBILE_ARTIFACT_PATHS="$(cat "$RUNNER_TEMP/android-artifacts.txt")" MOBILE_VERSION_CODE="$VERSION_CODE" node scripts/release/mobile-android-publish.ts verify
+          node scripts/release/mobile-android-publish.ts write-checksums
+          previous_feed=""
+          feed_path="feeds/android-latest.json"
+          if [ "$CHANNEL" = nightly ]; then feed_path="feeds/android-nightly.json"; fi
+          feed_error="$RUNNER_TEMP/feed-error"
+          if feed_b64="$(gh api "repos/goat-si/goat2-releases/contents/$feed_path" --jq .content 2>"$feed_error")"; then
+            previous_feed="$(printf '%s' "$feed_b64" | tr -d '\n' | base64 --decode)"
+          elif ! grep -q 'HTTP 404' "$feed_error"; then
+            cat "$feed_error" >&2
+            exit 1
+          fi
+          MOBILE_FFI_MANIFEST_SHA256="$(sha256sum "$RUNNER_TEMP/ffi/ffi-manifest.json" | awk '{print $1}')"
+          export MOBILE_FFI_MANIFEST_SHA256
+          MOBILE_FEED_ARTIFACTS_JSON="$(node -e 'const fs=require("node:fs"); const dir=process.env.MOBILE_ARTIFACT_DIR; const base=process.env.MOBILE_RELEASE_DOWNLOAD_BASE; const sums=fs.readFileSync(dir+"/SHA256SUMS","utf8").trim().split("\\n").map(line=>{const [sha,...name]=line.split("  "); return {name:name.join("  "),url:base+"/"+name.join("  "),sha256:sha};}); process.stdout.write(JSON.stringify(sums));')" \
+          MOBILE_SOURCE_SHA="$SOURCE_SHA" MOBILE_VERSION_CODE="$VERSION_CODE" MOBILE_RELEASE_TAG="$RELEASE_TAG" MOBILE_RELEASE_VERSION="$MOBILE_RELEASE_VERSION" MOBILE_FFI_MANIFEST_SHA256="$MOBILE_FFI_MANIFEST_SHA256" MOBILE_SHA256SUMS_URL="$download_base/SHA256SUMS" MOBILE_RELEASE_DOWNLOAD_BASE="$download_base" MOBILE_FEED_FILE="$MOBILE_FEED_FILE" MOBILE_FEED_SERIAL="$MOBILE_FEED_SERIAL" MOBILE_FEED_PREVIOUS="$previous_feed" node scripts/release/mobile-android-publish.ts write-feed
+          MOBILE_RELEASE_MANIFEST_JSON="$(node -e 'const fs=require("node:fs"); const feed=JSON.parse(fs.readFileSync(process.env.MOBILE_FEED_FILE,"utf8")); process.stdout.write(JSON.stringify({...feed,runId:process.env.GITHUB_RUN_ID}));')" \
+          MOBILE_RELEASE_MANIFEST_FILE="$MOBILE_ARTIFACT_DIR/mobile-release-manifest-$SOURCE_SHA.json" node scripts/release/mobile-android-publish.ts write-release-manifest
+      - name: Upload verified Android release package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-android-release-${{ github.run_id }}
+          path: ${{ runner.temp }}/android-release
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish Android GitHub Release and feed
+        if: ${{ inputs.publish && !inputs.dry_run }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GOAT2_RELEASES_TOKEN }}
+          MOBILE_RELEASE_VERSION: ${{ inputs.version_name }}
+          MOBILE_RELEASE_CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/android-release-notes.md"
+          printf 'source_sha=%s\nchannel=%s\n' "$SOURCE_SHA" "$MOBILE_RELEASE_CHANNEL" > "$notes"
+          release_args=()
+          if [ "$MOBILE_RELEASE_CHANNEL" = nightly ]; then release_args+=(--prerelease); fi
+          if gh release view "$RELEASE_TAG" --repo goat-si/goat2-releases --json body --jq .body > "$RUNNER_TEMP/existing-release-body" 2>/dev/null; then
+            grep -Fq "source_sha=$SOURCE_SHA" "$RUNNER_TEMP/existing-release-body" || { cat "$RUNNER_TEMP/existing-release-body" >&2; echo "release tag exists for a different source SHA" >&2; exit 1; }
+          else
+            gh release create "$RELEASE_TAG" --repo goat-si/goat2-releases --title "GOAT 2 Android $MOBILE_RELEASE_VERSION ($SOURCE_SHA)" --notes-file "$notes" "${release_args[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" --repo goat-si/goat2-releases --clobber "$RUNNER_TEMP/android-release"/* "$RUNNER_TEMP/ffi/ffi-manifest.json"
+          feed_path="feeds/android-latest.json"
+          if [ "$MOBILE_RELEASE_CHANNEL" = nightly ]; then feed_path="feeds/android-nightly.json"; fi
+          feed_file="$RUNNER_TEMP/android-release/$(basename "$feed_path")"
+          feed_content="$(base64 -w0 "$feed_file")"
+          feed_sha=""
+          existing_feed="$RUNNER_TEMP/existing-feed.json"
+          if existing_b64="$(gh api "repos/goat-si/goat2-releases/contents/$feed_path" --jq .content 2>"$RUNNER_TEMP/feed-publish-error")"; then
+            printf '%s' "$existing_b64" | tr -d '\n' | base64 --decode > "$existing_feed"
+            feed_sha="$(gh api "repos/goat-si/goat2-releases/contents/$feed_path" --jq .sha)"
+            if cmp -s "$existing_feed" "$feed_file"; then exit 0; fi
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/feed-publish-error"; then
+            cat "$RUNNER_TEMP/feed-publish-error" >&2
+            exit 1
+          fi
+          if [ -n "$feed_sha" ]; then
+            gh api -X PUT "repos/goat-si/goat2-releases/contents/$feed_path" -f message="mobile: update $feed_path" -f content="$feed_content" -f branch=main -f sha="$feed_sha" >/dev/null
+          else
+            gh api -X PUT "repos/goat-si/goat2-releases/contents/$feed_path" -f message="mobile: add $feed_path" -f content="$feed_content" -f branch=main >/dev/null
+          fi
+      - name: Publish Google Play bundle
+        if: ${{ inputs.channel == 'stable' && inputs.publish && !inputs.dry_run }}
+        shell: bash
+        env:
+          MOBILE_RELEASE_CHANNEL: stable
+          MOBILE_ARTIFACT_PATH: ${{ runner.temp }}/android-release/app-production-release.aab
+          MOBILE_VERSION_CODE: ${{ inputs.version_code }}
+          MOBILE_PLAY_TRACK: ${{ inputs.play_track }}
+          MOBILE_DRY_RUN: ${{ inputs.dry_run }}
+          MOBILE_APPLICATION_ID: si.goat.goat2.mobile
+          GOOGLE_PLAY_ACCESS_TOKEN: ${{ secrets.GOOGLE_PLAY_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/release/mobile-android-publish.ts publish-play
+  promote_play_track:
+    name: Promote existing Play version without rebuilding
+    needs: [resolve_source]
+    if: ${{ inputs.channel == 'stable' && inputs.promote_from_track != 'none' && inputs.promote_to_track != 'none' && inputs.publish && !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: goat2-android-release
+    steps:
+      - name: Checkout resolved source SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve_source.outputs.source_sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+      - name: Promote existing version on Google Play
+        shell: bash
+        env:
+          MOBILE_RELEASE_CHANNEL: stable
+          MOBILE_FROM_TRACK: ${{ inputs.promote_from_track }}
+          MOBILE_TO_TRACK: ${{ inputs.promote_to_track }}
+          MOBILE_VERSION_CODE: ${{ inputs.version_code }}
+          MOBILE_DRY_RUN: ${{ inputs.dry_run }}
+          MOBILE_APPLICATION_ID: si.goat.goat2.mobile
+          GOOGLE_PLAY_ACCESS_TOKEN: ${{ secrets.GOOGLE_PLAY_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/release/mobile-android-publish.ts promote-play-track

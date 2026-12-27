@@ -6,7 +6,7 @@ extension NewTaskDraftViewModel {
     /// Starts or queues the new thread following RN `NewTaskDraftScreen.handleStart` guard order.
     @discardableResult
     public func send() async -> GoatThreadRef? {
-        guard await finishDraftSetup() else { return nil }
+        guard await finishDraftSetup(), await agreesToAIData() else { return nil }
         flow.applyProjectWorkspaceDefault(draftId)
         // Class 1: Silent returns (RN NewTaskDraftScreen.tsx:780-820).
         guard !draftId.isEmpty,

@@ -1,8 +1,10 @@
-//! Non-screen parallel execution gate (cap 4) with strict single-screen exclusion (cap 1).
+//! Non-screen parallel execution gate (cap 4), with a separate screen lane (cap 1).
 //!
 //! Security & resilience invariants:
 //! - Up to [`NON_SCREEN_MAX_CONCURRENCY`] (`4`) non-screen executions run concurrently.
-//! - At most [`SCREEN_MAX_CONCURRENCY`] (`1`) screen execution runs at any time across the host.
+//! - At most [`SCREEN_MAX_CONCURRENCY`] (`1`) execution holds this gate's screen lane. Screen cells do
+//!   not take it: they take a desktop, browser or phone lane at their first input
+//!   (`goat2-host-screen`, `screen/lanes.rs`).
 //! - Independent lane semaphores prevent screen exclusion from blocking the non-screen lane
 //!   inside this gate itself; callers that layer an outer capacity semaphore (such as the screen
 //!   supervisor's FIFO admission slots) acquire the outer slot first to maintain a strict,

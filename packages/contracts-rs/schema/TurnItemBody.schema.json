@@ -1440,6 +1440,11 @@
         },
         "title": {
           "type": "string"
+        },
+        "waitedMs": {
+          "description": "The part of duration_ms the cell spent waiting for other cells.",
+          "format": "double",
+          "type": "number"
         }
       },
       "type": "object"

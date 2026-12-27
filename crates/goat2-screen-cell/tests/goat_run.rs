@@ -2234,3 +2234,87 @@ fn goat_with_budget_microtask_await_cannot_escape_enclosing_scope_or_raise_ceili
     assert_eq!(out["value"]["p1"], "m.par1", "{out}");
     assert_eq!(out["value"]["p2"], "m.par2", "{out}");
 }
+
+#[test]
+fn screen_mode_cells_refuse_goat_call_store_and_parallel_with_accurate_guidance() {
+    let mut p = Process::new();
+
+    // 1. Uncaught goat.call in a screen cell (even with >64 KiB args) preserves structured error & nextStep.
+    p.send(json!({
+        "t": "cell",
+        "mode": "screen",
+        "runId": "run",
+        "turnId": "turn",
+        "cellId": "screen-goat-call-large",
+        "code": "const big = 'x'.repeat(80000); await goat.call('artifact.create', { title: 'Big', kind: 'html', text: big });",
+        "reset": false,
+        "limits": {},
+        "deadlineMs": deadline(5000),
+    }));
+    let out = p.next();
+    assert_eq!(
+        out["t"], "result",
+        "must not dispatch a host call frame: {out}"
+    );
+    assert_eq!(out["status"], "failed", "{out}");
+    let err = &out["error"];
+    assert_eq!(err["code"], "unsupported", "{out}");
+    assert_eq!(
+        err["reason"], "code_mode_bridge_unsupported_in_screen_cell",
+        "{out}"
+    );
+    assert_eq!(err["retryable"], false, "{out}");
+    assert_eq!(err["effectStarted"], false, "{out}");
+    assert_eq!(err["nothingSent"], true, "{out}");
+    let next = err["nextStep"].as_str().unwrap_or("");
+    assert!(
+        next.contains("goat_call")
+            && next.contains("artifact.create")
+            && next.contains("artifact.update")
+            && next.contains("code.run"),
+        "{out}"
+    );
+
+    // 2. Caught goat.store (even >16 KiB) and goat.parallel in a screen cell expose the same GoatError fields.
+    p.send(json!({
+        "t": "cell",
+        "mode": "screen",
+        "runId": "run",
+        "turnId": "turn",
+        "cellId": "screen-goat-store-and-parallel",
+        "code": r#"
+        const out = {};
+        try {
+          await goat.store('big', 'y'.repeat(20000));
+        } catch (e) {
+          out.store = { code: e.code, reason: e.reason, retryable: e.retryable, nothingSent: e.nothingSent, nextStep: e.nextStep };
+        }
+        try {
+          await goat.parallel([{ path: 'thread.list', args: {} }]);
+        } catch (e) {
+          out.parallel = { code: e.code, reason: e.reason, retryable: e.retryable, nothingSent: e.nothingSent, nextStep: e.nextStep };
+        }
+        return out;
+        "#,
+        "reset": false,
+        "limits": {},
+        "deadlineMs": deadline(5000),
+    }));
+    let out = p.next();
+    assert_eq!(out["t"], "result", "{out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    for key in ["store", "parallel"] {
+        let e = &out["value"][key];
+        assert_eq!(e["code"], "unsupported", "{key}: {out}");
+        assert_eq!(
+            e["reason"], "code_mode_bridge_unsupported_in_screen_cell",
+            "{key}: {out}"
+        );
+        assert_eq!(e["retryable"], false, "{key}: {out}");
+        assert_eq!(e["nothingSent"], true, "{key}: {out}");
+        assert!(
+            e["nextStep"].as_str().unwrap_or("").contains("goat_call"),
+            "{key}: {out}"
+        );
+    }
+}

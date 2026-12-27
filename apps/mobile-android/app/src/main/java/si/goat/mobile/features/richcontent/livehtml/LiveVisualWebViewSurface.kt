@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import android.annotation.SuppressLint
 import android.content.Context
@@ -289,7 +290,8 @@ internal fun LiveVisualWebViewSurface(
     val latestTheme by rememberUpdatedState(theme)
     val latestScope by rememberUpdatedState(LocalRichContentScope.current)
     fun openVisualLink(url: String) {
-        if (isAllowedExternalHttpUrl(url) && latestScope?.onOpenWebLink?.invoke(url) != true) openExternalHttpLink(context, url)
+        if (!isAllowedExternalHttpUrl(url) || latestScope?.onOpenWebLink?.invoke(url) == true) return
+        if (!openExternalHttpLink(context, url)) RichContentWebLinks.sayNotOpened(context)
     }
 
     var generation by remember { mutableIntStateOf(0) }

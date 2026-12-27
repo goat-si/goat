@@ -177,6 +177,7 @@ async fn diagnostics_show_a_sessions_servers_processes_and_calls() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

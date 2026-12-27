@@ -2,7 +2,7 @@ import SwiftUI
 #if os(iOS)
 import UIKit
 
-/// Turns off swipe-back while the note has typing that is stored nowhere, and restores it afterwards.
+/// Turns off swipe-back while the note has typing that was not saved, and restores it afterwards.
 private struct NoteSwipeBackBlocker: UIViewControllerRepresentable {
     let isBlocked: Bool
 
@@ -60,7 +60,7 @@ private struct NoteSwipeBackBlocker: UIViewControllerRepresentable {
 #endif
 
 extension View {
-    /// Hides Back and turns off swipe-back while leaving would drop unsaved typing.
+    /// Hides Back and turns off swipe-back while the note has typing that was not saved.
     func noteLeaveGuard(isBlocked: Bool) -> some View {
         navigationBarBackButtonHidden(isBlocked)
             #if os(iOS)

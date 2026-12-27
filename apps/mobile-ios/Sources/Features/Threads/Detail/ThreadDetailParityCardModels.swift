@@ -49,17 +49,17 @@ public struct ThreadSecretRequestCard: Sendable, Equatable, Hashable {
         if let origin = siteOrigin, !origin.isEmpty {
             switch requestKind {
             case .card:
-                return "The agent gets only a reference. GOAT fills this card on \(origin)"
+                return GoatL10n.sourceText("The agent gets only a reference. GOAT fills this card on \(origin)")
             case .login:
-                return "The agent gets only a reference. GOAT fills this login on \(origin)"
+                return GoatL10n.sourceText("The agent gets only a reference. GOAT fills this login on \(origin)")
             case .value:
-                return "The agent gets only a reference. GOAT types it into a password field on \(origin)"
+                return GoatL10n.sourceText("The agent gets only a reference. GOAT types it into a password field on \(origin)")
             }
         }
         if delivery?.lowercased() == "file" {
-            return "Kept out of chat, in a private file this agent's commands can read for 24 hours"
+            return GoatL10n.sourceText("Kept out of chat, in a private file this agent's commands can read for 24 hours")
         }
-        return "Stored securely, never shown to the agent"
+        return GoatL10n.sourceText("Stored securely, never shown to the agent")
     }
 
     func with(vault: SecretVaultDetails?) -> ThreadSecretRequestCard {
@@ -105,6 +105,7 @@ public enum ThreadHumanHandoffState: String, Sendable, Equatable, Hashable, Coda
 
     public var isPending: Bool { self == .pending || self == .opened }
 
+    /// The state in English. The Inbox compares it, so the text on screen comes from InboxWireWords.
     public var displayLabel: String {
         switch self {
         case .pending: return "Pending"
@@ -175,12 +176,14 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
     }
 
     public var targetMetaLabel: String {
-        switch target {
-        case .desktop: return "Desktop · \(state.displayLabel)"
-        case .browser: return "Browser · \(state.displayLabel)"
-        case .phone: return "Phone · \(state.displayLabel)"
-        case .other: return "\(kindLabel) · \(state.displayLabel)"
+        let locale = GoatL10n.activeLocale
+        let place = switch target {
+        case .desktop: GoatL10n.sourceText("Desktop", locale: locale)
+        case .browser: GoatL10n.sourceText("Browser", locale: locale)
+        case .phone: GoatL10n.sourceText("Phone", locale: locale)
+        case .other: InboxWireWords.localized(kindLabel, locale)
         }
+        return "\(place) · \(InboxWireWords.localized(state.displayLabel, locale))"
     }
 
     public func withState(_ next: ThreadHumanHandoffState) -> ThreadHumanHandoffCard {
@@ -262,7 +265,9 @@ public enum ThreadProposedPlanStatus: String, Sendable, Equatable, Hashable, Cod
 /// Actionable proposed plan card projected from `item.completed(type: "proposed_plan")`.
 public struct ThreadProposedPlanCard: Sendable, Equatable, Hashable {
     public let planID: String
-    public let title: String
+    /// The plan's own title. Without one the card is named in the app's language each time it is drawn.
+    private let ownTitle: String?
+    public var title: String { ownTitle ?? GoatL10n.sourceText("Proposed plan") }
     public let markdown: String
     public let status: ThreadProposedPlanStatus
 
@@ -273,7 +278,7 @@ public struct ThreadProposedPlanCard: Sendable, Equatable, Hashable {
         status: ThreadProposedPlanStatus = .pending
     ) {
         self.planID = planID
-        self.title = title ?? ThreadProposedPlanText.title(from: markdown) ?? "Proposed plan"
+        ownTitle = title ?? ThreadProposedPlanText.title(from: markdown)
         self.markdown = markdown
         self.status = status
     }
@@ -281,7 +286,7 @@ public struct ThreadProposedPlanCard: Sendable, Equatable, Hashable {
     public var isPending: Bool { status == .pending }
 
     public func withStatus(_ next: ThreadProposedPlanStatus) -> ThreadProposedPlanCard {
-        ThreadProposedPlanCard(planID: planID, title: title, markdown: markdown, status: next)
+        ThreadProposedPlanCard(planID: planID, title: ownTitle, markdown: markdown, status: next)
     }
 }
 

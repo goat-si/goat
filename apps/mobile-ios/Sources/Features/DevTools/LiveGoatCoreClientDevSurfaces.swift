@@ -578,7 +578,7 @@ extension LiveGoatCoreClient {
            let threadRoot = frames.liveThreads(environmentID: transportEnvID).compactMap({ isAbsolutePath($0.projectWorkspaceRoot) }).first {
             return threadRoot
         }
-        throw GoatCoreError.rpcFailure(message: "No absolute workspace folder is available on this computer.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("No absolute workspace folder is available on this computer."))
     }
 
     /// Validates that a pull-request wire ref carries a non-empty repository and positive PR number (`P0-24`).

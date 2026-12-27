@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -187,9 +188,13 @@ internal data class GoatBotComposerRenderSlice(
     val target: GoatBotComposerTarget? = null,
     /** Whether the text can go to another bot of this computer. */
     val addressesBots: Boolean = true,
+    /** What the text quotes. While a held message is edited, it is the quote of that one. */
+    val quote: QuotedMessage? = null,
     /** Where the unsent words of this chat are kept. */
     val draftKey: String? = null,
 ) {
+    /** The draft is more than its words, so a "yes" in it never answers an open request. */
+    val hasExtras: Boolean get() = attachments.isNotEmpty() || quote != null
     val canAttach: Boolean get() = canType && attachmentsSupported && !editsQueued
 }
 
@@ -225,6 +230,7 @@ internal fun buildGoatBotComposerRenderSlice(
         followUpMode = state.offeredFollowUpMode(),
         editsQueued = state.editingQueuedId != null,
         addressesBots = state.editingQueuedId == null && snapshot?.addressesBots != false,
+        quote = if (state.editingQueuedId != null) state.editingQueuedQuote else state.composerQuote,
         draftKey = snapshot?.draftKey,
     )
 }

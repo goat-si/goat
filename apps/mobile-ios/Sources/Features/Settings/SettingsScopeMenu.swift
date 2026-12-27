@@ -11,8 +11,8 @@ struct SettingsScopeMenu<Source: SettingsScopeMenuSource>: View {
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Menu {
-            Section(SettingsL10n.pair(en: SettingsScopeSelection.menuTitle, ko: "설정 범위", locale: effectiveLocale)) {
-                Menu(model.scope.environmentSummary(connected: model.connectedMachines.map(\.id))) {
+            Section(SettingsL10n.pair(en: "Settings scope", ko: "설정 범위", locale: effectiveLocale)) {
+                Menu(environmentSummary(locale: effectiveLocale)) {
                     Toggle(isOn: Binding(
                         get: { model.scope.selectedIDs == nil },
                         set: { _ in model.selectAllEnvironments() }
@@ -35,19 +35,19 @@ struct SettingsScopeMenu<Source: SettingsScopeMenuSource>: View {
                         }
                     }
                 }
-                Menu(model.scope.projectLabel(groups: model.projectGroups)) {
+                Menu(projectLabel(locale: effectiveLocale)) {
                     Toggle(isOn: Binding(
                         get: { model.scope.selectedProjectKey == nil },
                         set: { _ in model.selectProject(nil) }
                     )) {
-                        Text(SettingsL10n.pair(en: SettingsScopeSelection.allProjectsTitle, ko: "모든 프로젝트", locale: effectiveLocale))
+                        Text(SettingsL10n.pair(en: "All projects", ko: "모든 프로젝트", locale: effectiveLocale))
                     }
                     ForEach(model.projectGroups) { group in
                         Toggle(isOn: Binding(
                             get: { model.scope.selectedProjectKey == group.key },
                             set: { _ in model.selectProject(group.key) }
                         )) {
-                            Text(SettingsScopeSelection.projectMenuLabel(group))
+                            Text(group.archived ? GoatL10n.sourceText("\(group.label) · Archived", locale: effectiveLocale) : group.label)
                         }
                     }
                 }
@@ -56,7 +56,20 @@ struct SettingsScopeMenu<Source: SettingsScopeMenuSource>: View {
             Image(systemName: model.scope.menuSymbol)
                 .foregroundStyle(palette.icon.color)
         }
-        .accessibilityLabel(SettingsL10n.pair(en: SettingsScopeSelection.accessibilityLabel, ko: "설정 범위", locale: effectiveLocale))
+        .accessibilityLabel(SettingsL10n.pair(en: "Filter settings environments and projects", ko: "설정 범위", locale: effectiveLocale))
+    }
+
+    private func environmentSummary(locale: Locale) -> String {
+        guard model.scope.selectedIDs != nil else { return GoatL10n.sourceText("All environments", locale: locale) }
+        let count = model.connectedMachines.map(\.id).filter(model.scope.includes).count
+        return count == 1
+            ? GoatL10n.sourceText("1 environment", locale: locale)
+            : GoatL10n.sourceText("\(count) environments", locale: locale)
+    }
+
+    private func projectLabel(locale: Locale) -> String {
+        guard let key = model.scope.selectedProjectKey else { return GoatL10n.sourceText("All projects", locale: locale) }
+        return model.projectGroups.first { $0.key == key }?.label ?? GoatL10n.sourceText("Unavailable project", locale: locale)
     }
 }
 

@@ -8,6 +8,7 @@ struct ThreadBoardSheet: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @State private var planEditor: ThreadBoardPlanEditorModel?
     @State private var threadToOpen: GoatThreadRef?
@@ -65,7 +66,7 @@ struct ThreadBoardSheet: View {
     @ViewBuilder private var editPlanButton: some View {
         if viewModel.canEditPlan {
             Button { planEditor = viewModel.makePlanEditor() } label: {
-                Text("Edit plan")
+                Text(GoatL10n.sourceText("Edit plan", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(GoatTokens.Typography.pill)
                     .foregroundStyle(palette.foreground.color)
                     .goatMinTouchTarget()

@@ -81,21 +81,37 @@ const STRIP =
   "[data-bot-chat-tabs], [data-bot-chat-new], [data-bot-chat-reopen], [data-settings-tabs], [data-pulls-toolbar], [data-issues-toolbar-top]";
 const CARD = "[data-thread-details-card]";
 const COMPOSER = '[data-chat-composer-form="true"]';
+const LANDMARK = `${COLUMN}, ${STRIP}, ${CARD}, ${COMPOSER}`;
+/** Sub-landmarks whose direct/descendant insertions can change height from 0 -> >0 (excludes COLUMN, which wraps the streaming timeline). */
+const SUB_LANDMARK = `${STRIP}, ${CARD}, ${COMPOSER}`;
+const TOAST_VIEWPORT = '[data-slot="toast-viewport"]';
+const LAYOUT_TRANSITION_RE = /^(?:width|height|min-|max-|margin|padding|top|right|bottom|left|inset|flex|grid|transform|translate|gap)/;
 
-const visible = (selector: string) =>
-  [...document.querySelectorAll<HTMLElement>(selector)].filter(
-    (element) => element.getBoundingClientRect().height > 0,
-  );
+interface VisibleRect {
+  readonly element: HTMLElement;
+  readonly box: DOMRect;
+}
 
-const boxes = (selector: string): ToastBox[] =>
-  visible(selector)
-    .map((element) => element.getBoundingClientRect())
-    .filter((box) => box.width > 0);
+const visibleRects = (selector: string): VisibleRect[] => {
+  const out: VisibleRect[] = [];
+  for (const element of document.querySelectorAll<HTMLElement>(selector)) {
+    const box = element.getBoundingClientRect();
+    if (box.height > 0) out.push({ element, box });
+  }
+  return out;
+};
 
-function readSurroundings(): ToastSurroundings {
+const wideBoxes = (rects: readonly VisibleRect[]): ToastBox[] =>
+  rects.filter(({ box }) => box.width > 0).map(({ box }) => box);
+
+function buildSurroundings(
+  columns: readonly VisibleRect[],
+  strips: readonly VisibleRect[],
+  cards: readonly VisibleRect[],
+  composers: readonly VisibleRect[],
+): ToastSurroundings {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  const wells = visible(COLUMN).map((element) => element.getBoundingClientRect());
-  const well = wells.find((box) => box.width > 0) ?? wells[0];
+  const well = columns.find(({ box }) => box.width > 0)?.box ?? columns[0]?.box;
   const topbar = Number.parseFloat(
     getComputedStyle(document.documentElement).getPropertyValue("--workspace-topbar-height"),
   );
@@ -108,50 +124,118 @@ function readSurroundings(): ToastSurroundings {
       right: well && well.width > 0 ? well.right : viewport.width,
       bottom: well?.bottom ?? viewport.height,
     },
-    strips: boxes(STRIP),
-    cards: boxes(CARD),
-    composers: boxes(COMPOSER),
+    strips: wideBoxes(strips),
+    cards: wideBoxes(cards),
+    composers: wideBoxes(composers),
   };
+}
+
+function readSurroundings(): ToastSurroundings {
+  return buildSurroundings(
+    visibleRects(COLUMN),
+    visibleRects(STRIP),
+    visibleRects(CARD),
+    visibleRects(COMPOSER),
+  );
+}
+
+function hasLandmark(nodes: NodeList): boolean {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (!(node instanceof Element)) continue;
+    if (node.matches(LANDMARK)) return true;
+    if (node.childElementCount > 0 && node.querySelector(LANDMARK) !== null) return true;
+  }
+  return false;
 }
 
 /** Reports the place now and whenever something around it changes. Call it only while a toast is shown. */
 export function watchToastPlacement(report: (placement: ToastPlacement) => void): () => void {
+  let scheduled = false;
   let frame = 0;
   let observed: readonly Element[] = [];
   let stopResize = () => {};
-  const measure = () => report(resolveToastPlacement(readSurroundings()));
+  const measure = () => {
+    if (document.hidden) return;
+    report(resolveToastPlacement(readSurroundings()));
+  };
   // A popover card is placed by the style of its positioner after it mounts.
   const moves = new MutationObserver(() => schedule());
   const refresh = () => {
+    scheduled = false;
     frame = 0;
-    const cards = visible(CARD);
-    const next = [...visible(COLUMN), ...visible(STRIP), ...cards, ...visible(COMPOSER)];
+    if (document.hidden) return;
+    const columns = visibleRects(COLUMN);
+    const strips = visibleRects(STRIP);
+    const cards = visibleRects(CARD);
+    const composers = visibleRects(COMPOSER);
+    const next = [
+      ...columns.map(({ element }) => element),
+      ...strips.map(({ element }) => element),
+      ...cards.map(({ element }) => element),
+      ...composers.map(({ element }) => element),
+    ];
     if (next.length !== observed.length || next.some((element, index) => element !== observed[index])) {
       observed = next;
       stopResize();
       moves.disconnect();
       stopResize = observeResize(next, measure);
-      for (const card of cards) {
+      for (const { element: card } of cards) {
         const positioner = card.closest('[data-slot="popover-positioner"]');
         if (positioner) moves.observe(positioner, { attributes: true, attributeFilter: ["style"] });
       }
     }
-    measure();
+    report(resolveToastPlacement(buildSurroundings(columns, strips, cards, composers)));
   };
   const schedule = () => {
-    if (frame === 0) frame = requestAnimationFrame(refresh);
+    if (scheduled || document.hidden) return;
+    scheduled = true;
+    const id = requestAnimationFrame(refresh);
+    if (scheduled) frame = id;
   };
-  const changes = new MutationObserver(schedule);
+  const changes = new MutationObserver((records) => {
+    if (scheduled || document.hidden) return;
+    for (const record of records) {
+      const target = record.target instanceof Element ? record.target : record.target.parentElement;
+      if (target?.closest(TOAST_VIEWPORT)) continue;
+      if (
+        (record.removedNodes.length > 0 && observed.some((element) => !element.isConnected)) ||
+        (target !== null && target.closest(SUB_LANDMARK) !== null) ||
+        (record.addedNodes.length > 0 && hasLandmark(record.addedNodes)) ||
+        (record.removedNodes.length > 0 && hasLandmark(record.removedNodes))
+      ) {
+        schedule();
+        return;
+      }
+    }
+  });
+  const onTransitionEnd = (event: Event) => {
+    if (scheduled || document.hidden) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(TOAST_VIEWPORT)) return;
+    const propertyName = (event as TransitionEvent).propertyName;
+    if (typeof propertyName === "string" && propertyName.length > 0 && !LAYOUT_TRANSITION_RE.test(propertyName)) {
+      return;
+    }
+    schedule();
+  };
+  const onVisibilityChange = () => {
+    if (!document.hidden) schedule();
+  };
   changes.observe(document.body, { childList: true, subtree: true });
   window.addEventListener("resize", schedule);
-  document.addEventListener("transitionend", schedule, true);
+  document.addEventListener("transitionend", onTransitionEnd, true);
+  document.addEventListener("visibilitychange", onVisibilityChange);
   refresh();
   return () => {
-    if (frame !== 0) cancelAnimationFrame(frame);
+    if (scheduled && frame !== 0) cancelAnimationFrame(frame);
+    scheduled = false;
+    frame = 0;
     stopResize();
     moves.disconnect();
     changes.disconnect();
     window.removeEventListener("resize", schedule);
-    document.removeEventListener("transitionend", schedule, true);
+    document.removeEventListener("transitionend", onTransitionEnd, true);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
   };
 }

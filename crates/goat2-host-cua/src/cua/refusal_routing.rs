@@ -148,6 +148,10 @@ pub struct PassThroughGuidance {
     pub recovery_action: RecoveryAction,
 }
 
+const WINDOW_NOT_KEY: &str = "Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
+/// An open sheet or panel keeps the key focus on macOS, whatever is brought to the front.
+const WINDOW_NOT_KEY_MACOS: &str = "If a sheet, dialog or Open/Save panel of this app is open, it holds the keyboard and bringToFront() cannot change that: call await app.observe(), then finish or cancel it with its own controls. Otherwise: Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
+
 /// Host-cataloged static hint, playbook slug, and safe fallback guidance for Tier 2 refusals.
 /// Never returns `RecoveryAction::Stop` or `RecoveryAction::AskUser` for Tier 2 codes.
 pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
@@ -156,12 +160,24 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         // this same code), so the recovery brings the app forward or moves to another window.
         "window_not_key" | "focused_window_mismatch" => PassThroughGuidance {
             reason: "Target window is not the app's key window; nothing was sent.",
-            next_step: "Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.",
+            next_step: if cfg!(target_os = "macos") {
+                WINDOW_NOT_KEY_MACOS
+            } else {
+                WINDOW_NOT_KEY
+            },
             next_call: Some("await app.bringToFront()"),
             playbook: Some("multi-window-appkit"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
+        "panel_key_not_bound" => PassThroughGuidance {
+            reason: "The requested key could not be bound to the active sheet; nothing was sent.",
+            next_step: "Call await app.observe(), then use a control the sheet exposes by element number or id. Do not replay raw Return or Escape until the sheet's control is observed.",
+            next_call: Some("await app.observe()"),
+            playbook: Some("xpc-sheets-dialogs"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
         "input_busy"
+        | "user_busy"
         | "desktop_busy"
         | "desktop_lease_unavailable"
         | "lock_timeout"
@@ -169,8 +185,8 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         | "hit_test_unstable"
         | "temporary_unavailable"
         | "session_cleanup_pending" => PassThroughGuidance {
-            reason: "Desktop input was momentarily busy; nothing was sent.",
-            next_step: "Wait briefly (or retryAfterMs if given), re-observe, and retry the step.",
+            reason: "Desktop input or user activity was momentarily busy; nothing was sent.",
+            next_step: "Yield briefly (or wait retryAfterMs if given), re-observe, and retry the step once. Preserve any user changes and never replay an input whose effect is uncertain.",
             next_call: Some("await app.observe()"),
             playbook: None,
             recovery_action: RecoveryAction::Retry,
@@ -240,8 +256,16 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
-        "background_unavailable"
-        | "background_occluded"
+        // Also the driver's answer to app.menu and a right click, so no step here may lead back to them from the
+        // background. bringToFront cannot help while a sheet holds the keyboard of its parent window.
+        "background_unavailable" => PassThroughGuidance {
+            reason: "Background delivery was refused for this control or window state; nothing was sent.",
+            next_step: "Do not repeat the refused step from the background; that includes app.menu(...) and app.rightClick(...). Observe first. If a file panel or sheet is open, finish or dismiss it before anything else: app.bringToFront() cannot make the parent window key while it is open. Otherwise use an element number, setValue or another control of the window, or call await app.bringToFront(), retry the step once, then await app.endForeground(). If app.menu(...) is still refused in front, the item is most likely switched off (set up the selection or mode it needs) or the app has no such menu (use the window's own control).",
+            next_call: Some("await app.observe()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "background_occluded"
         | "target_occluded"
         | "titlebar_would_raise_window"
         | "sheet_or_modal_on_target_window"
@@ -424,7 +448,7 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
 pub fn host_next_call_preferred(code: &str) -> bool {
     matches!(
         code.trim().to_ascii_lowercase().as_str(),
-        "window_not_key" | "focused_window_mismatch" | "menu_item_disabled"
+        "window_not_key" | "panel_key_not_bound" | "focused_window_mismatch" | "menu_item_disabled"
     )
 }
 
@@ -496,6 +520,7 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "desktop_pointer_busy"
             | "desktop_busy"
             | "input_busy"
+            | "user_busy"
             | "user_interacting"
             | "user_actively_typing"
             | "recent_hid_keydown_would_misdirect"

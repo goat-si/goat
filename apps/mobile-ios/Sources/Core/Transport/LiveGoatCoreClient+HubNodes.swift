@@ -39,11 +39,11 @@ public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
         let rows = refreshed.fleetPeers.map { peer -> SettingsHubNodeRow in
             let isStandbyActive = failover.failedOver && failover.activeHubID == peer.nodeID
             let note = isStandbyActive
-                ? "Active standby hub"
-                : (peer.isHub ? "Hub computer" : "Manage hub devices from GOAT on desktop or web.")
+                ? GoatL10n.sourceText("Active standby hub")
+                : (peer.isHub ? GoatL10n.sourceText("Hub computer") : GoatL10n.sourceText("Manage hub devices from GOAT on desktop or web."))
             return SettingsHubNodeRow(
                 id: peer.nodeID, label: peer.name, transportSummary: peer.transportSummary,
-                routesSummary: peer.routesSummary, status: peer.isOnline ? "Online" : "Offline",
+                routesSummary: peer.routesSummary, status: peer.isOnline ? GoatL10n.sourceText("Online") : GoatL10n.sourceText("Offline"),
                 isOnline: peer.isOnline, lastSeenText: peer.lastSeenText, classBadges: peer.classBadges,
                 facts: peer.facts, missingCLIs: peer.missingCLIs, childOptIn: peer.childOptIn,
                 removable: false, nonRemovableNote: note
@@ -60,28 +60,28 @@ public final class LiveSettingsHubNodesService: SettingsHubNodesServing {
     }
 
     /// Phone-socket `LocalUiOnly` operations (`crates/goat2-host-ws/src/ws/phone_policy.rs`) refuse honestly.
-    private func localOnlyRefusal(_ action: String) -> GoatCoreError {
-        .rpcFailure(message: "\(action) is only available from GOAT on desktop or web.")
+    private func localOnlyRefusal(_ message: GoatL10nSourceText) -> GoatCoreError {
+        .rpcFailure(message: GoatL10n.sourceText(message))
     }
 
     public func setAutoJoinCloudMachines(hubID: String, enabled: Bool) async throws {
         _ = (hubID, enabled)
-        throw localOnlyRefusal("Changing automatic cloud machine join")
+        throw localOnlyRefusal("Changing automatic cloud machine join is only available from GOAT on desktop or web.")
     }
 
     public func setAttachDisposableMachines(hubID: String, enabled: Bool) async throws {
         _ = (hubID, enabled)
-        throw localOnlyRefusal("Attaching disposable machines")
+        throw localOnlyRefusal("Attaching disposable machines is only available from GOAT on desktop or web.")
     }
 
-    public func refreshDisposableMachines(hubID: String) async throws { throw localOnlyRefusal("Refreshing disposable machines") }
+    public func refreshDisposableMachines(hubID: String) async throws { throw localOnlyRefusal("Refreshing disposable machines is only available from GOAT on desktop or web.") }
     public func setConnectProxy(hubID: String, enabled: Bool) async throws {
-        throw GoatCoreError.rpcFailure(message: "Hub proxy routing settings can only be changed from GOAT on desktop or web.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Hub proxy routing settings can only be changed from GOAT on desktop or web."))
     }
-    public func checkAll(hubID: String) async throws { throw localOnlyRefusal("Checking hub devices") }
-    public func checkNode(hubID: String, nodeID: String) async throws { throw localOnlyRefusal("Checking hub devices") }
-    public func removeNode(hubID: String, nodeID: String) async throws { throw localOnlyRefusal("Removing hub devices") }
-    public func setChildOptIn(hubID: String, nodeID: String, enabled: Bool) async throws { throw localOnlyRefusal("Enabling or disabling hub devices") }
+    public func checkAll(hubID: String) async throws { throw localOnlyRefusal("Checking hub devices is only available from GOAT on desktop or web.") }
+    public func checkNode(hubID: String, nodeID: String) async throws { throw localOnlyRefusal("Checking hub devices is only available from GOAT on desktop or web.") }
+    public func removeNode(hubID: String, nodeID: String) async throws { throw localOnlyRefusal("Removing hub devices is only available from GOAT on desktop or web.") }
+    public func setChildOptIn(hubID: String, nodeID: String, enabled: Bool) async throws { throw localOnlyRefusal("Enabling or disabling hub devices is only available from GOAT on desktop or web.") }
     public func triggerChildSetup(hubID: String, nodeID: String) async throws { try await checkNode(hubID: hubID, nodeID: nodeID) }
 
     public func dismissNotice(hubID: String, noticeID: String) async throws {

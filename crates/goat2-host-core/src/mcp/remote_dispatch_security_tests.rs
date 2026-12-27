@@ -1114,6 +1114,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             context_records: Some(sample_context.clone()),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await;
     assert!(
@@ -1144,6 +1145,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             context_records: Some(sample_context.clone()),
             expected_pool_owner: None,
             model_override: Some(sample_override.clone()),
+            quoted_message: None,
         })
         .await;
     if let Err(err) = &send_res {
@@ -1188,6 +1190,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             context_records: Some(Vec::new()),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await;
     assert!(
@@ -1228,6 +1231,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             context_records: None,
             expected_pool_owner: None,
             model_override: Some(sample_override),
+            quoted_message: None,
         })
         .await
         .expect_err("missing bot_model_policy/1 must refuse modelOverride pre-send");
@@ -1263,6 +1267,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
             context_records: Some(sample_context),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .expect_err("pre-4450 bad_frame must fail with remote_outdated");

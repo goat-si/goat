@@ -214,21 +214,21 @@ extension LiveGoatCoreClientFrames {
         let routedToParent = ((obj["routedTo"] as? String)?.lowercased() == "parent")
         let escalation: InboxEscalation? = (obj["escalation"] as? [String: Any]).flatMap { esc in
             guard let reason = (esc["reason"] as? String)?.trimmedNonEmpty else { return nil }
-            let by = (esc["by"] as? String)?.trimmedNonEmpty ?? "Agent"
+            let by = (esc["by"] as? String)?.trimmedNonEmpty ?? GoatL10n.sourceText("Agent")
             return InboxEscalation(by: by, reason: reason)
         }
 
         let title = (obj["title"] as? String)?.trimmedNonEmpty
             ?? projected.summary.trimmedNonEmpty
             ?? threadTitle
-            ?? "Attention needed"
+            ?? GoatL10n.sourceText("Attention needed")
         let summary = (obj["context"] as? String)?.trimmedNonEmpty
             ?? (approvalObj?["prompt"] as? String)?.trimmedNonEmpty
             ?? (firstQuestion?["question"] as? String)?.trimmedNonEmpty
             ?? (handoffObj?["reason"] as? String)?.trimmedNonEmpty
             ?? (secretObj?["reason"] as? String)?.trimmedNonEmpty
             ?? projected.summary.trimmedNonEmpty
-            ?? "Action required on \(resolvedMachineName)"
+            ?? GoatL10n.sourceText("Action required on \(resolvedMachineName)")
         let createdRaw = (obj["createdAt"] as? String)?.nilIfEmpty ?? (obj["updatedAt"] as? String)
         let createdAt = Self.parseRFC3339Ms(createdRaw).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         let effectiveRawThreadID = rawThreadID.isEmpty ? itemID : rawThreadID

@@ -68,7 +68,7 @@ struct ThreadGroupBoardSheet: View {
             }
             Button(GoatL10n.string(.actionCancel, locale: language), role: .cancel) {}
         } message: { member in
-            let title = member.thread?.title ?? member.record.threadID
+            let title = member.thread.map { GoatThreadTitle.display($0.title) } ?? member.record.threadID
             Text(member.isRelayed
                 ? text("Stop “\(title)” on its machine?", "“\(title)”을(를) 해당 기기에서 중지할까요?")
                 : text("Force stop “\(title)”? Its run ends now and the agent process is closed.",
@@ -114,7 +114,7 @@ struct ThreadGroupBoardSheet: View {
                 viewModel.openThread(thread, in: workspace)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(member.thread?.title ?? member.record.threadID)
+                    Text(member.thread.map { GoatThreadTitle.display($0.title) } ?? member.record.threadID)
                         .font(.body)
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
@@ -139,7 +139,7 @@ struct ThreadGroupBoardSheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isStopping)
-                .accessibilityLabel("\(stopLabel(member)), \(thread.title)")
+                .accessibilityLabel("\(stopLabel(member)), \(GoatThreadTitle.display(thread.title))")
             }
         }
         .padding(.trailing, 10)

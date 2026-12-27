@@ -4,7 +4,7 @@
 import { HostClient } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { FakeHost } from "./fakeHost.ts";
-import { seedDemoArtifactFleet, seedDemoArtifactGallery, seedDemoArtifactLibrary, seedDemoArtifacts, seedDemoBotArtifact } from "./fakeArtifacts.ts";
+import { seedDemoArtifactFleet, seedDemoArtifactGallery, seedDemoArtifactLibrary, seedDemoArtifactPartial, seedDemoArtifacts, seedDemoBotArtifact } from "./fakeArtifacts.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
 import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
 import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
@@ -16,7 +16,8 @@ import { linkParityWorld } from "./demoLinkParity.ts";
 import { sideChatOpensWorld } from "./demoSideChatOpens.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
 import { withOrchestration } from "./demoOrchestration.ts";
-import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
+import { withQuoteReply } from "./demoQuoteReply.ts";
+import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withBotReplyGroup, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
@@ -29,12 +30,14 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "codex-hooks" ? withCodexHooksNotice(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
+    : scene === "bot-reply-group" ? withBotReplyGroup(demoWorld())
     : scene === "bot-file-links" ? withBotFileLinks(demoWorld())
     : scene === "bot-file-links-remote" ? withBotFileLinks(demoWorld(), REMOTE_SCRIPTS_MACHINE)
     : scene === "side-chat-opens" ? sideChatOpensWorld()
     : scene === "artifact-links" ? artifactLinksWorld()
     : scene === "link-parity" ? linkParityWorld()
     : scene === "bot-no-reply" ? withBotNoReply(demoWorld())
+    : scene === "quote-reply" || scene === "quote-reply-thread" ? withQuoteReply(demoWorld())
     : scene === "bot-slack-activity" ? withSlackConversations(demoWorld())
     : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
     : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")
@@ -104,6 +107,10 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     // The artifact library at its full size (e2e/artifacts-library.spec.ts).
     seedDemoArtifactLibrary(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
     fake.showFleetSnapshot(demoFleetSnapshot());
+  }
+  if (scene === "artifacts-partial") {
+    seedDemoArtifactPartial(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
+    fake.showFleetSnapshot(demoArtifactFleetSnapshot());
   }
   if (scene === "artifacts-gallery") {
     // Artifact viewer polish (e2e/artifacts-viewer-polish.spec.ts): every kind, each with an older version to compare.

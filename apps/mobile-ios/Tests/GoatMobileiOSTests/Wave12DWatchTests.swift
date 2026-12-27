@@ -56,7 +56,8 @@ final class Wave12DWatchPayloadTests: XCTestCase {
         let content = try XCTUnwrap(LocalAgentActivity.build(threads: [thread("approve", approvals: true), thread("run")], now: t0))
         var issuer = WatchApprovalTokenIssuer()
         var counter = 0
-        let actions = issuer.reissue([LocalApprovalRef(environmentID: "env-1", threadID: "approve", requestID: "req-1")]) {
+        let sampleText = "Run a command · make"
+        let actions = issuer.reissue([LocalApprovalRef(environmentID: "env-1", threadID: "approve", requestID: "req-1", shownText: sampleText)]) {
             counter += 1; return "token-\(counter)"
         }
         let snapshot = LocalAgentActivity.watchSnapshot(activity: content, approvals: actions, now: t0)
@@ -74,20 +75,22 @@ final class Wave12DWatchPayloadTests: XCTestCase {
         var issuer = WatchApprovalTokenIssuer()
         var counter = 0
         let next = { () -> String in counter += 1; return "tok-\(counter)" }
-        let ref = LocalApprovalRef(environmentID: "e", threadID: "t", requestID: "r")
+        let sampleText = "Run a command · make"
+        let sampleHash = WatchApprovalSecurityPolicy.shownTextHash(sampleText)
+        let ref = LocalApprovalRef(environmentID: "e", threadID: "t", requestID: "r", shownText: sampleText)
         let first = issuer.reissue([ref, ref], newToken: next)
         XCTAssertEqual(first.map(\.actionToken), ["tok-1"])
         XCTAssertEqual(issuer.reissue([ref], newToken: next).map(\.actionToken), ["tok-1"])
-        let moved = LocalApprovalRef(environmentID: "e", threadID: "t2", requestID: "r")
+        let moved = LocalApprovalRef(environmentID: "e", threadID: "t2", requestID: "r", shownText: sampleText)
         XCTAssertEqual(issuer.reissue([moved], newToken: next).map(\.actionToken), ["tok-2"])
-        let many = (0..<40).map { LocalApprovalRef(environmentID: "e", threadID: "t", requestID: "r\($0)") }
+        let many = (0..<40).map { LocalApprovalRef(environmentID: "e", threadID: "t", requestID: "r\($0)", shownText: sampleText) }
         XCTAssertEqual(issuer.reissue(many, newToken: next).count, WatchApprovalTokenIssuer.maxApprovals)
         XCTAssertEqual(WatchApprovalTokenIssuer.maxApprovals, 32)
 
         let token = issuer.reissue([ref], newToken: next)[0].actionToken
-        let good = WatchApprovalReply(approvalID: "r", actionToken: token, decision: .approve, environmentID: "e", threadID: "t", nonce: "n", issuedAtMs: 1)
+        let good = WatchApprovalReply(approvalID: "r", actionToken: token, decision: .approve, environmentID: "e", threadID: "t", nonce: "n", issuedAtMs: 1, shownTextHash: sampleHash)
         XCTAssertEqual(issuer.action(matching: good)?.requestID, "r")
-        let wrongThread = WatchApprovalReply(approvalID: "r", actionToken: token, decision: .approve, environmentID: "e", threadID: "x", nonce: "n", issuedAtMs: 1)
+        let wrongThread = WatchApprovalReply(approvalID: "r", actionToken: token, decision: .approve, environmentID: "e", threadID: "x", nonce: "n", issuedAtMs: 1, shownTextHash: sampleHash)
         XCTAssertNil(issuer.action(matching: wrongThread))
         let unknown = WatchApprovalReply(approvalID: "r", actionToken: "forged", decision: .deny, environmentID: "e", threadID: "t", nonce: "n", issuedAtMs: 1)
         XCTAssertNil(issuer.action(matching: unknown))
@@ -152,6 +155,7 @@ final class Wave12DWatchApprovalTests: XCTestCase {
         WatchIncomingReply(payload: [
             "v": 1, "approvalId": "req", "actionToken": token, "decision": "approve",
             "environmentId": "e", "threadId": "t", "nonce": "n-\(token)", "issuedAtMs": issuedAtMs,
+            "shownTextHash": WatchApprovalSecurityPolicy.shownTextHash("Run a command · make"),
         ])
     }
 
@@ -313,6 +317,7 @@ final class Wave12DWatchSyncTests: XCTestCase {
         var reply: [String: Any] = [
             "v": 1, "approvalId": "req", "actionToken": "tok", "decision": "approve", "environmentId": "e",
             "threadId": "t", "nonce": "n", "issuedAtMs": Int64(t0.timeIntervalSince1970 * 1000), "replyId": "r1",
+            "shownTextHash": WatchApprovalSecurityPolicy.shownTextHash("Run a command · make"),
         ]
         driver.listener?(WatchIncomingReply(payload: reply))
         await bridge.waitForPendingReplies()
@@ -378,10 +383,12 @@ final class Wave12DWatchCoordinatorSubscriptionTests: XCTestCase {
             }
         )
         XCTAssertNotNil(driver.listener, "the coordinator subscribes when it is given a watch bridge")
+        let sampleText = "Run a command · make"
+        let sampleHash = WatchApprovalSecurityPolicy.shownTextHash(sampleText)
         await coordinator.publish(
             LocalAgentActivityInput(
                 threads: [thread("a", approvals: true)],
-                approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r1")],
+                approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r1", shownText: sampleText)],
                 liveActivitiesEnabled: true
             )
         )
@@ -397,6 +404,7 @@ final class Wave12DWatchCoordinatorSubscriptionTests: XCTestCase {
                 "threadId": "a",
                 "nonce": "n-\(replyID)",
                 "issuedAtMs": issuedAt,
+                "shownTextHash": sampleHash,
                 "replyId": replyID,
             ]))
         }
@@ -443,10 +451,11 @@ final class Wave12DWatchCoordinatorSubscriptionTests: XCTestCase {
         let secondBridge = makeBridge()
         let second = makeCoordinator(secondBridge)
         XCTAssertNotNil(driver.listener, "a later coordinator installs the listener again")
+        let sampleText = "Run a command · make"
         await second.publish(
             LocalAgentActivityInput(
                 threads: [thread("a", approvals: true)],
-                approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r1")],
+                approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r1", shownText: sampleText)],
                 liveActivitiesEnabled: true
             )
         )
@@ -460,6 +469,7 @@ final class Wave12DWatchCoordinatorSubscriptionTests: XCTestCase {
             "threadId": "a",
             "nonce": "n-next",
             "issuedAtMs": Int64(t0.timeIntervalSince1970 * 1000),
+            "shownTextHash": WatchApprovalSecurityPolicy.shownTextHash(sampleText),
             "replyId": "r-next",
         ]))
         await secondBridge.waitForPendingReplies()

@@ -170,6 +170,11 @@ sealed interface ThreadListV2Entry {
         override val key: String = "v2-bots-fold-row:${thread.environmentId}:${thread.id}",
     ) : ThreadListV2Entry
 
+    /** The label over the pinned threads, which stand at the very top of the list (web Pinned section). */
+    data class PinnedHeader(
+        override val key: String = "v2-pinned-header",
+    ) : ThreadListV2Entry
+
     data class PriorityHeader(
         val count: Int,
         val rowThreadIds: List<String>,

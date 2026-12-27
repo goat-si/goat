@@ -8,7 +8,8 @@ import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { BotWorkMachineCard } from "../settings/bot/BotWorkMachineCard.tsx";
 import { BotApiCard } from "../settings/bot/BotApiCard.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
-import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
+import { orderBots, resolveBot } from "../settings/bot/botSettingsModel.ts";
+import { useBotDrafts } from "../settings/bot/useBotDrafts.ts";
 import { BotPicker } from "../settings/bot/BotPicker.tsx";
 import { IdentityCard, InstructionsCard } from "../settings/bot/editCards.tsx";
 import { ArchivedBanner, LifecycleCard } from "../settings/bot/LifecycleCard.tsx";
@@ -123,10 +124,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
   const online = useHostSelector((s) => s.connection === "open", Object.is);
   const [creating, setCreating] = useState(false);
   // Unsaved edits per bot: switching bots keeps them until they are saved or discarded.
-  const [drafts, setDrafts] = useState<Readonly<Record<string, BotDrafts>>>({});
-  const updateDraft = <K extends keyof BotDrafts>(id: string, key: K) => (update: (current: BotDrafts[K] | undefined) => BotDrafts[K] | undefined) =>
-    setDrafts((all) => updateBotDraft(all, id, key, update));
-  const unsavedIds = new Set(Object.keys(drafts).filter((id) => { const b = bots[id]; return b !== undefined && hasUnsavedDrafts(b, drafts[id]); }));
+  const { drafts, updateDraft, unsavedIds } = useBotDrafts(bots, null);
   const ordered = orderBots(bots);
   const bot = resolveBot(bots, botId);
   const loading = bot === null && !caughtUp;

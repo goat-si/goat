@@ -406,6 +406,12 @@ pub trait PhoneDriver: Send + Sync {
     async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError>;
     async fn lock_state(&self, device_id: &str) -> Result<LockStateReport, PhoneError>;
     async fn observe(&self, device_id: &str) -> Result<Observation, PhoneError>;
+    /// Non-mutating live observation probe for pre-dispatch foreground and security checks.
+    /// Drivers whose [`Self::observe`] overwrites internal snapshot state (such as companion
+    /// bridges) override this to read live screen state without invalidating caller refs.
+    async fn peek_observation(&self, device_id: &str) -> Result<Observation, PhoneError> {
+        self.observe(device_id).await
+    }
     async fn send_command(
         &self,
         device_id: &str,

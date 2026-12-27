@@ -62,7 +62,9 @@ struct GoatBotWorkResultFold {
         var fold = GoatBotWorkResultFold(botMachineID: botMachineID, reports: reports)
         return rows.map { row in
             guard row.isHostLine, let result = fold.worker(row.text) else { return row }
-            return GoatBotChatRow(id: row.id, kind: .workResult(result), text: result.plainText, createdAt: row.createdAt)
+            var folded = GoatBotChatRow(id: row.id, kind: .workResult(result), text: result.plainText, createdAt: row.createdAt)
+            folded.hostMessageID = row.hostMessageID
+            return folded
         }
     }
 

@@ -76,8 +76,8 @@ public struct ThreadsEmptyState: Equatable, Sendable {
         case .loaded(let snapshot):
             guard !snapshot.machines.isEmpty else {
                 return ThreadsEmptyState(
-                    title: GoatL10n.string(.adaptiveConnectHubTitle, locale: locale),
-                    detail: GoatL10n.string(.adaptiveConnectHubDetail, locale: locale),
+                    title: DemoModeText.pairTitle.string(locale),
+                    detail: DemoModeText.pairDetail.string(locale),
                     action: .pair,
                     showsSkeleton: false
                 )

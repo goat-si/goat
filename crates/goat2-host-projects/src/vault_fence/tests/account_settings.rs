@@ -155,3 +155,66 @@ mkdir -p sessions && echo kept > sessions/one && echo new > auth.json && echo do
         );
     }
 }
+
+/// Agents write to such a file through its other name.
+#[test]
+fn a_script_with_a_second_name_is_refused() {
+    let mut host = Host::new();
+    let (script, single) = (
+        host.home.join("tools/cli.js"),
+        host.home.join("tools/one.js"),
+    );
+    file(&script, "");
+    file(&single, "");
+    std::fs::hard_link(&script, host.home.join("store-cli.js")).unwrap();
+    host.chosen.settings = [&script, &single].map(|path| chosen(path)).into();
+    let fence = on(&host);
+    assert_eq!(claim(&fence, &single), Ok(()));
+    let refused = claim(&fence, &script);
+    assert!(
+        matches!(refused, Err(ProgramRefusal::CannotProtect { .. })),
+        "{refused:?}"
+    );
+}
+
+/// `source ~/dots/../shared.zsh` leads elsewhere when `dots` is a link.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "starts the real launcher: build goat2-sandbox first"]
+fn nobody_replaces_a_folder_that_a_startup_file_climbs_from() {
+    let host = Host::new();
+    file(
+        &host.home.join(".zshrc"),
+        "source ~/dots/../shared.zsh
+",
+    );
+    std::fs::create_dir_all(host.home.join("dots")).unwrap();
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    let ran = |script: &str| {
+        let work = host.home.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let scope = FenceScope::Work {
+            folder: &work,
+            private_folders: &[],
+        };
+        let goat2_engine_api::vault_fence::FenceDecision::Fenced(request) = fence.decide(scope)
+        else {
+            panic!("no fence");
+        };
+        let command = FencedCommand::new(request, "/bin/sh").args(["-c", script]);
+        let child = command.spawn_std().unwrap().confirm_blocking().unwrap();
+        child.wait_with_output().unwrap().status.success()
+    };
+    let home = host.home.display();
+    for attack in [
+        format!("echo x > {home}/shared.zsh"),
+        format!("rmdir {home}/dots"),
+        format!("mv {home}/dots {home}/other"),
+    ] {
+        assert!(!ran(&attack), "{attack}");
+    }
+    assert!(
+        ran(&format!("echo x > {home}/dots/mine")),
+        "the folder stays open"
+    );
+}

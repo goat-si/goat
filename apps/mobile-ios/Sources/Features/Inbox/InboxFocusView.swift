@@ -62,7 +62,7 @@ struct InboxFocusView: View {
             }
             focusBody
             if let error = viewModel.itemErrors[item.id] {
-                Text(error)
+                Text(InboxRequestCopy.error(error, effectiveLocale))
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.danger.color)
             }

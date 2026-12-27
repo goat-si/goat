@@ -26,7 +26,7 @@ final class ThreadBackgroundWorkViewModel {
                 if Task.isCancelled { return }
                 receive(value)
             }
-            if !Task.isCancelled, case .loading = state { state = .failed("The background work stream ended before a value arrived.") }
+            if !Task.isCancelled, case .loading = state { state = .failed(GoatL10n.sourceText("The background work stream ended before a value arrived.")) }
         } catch {
             if !Task.isCancelled { state = .failed(error.localizedDescription) }
         }

@@ -9,7 +9,7 @@ import {
   createSubframeNavigationGuard,
   isAllowedDesktopSubframeUrl,
   isAllowedSubframeNavigation,
-  isTrustedMainFrameWindowOpen,
+  isTrustedMainFrame,
   loopbackHttpOriginFromWsUrl,
 } from "./subframeNavigationPolicy.ts";
 
@@ -304,115 +304,59 @@ describe("main window navigation guard (OS-LAUNCH)", () => {
   });
 });
 
-describe("isTrustedMainFrameWindowOpen (#6817)", () => {
+describe("isTrustedMainFrame (#6817, guestContextMenu)", () => {
   const isAppUrl = (url: string | undefined) =>
     url !== undefined && isSameOriginRendererNavigation({ applicationUrl: "goat2://app/", navigationUrl: url });
 
-  it("allows plain click (foreground-tab/new-window/default) and Cmd/Ctrl+click (background-tab) from the trusted main frame", () => {
-    const mainFrame = { url: "goat2://app/bot/main", parent: null, frameTreeNodeId: 1, processId: 10, routingId: 20 };
+  it("allows the live top-level main frame or a distinct wrapper matching its identity", () => {
+    const mainFrame = { url: "goat2://app/bot/main", parent: null, frameTreeNodeId: 7, processId: 42, routingId: 3 };
     const contents = { mainFrame, getURL: () => "goat2://app/bot/main" };
 
-    for (const disposition of ["foreground-tab", "background-tab", "new-window", "default"] as const) {
-      assert.equal(
-        isTrustedMainFrameWindowOpen(contents, { disposition, frame: mainFrame }, isAppUrl),
-        true,
-        `expected disposition=${disposition} from mainFrame to be allowed`,
-      );
-    }
-  });
-
-  it("allows a distinct WebFrameMain wrapper matching the live top-level main frame identity", () => {
-    const mainFrame = { url: "goat2://app/", parent: null, frameTreeNodeId: 7, processId: 42, routingId: 3 };
-    const contents = { mainFrame, getURL: () => "goat2://app/" };
-
+    assert.equal(isTrustedMainFrame(contents, mainFrame, isAppUrl), true);
     assert.equal(
-      isTrustedMainFrameWindowOpen(
+      isTrustedMainFrame(
         contents,
-        {
-          disposition: "foreground-tab",
-          frame: { url: "goat2://app/", parent: null, frameTreeNodeId: 7, processId: 42, routingId: 3 },
-        },
+        { url: "goat2://app/bot/main", parent: null, frameTreeNodeId: 7, processId: 42, routingId: 3 },
         isAppUrl,
       ),
       true,
     );
     assert.equal(
-      isTrustedMainFrameWindowOpen(
+      isTrustedMainFrame(
         contents,
-        {
-          disposition: "background-tab",
-          frame: { url: "goat2://app/", parent: null, processId: 42, routingId: 3 },
-        },
+        { url: "goat2://app/bot/main", parent: null, processId: 42, routingId: 3 },
         isAppUrl,
       ),
       true,
     );
   });
 
-  it("denies subframes, null/detached frames, mismatched frameTreeNodeId, non-app URLs, other disposition, and non-gesture opens", () => {
+  it("denies subframes, null/detached/destroyed frames, mismatched identity, and non-app URLs", () => {
     const mainFrame = { url: "goat2://app/", parent: null, frameTreeNodeId: 7, processId: 42, routingId: 3 };
     const contents = { mainFrame, getURL: () => "goat2://app/" };
 
-    assert.equal(isTrustedMainFrameWindowOpen(contents, { disposition: "foreground-tab", frame: null }, isAppUrl), false);
+    assert.equal(isTrustedMainFrame(contents, null, isAppUrl), false);
     assert.equal(
-      isTrustedMainFrameWindowOpen(
-        contents,
-        { disposition: "foreground-tab", frame: { url: "goat2://app/live-visual-shell.html", parent: mainFrame, frameTreeNodeId: 8 } },
-        isAppUrl,
-      ),
+      isTrustedMainFrame(contents, { url: "goat2://app/live-visual-shell.html", parent: mainFrame, frameTreeNodeId: 8 }, isAppUrl),
       false,
     );
     assert.equal(
-      isTrustedMainFrameWindowOpen(
-        contents,
-        { disposition: "foreground-tab", frame: { url: "goat2://app/", parent: mainFrame, frameTreeNodeId: 7, processId: 42, routingId: 3 } },
-        isAppUrl,
-      ),
+      isTrustedMainFrame(contents, { url: "goat2://app/", parent: mainFrame, frameTreeNodeId: 7, processId: 42, routingId: 3 }, isAppUrl),
       false,
     );
     assert.equal(
-      isTrustedMainFrameWindowOpen(
-        contents,
-        { disposition: "foreground-tab", frame: { url: "goat2://app/", parent: null, frameTreeNodeId: 99, processId: 42, routingId: 3 } },
-        isAppUrl,
-      ),
+      isTrustedMainFrame(contents, { url: "goat2://app/", parent: null, frameTreeNodeId: 99, processId: 42, routingId: 3 }, isAppUrl),
       false,
     );
     assert.equal(
-      isTrustedMainFrameWindowOpen(
-        contents,
-        { disposition: "foreground-tab", frame: { url: "goat2://app/", parent: null, frameTreeNodeId: 7, detached: true } },
-        isAppUrl,
-      ),
+      isTrustedMainFrame(contents, { url: "goat2://app/", parent: null, frameTreeNodeId: 7, detached: true }, isAppUrl),
       false,
     );
     assert.equal(
-      isTrustedMainFrameWindowOpen(
-        contents,
-        { disposition: "foreground-tab", frame: { url: "goat2://app/", parent: null, frameTreeNodeId: 7, isDestroyed: () => true } },
-        isAppUrl,
-      ),
+      isTrustedMainFrame(contents, { url: "goat2://app/", parent: null, frameTreeNodeId: 7, isDestroyed: () => true }, isAppUrl),
       false,
     );
-    assert.equal(
-      isTrustedMainFrameWindowOpen(contents, { disposition: "foreground-tab", frame: mainFrame, userGesture: false }, isAppUrl),
-      false,
-    );
-    assert.equal(
-      isTrustedMainFrameWindowOpen(contents, { disposition: "other", frame: mainFrame }, isAppUrl),
-      false,
-    );
-    assert.equal(
-      isTrustedMainFrameWindowOpen({ mainFrame, getURL: () => "https://evil.example/" }, { disposition: "foreground-tab" }, isAppUrl),
-      false,
-    );
-    assert.equal(
-      isTrustedMainFrameWindowOpen(
-        { getURL: () => "goat2://app/" },
-        { disposition: "foreground-tab", frame: { url: "goat2://app/", parent: null } },
-        isAppUrl,
-      ),
-      false,
-    );
+    assert.equal(isTrustedMainFrame({ mainFrame, getURL: () => "https://evil.example/" }, mainFrame, isAppUrl), false);
+    assert.equal(isTrustedMainFrame({ getURL: () => "goat2://app/" }, { url: "goat2://app/", parent: null }, isAppUrl), false);
   });
 });

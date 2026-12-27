@@ -223,6 +223,39 @@ fn parse_thread_card_obj(obj: &Map<String, Value>) -> Option<ParsedShellCard> {
         .or_else(|| non_empty_str(obj.get("lastActivityAt")).and_then(|s| parse_rfc3339_ms(&s)))
         .or_else(|| non_empty_str(obj.get("updatedAt")).and_then(|s| parse_rfc3339_ms(&s)));
 
+    let is_pinned = obj.get("pinned").and_then(Value::as_bool).unwrap_or(false)
+        || non_empty_str(obj.get("pinnedAt")).is_some()
+        || obj
+            .get("pinnedAt")
+            .and_then(Value::as_i64)
+            .is_some_and(|v| v > 0);
+    let extract_ref_thread = |val: Option<&Value>| -> Option<(String, Option<String>)> {
+        let v = val?;
+        if let Some(s) = non_empty_str(Some(v)) {
+            return Some((s, None));
+        }
+        let o = v.as_object()?;
+        let tid = non_empty_str(o.get("threadId"))?;
+        let env = non_empty_str(o.get("environmentId"));
+        Some((tid, env))
+    };
+    let launched = extract_ref_thread(obj.get("launchedBy"));
+    let parent_ref = extract_ref_thread(obj.get("parent"));
+    let forked_ref = extract_ref_thread(obj.get("forkedFrom"));
+    let parent_thread_id = non_empty_str(obj.get("parentThreadId"))
+        .or_else(|| parent_ref.as_ref().map(|(id, _)| id.clone()))
+        .or_else(|| launched.as_ref().map(|(id, _)| id.clone()))
+        .or_else(|| forked_ref.as_ref().map(|(id, _)| id.clone()));
+    let launcher_key = launched
+        .map(|(tid, env)| {
+            if let Some(env_id) = env {
+                format!("{env_id}:{tid}")
+            } else {
+                crate::indexes::child_list_key(&tid)
+            }
+        })
+        .or_else(|| parent_thread_id.clone());
+
     let json_blob = bounded_card_json(
         obj,
         serde_json::json!({
@@ -250,6 +283,9 @@ fn parse_thread_card_obj(obj: &Map<String, Value>) -> Option<ParsedShellCard> {
         is_running,
         needs_you,
         is_archived,
+        is_pinned,
+        parent_thread_id,
+        launcher_key,
     })
 }
 
@@ -319,6 +355,9 @@ fn parse_bot_card_obj(obj: &Map<String, Value>) -> Option<ParsedShellCard> {
         is_running: false,
         needs_you: false,
         is_archived,
+        is_pinned: pinned,
+        parent_thread_id: None,
+        launcher_key: None,
     })
 }
 

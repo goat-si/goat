@@ -24,6 +24,10 @@ enum ConnectionsSheetLayout {
 /// Reconnect and Remove (`ConnectionEnvironmentRow.tsx:241-364`). What the client cannot back yet is listed on
 /// `ConnectionsSheetModel`.
 public struct ConnectionsSheetView: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     @Bindable var model: ConnectionsSheetModel
 
@@ -44,7 +48,7 @@ public struct ConnectionsSheetView: View {
                         Text(message)
                             .font(.subheadline)
                             .foregroundStyle(palette.danger.color)
-                        Button("Try again") { Task { await model.load() } }
+                        Button(localized("Try again")) { Task { await model.load() } }
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
@@ -116,7 +120,7 @@ public struct ConnectionsSheetView: View {
         // the row did not show.
         .task(id: model.records) { await model.refreshRouting() }
         .alert(model.routingSaveAlert?.title ?? "", isPresented: routingAlertPresented) {
-            Button("OK", role: .cancel) { model.dismissRoutingAlert() }
+            Button(localized("OK"), role: .cancel) { model.dismissRoutingAlert() }
         } message: {
             Text(model.routingSaveAlert?.message ?? "")
         }
@@ -126,8 +130,8 @@ public struct ConnectionsSheetView: View {
         } message: { prompt in
             Text(prompt.message)
         }
-        .alert("Couldn't update environment", isPresented: errorPresented) {
-            Button("OK", role: .cancel) { model.dismissError() }
+        .alert(localized("Couldn't update environment"), isPresented: errorPresented) {
+            Button(localized("OK"), role: .cancel) { model.dismissError() }
         } message: {
             Text(model.actionError ?? "")
         }
@@ -149,6 +153,10 @@ public struct ConnectionsSheetView: View {
 
 /// `LocalEnvironmentList.tsx:27-46`: no environment yet.
 struct ConnectionsEmptyCard: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
 
     var body: some View {
@@ -159,7 +167,7 @@ struct ConnectionsEmptyCard: View {
                 .frame(width: 48, height: 48)
                 .background(palette.sheet.color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityHidden(true)
-            Text(ConnectionsSheetModel.emptyLines.joined(separator: "\n"))
+            Text([localized("No environments connected yet."), localized("Tap + to pair a machine.")].joined(separator: "\n"))
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -173,6 +181,10 @@ struct ConnectionsEmptyCard: View {
 /// RN `PullRequestRoutingSettings.tsx` rendered inside the Connections sheet with sentence-case section title,
 /// crisp 24pt white card, vertically centered trailing value + chevron, and explanatory footer below.
 struct ConnectionsPullRequestRoutingSection: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     let routing: SettingsPullRequestRoutingPresentation
     let toggle: (String) -> Void
@@ -222,7 +234,7 @@ struct ConnectionsPullRequestRoutingSection: View {
                             }
                             .buttonStyle(GoatPlainChromeButtonStyle())
                             .accessibilityLabel(row.accessibilityLabel)
-                            .accessibilityValue("\(row.valueLabel), \(row.expanded ? "Expanded" : "Collapsed")")
+                            .accessibilityValue(row.expanded ? localized("\(row.valueLabel), Expanded") : localized("\(row.valueLabel), Collapsed"))
 
                             if row.expanded {
                                 ForEach(row.options) { option in
@@ -278,6 +290,10 @@ struct ConnectionsPullRequestRoutingSection: View {
 /// One environment (`ConnectionEnvironmentRow.tsx:123-239`): status dot, label, address and status; the chevron turns
 /// when the row is open, and the open row shows Reconnect and Remove.
 struct ConnectionsSheetRow: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     enum DotTone: Equatable { case online, attention, danger, muted }
 
     /// RN `ConnectionStatusDot.tsx:9-40`: connected online, connecting attention, offline and error danger. Degraded is a
@@ -342,6 +358,7 @@ struct ConnectionsSheetRow: View {
 
     var body: some View {
         let diagnosis = expanded ? model?.diagnosis : nil
+        let displayedDiagnosis = diagnosis?.localized(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         VStack(alignment: .leading, spacing: 12) {
             Button(action: onToggle) {
                 HStack(spacing: 12) {
@@ -351,7 +368,7 @@ struct ConnectionsSheetRow: View {
                             Image(systemName: ConnectionsSheetLayout.machineSymbol)
                                 .font(.system(size: 14))
                                 .foregroundStyle(palette.foregroundMuted.color)
-                                .accessibilityLabel(ConnectionsSheetLayout.machineSymbolLabel)
+                                .accessibilityLabel(localized("Server"))
                             Text(record.label)
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(palette.foreground.color)
@@ -360,7 +377,7 @@ struct ConnectionsSheetRow: View {
                         if !record.hostAddress.trimmingCharacters(in: .whitespaces).isEmpty {
                             Text(record.hostAddress).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                         }
-                        Text(diagnosis?.headline ?? record.statusText)
+                        Text(displayedDiagnosis?.headline ?? record.statusText)
                             .font(.caption)
                             .foregroundStyle((record.status == .authExpired || diagnosis != nil ? palette.danger : palette.foregroundMuted).color)
                             .lineLimit(expanded ? nil : 1)
@@ -376,7 +393,7 @@ struct ConnectionsSheetRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(expanded ? "Collapse" : "Expand") details for \(record.label)")
+            .accessibilityLabel(expanded ? localized("Collapse details for \(record.label)") : localized("Expand details for \(record.label)"))
             if expanded {
                 if let diagnosis {
                     ConnectionsDiagnosisCard(host: record.label, diagnosis: diagnosis)
@@ -406,7 +423,7 @@ struct ConnectionsSheetRow: View {
                             .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reconnect environment")
+                    .accessibilityLabel(localized("Reconnect environment"))
                     Button(action: onRemove) {
                         Image(systemName: "trash")
                             .font(.subheadline.weight(.medium))
@@ -416,7 +433,7 @@ struct ConnectionsSheetRow: View {
                             .contentShape(Rectangle().inset(by: -ConnectionsSheetLayout.actionTargetOutset))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Remove environment")
+                    .accessibilityLabel(localized("Remove environment"))
                 }
                 .transition(.opacity)
             }
@@ -430,7 +447,7 @@ struct ConnectionsSheetRow: View {
                 if model.isSavingEdits {
                     ProgressView().controlSize(.small).tint(palette.primaryForeground.color)
                 }
-                Text("Save").font(.subheadline.weight(.semibold))
+                Text(localized("Save")).font(.subheadline.weight(.semibold))
             }
             .foregroundStyle(palette.primaryForeground.color)
             .frame(maxWidth: .infinity, minHeight: ConnectionsSheetLayout.actionSize)
@@ -440,30 +457,34 @@ struct ConnectionsSheetRow: View {
         .buttonStyle(.plain)
         .disabled(!model.canSaveEdits)
         .opacity(model.canSaveEdits || model.isSavingEdits ? 1 : 0.4)
-        .accessibilityLabel("Save environment")
+        .accessibilityLabel(localized("Save environment"))
     }
 }
 
 /// Label and address of the open row (RN `ConnectionFormField`). An account's machine shows who manages it instead.
 struct ConnectionsEditFields: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     @Bindable var model: ConnectionsSheetModel
 
     var body: some View {
         if model.canEditExpanded {
             VStack(alignment: .leading, spacing: 12) {
-                field("Label") {
-                    TextField("My MacBook", text: $model.labelDraft)
-                        .accessibilityLabel("Label")
+                field(localized("Label")) {
+                    TextField(localized("My MacBook"), text: $model.labelDraft)
+                        .accessibilityLabel(localized("Label"))
                 }
-                field("Address") {
+                field(localized("Address")) {
                     TextField("192.168.1.4:47021", text: $model.addressDraft)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         #endif
-                        .accessibilityLabel("Address")
+                        .accessibilityLabel(localized("Address"))
                 }
                 if let error = model.editError {
                     Text(error)
@@ -504,47 +525,50 @@ struct ConnectionsEditFields: View {
 struct ConnectionsDiagnosisCard: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var locale
     let host: String
     let diagnosis: ConnectionDiagnosis
     @State private var copied = false
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let displayed = diagnosis.localized(locale: effectiveLocale)
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(diagnosis.hops) { hop in
+                ForEach(displayed.hops) { hop in
                     HStack(spacing: 8) {
                         Image(systemName: hop.result == .ok ? "checkmark" : hop.result == .failed ? "xmark" : "minus")
                             .font(.caption.weight(.semibold))
                             .frame(width: 14)
                             .accessibilityHidden(true)
-                        Text(hop.result == .failed ? "\(hop.label) · Failed" : hop.result == .unchecked ? "\(hop.label) · Not checked" : hop.label)
+                        Text(hop.result == .failed ? GoatL10n.sourceText("\(hop.label) · Failed", locale: effectiveLocale) : hop.result == .unchecked ? GoatL10n.sourceText("\(hop.label) · Not checked", locale: effectiveLocale) : hop.label)
                             .font(.subheadline)
                     }
                     .foregroundStyle((hop.result == .failed ? palette.danger : palette.foregroundMuted).color)
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("What to try")
+                Text(GoatL10n.sourceText("What to try", locale: effectiveLocale))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
-                ForEach(Array(diagnosis.steps.enumerated()), id: \.offset) { index, step in
+                ForEach(Array(displayed.steps.enumerated()), id: \.offset) { index, step in
                     Text("\(index + 1). \(step)")
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Text(diagnosis.facts.map { "\($0.label): \($0.value)" }.joined(separator: "\n"))
+            Text(displayed.facts.map { "\($0.label): \($0.value)" }.joined(separator: "\n"))
                 .font(.caption.monospaced())
                 .foregroundStyle(palette.foregroundMuted.color)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                PairingPillButton(title: copied ? "Copied" : "Copy diagnostics", systemImage: "doc.on.doc") {
+                PairingPillButton(title: copied ? GoatL10n.sourceText("Copied", locale: effectiveLocale) : GoatL10n.sourceText("Copy diagnostics", locale: effectiveLocale), systemImage: "doc.on.doc") {
                     copied = SystemReportCopier().copy(diagnosis.reportText(host: host))
                 }
                 if diagnosis.suggestsLocalNetworkSettings {
-                    PairingPillButton(title: "Open Settings", systemImage: "gearshape") {
+                    PairingPillButton(title: GoatL10n.sourceText("Open Settings", locale: effectiveLocale), systemImage: "gearshape") {
                         #if os(iOS)
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                         #endif

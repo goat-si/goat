@@ -141,7 +141,7 @@ public enum SettingsAccountLabels {
 
 public enum SettingsAccountCopy {
     public static var emptyTitle: String { GoatL10n.sourceText("No paired machine connected") }
-    public static var emptyDetail: String { GoatL10n.sourceText("Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.") }
+    public static var emptyDetail: String { AppStoreComplianceL10n.unpairedAccount(GoatL10n.activeLocale) }
     public static var emptyAction: String { GoatL10n.sourceText("Pair a computer") }
     public static var checking: String { GoatL10n.sourceText("Checking account status…") }
     public static var loadError: String { GoatL10n.sourceText("Could not load account status.") }
@@ -194,4 +194,49 @@ public protocol SettingsAccountServing: AnyObject {
     func revokeAllWebSessions(machineID: String) async throws -> SettingsWebSessionRevokeResult
     func loadMeshDevices(machineID: String) async throws -> [SettingsMeshDevice]
     func revokeMeshDevice(machineID: String, deviceID: String) async throws
+}
+
+
+enum SettingsAccountErrorCopy {
+    static func display(_ message: String, locale: Locale) -> String {
+        switch message {
+        case "Could not sign out.":
+            return GoatL10n.sourceText("Could not sign out.", locale: locale)
+        case "Could not unbind mesh.":
+            return GoatL10n.sourceText("Could not unbind mesh.", locale: locale)
+        case "Could not update paired devices.":
+            return GoatL10n.sourceText("Could not update paired devices.", locale: locale)
+        case "Could not revoke web session.":
+            return GoatL10n.sourceText("Could not revoke web session.", locale: locale)
+        case "Could not revoke web sessions.":
+            return GoatL10n.sourceText("Could not revoke web sessions.", locale: locale)
+        case "Temporary web session revoked.":
+            return GoatL10n.sourceText("Temporary web session revoked.", locale: locale)
+        case "All temporary web sessions revoked.":
+            return GoatL10n.sourceText("All temporary web sessions revoked.", locale: locale)
+        case "Refresh Account on an owner-paired computer.":
+            return GoatL10n.sourceText("Refresh Account on an owner-paired computer.", locale: locale)
+        case "Could not load active web sessions.":
+            return GoatL10n.sourceText("Could not load active web sessions.", locale: locale)
+        case "Could not revoke device.":
+            return GoatL10n.sourceText("Could not revoke device.", locale: locale)
+        case "Sign out must be done directly on your GOAT desktop app. Paired phones cannot sign out a remote computer to prevent self-lockout.":
+            return GoatL10n.sourceText("Sign out must be done directly on your GOAT desktop app. Paired phones cannot sign out a remote computer to prevent self-lockout.", locale: locale)
+        case "Unbinding must be done directly on your GOAT desktop app. Paired phones cannot unbind a remote computer to prevent self-lockout.":
+            return GoatL10n.sourceText("Unbinding must be done directly on your GOAT desktop app. Paired phones cannot unbind a remote computer to prevent self-lockout.", locale: locale)
+        case "This account change must be done directly on your GOAT desktop app to prevent remote self-lockout.":
+            return GoatL10n.sourceText("This account change must be done directly on your GOAT desktop app to prevent remote self-lockout.", locale: locale)
+        default:
+            if let status = failedRequestStatus(message) { return GoatL10n.sourceText("Account request failed (\(status)).", locale: locale) }
+            return GoatCoreErrorText.shown(message, locale: locale)
+        }
+    }
+
+    /// The HTTP status in the message LiveSettingsAccountService writes when the computer gives no reason.
+    private static func failedRequestStatus(_ message: String) -> Substring? {
+        let prefix = "Account request failed (", suffix = ")."
+        guard message.hasPrefix(prefix), message.hasSuffix(suffix) else { return nil }
+        let status = message.dropFirst(prefix.count).dropLast(suffix.count)
+        return !status.isEmpty && status.allSatisfy({ $0.isASCII && $0.isNumber }) ? status : nil
+    }
 }

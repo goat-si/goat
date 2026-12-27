@@ -50,8 +50,10 @@ GitHub-hosted runner, and `scripts/release/signpath-workflows.test.ts` fails if 
    `host_xbuild` (route `windows-run`).
 2. Its hosted job `windows_signpath` uploads a request record (`windows-signing-request-<run id>-<attempt>`: commit, tag,
    version, channel, dry run, request id) and dispatches `goat2-windows-release.yml` on the release commit itself: the tag
-   for a tag push, or `goat2` for a workflow_dispatch run, and then only while `goat2` is at that commit. The Windows run
-   starts on that commit, so SignPath's origin data names the commit it builds.
+   for a tag push or for a workflow_dispatch run on the release tag (`--ref goat2-v<version>`, refused unless that run
+   started on the release commit), or `goat2` for a workflow_dispatch run on `goat2`, and then only while `goat2` is at that
+   commit. The Windows run refuses to build if it started on any other commit (the ref moved in between), so SignPath's
+   origin data names the commit it builds.
 3. The Windows run's `prepare` refuses to build unless its inputs are well formed, its own commit is the release commit,
    its ref is the tag or `goat2`, the commit is on `goat2`, the requesting run is an in-progress `goat2-release.yml` run of
    that commit and attempt whose `windows_signpath` job still runs, and the request record it uploaded names exactly
@@ -163,9 +165,12 @@ Malformed means an organization ID that is not a GUID or a slug outside `[a-z0-9
 output and the SignPath API, so the plan refuses them instead of passing them through. Dry runs never reach the
 `publish` job, so test-signed files exist only as short-lived workflow artifacts.
 
-A dispatched release (Actions > GOAT 2 Release > Run workflow) with signing on works only for the commit at the tip of
-`goat2`: the Windows run must start on the release commit itself. For an older commit, push a `goat2-dryrun-v<version>`
-(or `goat2-v<version>`) tag at it; `windows_signpath` says so when it refuses.
+A release dispatched on `goat2` (Actions > GOAT 2 Release > Run workflow) with signing on works only for the commit at the
+tip of `goat2`: the Windows run must start on the release commit itself. For an older commit, push a
+`goat2-dryrun-v<version>` (or `goat2-v<version>`) tag at it; `windows_signpath` says so when it refuses. A release
+dispatched on its own tag works wherever `goat2` is, but only on exactly that tag: `goat2-v<version>` with `publish=true`,
+`goat2-dryrun-v<version>` without. Such a run uses the workflows and scripts of the tag's commit, so a commit older than
+this rule still refuses.
 
 Timeouts: the Windows run's legs get 180 minutes (three SignPath requests capped at 15 minutes each, 840 s of waiting,
 the second `makensis`, about 9 minutes for Stable's solid lzma, and up to 90 minutes of waiting for the hosted

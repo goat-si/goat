@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,11 +49,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -423,6 +427,16 @@ private fun Modifier.openable(name: String, onOpen: (() -> Unit)?): Modifier {
     return clickable(onClickLabel = label, role = Role.Button, onClick = onOpen).semantics { contentDescription = label }
 }
 
+/** The drawn x: a 22 dp circle, 4 dp in from the tile's top and end corner. */
+private val RemoveBadgeSize = 22.dp
+private val RemoveBadgeInset = 4.dp
+
+/**
+ * What a finger hits to remove: the x and 2 dp around it, in the tile's corner. A 72 dp tile keeps its middle (and a finger
+ * pad around it) for opening the file, so the corner target stays this size and does not grow to the 48 dp minimum touch size.
+ */
+internal val RemoveTouchSize = 28.dp
+
 @Composable
 private fun AttachmentRemoveBadge(
     attachmentName: String,
@@ -431,17 +445,31 @@ private fun AttachmentRemoveBadge(
     modifier: Modifier = Modifier,
 ) {
     val removeLabel = stringResource(R.string.a8_composer_remove_attachment_a11y, attachmentName)
+    // Compose widens any smaller target to 48 dp for touches nothing else takes. Here that would reach the middle of the tile.
+    val base = LocalViewConfiguration.current
+    val cornerOnly = remember(base) {
+        object : ViewConfiguration by base {
+            override val minimumTouchTargetSize: DpSize get() = DpSize(RemoveTouchSize, RemoveTouchSize)
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides cornerOnly) {
+        AttachmentRemoveTarget(removeLabel, onRemove, canRemove, modifier)
+    }
+}
+
+@Composable
+private fun AttachmentRemoveTarget(removeLabel: String, onRemove: () -> Unit, canRemove: Boolean, modifier: Modifier) {
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(RemoveTouchSize)
             .clickable(enabled = canRemove, role = Role.Button, onClick = onRemove)
             .semantics { contentDescription = removeLabel },
         contentAlignment = Alignment.TopEnd,
     ) {
         Box(
             modifier = Modifier
-                .padding(top = 4.dp, end = 4.dp)
-                .size(22.dp)
+                .padding(top = RemoveBadgeInset, end = RemoveBadgeInset)
+                .size(RemoveBadgeSize)
                 .clip(CircleShape)
                 .background(Color(0x99000000)),
             contentAlignment = Alignment.Center,

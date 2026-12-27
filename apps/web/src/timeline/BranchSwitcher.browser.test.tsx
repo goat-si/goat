@@ -102,7 +102,7 @@ function mountEditor() {
   host.setAttribute("data-v1", "");
   document.body.append(host);
   const root = createRoot(host);
-  const onConfirm = vi.fn().mockResolvedValue(undefined);
+  const onConfirm = vi.fn().mockResolvedValue({ sent: true });
   const onRestoreFilesOnly = vi.fn().mockResolvedValue(undefined);
   const onCancel = vi.fn();
   const request = { threadId: "t1", targetRunId: "r2", messageId: "u2", messageText: "Original prompt", checkpointTurn: 1 };

@@ -253,6 +253,7 @@ async fn a_turn_started_after_a_stated_limit_reopens_the_account() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

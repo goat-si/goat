@@ -285,7 +285,7 @@ pub(in crate::ws) fn vault_fence_refusal(
     let ClientFrame::UpdateSettings {
         req_id,
         machine,
-        vault_fence_enabled: Some(_),
+        vault_fence_enabled: Some(turns_on),
         ..
     } = frame
     else {
@@ -295,6 +295,9 @@ pub(in crate::ws) fn vault_fence_refusal(
         "the Vault fence can only be turned on or off in GOAT on that computer or on a phone paired with it"
     } else if !own_device {
         "the Vault fence can only be turned on or off in GOAT on this computer or on your own phone"
+    } else if *turns_on && !goat2_host_projects::vault_fence::is_offered() {
+        // Saved now, it would come on with an update that nobody connects with it.
+        "this version of GOAT cannot put agents behind the Vault fence on this computer"
     } else {
         return None;
     };

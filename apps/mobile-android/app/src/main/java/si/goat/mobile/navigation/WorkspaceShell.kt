@@ -8,8 +8,10 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -665,9 +667,7 @@ private fun WorkspacePhoneHome(
         // Each tab draws its header inside its retained pane, as RN's tab screens do (BotsTabScreen.tsx:757,
         // ThreadsTabHeader.tsx:40): a header's own Back handler (Threads search, ThreadsTabHeader.tsx:68-78) then
         // goes through that tab's dispatcher, ahead of the return to Bots, and its state is kept per tab.
-        CompositionLocalProvider(
-            LocalWorkspaceDockClearance provides workspaceDockClearance(dockPadding.calculateBottomPadding(), keyboardUp),
-        ) {
+        WorkspaceDockedContent(dockPadding = dockPadding, keyboardUp = keyboardUp) {
             WorkspaceTabPanes(selected = selectedTab, visited = visited, backRouter = router) { tab ->
                 Column(Modifier.fillMaxSize()) {
                     header(tab)
@@ -675,6 +675,20 @@ private fun WorkspacePhoneHome(
                 }
             }
         }
+    }
+}
+
+/**
+ * The tab panes inside [GoatFloatingDockLayout]: [dockPadding] is what it reported, the dock's height or, while the
+ * keyboard is up, the keyboard. The layout marks that keyboard consumed, so an imePadding() inside a tab adds nothing:
+ * the panes take it here and end at the keyboard's top ([workspaceBottomSpace]). Lists read
+ * [LocalWorkspaceDockClearance] for the room they leave at their end.
+ */
+@Composable
+internal fun WorkspaceDockedContent(dockPadding: PaddingValues, keyboardUp: Boolean, content: @Composable () -> Unit) {
+    val space = workspaceBottomSpace(dockPadding.calculateBottomPadding(), keyboardUp)
+    CompositionLocalProvider(LocalWorkspaceDockClearance provides space.listClearance) {
+        Box(Modifier.fillMaxSize().padding(bottom = space.keyboardInset)) { content() }
     }
 }
 

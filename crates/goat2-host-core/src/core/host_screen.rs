@@ -40,6 +40,7 @@ pub struct ScreenState {
     computer_use_stop_clock: Arc<Mutex<EmergencyStopClock>>,
     /// Authenticated `(sender_thread_id, sender_run_id)` provenance for MCP-dispatched inputs.
     dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns,
+    pub(crate) clean_runs: crate::cua::desk_log::CleanRuns,
 }
 
 /// Monotonic transition clock guarding `computer_use_state` publishes so a concurrent or stale
@@ -88,6 +89,7 @@ impl ScreenState {
             computer_use_control_lock: tokio::sync::Mutex::new(()),
             computer_use_stop_clock: Arc::new(Mutex::new(EmergencyStopClock::default())),
             dispatched_input_runs: crate::cua::desk_log::DispatchedInputRuns::default(),
+            clean_runs: Default::default(),
         }
     }
 

@@ -105,7 +105,7 @@ public struct SettingsDiagnosticsPage: View {
         case .records(let rows):
             ForEach(rows) { row in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(row.timestamp.formatted(date: .abbreviated, time: .shortened))
+                    Text(UsageFormatting.dateTime(row.timestamp, locale: locale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                     Text(row.message)

@@ -4,6 +4,7 @@ import type { HostClient } from "./client.ts";
 import type { ThreadCard } from "./wire.ts";
 import { botTaskBucket } from "./cardSelectors.ts";
 import { threadKey } from "./threadIdentity.ts";
+import { deletingHere } from "../threads/threadsDeletedHere.ts";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { webT } from "../i18n/index.ts";
@@ -57,7 +58,7 @@ export async function deleteBotTask(input: {
     if (!(await confirmWithDialogFallback(message, { variant: "destructive", initialFocus: "cancel", labels: { confirm: webT("sidebar.childMenu.delete") } }))) return { status: "cancelled" };
     let deleted;
     try {
-      deleted = card.machine ? await client.deleteThread(card.id, card.machine) : await client.deleteThread(card.id);
+      deleted = await deletingHere(lock, () => card.machine ? client.deleteThread(card.id, card.machine) : client.deleteThread(card.id));
     } catch (error) {
       const reason = error instanceof Error && error.message.trim().length > 0 ? hostReason(error.message) : webT("botHome.tasks.errorGeneric");
       return { status: "error", message: webT("botHome.tasks.deleteError", { title: card.title, reason }) };

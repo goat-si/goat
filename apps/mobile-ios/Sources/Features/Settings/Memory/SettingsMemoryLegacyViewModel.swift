@@ -27,9 +27,9 @@ public final class SettingsMemoryLegacyViewModel {
 
         public var label: String {
             switch self {
-            case .user: return "Scope: user"
-            case .project: return "Scope: project"
-            case .thread: return "Scope: thread"
+            case .user: return GoatL10n.sourceText("Scope: user")
+            case .project: return GoatL10n.sourceText("Scope: project")
+            case .thread: return GoatL10n.sourceText("Scope: thread")
             }
         }
     }
@@ -187,9 +187,9 @@ public final class SettingsMemoryLegacyViewModel {
 
     /// SettingsMemoryRouteScreen.tsx:618-626
     public var unavailableMemoriesMessage: String {
-        if !permissions.canRead { return "Memory read permission is required to view records." }
-        if status?.state == "disabled" { return "Turn on memory to see and save memories." }
-        return "Memory is getting ready."
+        if !permissions.canRead { return GoatL10n.sourceText("Memory read permission is required to view records.") }
+        if status?.state == "disabled" { return GoatL10n.sourceText("Turn on memory to see and save memories.") }
+        return GoatL10n.sourceText("Memory is getting ready.")
     }
 
     public var sameProjectAsLink: Bool {
@@ -224,8 +224,8 @@ public final class SettingsMemoryLegacyViewModel {
 
     public var scopeSelectionLabel: String {
         switch scopeSelection {
-        case .user: return "User"
-        case .thread: return "Thread"
+        case .user: return GoatL10n.sourceText("User")
+        case .thread: return GoatL10n.sourceText("Thread")
         case .project(let id):
             return projects.first(where: { $0.id == id })?.title ?? id
         }
@@ -233,7 +233,7 @@ public final class SettingsMemoryLegacyViewModel {
 
     public var selectedProjectTitle: String? {
         guard let projectRef else { return nil }
-        return projects.first(where: { $0.id == projectRef.projectId })?.title ?? "Selected project"
+        return projects.first(where: { $0.id == projectRef.projectId })?.title ?? GoatL10n.sourceText("Selected project")
     }
 
     public var statusRows: [String] {
@@ -287,7 +287,7 @@ public final class SettingsMemoryLegacyViewModel {
             return
         } catch {
             guard !Task.isCancelled, permissions.canRead else { return }
-            statusError = "Could not load memory status."
+            statusError = GoatL10n.sourceText("Could not load memory status.")
         }
     }
 

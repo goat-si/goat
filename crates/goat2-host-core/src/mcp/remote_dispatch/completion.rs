@@ -342,6 +342,99 @@ pub(super) async fn deliver_remote_wake(
     }
 }
 
+/// Backoff schedule when a local launcher refuses a GOAT-observed wake (Audit #6 P1-4), stopping
+/// 10 Hz catch-up/recheck spin while still retrying transient refusals promptly.
+const LOCAL_WAKE_REFUSAL_BACKOFFS: [Duration; 6] = [
+    Duration::from_millis(250),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+];
+
+fn local_wake_backoff(attempt: usize) -> Duration {
+    LOCAL_WAKE_REFUSAL_BACKOFFS
+        .get(attempt)
+        .copied()
+        .unwrap_or(COMPLETION_WAKE_RETRY_MAX)
+}
+
+/// Test-only hook allowing `completion_gate` tests to deterministically inject a `Refusal` on
+/// `deliver_local_wake` per watched thread (isolated across parallel tests).
+#[cfg(test)]
+pub(super) type LocalWakeTestHook =
+    Arc<dyn Fn(&ThreadId, &str) -> Option<crate::api::Refusal> + Send + Sync>;
+
+#[cfg(test)]
+static LOCAL_WAKE_TEST_HOOKS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<ThreadId, LocalWakeTestHook>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+pub(super) struct LocalWakeTestHookGuard(ThreadId);
+
+#[cfg(test)]
+impl Drop for LocalWakeTestHookGuard {
+    fn drop(&mut self) {
+        LOCAL_WAKE_TEST_HOOKS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn set_local_wake_test_hook(
+    thread_id: ThreadId,
+    hook: LocalWakeTestHook,
+) -> LocalWakeTestHookGuard {
+    LOCAL_WAKE_TEST_HOOKS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(thread_id.clone(), hook);
+    LocalWakeTestHookGuard(thread_id)
+}
+
+/// Outcome of attempting to deliver one GOAT-observed local wake to a launcher thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LocalWakeOutcome {
+    /// Delivered now, already deduped in launcher log, unwatched/dropped, routed to board,
+    /// answered by a live `thread.wait`, or launcher is gone (`ThreadNotFound` / missing card).
+    Settled,
+    /// Permanently refused by the launcher: quarantine this entry so `completion_seq` never
+    /// freezes forever and `gate.held` does not spin-retry.
+    PermanentRefusal,
+    /// Transient refusal (actor stopping on shutdown, fenced thread, brain fence, passing TUI
+    /// hold, disk stall): keep `last_seq` and `completion_seq` before this entry and retry after
+    /// exponential backoff.
+    TransientRefusal,
+}
+
+pub(super) fn classify_local_wake_refusal(
+    refusal: &crate::api::Refusal,
+    launcher_gone: bool,
+) -> LocalWakeOutcome {
+    use crate::api::Reason;
+    if launcher_gone || refusal.code == Reason::ThreadNotFound {
+        return LocalWakeOutcome::Settled;
+    }
+    let transient = matches!(
+        refusal.code,
+        Reason::Internal
+            | Reason::RestartRequired
+            | Reason::BrainFenced
+            | Reason::NotAvailable
+            | Reason::WorkspaceNotResponding
+            | Reason::HandoffPending
+    ) || (refusal.code == Reason::NotAllowed && refusal.passing);
+    if transient {
+        LocalWakeOutcome::TransientRefusal
+    } else {
+        LocalWakeOutcome::PermanentRefusal
+    }
+}
+
 pub fn spawn_local_completion_watcher(
     host: Host,
     thread_id: ThreadId,
@@ -371,12 +464,25 @@ pub fn spawn_local_completion_watcher(
         let mut seen_runs: HashSet<RunId> = HashSet::new();
         // As for a remote origin: the first pass reads from the saved position.
         let mut catch_up = true;
-        // Once a wake was not taken, the saved position stays before it for the rest of this
-        // process: later run ends are still delivered, and the next start replays from there
-        // (wakes the launcher already has are skipped by their key).
-        let mut position_held = false;
+        let mut catch_up_retry_at: Option<tokio::time::Instant> = None;
+        let mut catch_up_attempts = 0usize;
+        let mut held_retry_at: Option<tokio::time::Instant> = None;
+        let mut held_attempts = 0usize;
         loop {
             let lines = if catch_up {
+                if let Some(at) = catch_up_retry_at.take() {
+                    let sleep = tokio::time::sleep_until(at);
+                    tokio::pin!(sleep);
+                    loop {
+                        tokio::select! {
+                            _ = &mut sleep => break,
+                            recv = rx.recv() => match recv {
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                            }
+                        }
+                    }
+                }
                 catch_up = false;
                 let store = watched_host.inner.store.clone();
                 let tid = watched.clone();
@@ -386,7 +492,10 @@ pub fn spawn_local_completion_watcher(
                     _ => Vec::new(),
                 }
             } else {
-                let wait = recheck_after(&watched_host, &watched);
+                let wait = match held_retry_at {
+                    Some(at) => at.saturating_duration_since(tokio::time::Instant::now()),
+                    None => recheck_after(&watched_host, &watched),
+                };
                 match tokio::time::timeout(wait, rx.recv()).await {
                     // No line for a while: check a held run end below.
                     Err(_) => Vec::new(),
@@ -399,12 +508,13 @@ pub fn spawn_local_completion_watcher(
                     Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
                 }
             };
-            for line in lines {
+            let mut iter = lines.into_iter().peekable();
+            while let Some(line) = iter.next() {
                 if line.seq <= last_seq {
                     continue;
                 }
-                last_seq = line.seq;
-                let delivered = match &line.event {
+                let mut completed_run: Option<RunId> = None;
+                let outcome = match &line.event {
                     // The launcher turned completion wakes off, at the launch or later with
                     // `thread.unwatch`: a completed run end is not sent.
                     LogEvent::RunFinished(finished)
@@ -416,11 +526,11 @@ pub fn spawn_local_completion_watcher(
                                     .remote_dispatch()
                                     .local_launch_unwatched(&watched)) =>
                     {
-                        true
+                        completed_run = Some(finished.run_id.clone());
+                        LocalWakeOutcome::Settled
                     }
-                    LogEvent::RunFinished(finished)
-                        if seen_runs.insert(finished.run_id.clone()) =>
-                    {
+                    LogEvent::RunFinished(finished) if !seen_runs.contains(&finished.run_id) => {
+                        completed_run = Some(finished.run_id.clone());
                         match gate_run_end(&watched_host, &watched, finished, line.seq).await {
                             RunEndDecision::Deliver => {
                                 deliver_local_run_completion(
@@ -432,7 +542,12 @@ pub fn spawn_local_completion_watcher(
                                 )
                                 .await
                             }
-                            RunEndDecision::Hold | RunEndDecision::Settled => true,
+                            RunEndDecision::Hold => {
+                                held_retry_at = None;
+                                held_attempts = 0;
+                                LocalWakeOutcome::Settled
+                            }
+                            RunEndDecision::Settled => LocalWakeOutcome::Settled,
                         }
                     }
                     // A question wakes the launcher at once, as it wakes a remote origin.
@@ -468,40 +583,104 @@ pub fn spawn_local_completion_watcher(
                             )
                             .await
                         }
-                        _ => continue,
+                        _ => {
+                            last_seq = line.seq;
+                            continue;
+                        }
                     },
-                    _ => continue,
+                    _ => {
+                        last_seq = line.seq;
+                        continue;
+                    }
                 };
-                position_held |= !delivered;
-                if !position_held {
-                    watched_host
+                match outcome {
+                    LocalWakeOutcome::Settled => {
+                        if let Some(run_id) = completed_run {
+                            seen_runs.insert(run_id);
+                        }
+                        last_seq = line.seq;
+                        catch_up_attempts = 0;
+                        watched_host
+                            .inner
+                            .mesh
+                            .remote_dispatch()
+                            .record_completion_handled(&watched, line.seq);
+                    }
+                    LocalWakeOutcome::PermanentRefusal => {
+                        // Quarantine this permanently refused entry: advance `last_seq` and
+                        // `completion_seq` so subsequent completions are never blocked forever.
+                        if let Some(run_id) = completed_run {
+                            seen_runs.insert(run_id);
+                        }
+                        last_seq = line.seq;
+                        watched_host
+                            .inner
+                            .mesh
+                            .remote_dispatch()
+                            .record_completion_handled(&watched, line.seq);
+                        let delay = local_wake_backoff(catch_up_attempts);
+                        catch_up_attempts = catch_up_attempts.saturating_add(1);
+                        if iter.peek().is_some() {
+                            catch_up = true;
+                            catch_up_retry_at = Some(tokio::time::Instant::now() + delay);
+                            break;
+                        }
+                    }
+                    LocalWakeOutcome::TransientRefusal => {
+                        // Leave `last_seq`, `seen_runs`, and `completion_seq` untouched so this
+                        // entry is retried after exponential backoff (or on the next host start).
+                        let delay = local_wake_backoff(catch_up_attempts);
+                        catch_up_attempts = catch_up_attempts.saturating_add(1);
+                        catch_up = true;
+                        catch_up_retry_at = Some(tokio::time::Instant::now() + delay);
+                        break;
+                    }
+                }
+            }
+            if !catch_up && held_retry_at.is_none_or(|at| tokio::time::Instant::now() >= at) {
+                if let Some(held) = due_held_completion(&watched_host, &watched, last_seq) {
+                    let clear_held = if watched_host
                         .inner
                         .mesh
                         .remote_dispatch()
-                        .record_completion_handled(&watched, line.seq);
+                        .local_launch_unwatched(&watched)
+                    {
+                        true
+                    } else {
+                        match deliver_local_run_completion(
+                            &watched_host,
+                            &watched,
+                            &launcher_thread_id,
+                            &correlation_id,
+                            &held,
+                        )
+                        .await
+                        {
+                            LocalWakeOutcome::Settled | LocalWakeOutcome::PermanentRefusal => true,
+                            LocalWakeOutcome::TransientRefusal => {
+                                let delay = local_wake_backoff(held_attempts);
+                                held_attempts = held_attempts.saturating_add(1);
+                                held_retry_at = Some(tokio::time::Instant::now() + delay);
+                                false
+                            }
+                        }
+                    };
+                    if clear_held {
+                        // Sent, permanently refused (quarantined), or unwatched since it was held.
+                        held_retry_at = None;
+                        held_attempts = 0;
+                        watched_host
+                            .inner
+                            .mesh
+                            .remote_dispatch()
+                            .set_held_completion(&watched, None);
+                    }
+                } else if held_retry_at.is_some() {
+                    // The held completion was cleared externally or is no longer due; disarm
+                    // the retry deadline so the watcher never spins at `Duration::ZERO`.
+                    held_retry_at = None;
+                    held_attempts = 0;
                 }
-            }
-            if let Some(held) = due_held_completion(&watched_host, &watched, last_seq)
-                && (watched_host
-                    .inner
-                    .mesh
-                    .remote_dispatch()
-                    .local_launch_unwatched(&watched)
-                    || deliver_local_run_completion(
-                        &watched_host,
-                        &watched,
-                        &launcher_thread_id,
-                        &correlation_id,
-                        &held,
-                    )
-                    .await)
-            {
-                // Sent, or the launcher unwatched the thread since it was held: drop it.
-                watched_host
-                    .inner
-                    .mesh
-                    .remote_dispatch()
-                    .set_held_completion(&watched, None);
             }
         }
     })
@@ -512,16 +691,14 @@ pub fn spawn_local_completion_watcher(
         .register_watcher(thread_id, handle);
 }
 
-/// Wakes the launcher with `finished`'s run end. True when that is settled: woken now or before,
-/// answered by a live `thread.wait`, or the launcher is gone. False when the wake was not taken
-/// (the host is stopping, the launcher refused): the position stays, so the next start retries.
+/// Wakes the launcher with `finished`'s run end.
 pub(super) async fn deliver_local_run_completion(
     host: &Host,
     thread_id: &ThreadId,
     launcher_thread_id: &ThreadId,
     correlation_id: &str,
     finished: &goat2_contracts::RunFinished,
-) -> bool {
+) -> LocalWakeOutcome {
     // Owner rule (2026-11-28): if a live `thread.wait` already received this run's outcome,
     // skip emitting a duplicate completion wake input to the launcher.
     if host
@@ -536,7 +713,7 @@ pub(super) async fn deliver_local_run_completion(
             .mesh
             .remote_dispatch()
             .settle_awaited(host, correlation_id);
-        return true;
+        return LocalWakeOutcome::Settled;
     }
     let status = match finished.outcome {
         RunOutcome::Completed => OriginReportStatus::Completed,
@@ -548,7 +725,7 @@ pub(super) async fn deliver_local_run_completion(
     let result = ChildResult::completed(launcher_thread_id, thread_id, &summary, run);
     if status == OriginReportStatus::Completed && board_wake::route(host, result, false).await {
         (host.inner.mesh.remote_dispatch()).settle_awaited(host, correlation_id);
-        return true;
+        return LocalWakeOutcome::Settled;
     }
     let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
     host.inner
@@ -556,7 +733,7 @@ pub(super) async fn deliver_local_run_completion(
         .remote_dispatch()
         .pause_point(&format!("local-complete-admit:{correlation_id}"))
         .await;
-    let settled = deliver_local_wake(
+    let outcome = deliver_local_wake(
         host,
         thread_id,
         launcher_thread_id,
@@ -568,14 +745,18 @@ pub(super) async fn deliver_local_run_completion(
         Some(&finished.run_id),
     )
     .await;
-    if settled {
-        // The launcher has this launch's result: its own run end no longer waits on it.
+    if matches!(
+        outcome,
+        LocalWakeOutcome::Settled | LocalWakeOutcome::PermanentRefusal
+    ) {
+        // The launcher has this launch's result (or permanently refused it and never will):
+        // its own run end no longer waits on it.
         host.inner
             .mesh
             .remote_dispatch()
             .settle_awaited(host, correlation_id);
     }
-    settled
+    outcome
 }
 
 /// Wakes the launcher with a question the launched thread opened, while it is still open.
@@ -585,9 +766,9 @@ pub(super) async fn deliver_local_question(
     launcher_thread_id: &ThreadId,
     correlation_id: &str,
     request: &goat2_contracts::RequestOpened,
-) -> bool {
+) -> LocalWakeOutcome {
     if !host.follow(thread_id).needs_person(request).await {
-        return true;
+        return LocalWakeOutcome::Settled;
     }
     let (summary, client_request_id, legacy_dedupe_key) = local_question(correlation_id, request);
     deliver_local_wake(
@@ -604,8 +785,7 @@ pub(super) async fn deliver_local_question(
     .await
 }
 
-/// Appends one GOAT-observed wake to the launcher. True when settled: woken now or before, or
-/// the launcher is gone; false when the launcher did not take it.
+/// Appends one GOAT-observed wake to the launcher.
 #[expect(
     clippy::too_many_arguments,
     reason = "carries the local wake fields plus authenticated source run provenance"
@@ -620,7 +800,7 @@ pub(super) async fn deliver_local_wake(
     client_request_id: String,
     legacy_dedupe_key: Option<&str>,
     source_run_id: Option<&RunId>,
-) -> bool {
+) -> LocalWakeOutcome {
     let local_label = crate::api::WsHost::this_machine(host)
         .map(|m| m.name)
         .unwrap_or_else(|| "local".to_owned());
@@ -645,7 +825,7 @@ pub(super) async fn deliver_local_wake(
     })
     .await
     {
-        return true;
+        return LocalWakeOutcome::Settled;
     }
     let summary = host.relayed_text(launcher_thread_id, thread_id, summary.to_owned());
     if summary == crate::core::workspace_relay::WITHHELD {
@@ -682,7 +862,7 @@ pub(super) async fn deliver_local_wake(
     let admission = dispatch.wake_admission(launcher_thread_id);
     let admitted = admission.lock().await;
     if dispatch.local_wake_dropped(thread_id, status == OriginReportStatus::Completed) {
-        return true;
+        return LocalWakeOutcome::Settled;
     }
     host.inner
         .mesh
@@ -691,25 +871,59 @@ pub(super) async fn deliver_local_wake(
         .await;
     // Only the decision and the send to the launcher's mailbox hold the admission lock: the
     // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor.
-    let sent =
-        crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx), |_| {});
-    drop(admitted);
-    let answer = match sent {
-        Ok(reply) => reply.await,
-        Err(refusal) => Err(refusal),
+    #[cfg(test)]
+    let injected_refusal = LOCAL_WAKE_TEST_HOOKS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(thread_id)
+        .cloned()
+        .and_then(|hook| hook(thread_id, &wake.client_request_id));
+    #[cfg(test)]
+    let answer = if let Some(refusal) = injected_refusal {
+        drop(admitted);
+        Err(refusal)
+    } else {
+        let sent = crate::core::commands::ask_send(
+            host,
+            launcher_thread_id,
+            |tx| Msg::Wake(wake, tx),
+            |_| {},
+        );
+        drop(admitted);
+        match sent {
+            Ok(reply) => reply.await,
+            Err(refusal) => Err(refusal),
+        }
+    };
+    #[cfg(not(test))]
+    let answer = {
+        let sent = crate::core::commands::ask_send(
+            host,
+            launcher_thread_id,
+            |tx| Msg::Wake(wake, tx),
+            |_| {},
+        );
+        drop(admitted);
+        match sent {
+            Ok(reply) => reply.await,
+            Err(refusal) => Err(refusal),
+        }
     };
     match answer {
-        Ok(_) => true,
+        Ok(_) => LocalWakeOutcome::Settled,
         Err(refusal) => {
             let gone = host.inner.store.card(launcher_thread_id).is_none();
+            let outcome = classify_local_wake_refusal(&refusal, gone);
             tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch",
                 thread = %thread_id,
                 launcher = %launcher_thread_id,
                 gone,
+                permanent = outcome == LocalWakeOutcome::PermanentRefusal,
+                code = ?refusal.code,
                 reason = %refusal.message,
                 "launcher did not take the GOAT-observed wake"
             );
-            gone
+            outcome
         }
     }
 }

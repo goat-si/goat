@@ -191,6 +191,7 @@ impl T {
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             })
             .await
     }
@@ -1176,6 +1177,7 @@ async fn a_refused_input_leaves_its_draft_free() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap_err();
@@ -1416,6 +1418,7 @@ async fn a_late_refusal_settle_never_undoes_the_retry_that_took_over() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
     });

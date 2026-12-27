@@ -66,6 +66,11 @@ public extension NotesL10n {
         )
     }
 
+    /// The reason saved with a draft, in the app's language. The conflict text is saved in English.
+    static func savedDraftError(_ saved: String) -> String {
+        saved == GoatNoteOutboxEntry.changedOnHubError ? noteChangedOnHubError() : saved
+    }
+
     // MARK: Note files
 
     static func noteFileNeedsPairing(locale: Locale = GoatL10n.activeLocale) -> String {

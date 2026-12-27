@@ -73,7 +73,7 @@ public struct ThreadMediaGenCardModel: Sendable, Equatable, Hashable {
         if let width, let height, width > 0, height > 0 { chips.append("\(width)x\(height)") }
         if let durationMs, durationMs > 0 {
             let seconds = Int((Double(durationMs) / 1000).rounded())
-            chips.append(seconds < 60 ? "\(seconds)s" : "\(seconds / 60):\(String(format: "%02d", seconds % 60))")
+            chips.append(seconds < 60 ? GoatL10n.sourceText("\(seconds)s") : "\(seconds / 60):\(String(format: "%02d", seconds % 60))")
         }
         if let aspectRatio { chips.append(aspectRatio) }
         if referenceCount > 0 { chips.append(ThreadLiveFeedL10n.references(referenceCount)) }
@@ -450,7 +450,7 @@ private struct ThreadMediaGenPreview: View {
     }
 
     private func gallery(_ attachment: ThreadMessageAttachment, _ loader: any SentAttachmentLoading, _ thread: GoatThreadRef) -> some View {
-        SentMediaGallery(thread: thread, items: [attachment], loader: loader, selected: attachment.id)
+        SentImageViewer(attachments: [attachment], selected: attachment.id, loader: loader, thread: thread)
     }
 
     private func workspacePreview(_ path: String) -> some View {

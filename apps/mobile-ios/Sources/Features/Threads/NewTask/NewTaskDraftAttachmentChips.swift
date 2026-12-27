@@ -85,13 +85,13 @@ private struct NewTaskDraftAttachmentChip: View {
                 .padding(.vertical, 3)
                 .background(Capsule(style: .continuous).fill(palette.groupedCard.color))
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("Uploading \(attachment.item.fileName), \(status)")
+                .accessibilityLabel(GoatL10n.sourceText("Uploading \(attachment.item.fileName), \(status)"))
             } else if model.isFailed {
                 Button(action: onRetry) {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 10, weight: .semibold))
-                        Text("Retry")
+                        Text(GoatL10n.sourceText("Retry"))
                             .font(GoatTokens.Typography.badge)
                     }
                     .foregroundStyle(palette.primaryForeground.color)
@@ -103,7 +103,7 @@ private struct NewTaskDraftAttachmentChip: View {
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
                 .disabled(isLocked)
-                .accessibilityLabel(model.retryAccessibilityLabel ?? "Retry upload")
+                .accessibilityLabel(model.retryAccessibilityLabel ?? GoatL10n.sourceText("Retry upload"))
                 .accessibilityHint(model.retryAccessibilityHint ?? "")
             }
 

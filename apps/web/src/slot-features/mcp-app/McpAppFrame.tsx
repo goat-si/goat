@@ -686,7 +686,12 @@ export function McpAppFrame(props: McpAppFrameProps) {
             fail(-32000, "Links open only from a click in the app.");
             return;
           }
-          window.open(safeUrl, "_blank", "noopener,noreferrer");
+          const openExternal = typeof window !== "undefined" ? window.goat2Desktop?.openExternal : undefined;
+          if (typeof openExternal === "function") {
+            void openExternal(safeUrl).catch(() => undefined);
+          } else {
+            window.open(safeUrl, "_blank", "noopener,noreferrer");
+          }
           respond({});
           return;
         }

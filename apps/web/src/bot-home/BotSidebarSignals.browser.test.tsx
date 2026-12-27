@@ -1,5 +1,6 @@
-// A bot that needs the person, or has something unread, keeps one mark that nothing covers in every state of its row: at
-// rest, under the pointer, with focus, after a click and on touch, where the Pin button lies over the row's end.
+// A bot that needs the person, or has something unread, keeps a mark that nothing covers in every state of its row: at
+// rest, under the pointer, with focus, after a click and on touch, where the Pin button lies over the end of the first line.
+// Needs you is a word at the start of the second line, and a dot the face draws. Unread is a dot at that line's end.
 import "../app.css";
 import "./botHome.css";
 import "../index.css";
@@ -10,10 +11,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import { FakeHost } from "../host/fakeHost.ts";
+import { blankCard, FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { BotRowData } from "../host/store.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
+import { AppConnectionsButton } from "../app-connections/AppConnectionsButton.tsx";
+import { BotHomeOwner } from "./BotHomeOwner.tsx";
 import { BotSidebar } from "./BotSidebar.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -24,6 +27,12 @@ const session = cdp() as unknown as { send(method: string, params: object): Prom
 
 const bot = (botId: string, name: string, state: BotRowData["state"], role: BotRowData["role"] = "member"): BotRowData =>
   ({ botId, threadId: null, name, purpose: "", face: null, role, state, line: "Your call on the release", updatedAt: "2026-12-16T23:40:00Z", card: null });
+
+const withCard = (row: BotRowData, extra: Partial<NonNullable<BotRowData["card"]>>): BotRowData =>
+  ({ ...row, card: { ...blankCard("t-" + row.botId, "bot", row.name, "2026-12-01T00:00:00Z", { botId: row.botId, parent: null, model: "m", cwd: "~" }), ...extra } });
+
+/** Pin is there only when there is another bot. */
+const other = bot("zz", "ZZ", "idle");
 
 /** A screen without a pointer that can hover: (hover: none), as on a phone or a tablet. */
 async function touch(on: boolean) {
@@ -47,7 +56,7 @@ const settle = async () => {
   await frames();
 };
 
-async function sidebar(rows: BotRowData[], pinned: string[] = [], pointer = true) {
+async function sidebar(rows: BotRowData[], pointer = true) {
   await page.viewport(900, 600);
   const fakeHost = new FakeHost(demoWorld());
   const client = new HostClient(fakeHost, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
@@ -56,7 +65,7 @@ async function sidebar(rows: BotRowData[], pinned: string[] = [], pointer = true
   const away = document.createElement("button");
   away.textContent = "away";
   away.style.cssText = "position:fixed;left:600px;top:300px";
-  document.body.append(host, away);
+  document.body.append(away, host);
   const root = createRoot(host);
   cleanup = () => {
     act(() => root.unmount());
@@ -67,8 +76,8 @@ async function sidebar(rows: BotRowData[], pinned: string[] = [], pointer = true
   };
   await act(async () => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-17T00:00:00Z") }}>
-      <BotSidebar rows={rows} ui={{ ...DEFAULT_UI, mode: "bots", botId: "none", pinned }} setUi={() => {}} connection="open"
-        onNewBot={() => {}} onOpenPalette={() => {}} connectHub={null} proactiveUnread />
+      <BotSidebar rows={rows} ui={{ ...DEFAULT_UI, mode: "bots", botId: "none" }} setUi={() => {}} connection="open"
+        onNewBot={() => {}} onOpenPalette={() => {}} onOpenRoom={() => {}} owner={<BotHomeOwner onOpenComputers={() => {}} />} appConnections={<AppConnectionsButton />} proactiveUnread />
     </HostProvider>,
   ));
   host.querySelector<HTMLElement>("[data-sidebar]")!.style.width = "220px";
@@ -105,6 +114,20 @@ function uncovered(item: HTMLElement, colour: string): DOMRect[] {
   });
 }
 
+/** The word that says a bot needs the person: in its colour, whole, with nothing over it. The face's dot goes with it. */
+function expectNeedsYou(item: HTMLElement, state: string) {
+  const word = item.querySelector<HTMLElement>('.bh-row-word[data-state="needs-you"]')!;
+  expect(getComputedStyle(word).color, state).toBe(NEEDS_YOU);
+  const box = word.getBoundingClientRect();
+  const line = word.parentElement!.getBoundingClientRect();
+  expect(box.right, "the word is cut: " + state).toBeLessThanOrEqual(line.right);
+  for (const x of [1, box.width / 2, box.width - 1]) for (const y of [2, box.height / 2, box.height - 2]) {
+    const top = document.elementsFromPoint(box.left + x, box.top + y).find(painted);
+    expect(top === word, "the word at " + x + ", " + y + ": " + state).toBe(true);
+  }
+  expect(item.querySelectorAll("[data-needs-you-dot]"), state).toHaveLength(1);
+}
+
 function expectPinWhole(item: HTMLElement) {
   const pin = item.querySelector<HTMLElement>("[data-pin], [data-unpin]")!;
   const box = pin.getBoundingClientRect();
@@ -123,15 +146,26 @@ const inkOf = (colour: string) => {
   return ink;
 };
 
+it("keeps all three dock buttons 44px tall on touch at the minimum sidebar width", async () => {
+  await touch(true);
+  const { host } = await sidebar([other], false);
+  host.querySelector<HTMLElement>("[data-sidebar]")!.style.width = "168px";
+  const dock = host.querySelector<HTMLElement>("[data-bot-home-dock]")!;
+  const buttons = dock.querySelectorAll("button");
+  expect(buttons).toHaveLength(3);
+  for (const button of buttons) expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  expect(dock.scrollWidth).toBeLessThanOrEqual(dock.clientWidth);
+});
+
 describe("signals of a bot row at 220 px", () => {
   for (const [title, name] of [["a short name", "Ops"], ["a very long name", LONG]] as const) {
     it("keeps one visible needs-you mark in every state with " + title, async () => {
-      const { host, away } = await sidebar([bot("ops", name, "needs-you")]);
+      const { host, away } = await sidebar([bot("ops", name, "needs-you"), other]);
       const main = host.querySelector<HTMLElement>('[data-bot-row="ops"]')!;
       const item = main.parentElement!;
       const at = main.querySelector<HTMLElement>(".bh-row-name")!.getBoundingClientRect();
       const expectOne = (state: string) => {
-        expect(uncovered(item, NEEDS_YOU), state).toHaveLength(1);
+        expectNeedsYou(item, state);
         const now = main.querySelector<HTMLElement>(".bh-row-name")!.getBoundingClientRect();
         expect([now.left, now.width], "the name moves: " + state).toEqual([at.left, at.width]);
       };
@@ -153,7 +187,7 @@ describe("signals of a bot row at 220 px", () => {
       expectOne("after a click");
 
       act(() => main.blur());
-      host.querySelector<HTMLElement>("[data-new-bot-button]")!.focus();
+      away.focus();
       for (let i = 0; i < 12 && document.activeElement !== main; i += 1) await userEvent.keyboard("{Tab}");
       await settle();
       expect(document.activeElement).toBe(main);
@@ -168,10 +202,10 @@ describe("signals of a bot row at 220 px", () => {
     it("keeps one visible needs-you mark on touch with " + title, async () => {
       await touch(true);
       expect(matchMedia("(hover: none)").matches).toBe(true);
-      const { host } = await sidebar([bot("ops", name, "needs-you")], [], false);
+      const { host } = await sidebar([bot("ops", name, "needs-you"), other], false);
       const item = host.querySelector<HTMLElement>('[data-bot-row="ops"]')!.parentElement!;
       await settle();
-      expect(uncovered(item, NEEDS_YOU)).toHaveLength(1);
+      expectNeedsYou(item, "on touch");
       expectPinWhole(item);
     });
   }
@@ -186,39 +220,49 @@ describe("signals of a bot row at 220 px", () => {
       await userEvent.hover(main);
       await settle();
       expect(uncovered(item, unread), "under the pointer").toHaveLength(1);
-      expect(uncovered(item, NEEDS_YOU)).toHaveLength(state === "needs-you" ? 1 : 0);
+      if (state === "needs-you") expectNeedsYou(item, "under the pointer");
+      else expect(item.querySelector("[data-needs-you-dot], .bh-row-word[data-state='needs-you']")).toBeNull();
     });
   }
 
+  it("keeps the unread mark at the end of the second line, clear of Pin", async () => {
+    const { host } = await sidebar([withCard(bot("ops", LONG, "idle"), { unread: true }), other]);
+    const main = host.querySelector<HTMLElement>('[data-bot-row="ops"]')!;
+    const item = main.parentElement!;
+    const unread = inkOf("var(--fg-primary)");
+    expect(uncovered(item, unread), "at rest").toHaveLength(1);
+    await userEvent.hover(main);
+    await settle();
+    expect(uncovered(item, unread), "under the pointer").toHaveLength(1);
+    expectPinWhole(item);
+  });
+
   for (const state of ["idle", "working", "needs-you"] as const) {
-    it("ends the second line before Pin and it is " + state, async () => {
-      const { host } = await sidebar([{ ...bot("ops", "Ops", state), line: "Checked every open pull request of the release and left two notes" }]);
+    it("leaves the second line whole beside Pin and it is " + state, async () => {
+      const { host } = await sidebar([{ ...bot("ops", "Ops", state), line: "Checked every open pull request of the release and left two notes" }, other]);
       const main = host.querySelector<HTMLElement>('[data-bot-row="ops"]')!;
       const line = main.querySelector<HTMLElement>(".bh-row-line")!;
-      const lineText = () => {
-        const range = document.createRange();
-        range.selectNodeContents(line);
-        // The painted end of a cut text is the end of the box that cuts it.
-        return Math.min(range.getBoundingClientRect().right, (line.firstElementChild ?? line).getBoundingClientRect().right);
-      };
-      const top = line.getBoundingClientRect().top;
+      const before = line.getBoundingClientRect();
       await userEvent.hover(main);
       await settle();
       const pin = main.parentElement!.querySelector<HTMLElement>("[data-pin]")!.getBoundingClientRect();
-      expect(lineText()).toBeLessThanOrEqual(pin.left - 4);
-      expect(lineText(), "the line keeps the room it has").toBeGreaterThan(pin.left - 12);
-      expect(line.getBoundingClientRect().top).toBe(top);
+      const box = line.getBoundingClientRect();
+      expect([box.top, box.left, box.width]).toEqual([before.top, before.left, before.width]);
+      expect(pin.bottom, "Pin stays over the first line").toBeLessThanOrEqual(box.top + 1);
     });
   }
 
-  it("keeps the needs-you mark of a pinned bot clear of Unpin", async () => {
-    const { host } = await sidebar([bot("ops", "Ops", "needs-you"), bot("qa", "QA", "idle"), bot("ci", "CI", "idle")], ["ops", "qa", "ci"]);
+  it("keeps the needs-you dot of a pinned bot clear of Unpin", async () => {
+    const pinned = (row: BotRowData) => withCard(row, { pinnedAt: "2026-12-01T00:00:00Z", ...(row.state === "needs-you" ? { openAsks: 1 } : {}) });
+    const { host } = await sidebar([pinned(bot("ops", "Ops", "needs-you")), pinned(bot("qa", "QA", "idle")), pinned(bot("ci", "CI", "idle"))]);
     const main = host.querySelector<HTMLElement>('[data-tile="ops"]')!;
     const item = main.parentElement!;
-    expect(uncovered(item, NEEDS_YOU).length, "at rest").toBeGreaterThan(0);
     await userEvent.hover(main);
     await settle();
-    expect(uncovered(item, NEEDS_YOU).length, "under the pointer").toBeGreaterThan(0);
+    const dot = item.querySelector("[data-needs-you-dot] circle")!.getBoundingClientRect();
+    const unpin = item.querySelector<HTMLElement>("[data-unpin]")!.getBoundingClientRect();
+    expect(dot.width).toBeGreaterThan(4);
+    expect(unpin.right, "Unpin is left of the dot").toBeLessThanOrEqual(dot.left);
     expectPinWhole(item);
   });
 });

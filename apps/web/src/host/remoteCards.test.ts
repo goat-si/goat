@@ -1,6 +1,6 @@
 // Remote machines' cards (R-D; contracts subscribe.rs CardsReset / CardCursor.remotes): the client subscribes with
 // includeRemote, sends the cursor back as received, and a machine-scoped cards_reset resets that machine only.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HostClient, type CacheStorage } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { cardsSettled } from "./store.ts";
@@ -58,23 +58,29 @@ describe("remote cards (R-D)", () => {
   });
 
   it("a machine-scoped cards_reset drops only that machine's cards and cursor entry; local cards, bots and caught-up stay", () => {
-    const { t, client, sub } = caughtUp();
-    const before = client.getSnapshot().state;
-    t.emit({ type: "cards_reset", subId: sub.subId, reason: "epoch_changed", epoch: "r2b", machine: { nodeId: "m2", name: "Machine m2" } });
-    const s = client.getSnapshot().state;
-    expect(Object.keys(s.cards).sort()).toEqual(["local", remoteKey("on-m3", "m3")].sort());
-    expect(s.bots).toEqual(before.bots);
-    expect(s.cardsCaughtUp).toBe(true);
-    expect(s.cardCursor).toEqual({ epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] });
-    // The notification coordinator re-checks cards without alerting after a reset it counts.
-    expect(s.cardsResets).toBe((before.cardsResets ?? 0) + 1);
-    // That machine's fresh cards come back (a new projection numbers them from 1 again).
-    t.emit({ type: "card_changed", subId: sub.subId, card: card("on-m2", 1, "m2") });
-    expect(client.getSnapshot().state.cards[remoteKey("on-m2", "m2")]?.cardSeq).toBe(1);
-    // A reconnect before its next caught_up resumes without the reset machine's entry.
-    t.close();
-    t.open();
-    expect(lastSubscribe(t).after).toEqual({ epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] });
+    vi.useFakeTimers();
+    try {
+      const { t, client, sub } = caughtUp();
+      const before = client.getSnapshot().state;
+      t.emit({ type: "cards_reset", subId: sub.subId, reason: "epoch_changed", epoch: "r2b", machine: { nodeId: "m2", name: "Machine m2" } });
+      const s = client.getSnapshot().state;
+      expect(Object.keys(s.cards).sort()).toEqual(["local", remoteKey("on-m3", "m3")].sort());
+      expect(s.bots).toEqual(before.bots);
+      expect(s.cardsCaughtUp).toBe(true);
+      expect(s.cardCursor).toEqual({ epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] });
+      // The notification coordinator re-checks cards without alerting after a reset it counts.
+      expect(s.cardsResets).toBe((before.cardsResets ?? 0) + 1);
+      // That machine's fresh cards come back (a new projection numbers them from 1 again).
+      t.emit({ type: "card_changed", subId: sub.subId, card: card("on-m2", 1, "m2") });
+      vi.advanceTimersByTime(150);
+      expect(client.getSnapshot().state.cards[remoteKey("on-m2", "m2")]?.cardSeq).toBe(1);
+      // A reconnect before its next caught_up resumes without the reset machine's entry.
+      t.close();
+      t.open();
+      expect(lastSubscribe(t).after).toEqual({ epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // P1-01.5: a refusal empties the cards; a remote thread watched through it subscribes again on its machine once the
@@ -140,33 +146,39 @@ describe("remote cards (R-D)", () => {
   });
 
   it("a resumed subscription: the machine's reset, its fresh cards, then catch-up; a reconnect before the catch-up sends no entry for it", () => {
-    const { t, client } = caughtUp();
-    t.close();
-    t.open();
-    const resumed = lastSubscribe(t);
-    expect(resumed.after?.remotes?.map((r) => r.nodeId)).toEqual(["m2", "m3"]);
-    // m2's entry cannot be served: its reset comes first (local catch-up may interleave).
-    t.emit({ type: "card_changed", subId: resumed.subId, card: card("local", 2) });
-    t.emit({ type: "cards_reset", subId: resumed.subId, reason: "epoch_changed", epoch: "r2b", machine: { nodeId: "m2", name: "Machine m2" } });
-    t.emit({ type: "card_changed", subId: resumed.subId, card: card("fresh-m2", 1, "m2") });
-    t.emit({ type: "card_changed", subId: resumed.subId, card: card("partial-m2", 2, "m2") });
-    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual([remoteKey("fresh-m2", "m2"), "local", remoteKey("on-m3", "m3"), remoteKey("partial-m2", "m2")].sort());
-    expect(cardsSettled(client.getSnapshot().state)).toBe(false);
-    // The connection drops before the catch-up, and partial-m2 is deleted on m2 meanwhile. The next subscribe sends the
-    // cursor without m2; the host then sends m2's reset first, all its current cards, then the catch-up (lane C).
-    t.close();
-    t.open();
-    const again = lastSubscribe(t);
-    // The local cursor moves only at a caught_up, so it is still the last one received.
-    expect(again.after).toEqual({ epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] });
-    t.emit({ type: "cards_reset", subId: again.subId, reason: "epoch_changed", epoch: "r2c", machine: { nodeId: "m2", name: "Machine m2" } });
-    t.emit({ type: "card_changed", subId: again.subId, card: card("fresh-m2", 1, "m2") });
-    t.emit({ type: "cards_caught_up", subId: again.subId, cursor: { epoch: "e1", cardSeq: 2, remotes: [{ nodeId: "m2", epoch: "r2c", cardSeq: 1 }, { nodeId: "m3", epoch: "r3", cardSeq: 3 }] } });
-    const s = client.getSnapshot().state;
-    expect(cardsSettled(s)).toBe(true);
-    // The card deleted during the disconnect does not linger; local and m3 cards are untouched.
-    expect(Object.keys(s.cards).sort()).toEqual([remoteKey("fresh-m2", "m2"), "local", remoteKey("on-m3", "m3")].sort());
-    expect(s.cardCursor?.remotes?.map((r) => r.nodeId)).toEqual(["m2", "m3"]);
+    vi.useFakeTimers();
+    try {
+      const { t, client } = caughtUp();
+      t.close();
+      t.open();
+      const resumed = lastSubscribe(t);
+      expect(resumed.after?.remotes?.map((r) => r.nodeId)).toEqual(["m2", "m3"]);
+      // m2's entry cannot be served: its reset comes first (local catch-up may interleave).
+      t.emit({ type: "card_changed", subId: resumed.subId, card: card("local", 2) });
+      t.emit({ type: "cards_reset", subId: resumed.subId, reason: "epoch_changed", epoch: "r2b", machine: { nodeId: "m2", name: "Machine m2" } });
+      t.emit({ type: "card_changed", subId: resumed.subId, card: card("fresh-m2", 1, "m2") });
+      t.emit({ type: "card_changed", subId: resumed.subId, card: card("partial-m2", 2, "m2") });
+      vi.advanceTimersByTime(150);
+      expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual([remoteKey("fresh-m2", "m2"), "local", remoteKey("on-m3", "m3"), remoteKey("partial-m2", "m2")].sort());
+      expect(cardsSettled(client.getSnapshot().state)).toBe(false);
+      // The connection drops before the catch-up, and partial-m2 is deleted on m2 meanwhile. The next subscribe sends the
+      // cursor without m2; the host then sends m2's reset first, all its current cards, then the catch-up (lane C).
+      t.close();
+      t.open();
+      const again = lastSubscribe(t);
+      // The local cursor moves only at a caught_up, so it is still the last one received.
+      expect(again.after).toEqual({ epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m3", epoch: "r3", cardSeq: 3 }] });
+      t.emit({ type: "cards_reset", subId: again.subId, reason: "epoch_changed", epoch: "r2c", machine: { nodeId: "m2", name: "Machine m2" } });
+      t.emit({ type: "card_changed", subId: again.subId, card: card("fresh-m2", 1, "m2") });
+      t.emit({ type: "cards_caught_up", subId: again.subId, cursor: { epoch: "e1", cardSeq: 2, remotes: [{ nodeId: "m2", epoch: "r2c", cardSeq: 1 }, { nodeId: "m3", epoch: "r3", cardSeq: 3 }] } });
+      const s = client.getSnapshot().state;
+      expect(cardsSettled(s)).toBe(true);
+      // The card deleted during the disconnect does not linger; local and m3 cards are untouched.
+      expect(Object.keys(s.cards).sort()).toEqual([remoteKey("fresh-m2", "m2"), "local", remoteKey("on-m3", "m3")].sort());
+      expect(s.cardCursor?.remotes?.map((r) => r.nodeId)).toEqual(["m2", "m3"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Owner bug report 2026-12-05 (docs/lanes/goat2_fleet_scale_100.md F1): a machine the client never had cards from
@@ -174,17 +186,23 @@ describe("remote cards (R-D)", () => {
   // running card, then a catch-up naming it (the order goat2-host's pen_links integration test records). The card is in
   // the store at once and the machine settles, with no resubscribe or reload.
   it("a machine that starts work after the catch-up shows its running card at once and settles without a resubscribe", () => {
-    const { t, client, sub } = caughtUp();
-    const subscribes = t.sent.filter((f) => f.type === "subscribe_cards").length;
-    t.emit({ type: "cards_reset", subId: sub.subId, reason: "epoch_changed", epoch: "r4", machine: { nodeId: "m4", name: "Machine m4" } });
-    t.emit({ type: "card_changed", subId: sub.subId, card: { ...card("busy-m4", 1, "m4"), status: "running" } as ThreadCard });
-    const live = client.getSnapshot().state.cards[remoteKey("busy-m4", "m4")];
-    expect(live?.status).toBe("running");
-    t.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m2", epoch: "r2", cardSeq: 7 }, { nodeId: "m3", epoch: "r3", cardSeq: 3 }, { nodeId: "m4", epoch: "r4", cardSeq: 1 }] } });
-    const s = client.getSnapshot().state;
-    expect(cardsSettled(s)).toBe(true);
-    expect(Object.keys(s.cards)).toContain(remoteKey("on-m2", "m2"));
-    expect(t.sent.filter((f) => f.type === "subscribe_cards").length).toBe(subscribes);
+    vi.useFakeTimers();
+    try {
+      const { t, client, sub } = caughtUp();
+      const subscribes = t.sent.filter((f) => f.type === "subscribe_cards").length;
+      t.emit({ type: "cards_reset", subId: sub.subId, reason: "epoch_changed", epoch: "r4", machine: { nodeId: "m4", name: "Machine m4" } });
+      t.emit({ type: "card_changed", subId: sub.subId, card: { ...card("busy-m4", 1, "m4"), status: "running" } as ThreadCard });
+      vi.advanceTimersByTime(150);
+      const live = client.getSnapshot().state.cards[remoteKey("busy-m4", "m4")];
+      expect(live?.status).toBe("running");
+      t.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 1, remotes: [{ nodeId: "m2", epoch: "r2", cardSeq: 7 }, { nodeId: "m3", epoch: "r3", cardSeq: 3 }, { nodeId: "m4", epoch: "r4", cardSeq: 1 }] } });
+      const s = client.getSnapshot().state;
+      expect(cardsSettled(s)).toBe(true);
+      expect(Object.keys(s.cards)).toContain(remoteKey("on-m2", "m2"));
+      expect(t.sent.filter((f) => f.type === "subscribe_cards").length).toBe(subscribes);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

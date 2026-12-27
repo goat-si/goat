@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quote_title">引用的消息</string>
+    <string name="quote_spoken">引用的消息：%1$s</string>
+    <string name="quote_spoken_from">引用自%1$s的消息：%2$s</string>
+    <string name="quote_show_original">查看原消息</string>
+    <string name="quote_remove">取消引用</string>
+    <string name="quote_original_away">原消息未显示在这里。</string>
+    <string name="quote_author_you">我</string>
+    <string name="quote_author_assistant">助手</string>
+    <string name="quote_edit_blocked">编辑此消息前，请先从输入框取消引用。</string>
+</resources>

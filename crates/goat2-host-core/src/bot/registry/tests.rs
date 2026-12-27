@@ -233,6 +233,7 @@ async fn mid_turn_restart_with_pending_deferred_switch_applies_before_queued_fol
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -300,6 +301,7 @@ async fn mid_turn_restart_with_pending_deferred_switch_applies_before_queued_fol
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -384,6 +386,7 @@ async fn mid_turn_restart_keeps_pending_deferred_switch_for_disabled_provider_un
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -472,6 +475,7 @@ async fn mid_turn_restart_keeps_pending_deferred_switch_for_disabled_provider_un
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

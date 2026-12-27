@@ -4,6 +4,12 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 
 ## Native apps vs browser windows and dialogs
 
+When `bringToFront()` returns `active_sheet`, read the sheet identity and the
+requested window identity together. `acts_on_window_id` names the main window
+that a utility-panel action may affect. It does not prove that the action
+changed that window. Observe before acting again, especially after
+`panel_key_not_bound` or `user_busy`.
+
 - Use `screen.app({ bundleId, windowId })` or `screen.app({ name, windowId })` (snake_case `bundle_id` / `window_id` aliases are also accepted) for native desktop applications and for a browser's own native OS chrome or dialogs (such as permission prompts, native save/print sheets, or profile pickers).
 - Always call `await app.observe()` before using numeric element indices in the same cell, and nest search filters inside `query` (`await app.observe({ query: { text } })` or `await app.observe({ query: { name } })` — never pass top-level `text` or `name` to `observe()`).
 - Never bind a browser with `screen.app()` to load web pages, type into the address bar, enter Korean/CJK web text, or click page elements: background accessibility input can drop IME composition and the Return that loads an address, and GOAT refuses web content/address-bar targets with `browser_surface_required`. Use `screen.tab()` or `screen.openTab({ url })` for web pages in Chrome, Edge, Brave, Firefox, Chromium, Arc, or Safari.

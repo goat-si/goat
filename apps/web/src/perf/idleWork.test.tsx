@@ -112,6 +112,8 @@ async function streamingClient() {
   };
   const sendCard = async (card: ThreadCard) => {
     fake.frame({ type: "card_changed", subId: client.getSnapshot().state.cardsSubId, card });
+    // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 170)); });
     await act(nextFrame);
   };
   return { fake, client, threadId, stream, sendCard };
@@ -219,13 +221,14 @@ describe("while a thread streams", () => {
     expect(onUpdate.mock.calls[0]![0].thread.streaming).toEqual({ "child-answer": "mine" });
   });
 
-  it("a burst of 500 card changes in one frame wakes the card readers once", async () => {
+  it("a burst of 500 card changes in one publish window wakes the card readers once", async () => {
     const { client, fake } = await streamingClient();
     const card = Object.values(client.getSnapshot().state.cards)[0]!;
     let woken = 0;
     cleanups.push(client.subscribeCards(() => { woken += 1; }));
     for (let i = 1; i <= 500; i += 1) fake.frame({ type: "card_changed", subId: client.getSnapshot().state.cardsSubId, card: { ...card, title: "t" + i, cardSeq: (card.cardSeq ?? 0) + i } });
-    await nextFrame();
+    // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+    await new Promise((resolve) => setTimeout(resolve, 170));
     await nextFrame();
     expect(woken).toBe(1);
     expect(client.getSnapshot().state.cards[card.id]!.title).toBe("t500");

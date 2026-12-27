@@ -326,6 +326,7 @@ pub(super) async fn send_with_attachments(
     client_request_id: String,
     caller_run: Option<CallerRun>,
     model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
+    quoted_message: Option<Box<goat2_contracts::QuotedMessage>>,
     ui: Option<crate::core::actor::UiSend>,
 ) -> Executed {
     prevalidate_user_send(
@@ -389,6 +390,7 @@ pub(super) async fn send_with_attachments(
             mode: Some(mode),
             client_request_id: client_request_id.clone(),
             model_override,
+            quoted_message,
         },
         ui,
     )
@@ -472,6 +474,7 @@ pub(super) async fn execute_send_for(
         workspace_strategy,
         context_records,
         model_override,
+        quoted_message,
         ..
     } = frame
     else {
@@ -481,6 +484,13 @@ pub(super) async fn execute_send_for(
         return Err(command_error(
             Reason::NotAvailable,
             "an agent run cannot override the model of a reply",
+        )
+        .into());
+    }
+    if quoted_message.is_some() {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "an agent run cannot quote a message yet",
         )
         .into());
     }
@@ -500,6 +510,7 @@ pub(super) async fn execute_send_for(
         context_records.unwrap_or_default(),
         client_request_id,
         Some(caller_run),
+        None,
         None,
         None,
     )

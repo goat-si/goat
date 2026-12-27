@@ -127,15 +127,18 @@ NodeTest.test("goat2-release.yml runs it first in prepare, with the inputs prepa
   const prepare = yml.slice(yml.indexOf("\n  prepare:\n"), yml.indexOf("\n  desktop_mac:\n"));
   const steps = prepare.split(/\n(?=      - )/).slice(1).map((step) => step.replace(/^\s*#.*\n/gm, ""));
   NodeAssert.match(steps[0] ?? "", /uses: actions\/checkout@/);
-  NodeAssert.match(steps[0] ?? "", /sparse-checkout: scripts\/release\n/);
-  const step = steps[1] ?? "";
+  NodeAssert.match(steps[0] ?? "", /sparse-checkout:\s*\|\n\s+scripts\/release\n/);
+  const step = steps.find((candidate) => candidate.includes("release-input-preflight.sh")) ?? "";
   NodeAssert.match(step, /\n        run: bash scripts\/release\/release-input-preflight\.sh\n/);
   NodeAssert.match(step, /\n        timeout-minutes: 1\n/);
-  const validate = steps[2] ?? "";
+  const validate = steps.find((candidate) => candidate.startsWith("      - name: Validate release trigger and metadata\n")) ?? "";
   NodeAssert.match(validate, /^      - name: Validate release trigger and metadata\n/);
   const envOf = (text: string) => [...text.matchAll(/\n          ([A-Z][A-Z0-9_]+: \$\{\{ .+ \}\})(?=\n)/g)].map((match) => match[1] as string);
   NodeAssert.ok(envOf(validate).length > 8);
-  NodeAssert.deepEqual(envOf(step).filter((line) => !line.startsWith("GOAT2_RELEASES_PUBLISH: ")), envOf(validate));
+  NodeAssert.deepEqual(
+    envOf(step).filter((line) => !line.startsWith("GOAT2_RELEASES_PUBLISH: ")),
+    envOf(validate).filter((line) => !line.startsWith("EXPLICIT_PROMOTED_SHA: ")),
+  );
   NodeAssert.ok(envOf(step).includes("GOAT2_RELEASES_PUBLISH: ${{ vars.GOAT2_RELEASES_PUBLISH }}"));
   const script = NodeFS.readFileSync(SCRIPT, "utf8");
   for (const name of ["nightly_ver_re", "nightly_tag_re", "stable_ver_re"]) {

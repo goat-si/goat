@@ -13,8 +13,8 @@ func inboxMatchesSearch(_ item: InboxDecisionItem, query: String, threadLabel: S
 }
 
 enum InboxSearchCopy {
-    private static func text(_ english: String, _ korean: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? korean : english
+    private static func text(_ english: GoatL10nSourceText, _ korean: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(english, ko: korean, locale: locale)
     }
 
     static func placeholder(_ locale: Locale) -> String { text("Search requests", "요청 검색", locale) }

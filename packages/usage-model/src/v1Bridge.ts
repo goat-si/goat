@@ -67,6 +67,23 @@ export function mapProviderUsageWindowToV1(
   };
 }
 
+/** The readable windows of a reading, each id once. */
+export function mapUsageWindowsToV1(
+  reported: ReadonlyArray<ProviderUsageWindow> | undefined,
+): ServerProviderUsageWindow[] {
+  const windows: ServerProviderUsageWindow[] = [];
+  const seenIds = new Set<string>();
+  if (!Array.isArray(reported)) return windows;
+  for (const raw of reported) {
+    const mapped = mapProviderUsageWindowToV1(raw);
+    if (mapped !== null && !seenIds.has(mapped.id)) {
+      seenIds.add(mapped.id);
+      windows.push(mapped);
+    }
+  }
+  return windows;
+}
+
 export function providerUsageToV1Limits(
   entry: ServerProviderEntry,
 ): ServerProviderUsageLimits | null {
@@ -79,17 +96,7 @@ export function providerUsageToV1Limits(
   const checkedAt = validIso(usage.checkedAt) ?? validIso(entry.probe.checkedAt);
   if (checkedAt === undefined) return null;
 
-  const windows: ServerProviderUsageWindow[] = [];
-  const seenIds = new Set<string>();
-  if (Array.isArray(usage.windows)) {
-    for (const raw of usage.windows) {
-      const mapped = mapProviderUsageWindowToV1(raw);
-      if (mapped !== null && !seenIds.has(mapped.id)) {
-        seenIds.add(mapped.id);
-        windows.push(mapped);
-      }
-    }
-  }
+  const windows = mapUsageWindowsToV1(usage.windows);
 
   const statusDetail = typeof usage.statusDetail === "string" ? usage.statusDetail.trim() : "";
 

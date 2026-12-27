@@ -376,6 +376,7 @@ impl McpSurface {
                 )
             }),
             model_override: None,
+            quoted_message: None,
         };
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())

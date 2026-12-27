@@ -327,11 +327,14 @@ final class Build22NewTaskAndAttachmentsTests: XCTestCase {
         model.removeAttachment(id: "a")
         flow.store.flush()
         XCTAssertEqual(handoff.storedIDs(), ["share-open"])
-        let next = await makeFlow(PreviewGoatCoreClient(), handoff: IncomingShareAttachmentHandoff(directory: handoffs))
+        let nextHandoff = IncomingShareAttachmentHandoff(directory: handoffs)
+        let next = await makeFlow(PreviewGoatCoreClient(), handoff: nextHandoff)
         next.defaultProject = { NewTaskProjectRef(environmentId: "mac-studio", projectId: "proj-kim-wiki") }
         await next.finishAttaching(draftId: "share-open")
         XCTAssertEqual(next.store.record("share-open")?.projectId, "proj-kim-wiki")
         XCTAssertEqual(next.store.record("share-open")?.attachments, [], "a removed file stays removed")
+        // Each handoff removes files on its own queue, which the first one does not wait for.
+        await nextHandoff.settle()
         XCTAssertEqual(handoff.storedIDs(), [])
     }
 

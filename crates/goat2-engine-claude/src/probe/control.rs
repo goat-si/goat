@@ -15,6 +15,15 @@ use super::*;
 /// query never stalls the probe envelope or discards discovered capabilities.
 pub(super) const USAGE_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// Bounded grace period for draining/reaping a timed-out or failed `initialize` probe child while
+/// holding the per-home OAuth rotation lock. Long enough for an in-flight OAuth refresh to persist,
+/// short enough that a hung child cannot leak FDs/processes or wedge the rotation lock forever.
+pub(super) const CONTROL_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Upper bound on reaping the child after `SIGKILL` in `ProbeChildGuard::cleanup` so even an
+/// uninterruptible child cannot hold the per-home rotation lock indefinitely.
+const CONTROL_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub(super) enum UsageProbeError {
     TimedOut,
     Failed,
@@ -369,13 +378,18 @@ async fn run_initialize(
         }
         InitPhase::Failed | InitPhase::TimedOut => {
             drop(stdin);
-            // EOF asks the CLI to finish. Keep draining even after a timeout so an in-flight
-            // OAuth refresh can persist before the next probe starts.
+            // EOF asks the CLI to finish. Keep draining for a bounded grace window so an in-flight
+            // OAuth refresh can persist before the next probe starts, then forcibly kill and drop
+            // the rotation lock if the child stays hung.
             tokio::spawn(async move {
                 let _permit = permit;
-                let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
-                let _ = guard.child.wait().await;
-                guard.cleanup().await;
+                let _ = tokio::time::timeout(CONTROL_DRAIN_TIMEOUT, async {
+                    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+                    let _ = guard.child.wait().await;
+                })
+                .await;
+                drop(reader);
+                let _ = tokio::time::timeout(CONTROL_CLEANUP_TIMEOUT, guard.cleanup()).await;
             });
             InitProbeOutcome {
                 init: None,

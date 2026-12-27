@@ -195,7 +195,7 @@ extension LiveGoatCoreClient {
 
     func writePromptSuggestions(_ enabled: Bool, environmentID: String) async throws -> Bool {
         guard frames.botSettings.snapshot(for: environmentID).canWriteSettings(connected: true) else {
-            throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change settings on this computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("This phone does not have permission to change settings on this computer."))
         }
         let raw = try await performCanonicalRPC(
             environmentID: environmentID, method: "update_settings",

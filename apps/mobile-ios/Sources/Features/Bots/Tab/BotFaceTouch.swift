@@ -88,7 +88,8 @@ struct BotFaceTypingWatch: View {
                 viewModel.face.cues.send(.look(x: along * 0.7, y: -1, milliseconds: 1600))
             }
             #if os(iOS)
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                guard WorkspaceKeyboardState.isKeyboard(shownBy: note) else { return }
                 viewModel.face.cues.send(.look(x: 0, y: -1, milliseconds: 1000))
             }
             #endif

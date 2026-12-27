@@ -1,6 +1,7 @@
 //! Sending a tab call over the relay and unwrapping its outcome, including the bounded `listTabs` retry.
 
 use super::*;
+use goat2_contracts::screen_relay::{ScreenTabDiagnosticRule, ScreenTabRefusalDiagnostic};
 
 pub(super) struct OkReply {
     pub(super) tab_ref: Option<ScreenTabRef>,
@@ -16,6 +17,29 @@ pub(super) async fn send_and_unwrap(
     effecting: bool,
 ) -> Result<OkReply, (Value, bool)> {
     send_and_unwrap_with_upload_roots(port, thread, request, deadline, effecting, &[]).await
+}
+
+/// What an agent may do about a refused screenshot. None of these shows what was hidden.
+fn diagnostic_step(diagnostic: ScreenTabRefusalDiagnostic) -> Option<&'static str> {
+    use ScreenTabDiagnosticRule as Rule;
+    Some(match diagnostic.rule {
+        Rule::MaskMoved | Rule::PageChanged => {
+            "The page changed while its picture was checked for secrets. Wait until it settles, for example with tab.waitFor(), then try screenshot() again, or use tab.read()."
+        }
+        Rule::ChangeBesideHidden => {
+            "The page keeps changing while a part of it stays hidden (error.detail.diagnostic says what kind). Wait until it settles or go to a view without that part, then try screenshot() again, or use tab.read()."
+        }
+        Rule::FrameTransform => {
+            "A turned or skewed frame holds something that must stay hidden, so its place in the picture is not known. Use tab.read() for this page."
+        }
+        Rule::PageUnreadable | Rule::ImageMasking => {
+            "The page could not be checked for secrets in time. Wait until it has loaded and try screenshot() once more; if it is refused again, use tab.read()."
+        }
+        Rule::SecretFillFence => {
+            "A secret was filled on this page, so no picture is taken of it until the tab goes to another page. Finish the form, or check tab.status()."
+        }
+        Rule::FrameNavigated | Rule::NoControlSession => return None,
+    })
 }
 
 pub(super) fn unwrap_tab_outcome(
@@ -47,7 +71,9 @@ pub(super) fn unwrap_tab_outcome(
                 false,
             )
         }),
-        ScreenTabOutcome::Refused { reason, .. } => {
+        ScreenTabOutcome::Refused {
+            reason, diagnostic, ..
+        } => {
             let reason = serde_json::to_value(&reason)
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned))
@@ -67,8 +93,12 @@ pub(super) fn unwrap_tab_outcome(
                 }});
                 return Err((body, true));
             }
-            let message =
-                format!("The desktop refused the tab request ({reason}); nothing was sent.");
+            let message = match reason.as_str() {
+                "no_open_dialog" => {
+                    "No JavaScript dialog is open on this tab; nothing was sent.".to_owned()
+                }
+                _ => format!("The desktop refused the tab request ({reason}); nothing was sent."),
+            };
             if reason == "chrome_access_refused" {
                 return Err((
                     json!({"error": {"code": reason, "message": message,
@@ -77,11 +107,19 @@ pub(super) fn unwrap_tab_outcome(
                     false,
                 ));
             }
-            let body = if reason == "transient_frame_navigation" {
-                refused_retryable(&reason, &message, refusal_step(&reason), 300)
+            let step = diagnostic
+                .filter(|_| reason == "redaction_refused")
+                .and_then(diagnostic_step)
+                .unwrap_or_else(|| refusal_step(&reason));
+            let mut body = if reason == "transient_frame_navigation" {
+                refused_retryable(&reason, &message, step, 300)
             } else {
-                refused(&reason, &message, refusal_step(&reason))
+                refused(&reason, &message, step)
             };
+            if let Some(diagnostic) = diagnostic {
+                // The cell's error keeps detail, and drops keys it does not know.
+                body["error"]["detail"] = json!({"diagnostic": diagnostic});
+            }
             Err((body, false))
         }
         ScreenTabOutcome::Ok {
@@ -99,6 +137,23 @@ pub(super) fn unwrap_tab_outcome(
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned));
             match reason_str.as_deref() {
+                // The browser closed the new tab, so nothing is left that later steps could act on by mistake: the
+                // cell goes on, for example to wait for a development server. A request may still have been sent.
+                Some(code @ ("navigation_failed" | "navigation_blocked")) => {
+                    let message = match code {
+                        "navigation_blocked" => {
+                            "GOAT's browser rules stopped the page from loading, so the browser closed the new tab."
+                        }
+                        _ => "The page did not load, so the browser closed the new tab.",
+                    };
+                    let body = json!({"error": {
+                        "code": code,
+                        "message": message,
+                        "nextStep": refusal_step(code),
+                        "effectStarted": true,
+                    }});
+                    Err((body, false))
+                }
                 Some("evaluation_failed") => Err((
                     possibly_landed(
                         "evaluation_failed",

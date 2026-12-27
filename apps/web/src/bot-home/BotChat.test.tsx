@@ -566,11 +566,19 @@ describe("Bot-Perf-UX-2: an unrelated card never re-renders the bot chat or its 
     commits.chat = 0;
     commits.face = 0;
     for (let i = 2; i <= 6; i++) {
-      await act(async () => { emitCard({ ...other, status: i % 2 === 0 ? "running" : "idle", updatedAt: `2026-11-30T00:00:0${i}Z`, cardSeq: i + 2 }); });
+      await act(async () => {
+        emitCard({ ...other, status: i % 2 === 0 ? "running" : "idle", updatedAt: `2026-11-30T00:00:0${i}Z`, cardSeq: i + 2 });
+        // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+        await new Promise((resolve) => setTimeout(resolve, 170));
+      });
     }
     expect(commits).toEqual({ chat: 0, face: 0 });
     // The bot's own worker starting still reaches both (the face shows the work).
-    await act(async () => { emitCard({ ...worker, status: "running", updatedAt: "2026-11-30T00:00:09Z", cardSeq: 20 }); });
+    await act(async () => {
+      emitCard({ ...worker, status: "running", updatedAt: "2026-11-30T00:00:09Z", cardSeq: 20 });
+      // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+      await new Promise((resolve) => setTimeout(resolve, 170));
+    });
     expect(commits.chat).toBeGreaterThan(0);
     expect(commits.face).toBeGreaterThan(0);
   });

@@ -157,6 +157,66 @@ fn origin_binding_enforced_when_present() {
 }
 
 #[test]
+fn originless_request_does_not_burn_origin_bound_ticket() {
+    let store = WsTicketStore::new(Duration::from_secs(30), 16).unwrap();
+    let t0 = Instant::now();
+    let minted = store
+        .mint_at(WsTicketPrincipal::ui().with_origin("goat2://app"), t0)
+        .unwrap();
+
+    // Missing Origin header fails without consuming the bound one-time ticket.
+    assert_eq!(
+        store
+            .consume_for_origin_at(&minted.ticket, None, t0)
+            .unwrap_err(),
+        WsTicketError::OriginMismatch
+    );
+    assert_eq!(store.pending_count_at(t0), 1);
+
+    // Subsequent legitimate request with the bound origin succeeds once, then replay fails.
+    assert!(
+        store
+            .consume_for_origin_at(&minted.ticket, Some("goat2://app"), t0)
+            .is_ok()
+    );
+    assert_eq!(
+        store
+            .consume_for_origin_at(&minted.ticket, Some("goat2://app"), t0)
+            .unwrap_err(),
+        WsTicketError::InvalidOrConsumed
+    );
+
+    // Expired ticket presented without Origin is still evicted and reports Expired.
+    let expiring = store
+        .mint_at(WsTicketPrincipal::ui().with_origin("goat2://app"), t0)
+        .unwrap();
+    assert_eq!(
+        store
+            .consume_for_origin_at(&expiring.ticket, None, t0 + Duration::from_secs(31))
+            .unwrap_err(),
+        WsTicketError::Expired
+    );
+    assert_eq!(store.pending_count_at(t0), 0);
+
+    // Malformed explicit Origin (e.g., "null") still burns the ticket (anti-probing oracle).
+    let malformed = store
+        .mint_at(WsTicketPrincipal::ui().with_origin("goat2://app"), t0)
+        .unwrap();
+    assert_eq!(
+        store
+            .consume_for_origin_at(&malformed.ticket, Some("null"), t0)
+            .unwrap_err(),
+        WsTicketError::OriginMismatch
+    );
+    assert_eq!(
+        store
+            .consume_for_origin_at(&malformed.ticket, Some("goat2://app"), t0)
+            .unwrap_err(),
+        WsTicketError::InvalidOrConsumed
+    );
+}
+
+#[test]
 fn concurrent_consume_admits_exactly_one_thread() {
     let store = WsTicketStore::default();
     let minted = store.mint(WsTicketPrincipal::ui()).unwrap();

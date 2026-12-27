@@ -345,22 +345,20 @@ pub(super) fn wait_bounded(
     }
 }
 
-/// A 0600 temp file a tool writes into; removed when dropped.
+/// A 0600 temp file a tool writes into; removed when dropped. Agents behind the Vault fence do not see it.
 #[cfg(target_os = "macos")]
 struct CaptureFile {
     path: std::path::PathBuf,
     file: std::fs::File,
+    _folder: goat2_engine_api::vault_fence::HostFolder,
 }
 
 #[cfg(target_os = "macos")]
 impl CaptureFile {
     fn new(kind: &str) -> Option<Self> {
         use std::os::unix::fs::OpenOptionsExt;
-        let path = std::env::temp_dir().join(format!(
-            "goat2-cua-{}-{}.{kind}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
+        let folder = goat2_engine_api::vault_fence::HostFolder::new("goat2-cua-").ok()?;
+        let path = folder.path().join(format!("answer.{kind}"));
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -369,18 +367,15 @@ impl CaptureFile {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
             .ok()?;
-        Some(Self { path, file })
+        Some(Self {
+            path,
+            file,
+            _folder: folder,
+        })
     }
 
     fn read(&self) -> Option<Vec<u8>> {
         std::fs::read(&self.path).ok()
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for CaptureFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 

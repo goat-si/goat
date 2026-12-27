@@ -175,7 +175,9 @@ fn every_setting_that_names_a_home_is_a_choice() {
         let variables = json!({
             "HOME": "/homes/a", "XDG_CONFIG_HOME": "/homes/b", "XDG_DATA_DIRS": "/homes/c:/homes/d",
             "MUSE_HOME": "/homes/e", "PI_CODING_AGENT_DIR": "~/pi", "XDG_CURRENT_DESKTOP": "/homes/none",
-            "OTHER": "/homes/none",
+            "OTHER": "/homes/none", "OMO_CODING_AGENT_DIR": "~/omo", "SENPI_CODING_AGENT_DIR": "~/engine",
+            "OMO_CODING_AGENT_SESSION_DIR": "~/omo-sessions",
+            "SENPI_CODING_AGENT_SESSION_DIR": "/homes/engine-sessions",
         });
         let names: Vec<&str> = variables
             .as_object()
@@ -203,6 +205,16 @@ fn every_setting_that_names_a_home_is_a_choice() {
             ("/homes/d".into(), "XDG_DATA_DIRS"),
             ("/homes/e".into(), "MUSE_HOME"),
             (person.home.join("pi"), "PI_CODING_AGENT_DIR"),
+            (person.home.join("omo"), "OMO_CODING_AGENT_DIR"),
+            (person.home.join("engine"), "SENPI_CODING_AGENT_DIR"),
+            (
+                person.home.join("omo-sessions"),
+                "OMO_CODING_AGENT_SESSION_DIR",
+            ),
+            (
+                "/homes/engine-sessions".into(),
+                "SENPI_CODING_AGENT_SESSION_DIR",
+            ),
             ("/homes/f".into(), "homePath"),
             (person.home.join("muse-2"), "private home folder"),
         ] {
@@ -648,6 +660,39 @@ fn no_secret_leaves_with_the_choices_or_the_reasons() {
                 .collect();
             let all = format!("{chosen:?}\n{texts:?}");
             assert!(!all.contains("canary"), "{all}");
+        },
+    );
+}
+
+/// Claude runs without the fence and its home is closed to agents. The scripts that its settings name are elsewhere.
+#[test]
+fn a_script_of_claudes_settings_is_kept_also_while_it_is_missing() {
+    in_own_home(
+        "a_script_of_claudes_settings_is_kept_also_while_it_is_missing",
+        |person| {
+            let settings = json!({"hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": "~/bin/there.sh"},
+                {"type": "command", "command": "~/bin/missing.sh"},
+            ]}]}});
+            write(
+                &person.home.join(".claude/settings.json"),
+                &settings.to_string(),
+            );
+            let there = write(&person.home.join("bin/there.sh"), "");
+            person.accounts(
+                json!([account(
+                    "claudeAgent",
+                    "claudeAgent",
+                    json!({"homePath": "~/.claude"}),
+                    &[]
+                )]),
+                json!({}),
+            );
+            let chosen = person.chosen();
+            for script in [there, person.home.join("bin/missing.sh")] {
+                assert_eq!(sources(&chosen.settings, &script).len(), 1, "{script:?}");
+                assert!(sources(&chosen.homes, &script).is_empty(), "{script:?}");
+            }
         },
     );
 }

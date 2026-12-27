@@ -93,6 +93,7 @@ fn send(id: &ThreadId, key: &str) -> ClientFrame {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 
@@ -640,6 +641,7 @@ fn send_text(id: &ThreadId, key: &str, text: &str) -> ClientFrame {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 

@@ -225,6 +225,9 @@ export function AppEventTriggerForm({
                   : item.unavailableReason ?? labels.unavailableConnection}
               </option>
             ))}
+            {value.connection && !connections.some((item) => item.connectionId === value.connection?.connectionId)
+              ? <option value={value.connection.connectionId} disabled>{value.connection.label} — {labels.unavailableConnection}</option>
+              : null}
           </select>
           {value.connection ? <StatusPill label={appEventTransportLabel(value.connection, locale)} tone="muted" /> : null}
         </div>

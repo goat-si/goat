@@ -227,12 +227,12 @@ public protocol CloudRunClient: Sendable {
 }
 
 public enum CloudRunCopy {
-    public static let couldNotOpenLink = "Could not open link"
-    public static let couldNotOpenLinkBody = "Try opening the task from your browser."
-    public static let stoppedBeforeSend = "Stopped before it was sent."
-    public static let couldNotStart = "The cloud run could not start."
-    public static let unknownOutcome = "Cloud submission outcome is unknown. Open the task before continuing."
-    public static let cloudAgent = "Cloud agent"
+    public static var couldNotOpenLink: String { GoatL10n.sourceText("Could not open link") }
+    public static var couldNotOpenLinkBody: String { GoatL10n.sourceText("Try opening the task from your browser.") }
+    public static var stoppedBeforeSend: String { GoatL10n.sourceText("Stopped before it was sent.") }
+    public static var couldNotStart: String { GoatL10n.sourceText("The cloud run could not start.") }
+    public static var unknownOutcome: String { GoatL10n.sourceText("Cloud submission outcome is unknown. Open the task before continuing.") }
+    public static var cloudAgent: String { GoatL10n.sourceText("Cloud agent") }
 }
 
 // RN: packages/client-runtime/src/state/cloudTask.ts:112-116
@@ -288,13 +288,13 @@ public func cloudRunTitleLine(_ card: CloudRunCard) -> String {
 public func cloudRunActions(_ card: CloudRunCard) -> [CloudRunAction] {
     var actions: [CloudRunAction] = []
     if card.canRetry {
-        actions.append(CloudRunAction(kind: .retry, label: "Retry"))
+        actions.append(CloudRunAction(kind: .retry, label: GoatL10n.sourceText("Retry")))
     }
     if let prUrl = card.prUrl {
-        actions.append(CloudRunAction(kind: .pullRequest, label: "Open pull request", url: prUrl))
+        actions.append(CloudRunAction(kind: .pullRequest, label: GoatL10n.sourceText("Open pull request"), url: prUrl))
     }
     if let taskUrl = card.taskUrl {
-        actions.append(CloudRunAction(kind: .task, label: "Open in \(card.provider)", url: taskUrl))
+        actions.append(CloudRunAction(kind: .task, label: GoatL10n.sourceText("Open in \(card.provider)"), url: taskUrl))
     }
     return actions
 }
@@ -362,7 +362,7 @@ private func presentRegisteredCloudTask(_ input: CloudRunProjectionInput) -> Clo
     }
     let stage = CloudRunStage(
         id: .run,
-        label: "Run in the cloud",
+        label: GoatL10n.sourceText("Run in the cloud"),
         status: registeredStageStatus(phase),
         detail: phase == .running ? trimmedNonEmpty(task.progress) : nil
     )
@@ -396,21 +396,21 @@ private func cloudRunPhase(task: CloudProviderTask?, run: CloudRunRecord, runEnd
 
 private func cloudRunHeadline(provider: String, phase: CloudRunPhase) -> String {
     switch phase {
-    case .running: provider + " is working"
-    case .succeeded: provider + " finished"
-    case .failed: provider + " stopped with an error"
-    case .cancelled: provider + " run cancelled"
-    case .unknown: provider + " status unknown"
+    case .running: GoatL10n.sourceText("\(provider) is working")
+    case .succeeded: GoatL10n.sourceText("\(provider) finished")
+    case .failed: GoatL10n.sourceText("\(provider) stopped with an error")
+    case .cancelled: GoatL10n.sourceText("\(provider) run cancelled")
+    case .unknown: GoatL10n.sourceText("\(provider) status unknown")
     }
 }
 
 private func resultStageLabel(phase: CloudRunPhase, task: CloudProviderTask?) -> String {
     switch phase {
-    case .succeeded: task?.prUrl != nil ? "Pull request ready" : "Finished"
-    case .failed: "Stopped with an error"
-    case .cancelled: "Cancelled"
-    case .unknown: "Outcome unknown"
-    case .running: "Return result"
+    case .succeeded: task?.prUrl != nil ? GoatL10n.sourceText("Pull request ready") : GoatL10n.sourceText("Finished")
+    case .failed: GoatL10n.sourceText("Stopped with an error")
+    case .cancelled: GoatL10n.sourceText("Cancelled")
+    case .unknown: GoatL10n.sourceText("Outcome unknown")
+    case .running: GoatL10n.sourceText("Return result")
     }
 }
 
@@ -478,11 +478,11 @@ private func cloudRunStages(
     case .failed, .unknown: .failed
     }
     return [
-        CloudRunStage(id: .prepare, label: "Prepare launch", status: prepareStatus),
-        CloudRunStage(id: .submit, label: "Submit to " + provider, status: submitStatus),
+        CloudRunStage(id: .prepare, label: GoatL10n.sourceText("Prepare launch"), status: prepareStatus),
+        CloudRunStage(id: .submit, label: GoatL10n.sourceText("Submit to \(provider)"), status: submitStatus),
         CloudRunStage(
             id: .run,
-            label: "Run in the cloud",
+            label: GoatL10n.sourceText("Run in the cloud"),
             status: runStatus,
             detail: phase == .running ? trimmedNonEmpty(task?.progress) : nil
         ),

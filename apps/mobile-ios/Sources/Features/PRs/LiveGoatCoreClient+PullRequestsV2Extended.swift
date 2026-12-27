@@ -81,7 +81,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
                 ?? Int(LiveGoatCoreClientProjections.uint64Value(row["attempt"]) ?? 1)
             return PullRequestWorkflowRunItem(
                 id: id,
-                name: (row["name"] as? String) ?? "Workflow #\(runNumber)",
+                name: (row["name"] as? String) ?? GoatL10n.sourceText("Workflow #\(runNumber)"),
                 runNumber: runNumber,
                 attempt: max(1, attempt),
                 status: (row["status"] as? String) ?? "unknown",
@@ -98,7 +98,7 @@ extension LiveGoatCoreClient: PullRequestExtendedOperationsProviding {
             guard let id = LiveGoatCoreClientProjections.uint64Value(row["id"]), id > 0 else { return nil }
             return PullRequestWorkflowJobItem(
                 id: id,
-                name: (row["name"] as? String) ?? "Job \(id)",
+                name: (row["name"] as? String) ?? GoatL10n.sourceText("Job \(id)"),
                 status: (row["status"] as? String) ?? "unknown",
                 conclusion: (row["conclusion"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 startedAt: (row["startedAt"] as? String).flatMap { $0.isEmpty ? nil : $0 },

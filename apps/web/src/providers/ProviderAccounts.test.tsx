@@ -2,6 +2,7 @@
 // Settings > Providers with several accounts: the cards' one-click actions, signing one account out, and adding one.
 import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { accountsTestHost, buttonNamed, click, type } from "./__tests__/accountsTestHost.tsx";
 import { useProviderEntries } from "./context.tsx";
 import type { Selection } from "./defaultSelection.ts";
@@ -29,6 +30,21 @@ const dialog = () => { const d = $('[role="dialog"], [role="alertdialog"]'); if 
 const submit = async () => { await act(async () => { dialog().querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); }); };
 
 describe("account cards", () => {
+  it("lists an Antigravity account's Gemini windows only", () => {
+    const window = (id: string, label: string, usedPercent: number) => ({ id, kind: "weekly" as const, label, usedPercent });
+    const accounts = demoProviderEntries("2026-12-22T00:00:00.000Z").filter((e) => e.driver === "codex").map((e, i) => {
+      const instanceId = i === 0 ? "antigravity" : "antigravity-" + (i + 1);
+      return { ...e, instanceId, driver: "antigravity", usage: { providerInstanceId: instanceId, checkedAt: "2026-12-22T23:59:00.000Z",
+        windows: [window("gemini-weekly", "Gemini Models · Weekly", 14), window("3p-weekly", "Claude and GPT models · Weekly", 96)] } };
+    });
+    host.unmount();
+    host = accountsTestHost(accounts);
+    host.render(<Page id="antigravity" />);
+    expect(card("antigravity").textContent).toContain("Gemini Models · Weekly");
+    expect(card("antigravity").textContent).toContain("86% left");
+    expect(document.body.textContent).not.toContain("Claude and GPT");
+  });
+
   it("lists a provider's accounts only when it has more than one", () => {
     host.render(<Page id="codex" />);
     expect(cardIds()).toEqual(["codex", "codex-2"]);

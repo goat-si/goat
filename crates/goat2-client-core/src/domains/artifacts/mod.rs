@@ -8,6 +8,7 @@ mod cache_rows;
 mod export_and_validate;
 mod persistent;
 mod projection;
+mod reply_cards;
 mod store;
 mod types;
 mod wire;
@@ -33,6 +34,9 @@ pub use persistent::{
 pub use projection::{
     artifact_language, artifact_line_numbers, group_artifacts, has_pinned_version, pin_toggle,
     project_turn_artifact, sandbox_document, select_version, viewer_for,
+};
+pub use reply_cards::{
+    MAX_LINKED_ARTIFACT_CARDS, ReplyArtifactCard, ReplyArtifactEntry, place_reply_artifacts,
 };
 pub use store::{ArtifactStore, EnvironmentCacheStats};
 pub use types::{

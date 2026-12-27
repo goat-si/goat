@@ -71,6 +71,7 @@ public struct ThreadDetailView: View {
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
                 .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader(host: SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef)))
                 .environment(\.sentAttachmentHostOffline, SentAttachmentAccess.isOffline(viewModel.client, for: sentAttachmentThreadRef))
+                .environment(\.sentAttachmentConnection, viewModel.opening.liveSocketID)
                 .environment(\.threadFeedAttachmentURL, viewModel.threadFeedAttachmentURLResolver())
                 .environment(\.threadFeedAttachmentURLLoader, viewModel.makeThreadFeedAttachmentURLLoader())
                 .environment(\.threadFeedAttachmentURLInvalidator, viewModel.makeThreadFeedAttachmentURLInvalidator())
@@ -122,7 +123,6 @@ public struct ThreadDetailView: View {
             }
             // Pending approvals, questions, secret requests, human handoffs, usage-limit recovery, and queue/revert strips.
             ThreadTurnNoticesView(viewModel: viewModel)
-            ThreadRunStopBannerView(viewModel: viewModel)
             ThreadRewoundBranchBannerView(viewModel: viewModel)
             ThreadHeldTurnStopBannerView(viewModel: viewModel)
             ThreadQueueStripView(viewModel: viewModel)
@@ -135,7 +135,9 @@ public struct ThreadDetailView: View {
                 ThreadTasksProgressBannerView(snapshot: tasks)
             }
         } composer: {
-            // The goal, the agents and the background work in one line, outside the cards' scroll so it never scrolls away.
+            // Force stop and the one status pill (computer use with Emergency Stop, goal, agents, background work, tabs, devices)
+            // sit outside the cards' capped scroll, so no card or keyboard can push a stop out of view.
+            ThreadRunStopBannerView(viewModel: viewModel)
             ThreadStatusLineMount(
                 viewModel: viewModel, floating: floating, thread: floatingThread, isDraft: chrome.snapshot.isDraft,
                 destinations: resolvedDestinations
@@ -206,13 +208,13 @@ public struct ThreadDetailView: View {
         .modifier(ThreadMcpAppAlertHost())
         #endif
         .alert(
-            "Could not stop background work",
+            GoatL10n.sourceText("Could not stop background work", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
             isPresented: Binding(
                 get: { floating.backgroundStopFailure != nil },
                 set: { if !$0 { floating.backgroundStopFailure = nil } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {}
         } message: {
             Text(floating.backgroundStopFailure ?? "")
         }
@@ -222,7 +224,7 @@ public struct ThreadDetailView: View {
             isPresented: Binding(get: { chrome.alert != nil }, set: { if !$0 { chrome.alert = nil } }),
             presenting: chrome.alert
         ) { _ in
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {}
         } message: { alert in
             Text(alert.message)
         }
@@ -261,6 +263,8 @@ public struct ThreadDetailView: View {
             }
         }
         .modifier(ThreadDetailLiveStateModifier(viewModel: viewModel))
+        .modifier(AIDataConsentPrompt(scope: viewModel.aiDataFeedScope))
+        .problemReports()
         .stopsReadingAloud(leaving: viewModel.threadID)
         .sheet(isPresented: $worktreeSetup.isSheetPresented) {
             if let snapshot = worktreeSetup.heldSnapshot {
@@ -289,6 +293,7 @@ public struct ThreadDetailView: View {
             )
         )
         .modifier(ThreadHistoryJumpModifier(viewModel: viewModel, chrome: chrome, scrolledMessageID: $scrolledMessageID, findBarHeight: findBarHeight))
+        .modifier(ThreadQuoteRevealModifier(viewModel: viewModel, scrolledMessageID: $scrolledMessageID))
         .sheet(isPresented: historySearchPresented) {
             if let history = historySearchViewModel {
                 HistorySearchSheetView(
@@ -360,18 +365,13 @@ public struct ThreadDetailView: View {
     }
 
     private var floatingState: FloatingControlState {
-        let entries = resolvedDestinations.floating
-        var input = ThreadFloatingControlInput()
-        input.isDraft = chrome.snapshot.isDraft
+        var input = ThreadFloatingControlInput(floating: floating, entries: resolvedDestinations.floating, isDraft: chrome.snapshot.isDraft)
         // RN `contentPresentationKind === "ready"` means the thread detail loaded, with or without messages
         // (threadContentPresentation.ts:22-25); the background status uses the same rule.
         input.isReady = ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState)
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
-        input.devicePreviewCount = floating.devicePreviewCount
-        input.browserTabCount = floating.browserTabCount
-        input.canOpenDevicePreview = entries.openDevicePreview != nil
-        input.canOpenBrowserPreview = entries.openBrowserPreview != nil
-        return ThreadFloatingControlLogic.state(input)
+        // The tabs and devices are on the status line above the composer, so the band keeps only scroll-to-end.
+        return ThreadFloatingControlLogic.bandState(input)
     }
 
     /// RN dismisses the keyboard before each segment opens its screen (`ThreadDetailScreen.tsx:330-361,1652-1664`).
@@ -492,8 +492,8 @@ public struct ThreadDetailView: View {
                 resolvedDestinations.openThread?(ref.threadId, ref.environmentId)
             case .ambiguous:
                 chrome.alert = ThreadChromeAlert(
-                    title: "Thread unavailable",
-                    message: "More than one machine has a thread with this id."
+                    title: GoatL10n.sourceText("Thread unavailable"),
+                    message: GoatL10n.sourceText("More than one machine has a thread with this id.")
                 )
             }
         } else {
@@ -628,11 +628,12 @@ public struct ThreadDetailView: View {
         let snapshot = chrome.snapshot
         let layout = headerLayout
         let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
+        let usableWidth = windowMetrics?.usableWidth ?? ThreadWindowMetrics.launchUsableWidth
         #if os(iOS)
         if #available(iOS 26.0, *), usesCompactHeader {
             ToolbarItem(placement: .topBarLeading) {
                 ThreadCompactTitle(title: navigationTitle, subtitle: navigationSubtitle,
-                    width: ThreadHeaderLayout.titleWidth(usableWidth: windowMetrics?.usableWidth ?? 390, actions: items.count))
+                    width: ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count))
             }
             .sharedBackgroundVisibility(.hidden)
         }
@@ -650,6 +651,7 @@ public struct ThreadDetailView: View {
             tint: palette.foreground.color,
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             usesSplitView: layout.usesSplitView,
+            usableWidth: usableWidth,
             onAction: { action in
                 chrome.perform(
                     action,

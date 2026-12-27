@@ -253,17 +253,20 @@ const POPOVER_CLASS =
 
 export function QuotaTelemetryCapsule({
   windows,
+  shown = null,
   accountLabel = null,
   now = Date.now(),
 }: {
   readonly windows: readonly QuotaWindowMetric[];
+  /** The window the capsule names; the tightest one when not given. */
+  readonly shown?: QuotaWindowMetric | null;
   readonly accountLabel?: string | null;
   readonly now?: number;
 }) {
   const gt = useGT();
   const t = useWebT();
   const locale = useWebLocale();
-  const tightest = pickTightestQuotaWindow(windows);
+  const tightest = shown ?? pickTightestQuotaWindow(windows);
   if (tightest === null) return null;
   const tightestPct = clampPercent(tightest.remaining);
   const tone = quotaTone(tightestPct);
@@ -402,12 +405,14 @@ export function MachineLoadCapsule({
 /** Single 1-line section combining Quota (left) and Machine Load (right) capsules for the 280px details card. */
 export function ThreadDetailsTelemetryStrip({
   quotaWindows,
+  quotaSummary = null,
   quotaAccountLabel = null,
   machineNodeId,
   showMachineLoad,
   now,
 }: {
   readonly quotaWindows: readonly QuotaWindowMetric[];
+  readonly quotaSummary?: QuotaWindowMetric | null;
   readonly quotaAccountLabel?: string | null;
   readonly machineNodeId: string | null;
   readonly showMachineLoad: boolean;
@@ -429,7 +434,7 @@ export function ThreadDetailsTelemetryStrip({
     <ThreadDetailsSection headingId="thread-details-telemetry-heading" title={title} showHeading={false}>
       <TooltipProvider delay={0} closeDelay={0} timeout={300}>
         <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1 text-xs" data-thread-details-telemetry="">
-          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} accountLabel={quotaAccountLabel} {...(now !== undefined ? { now } : {})} /> : <span />}
+          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} shown={quotaSummary} accountLabel={quotaAccountLabel} {...(now !== undefined ? { now } : {})} /> : <span />}
           {hasHost ? <MachineLoadCapsule nodeId={machineNodeId} metrics={metrics} /> : null}
         </div>
       </TooltipProvider>

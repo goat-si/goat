@@ -4,6 +4,46 @@
 
 use std::time::Instant;
 
+/// Reasons a lease check names when no leader of the Hub confirms this machine. The text a person
+/// reads is chosen by them, so both sides share the words.
+pub const HUB_NO_LEADER: &str = "no Hub leader with a fresh quorum";
+pub const HUB_NO_ANSWER: &str = "the Hub leader did not confirm the lease in time";
+
+/// Why this machine's bots take no message now, for a person. A client can tell the causes apart by
+/// their words (moving, unavailable, locked), so each text says only its own.
+pub const HUB_MOVING: &str =
+    "The Hub is moving to another computer. Try again when the transfer ends.";
+pub const HUB_AWAY: &str = "The Hub is unavailable: it did not confirm that this computer may answer. Keep your computers online and retry.";
+pub const HUB_LOCKED: &str = "The Hub is locked on this computer: its bots stay frozen until it finishes joining. Keep your computers online and retry.";
+pub const HUB_REFUSED: &str =
+    "The Hub could not accept this message. Check the connection and retry.";
+
+/// What this machine sees of its Hub when a message is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubNow {
+    /// The record does not run here, or it has no leader with a quorum.
+    Away,
+    /// The bots here are closed until this machine joined.
+    Locked,
+    /// A move is prepared or not installed yet.
+    Moving,
+    Ready,
+}
+
+impl HubNow {
+    /// The text for a person. A ready Hub can still have refused: `why` knows a leader that did not
+    /// answer in time.
+    pub fn refusal(self, why: &str) -> &'static str {
+        match self {
+            Self::Away => HUB_AWAY,
+            Self::Locked => HUB_LOCKED,
+            Self::Moving => HUB_MOVING,
+            Self::Ready if why.contains(HUB_NO_LEADER) || why.contains(HUB_NO_ANSWER) => HUB_AWAY,
+            Self::Ready => HUB_REFUSED,
+        }
+    }
+}
+
 /// How long a confirmed fence may be used: until either clock passes its deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BrainPermit {
@@ -124,4 +164,40 @@ pub fn deadline_refusal() -> crate::api::SurfaceResult {
         BrainRefusal::Expired.to_string(),
         false,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Clients that do not receive the refusal's reason tell the causes apart by these words.
+    #[test]
+    fn each_cause_has_its_own_words() {
+        let no_answer = BrainRefusal::Unconfirmed(HUB_NO_ANSWER.into()).to_string();
+        for (text, own) in [
+            (HubNow::Locked.refusal(""), ["locked", "frozen"]),
+            (HubNow::Moving.refusal(""), ["moving", "transfer"]),
+            (HubNow::Away.refusal(""), ["unavailable", "did not confirm"]),
+            (
+                HubNow::Ready.refusal(&no_answer),
+                ["unavailable", "did not confirm"],
+            ),
+        ] {
+            assert!(text.contains("Hub"), "{text}");
+            for word in [
+                "locked",
+                "frozen",
+                "moving",
+                "transfer",
+                "unavailable",
+                "did not confirm",
+            ] {
+                assert_eq!(text.contains(word), own.contains(&word), "{word}: {text}");
+            }
+        }
+        assert_eq!(
+            HubNow::Ready.refusal("Hub writes still active"),
+            HUB_REFUSED
+        );
+    }
 }

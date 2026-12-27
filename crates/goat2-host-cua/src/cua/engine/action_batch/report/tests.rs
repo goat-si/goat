@@ -189,3 +189,21 @@ fn a_verdict_is_the_steps_own_effect() {
     assert_eq!(reply.value["result"], json!({"stepIndex": 4}));
     assert!(!format!("{outcomes:?}").contains("hunter2"));
 }
+
+#[test]
+fn a_ran_step_keeps_goat7_metadata_flat_in_the_step_result() {
+    let reply = ran_step(
+        "click",
+        json!({
+            "effect": "confirmed",
+            "active_sheet": {"pid": 50, "window_id": 99, "parent_window_id": 7},
+            "attached_sheet": {"pid": 50, "window_id": 99, "parent_window_id": 7},
+            "acts_on_window_id": 7
+        }),
+        0,
+    );
+    assert_eq!(reply.value["result"]["active_sheet"]["window_id"], 99);
+    assert_eq!(reply.value["result"]["attached_sheet"]["window_id"], 99);
+    assert_eq!(reply.value["result"]["acts_on_window_id"], 7);
+    assert!(reply.value["result"].get("structuredContent").is_none());
+}

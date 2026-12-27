@@ -53,13 +53,13 @@ public struct ForgeIssueDetailView: View {
                 } else if let error = viewModel.errorMessage, viewModel.detail == nil {
                     GoatErrorStateView(
                         title: "#\(viewModel.issueRef.number)",
-                        message: error,
+                        message: ForgeIssuesL10n.error(error, locale: effectiveLocale),
                         onRetry: { Task { await viewModel.loadAll() } }
                     )
                 } else if let detail = viewModel.detail {
                     if let refreshError = viewModel.errorMessage {
                         HStack(spacing: 10) {
-                            Text(refreshError)
+                            Text(ForgeIssuesL10n.error(refreshError, locale: effectiveLocale))
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.danger.color)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -74,7 +74,7 @@ public struct ForgeIssueDetailView: View {
                     descriptionCard(detail)
                     commentsSection
                     if let actionError = viewModel.actionErrorMessage {
-                        Text(actionError)
+                        Text(ForgeIssuesL10n.error(actionError, locale: effectiveLocale))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.danger.color)
                     }

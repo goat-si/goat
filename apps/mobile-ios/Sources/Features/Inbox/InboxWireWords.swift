@@ -39,6 +39,13 @@ extension InboxApprovalOption {
     func localizedLabel(_ locale: Locale) -> String { InboxWireWords.localized(label, locale) }
 }
 
+extension InboxApprovalRequest {
+    /// The app that asks. A sign-in without one is named "Sign in" by this app.
+    func localizedAppName(_ locale: Locale) -> String? {
+        appName == "Sign in" ? GoatL10n.sourceText("Sign in", locale: locale) : appName
+    }
+}
+
 extension InboxHandoffRequest {
     /// Where the step is and how it stands, "Desktop · Pending" for one.
     func metaLabel(_ locale: Locale) -> String {

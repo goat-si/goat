@@ -99,6 +99,8 @@ async function mount(viewport: { width: number; height: number }, detailsHeight:
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   const card = base.threads[id]!.card;
   const ref = rightPanelThreadRef(id);
+  // The timeline of the thread on screen, a placeholder below, subscribes to it: the host reports tab owners only to subscribers.
+  const unwatch = client.watchThread(id);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true);
   usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {} });
   const box = document.createElement("div");
@@ -125,6 +127,7 @@ async function mount(viewport: { width: number; height: number }, detailsHeight:
   );
   cleanups.push(() => {
     root.unmount();
+    unwatch();
     box.remove();
     client.close();
     useRightPanelStore.getState().removeThread(ref);

@@ -346,7 +346,7 @@ fn env_set_value(options: &CodexEngineOptions, key: &str) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-fn home_dir(options: &CodexEngineOptions) -> Option<PathBuf> {
+pub(crate) fn home_dir(options: &CodexEngineOptions) -> Option<PathBuf> {
     env_set_value(options, "HOME")
         .map(PathBuf::from)
         .or_else(|| {

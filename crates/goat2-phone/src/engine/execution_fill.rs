@@ -15,6 +15,7 @@ impl CommandEngine {
         active_epoch: u64,
         call_id: u64,
         active_snapshot: Option<SnapshotId>,
+        curtain_before: crate::guards::CurtainSnapshot,
         handle: SecretHandle,
         mode: FillSecretMode,
         snapshot_id: Option<SnapshotId>,
@@ -33,8 +34,27 @@ impl CommandEngine {
                 json!({ "method": method }),
             );
         }
+        // Fresh pre-resolve live foreground/security probe before acquiring our curtain hold or
+        // resolving/spending any one-use secret handle.
+        let pre_live = match driver.peek_observation(device_id).await {
+            Ok(live) => live,
+            Err(_) => {
+                return refused(
+                    active_snapshot,
+                    "foreground_app_unknown",
+                    json!({ "method": method, "code": "foreground_app_unknown" }),
+                );
+            }
+        };
+        if pre_live.secure_screen_detected {
+            return refused(
+                active_snapshot,
+                "secure_screen_detected",
+                json!({ "method": method, "code": "secure_screen_detected" }),
+            );
+        }
         let Some(provider) = secret_override.as_ref().or(self.secret_provider.as_ref()) else {
-            if obs.locked != Some(true) && !has_secure_field(obs) {
+            if pre_live.locked != Some(true) && !has_secure_field(&pre_live) {
                 return refused(
                     active_snapshot,
                     "no_secure_target_detected",
@@ -48,7 +68,54 @@ impl CommandEngine {
             );
         };
         let host_held = provider.requires_unlocked_device();
-        if let Err(code) = fill_target_check(obs, host_held) {
+        let Some(pre_fg) = pre_live
+            .foreground_bundle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            let code = if host_held {
+                "secret_destination_refused"
+            } else {
+                "foreground_app_unknown"
+            };
+            return refused(
+                active_snapshot,
+                code,
+                json!({ "method": method, "code": code }),
+            );
+        };
+        if let Some(denial) = self.evaluate_live_bundle_policy(
+            device_id,
+            platform,
+            pre_fg,
+            method,
+            Some(handle.clone()),
+            active_snapshot.clone(),
+        ) {
+            return denial;
+        }
+        if let Some(prev_fg) = obs
+            .foreground_bundle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !prev_fg.eq_ignore_ascii_case(pre_fg)
+        {
+            return refused(
+                active_snapshot,
+                "foreground_changed",
+                json!({
+                    "method": method,
+                    "code": "foreground_changed",
+                    "expectedForegroundBundle": prev_fg,
+                    "actualForegroundBundle": pre_fg,
+                }),
+            );
+        }
+        if let Err(code) =
+            fill_target_check(obs, host_held).and_then(|()| fill_target_check(&pre_live, host_held))
+        {
             return refused(active_snapshot, code, json!({ "method": method }));
         }
         if host_held && !driver.capabilities().supports_zero_touch_secret {
@@ -58,11 +125,36 @@ impl CommandEngine {
                 json!({ "method": method }),
             );
         }
+        if let Err(code) = self
+            .recheck_pre_dispatch_fences(
+                device_id,
+                active_epoch,
+                curtain_before,
+                Some(&obs.snapshot_id),
+            )
+            .await
+        {
+            return refused(active_snapshot, code, json!({ "method": method }));
+        }
         let _hold = self.privacy_curtain.acquire_device_hold(device_id);
+        let curtain_with_hold = self.privacy_curtain.snapshot(device_id);
+        let expected_hold_epoch = crate::guards::CurtainEpoch {
+            global_epoch: curtain_before.epoch.global_epoch,
+            device_epoch: curtain_before.epoch.device_epoch.saturating_add(1),
+        };
+        if self.privacy_curtain.is_global_curtain()
+            || curtain_with_hold.epoch != expected_hold_epoch
+        {
+            return refused(
+                active_snapshot,
+                "privacy_curtain_active",
+                json!({ "method": method }),
+            );
+        }
         let scope = SecretAccessScope {
             device_id: device_id.to_owned(),
             platform,
-            foreground_bundle: obs.foreground_bundle.clone(),
+            foreground_bundle: Some(pre_fg.to_owned()),
             operation: "fill_secret".to_owned(),
             target_field: None,
         };
@@ -80,10 +172,87 @@ impl CommandEngine {
                 );
             }
         };
-        if host_held
-            && let Err(code) = self
-                .fill_fences_still_hold(device_id, active_epoch, &obs.snapshot_id)
-                .await
+        // Post-resolve live foreground/security probe & final fence recheck for BOTH host-held
+        // and device-held secrets so an app switch, lock change, or pause during resolve() never
+        // types a secret into the wrong screen.
+        let post_live = match driver.peek_observation(device_id).await {
+            Ok(live) => live,
+            Err(_) => {
+                drop(secret);
+                return refused(
+                    active_snapshot,
+                    "foreground_app_unknown",
+                    json!({ "method": method, "code": "foreground_app_unknown" }),
+                );
+            }
+        };
+        if post_live.secure_screen_detected {
+            drop(secret);
+            return refused(
+                active_snapshot,
+                "secure_screen_detected",
+                json!({ "method": method, "code": "secure_screen_detected" }),
+            );
+        }
+        let Some(post_fg) = post_live
+            .foreground_bundle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            drop(secret);
+            let code = if host_held {
+                "secret_destination_refused"
+            } else {
+                "foreground_app_unknown"
+            };
+            return refused(
+                active_snapshot,
+                code,
+                json!({ "method": method, "code": code }),
+            );
+        };
+        if let Some(denial) = self.evaluate_live_bundle_policy(
+            device_id,
+            platform,
+            post_fg,
+            method,
+            Some(handle.clone()),
+            active_snapshot.clone(),
+        ) {
+            drop(secret);
+            return denial;
+        }
+        if !post_fg.eq_ignore_ascii_case(pre_fg) {
+            drop(secret);
+            return refused(
+                active_snapshot,
+                "foreground_changed",
+                json!({
+                    "method": method,
+                    "code": "foreground_changed",
+                    "expectedForegroundBundle": pre_fg,
+                    "actualForegroundBundle": post_fg,
+                }),
+            );
+        }
+        if let Err(code) = fill_target_check(&post_live, host_held) {
+            drop(secret);
+            return refused(active_snapshot, code, json!({ "method": method }));
+        }
+        if self.privacy_curtain.is_global_curtain()
+            || self.privacy_curtain.snapshot(device_id) != curtain_with_hold
+        {
+            drop(secret);
+            return refused(
+                active_snapshot,
+                "privacy_curtain_active",
+                json!({ "method": method }),
+            );
+        }
+        if let Err(code) = self
+            .fill_fences_still_hold(device_id, active_epoch, &obs.snapshot_id)
+            .await
         {
             drop(secret);
             return refused(active_snapshot, code, json!({ "method": method }));

@@ -2,6 +2,8 @@
 // Parity-Pair: crates/goat2-client-core/src/outbox_delivery/uncertain.rs
 // Platform-neutral send-first outbox (docs/structure/30_wire.md "UI outbox") and bounded
 // accepted-request confirmation tracker of Web (apps/web/src/host/outbox.ts).
+import type { QuotedMessage } from "@goat2/contracts-rs";
+import { fallbackText, isSlashCommand } from "./quotedReply.ts";
 import {
   parseModelUnavailable,
   type ChatAttachmentInput,
@@ -49,6 +51,11 @@ export interface OutboxEntry {
   /** S5c-C2: this one reply runs on another model (send_input.modelOverride); sent only to a host with the bot model
    * policy (HostClient refuses the entry otherwise), with the same override on every attempt of this clientRequestId. */
   modelOverride?: PolicyReplyOverride;
+  /** The message this one quotes. */
+  quotedMessage?: QuotedMessage;
+  /** How the quote went out first: as send_input.quotedMessage, or written above the text for a host that does not know
+   * the field. Every retry uses the same form, so the host sees the same message. */
+  quoteForm?: "field" | "text";
   /** S5c-C2: the host refused the message because its model cannot run (CommandError.details ModelUnavailable). */
   modelUnavailable?: PolicyModelUnavailable;
   /** Every reqId used for this entry; a result carrying any of them settles it. */
@@ -76,6 +83,8 @@ export type OutboxTraceEvent =
 
 export interface OutboxOptions {
   readonly onTrace?: ((event: OutboxTraceEvent) => void) | undefined;
+  /** Whether the host takes send_input.quotedMessage (host_status.quotedReply); without it quotes go out as text. */
+  readonly quotedReplySupported?: (() => boolean) | undefined;
 }
 
 export const memoryStorage = (initial: OutboxEntry[] = []): OutboxStorage & { saved: OutboxEntry[] } => {
@@ -107,6 +116,7 @@ export class Outbox {
   private readonly newId: () => string;
   private readonly now: () => string;
   private readonly onTrace: ((event: OutboxTraceEvent) => void) | undefined;
+  private readonly quotedReplySupported: () => boolean;
 
   constructor(
     storage: OutboxStorage,
@@ -118,6 +128,7 @@ export class Outbox {
     this.newId = newId;
     this.now = now;
     this.onTrace = options?.onTrace;
+    this.quotedReplySupported = options?.quotedReplySupported ?? (() => false);
     // A reload while sending means the result may be lost: never guess, ask the person.
     this.entries = storage.load().map(restoreEntry);
     this.persist();
@@ -161,6 +172,7 @@ export class Outbox {
     attachments?: ReadonlyArray<ChatAttachmentInput>,
     contextRecords?: ReadonlyArray<ComposerContextRecord>,
     modelOverride?: PolicyReplyOverride,
+    quotedMessage?: QuotedMessage,
   ): OutboxEntry {
     const entry: OutboxEntry = {
       clientRequestId: this.newId(),
@@ -170,6 +182,8 @@ export class Outbox {
       ...(attachments?.length ? { attachments: [...attachments] } : {}),
       ...(contextRecords?.length ? { contextRecords: [...contextRecords] } : {}),
       ...(modelOverride ? { modelOverride } : {}),
+      // A slash command takes no quote: the engine would read it as the command's argument.
+      ...(quotedMessage && !isSlashCommand(text) ? { quotedMessage } : {}),
       reqIds: [],
       status: "queued",
       error: null,
@@ -181,19 +195,26 @@ export class Outbox {
     return entry;
   }
 
-  /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. */
+  /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. A message that
+   * has to wait holds back the later ones of its thread, so they arrive in the order they were written. */
   flush(
     resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null,
     send: (f: ClientFrame) => void,
     beforeSend?: (entry: OutboxEntry) => "defer" | string | null,
   ) {
+    const waiting = new Set<string>();
     for (const e of [...this.entries]) {
       if (e.status !== "queued") continue;
       const threadId = resolveThread(e.target, e.clientRequestId);
       this.onTrace?.({ clientRequestId: e.clientRequestId, stage: "target_gate", targetResolved: threadId !== null });
       if (!threadId) continue;
+      const thread = JSON.stringify([e.target.machine?.nodeId ?? null, threadId]);
+      if (waiting.has(thread)) continue;
       const decision = beforeSend?.(e) ?? null;
-      if (decision === "defer") continue;
+      if (decision === "defer") {
+        waiting.add(thread);
+        continue;
+      }
       if (decision) {
         this.update(e.clientRequestId, (x) => ({ ...x, status: "failed", error: decision }));
         continue;
@@ -204,8 +225,11 @@ export class Outbox {
 
   private sendEntry(e: OutboxEntry, threadId: string, send: (f: ClientFrame) => void) {
     const reqId = this.newId();
+    const quote = e.quotedMessage;
+    const quoteForm = quote ? e.quoteForm ?? (this.quotedReplySupported() ? "field" : "text") : undefined;
     this.update(e.clientRequestId, (x) => ({
       ...x,
+      ...(quoteForm ? { quoteForm } : {}),
       target: { ...x.target, threadId },
       reqIds: [...x.reqIds, reqId],
       status: "sending",
@@ -218,18 +242,32 @@ export class Outbox {
       threadId,
       ...(e.target.machine ? { machine: e.target.machine } : {}),
       ...(e.target.expectedPoolOwner ? { expectedPoolOwner: e.target.expectedPoolOwner } : {}),
-      text: e.text,
+      text: quote && quoteForm === "text" ? fallbackText(quote, e.text) : e.text,
       mode: e.mode,
+      ...(quote && quoteForm === "field" ? { quotedMessage: quote } : {}),
       ...(e.attachments?.length ? { attachments: e.attachments } : {}),
       ...(e.contextRecords?.length ? { contextRecords: e.contextRecords } : {}),
       ...(e.modelOverride ? { modelOverride: e.modelOverride } : {}),
     });
   }
 
-  /** command_result for any reqId of an entry. Results for unknown reqIds are ignored. */
-  onResult(result: CommandResult) {
+  /** An error frame names the request it refused. Only a refused quote is acted on: the entry goes out once more, as text. */
+  onError(reqId: string, code: string, message: string): boolean {
+    if (code !== "bad_frame") return false;
+    const quoted = this.entries.some((x) => x.quoteForm === "field" && x.reqIds.includes(reqId));
+    return quoted && this.onResult({ type: "command_result", reqId, ok: false, error: { reason: "bad_frame", message } } as CommandResult);
+  }
+
+  /** command_result for any reqId of an entry. Results for unknown reqIds are ignored. True when the entry waits to be
+   * sent again. */
+  onResult(result: CommandResult): boolean {
     const e = this.entries.find((x) => x.reqIds.includes(result.reqId));
-    if (!e || e.status === "confirmed") return;
+    if (!e || e.status === "confirmed") return false;
+    // A refused frame wrote nothing: the host went back to a version without quotes, so the quote goes as text, once.
+    if (!result.ok && result.error?.reason === "bad_frame" && e.quoteForm === "field") {
+      this.update(e.clientRequestId, (x) => ({ ...x, status: "queued", error: null, quoteForm: "text" }));
+      return true;
+    }
     if (result.ok) {
       this.update(e.clientRequestId, (x) => ({ ...x, status: "confirmed", error: null }));
     } else {
@@ -246,6 +284,7 @@ export class Outbox {
         };
       });
     }
+    return false;
   }
 
   /** input.accepted lines seen in a thread: those entries are in the log now and render from it. */

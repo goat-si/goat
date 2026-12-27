@@ -9,15 +9,32 @@ impl FleetBackend for LiveFleetBackend {
         if !is_valid_ssh_host_alias(host) {
             return false;
         }
-        // run_local_command uses null stdin, no console window and kill-on-drop.
-        let config = self
-            .run_local_command(
-                std::ffi::OsStr::new("ssh"),
-                &["-G", "--", host],
-                Duration::from_secs(5),
-            )
-            .await;
-        matches!(config, Ok((true, stdout, _)) if ssh_has_route(host, &stdout))
+        if crate::ssh::pin::secure_all_in(None).is_err() {
+            return false;
+        }
+        let Ok(ssh) = crate::ssh::host_key::openssh_program("ssh") else {
+            return false;
+        };
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        let mut cmd = Command::new(ssh);
+        cmd.no_console_window();
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+        cmd.env("SSH_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .args(["-G", "--", host])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            goat2_host_kit::fenced_start::output_behind_fence(&mut cmd),
+        )
+        .await;
+        matches!(
+            output,
+            Ok(Ok(out)) if out.status.success() && ssh_has_route(host, &String::from_utf8_lossy(&out.stdout))
+        )
     }
 
     fn close_installs(&self) -> bool {
@@ -234,6 +251,8 @@ impl FleetBackend for LiveFleetBackend {
             (None, None) => RoleRead::Unknown("no OpenCodex command to ask".into()),
         };
         let mut snapshots = Vec::new();
+        let diagnostic_deadline =
+            tokio::time::Instant::now() + Duration::from_secs(8).min(self.command_timeout);
         for install in &installs {
             let current = (!install.version_text.is_empty())
                 .then(|| extract_version_token(&install.version_text))
@@ -245,28 +264,19 @@ impl FleetBackend for LiveFleetBackend {
                     (target.id.clone(), install.row.clone()),
                     (current.clone(), install.identity()),
                 );
-            let latest = match desktop_latest.get(&install.row) {
-                Some(latest) => Ok(latest.clone()),
-                // Its version is a link protocol, which no release feed publishes.
-                None if matches!(
-                    install.kind,
-                    runtime_install::InstallKind::OpenCodexLinkChild(_)
-                ) =>
-                {
-                    Err(crate::service::fleet_latest::LatestVersionMiss::NoFeed)
-                }
-                None => {
-                    self.fetch_latest_runtime_version(&install.runtime, platform)
-                        .await
-                }
-            };
-            snapshots.push(install_snapshot(
-                install,
-                current,
-                latest,
-                login_path.is_some(),
-                &role,
-            ));
+            snapshots.push(
+                self.build_probed_runtime_snapshot(
+                    target,
+                    install,
+                    current,
+                    platform,
+                    login_path.as_deref(),
+                    &desktop_latest,
+                    &role,
+                    diagnostic_deadline,
+                )
+                .await,
+            );
         }
         Ok(snapshots)
     }

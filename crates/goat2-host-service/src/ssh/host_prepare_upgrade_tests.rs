@@ -110,7 +110,7 @@ fn probe(os: &str) -> String {
 /// Probe, staging folder and a successful installer (its files only).
 fn installed(remote: &Remote, os: &str) {
     remote.ok(&probe(os));
-    remote.ok("/tmp/goat2-prepare.upg01\n");
+    remote.ok("/tmp/goat2-prepare.upg01234\n");
     remote.ok("Installed 0.5.0 at ~/.local/share/goat2-host/versions/0.5.0.\nService installation skipped.\n");
     remote.ok(""); // staging cleanup
 }
@@ -208,6 +208,16 @@ impl Machine {
             .unwrap();
         assert!(status.success(), "mkfifo failed for {}", path.display());
     }
+    /// The fake tools, then the system's.
+    fn path(&self) -> std::ffi::OsString {
+        format!("{}:/usr/bin:/bin", self.root.join("bin").display()).into()
+    }
+    /// The run folder of one activation.
+    fn activation(&self, run_id: &str) -> PathBuf {
+        self.home
+            .join(".local/share/goat2-host/activation")
+            .join(run_id)
+    }
     fn running(&self) -> Option<String> {
         std::fs::read_to_string(self.root.join("running")).ok()
     }
@@ -235,10 +245,7 @@ impl Machine {
             .env_clear()
             .env("HOME", &self.home)
             .env("FAKE_ROOT", &self.root)
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
-            );
+            .env("PATH", self.path());
         // Ensure SIGHUP has its default disposition even when the test runner itself inherited
         // SIG_IGN (e.g. under nohup or a daemonized CI/agent harness), so `kill -HUP 0` actually
         // hangs up the session shell while `nohup`/`setsid` protects the detached activation.
@@ -662,4 +669,252 @@ async fn an_older_launcher_never_reinstalls_an_installed_service() {
     let res = prepare_host_with_config(&remote, &request("lidge"), &config()).await;
     assert_eq!(res.status, SshHostPrepareStatus::Ready, "{:?}", res.error);
     assert!(machine.host_calls().contains("service install --data-dir"));
+}
+
+/// Audit #9 P1-8: detached `goat2-activate` shell scripts must enforce a bounded wall-clock
+/// timeout and clean up their process group / children via traps so they cannot hang for days.
+#[test]
+fn activation_script_includes_bounded_timeout_and_trap_cleanup() {
+    let cmd = super::upgrade::build_activation_command("~/.goat2", "0123456789abcdef").unwrap();
+    assert!(
+        cmd.contains("trap "),
+        "detached goat2-activate script must install cleanup traps: {cmd}"
+    );
+    assert!(
+        cmd.contains("timed_out") && cmd.contains("124"),
+        "detached goat2-activate script must enforce bounded wall-clock timeout: {cmd}"
+    );
+    assert!(
+        cmd.contains("own_pgid") || cmd.contains("pgid"),
+        "detached goat2-activate script must track and clean up its process group: {cmd}"
+    );
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: i32) -> bool {
+    // SAFETY: kill(pid, 0) checks process existence without delivering a signal.
+    unsafe {
+        libc::kill(pid, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
+/// Requires that killed processes are gone, after a bounded wait for the kernel to reap them.
+#[cfg(unix)]
+fn assert_gone(pids: &[i32]) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while pids.iter().any(|pid| pid_alive(*pid)) && std::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded polling interval waiting for kernel reap
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for pid in pids {
+        assert!(!pid_alive(*pid), "activation process {pid} leaked");
+    }
+}
+
+#[cfg(unix)]
+const HANG_HOST_SCRIPT: &str = r#"#!/bin/sh
+root=$FAKE_ROOT
+if [ "$1" = service ] && [ "$2" = activate ]; then
+  /bin/sleep 300 &
+  grand=$!
+  printf '%s\n' "$grand" > "$root/grandchild.pid.tmp" && mv "$root/grandchild.pid.tmp" "$root/grandchild.pid"
+  printf '%s\n' "$$" > "$root/child.pid.tmp" && mv "$root/child.pid.tmp" "$root/child.pid"
+  wait "$grand"
+fi
+exit 0
+"#;
+
+/// Wall-clock budget of the activations that a test ends itself, longer than any wait below.
+#[cfg(unix)]
+const HANG_LIMIT_SECS: u64 = 120;
+
+/// A hanging activation whose child and grandchild run. macOS checks every new executable on its first
+/// run, one at a time for the whole machine, so on a busy Mac the scripts here can start many seconds
+/// late: only their pid files say that there is something to clean up.
+#[cfg(unix)]
+struct HangingActivation {
+    session: std::process::Child,
+    run_dir: PathBuf,
+    detached: i32,
+    child: i32,
+    grandchild: i32,
+}
+
+#[cfg(unix)]
+impl HangingActivation {
+    fn start(machine: &Machine, path: &std::ffi::OsStr, run_id: &str) -> Self {
+        use std::os::unix::process::CommandExt;
+        write_exe(
+            &machine.home.join(".local/bin/goat2-host"),
+            HANG_HOST_SCRIPT,
+        );
+        let cmd = super::upgrade::build_activation_command_with_timeout(
+            "~/.goat2",
+            run_id,
+            HANG_LIMIT_SECS,
+        )
+        .unwrap();
+        let session = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&cmd)
+            .process_group(0)
+            .env_clear()
+            .env("HOME", &machine.home)
+            .env("FAKE_ROOT", &machine.root)
+            .env("PATH", path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let run_dir = machine.activation(run_id);
+        let files = [
+            run_dir.join("pid"),
+            machine.root.join("child.pid"),
+            machine.root.join("grandchild.pid"),
+        ];
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !files.iter().all(|file| file.exists()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "detached activation did not become ready within 60 s"
+            );
+            // discipline-allow: test-fixed-sleep bounded polling interval waiting for readiness files
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let [detached, child, grandchild] = files.map(|file| {
+            let text = std::fs::read_to_string(file).unwrap();
+            text.split_whitespace().next().unwrap().parse().unwrap()
+        });
+        Self {
+            session,
+            run_dir,
+            detached,
+            child,
+            grandchild,
+        }
+    }
+
+    /// Signals the detached activation and requires that it reports `code` to a session that is still
+    /// there, with its child and grandchild gone. Returns the session's stderr.
+    fn ends_with(self, signal: i32, code: i32) -> String {
+        // SAFETY: signals the detached shell this test started, which still waits for its child.
+        unsafe {
+            libc::kill(self.detached, signal);
+        }
+        let out = self.session.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "status={:?} stderr={stderr}",
+            out.status
+        );
+        let receipt = std::fs::read_to_string(self.run_dir.join("code")).unwrap();
+        assert_eq!(receipt.trim(), code.to_string());
+        assert_gone(&[self.child, self.grandchild]);
+        stderr
+    }
+}
+
+/// Audit #9 P1-8: a hanging `goat2-host service activate` (even with a long-lived grandchild)
+/// must time out cleanly with exit code 124 and kill both the child and grandchild. USR1 is what the
+/// activation's own watchdog sends when the budget ends.
+#[cfg(unix)]
+#[test]
+fn hanging_activation_times_out_and_cleans_up_child_and_grandchild() {
+    let machine = Machine::new("Darwin");
+    let hanging = HangingActivation::start(&machine, &machine.path(), "deadbeef01234567");
+    let stderr = hanging.ends_with(libc::SIGUSR1, 124);
+    assert!(
+        stderr.contains("activation timed out after 120s"),
+        "{stderr}"
+    );
+}
+
+/// The watchdog ends a hanging activation by itself, and repeats its signal until the shell is gone.
+/// A repeat that arrives while the shell still looks for processes to stop must not kill it before
+/// it wrote its exit code.
+#[cfg(unix)]
+#[test]
+fn watchdog_repeating_its_signal_during_cleanup_keeps_the_timeout_receipt() {
+    let machine = Machine::new("Darwin");
+    write_exe(
+        &machine.home.join(".local/bin/goat2-host"),
+        HANG_HOST_SCRIPT,
+    );
+    let run_id = "0badf00d01234567";
+    let run_dir = machine.activation(run_id);
+    write_exe(
+        &machine.root.join("bin/ps"),
+        &format!(
+            "#!/bin/sh\nrun='{}'\nif [ -f \"$run/timed_out\" ]; then\n read -r pid _ < \"$run/pid\"\n kill -USR1 \"$pid\"\n : > \"$FAKE_ROOT/repeated\"\nfi\nPATH=/usr/bin:/bin\nexec ps \"$@\"\n",
+            run_dir.display()
+        ),
+    );
+    // Their first runs, which macOS checks, must not use up the budget below.
+    machine.run("ps; uname; \"$HOME/.local/bin/goat2-host\"");
+    let cmd = super::upgrade::build_activation_command_with_timeout("~/.goat2", run_id, 1).unwrap();
+    let out = machine.run(&cmd);
+    assert!(machine.root.join("repeated").exists(), "{out:?}");
+    assert_eq!(out.exit_code, 124, "{out:?}");
+    assert!(
+        out.stderr.contains("activation timed out after 1s"),
+        "{out:?}"
+    );
+    let receipt = std::fs::read_to_string(run_dir.join("code")).unwrap();
+    assert_eq!(receipt.trim(), "124");
+    // A budget this short can end before the child has started.
+    let started: Vec<i32> = ["child.pid", "grandchild.pid"]
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(machine.root.join(file)).ok())
+        .map(|pid| pid.trim().parse().unwrap())
+        .collect();
+    assert_gone(&started);
+}
+
+/// Audit #9 P1-8: when neither `setsid` nor `perl` exists (`nohup sh -c` fallback), a timed-out
+/// activation must clean up its child without killing the outer SSH session shell.
+#[cfg(unix)]
+#[test]
+fn fallback_without_setsid_or_perl_cleans_up_without_killing_outer_session() {
+    let machine = Machine::new("Darwin");
+    // Build a restricted PATH directory with standard tools EXCEPT setsid and perl, plus the
+    // test machine's fake `uname` so Darwin mode runs without extra `service status` forks.
+    let no_setsid_bin = machine.root.join("no-setsid-bin");
+    std::fs::create_dir_all(&no_setsid_bin).unwrap();
+    std::os::unix::fs::symlink(machine.root.join("bin/uname"), no_setsid_bin.join("uname"))
+        .unwrap();
+    for tool in [
+        "sh", "nohup", "mkdir", "cat", "mv", "rm", "tr", "ps", "awk", "grep", "sed", "sleep",
+        "kill", "printf", "id",
+    ] {
+        for dir in ["/usr/bin", "/bin"] {
+            let src = Path::new(dir).join(tool);
+            if src.exists() {
+                let dst = no_setsid_bin.join(tool);
+                if !dst.exists() {
+                    std::os::unix::fs::symlink(&src, &dst).unwrap();
+                }
+                break;
+            }
+        }
+    }
+    let hanging = HangingActivation::start(&machine, no_setsid_bin.as_os_str(), "feedface01234567");
+    let stderr = hanging.ends_with(libc::SIGUSR1, 124);
+    assert!(
+        stderr.contains("activation timed out after 120s"),
+        "outer session must print detached stderr: {stderr}"
+    );
+}
+
+/// Audit #9 P1-8 (readiness-gated teardown proof): wait until the detached activation proves both
+/// child and grandchild started, then send SIGTERM to the detached activation PID and verify it
+/// writes exit code 143 and cleans up both child and grandchild without relying on wall-clock races.
+#[cfg(unix)]
+#[test]
+fn readiness_gated_sigterm_to_detached_activation_cleans_up_child_and_grandchild() {
+    let machine = Machine::new("Darwin");
+    let hanging = HangingActivation::start(&machine, &machine.path(), "cafebabe01234567");
+    hanging.ends_with(libc::SIGTERM, 143);
 }

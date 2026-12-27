@@ -2,22 +2,47 @@ import { remoteReportPreview } from "./shared/remoteReports.ts";
 
 /** Only presentation data crosses into the chat. Never display the delivery envelope. */
 export type BotInputNotice =
-  | { kind: "answer"; summary: string }
+  /** `note` is what the answerer added to the answer. */
+  | { kind: "answer"; summary: string; note?: string }
   | { kind: "closed" }
   | { kind: "update" }
   | { kind: "hidden" };
 
 const senderNote = /^\[GOAT: (?:the agent in GOAT thread ".+"(?: on linked environment ".+")? sent this message, not the user\.|this message came through GOAT's tools, not from the user typing in this chat\.)\](?:\r?\n|$)/;
-const delivery = /^Decision answered: [\s\S]*?\nDecision id: (?:decision|pending):[^\n]+\nAnswer:[ \t]*([\s\S]*?)\nAnswered by: [^\n]+$/;
+const delivery = /^Decision answered: [\s\S]*?\nDecision id: (?:decision|pending):[^\n]+\nAnswer:[ \t]*([\s\S]*?)\nAnswered by: ([^\n]+)$/;
+const NOTE = "\n- note: ";
+const NO_ANSWER = ": (no answer)";
+/** One question and one colon: only here is it certain where the answer begins. */
+const ONE_ANSWER = /^- (?:(?!: ).)+: ((?:(?!: ).)+)$/;
 
-function answerSummary(answer: string): string {
-  const words = answer.split("\n")
-    .map((line) => line.trim().replace(/^- .*?:\s+/, ""))
-    .filter(Boolean)
-    .join(" · ").replace(/\s+/g, " ");
+function preview(lines: readonly string[]): string {
+  const words = lines.map((line) => line.trim()).filter(Boolean).join(" · ").replace(/\s+/g, " ");
   if (/Decision id:|Answered by:|\[GOAT:|<\/?goat_skill\b/i.test(words)) return "";
   const chars = Array.from(words);
   return chars.length > 96 ? chars.slice(0, 95).join("") + "…" : words;
+}
+
+const answerNotice = (summary: string, note: string): BotInputNotice => ({ kind: "answer", summary, ...(note ? { note } : {}) });
+
+/**
+ * The words of an answer as the host tells them to the bot (delivery_text and answers_text in
+ * crates/goat2-host-ports/src/bot/asks.rs). Questions stand in lines of their own, "- question: answer", with what the
+ * answerer added as the last one. Nothing says whether a line begins a question or belongs to the answer before it, so several
+ * lines stay as they are. Without questions only an agent adds a note, and everything else is somebody's own words.
+ */
+function readAnswer(answer: string, by: string): BotInputNotice {
+  const hasQuestions = answer.startsWith("\n");
+  const at = hasQuestions || by !== "the person" ? answer.lastIndexOf(NOTE) : -1;
+  const said = (at < 0 ? answer : answer.slice(0, at)).split("\n");
+  const added = at < 0 ? "" : answer.slice(at + NOTE.length);
+  const note = preview([added.replace(/\n/g, " ")]);
+  if (!hasQuestions) return answerNotice(preview(said), note);
+  const lines = said.filter((line) => line !== "" && !(line.startsWith("- ") && line.endsWith(NO_ANSWER)));
+  // A phone sends every answer once more as a line of the text, in the same order.
+  const again = added.split("\n");
+  const isSaidTwice = again.length === lines.length && lines.every((line, i) => line.endsWith(": " + again[i]));
+  const only = lines.length === 1 ? ONE_ANSWER.exec(lines[0] ?? "")?.[1] : undefined;
+  return answerNotice(preview(only !== undefined ? [only] : lines.map((line) => line.replace(/^- /, ""))), isSaidTwice ? "" : note);
 }
 
 export function botInputNotice(input: {
@@ -33,7 +58,7 @@ export function botInputNotice(input: {
   if (internal && /^Decision (?:expired|withdrawn): [\s\S]*?\nDecision id: /.test(text)) return { kind: "closed" };
   if (internal && text.startsWith("Decision answered:")) {
     const answer = delivery.exec(text.replace(/\r\n/g, "\n"));
-    return { kind: "answer", summary: answer ? answerSummary(answer[1] ?? "") : "" };
+    return answer ? readAnswer(answer[1] ?? "", answer[2] ?? "") : answerNotice("", "");
   }
   // Sender notes are engine-only. A person may paste the exact same text into chat.
   if (!internal && input.createdBy === "user" && input.creationSource !== "provider") return null;
@@ -49,6 +74,7 @@ export interface BotNoticeLabels {
   answered: string;
   update: string;
   closed: string;
+  withNote: (answer: string, note: string) => string;
 }
 
 /** The longest one-line preview of a message between threads. */
@@ -95,8 +121,9 @@ export function crossThreadPreview(text: string, maxChars = CROSS_THREAD_PREVIEW
 
 export function botNoticeText(
   notice: Exclude<BotInputNotice, { kind: "hidden" }>,
-  labels: BotNoticeLabels = { answered: "Answered", update: "Update from another thread", closed: "Question closed" },
+  labels: BotNoticeLabels = { answered: "Answered", update: "Update from another thread", closed: "Question closed", withNote: (answer, note) => answer + " · Note: " + note },
 ): string {
   if (notice.kind !== "answer") return labels[notice.kind];
-  return notice.summary ? `${labels.answered} · ${notice.summary}` : labels.answered;
+  const answer = notice.summary ? `${labels.answered} · ${notice.summary}` : labels.answered;
+  return notice.note ? labels.withNote(answer, notice.note) : answer;
 }

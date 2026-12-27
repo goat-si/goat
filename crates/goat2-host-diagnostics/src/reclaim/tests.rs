@@ -230,14 +230,20 @@ fn an_entry_used_after_the_check_goes_back_untouched() {
 }
 
 /// Above the high mark the oldest go before their week is over, down to the low mark, and nothing
-/// within the least time, whatever the size.
+/// within the least time (24h), whatever the size.
 #[test]
 fn above_the_high_mark_the_oldest_go_early_down_to_the_low_mark() {
     let home = Home::new();
     let now = days(6);
     for n in 0..10u32 {
         let file = home.put(&format!("{TEMP}/e{n}"), vec![1u8; 64 * 1024]);
-        used_at(&file, now - DAY * (6 - n / 2));
+        let age = if n < 8 {
+            DAY * (6 - n / 2)
+        } else {
+            // Within min_idle (24h): must stay even when above high mark.
+            Duration::from_secs(12 * 3600)
+        };
+        used_at(&file, now - age);
     }
     let report = run(
         &home.start_with(small),
@@ -249,12 +255,13 @@ fn above_the_high_mark_the_oldest_go_early_down_to_the_low_mark() {
         report.bytes_before > 400 * 1024 && !report.over_high_mark,
         "{report:?}"
     );
-    // Unused for 6, 5 and 4 days: six entries of 64 KiB; the rest is within three days.
+    // 10 * 64 KiB = 640 KiB > 400 KiB high mark -> oldest 7 go (leaving 192 KiB <= 200 KiB low mark);
+    // the newest two are within 24h min_idle and always stay.
     let left: Vec<bool> = (0..10)
         .map(|n| home.path(&format!("{TEMP}/e{n}")).exists())
         .collect();
-    assert_eq!(left.iter().filter(|kept| **kept).count(), 4, "{left:?}");
-    assert_eq!(left[6..], [true; 4], "{left:?}");
+    assert_eq!(left.iter().filter(|kept| **kept).count(), 3, "{left:?}");
+    assert_eq!(left[7..], [true; 3], "{left:?}");
     // The same entries below the mark all stay.
     let quiet = Home::new();
     quiet.put(&format!("{TEMP}/e"), vec![1u8; 64 * 1024]);
@@ -673,7 +680,7 @@ fn a_scan_that_keeps_failing_becomes_a_warning() {
     assert_eq!(second.last_reference_scan_at, first.last_reference_scan_at);
     let third = pass(minutes(2));
     assert!(third.warning.unwrap().contains(UNREADABLE));
-    // Repaired: the next day it goes. After a scan that worked the next one waits a week.
+    // Repaired: the next day it goes. After a scan that worked the next one waits 24 hours.
     home.put(
         "threads/thr_1/goat.1-2.jsonl.zst",
         zstd::encode_all(&b"{}"[..], 1).unwrap(),
@@ -681,13 +688,23 @@ fn a_scan_that_keeps_failing_becomes_a_warning() {
     let done = pass(days(11));
     assert_eq!((done.removed, done.warning), (1, None));
     home.conversation(CHILD, &large);
-    let early = pass(days(12));
-    assert_eq!((early.removed, early.remaining), (0, 0), "{early:?}");
+    let early = pass(days(11) + Duration::from_secs(12 * 3600));
+    assert_eq!(
+        (early.removed, early.remaining, early.consecutive_stalls),
+        (0, 1, 0),
+        "{early:?}"
+    );
+    assert_eq!(
+        early.skipped.get("reference_scan_not_due"),
+        Some(&1),
+        "{early:?}"
+    );
+    assert!(early.warning.is_none(), "{early:?}");
     // A clock set back does not put it off.
     home.start().update("agent_conversations", |report| {
         report.last_reference_scan_at = Some(unix(days(400)));
     });
-    assert_eq!(pass(days(12)).removed, 1);
+    assert_eq!(pass(days(11) + Duration::from_secs(12 * 3600)).removed, 1);
 }
 
 /// The host stops during the scan: nothing is known, so nothing goes.
@@ -956,7 +973,7 @@ fn above_the_mark_is_a_warning_only_after_a_week() {
         )
     };
     for _ in 0..=STALLED_AFTER {
-        let report = pass(days(1));
+        let report = pass(SystemTime::now() + Duration::from_secs(12 * 3600));
         assert!(
             report.over_high_mark && report.warning.is_none(),
             "{report:?}"
@@ -1158,4 +1175,467 @@ fn one_pass_at_a_time() {
         }
     });
     assert_eq!(fs::read_dir(home.path(TEMP)).unwrap().count(), 0);
+}
+
+/// Default high/low marks are concrete (not u64::MAX), the reference scan interval is 24h,
+/// and deferred `reference_scan_not_due` entries are reported transparently in `remaining`
+/// without triggering stall warnings or 10-minute spin loops.
+#[test]
+fn concrete_marks_daily_scan_and_transparent_deferred_remaining() {
+    let conv_rules = Area::AgentConversations.rules();
+    assert_eq!(conv_rules.high_bytes, 8192 * MIB);
+    assert_eq!(conv_rules.low_bytes, 4096 * MIB);
+
+    let temp_rules = Area::AgentTemp.rules();
+    assert_eq!(temp_rules.high_bytes, 1024 * MIB);
+    assert_eq!(temp_rules.low_bytes, 512 * MIB);
+    assert_eq!(temp_rules.min_idle, DAY);
+
+    // Above high mark triggers early eviction on unreferenced conversations down to low mark.
+    let home = Home::new();
+    let now = days(4);
+    for (idx, id) in [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let db = home.put(
+            &format!("{PROFILE}/conversations/{id}.db"),
+            vec![1u8; 200 * 1024],
+        );
+        used_at(&db, now - DAY * (4 - idx as u32));
+    }
+    fn conv_small(area: Area) -> Rules {
+        Rules {
+            high_bytes: 400 * 1024,
+            low_bytes: 200 * 1024,
+            ..area.rules()
+        }
+    }
+    let report = home.start_with(conv_small).pass(
+        Area::AgentConversations,
+        &Context::default(),
+        Pass::default(),
+        Duration::from_secs(60),
+        now,
+        &|| false,
+    );
+    // Below REFERENCE_SCAN_MIN_BYTES (64 MiB), deferred transparently in remaining, no stall.
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert_eq!(
+        report.skipped.get("reference_scan_not_due"),
+        Some(&2),
+        "{report:?}"
+    );
+    assert_eq!(report.remaining, 2, "{report:?}");
+    assert!(report.over_high_mark, "{report:?}");
+    assert_eq!(report.consecutive_stalls, 0, "{report:?}");
+    assert!(report.warning.is_none(), "{report:?}");
+    // Not immediately re-due every 10 minutes while deferred for scan.
+    assert!(!schedule::is_due(
+        Some(&report),
+        false,
+        now + Duration::from_secs(600)
+    ));
+    // With >= 64 MiB and 24h elapsed, the scan runs daily (not every 6 days).
+    let large_home = Home::new();
+    let large = vec![1u8; REFERENCE_SCAN_MIN_BYTES as usize + 1024];
+    large_home.put(&format!("{PROFILE}/conversations/{LOST}.db"), &large);
+    let first = run(
+        &large_home.start(),
+        Area::AgentConversations,
+        &Context::default(),
+        days(9),
+    );
+    assert_eq!(first.removed, 1, "{first:?}");
+    // 12h later: within 24h cooldown -> deferred transparently, not stalled.
+    large_home.put(&format!("{PROFILE}/conversations/{CHILD}.db"), &large);
+    let within_day = run(
+        &large_home.start(),
+        Area::AgentConversations,
+        &Context::default(),
+        days(9) + Duration::from_secs(12 * 3600),
+    );
+    assert_eq!(within_day.removed, 0, "{within_day:?}");
+    assert_eq!(within_day.remaining, 1, "{within_day:?}");
+    assert_eq!(
+        within_day.skipped.get("reference_scan_not_due"),
+        Some(&1),
+        "{within_day:?}"
+    );
+    assert_eq!(within_day.consecutive_stalls, 0, "{within_day:?}");
+    // 24h later: scan runs again (no 6-day wait) and reclaims CHILD.
+    let next_day = run(
+        &large_home.start(),
+        Area::AgentConversations,
+        &Context::default(),
+        days(10),
+    );
+    assert_eq!(next_day.removed, 1, "{next_day:?}");
+}
+
+/// Opening one conversation during a reference scan protects that conversation and its entire
+/// connected family, while disjoint untouched idle conversations still get reclaimed safely.
+#[test]
+fn used_meanwhile_skips_only_touched_family_and_reclaims_disjoint_conversations() {
+    const UNRELATED: &str = "55555555-5555-4555-8555-555555555555";
+    let home = Home::new();
+    home.conversation(LOST, CHILD);
+    home.conversation(CHILD, "db");
+    home.conversation(UNRELATED, "db");
+    let db = home
+        .path(&format!("{PROFILE}/conversations/{LOST}.db"))
+        .canonicalize()
+        .unwrap();
+    let looks = AtomicU64::new(0);
+    let reclaimer = Reclaimer::with(
+        home.dir.path().to_path_buf(),
+        Arc::new(move || {
+            let first = looks.fetch_add(1, Ordering::SeqCst) == 0;
+            let open = (!first).then(|| db.clone());
+            Some(open.into_iter().collect())
+        }),
+        Area::rules,
+    );
+    let how = Pass {
+        asked: true,
+        disk_low: false,
+    };
+    let report = reclaimer.pass(
+        Area::AgentConversations,
+        &Context::default(),
+        how,
+        Duration::from_secs(60),
+        days(9),
+        &|| false,
+    );
+    assert_eq!(report.removed, 1, "{report:?}");
+    assert_eq!(report.skipped.get("used_meanwhile"), Some(&2), "{report:?}");
+    assert!(!report.reference_scan_failed, "{report:?}");
+    assert!(
+        home.path(&format!("{PROFILE}/conversations/{LOST}.db"))
+            .exists()
+    );
+    assert!(
+        home.path(&format!("{PROFILE}/conversations/{CHILD}.db"))
+            .exists()
+    );
+    assert!(
+        !home
+            .path(&format!("{PROFILE}/conversations/{UNRELATED}.db"))
+            .exists()
+    );
+}
+
+/// Strictly ephemeral brain sub-artifacts of >7d idle referenced conversations are reclaimed
+/// while preserving resumable DBs, UI media in steps, transcripts, subagents, artifacts, and
+/// active or <7d threads.
+#[test]
+fn idle_referenced_brain_ephemera_reclaimed_while_preserving_resumable_state_and_media() {
+    let home = Home::new();
+    home.conversation(LIVE, "db");
+    let brain = format!("{PROFILE}/brain/{LIVE}");
+    // Strictly ephemeral sub-artifacts (must go after 7d idle):
+    home.put(
+        &format!("{brain}/.system_generated/steps/1/output.txt"),
+        "big1",
+    );
+    home.put(
+        &format!("{brain}/.system_generated/steps/2/output.txt"),
+        "big2",
+    );
+    home.put(
+        &format!("{brain}/.system_generated/tasks/task-7.log"),
+        "tasklog",
+    );
+    home.put(&format!("{brain}/.tempmediaStorage/media_1.png"), "tmpimg");
+    home.put(
+        &format!("{brain}/.system_generated/logs/transcript_full.jsonl"),
+        "full",
+    );
+    home.put(
+        &format!("{brain}/.system_generated/logs/chunks/transcript_full/00000000.jsonl"),
+        "fullchunk",
+    );
+    // Resumable state, UI media, compact transcript, artifacts, subagents (MUST STAY):
+    let kept_rel = [
+        format!("{PROFILE}/conversations/{LIVE}.db"),
+        format!("{PROFILE}/annotations/{LIVE}.pbtxt"),
+        format!("{brain}/notes.md"),
+        format!("{brain}/walkthrough.md"),
+        format!("{brain}/.user_uploaded/u.png"),
+        format!("{brain}/scratch/plan.md"),
+        format!("{brain}/.system_generated/steps/2/media_0.png"),
+        format!("{brain}/.system_generated/subagents/a.json"),
+        format!("{brain}/.system_generated/messages/m.json"),
+        format!("{brain}/.system_generated/logs/transcript.jsonl"),
+        format!("{brain}/.system_generated/logs/chunks/transcript/00000000.jsonl"),
+    ];
+    for rel in &kept_rel {
+        home.put(rel, "keep");
+    }
+
+    let now = days(9);
+    // Active session: nothing goes.
+    let active = thread(LIVE, true, SystemTime::UNIX_EPOCH);
+    assert_eq!(
+        run(&home.start(), Area::AgentConversations, &active, now).removed,
+        0
+    );
+    // Recent (<7d) session, even on low disk: nothing goes.
+    let recent = thread(LIVE, false, now - DAY * 3);
+    let low_disk = Pass {
+        disk_low: true,
+        asked: false,
+    };
+    assert_eq!(
+        home.start()
+            .pass(
+                Area::AgentConversations,
+                &recent,
+                low_disk,
+                Duration::from_secs(60),
+                now,
+                &|| false
+            )
+            .removed,
+        0
+    );
+    // Open conversation DB: nothing goes.
+    let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+    home.hold_open(&home.path(&format!("{PROFILE}/conversations/{LIVE}.db")));
+    assert_eq!(
+        run(&home.start(), Area::AgentConversations, &old, now).removed,
+        0
+    );
+    lock(&home.open).as_mut().unwrap().clear();
+
+    // Consent offer for AgentConversations ("conversations without a thread") must NOT include
+    // referenced BrainEphemera.
+    let reclaimer = home.start();
+    reclaimer.set_context(|| Some(thread(LIVE, false, SystemTime::UNIX_EPOCH)));
+    assert!(
+        reclaimer
+            .offer(Area::AgentConversations, now, &|| false)
+            .is_none()
+    );
+
+    // Idle >7d automatic pass: reclaims strictly ephemeral items while keeping all resumable state
+    // and step UI media, and without bumping brain/<LIVE> mtime.
+    let brain_mtime_before = fs::symlink_metadata(home.path(&brain))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let report = run(&home.start(), Area::AgentConversations, &old, now);
+    assert!(report.removed >= 5, "{report:?}");
+    let brain_mtime_after = fs::symlink_metadata(home.path(&brain))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(
+        brain_mtime_before, brain_mtime_after,
+        "reclaiming brain ephemera must not poison brain/<id> mtime"
+    );
+    for gone in [
+        format!("{brain}/.system_generated/steps/1"),
+        format!("{brain}/.system_generated/steps/2/output.txt"),
+        format!("{brain}/.system_generated/tasks"),
+        format!("{brain}/.tempmediaStorage/media_1.png"),
+        format!("{brain}/.system_generated/logs/transcript_full.jsonl"),
+        format!("{brain}/.system_generated/logs/chunks/transcript_full"),
+    ] {
+        assert!(!home.path(&gone).exists(), "{gone} should be reclaimed");
+    }
+    for kept in &kept_rel {
+        assert!(home.path(kept).exists(), "{kept} must be preserved");
+    }
+}
+
+/// Orphaned >24h temp dirs in `antigravity-tmp` (without CACHEDIR.TAG) are reclaimed when
+/// over the high mark (down to low mark), while <24h dirs stay.
+#[test]
+fn stale_antigravity_tmp_reclaimed_without_cachedir_tag_after_24h_above_high_mark() {
+    let home = Home::new();
+    let now = days(4);
+    let old_dir_file = home.put(&format!("{TEMP}/orphan-2d/blob.bin"), vec![1u8; 300 * 1024]);
+    used_at(&old_dir_file, now - DAY * 2);
+    let fresh_dir_file = home.put(&format!("{TEMP}/fresh-12h/blob.bin"), vec![1u8; 300 * 1024]);
+    used_at(&fresh_dir_file, now - Duration::from_secs(12 * 3600));
+
+    let report = run(
+        &home.start_with(small),
+        Area::AgentTemp,
+        &Context::default(),
+        now,
+    );
+    assert_eq!(report.removed, 1, "{report:?}");
+    assert!(!home.path(&format!("{TEMP}/orphan-2d")).exists());
+    assert!(home.path(&format!("{TEMP}/fresh-12h/blob.bin")).exists());
+}
+
+/// Anchored `openat(O_NOFOLLOW)` + `renameat` prevents intermediate symlink swaps inside
+/// `brain/<id>` from redirecting `set_aside` or `Moves::undo` outside the aside root (P0-1).
+#[test]
+fn anchored_set_aside_and_undo_refuse_intermediate_symlinks() {
+    let home = Home::new();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("transcript_full.jsonl");
+    fs::write(&victim, "precious-outside").unwrap();
+
+    let brain_root = home.path(&format!("{PROFILE}/brain"));
+    let target = home.put(
+        &format!("{PROFILE}/brain/{LIVE}/.system_generated/logs/transcript_full.jsonl"),
+        "ephemeral",
+    );
+    let checked = tree::inspect(&target, false, Reads::Ignore).unwrap();
+
+    // Swap `.system_generated/logs` to a symlink pointing outside `brain` before `set_aside`.
+    let logs_dir = target.parent().unwrap();
+    fs::remove_dir_all(logs_dir).unwrap();
+    std::os::unix::fs::symlink(outside.path(), logs_dir).unwrap();
+
+    let aside = tree::aside_name(&brain_root);
+    assert_eq!(
+        tree::set_aside(&target, &aside, &checked, Reads::Ignore),
+        Err(NotRemoved::Changed)
+    );
+    assert!(!aside.exists());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "precious-outside");
+
+    // `Moves::undo` must also refuse (fail closed) when an ancestor is a symlink.
+    let undo_aside = home.put(&format!("{PROFILE}/brain/.goat-reclaim-undo"), "staged");
+    let moves = Moves(home.path(MOVES_FILE));
+    moves
+        .write(&[(undo_aside.clone(), target.clone())])
+        .unwrap();
+    assert!(!moves.undo());
+    assert!(undo_aside.exists());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "precious-outside");
+}
+
+/// `<7d` `BrainEphemera` and `still_named` subagents never trigger `over_high_mark` or premature
+/// 1-day eviction on unrelated unreferenced conversations (P1-2).
+#[test]
+fn recent_brain_ephemera_and_still_named_do_not_distort_high_mark() {
+    let home = Home::new();
+    let now = days(4);
+    home.conversation(LIVE, "db");
+    let recent_step = home.put(
+        &format!("{PROFILE}/brain/{LIVE}/.system_generated/steps/1/output.txt"),
+        vec![1u8; 500 * 1024],
+    );
+    used_at(&recent_step, now - DAY * 2);
+    // `CHILD` is named by `LIVE` (`still_named`) and exceeds both the test high mark and
+    // `REFERENCE_SCAN_MIN_BYTES` so the automatic reference scan runs.
+    home.put(&format!("{PROFILE}/conversations/{LIVE}.db"), CHILD);
+    let child_db = home.put(
+        &format!("{PROFILE}/conversations/{CHILD}.db"),
+        vec![1u8; REFERENCE_SCAN_MIN_BYTES as usize + 1024],
+    );
+    used_at(&child_db, now - DAY * 4);
+    // `LOST` is unreferenced and only 4 days old (< 7d max_idle) and below the high mark on its own.
+    let lost_db = home.put(
+        &format!("{PROFILE}/conversations/{LOST}.db"),
+        vec![1u8; 64 * 1024],
+    );
+    used_at(&lost_db, now - DAY * 4);
+    let ctx = thread(LIVE, false, now - DAY * 2);
+    let report = run(&home.start_with(small), Area::AgentConversations, &ctx, now);
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert_eq!(report.skipped.get("still_named"), Some(&1), "{report:?}");
+    assert!(!report.over_high_mark, "{report:?}");
+    assert!(
+        home.path(&format!("{PROFILE}/conversations/{LOST}.db"))
+            .exists()
+    );
+    assert!(recent_step.exists());
+
+    // 6h later (inside the 24h reference-scan cooldown): `over_high_mark` must STAY `false`
+    // instead of flipping back to `true` when `still_named_bytes` is unknown (review P1-1).
+    let cooldown = run(
+        &home.start_with(small),
+        Area::AgentConversations,
+        &ctx,
+        now + Duration::from_secs(6 * 3600),
+    );
+    assert_eq!(cooldown.removed, 0, "{cooldown:?}");
+    assert_eq!(
+        cooldown.skipped.get("reference_scan_not_due"),
+        Some(&1),
+        "{cooldown:?}"
+    );
+    assert!(!cooldown.over_high_mark, "{cooldown:?}");
+}
+
+/// Opening a `still_named` conversation during a scan whose removable families were already empty
+/// must NOT discard `last_reference_scan_at` (review P2-3).
+#[test]
+fn touching_still_named_conversation_during_scan_preserves_scan_timestamp() {
+    let home = Home::new();
+    home.put(&format!("{PROFILE}/conversations/{LIVE}.db"), CHILD);
+    home.conversation(CHILD, "db");
+    let child_db = home
+        .path(&format!("{PROFILE}/conversations/{CHILD}.db"))
+        .canonicalize()
+        .unwrap();
+    let looks = AtomicU64::new(0);
+    let reclaimer = Reclaimer::with(
+        home.dir.path().to_path_buf(),
+        Arc::new(move || {
+            let first = looks.fetch_add(1, Ordering::SeqCst) == 0;
+            let open = (!first).then(|| child_db.clone());
+            Some(open.into_iter().collect())
+        }),
+        Area::rules,
+    );
+    let ctx = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+    let report = reclaimer.pass(
+        Area::AgentConversations,
+        &ctx,
+        Pass {
+            asked: true,
+            disk_low: false,
+        },
+        Duration::from_secs(60),
+        days(9),
+        &|| false,
+    );
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert!(
+        report.last_reference_scan_at.is_some(),
+        "valid scan with zero removable families should keep its timestamp: {report:?}"
+    );
+}
+
+/// If a `due` conversation newly appears in `threads.conversations` mid-scan (e.g. a thread was
+/// restored from `deleted-threads/`), fail closed on all unnamed families (P1-5).
+#[test]
+fn restored_thread_during_scan_fails_closed_across_disjoint_families() {
+    const UNRELATED: &str = "66666666-6666-4666-8666-666666666666";
+    let home = Home::new();
+    home.conversation(LOST, "db");
+    home.conversation(UNRELATED, "db");
+    let reclaimer = home.start();
+    reclaimer.set_context(|| Some(thread(LOST, false, SystemTime::UNIX_EPOCH)));
+    let report = reclaimer.pass(
+        Area::AgentConversations,
+        &Context::default(),
+        Pass {
+            asked: true,
+            disk_low: false,
+        },
+        Duration::from_secs(60),
+        days(9),
+        &|| false,
+    );
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert_eq!(report.skipped.get("used_meanwhile"), Some(&2), "{report:?}");
+    assert_eq!(report.last_reference_scan_at, None);
+    assert!(
+        home.path(&format!("{PROFILE}/conversations/{UNRELATED}.db"))
+            .exists()
+    );
 }

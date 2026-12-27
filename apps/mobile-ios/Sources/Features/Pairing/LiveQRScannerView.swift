@@ -19,7 +19,7 @@ public struct LiveQRScannerView: View {
     public var body: some View {
         #if canImport(UIKit) && canImport(AVFoundation) && !os(macOS)
         QRCapturePreviewRepresentable(isRunning: isRunning, torchOn: torchOn, onDetectedQRCode: onScan)
-            .accessibilityLabel("QR code scanner active. Point camera at GOAT Desktop.")
+            .accessibilityLabel(GoatL10n.sourceText("QR code scanner active. Point camera at GOAT Desktop."))
         #else
         Color.black
         #endif

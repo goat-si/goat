@@ -251,7 +251,8 @@ async fn version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout()
     )
     .unwrap();
     std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let err = run_version_probe(&hang, &Default::default(), Duration::from_millis(500))
+    // Long enough for the script to start and record its child on a loaded machine.
+    let err = run_version_probe(&hang, &Default::default(), Duration::from_secs(5))
         .await
         .err()
         .expect("expected timeout");

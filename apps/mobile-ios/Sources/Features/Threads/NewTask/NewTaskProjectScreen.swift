@@ -14,8 +14,9 @@ public struct NewTaskProjectScreen: View {
     private let scrollable: Bool
 
     @State private var searchText = ""
-    @State private var isShowingFolderPrompt = false
-    @State private var folderPathInput = ""
+    @State private var folderBrowser: NewTaskFolderBrowserModel?
+    /// The folder chosen in the browser. The thread moves there once the sheet is gone, so a failure can show its alert.
+    @State private var chosenFolder: (path: String, environmentId: String)?
     @State private var isStartingLocation = false
     /// The fleet machine this picker was opened for (`NewTaskFlowStore.takeProjectPickerMachine()`).
     @State private var machineScope: String?
@@ -141,22 +142,13 @@ public struct NewTaskProjectScreen: View {
         .task {
             await flow.reloadIfNeeded()
         }
-        .alert(GoatL10n.sourceText("Folder path"), isPresented: $isShowingFolderPrompt) {
-            TextField("~/project", text: $folderPathInput)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .autocorrectionDisabled()
-            Button(GoatL10n.sourceText("Start here")) {
-                guard let target = state.startTarget else { return }
-                let entered = folderPathInput
-                Task { await startInFolder(path: entered, environmentId: target.id) }
-            }
-            Button(GoatL10n.sourceText("Cancel"), role: .cancel) {}
-        } message: {
-            if let machine = state.startTarget?.label {
-                Text(GoatL10n.sourceText("Enter a folder on \(machine). The thread starts there."))
-            }
+        .sheet(item: $folderBrowser, onDismiss: startInChosenFolder) { browser in
+            NewTaskFolderBrowserSheet(model: browser, onCancel: { folderBrowser = nil }, onStart: { path in
+                // The answer of a sheet that was closed meanwhile starts nothing.
+                guard folderBrowser === browser else { return }
+                chosenFolder = (path, browser.environmentID)
+                folderBrowser = nil
+            })
         }
         .alert(flow.alert?.title ?? "", isPresented: flowAlertPresented) {
             if let actions = flow.alert?.actions, !actions.isEmpty {
@@ -281,8 +273,7 @@ public struct NewTaskProjectScreen: View {
                 subtitle: GoatL10n.sourceText("Start in any folder on \(machine.label)"),
                 symbol: "folder"
             ) {
-                folderPathInput = ""
-                isShowingFolderPrompt = true
+                folderBrowser = flow.folderBrowser(on: machine)
             }
         }
         .background(palette.card.color)
@@ -454,6 +445,12 @@ public struct NewTaskProjectScreen: View {
         defer { isStartingLocation = false }
         let outcome = await flow.startWithoutProject(environmentId: environmentId, retargeting: retargetDraftId)
         handleStartOutcome(outcome)
+    }
+
+    private func startInChosenFolder() {
+        guard let folder = chosenFolder else { return }
+        chosenFolder = nil
+        Task { await startInFolder(path: folder.path, environmentId: folder.environmentId) }
     }
 
     private func startInFolder(path: String, environmentId: String) async {

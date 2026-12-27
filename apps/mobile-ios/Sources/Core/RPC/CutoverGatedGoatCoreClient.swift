@@ -58,19 +58,26 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientForwarding, Sendabl
         guard bootstrapState.allowsClientStartup else {
             switch uiState {
             case .waitingForDeviceUnlock:
-                throw GoatCoreError.rpcFailure(
-                    message: "Unlock your iPhone to complete Keychain cutover before \(operation)."
-                )
+                throw GoatCoreError.rpcFailure(message: Self.gateMessage(
+                    "Unlock your iPhone to complete Keychain cutover before \(operation).",
+                    "Unlock your iPhone to complete Keychain cutover migration."
+                ))
             case .postponed(let report):
                 throw GoatCoreError.rpcFailure(message: report.summaryText)
             case .failed(let message):
                 throw GoatCoreError.rpcFailure(message: message)
             default:
-                throw GoatCoreError.rpcFailure(
-                    message: "Keychain cutover migration must complete before \(operation)."
-                )
+                throw GoatCoreError.rpcFailure(message: Self.gateMessage(
+                    "Keychain cutover migration must complete before \(operation).",
+                    "Keychain cutover migration must complete before connecting."
+                ))
             }
         }
+    }
+
+    /// Only the English text names the operation, which is an English phrase in the code.
+    private static func gateMessage(_ english: String, _ translated: GoatL10nSourceText) -> String {
+        GoatSupportedLocale.resolve(from: GoatL10n.activeLocale) == .en ? english : GoatL10n.sourceText(translated)
     }
 }
 
@@ -162,10 +169,19 @@ extension GoatCoreClientForwarding {
     public func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { try await forwardingTarget(operation: "stopping run").stopThreadRun(threadID: threadID) }
     public func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode) async throws -> ComposerDispatchResult { try await forwardingTarget(operation: "sending message").dispatchMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode) }
     public func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode, clientRequestID: String) async throws -> ComposerDispatchResult { try await forwardingTarget(operation: "sending message").dispatchMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode, clientRequestID: clientRequestID) }
+    public func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode, clientRequestID: String, quote: GoatQuotedMessage?) async throws -> ComposerDispatchResult {
+        // A wrapper that sends in its own way does so in the call without a quote.
+        guard let quote else { return try await dispatchMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode, clientRequestID: clientRequestID) }
+        return try await forwardingTarget(operation: "sending message").dispatchMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode, clientRequestID: clientRequestID, quote: quote)
+    }
     public func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot { try await forwardingTarget(operation: "resuming thread").resumeThread(threadID: threadID) }
     public func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary { try await forwardingTarget(operation: "starting a side chat").startSideChat(threadID: threadID, prompt: prompt) }
     public func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { try await forwardingTarget(operation: "updating composer settings").updateComposerConfiguration(threadID: threadID, configuration: configuration) }
     public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { try await forwardingTarget(operation: "queueing message").queueOutboxMessage(threadID: threadID, text: text, attachments: attachments) }
+    public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], quote: GoatQuotedMessage?) async throws -> OutboxMessageEntry {
+        guard let quote else { return try await queueOutboxMessage(threadID: threadID, text: text, attachments: attachments) }
+        return try await forwardingTarget(operation: "queueing message").queueOutboxMessage(threadID: threadID, text: text, attachments: attachments, quote: quote)
+    }
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem { try await forwardingTarget(operation: "retrying queued message").retryOutboxMessage(entryID: entryID) }
     public func cancelOutboxMessage(entryID: String) async throws { try await forwardingTarget(operation: "cancelling queued message").cancelOutboxMessage(entryID: entryID) }
     public func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot { try await forwardingTarget(operation: "loading library settings").loadLibrarySettings(identity: identity) }

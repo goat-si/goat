@@ -3,9 +3,11 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
-pub(super) use goat2_host_peer::machine_surface::{
-    RemoteMachineSurface, accepted_rerun_count, strip_peer_review_hunks,
-};
+use goat2_host_peer::machine_surface::RemoteMachineSurface;
+#[cfg(test)]
+pub(super) use goat2_host_peer::machine_surface::accepted_rerun_count;
+pub(super) use goat2_host_peer::machine_surface::strip_peer_review_hunks;
+use goat2_host_ports::mcp::remote_dispatch::panel_frames as panel;
 
 /// Route a person's Files, terminal, or Git/Version Control panel frame to the device bound to
 /// its machine id. Preserves the owning host's reply, idempotency, and refusal details.
@@ -14,41 +16,11 @@ pub(crate) async fn ui_thread_panel(
     machine: &MachineRef,
     mut frame: goat2_contracts::ClientFrame,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
-    let label = if machine.name.trim().is_empty() {
-        machine.node_id.as_str()
-    } else {
-        machine.name.trim()
-    };
-    let surface_error = |result: SurfaceResult| match result {
-        SurfaceResult::Error { error } => {
-            let reason = if error.reason == "peer_unreachable" {
-                "remote_unreachable".to_owned()
-            } else {
-                error.reason
-            };
-            let message = if reason == "remote_unreachable" {
-                format!("{label} is offline or unreachable")
-            } else if reason == "remote_outdated" {
-                format!(
-                    "{label} runs an older GOAT 2; update it to use remote Files, terminal and Git"
-                )
-            } else {
-                error.message
-            };
-            goat2_contracts::CommandError {
-                code: error.code,
-                reason,
-                message,
-                retryable: error.retryable,
-                details: error.details,
-            }
-        }
-        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
-    };
+    let label = panel::label(machine);
     let mut client =
         open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
             .await
-            .map_err(surface_error)?;
+            .map_err(|error| panel::connection_error(label, None, error))?;
     if client.peer_device_id != machine.node_id {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(crate::api::command_error(
@@ -56,188 +28,13 @@ pub(crate) async fn ui_thread_panel(
             "The remote machine identity changed",
         ));
     }
-    if !client.supports_ui_remote_panels {
+    if let Err(error) = panel::check_panel(&client, &frame, label) {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!(
-                "{label} runs an older GOAT 2; update it to use remote Files, terminal and Git"
-            ),
-            retryable: false,
-            details: None,
-        });
+        return Err(error);
     }
-    // Old peers must never receive an unfamiliar deployment read or review mutation.
-    let deployment_action = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::ApproveDeployment | goat2_contracts::PullRequestAction::RejectDeployment));
-    if (matches!(
-        frame,
-        goat2_contracts::ClientFrame::PullRequestDeployments { .. }
-    ) || deployment_action)
-        && !client.supports_ui_remote_pr_deployments
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to review deployments there"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if crate::ws::remote_panel::requires_pr_templates(&frame)
-        && !client.supports_ui_remote_pr_templates
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to use pull request templates there"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if matches!(
-        frame,
-        goat2_contracts::ClientFrame::GitStatus {
-            include_repository_parent: Some(_),
-            ..
-        }
-    ) && !client.supports_ui_remote_repository_parent
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to read fork parents there"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if goat2_host_ports::ws::remote_panel::requires_fork_create(&frame)
-        && !client.supports_ui_remote_create_pr_fork
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to create pull requests in a fork parent"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if matches!(
-        frame,
-        goat2_contracts::ClientFrame::RescanGlobalSkills { .. }
-    ) && !client.supports_ui_remote_skills
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to use its skills from here"),
-            retryable: false,
-            details: None,
-        });
-    }
-    let checkpoint = matches!(
-        frame,
-        goat2_contracts::ClientFrame::CheckpointRestore { .. }
-            | goat2_contracts::ClientFrame::CheckpointRedo { .. }
-    );
-    if checkpoint && !client.supports_ui_branch {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to restore files of its threads from here"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if checkpoint {
+    if panel::is_checkpoint(&frame) {
         client.deadline = tokio::time::Instant::now()
             + host.inner.mesh.remote_dispatch().rpc_timeout() * FILE_RESTORE_DEADLINES;
-    }
-    if matches!(frame, goat2_contracts::ClientFrame::CodexHooks { .. })
-        && !client.supports_ui_remote_codex_hooks
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to manage its Codex hooks from here"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if matches!(frame, goat2_contracts::ClientFrame::IssueGet { .. })
-        && !client.supports_ui_issue_get
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to read issues there"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if matches!(frame, goat2_contracts::ClientFrame::IssueWrite { .. })
-        && !client.supports_ui_issue_write
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to write issues there"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if matches!(frame, goat2_contracts::ClientFrame::IssueComments { .. })
-        && !client.supports_ui_issue_comments
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to read issue comments there"),
-            retryable: false,
-            details: None,
-        });
-    }
-    if matches!(frame, goat2_contracts::ClientFrame::IssueSearch { .. })
-        && !client.supports_ui_issue_search
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!("Update GOAT 2 on {label} to search issues there"),
-            retryable: false,
-            details: None,
-        });
-    }
-    // An owner without MESH_CAP_UI_REMOTE_PR_WORKTREE refuses a worktree checkout; it is never sent one.
-    if matches!(
-        frame,
-        goat2_contracts::ClientFrame::GitPreparePullRequestThread {
-            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
-            ..
-        }
-    ) && !client.supports_ui_remote_pr_worktree
-    {
-        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!(
-                "Update GOAT 2 on {label} to check out pull requests into a worktree there"
-            ),
-            retryable: false,
-            details: None,
-        });
     }
     let actual_machine = client.peer_machine.clone();
     let include_review_hunks = client.supports_ui_review_hunks
@@ -245,30 +42,7 @@ pub(crate) async fn ui_thread_panel(
             frame,
             goat2_contracts::ClientFrame::PullRequestTimeline { .. }
         );
-    let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
-    let checkpoint_write =
-        goat2_host_ports::ws::remote_panel::is_checkpoint_write_panel_frame(&frame);
-    let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
-    let issue_write = matches!(&frame, goat2_contracts::ClientFrame::IssueWrite { .. });
-    let rerun_all = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::RerunAllChecks));
-    let unknown_forge = || {
-        crate::api::command_error(
-            crate::api::Reason::UnknownOutcome,
-            if issue_write {
-                "The change may have been applied. Check the issue before trying again."
-            } else {
-                "The change may have been applied. Check the pull request or repository before trying again."
-            },
-        )
-    };
-    if !crate::ws::remote_panel::clear_panel_machine(&mut frame)
-        || crate::ws::remote_panel::panel_thread_id(&frame).is_none()
-    {
-        return Err(crate::api::command_error(
-            crate::api::Reason::InvalidRequest,
-            "Unsupported remote panel request",
-        ));
-    }
+    let reply = panel::PanelReply::prepare(&mut frame)?;
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
     }
@@ -281,95 +55,14 @@ pub(crate) async fn ui_thread_panel(
         },
     ))
     .await
-        .map_err(|result| {
-            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
-                return surface_error(result);
-            }
-            if forge_write { return unknown_forge(); }
-            if checkpoint_write {
-                return crate::api::command_error(
-                    crate::api::Reason::UnknownOutcome,
-                    format!("The files on {label} may have changed. Check them before trying again."),
-                );
-            }
-            if mutating {
-                let mut error = crate::api::command_error(
-                    crate::api::Reason::UnknownOutcome,
-                    "The remote machine may have applied this command; retry with the same request key",
-                );
-                error.retryable = true;
-                error
-            } else if tokio::time::Instant::now() >= answer_by {
-                unanswered_read(label, host.inner.mesh.remote_dispatch().rpc_timeout())
-            } else {
-                goat2_contracts::CommandError {
-                    code: ErrorCode::Unavailable,
-                    reason: "remote_unreachable".into(),
-                    message: format!("{label} is offline or unreachable"),
-                    retryable: true,
-                    details: None,
-                }
-            }
-        })?;
-    if forge_write
-        && ((response.ok && response.error.is_some()) || (!response.ok && response.value.is_some()))
-    {
-        return Err(unknown_forge());
-    }
-    if !response.ok {
-        let error = response.error.ok_or_else(|| {
-            if forge_write {
-                unknown_forge()
-            } else {
-                crate::api::command_error(
-                    crate::api::Reason::Internal,
-                    format!("{label} returned no result"),
-                )
-            }
-        })?;
-        if forge_write
-            && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
-        {
-            return Err(unknown_forge());
-        }
-        return Err(goat2_contracts::CommandError {
-            code: error.code,
-            reason: error.reason,
-            message: error.message,
-            retryable: error.retryable,
-            details: None,
-        });
-    }
-    let inner: Result<Value, goat2_contracts::CommandError> =
-        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
-            if forge_write {
-                unknown_forge()
-            } else {
-                crate::api::command_error(
-                    crate::api::Reason::Internal,
-                    format!("{label} returned an invalid panel result"),
-                )
-            }
-        })?;
-    if forge_write
-        && let Ok(value) = &inner
-        && serde_json::from_value::<crate::api::CommandValue>(value.clone()).is_err()
-    {
-        return Err(unknown_forge());
-    }
-    inner.map(|value| (value, actual_machine)).map_err(|error| {
-        if forge_write
-            && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
-        {
-            let mut unknown = unknown_forge();
-            if rerun_all && let Some(count) = accepted_rerun_count(error.details.as_ref()) {
-                unknown.details = Some(serde_json::json!({"acceptedRuns": count}));
-            }
-            unknown
-        } else {
-            error
-        }
-    })
+    .map_err(|error| {
+        let timeout = (tokio::time::Instant::now() >= answer_by)
+            .then(|| host.inner.mesh.remote_dispatch().rpc_timeout());
+        reply.send_error(label, error, timeout)
+    })?;
+    reply
+        .decode(label, response)
+        .map(|value| (value, actual_machine))
 }
 
 /// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
@@ -400,75 +93,7 @@ pub async fn ui_remote_settings(
         ))
         .await;
     }
-    let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
-    let surface = if goat2_host_peer::remote_settings::is_live_access_frame(&frame) {
-        RemoteMachineSurface::LiveAccess
-    } else if goat2_host_peer::remote_settings::is_watch_policy_frame(&frame) {
-        RemoteMachineSurface::WatchPolicy
-    } else if goat2_host_peer::remote_settings::is_storage_frame(&frame) {
-        RemoteMachineSurface::Storage
-    } else if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
-        RemoteMachineSurface::ProviderSetup
-    } else if goat2_host_peer::remote_settings::is_source_control_frame(&frame) {
-        RemoteMachineSurface::SourceControl
-    } else if goat2_host_peer::remote_settings::is_phone_relay_frame(&frame) {
-        // Before the generic Devices surface: an owner with Devices but no phone relay is older.
-        RemoteMachineSurface::PhoneRelay
-    } else if goat2_host_peer::remote_settings::is_devices_frame(&frame) {
-        RemoteMachineSurface::Devices
-    } else if goat2_host_peer::remote_settings::is_fleet_routing_frame(&frame) {
-        RemoteMachineSurface::FleetRouting
-    } else if goat2_host_peer::remote_settings::is_cloud_agent_frame(&frame) {
-        RemoteMachineSurface::CloudAgents
-    } else if goat2_host_peer::remote_settings::is_memory_frame(&frame) {
-        RemoteMachineSurface::Memory
-    } else if let Some(capability) = goat2_host_peer::remote_settings::hub_bot_capability(&frame) {
-        RemoteMachineSurface::HubBot(capability)
-    } else if goat2_host_peer::remote_settings::is_bots_frame(&frame) {
-        RemoteMachineSurface::BotsChannels
-    } else if goat2_host_peer::remote_settings::is_secrets_frame(&frame) {
-        RemoteMachineSurface::Secrets
-    } else if matches!(frame, goat2_contracts::ClientFrame::SecretProviders { .. }) {
-        RemoteMachineSurface::SecretProviders
-    } else if goat2_host_peer::remote_settings::is_computer_use_frame(&frame) {
-        RemoteMachineSurface::ComputerUse
-    } else if goat2_host_peer::remote_settings::is_codex_hooks_frame(&frame) {
-        RemoteMachineSurface::CodexHooks
-    } else if goat2_host_peer::remote_settings::is_codex_import_frame(&frame) {
-        RemoteMachineSurface::CodexImport
-    } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
-        RemoteMachineSurface::McpEdit
-    } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
-        RemoteMachineSurface::SkillsMcp
-    } else {
-        RemoteMachineSurface::Settings
-    };
-    if let Some(refusal) = goat2_host_peer::remote_settings::credential_refusal(&frame) {
-        return Err(crate::api::command_error(
-            crate::api::Reason::InvalidRequest,
-            refusal,
-        ));
-    }
-    // A rescan for another machine names only that machine's own roots: refused before dialing.
-    if let Some(refusal) = goat2_host_peer::remote_settings::skills_mcp_refusal(&frame) {
-        let label = if machine.name.trim().is_empty() {
-            machine.node_id.as_str()
-        } else {
-            machine.name.trim()
-        };
-        let mut error = crate::api::command_error(
-            crate::api::Reason::InvalidRequest,
-            format!("{refusal}; open its skills on {label}"),
-        );
-        error.reason = "local_only".into();
-        return Err(error);
-    }
-    if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
-        return Err(crate::api::command_error(
-            crate::api::Reason::InvalidRequest,
-            "Unsupported remote settings request",
-        ));
-    }
+    let (mutating, surface) = panel::prepare_settings(machine, &mut frame)?;
     ui_remote_machine_rpc(
         host,
         machine,
@@ -499,49 +124,11 @@ pub(crate) async fn ui_remote_projects(
             "Unsupported remote project request",
         ));
     }
-    let label = if machine.name.trim().is_empty() {
-        machine.node_id.as_str()
-    } else {
-        machine.name.trim()
-    };
-    let unreachable = || goat2_contracts::CommandError {
-        code: ErrorCode::Unavailable,
-        reason: "remote_unreachable".into(),
-        message: format!("{label} is offline or unreachable"),
-        retryable: true,
-        details: None,
-    };
-    let outdated = || goat2_contracts::CommandError {
-        code: ErrorCode::FailedPrecondition,
-        reason: "remote_outdated".into(),
-        message: if feed {
-            format!(
-                "{label} runs an older GOAT 2 that cannot show its projects on another machine; update it from Fleet"
-            )
-        } else {
-            format!(
-                "{label} runs an older GOAT 2 that cannot add projects from another machine; update it from Fleet"
-            )
-        },
-        retryable: false,
-        details: None,
-    };
+    let label = panel::label(machine);
     let mut client =
         open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
             .await
-            .map_err(|result| match result {
-                SurfaceResult::Error { error } if error.reason == "remote_outdated" => outdated(),
-                SurfaceResult::Error { error } if error.reason != "peer_unreachable" => {
-                    goat2_contracts::CommandError {
-                        code: error.code,
-                        reason: error.reason,
-                        message: error.message,
-                        retryable: error.retryable,
-                        details: error.details,
-                    }
-                }
-                _ => unreachable(),
-            })?;
+            .map_err(|error| panel::project_connection_error(label, feed, error))?;
     if client.peer_device_id != machine.node_id {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(crate::api::command_error(
@@ -555,7 +142,7 @@ pub(crate) async fn ui_remote_projects(
         client.supports_ui_remote_add_project
     }) {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-        return Err(outdated());
+        return Err(panel::project_outdated(label, feed));
     }
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
@@ -567,54 +154,8 @@ pub(crate) async fn ui_remote_projects(
         },
     ))
     .await
-    .map_err(|result| {
-        if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal"))
-            && let SurfaceResult::Error { error } = result
-        {
-            return goat2_contracts::CommandError {
-                code: error.code,
-                reason: error.reason,
-                message: error.message,
-                retryable: error.retryable,
-                details: error.details,
-            };
-        }
-        if mutating {
-            // The UI keeps this request's key and sends it again when the person adds the same folder again, so the
-            // owner replays what it did instead of adding twice.
-            let mut error = crate::api::command_error(
-                crate::api::Reason::UnknownOutcome,
-                format!("{label} may have added this project; add it again to check"),
-            );
-            error.retryable = true;
-            error
-        } else {
-            unreachable()
-        }
-    })?;
-    if !response.ok {
-        let error = response.error.ok_or_else(|| {
-            crate::api::command_error(
-                crate::api::Reason::Internal,
-                format!("{label} returned no result"),
-            )
-        })?;
-        return Err(goat2_contracts::CommandError {
-            code: error.code,
-            reason: error.reason,
-            message: error.message,
-            retryable: error.retryable,
-            details: None,
-        });
-    }
-    let inner: Result<Value, goat2_contracts::CommandError> =
-        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
-            crate::api::command_error(
-                crate::api::Reason::Internal,
-                format!("{label} returned an invalid project result"),
-            )
-        })?;
-    inner
+    .map_err(|error| panel::project_send_error(label, mutating, error))?;
+    panel::decode_reply(label, "project", response)
 }
 
 /// Route a target-side partial provider instance patch (`enabled` and/or `code_mode`) to the bound
@@ -712,39 +253,11 @@ pub(super) async fn ui_remote_machine_rpc(
     mutating: bool,
     surface: RemoteMachineSurface,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
-    let label = if machine.name.trim().is_empty() {
-        machine.node_id.as_str()
-    } else {
-        machine.name.trim()
-    };
-    let surface_error = |result: SurfaceResult| match result {
-        SurfaceResult::Error { error } => {
-            let reason = if error.reason == "peer_unreachable" {
-                "remote_unreachable".to_owned()
-            } else {
-                error.reason
-            };
-            let message = if reason == "remote_unreachable" {
-                format!("{label} is offline or unreachable")
-            } else if reason == "remote_outdated" {
-                surface.outdated_message(label)
-            } else {
-                error.message
-            };
-            goat2_contracts::CommandError {
-                code: error.code,
-                reason,
-                message,
-                retryable: error.retryable,
-                details: error.details,
-            }
-        }
-        _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
-    };
+    let label = panel::label(machine);
     let mut client =
         open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
             .await
-            .map_err(surface_error)?;
+            .map_err(|error| panel::connection_error(label, Some(surface), error))?;
     if client.peer_device_id != machine.node_id {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(crate::api::command_error(
@@ -776,50 +289,9 @@ pub(super) async fn ui_remote_machine_rpc(
     let answer_by = client.deadline;
     let (response, _, _) = Box::pin(send_peer_rpc(client, body))
         .await
-        .map_err(|result| {
-            if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal")) {
-                return surface_error(result);
-            }
-            if mutating {
-                let mut error = crate::api::command_error(
-                    crate::api::Reason::UnknownOutcome,
-                    "The remote machine may have applied this command; retry with the same request key",
-                );
-                error.retryable = true;
-                error
-            } else if tokio::time::Instant::now() >= answer_by {
-                unanswered_read(label, allowed)
-            } else {
-                goat2_contracts::CommandError {
-                    code: ErrorCode::Unavailable,
-                    reason: "remote_unreachable".into(),
-                    message: format!("{label} is offline or unreachable"),
-                    retryable: true,
-                    details: None,
-                }
-            }
+        .map_err(|error| {
+            let timeout = (tokio::time::Instant::now() >= answer_by).then_some(allowed);
+            panel::settings_send_error(label, surface, mutating, error, timeout)
         })?;
-    if !response.ok {
-        let error = response.error.ok_or_else(|| {
-            crate::api::command_error(
-                crate::api::Reason::Internal,
-                format!("{label} returned no result"),
-            )
-        })?;
-        return Err(goat2_contracts::CommandError {
-            code: error.code,
-            reason: error.reason,
-            message: error.message,
-            retryable: error.retryable,
-            details: None,
-        });
-    }
-    let inner: Result<Value, goat2_contracts::CommandError> =
-        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
-            crate::api::command_error(
-                crate::api::Reason::Internal,
-                format!("{label} returned an invalid settings result"),
-            )
-        })?;
-    inner.map(|value| (value, actual_machine))
+    panel::decode_reply(label, "settings", response).map(|value| (value, actual_machine))
 }

@@ -52,7 +52,7 @@ public struct GitOverviewSheetView: View {
                             .font(.subheadline)
                             .foregroundStyle(palette.warning.color)
                             .accessibilityHidden(true)
-                        Text(connectionError)
+                        Text(GitL10n.displayedMessage(connectionError, locale: effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
@@ -178,7 +178,7 @@ public struct GitOverviewSheetView: View {
         ) {
             Button(GitL10n.ok(locale: effectiveLocale), role: .cancel) {}
         } message: {
-            Text(bindableModel.alertMessage ?? "")
+            Text(GitL10n.displayedMessage(bindableModel.alertMessage ?? "", locale: effectiveLocale))
         }
     }
 
@@ -344,9 +344,10 @@ public struct GitOverviewSheetView: View {
 /// (RN `SHEET_GLASS_HEADER_OPTIONS` / `SheetHeader.tsx:31-57`, P7T2a-09).
 struct GitNativeSheetHeaderModifier: ViewModifier {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let title: String
     var subtitle: String? = nil
-    var closeAccessibilityLabel: String = "Close"
+    var closeAccessibilityLabel: String? = nil
     let onClose: () -> Void
 
     @ViewBuilder
@@ -362,7 +363,7 @@ struct GitNativeSheetHeaderModifier: ViewModifier {
                         Image(systemName: "xmark")
                             .foregroundStyle(palette.icon.color)
                     }
-                    .accessibilityLabel(closeAccessibilityLabel)
+                    .accessibilityLabel(closeAccessibilityLabel ?? GitL10n.close(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 }
             }
 
@@ -402,9 +403,10 @@ struct GitNativeSheetHeaderModifier: ViewModifier {
 /// Inline circular `xmark` close button + centered title for headerless `GitConfirmSheetView`.
 struct GitSheetHeader: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let title: String
     var subtitle: String? = nil
-    var closeAccessibilityLabel: String = "Close"
+    var closeAccessibilityLabel: String? = nil
     let onClose: () -> Void
 
     var body: some View {
@@ -442,7 +444,7 @@ struct GitSheetHeader: View {
                     .goatMinTouchTarget()
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(closeAccessibilityLabel)
+                .accessibilityLabel(closeAccessibilityLabel ?? GitL10n.close(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 Spacer()
             }
         }
@@ -616,7 +618,7 @@ struct GitSheetLoadErrorCard: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
             }
-            Text(message)
+            Text(GitL10n.displayedMessage(message, locale: effectiveLocale))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)

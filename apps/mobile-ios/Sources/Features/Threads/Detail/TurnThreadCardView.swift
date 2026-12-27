@@ -54,7 +54,7 @@ struct TurnThreadCardWords: Equatable {
         if card.via == .send, bot != nil || parts.isEmpty {
             parts.append(CrossThreadCopy.messagedInTurn(locale))
         } else if parts.isEmpty {
-            parts.append(GoatL10n.isKoreanLocale(locale) ? "이 턴에서 시작됨" : "Started in this turn")
+            parts.append(GoatL10n.sourceText("Started in this turn", locale: locale))
         }
         subtitle = parts.joined(separator: " · ")
     }
@@ -99,22 +99,21 @@ public struct TurnThreadCardView: View {
     }
 
     /// RN `TurnThreadCards.tsx:38-44` / Web `TurnThreadCards.tsx:21-27` compact status dot & label.
-    private func statusBadge(for status: ThreadListStatus, isKo: Bool, isDark: Bool) -> (label: String, dot: Color) {
+    private func statusBadge(for status: ThreadListStatus, locale: Locale, isDark: Bool) -> (label: String, dot: Color) {
         switch status {
         case .working:
-            return (isKo ? "작업 중" : "Working", GoatHexColor(hex: isDark ? 0x38BDF8 : 0x0284C7).color)
+            return (GoatL10n.sourceText("Working", locale: locale), GoatHexColor(hex: isDark ? 0x38BDF8 : 0x0284C7).color)
         case .waiting, .approval, .input, .request, .limited:
-            return (isKo ? "대기 중" : "Waiting", GoatHexColor(hex: isDark ? 0xFBBF24 : 0xD97706).color)
+            return (GoatL10n.sourceText("Waiting", locale: locale), GoatHexColor(hex: isDark ? 0xFBBF24 : 0xD97706).color)
         case .ready:
-            return (isKo ? "완료" : "Done", GoatHexColor(hex: isDark ? 0x34D399 : 0x059669).color)
+            return (GoatL10n.sourceText("Done", locale: locale), GoatHexColor(hex: isDark ? 0x34D399 : 0x059669).color)
         case .failed:
-            return (isKo ? "실패" : "Failed", GoatHexColor(hex: isDark ? 0xFB7185 : 0xE11D48).color)
+            return (GoatL10n.sourceText("Failed", locale: locale), GoatHexColor(hex: isDark ? 0xFB7185 : 0xE11D48).color)
         }
     }
 
     public var body: some View {
         let resolved = effectiveCard
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         let listed = resolved.via == .send ? bots.resolve?(resolved) : nil
         let bot = resolved.via == .send ? listed ?? resolved.sent?.namedBot(machineID: resolved.nodeID) : nil
         let words = TurnThreadCardWords(card: resolved, bot: bot, locale: effectiveLocale)
@@ -122,7 +121,7 @@ public struct TurnThreadCardView: View {
         let subtitle = words.subtitle
         // Beside a bot only what is unusual shows: a bot that finished or has nothing to do says nothing.
         let statusInfo = resolved.status.flatMap { status in
-            bot != nil && status == .ready ? nil : statusBadge(for: status, isKo: isKo, isDark: colorScheme == .dark)
+            bot != nil && status == .ready ? nil : statusBadge(for: status, locale: effectiveLocale, isDark: colorScheme == .dark)
         }
         // RN `TurnThreadCards.tsx:180-207` / Web `TurnThreadCards.tsx:151-170`:
         // Neutral muted icon square + title/subtitle + compact status dot & label (+ subtle chevron).

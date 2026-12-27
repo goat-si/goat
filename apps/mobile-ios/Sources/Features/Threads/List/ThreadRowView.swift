@@ -287,7 +287,9 @@ struct ThreadRowView: View, Equatable {
         .contextMenu { ThreadRowMenuContent(entries: ThreadRowActionResolver.layoutMenu(menu, nested: true, locale: effectiveLocale), onAction: onAction) }
         .swipeActions(edge: .trailing, allowsFullSwipe: swipe.primary != nil) {
             if let primary = swipe.primary {
-                Button(role: primary.destructive ? .destructive : nil) {
+                // No destructive role: SwiftUI takes the row away the moment such a button fires, while Stop first asks
+                // in a dialog and the thread stays listed. The tint keeps the red.
+                Button {
                     onAction(primary.action)
                 } label: {
                     Label(primary.label, systemImage: primary.systemImage)
@@ -302,7 +304,7 @@ struct ThreadRowView: View, Equatable {
                     Label(ThreadRowCopy.snooze(effectiveLocale), systemImage: "clock")
                 }
                 .tint(Self.swipeTint(palette, primary: false))
-                .accessibilityLabel(ThreadRowCopy.chooseSnooze(thread.title, effectiveLocale))
+                .accessibilityLabel(ThreadRowCopy.chooseSnooze(GoatThreadTitle.display(thread.title), effectiveLocale))
             }
         }
     }
@@ -317,7 +319,7 @@ struct ThreadRowView: View, Equatable {
     }
 
     var title: some View {
-        Text(thread.title)
+        Text(GoatThreadTitle.display(thread.title))
             .font(isSlim ? .subheadline : .body)
             .fontWeight(isReceded ? .regular : (isUnread ? .semibold : (isSlim ? .regular : .medium)))
             .foregroundStyle(isSlim ? palette.foregroundMuted.color : palette.foreground.color)

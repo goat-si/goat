@@ -9,8 +9,8 @@ import { registerIdleReclaimer, type IdleReclaimPass } from "../lib/idleMemoryRe
 import { type AgentBrowserSession, useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 
 export const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
-/** Running local threads watched in the background, the same limit as the tray's (desktop/trayMenuFeed.ts). */
-export const MAX_RUN_WATCHES = 8;
+/** Background transcript watches are disabled (P0-1): avoids holding 8x 1,500-line background streams in renderer heap. */
+export const MAX_RUN_WATCHES = 0;
 /** Closed transcripts a hidden window keeps, so the threads a person just left open at once. */
 const CLOSED_THREADS_KEPT_HIDDEN = 2;
 
@@ -160,7 +160,10 @@ export function browserThreadIds(sessions: Readonly<Record<string, AgentBrowserS
 }
 
 interface ActiveProjectionController {
-  /** A local thread runs that nobody watches, or whose watch has not caught up yet: whether it controls a screen is unknown. */
+  /**
+   * A local thread runs that nobody watches, or whose watch has not caught up yet: whether it controls a screen is unknown. The host
+   * sends a thread's cursor and calls only to its subscribers, so with no background watches this holds for every run not on screen.
+   */
   readonly hasUnwatchedRun: (snapshot: HostSnapshotLike) => boolean;
   readonly project: (snapshot: HostSnapshotLike) => ActiveProjection;
   readonly getCursors: () => readonly Cursor[];
@@ -226,7 +229,7 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
       const kept = cursors.filter((cursor) => runOf(cursor.threadId) === cursor.runId);
       if (kept.length !== cursors.length) setCursors(kept);
       const running = byImportance();
-      const wanted = new Set(running.slice(0, MAX_RUN_WATCHES));
+      const wanted = MAX_RUN_WATCHES > 0 ? new Set(running.slice(0, MAX_RUN_WATCHES)) : new Set<string>();
       const { threads } = client.getSnapshot().state;
       unreported = new Set(running.filter((id, i) => i >= MAX_RUN_WATCHES || (unreported.has(id) && !isLiveThreadView(threads[id]))));
       unwatched = new Set(running.slice(MAX_RUN_WATCHES));

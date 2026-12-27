@@ -39,7 +39,7 @@ use crate::assets::uploads::AttachmentUploads;
 use crate::phones::{PhoneConnectionGuard, Phones};
 use crate::speech::{SPEECH_WS_PATH, SpeechService, SpeechSessionConfig};
 use crate::ws::peer::{PeerIo, peer_io};
-use crate::ws::{InboxWires, Tx, WsOptions, connection, error, phone_app, send};
+use crate::ws::{FleetCache, InboxWires, Tx, WsOptions, connection, error, phone_app, send};
 
 #[path = "phone_android_bridge.rs"]
 mod android_bridge;
@@ -394,6 +394,8 @@ struct PhoneApp {
     gate: PhoneGate,
     options: WsOptions,
     inbox_wires: Arc<InboxWires>,
+    fleet_cache: Arc<FleetCache>,
+    cold_unread_warmed: Arc<std::sync::atomic::AtomicBool>,
     sockets: Arc<sockets::PhoneSockets>,
     services: PhoneServices,
     /// Read once when the router is built; the hello and the per-frame gate use this same value.
@@ -564,6 +566,8 @@ pub fn phone_router_with_services_and_mode(
         sockets: sockets::PhoneSockets::new(options.phone_answer_wait),
         options,
         inbox_wires: Arc::default(),
+        fleet_cache: Arc::default(),
+        cold_unread_warmed: Arc::default(),
         services,
         mobile_live_view,
     };
@@ -1464,7 +1468,13 @@ async fn phone_connection(
     let connection = Box::pin(connection(
         socket,
         None,
-        phone_app(app.host, app.options, app.inbox_wires),
+        phone_app(
+            app.host,
+            app.options,
+            app.inbox_wires,
+            app.fleet_cache,
+            app.cold_unread_warmed,
+        ),
         Some(session),
         sender,
     ));

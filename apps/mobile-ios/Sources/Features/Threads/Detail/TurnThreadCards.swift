@@ -297,7 +297,6 @@ public struct TurnThreadCardsStackView: View {
     public var body: some View {
         let shown = showAll ? cards : Array(cards.prefix(TurnThreadCardsExtractor.visibleCardLimit))
         let hidden = max(0, cards.count - shown.count)
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(shown) { card in
                 TurnThreadCardView(
@@ -313,7 +312,7 @@ public struct TurnThreadCardsStackView: View {
                 Button {
                     showAll = true
                 } label: {
-                    Text(isKo ? "\(hidden)개 더 보기" : "+\(hidden) more")
+                    Text(GoatL10n.sourceTextInContext("turn-cards", "+\(hidden) more", locale: effectiveLocale))
                         .font(GoatL10n.font(size: 12, weight: .medium, locale: effectiveLocale))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 8)

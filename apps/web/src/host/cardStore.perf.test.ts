@@ -91,6 +91,8 @@ describe("hidden streaming fold (owner 2026-11-30)", () => {
       stop();
       stopBadge();
       stopThread();
+      // Let the final hidden CARD_PUBLISH_HIDDEN_MS batch publish before reading the final title.
+      await vi.advanceTimersByTimeAsync(250);
       expect(client.getSnapshot().state.threads["t40"]?.streaming["x"]?.length).toBe(20 * 50 * 4);
       console.info("hidden streaming, 10,000 cards, 20 s at 50 card changes/s: client store fold " + fold.toFixed(0) + " ms");
       expect(client.getSnapshot().state.cards["t40"]!.title).toBe("t999");

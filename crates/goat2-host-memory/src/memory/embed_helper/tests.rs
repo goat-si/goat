@@ -60,6 +60,44 @@ fn run_fake_worker(mode: &str) -> i32 {
             let _ = out.flush();
             sleep_forever()
         }
+        "recycle_after_embed" => embed_worker::serve_with_limits(
+            Arc::new(FakeBackend::new("ok")),
+            BufReader::new(std::io::stdin()),
+            std::io::stdout(),
+            embed_worker::WorkerLimits {
+                idle_exit: embed_worker::idle_exit_from_env(),
+                idle_trim_after: Duration::from_secs(15),
+                max_rss_bytes: 100,
+                max_age: None,
+            },
+            true,
+            || Some(200),
+        ),
+        "slow_then_recycle" => embed_worker::serve_with_limits(
+            Arc::new(FakeBackend::new("slow_embed")),
+            BufReader::new(std::io::stdin()),
+            std::io::stdout(),
+            embed_worker::WorkerLimits {
+                idle_exit: embed_worker::idle_exit_from_env(),
+                idle_trim_after: Duration::from_secs(15),
+                max_rss_bytes: 100,
+                max_age: None,
+            },
+            true,
+            || Some(200),
+        ),
+        "check_malloc_arena_max" => {
+            if std::env::var("MALLOC_ARENA_MAX").as_deref() != Ok("2") {
+                return 77;
+            }
+            serve(
+                Arc::new(FakeBackend::new("ok")),
+                BufReader::new(std::io::stdin()),
+                std::io::stdout(),
+                embed_worker::idle_exit_from_env(),
+                true,
+            )
+        }
         _ => serve(
             Arc::new(FakeBackend::new(mode)),
             BufReader::new(std::io::stdin()),
@@ -117,6 +155,10 @@ impl BekkoInferenceBackend for FakeBackend {
                     let _ = std::fs::write(PathBuf::from(path).with_extension("hanging"), b"1");
                 }
                 sleep_forever()
+            }
+            "slow_embed" | "slow_then_recycle" => {
+                std::thread::sleep(Duration::from_millis(250));
+                DeterministicHashEmbedder::default().embed(texts)
             }
             _ => DeterministicHashEmbedder::default().embed(texts),
         }
@@ -936,4 +978,354 @@ async fn session_starts_do_not_keep_an_idle_worker_and_a_search_brings_it_back()
     }
     assert!(backend.spawn_count() >= 2);
     reaper.abort();
+}
+
+#[test]
+fn worker_serve_with_limits_recycles_cleanly_on_rss_and_max_age_and_idle_trim() {
+    // 1. RSS ceiling exceeded after Embed: sets `recycling: true`, flushes response, exits 0.
+    let input = [
+        r#"{"op":"load","id":1,"model":"m","tokenizer":"t"}"#,
+        r#"{"op":"embed","id":2,"texts":["recycle-me"]}"#,
+        r#"{"op":"embed","id":3,"texts":["never-read"]}"#,
+    ]
+    .join("\n");
+    let mut output = Vec::new();
+    let code = embed_worker::serve_with_limits(
+        Arc::new(FakeBackend::new("ok")),
+        std::io::Cursor::new(input.into_bytes()),
+        &mut output,
+        embed_worker::WorkerLimits {
+            idle_exit: Duration::from_secs(30),
+            idle_trim_after: Duration::from_secs(15),
+            max_rss_bytes: 512,
+            max_age: None,
+        },
+        false,
+        || Some(1024),
+    );
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = std::str::from_utf8(&output).unwrap().lines().collect();
+    // Hello + Load + first Embed (recycled before reading id=3).
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    let load_resp: Response = serde_json::from_str(lines[1]).unwrap();
+    assert!(load_resp.ok && !load_resp.recycling);
+    let embed_resp: Response = serde_json::from_str(lines[2]).unwrap();
+    assert!(embed_resp.ok && embed_resp.id == 2 && embed_resp.recycling);
+
+    // 2. Max-age recycle while idle (even when idle_exit is much longer).
+    let (keep_open, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let code = embed_worker::serve_with_limits(
+            Arc::new(FakeBackend::new("ok")),
+            BufReader::new(IdleInput(rx)),
+            std::io::sink(),
+            embed_worker::WorkerLimits {
+                idle_exit: Duration::from_secs(60),
+                idle_trim_after: Duration::from_millis(20),
+                max_rss_bytes: 0,
+                max_age: Some(Duration::from_millis(80)),
+            },
+            false,
+            || Some(100),
+        );
+        let _ = done_tx.send(code);
+    });
+    assert_eq!(
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker exits on max_age"),
+        0
+    );
+    drop(keep_open);
+
+    // 3. Idle trim firing after a real request does not extend the idle_exit deadline.
+    let (keep_open2, rx2) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (done_tx2, done_rx2) = std::sync::mpsc::channel();
+    keep_open2
+        .send(br#"{"op":"load","id":1,"model":"m","tokenizer":"t"}"#.to_vec())
+        .unwrap();
+    keep_open2.send(b"\n".to_vec()).unwrap();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let code = embed_worker::serve_with_limits(
+            Arc::new(FakeBackend::new("ok")),
+            BufReader::new(IdleInput(rx2)),
+            std::io::sink(),
+            embed_worker::WorkerLimits {
+                idle_exit: Duration::from_millis(80),
+                idle_trim_after: Duration::from_millis(20),
+                max_rss_bytes: 0,
+                max_age: None,
+            },
+            false,
+            || Some(100),
+        );
+        let _ = done_tx2.send(code);
+    });
+    assert_eq!(
+        done_rx2
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker exits on idle_exit after idle_trim"),
+        0
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(keep_open2);
+
+    // 4. Idle trim exits cleanly before idle_exit if footprint stays above max_rss_bytes.
+    let (keep_open3, rx3) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (done_tx3, done_rx3) = std::sync::mpsc::channel();
+    keep_open3
+        .send(br#"{"op":"load","id":1,"model":"m","tokenizer":"t"}"#.to_vec())
+        .unwrap();
+    keep_open3.send(b"\n".to_vec()).unwrap();
+    let started3 = Instant::now();
+    std::thread::spawn(move || {
+        let code = embed_worker::serve_with_limits(
+            Arc::new(FakeBackend::new("ok")),
+            BufReader::new(IdleInput(rx3)),
+            std::io::sink(),
+            embed_worker::WorkerLimits {
+                idle_exit: Duration::from_secs(60),
+                idle_trim_after: Duration::from_millis(25),
+                max_rss_bytes: 512,
+                max_age: None,
+            },
+            false,
+            || Some(1024),
+        );
+        let _ = done_tx3.send(code);
+    });
+    assert_eq!(
+        done_rx3
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker exits on idle_trim RSS ceiling"),
+        0
+    );
+    assert!(started3.elapsed() < Duration::from_secs(5));
+    drop(keep_open3);
+}
+
+#[test]
+fn helper_handles_worker_rss_recycle_cleanly_without_recording_failure() {
+    let fake = Fake::new("recycle_after_embed");
+    let backend = fake.backend();
+    load(&backend).expect("load");
+    let first_pid = backend.worker_pid().expect("worker");
+
+    let vectors = backend
+        .embed_batch(&texts(&["hello"]))
+        .expect("embed succeeds");
+    assert_eq!(vectors.len(), 1);
+    assert!(!backend.is_loaded(), "recycled worker unloads cleanly");
+    assert_eq!(backend.worker_pid(), None);
+    assert_eq!(
+        backend.consecutive_failures(),
+        0,
+        "planned RSS recycle must not count as a failure"
+    );
+    wait_for("recycled worker exit", Duration::from_secs(20), || {
+        process_gone(first_pid)
+    });
+
+    // Fresh worker starts cleanly with zero cooldown.
+    load(&backend).expect("reload after recycle");
+    let second_pid = backend.worker_pid().expect("second worker");
+    assert_ne!(second_pid, first_pid);
+    assert_eq!(backend.spawn_count(), 2);
+}
+
+#[test]
+fn helper_handles_abandoned_request_then_recycle_and_eof_without_failure() {
+    let fake = Fake::new("slow_then_recycle");
+    let backend = fake.backend();
+    load(&backend).expect("load");
+    let pid = backend.worker_pid().expect("worker");
+
+    // Soft deadline expires before the 250ms slow_embed completes, leaving id=2 abandoned.
+    let err = goat2_memory::semantic::with_embed_deadline(
+        Instant::now() + Duration::from_millis(40),
+        || backend.embed_batch(&texts(&["slow"])),
+    );
+    assert!(err.is_err());
+    assert_eq!(backend.consecutive_failures(), 0);
+
+    // Wait until the worker finishes id=2 (with `recycling: true`), exits cleanly (code 0), and
+    // `is_loaded()` drains events, settles id=2, reaps the worker, and transitions cleanly without
+    // incrementing failure count.
+    wait_for(
+        "slow_then_recycle to settle and unload cleanly",
+        Duration::from_secs(20),
+        || !backend.is_loaded(),
+    );
+    assert_eq!(
+        backend.consecutive_failures(),
+        0,
+        "settled abandoned request + clean recycle must not record a failure"
+    );
+    wait_for("slow_then_recycle reaped", Duration::from_secs(20), || {
+        process_gone(pid)
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_worker_sets_malloc_arena_max_to_2() {
+    let fake = Fake::new("check_malloc_arena_max");
+    let backend = fake.backend();
+    load(&backend).expect("worker must see MALLOC_ARENA_MAX=2 on Linux");
+    assert!(backend.embed_batch(&texts(&["arena-check"])).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mid_rebuild_worker_recycle_finishes_rebuild_without_wedging_fallback() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let fake = Fake::new("recycle_after_embed");
+    let backend = fake.backend();
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        Arc::clone(&mm),
+    )
+    .expect("open service");
+
+    // Write enough chunks (>4, since build embeds 4 chunks per batch) so multiple batches run
+    // and the worker recycles mid-rebuild after batch 1.
+    for i in 0..6 {
+        svc.write_file(goat2_memory::EditRequest {
+            path: format!("concepts/recycle-{i}.md"),
+            content: format!("# Topic {i}\n\n## Current\n- Fact number {i} for recycle test.\n"),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write");
+    }
+
+    let status = svc
+        .handle_semantic_action("rebuild")
+        .await
+        .expect("rebuild must survive mid-build worker recycle");
+    assert_ne!(
+        status.state,
+        MemorySemanticState::FallbackFtsOnly,
+        "clean mid-rebuild recycle must never wedge into FallbackFtsOnly: {status:?}"
+    );
+    assert_eq!(
+        status.vector_build.as_ref().map(|b| b.outcome.as_str()),
+        Some("committed"),
+        "{status:?}"
+    );
+    assert!(status.indexed_chunks >= 6);
+    assert!(
+        backend.spawn_count() >= 2,
+        "expected transparent worker respawn across batches, got {}",
+        backend.spawn_count()
+    );
+    assert_eq!(backend.consecutive_failures(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h23_watchdog_unloads_warm_worker_suppresses_prewarm_and_keeps_exact_fts_recall() {
+    use goat2_host_kit::low_memory_watchdog::WatchdogConfig;
+    use goat2_host_kit::pressure::{KernelPressure, Monitor, Sample, Settings, Snapshot};
+    use goat2_memory::search::HybridSearchV2Request;
+    use std::time::UNIX_EPOCH;
+
+    let data = tempfile::tempdir().expect("tempdir");
+    let fake = Fake::new("ok");
+    let backend = fake.backend();
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        Arc::clone(&mm),
+    )
+    .expect("open service");
+
+    let now = UNIX_EPOCH + Duration::from_secs(10_000);
+    let monitor = Monitor::new_with_watchdog(Settings::default(), now, WatchdogConfig::default());
+    let (pressure_tx, pressure_rx) = tokio::sync::watch::channel(Snapshot::quiet(now));
+    svc.attach_pressure_monitor(&monitor, pressure_rx);
+
+    svc.write_file(goat2_memory::EditRequest {
+        path: "projects/pressure.md".to_owned(),
+        content:
+            "# Pressure\n\n## Current\n- Exact and FTS5 recall stay alive under memory pressure.\n"
+                .to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write");
+    assert_eq!(
+        svc.handle_semantic_action("prewarm")
+            .await
+            .expect("prewarm")
+            .state,
+        MemorySemanticState::ReadyWarm
+    );
+    let first_pid = backend.worker_pid().expect("warm worker running");
+    let spawns_before = backend.spawn_count();
+
+    // Trigger H-23 low-memory watchdog + publish critical pressure snapshot.
+    let crit_sample = Sample {
+        macos: true,
+        kernel_memory_pressure: Some(KernelPressure::Critical),
+        ..Sample::default()
+    };
+    let snap = monitor.feed_resources(&crit_sample, Duration::from_secs(30), now);
+    pressure_tx.send_replace(snap);
+
+    let b = Arc::clone(&backend);
+    tokio::task::spawn_blocking(move || {
+        wait_for(
+            "watchdog unload to reap worker",
+            Duration::from_secs(20),
+            || b.worker_pid().is_none() && process_gone(first_pid),
+        )
+    })
+    .await
+    .expect("wait");
+    assert_eq!(mm.status().state, MemorySemanticState::ReadyUnloaded);
+    assert!(svc.is_memory_pressure_active());
+
+    // Turn recall with `allow_embed_prewarm = false` and `search_hybrid` must still return Exact+FTS5
+    // hits WITHOUT respawning the embed-worker while memory pressure holds.
+    let found = svc
+        .search_hybrid(HybridSearchV2Request {
+            query: "Exact and FTS5 recall".to_owned(),
+            time_budget_ms: Some(10_000),
+            ..Default::default()
+        })
+        .await
+        .expect("search works under pressure");
+    assert!(!found.used_semantic);
+    assert!(!found.hits.is_empty());
+    svc.trigger_turn_prewarm();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        backend.spawn_count(),
+        spawns_before,
+        "embed-worker must not respawn during memory pressure"
+    );
+
+    // Vector rebuild under pressure skips cleanly and does NOT wedge into FallbackFtsOnly.
+    let after_rebuild = svc
+        .handle_semantic_action("rebuild")
+        .await
+        .expect("rebuild skips cleanly under pressure");
+    assert_eq!(after_rebuild.state, MemorySemanticState::ReadyUnloaded);
+    assert_eq!(backend.spawn_count(), spawns_before);
 }

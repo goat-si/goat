@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "Coordina flujos multi-bot con etapas dependientes, límites de paralelismo y verificaciones sin tokens.",
   "settings.routines.team.title": "Rutinas de equipo",
   "settings.routines.team.unavailable": "El catálogo de rutinas de equipo no está disponible en este host.",
+  "settings.routines.team.validationBotUnavailable": "El bot de un paso no está disponible ahora. Elige otro o espera a que vuelva.",
   "settings.routines.team.validationCycle": "Las dependencias no pueden formar un ciclo.",
   "settings.routines.team.validationDuplicateStep": "Los IDs de paso deben ser únicos.",
   "settings.routines.team.validationNameRequired": "Introduce un nombre para la rutina de equipo.",

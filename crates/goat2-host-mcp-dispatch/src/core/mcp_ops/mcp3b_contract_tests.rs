@@ -506,6 +506,7 @@ async fn wait_run_end_and_reply_wait_promote_on_human_message_but_ignore_system_
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(&host, &bot, |tx| {
         Msg::Input(input("start", InputSource::User, InputMode::Followup), tx)
@@ -910,6 +911,7 @@ async fn promoted_wait_child_survives_parent_run_finish() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(&host, &bot, |tx| {
         Msg::Input(input("start", InputSource::User), tx)
@@ -2129,6 +2131,7 @@ async fn escalation_recipient_capability_widening_is_rechecked_at_admission() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     let result = super::super::commands::ask(&host, &recipient, |tx| {
@@ -2182,6 +2185,7 @@ async fn escalation_admission_rechecks_policy_after_approval_precheck() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     let result = super::super::commands::ask(&host, &recipient, |tx| {
@@ -2229,6 +2233,7 @@ async fn escalation_consumed_grant_cannot_deliver() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let result = super::super::commands::ask(&host, &recipient, |tx| {
         super::super::actor::Msg::ApprovedInput(
@@ -2268,6 +2273,7 @@ async fn escalation_recovers_when_delivery_precedes_resolution() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let grant = crate::bot::escalation::grant(&pending.digest);
     super::super::commands::ask(&host, &recipient, |tx| {
@@ -2628,6 +2634,7 @@ async fn recipient_rechecks_capabilities_after_precheck() {
         mode: Some(InputMode::Followup),
         client_request_id: "capability-race".into(),
         model_override: None,
+        quoted_message: None,
     };
     let admitted = ask(&host, &recipient.session_thread_id, |tx| {
         Msg::InputWithCeiling(input, recipient_card.engine.runtime_mode.clone(), tx)
@@ -4034,6 +4041,7 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -4060,6 +4068,7 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -4948,6 +4957,7 @@ async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_r
                 mode: None,
                 client_request_id: "race-send-1".into(),
                 model_override: None,
+                quoted_message: None,
             },
             ceiling.clone(),
             in_tx,
@@ -5109,6 +5119,7 @@ async fn outside_client_interrupt_serializes_with_change_thread_and_fence_await(
                         mode: None,
                         client_request_id: req,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 ),
@@ -5431,6 +5442,7 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
                 context_records: Vec::new(),
                 mode: crate::core::actor::agent_send_mode(None).unwrap(),
                 model_override: None,
+                quoted_message: None,
             }),
             LogEvent::RunStarted(RunStarted {
                 run_id: run_id.clone(),

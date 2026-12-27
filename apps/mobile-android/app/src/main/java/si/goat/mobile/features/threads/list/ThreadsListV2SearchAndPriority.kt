@@ -29,7 +29,8 @@ fun retainPageOneNeedsYouAndRunning(
     val pageOne = sorted.take(pageOneLimit.coerceAtLeast(0))
     val seen = pageOne.mapTo(HashSet()) { it.id }
     val extras = sorted.filter { thread ->
-        thread.id !in seen && isNeedsYouOrRunning(thread, metadataByThreadId[thread.id])
+        // Pinned threads stand at the top of the list, so page one keeps them as well.
+        thread.id !in seen && (thread.isPinned || isNeedsYouOrRunning(thread, metadataByThreadId[thread.id]))
     }
     return pageOne + extras
 }

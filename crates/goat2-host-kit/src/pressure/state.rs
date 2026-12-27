@@ -205,13 +205,34 @@ impl Snapshot {
         }
     }
 
-    /// One line for logs and the queued-run reason: "This Mac is busy: <reasons>".
+    /// OS-appropriate pressure subject label for a given `std::env::consts::OS` value.
+    pub fn busy_label_for_os(os: &str) -> &'static str {
+        if os == "macos" {
+            "This Mac is busy"
+        } else {
+            "This machine is busy"
+        }
+    }
+
+    /// OS-appropriate pressure subject label for this host platform.
+    pub fn host_busy_label() -> &'static str {
+        Self::busy_label_for_os(std::env::consts::OS)
+    }
+
+    /// One line for logs and the queued-run reason, OS-aware
+    /// ("This Mac is busy: <reasons>" on macOS, "This machine is busy: <reasons>" on Linux/Windows).
     pub fn busy_message(&self) -> String {
+        self.busy_message_for_os(std::env::consts::OS)
+    }
+
+    /// Format the busy message for an explicit `std::env::consts::OS` value.
+    pub fn busy_message_for_os(&self, os: &str) -> String {
+        let prefix = Self::busy_label_for_os(os);
         let reasons: Vec<&str> = self.reasons.iter().map(|r| r.message.as_str()).collect();
         if reasons.is_empty() {
-            "This Mac is busy".to_owned()
+            prefix.to_owned()
         } else {
-            format!("This Mac is busy: {}", reasons.join("; "))
+            format!("{prefix}: {}", reasons.join("; "))
         }
     }
 

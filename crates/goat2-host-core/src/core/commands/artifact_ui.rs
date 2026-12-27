@@ -4,58 +4,22 @@
 // Refusals are the MCP answer type (SurfaceResult), returned unboxed as across the MCP handlers.
 #![allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type
 
-use std::io::Read as _;
-
-use goat2_contracts::{
-    ARTIFACT_MAX_TEXT_BYTES, ArtifactErrorCode, ArtifactKind, ArtifactOrigin, ThreadId,
-};
+use goat2_contracts::{ArtifactOrigin, ThreadId};
 use goat2_host_store::artifacts::{
     ArtifactEdit, ArtifactLabels, ArtifactStore, ArtifactStoreError, CreateArtifact,
     DeleteArtifact, ListArtifacts, RequestKey, UpdateArtifact, WriteOutcome,
 };
-use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::core::Host;
 
 use goat2_host_ports::artifact_host::{save_refusal, share_error};
+pub use goat2_host_ports::mcp::artifact_answers::{
+    blocking, invalid, refusal, store_refusal, written,
+};
+use goat2_host_ports::mcp::artifact_answers::{hex, kind_for_file, promote_args_sha256};
 use goat2_host_ports::mcp::artifacts::*;
-
-/// A store error as an MCP refusal: the store's stable code is the reason, its value-free detail the
-/// message.
-pub fn store_refusal(e: ArtifactStoreError) -> SurfaceResult {
-    use ArtifactErrorCode as C;
-    let (code, retryable) = match &e.code {
-        C::InvalidRequest | C::PatchNotFound | C::PatchAmbiguous | C::TooLarge => {
-            (ErrorCode::InvalidRequest, false)
-        }
-        C::NotFound => (ErrorCode::NotFound, false),
-        C::VersionConflict | C::IdempotencyConflict => (ErrorCode::Conflict, false),
-        C::ArtifactLimitExceeded
-        | C::QuotaExceeded
-        | C::PinnedVersionLimitExceeded
-        | C::DiskSpaceLow => (ErrorCode::ResourceExhausted, false),
-        C::Busy => (ErrorCode::Unavailable, true),
-        C::Locked => (ErrorCode::Unavailable, false),
-        _ => (ErrorCode::Internal, false),
-    };
-    refusal(code, e.code.as_str(), e.detail, retryable)
-}
-
-/// Runs a blocking store call off the async runtime.
-pub async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, SurfaceResult> + Send + 'static,
-) -> Result<T, SurfaceResult> {
-    tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| {
-        Err(refusal(
-            ErrorCode::Internal,
-            "internal",
-            "the artifact store call did not finish",
-            true,
-        ))
-    })
-}
 
 /// The project a new artifact belongs to: the one the call names, else the project of the thread that
 /// makes it (owner 2026-12-08: an agent's artifact.create without projectId saved none, so the artifact
@@ -470,6 +434,8 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 title,
                 kind,
                 project_id: None,
+                capabilities: None,
+                purpose: None,
             };
             let result = promote_with_key(
                 host,
@@ -514,7 +480,6 @@ pub async fn promote_with_key(
     a: ArtifactPromoteArgs,
     ui: bool,
 ) -> Result<SurfaceResult, SurfaceResult> {
-    use crate::mcp::agent_attachments::{admit_refusal, hold_roots, thread_root_candidates};
     // The key and the call's own arguments are checked before the file is touched: a retry after
     // a lost answer replays it even when the file changed or is gone since, and the same key with
     // another path is a conflict (review r2).
@@ -537,30 +502,9 @@ pub async fn promote_with_key(
             return Ok(written(outcome));
         }
     }
-    let candidates = thread_root_candidates(host, thread_id).await;
-    let owned = host.clone();
-    let raw = a.path.clone();
-    // Lane AT's boundary, unchanged: the roots are held once, the file is admitted under the 1 MiB
-    // text cap and every byte comes from the admitted handle, so what is stored is what was checked.
-    let read = blocking(move || {
-        let roots = hold_roots(&owned, &candidates);
-        let mut admitted =
-            crate::assets::agent_files::admit(&raw, &roots, Some(ARTIFACT_MAX_TEXT_BYTES))
-                .map_err(|e| admit_refusal(&raw, e))?;
-        let mut bytes = Vec::with_capacity(admitted.size_bytes as usize);
-        (&mut admitted.file)
-            .take(ARTIFACT_MAX_TEXT_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| unreadable())?;
-        if bytes.len() as u64 != admitted.size_bytes
-            || hex(&Sha256::digest(&bytes)) != admitted.sha256
-        {
-            return Err(unreadable());
-        }
-        let text = String::from_utf8(bytes)
-            .map_err(|_| invalid("the file is not UTF-8 text; only text files become artifacts"))?;
-        Ok((admitted.name, text))
-    })
+    let read = goat2_host_ports::mcp::agent_attachments::read_admitted_artifact_file(
+        host, thread_id, &a.path, !ui,
+    )
     .await;
     let (name, text) = match read {
         Ok(read) => read,
@@ -597,8 +541,8 @@ pub async fn promote_with_key(
         project_from_thread,
         thread_id: Some(thread_id.clone()),
         origin: ArtifactOrigin::Imported,
-        capabilities: Default::default(),
-        labels: thread_labels(host, Some(thread_id), None),
+        capabilities: a.capabilities.unwrap_or_default(),
+        labels: thread_labels(host, Some(thread_id), a.purpose),
         text,
     };
     let store = store.clone();
@@ -609,79 +553,4 @@ pub async fn promote_with_key(
     )
     .await
     .map(written)
-}
-
-/// SHA-256 over the promote call's own arguments (the ledger payload of `opKind` `promote`).
-pub fn promote_args_sha256(a: &ArtifactPromoteArgs) -> String {
-    let canonical = json!([
-        a.path,
-        a.title,
-        a.kind.as_ref().map(ArtifactKind::as_str),
-        a.project_id,
-    ]);
-    hex(&Sha256::digest(canonical.to_string().as_bytes()))
-}
-
-pub fn unreadable() -> SurfaceResult {
-    refusal(
-        ErrorCode::FailedPrecondition,
-        "attachment_unreadable",
-        "the file could not be read (or changed while it was read)",
-        false,
-    )
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn refusal(
-    code: ErrorCode,
-    reason: &str,
-    message: impl Into<String>,
-    retryable: bool,
-) -> SurfaceResult {
-    SurfaceResult::err(code, reason, message, retryable)
-}
-
-pub fn invalid(message: impl Into<String>) -> SurfaceResult {
-    refusal(ErrorCode::InvalidRequest, "invalid_params", message, false)
-}
-
-pub fn written(outcome: WriteOutcome) -> SurfaceResult {
-    SurfaceResult::ok(json!({
-        "artifact": outcome.artifact,
-        "version": outcome.version,
-        "replayed": outcome.replayed,
-    }))
-}
-
-/// The kind a promoted file gets when the caller names none.
-pub fn kind_for_file(name: &str) -> ArtifactKind {
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "html" | "htm" => ArtifactKind::Html,
-        "md" | "markdown" => ArtifactKind::Markdown,
-        "svg" => ArtifactKind::Svg,
-        "mmd" | "mermaid" => ArtifactKind::Mermaid,
-        _ => ArtifactKind::Code,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kinds_follow_the_extension() {
-        assert_eq!(kind_for_file("a.HTML"), ArtifactKind::Html);
-        assert_eq!(kind_for_file("notes.md"), ArtifactKind::Markdown);
-        assert_eq!(kind_for_file("d.mmd"), ArtifactKind::Mermaid);
-        assert_eq!(kind_for_file("x.svg"), ArtifactKind::Svg);
-        assert_eq!(kind_for_file("main.rs"), ArtifactKind::Code);
-        assert_eq!(kind_for_file("Makefile"), ArtifactKind::Code);
-    }
 }

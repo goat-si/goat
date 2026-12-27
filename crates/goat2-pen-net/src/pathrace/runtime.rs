@@ -9,6 +9,7 @@
 //! unconfirmed. The handshake itself is the caller's (`start`), so this crate needs no Noise: the node wires it.
 
 use super::dial_memory::DialMemory;
+use super::offline_memory::OfflineDial;
 use super::plan::{
     FailureTally, HeadStarts, PathKind, RelayWinnerCache, StartFailure, direct_wait, ends_race,
     plan_candidates,
@@ -170,6 +171,8 @@ pub struct Race {
     pub dial_memory_head_start: Duration,
     /// The bound of the dials ([`DIAL_RACE_TIMEOUT`]).
     pub timeout: Duration,
+    /// Optional per-dial handle into `OfflineMemory` (service.dial `Mode::Any` only).
+    pub offline: Option<Arc<OfflineDial>>,
     /// Sees each stage.
     pub trace: Option<Trace>,
 }
@@ -186,6 +189,7 @@ impl Race {
             network_fingerprint: String::new(),
             dial_memory_head_start: DIAL_MEMORY_HEAD_START,
             timeout: DIAL_RACE_TIMEOUT,
+            offline: None,
             trace: None,
         }
     }
@@ -410,9 +414,17 @@ impl Race {
             remembered_direct: remembered_direct.clone(),
             tracer: Tracer::new(self.trace.clone(), &self.clock),
         });
+        let absent: std::collections::HashSet<String> = match &self.offline {
+            Some(off) => plan
+                .iter()
+                .filter(|c| c.kind != PathKind::Direct && off.is_offline(&c.url))
+                .map(|c| c.url.clone())
+                .collect(),
+            None => std::collections::HashSet::new(),
+        };
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Outcome<P>>(plan.len());
         for cand in plan.clone() {
-            let (shared, tx, dialer, start, clock, dctx, caller, owner_ref) = (
+            let (shared, tx, dialer, start, clock, dctx, caller, owner_ref, offline) = (
                 shared.clone(),
                 tx.clone(),
                 dialer.clone(),
@@ -421,7 +433,9 @@ impl Race {
                 dctx.clone(),
                 caller.clone(),
                 owner.clone(),
+                self.offline.clone(),
             );
+            let is_absent = absent.contains(&cand.url);
             let (node_id, primary_relay, fallback_wait) = (
                 node_id.to_owned(),
                 primary_relay.clone(),
@@ -436,6 +450,8 @@ impl Race {
             let primary_wait = self.head_starts.primary;
             tokio::spawn(async move {
                 let u = cand.url.clone();
+                let is_direct = cand.kind == PathKind::Direct;
+                let is_primary_relay = primary_relay.as_deref() == Some(u.as_str());
                 let lost = |err: StartError| Outcome {
                     url: u.clone(),
                     pending: Unclaimed(None),
@@ -443,6 +459,16 @@ impl Race {
                     handshake: false,
                     refusal: false,
                 };
+                if !is_direct && is_absent {
+                    shared.failed(cand.kind, &u, is_primary_relay);
+                    shared.tracer.emit("offline-cached", &u);
+                    let _ = tx
+                        .send(lost(StartError::Link(LinkError::closed(
+                            close_code::OFFLINE,
+                        ))))
+                        .await;
+                    return;
+                }
                 let lost_race = || StartError::Other("another relay answered first".into());
                 if cand.kind == PathKind::Direct
                     && has_remembered_wait
@@ -522,8 +548,6 @@ impl Race {
                         return;
                     }
                 }
-                let is_direct = cand.kind == PathKind::Direct;
-                let is_primary_relay = primary_relay.as_deref() == Some(u.as_str());
                 let ctx = if is_direct {
                     shared.direct_ctx.clone()
                 } else {
@@ -541,12 +565,14 @@ impl Race {
                 let c = match dialed {
                     Ok(c) => c,
                     Err(e) => {
-                        if is_direct
-                            && !shared.is_decided()
-                            && !owner_ref.is_cancelled()
-                            && !dctx.is_cancelled()
-                        {
-                            dial_memory.evict_on_failure(&node_id, &net_fp, &u);
+                        if !shared.is_decided() && !owner_ref.is_cancelled() {
+                            if is_direct {
+                                if !dctx.is_cancelled() {
+                                    dial_memory.evict_on_failure(&node_id, &net_fp, &u);
+                                }
+                            } else if let Some(off) = &offline {
+                                off.ended(&u, e.code());
+                            }
                         }
                         shared.failed(cand.kind, &u, is_primary_relay);
                         shared.tracer.emit(
@@ -598,8 +624,14 @@ impl Race {
                             let _ = tx.send(lost(lost_race())).await;
                             return;
                         }
-                        if is_direct && !owner_ref.is_cancelled() && !dctx.is_cancelled() {
-                            dial_memory.evict_on_failure(&node_id, &net_fp, &u);
+                        if !owner_ref.is_cancelled() {
+                            if is_direct {
+                                if !dctx.is_cancelled() {
+                                    dial_memory.evict_on_failure(&node_id, &net_fp, &u);
+                                }
+                            } else if let Some(off) = &offline {
+                                off.ended(&u, err.code());
+                            }
                         }
                         shared.failed(cand.kind, &u, is_primary_relay);
                         let event = if err == StartError::BadMessage2 {
@@ -623,6 +655,9 @@ impl Race {
                             .await;
                     }
                     Ok(p) => {
+                        if !is_direct && let Some(off) = &offline {
+                            off.answered(&u);
+                        }
                         shared.tracer.emit("answer", &u);
                         let won = {
                             let mut st = shared.lock();

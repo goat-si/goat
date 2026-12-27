@@ -385,12 +385,24 @@ val threadGroupsRequiredUniFfiExports = listOf(
 )
 // The keys and the pinch of the terminal (terminal_ergonomics ffi).
 val terminalErgonomicsRequiredUniFfiExports = listOf("func_terminal_key_bar", "func_terminal_pinch_font_size")
+// Quoted replies (quoted_reply_ffi).
+val quotedReplyRequiredUniFfiExports = listOf(
+    "func_quoted_reply_excerpt",
+    "func_quoted_reply_split_legacy",
+    "func_quoted_reply_fallback_text",
+    "func_quoted_reply_is_command",
+    "func_quoted_reply_from_json",
+    "func_quoted_reply_to_json",
+)
+// The artifact cards of a bot chat (reply_artifacts_ffi).
+val replyArtifactsRequiredUniFfiExports = listOf("func_place_reply_artifacts")
 // The approval link and web origin checks (approval_qr ffi).
 val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
-    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports
+    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
+    replyArtifactsRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(
@@ -968,6 +980,15 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.ui.features.inbox.InboxCardInteractionTest",
     "si.goat.mobile.ui.features.threads.ThreadsKeyboardSelectionTest",
     "si.goat.mobile.wave11fmount.Wave11FMountRobolectricTest",
+    "si.goat.mobile.AndroidMediaZoomAndArtifactCopyTest",
+    "si.goat.mobile.features.library.memory.BotLibraryImageViewerTest",
+    "si.goat.mobile.features.media.studio.MediaViewerPageGestureTest",
+    // The Android UX batch (2026-12-26) added these Compose tests to the shared JVM, and Beta24ThreadOpenScreenTest, which waits
+    // on the real clock for frames, then failed four tests there after ~95 earlier classes (never alone, never on goat2).
+    "si.goat.mobile.Beta24ThreadOpenScreenTest",
+    "si.goat.mobile.AndroidHitboxSafetyTest",
+    "si.goat.mobile.features.threads.attach.ComposerAttachmentTapTargetsTest",
+    "si.goat.mobile.features.threads.detail.ThreadActivityPillTest",
 )
 val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
     req.args.any { it == "--tests" || it.startsWith("--tests=") }

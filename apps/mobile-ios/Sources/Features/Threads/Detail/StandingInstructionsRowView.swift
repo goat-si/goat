@@ -76,6 +76,7 @@ public enum StandingInstructionsParser {
 /// Collapsed disclosure row showing GOAT standing instructions injected into a launched thread's
 /// first message (RN `apps/mobile/src/features/threads/standing-instructions-row.tsx:9`).
 public struct StandingInstructionsRowView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     public let block: StandingInstructionsBlock
     private let externalExpanded: Binding<Bool>?
@@ -105,7 +106,7 @@ public struct StandingInstructionsRowView: View {
                     Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(palette.foregroundMuted.color)
-                    Text("Standing instructions")
+                    Text(GoatL10n.sourceText("Standing instructions", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                     Text(block.version)
@@ -116,8 +117,8 @@ public struct StandingInstructionsRowView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isOpen ? "Hide standing instructions" : "Show standing instructions")
-            .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+            .accessibilityLabel(isOpen ? GoatL10n.sourceText("Hide standing instructions", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Show standing instructions", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+            .accessibilityValue(isOpen ? GoatL10n.sourceText("Expanded", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Collapsed", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
 
             if isOpen {
                 Text(block.text)

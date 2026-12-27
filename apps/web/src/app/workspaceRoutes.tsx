@@ -16,17 +16,11 @@ import * as P from "../paper/parts.tsx";
 import type { TerminalsMode } from "../terminals/TerminalsMode.tsx";
 import type { ThreadMode } from "../threads/ThreadMode.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
-import type { BotChat, HostConnectHub } from "./BotChat.tsx";
+import type { BotChat } from "./BotChat.tsx";
 
 export const BotChatRoute = deferredSurface<Parameters<typeof BotChat>[0]>(
   () => import("./BotChat.tsx").then((m) => m.BotChat),
   { pending: () => <BotChatSkeleton />, reloadGuard: "bot-chat" },
-);
-
-/** The bot sidebar's Computers and Channels block, from the bot chat's chunk: a page that starts in a thread does not load it. */
-export const ConnectHubRoute = deferredSurface<Parameters<typeof HostConnectHub>[0]>(
-  () => import("./BotChat.tsx").then((m) => m.HostConnectHub),
-  { failed: () => null },
 );
 
 /** A mode route's placeholder while its chunk loads: the rail, the top bar's row and the sidebar's column stand where the
@@ -64,13 +58,13 @@ export const WorkerPanelRoute = deferredSurface<Parameters<typeof WorkerPanel>[0
   { pending: () => <BotThreadPanelSkeleton />, failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
 );
 
-const ROUTES: ReadonlyArray<DeferredSurface> = [BotChatRoute, BotChatTabsRoute, ConnectHubRoute, ThreadModeRoute, SplitThreadPaneRoute, WorkerPanelRoute];
+const ROUTES: ReadonlyArray<DeferredSurface> = [BotChatRoute, BotChatTabsRoute, ThreadModeRoute, SplitThreadPaneRoute, WorkerPanelRoute];
 
 /** Fetches the route chunks the workspace draws for `state` (each fetched once), or null when it draws none of them. */
 export function preloadWorkspaceRoute(state: Pick<UiState, "mode" | "splitThreadId" | "panelThreadId">): Promise<void> | null {
   const routes =
     state.mode === "threads" ? [ThreadModeRoute]
-    : state.mode === "bots" ? [BotChatRoute, BotChatTabsRoute, ConnectHubRoute, ...(state.splitThreadId ? [SplitThreadPaneRoute] : state.panelThreadId ? [WorkerPanelRoute] : [])]
+    : state.mode === "bots" ? [BotChatRoute, BotChatTabsRoute, ...(state.splitThreadId ? [SplitThreadPaneRoute] : state.panelThreadId ? [WorkerPanelRoute] : [])]
     : [];
   return routes.length === 0 ? null : Promise.all(routes.map((route) => route.preload())).then(() => undefined);
 }

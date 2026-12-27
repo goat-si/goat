@@ -47,13 +47,14 @@ async function mount(status: Record<string, unknown>, bot: BotProfile = SCOUT) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => root.render(
+  const show = (open: boolean) => act(() => root.render(!open ? null :
     <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
       <ProvidersProvider port={port(demoProviderEntries("2026-12-01T10:00:00.000Z"))}>
         <BotSettingsMain botId="scout" onSelectBot={vi.fn()} onOpenSettings={vi.fn()} onBotDeleted={vi.fn()} />
       </ProvidersProvider>
     </HostProvider>,
   ));
+  show(true);
   act(() => {
     for (const sub of transport.sent.filter((f) => f.type === "subscribe_host_status")) {
       if (sub.type === "subscribe_host_status") transport.emit({ type: "host_status", subId: sub.subId, pressure: { level: "normal" }, disk: { totalBytes: 1, freeBytes: 1 }, admission: { running: 0, starting: 0 }, ...status } as unknown as HostFrame);
@@ -62,7 +63,7 @@ async function mount(status: Record<string, unknown>, bot: BotProfile = SCOUT) {
   await flush();
   cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
   const botChanged = (next: BotProfile) => act(() => transport.emit({ type: "bot_changed", subId: cards.subId, bot: next } as HostFrame));
-  return { transport, host, botChanged };
+  return { transport, host, botChanged, show };
 }
 
 const card = (host: HTMLElement) => host.querySelector<HTMLElement>('[data-bot-card="tools"]');
@@ -140,6 +141,25 @@ describe("Settings > Bots > Tools", () => {
     await flush();
     const sent = updates(transport).at(-1) as Extract<ClientFrame, { type: "update_bot" }>;
     expect(sent.tools).toEqual({ mcpServers: ["linear"], skills: ["github"] });
+  });
+
+  it("keeps a list in work when the page is left, and names a newer one before replacing it", async () => {
+    const { host, botChanged, show } = await mount({ botTools: true });
+    act(() => toggle(card(host), "Allow all skills")!.click());
+    const list = () => card(host)!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Allowed skills"]')!;
+    type(list(), "github");
+    show(false);
+    expect(card(host)).toBeNull();
+    show(true);
+    await flush();
+    expect(list().value).toBe("github");
+    expect(button(card(host), "Save")).toBeDefined();
+    botChanged({ ...SCOUT, tools: { mcpServers: "all", skills: ["notes"] } });
+    expect(list().value).toBe("github");
+    expect(card(host)!.textContent).toContain("This changed while you were writing.");
+    expect(button(card(host), "Replace with mine")).toBeDefined();
+    act(() => button(card(host), "Use the new version")!.click());
+    expect(list().value).toBe("notes");
   });
 
   it("an edit changed back follows a newer host value instead of holding it off (review P2)", async () => {

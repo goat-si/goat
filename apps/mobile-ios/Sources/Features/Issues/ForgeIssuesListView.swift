@@ -35,7 +35,7 @@ public struct ForgeIssuesListView: View {
 
                     if let error = viewModel.errorMessage, !viewModel.items.isEmpty {
                         HStack(spacing: 10) {
-                            Text(error)
+                            Text(ForgeIssuesL10n.error(error, locale: effectiveLocale))
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.danger.color)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -57,7 +57,7 @@ public struct ForgeIssuesListView: View {
                     } else if let error = viewModel.errorMessage, viewModel.items.isEmpty {
                         GoatErrorStateView(
                             title: ForgeIssuesL10n.title(locale: effectiveLocale),
-                            message: error,
+                            message: ForgeIssuesL10n.error(error, locale: effectiveLocale),
                             onRetry: { Task { await viewModel.load(reset: true) } }
                         )
                     } else if viewModel.items.isEmpty {
@@ -316,7 +316,7 @@ private struct ForgeIssueCreateSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let error = viewModel.createErrorMessage {
-                        Text(error)
+                        Text(ForgeIssuesL10n.error(error, locale: effectiveLocale))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.danger.color)
                     }

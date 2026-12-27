@@ -53,6 +53,6 @@
   "providers.auth.terminalPlaceholder": "Escribe y luego pulsa Enviar",
   "providers.auth.tryAgain": "Intentar de nuevo",
   "providers.auth.tryAlternative": "O prueba otro método de inicio de sesión",
-  "providers.auth.usesOwn": "Usa su propio inicio de sesión",
-  "providers.auth.usesPi": "Usa tu inicio de sesión de Pi"
+  "providers.auth.usesOmo": "Usa tu inicio de sesión de OmO",
+  "providers.auth.usesOwn": "Usa su propio inicio de sesión"
 }

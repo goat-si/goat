@@ -216,6 +216,10 @@ impl Bindings {
             .collect()
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.lock().bindings.len()
+    }
+
     /// Trust on first use: bind the device to this node, or say why not. Never rebinds.
     /// The hold is checked under the table lock (table, then held, as in forget_device and rebind), so a forget can
     /// never fall between the hold check and the bind (pool cc-03 review of S16).
@@ -355,7 +359,7 @@ pub struct IdentityAlerts {
     by_node: Mutex<BTreeMap<String, Raised>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Raised {
     claimed: String,
     reason: Refusal,
@@ -363,15 +367,26 @@ pub(super) struct Raised {
 }
 
 impl IdentityAlerts {
-    pub fn raise(&self, node: &str, claimed: &str, reason: Refusal, holder: Option<MachineRef>) {
-        self.lock().insert(
-            node.to_owned(),
-            Raised {
-                claimed: claimed.to_owned(),
-                reason,
-                holder,
-            },
-        );
+    /// Records or updates the identity alert for `node`. Returns `true` iff the alert was inserted
+    /// or changed compared to the previous alert for `node`.
+    pub fn raise(
+        &self,
+        node: &str,
+        claimed: &str,
+        reason: Refusal,
+        holder: Option<MachineRef>,
+    ) -> bool {
+        let next = Raised {
+            claimed: claimed.to_owned(),
+            reason,
+            holder,
+        };
+        let mut guard = self.lock();
+        if guard.get(node) == Some(&next) {
+            return false;
+        }
+        guard.insert(node.to_owned(), next);
+        true
     }
     pub fn clear(&self, node: &str) -> Option<String> {
         self.lock().remove(node).map(|r| r.claimed)
@@ -447,46 +462,47 @@ pub fn decide(
     now: &str,
     holder_name: impl Fn(&str) -> Option<String>,
 ) -> Decision {
+    decide_with_change(bindings, alerts, node, hello, now, holder_name, None).0
+}
+
+/// Like [`decide`], also reporting whether the fleet-visible alert/binding state transitioned.
+/// Logs at `WARN` only on state transitions (`changed == true`, or a new `Invalid` refusal) and
+/// at `DEBUG` on identical retries (Audit #9 P0-1).
+pub(super) fn decide_with_change(
+    bindings: &Bindings,
+    alerts: &IdentityAlerts,
+    node: &str,
+    hello: &PeerHello,
+    now: &str,
+    holder_name: impl Fn(&str) -> Option<String>,
+    prev_refusal: Option<&Refusal>,
+) -> (Decision, bool) {
     match bindings.check_and_bind(&hello.machine.node_id, node, now) {
         Ok(()) => {
             alerts.clear(node);
-            Decision::Link(hello.machine.clone())
+            (Decision::Link(hello.machine.clone()), true)
         }
         Err(refusal) => {
             match &refusal {
-                Refusal::DeviceHeld { holder } => {
-                    tracing::warn!(target: "goat2_host_mesh::pen_links",
-                        node,
-                        holder = %holder,
-                        device = %hello.machine.node_id,
-                        "mesh hello refused: device id is already bound to another Pen node"
-                    )
-                }
-                Refusal::NodeChanged { before } => {
-                    tracing::warn!(target: "goat2_host_mesh::pen_links",
-                        node,
-                        before = %before,
-                        device = %hello.machine.node_id,
-                        "mesh hello refused: this Pen node presented another device id before"
-                    )
-                }
-                Refusal::Full => {
-                    tracing::warn!(target: "goat2_host_mesh::pen_links",
-                        node,
-                        device = %hello.machine.node_id,
-                        "mesh hello refused: the binding table is full"
-                    )
-                }
-                // logged where they happen; not an identity problem, so no alert
-                Refusal::NotSaved => return Decision::Refused(refusal),
+                // logged where it happens; not an identity problem, so no alert
+                Refusal::NotSaved => return (Decision::Refused(refusal), false),
                 Refusal::Invalid => {
-                    tracing::warn!(target: "goat2_host_mesh::pen_links",
-                        node,
-                        device = %hello.machine.node_id,
-                        "mesh hello refused: it does not make a valid binding"
-                    );
-                    return Decision::Refused(refusal);
+                    if prev_refusal != Some(&Refusal::Invalid) {
+                        tracing::warn!(target: "goat2_host_mesh::pen_links",
+                            node,
+                            device = %hello.machine.node_id,
+                            "mesh hello refused: it does not make a valid binding"
+                        );
+                    } else {
+                        tracing::debug!(target: "goat2_host_mesh::pen_links",
+                            node,
+                            device = %hello.machine.node_id,
+                            "mesh hello still refused: it does not make a valid binding"
+                        );
+                    }
+                    return (Decision::Refused(refusal), false);
                 }
+                Refusal::DeviceHeld { .. } | Refusal::NodeChanged { .. } | Refusal::Full => {}
             }
             // the holder: the machine bound to the claimed device id, named from this host's own member list
             let claimed = &hello.machine.node_id;
@@ -497,8 +513,43 @@ pub fn decide(
                 }),
                 _ => None,
             };
-            alerts.raise(node, claimed, refusal.clone(), holder);
-            Decision::Refused(refusal)
+            let changed = alerts.raise(node, claimed, refusal.clone(), holder);
+            if changed {
+                match &refusal {
+                    Refusal::DeviceHeld { holder } => {
+                        tracing::warn!(target: "goat2_host_mesh::pen_links",
+                            node,
+                            holder = %holder,
+                            device = %hello.machine.node_id,
+                            "mesh hello refused: device id is already bound to another Pen node"
+                        )
+                    }
+                    Refusal::NodeChanged { before } => {
+                        tracing::warn!(target: "goat2_host_mesh::pen_links",
+                            node,
+                            before = %before,
+                            device = %hello.machine.node_id,
+                            "mesh hello refused: this Pen node presented another device id before"
+                        )
+                    }
+                    Refusal::Full => {
+                        tracing::warn!(target: "goat2_host_mesh::pen_links",
+                            node,
+                            device = %hello.machine.node_id,
+                            "mesh hello refused: the binding table is full"
+                        )
+                    }
+                    Refusal::NotSaved | Refusal::Invalid => unreachable!(),
+                }
+            } else {
+                tracing::debug!(target: "goat2_host_mesh::pen_links",
+                    node,
+                    device = %hello.machine.node_id,
+                    ?refusal,
+                    "mesh hello still refused (unchanged)"
+                );
+            }
+            (Decision::Refused(refusal), changed)
         }
     }
 }

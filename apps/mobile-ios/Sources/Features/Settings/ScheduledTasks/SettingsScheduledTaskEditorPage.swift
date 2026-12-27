@@ -35,6 +35,7 @@ public struct SettingsScheduledTaskEditorPage: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationTitle(model.navigationTitle)
+        .modifier(AIDataConsentPrompt(scope: model.aiDataScope))
         .tint(palette.primary.color)
         .task(id: model.draft.environmentID) { await model.refreshAccess() }
         .onAppear { model.handleAppear() }

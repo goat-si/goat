@@ -116,48 +116,12 @@ impl ContractPhoneDriver {
     fn set_foreground_bundle(&self, bundle: &str) {
         *self.foreground_bundle.lock().unwrap() = bundle.to_owned();
     }
-}
 
-#[async_trait]
-impl PhoneDriver for ContractPhoneDriver {
-    fn platform(&self) -> Platform {
-        Platform::PhysicalIos
-    }
-
-    fn capabilities(&self) -> DeviceCapabilities {
-        DeviceCapabilities {
-            platform: Platform::PhysicalIos,
-            supports_ax_tree: true,
-            supports_hevc_stream: self.hevc,
-            supports_hid_input: true,
-            supports_lock_state: true,
-            supports_zero_touch_secret: true,
-            implemented: true,
-        }
-    }
-
-    async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
-        Ok(vec![self.descriptor.clone()])
-    }
-
-    async fn lock_state(&self, device_id: &str) -> Result<LockStateReport, PhoneError> {
-        if device_id != self.descriptor.device_id {
-            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
-        }
-        Ok(if self.locked.load(Ordering::SeqCst) {
-            LockStateReport::Locked
-        } else {
-            LockStateReport::Unlocked
-        })
-    }
-
-    async fn observe(&self, device_id: &str) -> Result<Observation, PhoneError> {
-        if device_id != self.descriptor.device_id {
-            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
-        }
-        self.observe_count.fetch_add(1, Ordering::SeqCst);
-        let seq = self.snap_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let snapshot_id = SnapshotId::new(format!("snap_contract_{seq}")).unwrap();
+    fn build_observation(
+        &self,
+        device_id: &str,
+        snapshot_id: SnapshotId,
+    ) -> Result<Observation, PhoneError> {
         let locked = self.locked.load(Ordering::SeqCst);
         let fg = self.foreground_bundle.lock().unwrap().clone();
         let lock_unknown = self.lock_unknown.load(Ordering::SeqCst);
@@ -207,6 +171,59 @@ impl PhoneDriver for ContractPhoneDriver {
             });
         }
         Ok(obs)
+    }
+}
+
+#[async_trait]
+impl PhoneDriver for ContractPhoneDriver {
+    fn platform(&self) -> Platform {
+        Platform::PhysicalIos
+    }
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        DeviceCapabilities {
+            platform: Platform::PhysicalIos,
+            supports_ax_tree: true,
+            supports_hevc_stream: self.hevc,
+            supports_hid_input: true,
+            supports_lock_state: true,
+            supports_zero_touch_secret: true,
+            implemented: true,
+        }
+    }
+
+    async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
+        Ok(vec![self.descriptor.clone()])
+    }
+
+    async fn lock_state(&self, device_id: &str) -> Result<LockStateReport, PhoneError> {
+        if device_id != self.descriptor.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        Ok(if self.locked.load(Ordering::SeqCst) {
+            LockStateReport::Locked
+        } else {
+            LockStateReport::Unlocked
+        })
+    }
+
+    async fn observe(&self, device_id: &str) -> Result<Observation, PhoneError> {
+        if device_id != self.descriptor.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        self.observe_count.fetch_add(1, Ordering::SeqCst);
+        let seq = self.snap_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let snapshot_id = SnapshotId::new(format!("snap_contract_{seq}")).unwrap();
+        self.build_observation(device_id, snapshot_id)
+    }
+
+    async fn peek_observation(&self, device_id: &str) -> Result<Observation, PhoneError> {
+        if device_id != self.descriptor.device_id {
+            return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
+        }
+        let seq = self.snap_seq.load(Ordering::SeqCst);
+        let snapshot_id = SnapshotId::new(format!("snap_contract_peek_{seq}")).unwrap();
+        self.build_observation(device_id, snapshot_id)
     }
 
     async fn send_command(

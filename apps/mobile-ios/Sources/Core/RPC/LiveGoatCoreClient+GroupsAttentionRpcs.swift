@@ -420,7 +420,7 @@ extension LiveGoatCoreClient: GoatGroupsAttentionAndExtendedRpcsProtocol {
 
     public func openProjectFolder(environmentID: String?, workspaceRoot: String) async throws -> OpenedProjectFolderRecord {
         guard let cleanRoot = workspaceRoot.rpcTrimmedNonEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Workspace folder path is required.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Workspace folder path is required."))
         }
         let envID = try resolveEnvironmentID(explicit: environmentID?.rpcTrimmedNonEmpty)
         let raw = try await performCanonicalRPCWithStructuredError(
@@ -474,7 +474,7 @@ extension LiveGoatCoreClient: GoatGroupsAttentionAndExtendedRpcsProtocol {
         let response = try await bridge.penHttpFetchData(request: request, maxBytes: Self.maxSurfaceIconBytes)
         guard (200..<300).contains(response.status), !response.data.isEmpty,
               UInt64(response.data.count) <= Self.maxSurfaceIconBytes else {
-            throw GoatCoreError.rpcFailure(message: "Could not download the surface icon.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not download the surface icon."))
         }
         let digest = SHA256.hash(data: response.data).map { String(format: "%02x", $0) }.joined()
         guard digest == WorkLogSurfaceIconLoader.cleanHash(iconHash) else {

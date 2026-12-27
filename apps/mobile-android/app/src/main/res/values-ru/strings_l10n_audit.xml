@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="l10n_capsule_open_agents">Открывает агентов этого хода</string>
+    <string name="l10n_capsule_force_stop">Принудительно остановить</string>
+    <string name="l10n_capsule_force_stop_title">Принудительно остановить агента?</string>
+    <string name="l10n_capsule_force_stop_message">Агент не ответил на «Стоп». Принудительная остановка завершает ход и процессы агента, если их не используют другие работающие треды.</string>
+    <string name="l10n_wt_setting_up">Настройка рабочего дерева…</string>
+    <string name="l10n_wt_setup_script">Скрипт настройки</string>
+    <string name="l10n_wt_cancelled">Настройка рабочего дерева отменена</string>
+    <string name="l10n_wt_failed">Не удалось настроить рабочее дерево</string>
+    <string name="l10n_wt_script_failed">Скрипт настройки завершился с ошибкой</string>
+    <string name="l10n_wt_ready">Рабочее дерево готово</string>
+    <string name="l10n_wt_ready_script_failed">Рабочее дерево готово, скрипт настройки завершился с ошибкой</string>
+    <string name="l10n_wt_title">Настройка рабочего дерева</string>
+    <string name="l10n_wt_details_a11y">Подробности настройки рабочего дерева</string>
+    <string name="l10n_wt_details">Подробнее</string>
+    <string name="l10n_wt_background_a11y">Фоновая настройка ещё выполняется: %1$s. Показать ход настройки.</string>
+    <string name="l10n_wt_background">Фоновая настройка</string>
+    <string name="l10n_wt_show_details_a11y">%1$s. Показать подробности настройки.</string>
+    <string name="l10n_wt_cancel_setup">Отменить настройку</string>
+    <string name="l10n_wt_work_locally">Работать локально</string>
+    <string name="l10n_wt_output_a11y">Вывод скрипта настройки</string>
+    <string name="l10n_wt_stage_fetch">Получить базовую ветку</string>
+    <string name="l10n_wt_stage_checkout">Извлечь файлы</string>
+    <string name="l10n_wt_stage_submodules">Инициализировать подмодули</string>
+    <string name="l10n_wt_stage_setup_script">Запустить скрипт настройки</string>
+    <string name="l10n_wt_stage_agent">Запустить агента</string>
+    <string name="l10n_wt_stage_a11y">%1$s, %2$s</string>
+    <string name="l10n_wt_status_pending">ожидает</string>
+    <string name="l10n_wt_status_running">выполняется</string>
+    <string name="l10n_wt_status_done">готово</string>
+    <string name="l10n_wt_status_skipped">пропущено</string>
+    <string name="l10n_wt_status_warning">предупреждение</string>
+    <string name="l10n_wt_status_failed">ошибка</string>
+    <string name="l10n_ts_settings_title">Настройки треда</string>
+    <string name="l10n_ts_model">Модель: %1$s</string>
+    <string name="l10n_ts_model_default">По умолчанию</string>
+    <string name="l10n_ts_change_model">Сменить модель</string>
+    <string name="l10n_ts_fork">Ответвить тред</string>
+    <string name="l10n_ts_fork_failed">Не удалось ответвить тред.</string>
+    <string name="l10n_ts_clear_session">Очистить сессию</string>
+    <string name="l10n_ts_clear_failed">Не удалось очистить сессию.</string>
+    <string name="l10n_ts_model_failed">Не удалось изменить выбор модели.</string>
+    <string name="l10n_ts_queued_title">Сообщения в очереди</string>
+    <string name="l10n_ts_queued_empty">В этом треде нет сообщений в очереди.</string>
+    <string name="l10n_ts_background_empty">В этом треде нет фоновой работы.</string>
+    <string name="l10n_ts_stop">Остановить</string>
+    <string name="l10n_ca_approval_from">Подтверждение от %1$s</string>
+    <string name="l10n_ca_waiting_on_you">Ждёт вашего ответа: %1$s</string>
+    <string name="l10n_ca_open_worker">Открыть исполнителя</string>
+    <string name="l10n_ca_subagent">Субагент</string>
+    <string name="l10n_ca_send_failed">Не удалось отправить ответ.</string>
+    <string name="l10n_bio_approve_request">Одобрить запрос</string>
+    <string name="l10n_bio_approve_request_subtitle">Подтвердите личность, чтобы одобрить этот запрос хоста.</string>
+    <string name="l10n_bio_approve_action">Одобрить действие</string>
+    <string-array name="l10n_capsule_status_text">
+        <item>Работает {0}</item>
+        <item>Не отвечает на «Стоп»</item>
+        <item>Остановка…</item>
+        <item>Остановка...</item>
+        <item>Принудительная остановка...</item>
+        <item>Принудительно остановить</item>
+        <item>Принудительно остановить агента</item>
+        <item>Стоп</item>
+        <item>Остановить фоновую работу</item>
+        <item>Выполняется · {0}</item>
+        <item>Ожидание · {0}</item>
+        <item>Выполняется: {0*}</item>
+        <item>Ожидание: {0*}</item>
+        <item>Выполняется: {0*}</item>
+        <item>Ожидание: {0*}</item>
+        <item>{0*} и {1*}</item>
+        <item>{0*}, {1*}</item>
+        <item>субагент</item>
+        <item>команда</item>
+        <item>монитор</item>
+        <item>фоновая задача</item>
+        <item>субагент ({0#})</item>
+        <item>субагенты ({0#})</item>
+        <item>команда ({0#})</item>
+        <item>команды ({0#})</item>
+        <item>монитор ({0#})</item>
+        <item>мониторы ({0#})</item>
+        <item>фоновая задача ({0#})</item>
+        <item>фоновые задачи ({0#})</item>
+        <item>Готово: {0#}</item>
+        <item>Работают агентов: {0#} из {1#}</item>
+        <item>Работают агентов: {0#} из {1#}</item>
+        <item>Агентов готово: {0#}</item>
+        <item>Агентов готово: {0#}</item>
+    </string-array>
+    <string-array name="l10n_capsule_stop_text">
+        <item>Не удалось остановить фоновую работу</item>
+        <item>Не удалось принудительно остановить агента</item>
+        <item>Повторите попытку.</item>
+        <item>Остановлено {0#} из {1#}; не удалось остановить: {2*}</item>
+        <item>Не удалось остановить: {0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>этот тред</item>
+    </string-array>
+    <string-array name="l10n_bot_approval_text">
+        <item>Выполнить команду</item>
+        <item>Прочитать файл</item>
+        <item>Изменить файлы</item>
+        <item>Доступ к приложению</item>
+        <item>Разрешение приложения</item>
+        <item>Войти</item>
+        <item>Возобновить управление компьютером</item>
+        <item>Требуется разрешение</item>
+        <item>Управление компьютером</item>
+        <item>Разрешить один раз</item>
+        <item>Разрешить на сессию</item>
+        <item>Всегда разрешать в этой сессии</item>
+        <item>Отклонить</item>
+        <item>Требуется вход</item>
+        <item>Продолжить</item>
+        <item>Отмена</item>
+        <item>Управление компьютером приостановлено</item>
+        <item>Возобновить</item>
+        <item>Оставить на паузе</item>
+        <item>Разрешение на управление компьютером</item>
+        <item>Проверить снова</item>
+        <item>Не сейчас</item>
+        <item>Подтверждение управления компьютером</item>
+        <item>Требуется подтверждение</item>
+        <item>Ожидание обновления треда…</item>
+        <item>Этот запрос уже закрыт</item>
+        <item>Возможно, на него ответили с другого устройства или агент его закрыл. Здесь больше ничего делать не нужно.</item>
+        <item>Биометрическое подтверждение отменено.</item>
+        <item>Нельзя обработать неизвестное или уже обработанное подтверждение {0}.</item>
+        <item>Подтверждение {0} изменилось или уже обработано до завершения проверки.</item>
+        <item>Подтвердите личность, чтобы одобрить: {0*}</item>
+        <item>Инструкции</item>
+        <item>Принять</item>
+        <item>Скрыть</item>
+        <item>Принято</item>
+        <item>Отклонено</item>
+        <item>Истекло</item>
+        <item>Ожидает проверки</item>
+        <item>Не удалось обработать предложение: {0}</item>
+    </string-array>
+</resources>

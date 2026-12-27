@@ -68,8 +68,9 @@ pub const FILES_UNKNOWN: &str =
 pub struct AccountFiles {
     /// Folders, with everything in them, and single files. What a link in one of the folders leads to is here as well.
     pub paths: Vec<PathBuf>,
-    /// For an account that runs behind the fence: what in its homes can name commands or tells the model something. Agents
-    /// never change it, although they write to the home. Names that are not there count too.
+    /// Single files that agents never change: the scripts that the settings name, and for an account that runs behind the fence
+    /// what in its homes can name commands or tells the model something, although agents write to the home. Names that are not
+    /// there count too.
     pub settings: Vec<PathBuf>,
     /// Why [Self::settings] is not complete, as a clause for a person. Then only a start without the fence is refused.
     pub settings_unknown: Option<String>,

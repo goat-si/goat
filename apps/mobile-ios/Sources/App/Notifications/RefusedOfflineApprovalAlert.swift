@@ -14,7 +14,9 @@ private struct RefusedOfflineApprovalAlertModifier: ViewModifier {
     let openThread: (GoatThreadRef) -> Void
     @State private var shown: RefusedOfflineApproval?
 
-    private var korean: Bool { GoatL10n.isKoreanLocale(GoatL10n.activeLocale) }
+    @Environment(\.locale) private var locale
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     func body(content: Content) -> some View {
         content
@@ -23,17 +25,17 @@ private struct RefusedOfflineApprovalAlertModifier: ViewModifier {
                 showNext()
             }
             .alert(
-                shown?.title(korean: korean) ?? "",
+                shown?.title(locale: effectiveLocale) ?? "",
                 isPresented: Binding(get: { shown != nil }, set: { if !$0 { finish() } }),
                 presenting: shown
             ) { approval in
-                Button(korean ? "스레드 열기" : "Open thread") {
+                Button(GoatL10n.sourceText("Open thread", locale: effectiveLocale)) {
                     finish()
                     openThread(approval.threadRef)
                 }
-                Button(korean ? "확인" : "OK", role: .cancel) { finish() }
+                Button(GoatL10n.sourceText("OK", locale: effectiveLocale), role: .cancel) { finish() }
             } message: { approval in
-                Text(approval.message(korean: korean))
+                Text(approval.message(locale: effectiveLocale))
             }
     }
 

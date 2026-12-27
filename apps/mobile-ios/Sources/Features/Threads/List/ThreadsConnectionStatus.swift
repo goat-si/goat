@@ -24,7 +24,7 @@ extension DeferredLiveGoatCoreClient: ThreadListCatchUpReading {
 /// The header's quiet connection line (RN `workspace-connection-status.ts:85-165`).
 enum ThreadsConnectionStatus {
     static func subtitle(active: MachineSummary?, isSyncing: Bool, locale: Locale = GoatL10n.activeLocale) -> String? {
-        guard let active else { return "Not paired" }
+        guard let active else { return GoatL10n.sourceText("Not paired", locale: locale) }
         switch active.status {
         // A degraded route still works: RN's pill stays silent while a connection is up.
         case .online, .degraded:
@@ -34,8 +34,8 @@ enum ThreadsConnectionStatus {
             return name.isEmpty
                 ? SettingsL10n.pair(en: "Reconnecting…", ko: "다시 연결 중…", locale: locale)
                 : SettingsL10n.pair(en: "Reconnecting to \(name)", ko: "\(name)에 다시 연결 중", locale: locale)
-        case .offline: return "\(active.name) · Offline"
-        case .authExpired: return "\(active.name) · Sign in required"
+        case .offline: return GoatL10n.sourceText("\(active.name) · Offline", locale: locale)
+        case .authExpired: return GoatL10n.sourceText("\(active.name) · Sign in required", locale: locale)
         }
     }
 }

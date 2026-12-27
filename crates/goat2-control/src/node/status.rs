@@ -93,6 +93,13 @@ impl ControlNode {
         }
     }
 
+    /// The voters are being changed and the change has not ended yet.
+    pub fn voters_changing(&self) -> bool {
+        let metrics = self.raft.metrics();
+        let m = metrics.borrow_watched();
+        m.membership_config.membership().get_joint_config().len() > 1
+    }
+
     /// Only explicit unmatched replication progress on this leader counts.
     /// Return the membership index as well, so a re-admission starts over.
     pub fn unmatched_learner(&self, term: u64, machine: &str) -> Option<(NodeId, u64)> {

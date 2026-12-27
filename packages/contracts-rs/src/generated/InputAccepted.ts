@@ -8,6 +8,7 @@ import type { InputKind } from "./InputKind.ts";
 import type { InputMode } from "./InputMode.ts";
 import type { InputSource } from "./InputSource.ts";
 import type { MergeBackSource } from "./MergeBackSource.ts";
+import type { QuotedMessage } from "./QuotedMessage.ts";
 import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { ThreadId } from "./ThreadId.ts";
 
@@ -63,4 +64,9 @@ startsRun?: true,
 /**
  * `send_input.modelOverride`: this input's reply runs on that model, alone in its run.
  */
-modelOverride?: ReplyModelOverride, };
+modelOverride?: ReplyModelOverride,
+/**
+ * The message this input quotes. The host gives the model its whole text at delivery; `text` stays what the
+ * person wrote. Absent on inputs without a quote.
+ */
+quotedMessage?: QuotedMessage, };

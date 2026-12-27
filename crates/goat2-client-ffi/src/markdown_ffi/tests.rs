@@ -898,3 +898,123 @@ fn rich_markdown_ffi_end_to_end_cjk_urls_tables_blocks_and_security_gate() {
         Err(FfiMarkdownError::InputTooLarge { .. })
     ));
 }
+
+#[test]
+fn rich_snapshot_is_linear_across_streaming_chunks_and_exact_on_adversarial_boundaries() {
+    use super::session::{default_rich_markdown_options, parse_rich_markdown};
+    let opts = default_rich_markdown_options();
+
+    // 1. Linear complexity across 150 streamed paragraphs (~18 KB): O(N) tail bytes, not O(N^2).
+    let session = StreamingMarkdownSession::new();
+    let mut full = String::new();
+    let mut rev = 0u64;
+    for i in 0..150usize {
+        let chunk = format!(
+            "Paragraph {i} with **한글** and 😀 emoji and [link](https://example.com/{i}) and $x_{i}$.\n\n"
+        );
+        full.push_str(&chunk);
+        rev = session.append_delta(rev, chunk).unwrap().revision;
+        let snap = session.rich_snapshot(opts).unwrap();
+        if i % 25 == 24 {
+            assert_eq!(snap, parse_rich_markdown(full.clone()).unwrap());
+        }
+    }
+    let final_snap = session.rich_snapshot(opts).unwrap();
+    let expected = parse_rich_markdown(full.clone()).unwrap();
+    assert_eq!(final_snap, expected);
+
+    // Repeat call at same revision parses zero extra bytes.
+    let before_repeat = session.rich_snapshot_tail_bytes_parsed();
+    assert_eq!(session.rich_snapshot(opts).unwrap(), expected);
+    assert_eq!(session.rich_snapshot_tail_bytes_parsed(), before_repeat);
+
+    // Naive O(N^2) would parse ~75 * full.len(); incremental settling stays well under 8 * full.len().
+    assert!(
+        before_repeat < full.len() * 8,
+        "expected linear tail bytes parsed (< {}), got {} (total={})",
+        full.len() * 8,
+        before_repeat,
+        full.len()
+    );
+
+    // 2. Adversarial boundary cases streamed piece by piece must match full parse_rich_markdown at EVERY chunk.
+    let adversarial_streams: &[&[&str]] = &[
+        // Frontmatter closing at EOF then broken by appending "x"
+        &["---\ntitle: test\n---", "x\n\nBody paragraph\n\nSecond\n"],
+        // Valid frontmatter followed by Korean + emoji + task list + table
+        &[
+            "---\ntitle: ok\n",
+            "---\n",
+            "# 제목 🚀\n\n- [ ] 첫 번째\n- [x] 두 번째\n\n",
+            "| A | B |\n| - | - |\n| 1 | 2 |\n\nFinal\n",
+        ],
+        // Unclosed $$ across blank lines that closes later
+        &[
+            "Intro\n\n$$\n",
+            "a + b\n\n",
+            "c + d\n$$\n\nAfter math\n\nTail\n",
+        ],
+        // Unclosed \[ across blank lines that closes later
+        &[
+            "Intro\n\n\\[\n",
+            "x^2\n\n",
+            "y^2\n\\]\n\nAfter bracket\n\nTail\n",
+        ],
+        // Loose ordered list split mid-marker: "1. a\n\n2" + ". b\n"
+        &["1. first\n\n2", ". second\n\nAfter list\n\nTail\n"],
+        // Setext heading underline arriving in next chunk
+        &["Intro\n\nHeading text\n", "===\n\nAfter heading\n\nTail\n"],
+        // <details> and HTML comment spanning blank lines
+        &[
+            "Before\n\n<!-- comment\n\nstill comment -->\n\n",
+            "<details open>\n<summary>Fold</summary>\n\nInner 1\n\n",
+            "Inner 2\n</details>\n\nAfter details\n\nTail\n",
+        ],
+        // Empty `$$\n\n$$` pair leaves the second `$$` unconsumed as a fresh opener (Review P1-1)
+        &["$$\n\n$$\n\nParagraph 1\n\nParagraph 2\n", "$$\n"],
+        // Prose/inline `<details>` and `<!--` must never blind unclosed `$$` / `\[` tracking (Review P1-2)
+        &[
+            "Prose mentioning `<details>`\n\n$$\nx + y `</details>`\n\nParagraph 2\n\nParagraph 3\n",
+            "$$\n",
+        ],
+        &[
+            "Prose mentioning `<!--`\n\n\\[\na + b `-->`\n\nParagraph 2\n\nParagraph 3\n",
+            "\\]\n",
+        ],
+        // Unclosed `$$` inside a closed `<details>` must not pair with a later outer `$$`
+        &[
+            "<details>\n<summary>s</summary>\n$$\n</details>\n\n$$\nx\n\nParagraph 1\n\nParagraph 2\n",
+            "$$\n",
+        ],
+    ];
+    for chunks in adversarial_streams {
+        let s = StreamingMarkdownSession::new();
+        let mut acc = String::new();
+        let mut r = 0u64;
+        for chunk in *chunks {
+            acc.push_str(chunk);
+            r = s.append_delta(r, (*chunk).to_owned()).unwrap().revision;
+            let got = s.rich_snapshot(opts).unwrap();
+            let want = parse_rich_markdown(acc.clone()).unwrap();
+            assert_eq!(got, want, "mismatch after streaming {acc:?}");
+        }
+        // Finish + append post-finish triggers reset and stays exact.
+        r = s.finish(r).unwrap().revision;
+        assert_eq!(
+            s.rich_snapshot(opts).unwrap(),
+            parse_rich_markdown(acc.clone()).unwrap()
+        );
+        acc.push_str("\n\nPost-finish\n");
+        let _ = s.append_delta(r, "\n\nPost-finish\n".to_owned()).unwrap();
+        assert_eq!(
+            s.rich_snapshot(opts).unwrap(),
+            parse_rich_markdown(acc.clone()).unwrap()
+        );
+        // Reset invalidates cache completely.
+        let _ = s.reset("Fresh **reset**\n".to_owned()).unwrap();
+        assert_eq!(
+            s.rich_snapshot(opts).unwrap(),
+            parse_rich_markdown("Fresh **reset**\n".to_owned()).unwrap()
+        );
+    }
+}

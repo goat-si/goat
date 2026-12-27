@@ -39,11 +39,14 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "pr-watch": return { ...base, mode: "threads", threadId: "t-billing", panelOpen: false };
     // #4245 verification scenes (not boards): Settings > Appearance; the Reviewer bot with a long table-and-code answer.
     case "settings-appearance": return { ...base, mode: "settings", settingsPath: "/settings/appearance", settingsSearch: {} };
-    case "bot-long-answer": return base;
+    case "bot-long-answer": case "bot-reply-group": return base;
     // Owner bug 2026-12-11 (not a board): the Reviewer bot links a folder and files outside its workspace.
     case "bot-file-links": case "bot-file-links-remote": return base;
     // Codex "no response" (not a board): the Reviewer bot ends runs with a placeholder instead of an answer.
     case "bot-no-reply": return base;
+    // Quoted replies (not boards): the Reviewer bot's chat and the billing thread, each with an answer to quote.
+    case "quote-reply": return { ...base, panelOpen: false };
+    case "quote-reply-thread": return { ...base, mode: "threads", threadId: "t-billing", panelOpen: false };
     // Part 2 provider boards (design/paper/part2, GOAT 2 redesign): Providers list + detail, sign-in, catalog, cloud
     // opt-in, repair; the bot's model page.
     case "1PBB-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "codex" } };

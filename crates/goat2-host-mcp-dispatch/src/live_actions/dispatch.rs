@@ -358,6 +358,7 @@ impl Bridge {
             workspace_strategy: None,
             expected_pool_owner: owner.map(Box::new),
             model_override: None,
+            quoted_message: None,
         };
         let reply = match authority {
             Some(a) => a.scope(self.host.command(command)).await,

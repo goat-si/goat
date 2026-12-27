@@ -170,7 +170,10 @@ test("paging with the keyboard leaves what waits at the top and shows the item i
 
 test("a machine that never answers leaves the others usable and is named", async ({ page }) => {
   await open(page, "artifacts-fleet");
-  await expect(page.locator("[data-library-trouble]")).toContainText("Grove", { timeout: 10_000 });
+  await page.locator("[data-library-notices]").click({ timeout: 10_000 });
+  await expect(page.locator("[data-library-trouble]")).toContainText("Grove");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-library-trouble]")).toHaveCount(0);
   await expect(page.locator(ROW).filter({ hasText: "Dune report 1" })).toBeVisible();
   await page.screenshot({ path: SHOTS + "-machine-missing.png" });
   // The order is by time over all machines, and each artifact is there once.
@@ -178,8 +181,47 @@ test("a machine that never answers leaves the others usable and is named", async
   expect(new Set(titles).size).toBe(titles.length);
   await page.locator('[data-library-choice="machine:fleet-d"]').click();
   await expect(page.locator("[data-artifacts-count]")).toHaveText("3");
-  await expect(page.locator("[data-library-trouble]")).toHaveCount(0);
+  await expect(page.locator("[data-library-notices]")).toHaveCount(0);
   await page.locator('[data-library-choice="machine:fleet-g"]').or(page.locator("nav.library-sidebar .library-choice-more")).last().click();
+});
+
+for (const locale of ["en", "ko"] as const) test("missing and limited machines take no room from the list (" + locale + ")", async ({ page }) => {
+  await open(page, "artifacts-partial");
+  await page.evaluate((language) => { document.documentElement.lang = language; }, locale);
+  const mark = page.locator("[data-library-notices]");
+  const popup = page.locator("[data-library-notices-popup]");
+  await expect(mark).toBeVisible({ timeout: 10_000 });
+  /** From the heading's top to the list's. */
+  const above = (root: string) => page.locator(root).evaluate((el) => el.querySelector("[data-library-items]")!.getBoundingClientRect().top - el.querySelector(".library-head")!.getBoundingClientRect().top);
+  expect(await above(LIBRARY)).toBeLessThanOrEqual(32);
+  await page.locator('[data-library-choice="purpose:design"]').click();
+  await page.locator(ROW).first().click();
+  const side = page.locator("[data-artifacts-sidebar]");
+  await expect(side.locator("[data-artifact-row]").first()).toBeVisible();
+  await expect(mark).toBeVisible();
+  expect(await above("[data-artifacts-sidebar]")).toBeLessThanOrEqual(32);
+  expect(await side.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // By keyboard: from the way back to the mark, in, and out again without leaving the artifact.
+  await page.locator("[data-artifacts-back]").focus();
+  await page.keyboard.press("Tab");
+  await expect(mark).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(popup.locator("[data-library-trouble]")).toContainText("Elm, Fjord, Grove");
+  await expect(popup.locator("[data-library-limited]")).toContainText("Atlas");
+  const again = popup.locator("[data-library-trouble] button");
+  await again.focus();
+  await page.keyboard.press("Enter");
+  await expect(again).toHaveAttribute("aria-disabled", "true");
+  await expect(again).toHaveAttribute("aria-disabled", "false");
+  await expect(again).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(popup).toHaveCount(0);
+  await expect(mark).toBeFocused();
+  await expect(page.locator("[data-artifact-viewer]")).toBeVisible();
+  // The mark's own hint would take the next Escape, so it is pressed on the way back.
+  await page.locator("[data-artifacts-back]").focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-artifact-viewer]")).toHaveCount(0);
 });
 
 for (const locale of ["ko", "de"] as const) test("the sidebar and the tools fit " + locale + " text", async ({ page }) => {

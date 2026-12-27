@@ -14,17 +14,38 @@ fn merges_v2_skill_paths_and_preserves_existing_fields() {
     );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&result).unwrap(),
-        json!({"skills":["/existing","/new"],"other":true})
+        json!({"skills":["/existing","/new"],"other":true,"compaction":{"background":false}})
     );
 }
 
 #[test]
+fn background_compaction_is_off_and_the_other_compaction_fields_stay() {
+    let parsed =
+        |base: &str| -> serde_json::Value { serde_json::from_str(&resolve(base, &[])).unwrap() };
+    assert_eq!(parsed("{}"), json!({"compaction":{"background":false}}));
+    assert_eq!(
+        parsed(r#"{"compaction":{"background":true,"auto":false,"reserved":9},"model":"a/b"}"#),
+        json!({"compaction":{"background":false,"auto":false,"reserved":9},"model":"a/b"})
+    );
+    let off = " { \"compaction\": { \"background\": false } } ";
+    assert_eq!(resolve(off, &[]), off, "already off stays byte for byte");
+}
+
+#[test]
 fn leaves_invalid_or_incompatible_config_and_empty_additions_untouched() {
-    for base in ["not-json", "[]", r#"{"skills":{"paths":["/old"]}}"#] {
-        assert_eq!(resolve(base, &["/new".into()]), base);
+    for base in ["not-json", "[]", "7", r#"{"compaction":true}"#] {
+        assert_eq!(resolve(base, &[]), base);
     }
-    let base = " { \"skills\": [] } ";
-    assert_eq!(resolve(base, &[" ".into()]), base);
+    let skills = |base: &str, add: &str| -> serde_json::Value {
+        let config: serde_json::Value =
+            serde_json::from_str(&resolve(base, &[add.to_owned()])).unwrap();
+        config["skills"].clone()
+    };
+    assert_eq!(
+        skills(r#"{"skills":{"paths":["/old"]}}"#, "/new"),
+        json!({"paths":["/old"]})
+    );
+    assert_eq!(skills(r#"{"skills":[]}"#, " "), json!([]));
 }
 
 #[test]

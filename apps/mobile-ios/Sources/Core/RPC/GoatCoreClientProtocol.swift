@@ -75,6 +75,11 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
         dispatchMode: ComposerDispatchMode,
         clientRequestID: String
     ) async throws -> ComposerDispatchResult
+    /// The same with the message it quotes.
+    func dispatchMessage(
+        threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode, clientRequestID: String, quote: GoatQuotedMessage?
+    ) async throws -> ComposerDispatchResult
     /// Continues a resumable run or releases a held queue (RN `resume-thread.ts:70-108`).
     func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot
     /// Forks or reuses the thread's side chat child, starts the prompt there and returns the child
@@ -88,6 +93,9 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
         threadID: String,
         text: String,
         attachments: [ComposerAttachmentItem]
+    ) async throws -> OutboxMessageEntry
+    func queueOutboxMessage(
+        threadID: String, text: String, attachments: [ComposerAttachmentItem], quote: GoatQuotedMessage?
     ) async throws -> OutboxMessageEntry
     func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem
     func cancelOutboxMessage(entryID: String) async throws
@@ -356,6 +364,23 @@ public extension GoatCoreClientProtocol {
         try await dispatchMessage(
             threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode
         )
+    }
+
+    /// Clients without quotes send the quote as text above the message.
+    func dispatchMessage(
+        threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode, clientRequestID: String, quote: GoatQuotedMessage?
+    ) async throws -> ComposerDispatchResult {
+        try await dispatchMessage(
+            threadID: threadID, text: quote?.fallbackText(text) ?? text, attachments: attachments, configuration: configuration,
+            dispatchMode: dispatchMode, clientRequestID: clientRequestID
+        )
+    }
+
+    func queueOutboxMessage(
+        threadID: String, text: String, attachments: [ComposerAttachmentItem], quote: GoatQuotedMessage?
+    ) async throws -> OutboxMessageEntry {
+        try await queueOutboxMessage(threadID: threadID, text: quote?.fallbackText(text) ?? text, attachments: attachments)
     }
 
     func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot {

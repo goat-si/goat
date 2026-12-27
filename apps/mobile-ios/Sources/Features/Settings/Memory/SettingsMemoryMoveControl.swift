@@ -86,20 +86,20 @@ public enum SettingsMemoryMoveOutcome: Equatable, Sendable {
     public var message: String {
         switch self {
         case .moved:
-            return "Moved."
+            return GoatL10n.sourceText("Moved.")
         case .uncertain(_, let check):
-            if check == .missing { return "No move receipt was found. Show the memory again to retry." }
-            if check == .unsupported { return "Move receipt recovery is unavailable on this environment. Show the memory again to retry." }
-            return "Could not confirm the move. Retry uses the same request."
+            if check == .missing { return GoatL10n.sourceText("No move receipt was found. Show the memory again to retry.") }
+            if check == .unsupported { return GoatL10n.sourceText("Move receipt recovery is unavailable on this environment. Show the memory again to retry.") }
+            return GoatL10n.sourceText("Could not confirm the move. Retry uses the same request.")
         case .stale:
-            return "The memory changed. Refresh or select it again before moving it."
+            return GoatL10n.sourceText("The memory changed. Refresh or select it again before moving it.")
         case .refused(let code):
             switch code {
-            case "capacity_exceeded": return "The destination is full."
-            case "not_found", "source_invalidated": return "The destination is no longer available."
-            case "hub_upgrade_required": return "Update the memory hub and its members before moving memories."
-            case "forget_pending", "forgotten": return "The memory was forgotten or is waiting to be forgotten."
-            default: return "The memory could not be moved."
+            case "capacity_exceeded": return GoatL10n.sourceText("The destination is full.")
+            case "not_found", "source_invalidated": return GoatL10n.sourceText("The destination is no longer available.")
+            case "hub_upgrade_required": return GoatL10n.sourceText("Update the memory hub and its members before moving memories.")
+            case "forget_pending", "forgotten": return GoatL10n.sourceText("The memory was forgotten or is waiting to be forgotten.")
+            default: return GoatL10n.sourceText("The memory could not be moved.")
             }
         }
     }
@@ -171,7 +171,7 @@ public final class SettingsMemoryMoveViewModel {
     public var isVisible: Bool { allowed && !candidates.isEmpty }
 
     public var destinationActions: [SettingsMemoryMoveDestinationOption] {
-        [.init(id: "user", title: "All projects")]
+        [.init(id: "user", title: GoatL10n.sourceText("All projects"))]
             + projects.map { .init(id: "project:\($0.id)", title: $0.title) }
             + threads.map { .init(id: "thread:\($0.id)", title: $0.title) }
     }
@@ -183,7 +183,7 @@ public final class SettingsMemoryMoveViewModel {
             let key = "\(environmentID)|\(destination)|\(candidate.memoryID)|\(candidate.expectedHeads.joined(separator: ","))|\(candidate.expectedScopeVersion)"
             let prior = attempts[candidate.memoryID]
             return SettingsMemoryMoveRow(
-                label: "Memory \(candidate.memoryID.suffix(8))",
+                label: GoatL10n.sourceText("Memory \(candidate.memoryID.suffix(8))"),
                 candidate: candidate,
                 destination: destination,
                 attemptKey: key,
@@ -220,7 +220,7 @@ public final class SettingsMemoryMoveViewModel {
 
         if destinationKey == "user" {
             destinationScope = .user
-            destinationLabel = "All projects"
+            destinationLabel = GoatL10n.sourceText("All projects")
             return
         }
         if let thread = threads.first(where: { "thread:\($0.id)" == destinationKey }) {
@@ -242,10 +242,10 @@ public final class SettingsMemoryMoveViewModel {
                 destinationScope = .project(projectKey: key)
                 destinationLabel = project.title
             } else {
-                message = "This project has no memory scope."
+                message = GoatL10n.sourceText("This project has no memory scope.")
             }
         } catch {
-            message = "This project has no memory scope."
+            message = GoatL10n.sourceText("This project has no memory scope.")
         }
     }
 
@@ -334,7 +334,7 @@ public struct SettingsMemoryMoveControlView: View {
                     }
                 }
             } label: {
-                Text("Move to…")
+                Text(GoatL10n.sourceText("Move to…"))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -343,14 +343,14 @@ public struct SettingsMemoryMoveControlView: View {
             .listRowBackground(palette.groupedCard.color)
 
             if let label = model.destinationLabel {
-                SettingsMemoryInlineCopy("Destination: \(label)")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Destination: \(label)"))
                 SettingsMemoryActionRow(
-                    label: model.eligibleCount > 1 ? "Move \(model.eligibleCount) memories" : "Move memory",
+                    label: model.eligibleCount > 1 ? GoatL10n.sourceText("Move \(model.eligibleCount) memories") : GoatL10n.sourceText("Move memory"),
                     disabled: model.busy || model.eligibleCount == 0
                 ) {
                     Task { await model.submit() }
                 }
-                SettingsMemoryActionRow(label: "Cancel move", disabled: model.busy) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Cancel move"), disabled: model.busy) {
                     model.cancelDestination()
                 }
                 ForEach(model.rows) { row in

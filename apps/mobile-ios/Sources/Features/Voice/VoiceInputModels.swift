@@ -25,10 +25,10 @@ public enum VoiceTranscriptionLocation: Sendable, Equatable, Hashable {
     public var destinationLabel: String {
         switch self {
         case .thisDevice:
-            return "on this device"
+            return GoatL10n.sourceText("on this device")
         case .remote(let label):
             let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "on remote host" : "on \(trimmed)"
+            return trimmed.isEmpty ? GoatL10n.sourceText("on remote host") : GoatL10n.sourceTextInContext("dictation", "on \(trimmed)")
         }
     }
 }
@@ -229,7 +229,7 @@ public struct VoiceComposerPresentation: Sendable, Equatable {
                 trailingAction: .mic,
                 showsSend: true,
                 statusKind: nil,
-                statusLabel: "Dictation cancelled",
+                statusLabel: GoatL10n.sourceText("Dictation cancelled"),
                 confirmationEnabled: false,
                 destination: nil
             )
@@ -239,7 +239,7 @@ public struct VoiceComposerPresentation: Sendable, Equatable {
                 trailingAction: state.errorAction == .openSettings ? .openSettings : .mic,
                 showsSend: true,
                 statusKind: .permissionDenied,
-                statusLabel: state.errorMessage ?? "Microphone access is required for voice input.",
+                statusLabel: state.errorMessage ?? GoatL10n.sourceText("Microphone access is required for voice input."),
                 confirmationEnabled: false,
                 destination: nil
             )
@@ -249,7 +249,7 @@ public struct VoiceComposerPresentation: Sendable, Equatable {
                 trailingAction: state.errorAction == .openSettings ? .openSettings : .mic,
                 showsSend: true,
                 statusKind: .error,
-                statusLabel: state.errorMessage ?? "Could not complete voice input.",
+                statusLabel: state.errorMessage ?? GoatL10n.sourceText("Could not complete voice input."),
                 confirmationEnabled: false,
                 destination: nil
             )
@@ -259,7 +259,7 @@ public struct VoiceComposerPresentation: Sendable, Equatable {
                 trailingAction: .confirm,
                 showsSend: false,
                 statusKind: .active,
-                statusLabel: "Preparing",
+                statusLabel: GoatL10n.sourceText("Preparing"),
                 confirmationEnabled: false,
                 destination: destination
             )
@@ -270,7 +270,7 @@ public struct VoiceComposerPresentation: Sendable, Equatable {
                 trailingAction: .confirm,
                 showsSend: false,
                 statusKind: .active,
-                statusLabel: "Recording \(time)\(destinationSuffix)",
+                statusLabel: GoatL10n.sourceText("Recording \(time)") + destinationSuffix,
                 confirmationEnabled: true,
                 destination: destination
             )
@@ -280,7 +280,7 @@ public struct VoiceComposerPresentation: Sendable, Equatable {
                 trailingAction: .confirm,
                 showsSend: false,
                 statusKind: .active,
-                statusLabel: "Transcribing\(destinationSuffix)",
+                statusLabel: GoatL10n.sourceText("Transcribing") + destinationSuffix,
                 confirmationEnabled: false,
                 destination: destination
             )
@@ -441,17 +441,17 @@ public enum VoiceInputError: Error, LocalizedError, Sendable, Equatable {
     public var errorDescription: String? {
         switch self {
         case .recorderUnavailable:
-            return "Could not start voice recording."
+            return GoatL10n.sourceText("Could not start voice recording.")
         case .transcriberUnavailable:
-            return "Voice transcription is not available."
+            return GoatL10n.sourceText("Voice transcription is not available.")
         case .unsupportedLocale:
-            return "Voice transcription is not available for this language."
+            return GoatL10n.sourceText("Voice transcription is not available for this language.")
         case .operationBusy:
-            return "Voice transcription is still finishing. Try again shortly."
+            return GoatL10n.sourceText("Voice transcription is still finishing. Try again shortly.")
         case .recordingInterrupted(let message):
-            return message.isEmpty ? "Voice recording was interrupted." : message
+            return message.isEmpty ? GoatL10n.sourceText("Voice recording was interrupted.") : message
         case .transcriptionFailed(let message):
-            return message.isEmpty ? "Could not transcribe this recording." : message
+            return message.isEmpty ? GoatL10n.sourceText("Could not transcribe this recording.") : message
         }
     }
 }

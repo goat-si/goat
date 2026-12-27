@@ -4,7 +4,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::RuntimeMode;
 use goat2_engine_api::{
     EngineError, EngineInput, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SteerResult, TurnSettings,
     TurnStartResult,
@@ -12,6 +11,8 @@ use goat2_engine_api::{
 use serde_json::{Map, Value, json};
 
 use super::Inner;
+use super::compact;
+use super::mode::{ConfigGuard, ModeError, sync_mode, sync_model};
 use super::state::{State, Turn, Wake};
 use crate::jsonl::WriteCancel;
 use crate::muse::attachments::{build_input_parts, build_text_parts};
@@ -19,6 +20,13 @@ use crate::muse::wire::{MspError, mint_command_id};
 
 /// index.ts `interrupt`: how long a stop may take before the session is given up.
 const INTERRUPT_CONFIRM: Duration = Duration::from_secs(30);
+
+pub(super) const NEEDS_FRESH_HOST: &str =
+    "Entering or leaving full access requires a fresh Muse host";
+const SETTINGS_CHANGED: &str =
+    "The thread's settings changed before the turn started. Send it again.";
+pub(super) const STOPPED_EARLY: &str = "Muse turn was stopped before it started";
+pub(super) const MODE_NOT_CHANGED: &str = "Muse did not change the approval mode";
 
 /// The helper session refuses unknown attachment kinds before the engine sees the input.
 fn unsupported_attachment(inputs: &[EngineInput]) -> Option<String> {
@@ -34,21 +42,13 @@ fn unsupported_attachment(inputs: &[EngineInput]) -> Option<String> {
         })
 }
 
-/// helper/session.rs `safe_runtime_mode`.
-fn safe_mode(mode: &RuntimeMode) -> RuntimeMode {
-    match mode {
-        RuntimeMode::Unknown(_) => RuntimeMode::ApprovalRequired,
-        mode => mode.clone(),
-    }
-}
-
-fn declined(reason: &str) -> TurnStartResult {
+pub(super) fn declined(reason: &str) -> TurnStartResult {
     TurnStartResult::Declined {
         reason: reason.to_string(),
     }
 }
 
-fn unknown(reason: &str) -> TurnStartResult {
+pub(super) fn unknown(reason: &str) -> TurnStartResult {
     TurnStartResult::Unknown {
         reason: reason.to_string(),
     }
@@ -86,14 +86,14 @@ async fn input_parts(
 
 /// Replays the events queued while a turn was being admitted, then lets new ones through
 /// (index.ts: the `setImmediate` drain). Runs under the state lock, so nothing overtakes the queue.
-fn drain(inner: &Arc<Inner>, state: &mut State, turn_id: &str) {
+pub(super) fn drain(inner: &Arc<Inner>, state: &mut State, turn_id: &str) {
     let Some(turn) = state.active.as_mut().filter(|turn| turn.id == turn_id) else {
         return;
     };
     turn.draining = false;
     let queued = std::mem::take(&mut turn.queue);
     for (method, params) in queued {
-        inner.notify(state, &method, params);
+        inner.replay(state, &method, params);
     }
 }
 
@@ -107,7 +107,7 @@ pub(super) async fn start_turn(
     if let Some(reason) = unsupported_attachment(&inputs) {
         return TurnStartResult::Declined { reason };
     }
-    let preamble = {
+    let (preamble, epoch, starting) = {
         let mut state = inner.lock();
         if state.closed {
             return declined("Muse host is closed");
@@ -121,22 +121,85 @@ pub(super) async fn start_turn(
         if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
             return declined("Model selection belongs to another Muse instance");
         }
-        if safe_mode(&settings.runtime_mode) != inner.config.runtime_mode {
-            return declined("Runtime mode changes require a fresh Muse host");
-        }
+        let starting = Starting::begin(inner, &mut state);
+        (state.preamble.clone(), state.config_epoch, starting)
+    };
+    let result = if compact::is_compact_command(&inputs) {
+        compact::start(inner, settings.run_id.clone()).await
+    } else {
+        admit(inner, &inputs, settings, gate, preamble, epoch).await
+    };
+    starting.end(&mut inner.lock());
+    result
+}
+
+/// A start in flight: an unnamed interrupt stops it.
+struct Starting<'a> {
+    inner: &'a Arc<Inner>,
+    ended: bool,
+}
+
+impl<'a> Starting<'a> {
+    fn begin(inner: &'a Arc<Inner>, state: &mut State) -> Self {
         state.starting = true;
         state.start_stopped = false;
         // A fresh write cancel for this start (the previous one may be cancelled).
         if let Ok(mut cancel) = inner.start_cancel.lock() {
             *cancel = Arc::new(WriteCancel::new());
         }
-        state.preamble.clone()
+        Self {
+            inner,
+            ended: false,
+        }
+    }
+
+    fn end(mut self, state: &mut State) {
+        self.ended = true;
+        state.starting = false;
+        state.start_stopped = false;
+    }
+}
+
+/// The caller stopped waiting for the start: it is over, and a turn it already sent has an unknown outcome.
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        let mut state = self.inner.lock();
+        state.starting = false;
+        state.start_stopped = false;
+        if let Some(turn) = state.active.take_if(|turn| !turn.admitted) {
+            turn.finish();
+            // A compaction runs no prompt, so another one or a turn may follow.
+            state.uncertain |= !turn.compacting;
+        }
+    }
+}
+
+/// The settings, held for this start and brought to `settings`' mode. Declined when it was stopped while it
+/// waited, or when another change overlapped it.
+async fn hold_settings<'a>(
+    inner: &'a Arc<Inner>,
+    settings: &TurnSettings,
+    epoch: u64,
+) -> Result<ConfigGuard<'a>, TurnStartResult> {
+    let cancel = start_cancel(inner);
+    let config = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(declined(STOPPED_EARLY)),
+        config = inner.config_lock.lock() => config,
     };
-    let result = admit(inner, &inputs, settings, gate, preamble).await;
-    let mut state = inner.lock();
-    state.starting = false;
-    state.start_stopped = false;
-    result
+    if inner.lock().config_epoch != epoch {
+        return Err(declined(SETTINGS_CHANGED));
+    }
+    // A stop leaves the change unconfirmed, and the next start sends its own mode.
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(declined(STOPPED_EARLY)),
+        applied = apply_mode(inner, settings, &config) => applied?,
+    }
+    Ok(config)
 }
 
 /// The body of `startTurn` between `starting = true` and `finally`.
@@ -146,36 +209,35 @@ async fn admit(
     settings: &TurnSettings,
     gate: Option<Arc<dyn SendGate>>,
     preamble: String,
+    epoch: u64,
 ) -> TurnStartResult {
     let parts = match input_parts(inner, inputs, Some(preamble)).await {
         Ok(parts) => parts,
         Err(reason) => return declined(&reason),
     };
-    let model = settings.model_selection.model.clone();
-    let (closed, same_model) = {
-        let state = inner.lock();
-        (state.closed, state.model == model)
-    };
-    if closed {
+    if inner.lock().closed {
         return declined("Muse host is closed");
     }
-    if !same_model {
-        let mut params = Map::new();
-        params.insert(
-            "model".into(),
-            json!({ "modelId": model, "providerId": "meta" }),
-        );
-        if let Err(error) = inner.command("session/setModel", params, None, None).await {
-            return admission_failed(inner, &error, false);
-        }
-        inner.lock().model = model;
+    // The turn never runs in a looser mode than the thread's.
+    let config = match hold_settings(inner, settings, epoch).await {
+        Ok(config) => config,
+        Err(refused) => return refused,
+    };
+    let cancel = start_cancel(inner);
+    let synced = tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(MspError::Cancelled),
+        synced = sync_model(inner, &settings.model_selection, &config) => synced,
+    };
+    if let Err(error) = synced {
+        return admission_failed(inner, &error, false);
     }
     let id = mint_command_id();
     {
         let mut state = inner.lock();
         // The host stopped this start before anything carrying it went out: nothing reaches Muse.
         if state.start_stopped {
-            return declined("Muse turn was stopped before it started");
+            return declined(STOPPED_EARLY);
         }
         let mut turn = Turn::new(id.clone(), id.clone(), false);
         if let Some(wake) = state.wake.take() {
@@ -205,7 +267,7 @@ async fn admit(
             text
         }),
     );
-    params.insert("workspaceRoots".into(), json!([inner.config.cwd]));
+    params.insert("workspaceRoots".into(), json!(inner.config.workspace_roots));
     params.insert("ifBusy".into(), json!("queue"));
     if let Some(effort) = effort {
         params.insert("reasoningEffort".into(), effort);
@@ -219,6 +281,7 @@ async fn admit(
             Some(start_cancel(inner)),
         )
         .await;
+    drop(config);
     let ack = match answer {
         Ok(ack) => ack,
         Err(error) => return admission_failed(inner, &error, true),
@@ -237,6 +300,10 @@ async fn admit(
     if let Some(turn) = state.active.as_mut() {
         turn.admitted = true;
     }
+    // Before the turn's first event. A stopped turn is not announced.
+    if !stopped {
+        inner.turn_started(settings.run_id.clone(), &id);
+    }
     drain(inner, &mut state, &id);
     drop(state);
     if stopped {
@@ -244,6 +311,22 @@ async fn admit(
         stop_admitted(inner, &id);
     }
     TurnStartResult::Accepted { turn_id: id }
+}
+
+async fn apply_mode(
+    inner: &Arc<Inner>,
+    settings: &TurnSettings,
+    config: &ConfigGuard<'_>,
+) -> Result<(), TurnStartResult> {
+    sync_mode(inner, &settings.runtime_mode, config)
+        .await
+        .map_err(|error| match error {
+            ModeError::NeedsNewProcess => declined(NEEDS_FRESH_HOST),
+            ModeError::Failed(error) => {
+                report_sign_in(inner, &error);
+                declined(MODE_NOT_CHANGED)
+            }
+        })
 }
 
 /// Interrupt an admitted turn in the background (an unnamed interrupt answers at once).
@@ -256,16 +339,28 @@ fn stop_admitted(inner: &Arc<Inner>, turn_id: &str) {
 }
 
 /// index.ts `startTurn` `catch`: a refusal is declined, anything else may have reached Muse.
-fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnStartResult {
-    let not_admitted = matches!(
-        error,
-        MspError::Cancelled | MspError::SendRefused | MspError::NotSent(_) | MspError::Size(_)
-    );
+pub(super) fn admission_failed(
+    inner: &Arc<Inner>,
+    error: &MspError,
+    sent: bool,
+) -> TurnStartResult {
+    let not_admitted = !sent
+        || error.is_admission_refusal()
+        || matches!(
+            error,
+            MspError::Cancelled | MspError::SendRefused | MspError::NotSent(_) | MspError::Size(_)
+        );
     {
         let mut state = inner.lock();
         let turn = state.active.take();
         // No input was admitted. Offer an adopted wake again (its native turn still
         // runs), and what arrived meanwhile is handled as if no turn were starting.
+        // Otherwise the turn may exist, and only agents of earlier turns hear of theirs.
+        if let Some(turn) = turn.as_ref().filter(|_| !not_admitted) {
+            for (method, params) in &turn.queue {
+                inner.notify_outliving(&mut state, method, params);
+            }
+        }
         if not_admitted && let Some(turn) = turn {
             if let Some(id) = turn.adopted_wake.clone()
                 && state.wake.is_none()
@@ -284,17 +379,15 @@ fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnSta
                 }));
             }
             for (method, params) in turn.queue {
-                inner.notify(&mut state, &method, params);
+                inner.replay(&mut state, &method, params);
             }
         }
     }
-    if error.looks_like_auth() {
-        inner.emit(json!({ "type": "auth_required", "turnId": null, "url": null, "message": "Muse requires sign-in" }));
-    }
+    report_sign_in(inner, error);
     // P0-01.8: refused by the send gate, or never written: nothing reached Muse.
     match error {
         MspError::Size(error) => return declined(&error.to_string()),
-        MspError::Cancelled => return declined("Muse turn was stopped before it started"),
+        MspError::Cancelled => return declined(STOPPED_EARLY),
         MspError::SendRefused => return declined(SEND_REFUSED_MEMORY_WITHDRAWN),
         MspError::NotSent(reason) => return declined(reason),
         _ => {}
@@ -308,8 +401,14 @@ fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnSta
     }
 }
 
+fn report_sign_in(inner: &Arc<Inner>, error: &MspError) {
+    if error.looks_like_auth() {
+        inner.emit(json!({ "type": "auth_required", "turnId": null, "url": null, "message": "Muse requires sign-in" }));
+    }
+}
+
 /// The current start's write cancel.
-fn start_cancel(inner: &Arc<Inner>) -> Arc<WriteCancel> {
+pub(super) fn start_cancel(inner: &Arc<Inner>) -> Arc<WriteCancel> {
     inner
         .start_cancel
         .lock()
@@ -318,7 +417,7 @@ fn start_cancel(inner: &Arc<Inner>) -> Arc<WriteCancel> {
 }
 
 /// index.ts `startContinuation`: run the held wake turn under a GOAT turn id.
-pub(super) fn start_continuation(
+pub(super) async fn start_continuation(
     inner: &Arc<Inner>,
     key: &str,
     inputs: &[EngineInput],
@@ -327,19 +426,37 @@ pub(super) fn start_continuation(
     if let Some(reason) = unsupported_attachment(inputs) {
         return TurnStartResult::Declined { reason };
     }
+    let available = |state: &State| {
+        state.wake.as_ref().is_some_and(|wake| wake.offer == key)
+            && !state.closed
+            && state.active.is_none()
+            && !state.uncertain
+    };
+    let (epoch, starting) = {
+        let mut state = inner.lock();
+        if !available(&state) || state.starting {
+            return declined("Muse continuation is no longer available");
+        }
+        if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
+            return declined("Muse continuation settings do not match");
+        }
+        let starting = Starting::begin(inner, &mut state);
+        (state.config_epoch, starting)
+    };
+    let config = hold_settings(inner, settings, epoch).await;
     let mut state = inner.lock();
-    let available = state.wake.as_ref().is_some_and(|wake| wake.offer == key)
-        && !state.closed
-        && state.active.is_none()
-        && !state.starting
-        && !state.uncertain;
-    if !available {
-        return declined("Muse continuation is no longer available");
+    let stopped = state.start_stopped;
+    starting.end(&mut state);
+    // A refused offer stays held: the host may take it later.
+    let _config = match config {
+        Ok(config) => config,
+        Err(refused) => return refused,
+    };
+    if stopped {
+        return declined(STOPPED_EARLY);
     }
-    if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id
-        || safe_mode(&settings.runtime_mode) != inner.config.runtime_mode
-    {
-        return declined("Muse continuation settings do not match");
+    if !available(&state) {
+        return declined("Muse continuation is no longer available");
     }
     let Some(wake) = state.wake.take() else {
         return declined("Muse continuation is no longer available");
@@ -364,7 +481,8 @@ pub(super) async fn steer(
     let cannot = || SteerResult::Declined {
         reason: "This Muse turn cannot be steered".into(),
     };
-    if inner.lock().active.as_ref().map(|turn| turn.id.as_str()) != Some(turn_id) {
+    let steerable = |turn: &Turn| turn.id == turn_id && !turn.compacting;
+    if !inner.lock().active.as_ref().is_some_and(steerable) {
         return cannot();
     }
     let parts = match input_parts(inner, &inputs, None).await {
@@ -458,6 +576,10 @@ pub(super) async fn interrupt(inner: &Arc<Inner>, turn_id: &str) -> Result<(), E
             return Ok(());
         };
         turn.interrupted = true;
+        if turn.compacting {
+            inner.stop_compaction(&mut state);
+            return Ok(());
+        }
         (
             turn.joined.iter().cloned().collect::<Vec<_>>(),
             turn.native.clone(),

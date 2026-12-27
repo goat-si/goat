@@ -32,6 +32,7 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
     let accessGroup: String?
     let service: String
     private let backend: any KeychainStorageBackend
+    private let accessibilityMigrator = KeychainAccessibilityMigrator()
     private let notificationCenter: NotificationCenter
     private let lock = NSLock()
     private var usedDefaultAccessGroupFallback = false
@@ -102,10 +103,16 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
 
     func getSecret(key: String) throws -> String? {
         let initialGroup = preferredGroup()
-        var outcome = backend.copyMatching(query(key, accessGroup: initialGroup))
+        var outcome = accessibilityMigrator.readAndUpgradeIfNeeded(
+            backend: backend,
+            query: query(key, accessGroup: initialGroup)
+        )
         if case .osError(errSecMissingEntitlement) = outcome, initialGroup != nil {
             markDefaultGroupFallback("read")
-            outcome = backend.copyMatching(query(key, accessGroup: nil))
+            outcome = accessibilityMigrator.readAndUpgradeIfNeeded(
+                backend: backend,
+                query: query(key, accessGroup: nil)
+            )
         }
         switch outcome {
         case .notFound:
@@ -125,7 +132,10 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
     func setSecret(key: String, value: String) throws {
         let data = Data(value.utf8)
         try writeWithFallback(operation: "write", accepted: [errSecSuccess]) { group in
-            backend.upsert(writeItem(key: key, data: data, accessGroup: group))
+            accessibilityMigrator.upsertPreservingStrongestAccessibility(
+                backend: backend,
+                item: writeItem(key: key, data: data, accessGroup: group)
+            )
         }
         if key == Self.signedMobileSessionKey {
             CloudAuthSessionNotification.postFromEncodedSessionJSON(value, center: notificationCenter)
@@ -140,7 +150,7 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
 
     func deleteSecret(key: String) throws {
         if let group = accessGroup {
-            let explicitStatus = backend.delete(query(key, accessGroup: group))
+            let explicitStatus = accessibilityMigrator.delete(backend: backend, query: query(key, accessGroup: group))
             if explicitStatus == errSecMissingEntitlement {
                 markDefaultGroupFallback("delete")
             } else if explicitStatus != errSecSuccess && explicitStatus != errSecItemNotFound {
@@ -149,7 +159,7 @@ final class MobileCloudKeychainStorage: @unchecked Sendable {
         }
         // Always sweep the default access group so sign-out never leaves an orphan
         // written under a prior fallback build even after entitlements change.
-        let status = backend.delete(query(key, accessGroup: nil))
+        let status = accessibilityMigrator.delete(backend: backend, query: query(key, accessGroup: nil))
         guard status == errSecSuccess || status == errSecItemNotFound else {
             try throwForStatus(status, operation: "delete")
             return

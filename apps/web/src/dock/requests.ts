@@ -3,6 +3,7 @@
 // Oldest first, as v1 shows them (approvals before questions is the dock's choice).
 // - approval: request.opened kind approval + its approval_request item (kind, prompt, reason, the engine's options).
 // - question: kind question + its user_input_request item (v1's question shape, copied from v1 in the contracts).
+//   One without any item (itemId null: goat_ask without questions) is its summary, answered in the person's own words.
 // - decision (bot): a one-question user input; each option's consequence is its description and the recommended one
 //   is marked. Answers go back as decided + optionId. When the host takes typed answers (host_status decisionFreeText,
 //   lane goat2_decision_free_text) the question also takes the person's own words, v1's "Or write your own answer"
@@ -14,7 +15,8 @@
 // question / decision accepts cancel (P2-E). Feedback on decline does not reach engines yet: supportsFeedback false.
 // The waiting item is the request's own (a runless engine ask carries it on request.opened) or the item.completed line
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
-// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
+// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item. An approval whose text
+// may not be whole (approvalText.ts) can only be declined.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat2/contracts";
 import { isKnownTurnItem, type CodeCellApprovalMeta, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
 import type {
@@ -25,6 +27,7 @@ import type {
 import { webT } from "../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
+import { askText, textEndsInEngine, textWasCut } from "./approvalText.ts";
 
 export type Goat2OpenRequest = RequestOpened & {
   readonly at?: string;
@@ -92,6 +95,8 @@ export interface Goat2DockRequests {
   readonly secretRequests: ReadonlyMap<string, Goat2DockSecretEntry>;
   /** Handoff asks supporting Take over plus accept / cancel outcomes without answers payloads. */
   readonly handoffRequests: ReadonlyMap<string, Goat2DockHandoffEntry>;
+  /** Questions that never had an item: the summary is the question, and its own request id names the answer. */
+  readonly summaryQuestions: ReadonlySet<string>;
   /** Requests whose waiting item is not loaded: shown, dismissible, never answered. */
   readonly unloaded: ReadonlySet<string>;
 }
@@ -157,6 +162,8 @@ const CUA_PERMISSION_TEXT_PATTERN =
 const CUA_HUMAN_PAUSE_PATTERN =
   /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
 const CUA_SUMMARY_APP_PATTERN = /^allow\s+computer\s+use\s+for\s+([^:\n]+?)(?::|\s*$)/i;
+// The title the host writes on its own app card (goat2-host-core cua/desk/approval.rs): it holds the app's name.
+const CUA_HOST_APP_TITLE_PATTERN = /^Allow GOAT to use ([^\n]+)\?$/;
 const CUA_CONTEXT_APP_PATTERN =
   /requested\s+(?:additional\s+)?computer\s+use(?:\s+access)?\s+for\s+apps:\s*([^\n.]+)/i;
 const CUA_APPROVAL_TEXT_PATTERN = /^(?:allow|request(?:ed)?)\s+computer\s+use\b/i;
@@ -164,8 +171,28 @@ const BRING_TO_FRONT_PATTERN = /bring\s+.*to\s+(?:the\s+)?front|bring[_\s-]+to[_
 const SENSITIVE_VERB_PATTERN = /\b(send|buy|purchase|pay|checkout|delete|remove|submit)\b/i;
 const SITE_TARGET_PATTERN = /^https?:\/\/|^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i;
 
+// The description of the same card, from the desk or from computer_use.request, which adds the agent's purpose. A card
+// that says more (an expiry, a single call) does not match and stays as the host wrote it.
+const CUA_HOST_APP_DETAIL_PATTERN =
+  /^GOAT's computer use wants to read and control ([^\n]+) for this conversation\.(?:\nPurpose: ([^\n]+)\n| )Approve: this run only\. Always allow this session: [^\n]+$/;
+
+/** The host's own description in the interface language, with the agent's purpose as it wrote it. */
+function computerUseAppDetail(reason: string): string {
+  const [, app, purpose] = CUA_HOST_APP_DETAIL_PATTERN.exec(reason) ?? [];
+  if (!app) return reason;
+  const detail = webT("cua.approvalDock.appDetail", { app });
+  return purpose ? detail + "\n" + purpose : detail;
+}
+
+/** The app's name on a card: "Finder" from the host's title, else the id the request names. */
+function computerUseAppName(r: Goat2OpenRequest): string {
+  const app = r.computerUseApp?.app?.trim() ?? "";
+  if (!app || !r.requestId.startsWith("cua_")) return app;
+  return CUA_HOST_APP_TITLE_PATTERN.exec(r.summary.trim())?.[1]?.trim() || app;
+}
+
 function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: string; readonly isAppTarget: boolean } | null {
-  const structured = r.computerUseApp?.app?.trim();
+  const structured = computerUseAppName(r);
   if (structured) return { target: structured, isAppTarget: true };
   const fromSummary = CUA_SUMMARY_APP_PATTERN.exec(r.summary.trim())?.[1]?.trim();
   if (fromSummary) return { target: fromSummary, isAppTarget: true };
@@ -181,7 +208,7 @@ function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: strin
   return null;
 }
 
-function knownOptions(
+export function knownOptions(
   options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
   allowed: ReadonlySet<string> = KNOWN_APPROVAL_DECISIONS,
 ): ReadonlyArray<ProviderApprovalOption> {
@@ -263,7 +290,7 @@ function buildComputerUseApprovalMeta(
   },
   inferredTarget?: { readonly target: string; readonly isAppTarget: boolean } | null,
 ): ComputerUseApprovalMeta | null {
-  const appName = r.computerUseApp?.app?.trim() ?? "";
+  const appName = computerUseAppName(r);
   const isCuaKind = CUA_APPROVAL_KINDS.has(a.requestKind);
   const resolvedInferred = inferredTarget === undefined ? extractComputerUseTarget(r) : inferredTarget;
   if (!appName && !isCuaKind && !resolvedInferred) return null;
@@ -303,7 +330,9 @@ function buildComputerUseApprovalMeta(
 
   const detail =
     a.reason && a.reason.trim().length > 0 && a.reason.trim() !== target
-      ? a.reason.trim()
+      ? r.computerUseApp && r.requestId.startsWith("cua_")
+        ? computerUseAppDetail(a.reason.trim())
+        : a.reason.trim()
       : null;
 
   const rawInputMode = (r as { readonly inputMode?: unknown }).inputMode;
@@ -383,6 +412,13 @@ export function signinUserInput(request: FixedChoiceRequest): ThreadPendingUserI
   };
 }
 
+/**
+ * An itemId names an item, which can be on an older page. Without one there never was an item to wait for. A question that
+ * a restart reopened, or that carries its own questions, is answered by those and never by its summary.
+ */
+const isSummaryQuestion = (r: Goat2OpenRequest): boolean =>
+  (r.itemId === null || r.itemId === undefined) && r.responseMode !== "message" && !r.restartQuestions?.length;
+
 export function dockRequests(
   open: ReadonlyArray<Goat2OpenRequest>,
   items: Readonly<Record<string, TurnItem>>,
@@ -401,7 +437,16 @@ export function dockRequests(
   const signinRequests = new Set<string>();
   const secretRequests = new Map<string, Goat2DockSecretEntry>();
   const handoffRequests = new Map<string, Goat2DockHandoffEntry>();
+  const summaryQuestions = new Set<string>();
   const unloaded = new Set<string>();
+
+  // Shown and declinable, never approved: the end of a command can be what matters.
+  const incompleteApproval = (request: Omit<ThreadPendingApproval, "responseCapability" | "options">): ThreadPendingApproval => ({
+    ...request,
+    options: [{ decision: "decline", label: webT("dock.approval.option.decline") }],
+    responseCapability: "live",
+    supportsFeedback: false,
+  });
 
   const notLoaded = (requestId: RuntimeRequestId, createdAt: string, header: string, summary: string) => {
     unloaded.add(requestId);
@@ -514,19 +559,22 @@ export function dockRequests(
               computerUseApprovals.set(r.requestId, cuaMeta);
             }
           }
+          const asked = computerUseApprovals.has(r.requestId) ? { text: r.summary, note: r.context, cut: false } : askText(r.summary, r.context);
+          const shown = { requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: asked.text, ...(asked.note ? { reason: asked.note } : {}) };
+          if (asked.cut) {
+            approvals.push(incompleteApproval({ ...shown, incomplete: "cut" }));
+            continue;
+          }
           approvals.push({
-            requestId,
-            requestKind: "permission" as ProviderRequestKind,
-            createdAt,
-            detail: r.summary,
-            ...(r.context ? { reason: r.context } : {}),
+            ...shown,
             options: codeCellMeta ? defaultSingleCallApprovalOptions() : defaultApprovalOptions(),
             responseCapability: "live",
             supportsFeedback: false,
           });
           continue;
         }
-        notLoaded(requestId, createdAt, webT("dock.approval.header"), r.summary);
+        unloaded.add(r.requestId);
+        approvals.push(incompleteApproval({ requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: r.summary, ...(r.context ? { reason: r.context } : {}), incomplete: "loadable" }));
         continue;
       }
       const permCombined = `${r.summary} ${a.prompt ?? ""} ${a.reason ?? ""}`;
@@ -553,6 +601,16 @@ export function dockRequests(
       if (cuaMeta) {
         computerUseApprovals.set(r.requestId, cuaMeta);
       }
+      // Without a prompt the summary is all that says what is asked. Codex names only the kind there, as the card does.
+      const asked = cuaMeta || a.prompt?.trim() ? null : askText(r.summary, r.context);
+      const askedText = asked ? (asked.text.trim() === a.requestKind ? "" : asked.text.trim()) : a.prompt;
+      const reason = a.reason || asked?.note;
+      const isItemCut = !cuaMeta && [a.prompt, a.reason].some(textWasCut);
+      if (isItemCut || asked?.cut) {
+        const canLoad = isItemCut && r.itemId && ![a.prompt, a.reason].some(textEndsInEngine);
+        approvals.push(incompleteApproval({ requestId, requestKind: a.requestKind as ProviderRequestKind, createdAt, detail: askedText ?? "", ...(reason ? { reason } : {}), incomplete: canLoad ? "loadable" : "cut" }));
+        continue;
+      }
       const codeCellMeta = r.codeCellApproval;
       if (codeCellMeta) {
         codeCellApprovals.set(r.requestId, codeCellMeta);
@@ -567,8 +625,8 @@ export function dockRequests(
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
         createdAt,
-        ...(a.prompt !== undefined ? { detail: a.prompt } : {}),
-        ...(a.reason ? { reason: a.reason } : {}),
+        ...(askedText ? { detail: askedText } : {}),
+        ...(reason ? { reason } : {}),
         // Only decisions this client knows are offered: a newer one is never sent. If the engine offered only newer
         // ones, the person can still dismiss (cancel), never approve something the engine did not offer.
         // Code Mode (`goat_run`) approvals strip session/always decisions so approval applies to 1 call only.
@@ -578,6 +636,25 @@ export function dockRequests(
       });
     } else if (r.kind === "question") {
       const q = item && isKnownTurnItem(item) && item.type === "user_input_request" ? item : null;
+      if (!q && !item && isSummaryQuestion(r)) {
+        summaryQuestions.add(r.requestId);
+        userInputs.push({
+          requestId,
+          createdAt,
+          questions: [
+            question({
+              id: r.requestId,
+              header: webT("dock.question.header"),
+              question: summaryWithContext({ requestId, createdAt, summary: r.summary, context: r.context }),
+              options: [],
+              allowCustomAnswer: true,
+            }),
+          ],
+          responseCapability: "live",
+          dismissible: true,
+        });
+        continue;
+      }
       if (!q) {
         notLoaded(requestId, createdAt, webT("dock.question.header"), r.summary);
         continue;
@@ -695,12 +772,13 @@ export function dockRequests(
     signinRequests,
     secretRequests,
     handoffRequests,
+    summaryQuestions,
     unloaded,
   };
 }
 
 export type Goat2Resolve =
-  | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]>; readonly text?: string }
   | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
   | { readonly outcome: "resend" | "dropped" }
@@ -733,6 +811,11 @@ export function resolveBody(
   }
   if (dock.resendRequests.has(requestId)) {
     return resendOutcome(answers[RESEND_QUESTION_ID]);
+  }
+  if (dock.summaryQuestions.has(requestId)) {
+    // The host hands the text to the agent. The answers go with it because a thread on an older machine refuses text alone.
+    const words = answers[requestId];
+    return typeof words === "string" && words.trim().length > 0 ? { outcome: "answered", text: words, answers: { [requestId]: words } } : null;
   }
   const decision = dock.decisionOptionIds.get(requestId);
   if (decision) {

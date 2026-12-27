@@ -143,6 +143,13 @@ pub struct BekkoModelManager {
     embedder: Mutex<BekkoOnnxEmbedder>,
     /// Searches waiting in [`Self::with_ready_embedder_within`]; other users yield to them briefly.
     search_waiters: AtomicUsize,
+    /// Optional host memory-pressure probe wired from `pressure::Monitor` / `watch::Receiver`.
+    memory_pressure_probe: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
+    /// Deadline until which background embedder prewarm stays suppressed after a low-memory watchdog
+    /// trigger, even before `pressure::Monitor`'s sustain window promotes `Snapshot.level`.
+    pressure_suppress_until: Mutex<Option<std::time::Instant>>,
+    /// Single-flight guard preventing repeated watchdog triggers from piling up unload threads.
+    pressure_unload_in_flight: AtomicBool,
 }
 
 /// The model every vector of this manager comes from.
@@ -249,6 +256,9 @@ impl BekkoModelManager {
             backend: Mutex::new(None),
             embedder: Mutex::new(BekkoOnnxEmbedder::unverified(embedder_config, None)),
             search_waiters: AtomicUsize::new(0),
+            memory_pressure_probe: Mutex::new(None),
+            pressure_suppress_until: Mutex::new(None),
+            pressure_unload_in_flight: AtomicBool::new(false),
         })
     }
 
@@ -375,9 +385,99 @@ impl BekkoModelManager {
             self.loaded.store(false, Ordering::SeqCst);
             guard.unload();
             drop(guard);
+            goat2_host_kit::heap::release_free_heap();
             self.mark_unloaded_status();
         }
         out
+    }
+
+    /// Installs a lock-free/cheap predicate reporting whether host memory pressure is active.
+    pub fn set_memory_pressure_probe(&self, probe: Arc<dyn Fn() -> bool + Send + Sync>) {
+        *self
+            .memory_pressure_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(probe);
+    }
+
+    /// Suppresses automatic background prewarm and vector sync for at least `duration`
+    /// (called when the H-23 low-memory watchdog triggers).
+    pub fn suppress_prewarm_for(&self, duration: Duration) {
+        let until = std::time::Instant::now() + duration;
+        let mut slot = self
+            .pressure_suppress_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if slot.is_none_or(|cur| until > cur) {
+            *slot = Some(until);
+        }
+    }
+
+    /// True when host memory pressure is active or a recent H-23 watchdog suppression window holds.
+    pub fn is_memory_pressure_active(&self) -> bool {
+        let suppressed = {
+            let mut slot = self
+                .pressure_suppress_until
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(until) = *slot {
+                if std::time::Instant::now() < until {
+                    true
+                } else {
+                    *slot = None;
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if suppressed {
+            return true;
+        }
+        let probe = self
+            .memory_pressure_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        probe.is_some_and(|p| p())
+    }
+
+    /// Triggers a single-flight, off-thread unload in response to low-memory pressure and
+    /// suppresses automatic re-prewarm for `suppress_for`. Safe to invoke from a synchronous
+    /// watchdog hook without blocking `pressure::Monitor`.
+    pub fn trigger_pressure_unload(self: &Arc<Self>, suppress_for: Duration) {
+        self.suppress_prewarm_for(suppress_for);
+        if !self.loaded.load(Ordering::SeqCst) {
+            return;
+        }
+        if self
+            .pressure_unload_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let mm = Arc::clone(self);
+        let run_unload = move || {
+            struct ResetGuard<'a>(&'a AtomicBool);
+            impl Drop for ResetGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
+            let _guard = ResetGuard(&mm.pressure_unload_in_flight);
+            let _ = mm.unload();
+        };
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn_blocking(run_unload);
+        } else if std::thread::Builder::new()
+            .name("bekko-pressure-unload".to_owned())
+            .spawn(run_unload)
+            .is_err()
+        {
+            self.pressure_unload_in_flight
+                .store(false, Ordering::SeqCst);
+            let _ = self.unload();
+        }
     }
 
     fn mark_unloaded_status(&self) {
@@ -847,8 +947,39 @@ impl BekkoModelManager {
                         let Some(mgr) = weak.upgrade() else { break };
                         #[cfg(test)]
                         mgr.reaper_ticks.fetch_add(1, Ordering::SeqCst);
-                        let unloaded = mgr.maybe_unload_if_idle_nonblocking();
-                        mgr.maybe_rearm_after_backend_failure();
+                        let unload_due = loaded
+                            && mgr
+                                .last_used_at
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .elapsed()
+                                >= mgr.idle_unload_after;
+                        let rearm_due = !loaded
+                            && mgr.is_enabled()
+                            && matches!(
+                                mgr.status().state,
+                                MemorySemanticState::Error | MemorySemanticState::FallbackFtsOnly
+                            );
+                        // Offload unload (`guard.unload()`, `malloc_trim(0)`, disk stat) and
+                        // backend rearm off the Tokio async worker thread.
+                        let unloaded = if unload_due || rearm_due {
+                            let mgr_blocking = Arc::clone(&mgr);
+                            match tokio::task::spawn_blocking(move || {
+                                let unloaded = mgr_blocking.maybe_unload_if_idle_nonblocking();
+                                mgr_blocking.maybe_rearm_after_backend_failure();
+                                unloaded
+                            })
+                            .await
+                            {
+                                Ok(unloaded) => unloaded,
+                                Err(err) => {
+                                    tracing::warn!(%err, "bekko idle reaper blocking task failed");
+                                    false
+                                }
+                            }
+                        } else {
+                            false
+                        };
                         // A busy embedder can outlive the deadline; wait before trying again.
                         let still_due = mgr.last_used_at.lock().unwrap_or_else(|p| p.into_inner()).elapsed() >= mgr.idle_unload_after;
                         if loaded && !unloaded && mgr.loaded.load(Ordering::SeqCst) && still_due {

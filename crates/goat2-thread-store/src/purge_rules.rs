@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use goat2_contracts::{
     BranchExecutionMode, HandoffLocation, HandoffTitle, NativeItemRef, NativeRefStrength,
-    RequestId, UserInputQuestion,
+    QuotedMessage, RequestId, UserInputQuestion,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -220,6 +220,21 @@ impl<'a> Rules<'a> {
     }
 
     fn remove(&mut self, event: &mut LogEvent) {
+        // Whoever sent the input, its quote repeats what another message said.
+        if let LogEvent::InputAccepted(e) = event
+            && let Some(quote) = &mut e.quoted_message
+        {
+            **quote = QuotedMessage {
+                excerpt: gone(),
+                message_id: None,
+                selected_text: None,
+                author_label: None,
+                author_kind: None,
+                author_bot_id: None,
+                source_thread_id: None,
+                source_machine_id: None,
+            };
+        }
         match event {
             // A thread another thread made got its title from that thread's agent.
             // An ordinary fork repeats its source's title, which can be an automatic one.

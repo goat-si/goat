@@ -306,6 +306,8 @@ final class NotificationKeyRefusals: @unchecked Sendable {
 public enum InteractiveNotificationActionCoordinator {
     /// Replies that were refused because they held a key. The follow-up notification says so, since the text is gone.
     static let keyRefusals = NotificationKeyRefusals()
+    /// Replies that were refused because the person has not agreed to the computer's AI provider yet.
+    static let consentRefusals = NotificationKeyRefusals()
 
     static func recoveryID(_ payload: InteractiveNotificationPayload) -> String { payload.requestID ?? payload.threadID ?? "" }
 
@@ -436,7 +438,8 @@ public enum InteractiveNotificationActionCoordinator {
         let copy = GoatNotificationActionCopy.resolved(for: locale)
         let content = UNMutableNotificationContent()
         content.title = copy.failureTitle
-        content.body = keyRefusals.remove(recoveryID(payload)) ? keyRefusalBody(locale) : copy.failureBody
+        content.body = keyRefusals.remove(recoveryID(payload)) ? keyRefusalBody(locale)
+            : consentRefusals.remove(recoveryID(payload)) ? AppStoreComplianceL10n.replyNeedsConsent(locale) : copy.failureBody
         content.sound = .default
         var info: [String: Any] = ["kind": payload.alertKind.isEmpty ? "needs_you" : payload.alertKind]
         if let envID = payload.environmentID { info["environmentId"] = envID }
@@ -530,11 +533,13 @@ public enum InteractiveNotificationActionCoordinator {
     }
 
     /// Executes an interactive Quick Reply, Approve, or Deny action with bounded timeout.
+    /// Quick-approve fails closed unless backed by a verified single-use `ApprovalAlertReceipt`.
     public static func handleAction(
         actionIdentifier: String,
         userText: String?,
         userInfo: [AnyHashable: Any],
         client: any GoatCoreClientProtocol,
+        provenance: NotificationApprovalProvenance = .unverified,
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         await handleAction(
@@ -542,6 +547,7 @@ public enum InteractiveNotificationActionCoordinator {
             userText: userText,
             payload: extractPayload(from: userInfo),
             client: client,
+            provenance: provenance,
             timeoutSeconds: timeoutSeconds
         )
     }
@@ -553,11 +559,13 @@ public enum InteractiveNotificationActionCoordinator {
         userText: String?,
         payload: InteractiveNotificationPayload,
         client: any GoatCoreClientProtocol,
+        provenance: NotificationApprovalProvenance = .unverified,
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         guard isInteractiveAction(actionIdentifier) else { return .ignored }
         var payload = payload
-        if let live = await LiveGoatCoreClient.resolveLiveClient(from: client) {
+        let liveClient = await LiveGoatCoreClient.resolveLiveClient(from: client)
+        if let live = liveClient {
             payload = payload.resolvingPushMachine(live.pairedEnvironmentID(forPushMachine:))
         }
         let clampedTimeout = max(0.05, timeoutSeconds)
@@ -566,12 +574,33 @@ public enum InteractiveNotificationActionCoordinator {
             guard let requestID = payload.requestID else {
                 return .rejected("Missing requestId for approval action.")
             }
-            let action: InboxDecisionAction = (actionIdentifier == approveActionIdentifier) ? .approve : .deny
+            let isApprove = (actionIdentifier == approveActionIdentifier)
+            guard case .verified(let receipt) = provenance else {
+                return .rejected("Unverified approval notification; open GOAT to review.")
+            }
+            guard receipt.requestID == requestID,
+                  receipt.categoryIdentifier == needsYouApprovalCategoryIdentifier else {
+                return .rejected("Approval receipt does not match notification target.")
+            }
+            let action: InboxDecisionAction = isApprove ? .approve : .deny
             return await runWithTimeout(seconds: clampedTimeout) { [payload] in
                 do {
                     let decisionID = await InboxAnswerRef.decisionID(
                         environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
                     )
+                    if isApprove, let live = liveClient {
+                        if let refusal = await NotificationActionSecurityGuard.verifyFreshApprovalOnLiveClient(
+                            receipt: receipt,
+                            payload: payload,
+                            requestID: requestID,
+                            decisionID: decisionID,
+                            live: live
+                        ) {
+                            return .rejected(refusal)
+                        }
+                        try await live.resolveDecision(decisionID: decisionID, action: .approve, queuesOffline: false)
+                        return .accepted
+                    }
                     try await client.resolveDecision(decisionID: decisionID, action: action)
                     return .accepted
                 } catch {
@@ -591,6 +620,11 @@ public enum InteractiveNotificationActionCoordinator {
             return .rejected("The reply contains a key. Open the thread to send it.")
         }
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
+            // Nor can it ask about the AI provider that would get the words.
+            guard await agreedToAIProvider(of: payload, client: client) else {
+                consentRefusals.insert(recoveryID(payload))
+                return .rejected("Open the thread to agree to the AI provider first.")
+            }
             do {
                 if let requestID = payload.requestID {
                     let decisionID = await InboxAnswerRef.decisionID(
@@ -613,6 +647,14 @@ public enum InteractiveNotificationActionCoordinator {
                 return .failed(error.localizedDescription)
             }
         }
+    }
+
+    @MainActor
+    private static func agreedToAIProvider(of payload: InteractiveNotificationPayload, client: any GoatCoreClientProtocol) async -> Bool {
+        guard AIDataConsentGate.shared.isRequired else { return true }
+        guard let threadID = payload.scopedThreadID else { return false }
+        let provider = await ThreadAIProvider.find(threadID: threadID, computerID: payload.environmentID, client: client)
+        return AIDataConsentGate.shared.allowsWithoutAsking(provider?.recipient)
     }
 
     private static func runWithTimeout(

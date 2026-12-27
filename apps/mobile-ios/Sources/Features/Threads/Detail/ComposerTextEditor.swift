@@ -367,6 +367,8 @@ struct ComposerTextEditor: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         coordinator.noteUpdate()
+        coordinator.isUpdatingView = true
+        defer { coordinator.isUpdatingView = false }
         if view.acceptsInput != acceptsInput {
             view.acceptsInput = acceptsInput
         }
@@ -530,6 +532,8 @@ struct ComposerTextEditor: UIViewRepresentable {
         var lastHighlightedText: String?
         var lastHighlightedIsDark: Bool?
         private var isApplyingHighlights = false
+        /// SwiftUI is making or updating the text view, and drops a state change made meanwhile.
+        var isUpdatingView = true
         /// How often SwiftUI asked for an update.
         private(set) var updates = 0
         init(_ parent: ComposerTextEditor) { self.parent = parent }
@@ -585,6 +589,12 @@ struct ComposerTextEditor: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard textView.markedTextRange == nil else { return }
             refreshInlineTokenHighlightsIfSafe(in: textView)
+            // The caret moved with a text or a caret set from outside. Nobody heard of it, so the next move counts wherever it
+            // goes, or the '/' and '@' menus would miss a tap right there.
+            guard !isUpdatingView else {
+                lastReportedSelectionUTF16 = nil
+                return
+            }
             let range = textView.selectedRange
             let offset = range.location + range.length
             guard offset != lastReportedSelectionUTF16 else { return }

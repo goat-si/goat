@@ -215,3 +215,51 @@ public enum ThreadScreenCellParser {
         ThreadScreenCellSanitizer.sanitizeText(raw, maxLen: maxLen)
     }
 }
+
+/// The parser's own words stay English in the feed, and are translated here, where a row is drawn.
+enum ThreadScreenCellWords {
+    private static let notes: [GoatL10nSourceText] = [
+        "Step timed out before finishing.", "Step reached its resource limit.", "Step was blocked by permissions or focus.",
+        "Step could not be completed.", "Step was cancelled.",
+    ]
+
+    /// "Clicked", or the fallback title "Open page".
+    static func action(_ word: String) -> String {
+        GoatL10n.sourceTextInContext("screen-action", GoatL10nSourceText(stringLiteral: word))
+    }
+
+    static func note(_ text: String) -> String {
+        notes.first { $0.template == text }.map { GoatL10n.sourceText($0) } ?? text
+    }
+
+    /// The names the app gives to an engine. Any other name is an app's or a site's own.
+    static func surface(_ label: String) -> String {
+        switch label {
+        case "Browser": GoatL10n.sourceText("Browser")
+        case "Desktop": GoatL10n.sourceText("Desktop")
+        default: label
+        }
+    }
+
+    /// RN `compactDurationLabel` (`screenCellText.ts:264-270`): "420 ms" reads "420ms", "2.4 s" reads "2.4s", and "2m 5s" stays.
+    static func duration(_ text: String) -> String {
+        if text.hasSuffix(" ms"), let count = Int(text.dropLast(3)) { return ThreadWorkLogL10n.milliseconds(count) }
+        if text.hasSuffix(" s") { return ThreadWorkLogL10n.seconds(String(text.dropLast(2)), nil) }
+        return text.split(separator: " ").map { part -> String in
+            guard let count = Int(part.dropLast()) else { return String(part) }
+            return switch part.last {
+            case "m": ThreadWorkLogL10n.minutes(count, nil)
+            case "s": ThreadWorkLogL10n.seconds("\(count)", nil)
+            default: String(part)
+            }
+        }.joined(separator: " ")
+    }
+}
+
+extension ThreadScreenCellData {
+    var shownTargetLabel: String? {
+        targetKind == .browser || targetKind == .desktop ? targetLabel.map(ThreadScreenCellWords.surface) : targetLabel
+    }
+    var shownDiagnosticNote: String? { diagnosticNote.map(ThreadScreenCellWords.note) }
+    var shownEngineLabel: String? { engineLabel.map(ThreadScreenCellWords.surface) }
+}

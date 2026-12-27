@@ -88,7 +88,7 @@ public struct NoteDetailView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        // Back and swipe-back would drop typing that is stored nowhere; Cancel asks first.
+        // The way out of an open edit is Save or Cancel, which asks first.
         .noteLeaveGuard(isBlocked: viewModel.shouldPreventLeave)
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(viewModel.title)
@@ -130,6 +130,8 @@ public struct NoteDetailView: View {
                 viewModel.cancelEditing()
                 undoHistory.reset(to: viewModel.body)
                 isPreviewingMarkdown = false
+                // Typing from an earlier visit started from an older copy of the note.
+                Task { await viewModel.load() }
             }
         } message: {
             Text(NotesL10n.unsavedNoteMessage(locale: effectiveLocale))
@@ -508,11 +510,18 @@ public struct NoteDetailRouteScreen: View {
         self.workspace = workspace
         self.environmentID = environmentID
         self.path = path
-        _viewModel = State(initialValue: NoteDetailViewModel(
-            environmentID: environmentID,
-            path: path,
-            client: workspace.client
-        ))
+        _viewModel = State(initialValue: Self.makeViewModel(environmentID: environmentID, path: path, workspace: workspace))
+    }
+
+    static func makeViewModel(environmentID: String, path: String, workspace: WorkspaceViewModel) -> NoteDetailViewModel {
+        NoteDetailViewModel(environmentID: environmentID, path: path, client: workspace.client, typing: .shared)
+    }
+
+    /// Whatever takes the note off the screen stores its unsaved text first.
+    static func storeBeforeLeaving(_ note: NoteDetailViewModel, navigator: GoatNavigator) {
+        navigator.askBeforeLeaving(.note(environmentId: note.environmentID, path: note.path), owner: note) { [weak note] in
+            note?.storeTypingBeforeLeaving() ?? true
+        }
     }
 
     public var body: some View {
@@ -539,5 +548,6 @@ public struct NoteDetailRouteScreen: View {
             workspace: workspace
         )
         .notesOutboxWorker(workspace: workspace)
+        .onAppear { Self.storeBeforeLeaving(viewModel, navigator: workspace.navigator) }
     }
 }

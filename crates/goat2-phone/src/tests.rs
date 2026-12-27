@@ -62,12 +62,17 @@ async fn adapter_control_lock_observe_act_and_batch_flow() {
 
 #[tokio::test]
 async fn adapter_live_input_enforces_epoch_privacy_curtain_and_emergency_stop() {
-    let (adapter, _driver) = Goat2PhoneAdapter::with_mock_default();
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
     let device_id = adapter.default_device_id().await.unwrap();
     let lease = adapter
         .claim_control(&device_id, "live-viewer")
         .await
         .unwrap();
+    let obs = adapter
+        .observe(CommandTarget::with_epoch(&device_id, lease.control_epoch))
+        .await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
 
     // Live 60Hz touchBegin -> touchMove -> touchEnd succeeds at active epoch.
     for event in [
@@ -142,7 +147,8 @@ async fn adapter_live_input_enforces_epoch_privacy_curtain_and_emergency_stop() 
 
 #[tokio::test]
 async fn adapter_swipe_with_options_validates_finite_coordinates() {
-    let (adapter, _driver) = Goat2PhoneAdapter::with_mock_default();
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
     let device_id = adapter.default_device_id().await.unwrap();
     let lease = adapter.claim_control(&device_id, "op").await.unwrap();
 

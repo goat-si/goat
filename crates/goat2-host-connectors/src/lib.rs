@@ -199,12 +199,16 @@ impl ConnectorService {
         channels: Option<Vec<ConnectorChannelSummary>>,
     ) -> ConnectorsSnapshot {
         let now = Self::now_ms();
+        let connectors = self.registry.list();
+        let channels = channels.unwrap_or_else(|| default_channel_summaries(false, false, false));
+        let review_tool_details = self.review_tools();
         ConnectorsSnapshot {
             machine_id,
             is_local,
-            connectors: self.registry.list(),
+            recommended_ids: catalog::recommended_ids(&connectors, &channels),
+            connectors,
             catalog: starter_catalog(),
-            channels: channels.unwrap_or_else(|| default_channel_summaries(false, false, false)),
+            channels,
             standing_grants: self.standing_grants.list_grants(),
             pending_approvals: self.approvals.list_pending(now),
             bot_connector_scopes_supported: true,
@@ -212,6 +216,15 @@ impl ConnectorService {
             bot_read_only_allows: self.bot_read_only_allows.list(),
             connector_tools: self.connector_tools(),
             default_write_tier: self.tool_tiers.default_write_tier(),
+            review_tools: review_tool_details
+                .iter()
+                .map(|(id, tools)| {
+                    let names = tools.iter().map(|tool| tool.tool_name.clone());
+                    (id.clone(), names.collect())
+                })
+                .collect(),
+            review_tool_details,
+            own_client_ids: Vec::new(),
             google_ai_transfer: None,
             google_ai_transfer_per_bot: None,
             google_ai_transfer_per_provider: None,
@@ -262,6 +275,30 @@ impl ConnectorService {
 
     /// Tools each connector has shown on a consented surface (any account), sorted by name.
     pub fn connector_tools(&self) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
+        self.tool_summaries(|_, _, meta| meta.consented_surface_verified)
+    }
+
+    /// Tools of each connector that waits for the person's consent: exactly the list its
+    /// `surface_hash` stands for, since that is what allowing it covers. Another account's
+    /// different list is not mixed in.
+    pub fn review_tools(&self) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
+        let waiting: BTreeMap<String, String> = self
+            .registry
+            .list()
+            .into_iter()
+            .filter(|rec| rec.onboarding_state == ConnectorOnboardingState::NeedsReconsent)
+            .map(|rec| (rec.id, rec.surface_hash))
+            .collect();
+        self.tool_summaries(|connector, surface, meta| {
+            !meta.consented_surface_verified
+                && waiting.get(connector) == Some(&surface.surface_hash)
+        })
+    }
+
+    fn tool_summaries(
+        &self,
+        keep: impl Fn(&str, &CachedAccountToolSurface, &ConsentedToolMetadata) -> bool,
+    ) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
         let names: Vec<(String, String)> = {
             let guard = self
                 .tool_meta_cache
@@ -273,7 +310,7 @@ impl ConnectorService {
                     surface
                         .tools
                         .iter()
-                        .filter(|(_, meta)| meta.consented_surface_verified)
+                        .filter(|(_, meta)| keep(connector, surface, meta))
                         .map(|(tool, _)| (connector.clone(), tool.clone()))
                         .collect::<Vec<_>>()
                 })
@@ -320,36 +357,83 @@ impl ConnectorService {
 
     /// Updates (or adds) an OAuth account slot with `needs_sign_in = false` after OAuth token
     /// exchange completes. Propagates persistence errors instead of silently ignoring them.
+    ///
+    /// `account_label` is the person's own name for the slot. `identity` is who the app says signed
+    /// in: it names a slot the person did not, and follows a change of account there.
     pub fn mark_oauth_account_authenticated(
         &self,
         connector_id: &str,
         account_id: Option<&str>,
         account_label: Option<&str>,
+        identity: Option<&str>,
     ) -> Result<(), RegistryError> {
         if self.registry.get(connector_id).is_none() {
             return Ok(());
         }
         let acct_id = account_id.unwrap_or("default").to_owned();
-        let label_owned = account_label.map(str::to_owned);
         self.registry
             .update_accounts(connector_id, |accounts| {
                 if let Some(existing) = accounts.iter_mut().find(|a| a.id == acct_id) {
                     existing.needs_sign_in = false;
-                    if let Some(lbl) = label_owned {
-                        existing.label = lbl;
+                    let unnamed = acct_id == "default"
+                        || existing.label == existing.id
+                        || existing.label.contains('@');
+                    if let Some(label) = account_label.or(identity.filter(|_| unnamed)) {
+                        existing.label = label.to_owned();
                     }
                 } else {
                     let is_first = accounts.is_empty();
                     accounts.push(goat2_contracts::ConnectorAccountRef {
                         id: acct_id.clone(),
-                        label: label_owned.unwrap_or_else(|| acct_id.clone()),
+                        label: account_label.or(identity).unwrap_or(&acct_id).to_owned(),
                         auth_kind: "oauth".to_owned(),
                         is_default: is_first,
                         needs_sign_in: false,
                     });
                 }
             })
-            .map(|_| ())
+            .map(|_| self.health.reset(connector_id))?;
+        // Signed in again: only the tool list is still to be read. If that fails the app is not
+        // answering, and asking for another sign-in would not help.
+        if let Some(mut rec) = self.registry.get(connector_id)
+            && rec.onboarding_state == ConnectorOnboardingState::Expired
+        {
+            rec.onboarding_state = ConnectorOnboardingState::NeedsAuth;
+            rec.health_detail = None;
+            self.registry.upsert(rec)?;
+        }
+        Ok(())
+    }
+
+    /// Records that an app stopped accepting its stored sign-in and could not be renewed, so every
+    /// client can ask the person to sign in again. The connector leaves `Connected` only when no
+    /// other account of it still works. A server that is not a connector is left alone.
+    pub fn mark_oauth_session_expired(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        const DETAIL: &str = "Sign in again to keep using this app.";
+        let Some(mut rec) = self.registry.get(connector_id) else {
+            return Ok(());
+        };
+        let slot = account_id.unwrap_or("default");
+        for account in rec.accounts.iter_mut().filter(|a| a.id == slot) {
+            account.needs_sign_in = true;
+        }
+        if rec.accounts.iter().all(|a| a.needs_sign_in)
+            && matches!(
+                rec.onboarding_state,
+                ConnectorOnboardingState::Connected | ConnectorOnboardingState::NeedsReconsent
+            )
+        {
+            rec.onboarding_state = ConnectorOnboardingState::Expired;
+            rec.health = ConnectorHealthStatus::NeedsAuth;
+            rec.health_detail = Some(DETAIL.to_owned());
+            self.health
+                .record_needs_auth(connector_id, DETAIL.to_owned(), Self::now_ms());
+        }
+        self.registry.upsert(rec).map(|_| ())
     }
 
     /// Marks a connector degraded when live `tools/list` verification fails after sign-in (never
@@ -383,7 +467,14 @@ impl ConnectorService {
                 }
             }
             let any_connected = rec.accounts.iter().any(|a| !a.needs_sign_in);
-            if !any_connected && rec.onboarding_state == ConnectorOnboardingState::Connected {
+            if !any_connected
+                && matches!(
+                    rec.onboarding_state,
+                    ConnectorOnboardingState::Connected
+                        | ConnectorOnboardingState::Expired
+                        | ConnectorOnboardingState::NeedsReconsent
+                )
+            {
                 rec.onboarding_state = ConnectorOnboardingState::NeedsAuth;
                 rec.health = ConnectorHealthStatus::NeedsAuth;
                 rec.health_detail = Some("Sign in to reconnect this connector.".to_owned());

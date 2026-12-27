@@ -41,7 +41,7 @@ extension PreviewGoatCoreClient {
 
     /// The roster the demo host reports now for `threadID`.
     func previewAgentRoster(environmentID: String, threadID: String) -> ThreadAgentRoster {
-        guard !agentChildren.contains(threadID) else {
+        guard !agentChildren.contains(threadID), demoMode == nil else {
             return ThreadAgentRoster(runs: [], agents: [], hostEnvironments: [:], metadataByAgentID: [:], workflowGroups: [])
         }
         let machine = environmentID.isEmpty

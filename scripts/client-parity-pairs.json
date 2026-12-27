@@ -51,6 +51,11 @@
       ]
     },
     {
+      "tsPath": "packages/goat2-client/src/quotedReply.ts",
+      "rustPath": "crates/goat2-client-core/src/quoted_reply.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/quoted-reply.json"
+    },
+    {
       "tsPath": "packages/goat2-client/src/queueFold.ts",
       "rustPath": "crates/goat2-client-core/src/thread_control/resend_fold.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/queue-fold.json",
@@ -59,7 +64,8 @@
         "random"
       ],
       "intentionalDiffs": [
-        "Rust also folds the card overlay and the switch blockers that the phone needs without a card store."
+        "Rust also folds the card overlay and the switch blockers that the phone needs without a card store.",
+        "TypeScript keeps an input's quotedMessage; the Rust snapshot holds counts and text only, and the phones read the quote from the log line."
       ]
     },
     {

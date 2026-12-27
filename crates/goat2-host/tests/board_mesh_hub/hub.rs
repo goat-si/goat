@@ -68,6 +68,7 @@ async fn talk(host: &Host, bot: &BotProfile, text: &str) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -158,7 +159,7 @@ impl Desktop {
         })
         .await;
         let solo = host
-            .host_status_for_feed()
+            .host_status_for_feed(true)
             .await
             .unwrap()
             .pool_owner
@@ -208,8 +209,8 @@ async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) ->
         },
     )
     .await;
-    let here = local.host.host_status_for_feed().await.unwrap();
-    let there = remote.host.host_status_for_feed().await.unwrap();
+    let here = local.host.host_status_for_feed(true).await.unwrap();
+    let there = remote.host.host_status_for_feed(true).await.unwrap();
     let applied = here.pool_owner.unwrap();
     assert_eq!(applied, there.pool_owner.unwrap());
     assert_eq!(applied.phase, PoolOwnerPhase::Ready);

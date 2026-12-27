@@ -147,6 +147,7 @@ async fn a_message_from_the_person_stays_after_the_answer_they_had_seen() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(&host, &id, |tx| Msg::Input(input, tx)).await.unwrap();
     assert_eq!(

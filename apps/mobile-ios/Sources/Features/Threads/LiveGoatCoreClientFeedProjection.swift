@@ -129,6 +129,7 @@ enum LiveGoatCoreClientFeedProjection {
                     inputAttribution: resolved.attribution,
                     scheduledTaskId: resolved.scheduledTaskId
                 ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(entry, attribution: resolved.attribution, inherited: nil))
+                    .hosted(as: GoatQuoteLog.messageID(of: entry))
                 let intent = Self.projectedUserIntent(entry["mode"] as? String ?? entry["inputIntent"] as? String)
                 entries.append(.message(ThreadFeedMessage(
                     item: item, runID: runID, intent: intent, createdAt: activityDate, updatedAt: entryUpdatedAt ?? activityDate
@@ -159,6 +160,7 @@ enum LiveGoatCoreClientFeedProjection {
                     inputAttribution: resolved.attribution,
                     scheduledTaskId: resolved.scheduledTaskId
                 ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(entry, attribution: resolved.attribution, inherited: inherited))
+                    .hosted(as: GoatQuoteLog.messageID(of: entry))
                 guard !item.body.isEmpty || !item.attachments.isEmpty else { continue }
                 let intent = Self.projectedUserIntent(entry["inputIntent"] as? String ?? entry["mode"] as? String)
                 entries.append(.message(ThreadFeedMessage(
@@ -175,7 +177,8 @@ enum LiveGoatCoreClientFeedProjection {
                     updatedAt: entryUpdatedAt,
                     completedAssistantTextsByRun: completedAssistantTextsByRun
                 ), seenEntryIDs.insert(projected.id).inserted {
-                    let item = messagesByID[projected.id] ?? projected
+                    let item = messagesByID[projected.id]
+                        ?? projected.hosted(as: LiveGoatCoreClientProjections.hostMessageID(of: entry, isInherited: index < inheritedEntries.count))
                     entries.append(.message(ThreadFeedMessage(
                         item: item,
                         runID: notifyRunID,
@@ -233,6 +236,7 @@ enum LiveGoatCoreClientFeedProjection {
         }
 
         attachCheckpoints(checkpointsByRunID, to: &entries)
+        markQuotes(in: &entries, from: rawEntries)
 
         // Tools the page does not hold yet: running ones, and ones that finished after the page was read.
         let pageEndSeq = unsortedEntries.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }.max() ?? 0

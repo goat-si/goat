@@ -69,6 +69,7 @@ async fn queue_follow_up(host: &Host, tid: &ThreadId, key: &str) {
         client_request_id: key.into(),
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
         thread_id: tid.clone(),
         text: "and then this".into(),
         mode: InputMode::Followup,

@@ -75,11 +75,12 @@ fn project(
     if open.is_empty() {
         return Ok(Vec::new());
     }
-    // The log is read only when an item needs it (a question card's body, or an opened time
-    // the fold does not have): the inbox recomputes often, and a long thread's log is costly.
+    // The log is read only when an item needs it (a legacy question/approval card without an
+    // inline `item`, or an opened time the fold does not have): the inbox recomputes often, and a
+    // long thread's log is costly.
     let read_log = open
         .iter()
-        .any(|r| r.item_id.is_some() || r.opened_at.is_none());
+        .any(|r| (r.item_id.is_some() && r.item.is_none()) || r.opened_at.is_none());
     let Some(ctx) = Ctx::new(host, card, read_log)? else {
         return Ok(Vec::new());
     };
@@ -276,6 +277,10 @@ pub fn closed(host: &Host, card: &ThreadCard) -> Result<Vec<DecisionItem>, Inbox
                 item.status = closed_status(&r, &done.outcome, done.text.as_deref());
                 item.answer = match (&done.option_id, &done.answers, &done.text) {
                     (Some(option), _, _) => Some(option.clone()),
+                    // No question names these answers: show the words, not their JSON.
+                    (None, Some(answers), text) if super::asks::asks_without_questions(&r) => {
+                        super::asks::recorded_words(answers, text.as_deref())
+                    }
                     (None, Some(answers), _) => serde_json::to_string(answers).ok(),
                     (None, None, text) => text.clone(),
                 };
@@ -596,11 +601,27 @@ pub(crate) async fn answer_item(
                     "a question is answered with answers {questionId: answer}",
                 );
             };
+            // Text is read before answers that no question names, so the answer goes into it, with
+            // the reason as its note. A question with questions gets the reason as a note there.
+            let words = host
+                .store()
+                .fold(&thread)
+                .is_some_and(|fold| {
+                    fold.open_requests
+                        .iter()
+                        .any(|r| r.request_id == request && super::asks::asks_without_questions(r))
+                })
+                .then(|| super::asks::words_without_questions(&answers))
+                .flatten();
+            let text = match words {
+                Some(words) => super::asks::words_with_note(&words, Some(&args.reason)),
+                None => args.reason.clone(),
+            };
             Resolution {
                 request_id: request,
                 outcome: RequestOutcome::Answered,
                 option_id: None,
-                text: Some(args.reason.clone()),
+                text: Some(text),
                 answers: Some(answers),
                 answered_by: Some(answerer.clone()),
             }

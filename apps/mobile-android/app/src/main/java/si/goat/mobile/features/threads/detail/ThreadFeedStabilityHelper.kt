@@ -247,7 +247,7 @@ internal fun resolvePlainUserRowInput(
                 authorLabel = "",
                 body = row.item.text,
                 timestampLabel = row.item.createdRelativeLabel,
-                attachments = row.item.attachments,
+                attachments = row.item.attachments, quote = row.item.quote, hostMessageId = row.item.hostMessageId,
             ),
             footer = ThreadUserMessageFooter(
                 intentBadge = steerIntentBadge(row.item.intent, true),

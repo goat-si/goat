@@ -33,7 +33,7 @@ pub(super) fn is_due(report: Option<&AreaReport>, disk_low: bool, now: SystemTim
     };
     // A clock set back must not stop the cleanup.
     let since = unix(now).checked_sub(last);
-    let work = report.remaining > 0;
+    let work = report.actionable_remaining() > 0;
     // Work that several passes could not do waits for the normal turn.
     let soon = work && report.consecutive_stalls < super::STALLED_AFTER;
     let wait = if disk_low || report.over_high_mark {

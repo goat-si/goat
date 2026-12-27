@@ -223,13 +223,76 @@ pub(super) fn parse_host_version_text(raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub(super) fn validate_posix_staging_dir(dir: &str) -> Result<(), String> {
+    if dir.is_empty()
+        || dir.len() > 512
+        || !dir.starts_with('/')
+        || dir.ends_with('/')
+        || dir
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err("remote staging directory path from mktemp is invalid".into());
+    }
+    let Some((parent, base)) = dir.rsplit_once('/') else {
+        return Err("remote staging directory path from mktemp is invalid".into());
+    };
+    // Require a non-root, canonical parent directory without traversal or shell/RCP metacharacters.
+    if parent.is_empty()
+        || !parent.starts_with('/')
+        || parent[1..].split('/').any(|seg| {
+            seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || seg.bytes().any(|b| {
+                    matches!(
+                        b,
+                        b'$' | b'`'
+                            | b';'
+                            | b'|'
+                            | b'&'
+                            | b'*'
+                            | b'?'
+                            | b'['
+                            | b']'
+                            | b'\\'
+                            | b':'
+                            | b'\''
+                            | b'"'
+                            | b'<'
+                            | b'>'
+                            | b'('
+                            | b')'
+                            | b'{'
+                            | b'}'
+                            | b'~'
+                    )
+                })
+        })
+    {
+        return Err("remote staging directory parent path from mktemp is invalid".into());
+    }
+    let Some(suffix) = base.strip_prefix("goat2-prepare.") else {
+        return Err("remote staging directory basename from mktemp is invalid".into());
+    };
+    if suffix.len() < 8
+        || suffix.len() > 64
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("remote staging directory basename from mktemp is invalid".into());
+    }
+    Ok(())
+}
+
 pub(super) async fn create_remote_staging_dir<T: SshTransport + ?Sized>(
     transport: &T,
     host: &str,
     cmd_timeout: Duration,
     join_code: Option<&str>,
 ) -> Result<String, String> {
-    let cmd = "umask 077 && mktemp -d \"${TMPDIR:-/tmp}/goat2-prepare.XXXXXXXX\"";
+    let cmd = "umask 077 && tmp=\"${TMPDIR:-/tmp}\"; while [ \"$tmp\" != \"${tmp%/}\" ]; do tmp=\"${tmp%/}\"; done; [ -n \"$tmp\" ] || tmp=/tmp; mktemp -d \"$tmp/goat2-prepare.XXXXXXXX\"";
     let out = exec_on(transport, host, cmd, cmd_timeout, join_code)
         .await
         .map_err(|e| format!("failed to create remote staging directory: {e}"))?;
@@ -243,15 +306,7 @@ pub(super) async fn create_remote_staging_dir<T: SshTransport + ?Sized>(
         .map(str::trim)
         .unwrap_or_default()
         .to_owned();
-    if dir.is_empty()
-        || !dir.starts_with('/')
-        || dir
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-        || dir.split('/').any(|seg| seg == "..")
-    {
-        return Err("remote staging directory path from mktemp is invalid".into());
-    }
+    validate_posix_staging_dir(&dir)?;
     Ok(dir)
 }
 
@@ -264,7 +319,7 @@ pub(super) async fn upload_script_content<T: SshTransport + ?Sized>(
 ) -> Result<(), String> {
     let temp = LocalTempFile::create_with_contents(script_content)?;
     transport
-        .upload_file(host, temp.path(), remote_script_path, transfer_timeout)
+        .upload_own_file(host, temp.path(), remote_script_path, transfer_timeout)
         .await
         .map_err(|e| format!("failed to upload installer script: {e}"))
 }
@@ -280,6 +335,39 @@ pub(super) fn build_remote_sha256_command(remote_artifact_path: &str) -> String 
            printf 'sha256sum or shasum is required\\n' >&2; exit 127; \
          fi"
     )
+}
+
+/// Whether the file at `remote_path` has the digest `expected` there too, or what went wrong.
+pub(super) async fn is_uploaded_as<T: SshTransport + ?Sized>(
+    transport: &T,
+    platform: Platform,
+    validated: &ValidatedRequest,
+    remote_path: &str,
+    expected: &str,
+    limit: Duration,
+) -> Result<(), String> {
+    let command = platform.sha256_command(remote_path);
+    let join_code = validated.join_code.as_deref();
+    let asked = match &command {
+        Ok(command) => exec_on(transport, &validated.host, command, limit, join_code).await,
+        Err(msg) => Err(SshTransportError::Io(msg.clone())),
+    };
+    let answer = asked.map_err(|err| format!("remote SHA-256 verification failed: {err}"))?;
+    if answer.exit_code != 0 {
+        return Err(format_exec_failure(
+            "remote SHA-256 computation",
+            &answer,
+            join_code,
+        ));
+    }
+    let found = parse_remote_sha256(&answer.stdout)?;
+    if found == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "remote SHA-256 mismatch: expected {expected}, got {found}"
+        ))
+    }
 }
 
 pub(super) fn parse_remote_sha256(stdout: &str) -> Result<String, String> {

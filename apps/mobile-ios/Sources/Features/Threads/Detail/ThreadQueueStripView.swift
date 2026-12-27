@@ -4,12 +4,14 @@ import SwiftUI
 /// Host-queued inputs (`hostQueuedInputs`) expose Steer now / Move up / Move down wired to
 /// `promoteQueuedToSteer` and `reorderQueuedMessages`; local offline outbox entries expose Edit / Remove.
 /// This is the thread's one sign of waiting messages, so it also says why they wait.
+/// Each row keeps one 44 pt action; the rest wait in its More menu, Delete last, and Delete asks first.
 struct ThreadQueueStripView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
     @Bindable var viewModel: ThreadDetailViewModel
     @Environment(\.locale) private var environmentLocale
     @State private var isExpanded = false
+    @State private var pendingDelete: ThreadQueueDeletePrompt?
 
     private var totalQueuedCount: Int {
         viewModel.hostQueuedInputs.count + viewModel.outboxEntries.count
@@ -99,10 +101,27 @@ struct ThreadQueueStripView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
             .threadFeedTapExcluded()
+            .alert(pendingDelete?.title ?? "", isPresented: Binding(
+                get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
+            ), presenting: pendingDelete) { prompt in
+                Button(prompt.cancelTitle, role: .cancel) {}
+                Button(prompt.confirmTitle, role: .destructive) { Task { await delete(prompt.target) } }
+            } message: { prompt in
+                Text(prompt.message)
+            }
         }
     }
 
     private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
+
+    /// Takes the target the alert named: the alert clears `pendingDelete` before this task runs.
+    private func delete(_ target: ThreadQueueDeletePrompt.Target) async {
+        switch target {
+        case .hostQueued(let id): _ = await viewModel.cancelHostQueuedInput(id: id)
+        case .localOutbox(let id): await viewModel.cancelOutboxEntry(id: id)
+        case .botRow: break
+        }
+    }
 
     /// Hold keeps queued messages from starting on their own (web ComposerQueuedMessages.tsx:240-266).
     private func holdButton(_ hold: ThreadQueueHoldState, locale: Locale) -> some View {
@@ -136,7 +155,8 @@ struct ThreadQueueStripView: View {
         )
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedMessage(locale) : ThreadUserMessageText.plain(input.text))
+                if let quote = input.quotedText.quote { GoatQueuedQuoteView(quote: quote) }
+                Text(input.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedMessage(locale) : ThreadUserMessageText.plain(input.quotedText.body))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
@@ -149,25 +169,26 @@ struct ThreadQueueStripView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 2) {
-                if controls.canPromoteToSteer {
-                    iconButton("arrow.turn.left.up", label: GoatL10n.sourceText("Steer now"), disabled: false) {
-                        Task { _ = await viewModel.promoteQueuedMessageToSteer(id: input.inputID) }
-                    }
+            let layout = ThreadQueueRowActionLayout.split(
+                (controls.canPromoteToSteer ? [.steerNow] : []) + [.edit] + (count > 1 ? [.moveUp, .moveDown] : [])
+            )
+            HStack(spacing: 4) {
+                ForEach(layout.inline, id: \.self) { action in
+                    let control = hostControl(action, input: input, controls: controls)
+                    iconButton(control.symbol, label: control.label, disabled: control.disabled, action: control.run)
                 }
-                if count > 1 {
-                    iconButton("chevron.up", label: ThreadQueueHoldL10n.moveUp(locale), disabled: !controls.canMoveUp) {
-                        Task { _ = await viewModel.moveQueuedMessageUp(id: input.inputID) }
+                ThreadQueueMoreMenu(label: ThreadQueueRowCopy.moreActions(locale), isDisabled: false) {
+                    ForEach(layout.menu.filter { $0 != .delete }, id: \.self) { action in
+                        let control = hostControl(action, input: input, controls: controls)
+                        Button(control.label, systemImage: control.symbol, action: control.run).disabled(control.disabled)
                     }
-                    iconButton("chevron.down", label: ThreadQueueHoldL10n.moveDown(locale), disabled: !controls.canMoveDown) {
-                        Task { _ = await viewModel.moveQueuedMessageDown(id: input.inputID) }
+                    Divider()
+                    Button(ThreadQueueRowCopy.delete(locale), systemImage: "trash", role: .destructive) {
+                        pendingDelete = ThreadQueueDeletePrompt(
+                            target: .hostQueued(input.inputID), attachmentCount: input.attachments.count, locale: locale
+                        )
                     }
-                }
-                iconButton("pencil", label: ThreadQueueHoldL10n.edit(locale), disabled: !controls.canEdit || viewModel.isMachineOffline) {
-                    viewModel.beginEditingHostQueuedInput(input)
-                }
-                iconButton("trash", label: ThreadQueueHoldL10n.remove(locale), disabled: !controls.canRemove || viewModel.isMachineOffline, destructive: true) {
-                    Task { _ = await viewModel.cancelHostQueuedInput(id: input.inputID) }
+                    .disabled(!controls.canRemove || viewModel.isMachineOffline)
                 }
             }
         }
@@ -190,7 +211,8 @@ struct ThreadQueueStripView: View {
         }()
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedAttachment(locale) : ThreadUserMessageText.plain(entry.text))
+                if let quote = entry.quotedText.quote { GoatQueuedQuoteView(quote: quote) }
+                Text(entry.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedAttachment(locale) : ThreadUserMessageText.plain(entry.quotedText.body))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
@@ -208,21 +230,42 @@ struct ThreadQueueStripView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 2) {
-                if failedReason != nil || QueuedMessagePresentation.offersRetry(for: entry.waitReason) {
-                    iconButton("arrow.clockwise", label: ThreadQueueHoldL10n.retry(locale), disabled: busy || isSending) {
+            let offersRetry = failedReason != nil || QueuedMessagePresentation.offersRetry(for: entry.waitReason)
+            let layout = ThreadQueueRowActionLayout.split((offersRetry ? [.retry] : []) + [.edit])
+            let control: (ThreadQueueRowAction) -> QueueRowControl = { action in
+                if action == .retry {
+                    return QueueRowControl(symbol: "arrow.clockwise", label: ThreadQueueHoldL10n.retry(locale), disabled: busy || isSending) {
                         Task { await viewModel.retryOutboxEntry(id: entry.id) }
                     }
                 }
-                iconButton("pencil", label: ThreadQueueHoldL10n.edit(locale), disabled: busy || isEditing || isSending || viewModel.editingQueuedEntry != nil) {
+                return QueueRowControl(
+                    symbol: "pencil", label: ThreadQueueHoldL10n.edit(locale),
+                    disabled: busy || isEditing || isSending || viewModel.editingQueuedEntry != nil
+                ) {
                     if !entry.attachments.isEmpty || failedReason != nil {
                         Task { _ = await viewModel.editPendingOutboxEntry(id: entry.id) }
                     } else {
                         viewModel.beginEditingQueuedMessage(entry)
                     }
                 }
-                iconButton("trash", label: ThreadQueueHoldL10n.remove(locale), disabled: busy, destructive: true) {
-                    Task { await viewModel.cancelOutboxEntry(id: entry.id) }
+            }
+            HStack(spacing: 4) {
+                ForEach(layout.inline, id: \.self) { action in
+                    let item = control(action)
+                    iconButton(item.symbol, label: item.label, disabled: item.disabled, action: item.run)
+                }
+                ThreadQueueMoreMenu(label: ThreadQueueRowCopy.moreActions(locale), isDisabled: false) {
+                    ForEach(layout.menu.filter { $0 != .delete }, id: \.self) { action in
+                        let item = control(action)
+                        Button(item.label, systemImage: item.symbol, action: item.run).disabled(item.disabled)
+                    }
+                    Divider()
+                    Button(ThreadQueueRowCopy.delete(locale), systemImage: "trash", role: .destructive) {
+                        pendingDelete = ThreadQueueDeletePrompt(
+                            target: .localOutbox(entry.id), attachmentCount: entry.attachments.count, locale: locale
+                        )
+                    }
+                    .disabled(busy)
                 }
             }
         }
@@ -232,11 +275,39 @@ struct ThreadQueueStripView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
     }
 
+    private struct QueueRowControl {
+        let symbol: String
+        let label: String
+        let disabled: Bool
+        let run: () -> Void
+    }
+
+    private func hostControl(_ action: ThreadQueueRowAction, input: ThreadQueuedInputSummary, controls: ThreadQueueControlLogic.RowControls) -> QueueRowControl {
+        let id = input.inputID
+        switch action {
+        case .steerNow:
+            return QueueRowControl(symbol: "arrow.turn.left.up", label: GoatL10n.sourceText("Steer now", locale: locale), disabled: false) {
+                Task { _ = await viewModel.promoteQueuedMessageToSteer(id: id) }
+            }
+        case .moveUp:
+            return QueueRowControl(symbol: "chevron.up", label: ThreadQueueHoldL10n.moveUp(locale), disabled: !controls.canMoveUp) {
+                Task { _ = await viewModel.moveQueuedMessageUp(id: id) }
+            }
+        case .moveDown:
+            return QueueRowControl(symbol: "chevron.down", label: ThreadQueueHoldL10n.moveDown(locale), disabled: !controls.canMoveDown) {
+                Task { _ = await viewModel.moveQueuedMessageDown(id: id) }
+            }
+        case .edit, .retry, .delete:
+            return QueueRowControl(symbol: "pencil", label: ThreadQueueHoldL10n.edit(locale), disabled: !controls.canEdit || viewModel.isMachineOffline) {
+                viewModel.beginEditingHostQueuedInput(input)
+            }
+        }
+    }
+
     private func iconButton(
         _ symbol: String,
         label: String,
         disabled: Bool,
-        destructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button {
@@ -244,9 +315,9 @@ struct ThreadQueueStripView: View {
             action()
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(destructive ? palette.danger.color : palette.foreground.color)
-                .frame(width: 32, height: 32)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.foreground.color)
+                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -259,6 +330,8 @@ struct ThreadQueueStripView: View {
 /// Held-turn notice with confirmation to call `stopHeldTurn` (`stop_held_turn`, S2-10).
 struct ThreadHeldTurnStopBannerView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Bindable var viewModel: ThreadDetailViewModel
     @State private var confirmStop = false
 
@@ -268,11 +341,11 @@ struct ThreadHeldTurnStopBannerView: View {
                 Image(systemName: "pause.circle")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.warning.color)
-                Text("Waiting on an active Codex turn")
+                Text(GoatL10n.sourceText("Waiting on an active Codex turn", locale: locale))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.foreground.color)
                 Spacer(minLength: 8)
-                Button("Stop that turn") {
+                Button(GoatL10n.sourceText("Stop that turn", locale: locale)) {
                     confirmStop = true
                 }
                 .font(.system(size: 13, weight: .semibold))
@@ -287,13 +360,13 @@ struct ThreadHeldTurnStopBannerView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
             .threadFeedTapExcluded()
-            .alert("Stop held Codex turn?", isPresented: $confirmStop) {
-                Button("Stop that turn", role: .destructive) {
+            .alert(GoatL10n.sourceText("Stop held Codex turn?", locale: locale), isPresented: $confirmStop) {
+                Button(GoatL10n.sourceText("Stop that turn", locale: locale), role: .destructive) {
                     Task { _ = await viewModel.stopHeldTurn(nativeTurnID: nativeTurnID) }
                 }
-                Button("Keep waiting", role: .cancel) {}
+                Button(GoatL10n.sourceText("Keep waiting", locale: locale), role: .cancel) {}
             } message: {
-                Text("Your queued message starts once the held turn ends.")
+                Text(GoatL10n.sourceText("Your queued message starts once the held turn ends.", locale: locale))
             }
         }
     }

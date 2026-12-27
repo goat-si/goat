@@ -4,10 +4,10 @@
 //! Port of GOAT 1 `DeviceHubOperations.ts` and `packages/shared/src/png.ts` (`916b5ccc1b2`).
 //! Re-exports `read_detail` and `run_action` from `actions.rs`.
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use goat2_engine_api::vault_fence::HostFolder;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -919,11 +919,10 @@ pub(crate) fn screenshot_from_png_bytes(raw_bytes: &[u8]) -> Result<DeviceScreen
 
 async fn simctl_screenshot_fallback(udid: &str) -> Result<Vec<u8>, DeviceError> {
     validate_udid(udid)?;
-    let tmp_path = std::env::temp_dir().join(format!(
-        "goat2-sim-shot-{}.png",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let _cleanup = TempFileGuard(tmp_path.clone());
+    let folder = HostFolder::new("goat2-sim-shot-").map_err(|err| {
+        DeviceError::operation_failed("screenshot", "command_failed", err.to_string(), true)
+    })?;
+    let tmp_path = folder.path().join("screen.png");
     let path_str = tmp_path.to_string_lossy().into_owned();
     let output = run_direct_command(
         "xcrun",
@@ -954,13 +953,6 @@ async fn simctl_screenshot_fallback(udid: &str) -> Result<Vec<u8>, DeviceError> 
             true,
         )
     })
-}
-
-struct TempFileGuard(PathBuf);
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }
 
 #[cfg(test)]

@@ -59,14 +59,16 @@ struct SettingsSchemePreview: View {
 
 struct SettingsTextPreview: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let fontSize: Int
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         VStack(alignment: .leading, spacing: 6) {
-            Text("The quick brown fox jumps over the lazy dog.")
+            Text(GoatL10n.sourceText("The quick brown fox jumps over the lazy dog.", locale: effectiveLocale))
                 .font(.system(size: CGFloat(fontSize)))
                 .foregroundStyle(palette.foreground.color)
-            Text("Messages, labels, and headings scale with this size.")
+            Text(GoatL10n.sourceText("Messages, labels, and headings scale with this size.", locale: effectiveLocale))
                 .font(.system(size: CGFloat(max(10, fontSize - 2))))
                 .foregroundStyle(palette.foregroundMuted.color)
         }

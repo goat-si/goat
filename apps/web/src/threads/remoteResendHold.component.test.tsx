@@ -291,11 +291,12 @@ it("a remote thread's resend hold shows Resend and Drop, and Drop is answered on
   const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
   await act(async () => {
     transport.emit({ type: "card_changed", subId: cards.subId, card });
+    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
     if (statusSub) transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame);
     client.retryThreadView(threadKey(card.id, MACHINE));
     await Promise.resolve();
   });
-  const sub = transport.sent.find((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
+  const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
   if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
   const at = "2026-12-05T06:00:00Z";
   await act(async () => {
@@ -333,11 +334,12 @@ it("a remote thread's held Codex turn shows Stop that turn, and Stop runs on its
   const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
   await act(async () => {
     transport.emit({ type: "card_changed", subId: cards.subId, card });
+    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
     if (statusSub) transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true, remoteMoreThreadCommands: true } as unknown as HostFrame);
     client.retryThreadView(threadKey(card.id, MACHINE));
     await Promise.resolve();
   });
-  const sub = transport.sent.find((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
+  const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
   if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
   await act(async () => {
     transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, machine: MACHINE, line: {
@@ -367,6 +369,7 @@ it("an unreachable machine's notice sits in the chat lane above the lines the vi
   if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
   await act(async () => {
     transport.emit({ type: "card_changed", subId: cards.subId, card });
+    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
     client.retryThreadView(threadKey(card.id, MACHINE));
     await Promise.resolve();
   });

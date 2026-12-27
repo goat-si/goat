@@ -572,7 +572,7 @@ public actor LocalIncomingShareFileReader: IncomingShareFileReader {
         let values = try fileURL.resourceValues(forKeys: [.fileSizeKey])
         let size = values.fileSize ?? 0
         guard size > 0, size <= IncomingShareCopy.imageByteLimit else {
-            throw IncomingShareError.unsupported("Image exceeds attachment size limit.")
+            throw IncomingShareError.unsupported(GoatL10n.sourceText("Image exceeds attachment size limit."))
         }
         let data = try Data(contentsOf: fileURL)
         return data.base64EncodedString()
@@ -593,7 +593,7 @@ public actor LocalIncomingShareFileReader: IncomingShareFileReader {
         let values = try sourceURL.resourceValues(forKeys: [.fileSizeKey])
         let size = values.fileSize ?? 0
         guard size > 0, size <= IncomingShareCopy.fileByteLimit else {
-            throw IncomingShareError.unsupported("File exceeds attachment size limit.")
+            throw IncomingShareError.unsupported(GoatL10n.sourceText("File exceeds attachment size limit."))
         }
         let fm = FileManager.default
         if !fm.fileExists(atPath: attachmentsDirectoryURL.path) {
@@ -640,11 +640,11 @@ public actor LocalIncomingShareFileReader: IncomingShareFileReader {
 
     private func resolveRegularFileURL(_ uri: String) throws -> URL {
         guard let url = Self.fileURL(from: uri) else {
-            throw IncomingShareError.unavailable("Shared file path is invalid.")
+            throw IncomingShareError.unavailable(GoatL10n.sourceText("Shared file path is invalid."))
         }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else {
-            throw IncomingShareError.unavailable("Shared file is unavailable.")
+            throw IncomingShareError.unavailable(GoatL10n.sourceText("Shared file is unavailable."))
         }
         return url
     }

@@ -10,12 +10,11 @@ enum SettingsBotBriefingDays {
     }
 
     static func summary(_ days: [Int], locale: Locale) -> String {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
         let chosen = order.filter(days.contains)
         switch chosen {
-        case order: return isKorean ? "매일" : "Every day"
-        case [1, 2, 3, 4, 5]: return isKorean ? "평일 (월~금)" : "Weekdays (Mon to Fri)"
-        case []: return isKorean ? "선택한 요일 없음" : "No days"
+        case order: return GoatL10n.sourceText("Every day", locale: locale)
+        case [1, 2, 3, 4, 5]: return GoatL10n.sourceText("Weekdays (Mon to Fri)", locale: locale)
+        case []: return GoatL10n.sourceText("No days", locale: locale)
         default: return chosen.map { name($0, locale: locale) }.joined(separator: ", ")
         }
     }
@@ -42,7 +41,7 @@ struct SettingsBotBriefingDaysRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(GoatL10n.isKoreanLocale(locale) ? "브리핑 요일" : "Briefing days")
+                Text(GoatL10n.sourceText("Briefing days", locale: locale))
                 Spacer(minLength: 8)
                 Text(SettingsBotBriefingDays.summary(days, locale: locale))
                     .font(.footnote)

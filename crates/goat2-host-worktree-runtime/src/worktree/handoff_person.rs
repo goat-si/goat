@@ -237,6 +237,7 @@ pub(crate) async fn finish(
                 || !input.attachments.is_empty()
                 || !input.context_records.is_empty()
                 || input.model_override.is_some()
+                || input.quoted_message.is_some()
                 || input.created_by.is_some()
                 || input.sender_thread_id.is_some()
                 || input.creation_source.is_some()
@@ -267,6 +268,7 @@ pub(crate) async fn finish(
                 context_records: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             }))
             .await
             {

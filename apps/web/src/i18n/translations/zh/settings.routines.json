@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "通过依赖阶段、并行限制和零令牌预检查编排多机器人工作流。",
   "settings.routines.team.title": "团队例程",
   "settings.routines.team.unavailable": "此主机不支持团队例程目录。",
+  "settings.routines.team.validationBotUnavailable": "某个步骤的机器人目前不可用。请选择其他机器人，或等待它恢复。",
   "settings.routines.team.validationCycle": "步骤依赖不能形成循环。",
   "settings.routines.team.validationDuplicateStep": "步骤 ID 必须唯一。",
   "settings.routines.team.validationNameRequired": "请输入团队例程名称。",

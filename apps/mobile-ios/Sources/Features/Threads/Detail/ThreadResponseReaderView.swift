@@ -3,6 +3,8 @@ import SwiftUI
 /// RN `AssistantReader` (`apps/mobile/src/features/threads/AssistantReader.tsx:25-66`): the whole reply full screen on the
 /// sheet surface, a Close button at the top trailing edge, the markdown scrolling with 20pt sides.
 struct ThreadResponseReaderView: View {
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.threadFeedStaticRendering) private var staticRendering
@@ -20,7 +22,7 @@ struct ThreadResponseReaderView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close")
+                .accessibilityLabel(GoatL10n.sourceText("Close", locale: locale))
                 .padding(.trailing, 8)
             }
             if staticRendering {

@@ -372,11 +372,12 @@ public struct NoteUndoHistory: Sendable, Equatable {
     }
 }
 
-// MARK: - Localization (EN / KO)
+// MARK: - Localization
 
 public enum NoteWysiwygL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    /// Text looked up by its English source.
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func undo(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -417,7 +418,7 @@ public enum NoteWysiwygL10n {
     }
 
     public static func linkURLPlaceholder(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("https://example.com", ko: "https://example.com", locale: locale)
+        "https://example.com"
     }
 
     public static func insertAction(locale: Locale = GoatL10n.activeLocale) -> String {

@@ -230,10 +230,29 @@ emit() {{\n\
     fi\n\
     printf 'BREW\\t%s\\t%s\\n' \"$cmd\" \"$brew_bin\"\n\
   fi\n\
+  if [ \"$rt\" = {OPENCODEX} ] && [ -n \"$real\" ] && [ -f \"$real\" ]; then\n\
+    ocx_w=0\n\
+    real_dir=${{real%/*}}; [ -n \"$real_dir\" ] || real_dir=/\n\
+    cmd_dir=${{cmd%/*}}; [ -n \"$cmd_dir\" ] || cmd_dir=/\n\
+    [ -w \"$real_dir\" ] && [ -w \"$real\" ] && [ -w \"$cmd_dir\" ] && ocx_w=1\n\
+    printf 'WRITABLE\\t%s\\t%s\\n' \"$cmd\" \"$ocx_w\"\n\
+  fi\n\
   if [ -n \"$real\" ] && head -c 4096 \"$real\" 2>/dev/null | head -n 2 | grep -qx '{DESKTOP_SHIM_MARKER}'; then\n\
     cli=$(head -c 16384 \"$real\" | sed -n 's/^_ocx_cli=//p' | head -n 1)\n\
     printf 'SHIM\\t%s\\t%s\\n' \"$cmd\" \"$cli\"\n\
   fi\n\
+}}\n\
+is_grok_cand() {{\n\
+  case \"$1\" in\n\
+    */.grok/*|*/node_modules/@xai-official/grok/*|*/[Cc]askroom/[Gg]rok*|*/[Gg]rok|*/[Gg]rok-*|*/agent-host|*/agent-host-*) return 0 ;;\n\
+  esac\n\
+  case \"$3\" in\n\
+    */.grok/*) return 0 ;;\n\
+  esac\n\
+  case \"$2\" in\n\
+    [Gg]rok\\ *|[Gg]rok|*\"[unified]\"*|*\"[UNIFIED]\"*|*[Gg]rok-cli*|*xai-official/grok*) return 0 ;;\n\
+  esac\n\
+  return 1\n\
 }}\n\
 if [ -n \"$login_path\" ]; then\n\
   awk -F'\\t' 'NR>1 && $1==\"BIN\"{{print $2 \"\\t\" $3}}' \"$rec_file\" | while IFS=\"$tab\" read -r rt p; do\n\
@@ -250,8 +269,11 @@ for pair in {programs}; do\n\
     p=\n\
   done\n\
   path_prog=$prog\n\
+  real=; v=\n\
   emit \"$rt\" path \"$p\" \"$progs\"\n\
   prog=$path_prog\n\
+  cursor_found=0\n\
+  if [ \"$rt\" = cursor ] && [ -n \"$p\" ] && ! is_grok_cand \"$real\" \"$v\" \"$p\"; then cursor_found=1; fi\n\
   path_v=$v; tries=0; seen=0\n\
   if [ -n \"$p\" ]; then\n\
     set -f; old_ifs=$IFS; IFS=:\n\
@@ -261,8 +283,10 @@ for pair in {programs}; do\n\
       if [ -n \"$d\" ] && [ \"$c\" != \"$p\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then\n\
         cr=$(resolve \"$c\") || cr=\n\
         printf 'ALSO\\t%s\\t%s\\t%s\\n' \"$rt\" \"$c\" \"$cr\"\n\
-        if [ \"$seen\" = 1 ] && [ -z \"$path_v\" ] && [ \"$tries\" -lt 4 ]; then\n\
+        if [ \"$seen\" = 1 ] && [ \"$tries\" -lt 4 ] && {{ [ -z \"$path_v\" ] || {{ [ \"$rt\" = cursor ] && [ \"$cursor_found\" = 0 ]; }}; }}; then\n\
+          real=; v=\n\
           emit \"$rt\" next \"$c\" \"$progs\"; prog=$path_prog; tries=$((tries + 1)); path_v=$v\n\
+          if [ \"$rt\" = cursor ] && ! is_grok_cand \"$real\" \"$v\" \"$c\"; then cursor_found=1; fi\n\
         fi\n\
       fi\n\
     done\n\
@@ -270,12 +294,32 @@ for pair in {programs}; do\n\
   fi\n\
   for a in $(printf '%s' \"$progs\" | tr ',' ' '); do\n\
     [ \"$a\" = \"$path_prog\" ] && continue\n\
-    ap=$(command -v \"$a\" 2>/dev/null || true)\n\
-    case \"$ap\" in /*)\n\
-      if [ \"$ap\" != \"$p\" ] && [ -f \"$ap\" ] && [ -x \"$ap\" ]; then\n\
-        emit \"$rt\" next \"$ap\" \"$progs\"\n\
-      fi ;;\n\
-    esac\n\
+    if [ \"$rt\" = cursor ]; then\n\
+      alt_tries=0; alt_seen=\n\
+      set -f; old_ifs=$IFS; IFS=:\n\
+      for d in $PATH; do\n\
+        [ -n \"$d\" ] || continue\n\
+        ap=\"$d/$a\"\n\
+        [ \"$ap\" != \"$p\" ] && [ -f \"$ap\" ] && [ -x \"$ap\" ] || continue\n\
+        case \"$alt_seen\" in *\"|$ap|\"*) continue ;; esac\n\
+        alt_seen=\"$alt_seen|$ap|\"\n\
+        if [ \"$alt_tries\" -eq 0 ] || {{ [ \"$cursor_found\" = 0 ] && [ \"$alt_tries\" -lt 4 ]; }}; then\n\
+          real=; v=\n\
+          emit \"$rt\" next \"$ap\" \"$progs\"; alt_tries=$((alt_tries + 1))\n\
+          if ! is_grok_cand \"$real\" \"$v\" \"$ap\"; then cursor_found=1; break; fi\n\
+        else\n\
+          break\n\
+        fi\n\
+      done\n\
+      IFS=$old_ifs; set +f\n\
+    else\n\
+      ap=$(command -v \"$a\" 2>/dev/null || true)\n\
+      case \"$ap\" in /*)\n\
+        if [ \"$ap\" != \"$p\" ] && [ -f \"$ap\" ] && [ -x \"$ap\" ]; then\n\
+          emit \"$rt\" next \"$ap\" \"$progs\"\n\
+        fi ;;\n\
+      esac\n\
+    fi\n\
   done\n\
 done\n\
 emit {OPENCODEX} desktop \"$HOME/.opencodex-desktop/bin/ocx\" ocx\n\

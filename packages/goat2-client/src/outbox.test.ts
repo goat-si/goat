@@ -18,6 +18,66 @@ const makeIds = () => {
 };
 
 describe("Outbox", () => {
+  describe("a quoted message", () => {
+    const quote = { excerpt: "one", messageId: "m1" };
+    const to = (t: { threadId?: string | undefined }) => t.threadId ?? null;
+    const setup = (supported: boolean) => {
+      const host = { supported };
+      const sent: ClientFrame[] = [];
+      const store = memoryStorage();
+      const ids = makeIds();
+      const open = () => new Outbox(store, ids, undefined, { quotedReplySupported: () => host.supported });
+      return { host, sent, open, send: (f: ClientFrame) => void sent.push(f) };
+    };
+    const forms = (sent: readonly ClientFrame[]) =>
+      sent.map((f) => (f.type === "send_input" ? { text: f.text, quotedMessage: f.quotedMessage } : null));
+
+    it("goes as a field, or above the text for a host that does not know it", () => {
+      for (const supported of [true, false]) {
+        const { sent, open, send } = setup(supported);
+        const box = open();
+        box.add({ threadId: "t" }, "why?", "followup", undefined, undefined, undefined, quote);
+        box.flush(to, send);
+        expect(forms(sent)).toEqual([supported ? { text: "why?", quotedMessage: quote } : { text: "> one\n\nwhy?", quotedMessage: undefined }]);
+        expect(box.list()[0]).toMatchObject({ text: "why?", quotedMessage: quote });
+      }
+    });
+
+    it("keeps its first form on a retry after the host was upgraded and the app restarted", () => {
+      const { host, sent, open, send } = setup(false);
+      const first = open();
+      const entry = first.add({ threadId: "t" }, "why?", "followup", undefined, undefined, undefined, quote);
+      first.flush(to, send);
+      first.onDisconnect();
+      host.supported = true;
+      open().resend(entry.clientRequestId, true, to, send);
+      expect(forms(sent)).toEqual([forms(sent)[0], forms(sent)[0]]);
+      expect(forms(sent)[0]?.text).toBe("> one\n\nwhy?");
+    });
+
+    it("goes as text once after a host refuses the field", () => {
+      const { sent, open, send } = setup(true);
+      const box = open();
+      box.add({ threadId: "t" }, "why?", "followup", undefined, undefined, undefined, quote);
+      const refuse = () => {
+        const last = sent.at(-1);
+        const error = { code: "invalid_request", reason: "bad_frame", message: "bad", retryable: false } as const;
+        return box.onResult({ type: "command_result", reqId: last?.type === "send_input" ? last.reqId : "", ok: false, error } as never);
+      };
+      box.flush(to, send);
+      expect(refuse()).toBe(true);
+      box.flush(to, send);
+      expect(forms(sent)[1]).toEqual({ text: "> one\n\nwhy?", quotedMessage: undefined });
+      expect(refuse()).toBe(false);
+      expect(box.list()[0]?.status).toBe("failed");
+    });
+
+    it("leaves a slash command without one", () => {
+      const { open } = setup(true);
+      expect(open().add({ threadId: "t" }, "/goal pause", "followup", undefined, undefined, undefined, quote).quotedMessage).toBeUndefined();
+    });
+  });
+
   it("pins the machine and owner across reload and resend without upgrading standalone messages", () => {
     const store = memoryStorage();
     const ids = makeIds();

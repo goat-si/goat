@@ -36,7 +36,7 @@ public enum ThreadBoardLiveWorkError: Error, LocalizedError, Sendable, Equatable
     /// The run on screen ended or another one started, so stopping now would hit work the person did not pick.
     case runChanged
 
-    public var errorDescription: String? { "This thread's work changed. Check it and try again." }
+    public var errorDescription: String? { GoatL10n.sourceText("This thread's work changed. Check it and try again.") }
 }
 
 /// Member thread control of a board service. A service without it shows no Manage live work.
@@ -100,13 +100,13 @@ public final class ThreadBoardLiveWorkModel {
             targets = [:]
             guard !reportedLoadFailure else { return }
             reportedLoadFailure = true
-            notice = Notice(title: "Couldn't load live work", message: error.localizedDescription)
+            notice = Notice(title: GoatL10n.sourceText("Couldn't load live work"), message: error.localizedDescription)
         }
     }
 
     public func stop(memberID: String) async {
         guard let target = targets[memberID], target.canStop else { return }
-        await run(target, failure: "Couldn't stop the thread") {
+        await run(target, failure: GoatL10n.sourceText("Couldn't stop the thread")) {
             try await self.service.stopLiveWork(target)
             return nil
         }
@@ -120,10 +120,10 @@ public final class ThreadBoardLiveWorkModel {
     /// Stops the run that was on screen when the person asked, even if the list refreshed under the dialog.
     public func confirmForceStop(_ request: ForceStopRequest) async {
         pendingForceStop = nil
-        await run(request.target, failure: "Couldn't force stop the thread") {
+        await run(request.target, failure: GoatL10n.sourceText("Couldn't force stop the thread")) {
             let response = try await self.service.forceStopLiveWork(request.target)
             if [response.status, response.outcome].contains("already_stopped") {
-                return Notice(title: "Nothing to stop", message: "That run had already ended.")
+                return Notice(title: GoatL10n.sourceText("Nothing to stop"), message: GoatL10n.sourceText("That run had already ended."))
             }
             return ThreadDetailViewModel.forceStopOutcomeAlert(for: response).map {
                 Notice(title: $0.title, message: $0.message)
@@ -178,6 +178,7 @@ extension EnvironmentValues {
 
 /// Open thread, Stop and Force stop under one member. An action that cannot run dims in place.
 struct ThreadBoardLiveWorkSection: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadBoardOpenThread) private var openThread
     let member: ThreadBoardMember
@@ -187,13 +188,13 @@ struct ThreadBoardLiveWorkSection: View {
         let target = model.targets[member.id]
         let busy = model.busyMemberIDs.contains(member.id)
         HStack(spacing: 16) {
-            action("Open thread", enabled: target?.canOpen == true && openThread != nil) {
+            action(GoatL10n.sourceText("Open thread", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), enabled: target?.canOpen == true && openThread != nil) {
                 if let target { openThread?(target) }
             }
-            action("Stop", enabled: target?.canStop == true && !busy) {
+            action(GoatL10n.sourceText("Stop", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), enabled: target?.canStop == true && !busy) {
                 Task { await model.stop(memberID: member.id) }
             }
-            action("Force stop", enabled: target?.canForceStop == true && !busy) {
+            action(GoatL10n.sourceText("Force stop", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), enabled: target?.canForceStop == true && !busy) {
                 model.requestForceStop(memberID: member.id, name: member.displayName)
             }
             Spacer(minLength: 0)
@@ -217,26 +218,29 @@ struct ThreadBoardLiveWorkSection: View {
 
 /// The force stop confirmation and the result notice, shown once per board.
 struct ThreadBoardLiveWorkDialogs: ViewModifier {
+    @Environment(\.locale) private var locale
     @Bindable var model: ThreadBoardLiveWorkModel
 
     func body(content: Content) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let name = model.pendingForceStop?.name ?? GoatL10n.sourceText("thread", locale: effectiveLocale)
         content
             .alert(
-                "Force stop \(model.pendingForceStop?.name ?? "thread")?",
+                GoatL10n.sourceText("Force stop \(name)?", locale: effectiveLocale),
                 isPresented: Binding(get: { model.pendingForceStop != nil }, set: { if !$0 { model.pendingForceStop = nil } }),
                 presenting: model.pendingForceStop
             ) { request in
-                Button("Force stop", role: .destructive) { Task { await model.confirmForceStop(request) } }
-                Button("Cancel", role: .cancel) { }
+                Button(GoatL10n.sourceText("Force stop", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .destructive) { Task { await model.confirmForceStop(request) } }
+                Button(GoatL10n.sourceText("Cancel", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) { }
             } message: { _ in
-                Text("This ends the agent process. Work it has not saved is lost.")
+                Text(GoatL10n.sourceText("This ends the agent process. Work it has not saved is lost.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
             .alert(
                 model.notice?.title ?? "",
                 isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } }),
                 presenting: model.notice
             ) { _ in
-                Button("OK", role: .cancel) { }
+                Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) { }
             } message: { notice in
                 Text(notice.message)
             }

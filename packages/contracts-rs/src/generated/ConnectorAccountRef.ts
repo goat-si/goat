@@ -3,4 +3,9 @@
 /**
  * Metadata-only reference to one signed-in account slot of a connector (zero raw tokens).
  */
-export type ConnectorAccountRef = { id: string, label: string, authKind: string, isDefault: boolean, needsSignIn: boolean, };
+export type ConnectorAccountRef = { id: string,
+/**
+ * The person's own name for the slot, or the account the app named at sign-in. Equal to `id` when
+ * neither is known.
+ */
+label: string, authKind: string, isDefault: boolean, needsSignIn: boolean, };

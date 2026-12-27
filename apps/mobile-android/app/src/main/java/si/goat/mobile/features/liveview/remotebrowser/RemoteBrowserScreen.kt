@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.max
 import kotlin.math.roundToInt
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -63,6 +64,7 @@ fun RemoteBrowserScreen(
     val focusManager = LocalFocusManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val isDesktop = state.control.surface == RemoteBrowserSurface.DESKTOP
+    var confirmingCloseTabId by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) viewModel.cancelAndReleaseControl() }
@@ -90,9 +92,24 @@ fun RemoteBrowserScreen(
             onBack = onBack,
             onSelectTab = viewModel::selectTab,
             canCloseTab = state.canCloseTab,
-            onCloseTab = { state.selectedTabId?.let(viewModel::closeTab) },
+            onCloseTab = { confirmingCloseTabId = state.selectedTabId },
             onNewTab = if (state.canOpenPage && !state.showsOpenPageForm) viewModel::requestNewTab else null,
         )
+        // Closing ends the page on its computer, where an agent may still be using it, so the phone asks first. The host
+        // only closes for live control access (canCloseTab), and the check runs again when the person confirms.
+        confirmingCloseTabId?.let { tabId ->
+            GoatConfirmDialog(
+                title = stringResource(R.string.hb_browser_close_tab_title),
+                message = stringResource(R.string.hb_browser_close_tab_message),
+                confirmLabel = stringResource(R.string.b21_a14_close_tab),
+                dismissLabel = stringResource(R.string.action_cancel),
+                onConfirm = {
+                    confirmingCloseTabId = null
+                    if (state.canCloseTab && state.selectedTabId == tabId) viewModel.closeTab(tabId)
+                },
+                onDismiss = { confirmingCloseTabId = null },
+            )
+        }
         if (state.askingForNewTab) RemoteBrowserNewTabDialog(state, viewModel)
         if (state.canInteract) ControllingStrip()
         RemoteBrowserStage(

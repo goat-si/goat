@@ -393,6 +393,7 @@ impl Actor {
                     target_boundary: None,
                     // Its one-reply model goes with it; the send checks it again.
                     model_override: accepted.model_override,
+                    quoted_message: accepted.quoted_message,
                 },
                 Vec::new(),
                 false,

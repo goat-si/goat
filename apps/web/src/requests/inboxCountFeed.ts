@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from "react";
 import type { InboxFeed } from "@goat2/client";
 import type { ThreadCard } from "../host/wire.ts";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useCardsSelector, useClient } from "../host/HostProvider.tsx";
 import { needsYouCount } from "./needsYouCount.ts";
 
 export interface InboxCountReader {
@@ -79,5 +79,5 @@ export function useNeedsYouCount(enabled = true): number {
   const client = useClient();
   const reader = enabled ? inboxCountReaderFor(client) : NO_READER;
   const feed = useSyncExternalStore(reader.subscribe, reader.get, reader.get);
-  return useHostSelector((s) => (enabled ? needsYouTotal(s.state.cards, feed) : 0), Object.is);
+  return useCardsSelector((s) => (enabled ? needsYouTotal(s.state.cards, feed) : 0), Object.is);
 }

@@ -102,6 +102,7 @@ const defaults = {
   defaultExecutionMachine: "last",
   enableAgentBrowserAccess: true,
   blockedBrowserHosts: [],
+  browserCaptureRedaction: "skip-localhost",
   showAgentCursor: true,
   cursorNameLabel: "minimal",
   cursorWindowBorder: true,

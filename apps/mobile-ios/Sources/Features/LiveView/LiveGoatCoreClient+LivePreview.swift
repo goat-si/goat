@@ -425,7 +425,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         if let structured = error as? LiveStructuredRPCError { return .refused(reason: structured.reason, message: structured.message) }
         if case GoatCoreError.environmentOffline = error { return .disconnected }
         let msg = error.localizedDescription
-        let lower = msg.lowercased()
+        let lower = error.englishDescription.lowercased()
         for reason in ["live_access_off", "live_access_view_only", "live_access_revoked", "permission_denied", "not_authorized", "not_available", "not_in_control", "unsupported"] where lower.contains(reason) {
             return .refused(reason: reason, message: msg)
         }

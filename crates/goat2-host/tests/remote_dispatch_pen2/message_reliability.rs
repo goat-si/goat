@@ -46,6 +46,7 @@ async fn unknown_peer_mode_cannot_replay_an_accepted_key_or_fence_the_target() {
                         mode: Some(InputMode::Unknown("future-mode".into())),
                         client_request_id: Some(key.into()),
                         reply_to: None,
+                        inside_origin: false,
                         grant: None,
                         attachments: Vec::new(),
                     },

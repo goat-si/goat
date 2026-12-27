@@ -166,7 +166,11 @@ class MainActivity : FragmentActivity() {
             GoatCoreLog.i("Active core client: PreviewGoatCoreClient (penChannel=${demoClient.penChannel.wireName}, reason=demo_intent_extra)")
         }
         val client = activeCoreClient
-        val biometricAuthorizer = createInboxBiometricAuthorizer(AndroidBiometricApprovalAuthorizer(this))
+        val biometricAuthorizer = createInboxBiometricAuthorizer(
+            AndroidBiometricApprovalAuthorizer(this),
+            title = { getString(R.string.l10n_bio_approve_request) },
+            fallbackSubtitle = { getString(R.string.l10n_bio_approve_request_subtitle) },
+        )
         navigator = workspace.navigator(shell.navigation, client, demoClient != null)
         // RN opens the launch link once per process (App.tsx:231-257, getInitialURL), not again on recreation.
         if (!shell.launchLinkTaken) {
@@ -452,13 +456,16 @@ class MainActivity : FragmentActivity() {
             return Locale.forLanguageTag(storedCode).also(Locale::setDefault)
         }
 
+        /** [title] and [fallbackSubtitle] are read at each prompt, so the system dialog speaks the app's current language. */
         internal fun createInboxBiometricAuthorizer(
             delegate: si.goat.mobile.core.storage.BiometricApprovalAuthorizer,
+            title: () -> String,
+            fallbackSubtitle: () -> String,
         ): InboxBiometricAuthorizer = InboxBiometricAuthorizer { reason ->
             when (
                 val outcome = delegate.authorize(
-                    title = "Approve request",
-                    subtitle = reason.ifBlank { "Authenticate to approve this host request." },
+                    title = title(),
+                    subtitle = reason.ifBlank { fallbackSubtitle() },
                 )
             ) {
                 BiometricAuthorizationResult.Authorized -> InboxBiometricOutcome.Authorized

@@ -45,6 +45,7 @@ fn a_program_in_the_data_folder_counts_when_no_policy_opens_its_folder() {
         "cache/private-starts",
         "provider-homes",
         "claude-home",
+        "agent-downloads",
     ];
     let open: Vec<PathBuf> = (FENCE_WRITABLE_DIRS.iter().chain(&names))
         .map(|name| host.data.join(name))
@@ -349,10 +350,12 @@ async fn a_program_that_a_session_swaps_while_the_start_waits_does_not_start() {
         assert!(reason(&refused).contains("still running"), "{refused}");
         assert_eq!(fence.unfenced_start(&program, &[], None), Err(refused));
         assert!(fence.agent_writable(&program));
+        // By its name too, on the test's own PATH: this machine's can lead to a real Claude.
+        let path = host.path(&["own"]);
         for fence in [&fence, &host.fence()] {
             assert!(
                 fence
-                    .unfenced_start(Path::new("claude"), &[], None)
+                    .unfenced_start(Path::new("claude"), &[], Some(&path))
                     .is_err()
             );
         }

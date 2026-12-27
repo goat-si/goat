@@ -12,11 +12,14 @@ export type MotionRest = "awake" | "resting" | "away";
  * document reports none, and nothing here tells it from another window's, so it counts as this window.
  */
 export function windowInUse(doc: Document = document): boolean {
+  if (doc.hidden || doc.visibilityState === "hidden") return false;
   return doc.hasFocus() || doc.activeElement?.tagName === "WEBVIEW";
 }
 
 export function readMotionRest(): MotionRest {
-  if (typeof document === "undefined" || document.documentElement.getAttribute("data-motion-rest") !== "true") return "awake";
+  if (typeof document === "undefined") return "awake";
+  if (document.hidden || document.visibilityState === "hidden") return "away";
+  if (document.documentElement.getAttribute("data-motion-rest") !== "true") return "awake";
   return windowInUse() ? "resting" : "away";
 }
 
@@ -29,10 +32,12 @@ function start(): () => void {
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-motion-rest", "data-reduced-motion"] });
   window.addEventListener("focus", notify);
   window.addEventListener("blur", notify);
+  document.addEventListener("visibilitychange", notify);
   return () => {
     observer.disconnect();
     window.removeEventListener("focus", notify);
     window.removeEventListener("blur", notify);
+    document.removeEventListener("visibilitychange", notify);
   };
 }
 

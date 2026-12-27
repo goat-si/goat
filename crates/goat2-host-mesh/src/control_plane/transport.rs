@@ -48,12 +48,31 @@ pub struct SnapshotChange {
     pub came_online: Vec<String>,
 }
 
+/// Minimum interval between outbound Pen probes for a peer marked `online == false` in the live
+/// Pen snapshot. Matches `LEARNER_WAIT` / `VOTER_WAIT` (15 s) so offline peers are not hammered
+/// while cold starts, direct-only LANs, `add_learner`, and unannounced returning learners still
+/// recover within the control-plane budget.
+pub(crate) const OFFLINE_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Result of resolving a Raft dial target against [`PeerDirectory`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialTarget {
+    /// No active route exists (unmapped, departed from live Pen snapshot, or unauthorized).
+    NoRoute,
+    /// The live Pen snapshot marks the peer `online == false` and a bounded recovery probe was
+    /// already attempted within [`OFFLINE_PROBE_INTERVAL`]; fast-fail without touching Pen.
+    OfflineFastFail { pen_node_id: String },
+    /// Route is ready to dial over Pen.
+    Ready(ServiceTarget),
+}
+
 #[derive(Debug, Default)]
 struct PeerDirectoryInner {
     by_node_id: HashMap<NodeId, PeerEndpoint>,
     by_pen_node_id: HashMap<String, NodeId>,
     by_machine_id: HashMap<String, NodeId>,
     snapshot_members: HashMap<String, SnapshotMember>,
+    offline_probed_at: HashMap<String, tokio::time::Instant>,
     snapshot_attached: bool,
     automatic: bool,
 }
@@ -123,6 +142,17 @@ impl PeerDirectory {
                 .is_some_and(|m| !m.noise_pub.is_empty())
     }
 
+    /// Marks an attached snapshot member online when an inbound verified Raft stream proves it is
+    /// reachable ahead of the async Pen snapshot update, and clears any offline probe gate so even
+    /// an out-of-order stale snapshot cannot stall the next dial.
+    pub(super) fn mark_member_online(&self, pen_id: &str) {
+        let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        inner.offline_probed_at.remove(pen_id);
+        if let Some(member) = inner.snapshot_members.get_mut(pen_id) {
+            member.online = true;
+        }
+    }
+
     /// Forget the retired record's static routes while retaining the live Pen snapshot.
     pub(super) fn clear_endpoints(&self) {
         let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
@@ -134,6 +164,7 @@ impl PeerDirectory {
     /// Removes any explicit peer endpoint indexed by `pen_node_id`.
     pub fn remove_pen_node(&self, pen_node_id: &str) {
         let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        inner.offline_probed_at.remove(pen_node_id);
         if let Some(node_id) = inner.by_pen_node_id.get(pen_node_id).copied() {
             inner.remove_node_id(node_id);
         }
@@ -163,10 +194,19 @@ impl PeerDirectory {
             });
         inner.snapshot_members.clear();
         for member in members {
+            if member.online {
+                inner.offline_probed_at.remove(&member.node_id);
+            }
             inner
                 .snapshot_members
                 .insert(member.node_id.clone(), member.clone());
         }
+        let PeerDirectoryInner {
+            snapshot_members,
+            offline_probed_at,
+            ..
+        } = &mut *inner;
+        offline_probed_at.retain(|id, _| snapshot_members.contains_key(id));
         inner.snapshot_attached = true;
 
         // Refresh cached Noise keys on matching explicit endpoints while preserving bindings.
@@ -204,21 +244,16 @@ impl PeerDirectory {
     pub fn clear_snapshot_members(&self) {
         let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
         inner.snapshot_members.clear();
+        inner.offline_probed_at.clear();
         inner.snapshot_attached = false;
     }
 
-    /// Resolves a Raft target `(target, addr)` into a dialable Pen 2 [`ServiceTarget`].
-    ///
-    /// When a live Pen snapshot is attached, the resolved Pen node MUST be present in the active
-    /// snapshot (fail closed if departed) and its current `noise_pub` from the snapshot is used.
-    /// When no snapshot is attached, falls back to `PeerEndpoint.noise_pub`.
-    pub fn resolve_target(
-        &self,
+    fn resolve_member_locked(
+        inner: &PeerDirectoryInner,
         target: NodeId,
         addr: &str,
         bindings: Option<&Bindings>,
-    ) -> Option<ServiceTarget> {
-        let inner = self.inner.read().unwrap_or_else(|p| p.into_inner());
+    ) -> Option<(ServiceTarget, bool)> {
         let endpoint = inner
             .by_node_id
             .get(&target)
@@ -251,16 +286,80 @@ impl PeerDirectory {
         {
             return None;
         }
-        let noise_pub = if inner.snapshot_attached {
-            inner.snapshot_members.get(&pen_node_id)?.noise_pub.clone()
+        let (noise_pub, snapshot_offline) = if inner.snapshot_attached {
+            let member = inner.snapshot_members.get(&pen_node_id)?;
+            (member.noise_pub.clone(), !member.online)
         } else {
-            endpoint.and_then(|e| e.noise_pub.clone())?
+            (endpoint.and_then(|e| e.noise_pub.clone())?, false)
         };
 
-        Some(ServiceTarget {
-            node_id: pen_node_id,
-            noise_pub,
-        })
+        Some((
+            ServiceTarget {
+                node_id: pen_node_id,
+                noise_pub,
+            },
+            snapshot_offline,
+        ))
+    }
+
+    /// Resolves a Raft target `(target, addr)` into a dialable Pen 2 [`ServiceTarget`].
+    ///
+    /// When a live Pen snapshot is attached, the resolved Pen node MUST be present in the active
+    /// snapshot (fail closed if departed) and its current `noise_pub` from the snapshot is used.
+    /// When no snapshot is attached, falls back to `PeerEndpoint.noise_pub`.
+    pub fn resolve_target(
+        &self,
+        target: NodeId,
+        addr: &str,
+        bindings: Option<&Bindings>,
+    ) -> Option<ServiceTarget> {
+        let inner = self.inner.read().unwrap_or_else(|p| p.into_inner());
+        Self::resolve_member_locked(&inner, target, addr, bindings).map(|(st, _)| st)
+    }
+
+    /// Resolves a Raft dial target while applying the bounded offline-probe gate when the live
+    /// Pen snapshot currently marks the peer `online == false`.
+    ///
+    /// The first dial while offline (e.g. cold start, `add_learner`, direct-only LAN, or missed
+    /// `onUplink` push) and one bounded probe per [`OFFLINE_PROBE_INTERVAL`] are allowed through
+    /// so peers can recover without announcing; intermediate dials fast-fail without touching Pen.
+    pub fn resolve_dial_target(
+        &self,
+        target: NodeId,
+        addr: &str,
+        bindings: Option<&Bindings>,
+    ) -> DialTarget {
+        {
+            let inner = self.inner.read().unwrap_or_else(|p| p.into_inner());
+            match Self::resolve_member_locked(&inner, target, addr, bindings) {
+                None => return DialTarget::NoRoute,
+                Some((service_target, false)) => return DialTarget::Ready(service_target),
+                Some((_, true)) => {}
+            }
+        }
+        let mut inner = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        let Some((service_target, snapshot_offline)) =
+            Self::resolve_member_locked(&inner, target, addr, bindings)
+        else {
+            return DialTarget::NoRoute;
+        };
+        if !snapshot_offline {
+            return DialTarget::Ready(service_target);
+        }
+        let now = tokio::time::Instant::now();
+        if inner
+            .offline_probed_at
+            .get(&service_target.node_id)
+            .is_some_and(|last| now.saturating_duration_since(*last) < OFFLINE_PROBE_INTERVAL)
+        {
+            return DialTarget::OfflineFastFail {
+                pen_node_id: service_target.node_id,
+            };
+        }
+        inner
+            .offline_probed_at
+            .insert(service_target.node_id.clone(), now);
+        DialTarget::Ready(service_target)
     }
 
     /// Look up the Pen 2 node id associated with a Raft [`NodeId`], if known.
@@ -482,16 +581,29 @@ impl RaftDialer for PenRaftDialer {
     fn dial(&self, target: NodeId, addr: &str) -> RaftDialFuture {
         let resolved = self
             .peers
-            .resolve_target(target, addr, Some(&self.bindings));
+            .resolve_dial_target(target, addr, Some(&self.bindings));
         let pen_node = self.pen_node.clone();
         let pen_binary = self.pen_binary.clone();
         let addr = addr.to_owned();
         Box::pin(async move {
-            let Some(service_target) = resolved else {
-                return Err(LocalRefusal::error(
-                    io::ErrorKind::NotConnected,
-                    format!("no active Pen peer route for raft node {target} ({addr})"),
-                ));
+            let service_target = match resolved {
+                DialTarget::Ready(service_target) => service_target,
+                DialTarget::NoRoute => {
+                    return Err(LocalRefusal::error(
+                        io::ErrorKind::NotConnected,
+                        format!("no active Pen peer route for raft node {target} ({addr})"),
+                    ));
+                }
+                DialTarget::OfflineFastFail { pen_node_id } => {
+                    // Return a non-LocalRefusal error so `Gate::dial` records the failure and
+                    // paces subsequent openraft calls up to 15 s without touching Pen.
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        format!(
+                            "Pen snapshot marks peer {pen_node_id} offline for raft node {target} ({addr})"
+                        ),
+                    ));
+                }
             };
             let stream = crate::pen_dial::open_pen_service(
                 &pen_node,

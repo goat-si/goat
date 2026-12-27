@@ -74,7 +74,8 @@ final class BotFaceOnScreenTests: XCTestCase {
             ("the background", { screen.phase = .background }, { screen.phase = .active }),
         ]
         for (name, leave, come) in hide {
-            weak var old = moving.first
+            weak var old: BotFaceMotionUIView?
+            old = moving.first
             leave()
             await waitUntilPolled("still in \(name)") { self.moving.isEmpty && arbiter.owner == nil }
             XCTAssertNotEqual(old?.isTicking, true, name)

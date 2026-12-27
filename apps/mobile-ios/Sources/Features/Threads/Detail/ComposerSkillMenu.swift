@@ -73,15 +73,30 @@ public struct ComposerSkillEntry: Identifiable, Sendable, Equatable, Hashable {
         ),
     ]
 
+    /// GOAT writes the descriptions of its own skills. Any other description stays as its author wrote it.
+    func localizedDescription(locale: Locale = GoatL10n.activeLocale) -> String? {
+        guard path.hasPrefix("goat:builtin/") else { return description }
+        return switch description {
+        case "Classify work, prove before claiming, and verify before completion":
+            GoatL10n.sourceText("Classify work, prove before claiming, and verify before completion", locale: locale)
+        case "Inspect and operate web pages in GOAT's built-in browser":
+            GoatL10n.sourceText("Inspect and operate web pages in GOAT's built-in browser", locale: locale)
+        case "See and operate native desktop apps on this computer":
+            GoatL10n.sourceText("See and operate native desktop apps on this computer", locale: locale)
+        case "See and operate a connected iOS Simulator or Android device":
+            GoatL10n.sourceText("See and operate a connected iOS Simulator or Android device", locale: locale)
+        default: description
+        }
+    }
+
     public func localizedScopeBadge(locale: Locale = GoatL10n.activeLocale) -> String? {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         switch scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "builtin": return isKo ? "내장" : "Built-in"
+        case "builtin": return GoatL10n.sourceText("Built-in", locale: locale)
         case "goat": return "GOAT"
-        case "repo", "repository": return isKo ? "저장소" : "Repo"
-        case "project", "workspace", "local": return isKo ? "프로젝트" : "Project"
-        case "global", "user", "personal": return isKo ? "전역" : "Global"
-        case "system": return isKo ? "시스템" : "System"
+        case "repo", "repository": return GoatL10n.sourceText("Repo", locale: locale)
+        case "project", "workspace", "local": return GoatL10n.sourceText("Project", locale: locale)
+        case "global", "user", "personal": return GoatL10n.sourceText("Global", locale: locale)
+        case "system": return GoatL10n.sourceText("System", locale: locale)
         default: return nil
         }
     }
@@ -94,6 +109,7 @@ public struct ComposerSkillEntry: Identifiable, Sendable, Equatable, Hashable {
         if let pluginName, !pluginName.isEmpty {
             aliases.append(pluginName)
         }
+        let description = localizedDescription(locale: locale)
         return ComposerTriggerCandidate(
             id: "skill:\(name)",
             kind: .skill,
@@ -257,15 +273,13 @@ public enum ComposerSkillMenuLogic {
         if let errorMessage, !errorMessage.isEmpty {
             return errorMessage
         }
-        let isKo = GoatL10n.isKoreanLocale(locale)
         if isLoading {
-            return isKo ? "스킬을 불러오는 중…" : "Loading skills…"
+            return GoatL10n.sourceText("Loading skills…", locale: locale)
         }
         let trimmed = trigger.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isKo {
-            return trimmed.isEmpty ? "사용 가능한 스킬이 없습니다." : "\"$\(trimmed)\"와 일치하는 스킬이 없습니다."
-        }
-        return trimmed.isEmpty ? "No skills found." : "No skills matching \"$\(trimmed)\"."
+        return trimmed.isEmpty
+            ? GoatL10n.sourceText("No skills found.", locale: locale)
+            : GoatL10n.sourceText("No skills matching \"$\(trimmed)\".", locale: locale)
     }
 }
 

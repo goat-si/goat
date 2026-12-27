@@ -69,7 +69,6 @@ public enum SettingsHubModel {
 
     public static func sections(_ input: SettingsHubInput, locale: Locale? = nil) -> [SettingsHubSection] {
         let effectiveLocale = locale ?? GoatL10n.activeLocale
-        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
         let capabilities = input.capabilities
         // RN selectedTargets: connected environments inside the scope (settings-environment-filter.tsx:123-130).
         let scopedMachines = input.machines.filter { $0.isOnline && input.scope.includes($0.id) }
@@ -79,8 +78,8 @@ public enum SettingsHubModel {
         func localized(_ key: GoatL10nKey) -> String {
             GoatL10n.string(key, locale: effectiveLocale)
         }
-        func copy(en: String, ko: String) -> String {
-            isKorean ? ko : en
+        func copy(en: GoatL10nSourceText, ko: String) -> String {
+            GoatL10n.sourceText(en, ko: ko, locale: effectiveLocale)
         }
 
         // Connections (SettingsRouteScreen.tsx:139-147).
@@ -146,14 +145,14 @@ public enum SettingsHubModel {
     static func pairedHostsValue(paired: Int, fleet: Int?, locale: Locale = GoatL10n.activeLocale) -> String {
         if paired == 0 { return GoatL10n.string(.commonNone, locale: locale) }
         if let fleet, fleet > paired {
-            return GoatL10n.isKoreanLocale(locale) ? "\(paired) · 플릿 \(fleet)대" : "\(paired) · \(fleet) in fleet"
+            return GoatL10n.sourceText("\(paired) · \(fleet) in fleet", locale: locale)
         }
         return "\(paired)"
     }
 
     /// SettingsRouteScreen.tsx:316-320: a supported locale shows its own name, anything else "System default".
     static func languageValue(_ language: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        nativeLanguageNames[language] ?? (GoatL10n.isKoreanLocale(locale) ? "시스템 기본값" : "System default")
+        nativeLanguageNames[language] ?? GoatL10n.sourceText("System default", locale: locale)
     }
 
     /// RN NATIVE_LANGUAGE_NAMES (packages/goat2-client/src/shared/locales.ts:4-14).

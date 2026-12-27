@@ -44,32 +44,32 @@ public final class SettingsMicrophonePageModel {
     }
 
     public func localizedVoiceSectionTitle(locale: Locale) -> String {
-        SettingsL10n.pair(en: voiceSectionTitle, ko: "음성 인식", locale: locale)
+        SettingsL10n.pair(en: "Voice transcription", ko: "음성 인식", locale: locale)
     }
     public func localizedVoiceInputLabel(locale: Locale) -> String {
-        SettingsL10n.pair(en: voiceInputLabel, ko: "기존 음성 입력 사용", locale: locale)
+        SettingsL10n.pair(en: "Use existing voice input", ko: "기존 음성 입력 사용", locale: locale)
     }
     public func localizedVoiceInputDetail(locale: Locale) -> String? {
         selectedVoiceEnvironmentID == nil ? SettingsL10n.pair(en: "Selected", ko: "선택됨", locale: locale) : nil
     }
     public func localizedVoiceSectionFooter(locale: Locale) -> String? {
-        guard let enFooter = voiceSectionFooter else { return nil }
+        guard voiceSectionFooter != nil else { return nil }
         return SettingsL10n.pair(
-            en: enFooter,
+            en: "Choose a connected computer to transcribe voice recordings remotely, or use this device's built-in voice input.",
             ko: "연결된 컴퓨터에서 원격으로 음성을 텍스트로 변환하거나 이 기기의 기본 음성 입력을 사용하세요.",
             locale: locale
         )
     }
     public func localizedPreferredOrderFooter(locale: Locale) -> String {
         SettingsL10n.pair(
-            en: preferredOrderFooter,
+            en: "Voice input records from the first connected microphone in this list. Wired and Bluetooth devices are added by name after you use voice input with them connected; until then, the Other row ranks them.",
             ko: "음성 입력은 이 목록에서 가장 먼저 연결된 마이크를 사용합니다. 유선 및 블루투스 기기는 연결된 상태에서 음성 입력을 사용하면 이름별로 추가되며, 그 전까지는 기타 항목 순서가 적용됩니다.",
             locale: locale
         )
     }
     public func localizedPermissionSectionTitle(locale: Locale) -> String? {
-        guard let title = permissionSectionTitle else { return nil }
-        return SettingsL10n.pair(en: title, ko: "마이크 접근 권한", locale: locale)
+        guard permissionSectionTitle != nil else { return nil }
+        return SettingsL10n.pair(en: "Microphone access", ko: "마이크 접근 권한", locale: locale)
     }
     public func localizedPermissionActionLabel(locale: Locale) -> String? {
         switch permission {
@@ -206,13 +206,13 @@ enum SettingsMicrophoneCopy {
     static func info(_ kind: SettingsMicrophoneKind) -> Info {
         switch kind {
         case .wired:
-            Info(label: "Wired", row: "Other wired", rowDescription: "Headsets and USB microphones not listed", symbol: "cable.connector")
+            Info(label: GoatL10n.sourceText("Wired"), row: GoatL10n.sourceText("Other wired"), rowDescription: GoatL10n.sourceText("Headsets and USB microphones not listed"), symbol: "cable.connector")
         case .bluetooth:
-            Info(label: "Bluetooth", row: "Other Bluetooth", rowDescription: "AirPods, headsets, and cars not listed", symbol: "headphones")
+            Info(label: "Bluetooth", row: GoatL10n.sourceText("Other Bluetooth"), rowDescription: GoatL10n.sourceText("AirPods, headsets, and cars not listed"), symbol: "headphones")
         case .builtIn:
-            Info(label: "Built-in", row: "Built-in microphone", rowDescription: "The microphone on this device", symbol: "iphone")
+            Info(label: GoatL10n.sourceText("Built-in"), row: GoatL10n.sourceText("Built-in microphone"), rowDescription: GoatL10n.sourceText("The microphone on this device"), symbol: "iphone")
         case .carPlay:
-            Info(label: "CarPlay", row: "CarPlay", rowDescription: "The car’s microphone", symbol: "car")
+            Info(label: "CarPlay", row: "CarPlay", rowDescription: GoatL10n.sourceText("The car’s microphone"), symbol: "car")
         }
     }
 
@@ -226,7 +226,7 @@ enum SettingsMicrophoneCopy {
             subtitle: subtitle,
             symbol: copy.symbol,
             canForget: entry.isDevice,
-            accessibilityLabel: title + ", " + copy.label + ", " + String(position) + " of " + String(count)
+            accessibilityLabel: GoatL10n.sourceText("\(title), \(copy.label), \(position) of \(count)")
         )
     }
 }

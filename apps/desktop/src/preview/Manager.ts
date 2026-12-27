@@ -10,6 +10,7 @@ import { createAnnotationCapture } from "./AnnotationCapture.ts";
 import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
+import { createAgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers, type SessionLookup } from "./automation/AutomationDomHelpers.ts";
 import { createInPageRunner } from "./automation/AutomationPageWitness.ts";
@@ -26,13 +27,14 @@ import {
   type FlattenedDebugger,
 } from "./automation/OopifRouting.ts";
 import { createManagedPopupRegistry } from "./PopupLifecycle.ts";
+import { captureExemption, onScreeningChanged } from "./captureRedactionPolicy.ts";
 import { isSensitiveSubframeUrl } from "./CaptureRedaction.ts";
 import { hasCompleteMetadataSources, readObservationCookies } from "./automation/ObservationMetadata.ts";
 import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "./automation/ObservationDraftBuilder.ts";
 import { rootScrollOf, snapshotInCssPixels, snapshotScaleOf } from "./automation/snapshotGeometry.ts";
 import {
   attempt,
-  CapturePageTimeoutError,
+  isCapturePageTimeout,
   PreviewAutomationDevToolsOpenError,
   PreviewCaptureRedactionError,
   PreviewMainWindowClosedError,
@@ -129,6 +131,7 @@ export const createPreviewManager = (
   const handleAgentActivityChange = (tabId: string, active: boolean): void => {
     idleThrottle.activity(tabId, active);
     if (active) {
+      keyboardShield.agentActed(tabId);
       const pendingTimer = agentRenderingGraceTimers.get(tabId);
       if (pendingTimer !== undefined) {
         port.clearTimeout(pendingTimer);
@@ -166,9 +169,10 @@ export const createPreviewManager = (
     automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
   const control = createControlSessions({ port, store, mustStayAwake });
   let recording: Recording | undefined;
+  const keyboardShield = createAgentKeyboardShield({ store, now: port.now, isHeldByAgent: (id) => automation.agentHoldsTab(id), isTakenOver: (id) => input.isExplicitHumanTakeover(id), isPersonActive: (id) => input.isHumanControlling(id) });
   const input = createGuestInput({
     port,
-    store,
+    store, keyboardShield,
     onRecordingInput: (tabId, wc, raw) => recording?.handleGuestInput(tabId, wc, raw),
     resolvePopup: (tabId) => tabs.getPopup(tabId),
     wakeForAgentInput: async (_tabId, wc) => {
@@ -177,7 +181,9 @@ export const createPreviewManager = (
       await control.wake(wc);
     },
   });
+  const exemptCapture = (tabId: string) => captureExemption(() => automation.captureTaint(tabId));
   const screencast = createScreencast({
+    captureExemption: exemptCapture,
     port,
     store,
     control,
@@ -241,6 +247,7 @@ export const createPreviewManager = (
     ...(options?.onGuestPromptReset ? { onGuestPromptReset: options.onGuestPromptReset } : {}),
   });
   const annotation = createAnnotationCapture({
+    captureExemption: exemptCapture,
     port,
     store,
     control,
@@ -376,7 +383,7 @@ export const createPreviewManager = (
   const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const automation = createAutomationPorts({
     egress,
-    onAgentActivityChange: handleAgentActivityChange, onAgentTouch: idleThrottle.touch,
+    onAgentActivityChange: handleAgentActivityChange, onAgentHoldChange: keyboardShield.sync, onRemotePersonActs: keyboardShield.agentActed, onAgentTouch: idleThrottle.touch,
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);
@@ -541,13 +548,13 @@ export const createPreviewManager = (
                   ? error.cause._tag
                   : "none";
             port.log(
-              `Preview automation screenshot redaction refused. tabId=${tabId} reason=${error.reason}${error.subreason ? ` subreason=${error.subreason}` : ""} cause=${causeName}`,
+              `Preview automation screenshot redaction refused. tabId=${tabId} reason=${error.reason}${error.subreason ? ` subreason=${error.subreason}` : ""} ${Object.entries(error.diagnostic).map(([key, value]) => `${key}=${value}`).join(" ")} cause=${causeName}`,
             );
             if (error.reason === "no-control-session" && devToolsOpened) return "devtools_open";
             if (error.subreason === "top-frame-navigated" || error.subreason === "subframe-navigated") {
               return "transient_frame_navigation";
             }
-            return "redaction_refused";
+            return { refused: "redaction_refused", diagnostic: error.diagnostic };
           }
           if (error instanceof PreviewAutomationDevToolsOpenError || (!found.wc.isDestroyed() && found.wc.isDevToolsOpened())) {
             return "devtools_open";
@@ -560,9 +567,7 @@ export const createPreviewManager = (
           ) {
             return null;
           }
-          const isTimeout =
-            error instanceof CapturePageTimeoutError ||
-            (error instanceof PreviewOperationError && error.cause instanceof CapturePageTimeoutError);
+          const isTimeout = isCapturePageTimeout(error);
           const errorTag =
             typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string"
               ? error._tag
@@ -586,7 +591,7 @@ export const createPreviewManager = (
           if (error instanceof PreviewTabNotFoundError || error instanceof PreviewWebContentsNotFoundError || error instanceof PreviewWebviewNotInitializedError) {
             return null;
           }
-          const timeout = error instanceof CapturePageTimeoutError || (error instanceof PreviewOperationError && error.cause instanceof CapturePageTimeoutError);
+          const timeout = isCapturePageTimeout(error);
           port.log(`Preview live frame capture failed. tabId=${tabId} error=${error instanceof Error ? error.name : "Error"} timeout=${timeout}`);
           if (timeout) return "capture_timeout";
           if (error instanceof PreviewMainWindowClosedError || error instanceof PreviewOperationError) return "capture_surface_unavailable";
@@ -743,6 +748,7 @@ export const createPreviewManager = (
     },
   });
   recording = createRecording({
+    captureExemption: exemptCapture,
     port,
     store,
     control,
@@ -752,7 +758,7 @@ export const createPreviewManager = (
     isClosing: (tabId) => tabs.isClosing(tabId),
     withTabLifecycleLock: tabs.withTabLifecycleLock,
     getFilledSecrets: (tabId) => automation.posterSecretGuard(tabId).filledSecrets,
-    subscribeFilledSecrets: (listener) => automation.onFilledSecretsChanged(listener),
+    subscribeFilledSecrets: onScreeningChanged(automation.onFilledSecretsChanged),
   });
   const recordings = recording;
 
@@ -956,7 +962,7 @@ export const createPreviewManager = (
         findResultListeners.delete(listener);
       };
     },
-    subscribeStateChanges: (listener: StateListener): (() => void) => store.subscribe(listener),
+    subscribeStateChanges: (listener: StateListener): (() => void) => keyboardShield.subscribeStates(listener),
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => tabs.subscribeOpenLinks(listener),
     /** Agent tab open/close requests for the renderer (ipc.ts forwards them on PREVIEW_AGENT_TAB_CHANNEL). */
     subscribeAgentTabRequests: (listener: (request: DesktopPreviewAgentTabRequest) => void): (() => void) => {

@@ -1084,3 +1084,101 @@ async fn http_if_none_match_returns_304_with_zero_body_reads_and_svg_gets_xml_cs
     assert_eq!(assets.test_body_bytes_read(), 0);
     server.abort();
 }
+
+#[test]
+fn put_thread_blob_persists_real_extension_and_reads_legacy_txt_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
+    let thread_id = ThreadId::new("thr-real-ext");
+    create_test_thread(&*store, &thread_id, "real ext", "/tmp");
+
+    let threads_dir = dir.path().join("threads");
+    let assets = AssetService::new(threads_dir.clone(), store, Some(dir.path().to_path_buf()));
+
+    let png = app_icons::tests::make_test_png(16, 16);
+    let png_ref = assets
+        .put_thread_blob(&thread_id, "cell_1.0", "image/png", &png)
+        .unwrap();
+    assert!(
+        png_ref.path.ends_with(".png"),
+        "PNG blob must use .png extension, got {}",
+        png_ref.path
+    );
+    assert!(!png_ref.path.ends_with(".txt"));
+
+    let jpeg = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+    let jpg_ref = assets
+        .put_thread_blob(&thread_id, "cell_1.1", "image/jpeg", &jpeg)
+        .unwrap();
+    assert!(jpg_ref.path.ends_with(".jpg"), "got {}", jpg_ref.path);
+
+    let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00";
+    let webp_ref = assets
+        .put_thread_blob(&thread_id, "cell_1.2", "image/webp", webp)
+        .unwrap();
+    assert!(webp_ref.path.ends_with(".webp"), "got {}", webp_ref.path);
+
+    // Real PNG bytes passed with mismatched image/jpeg still persist as .png via magic sniffing.
+    let sniffed_ref = assets
+        .put_thread_blob(&thread_id, "cell_1.3", "image/jpeg", &png)
+        .unwrap();
+    assert!(
+        sniffed_ref.path.ends_with(".png"),
+        "magic-sniffed PNG should use .png, got {}",
+        sniffed_ref.path
+    );
+
+    // text/html MUST never be misnamed by media magic sniffing (e.g. HTML starting with ID3/GIF89a).
+    let html_bytes = b"ID3<div>hello</div>";
+    let html_ref = assets
+        .put_thread_blob(&thread_id, "html-1", "text/html", html_bytes)
+        .unwrap();
+    assert!(
+        html_ref.path.ends_with(".html"),
+        "text/html must stay .html, got {}",
+        html_ref.path
+    );
+
+    // Backward compatibility: a legacy asset-png-*.txt file indexed in assets.json remains readable & servable.
+    let thread_dir = threads_dir.join(thread_id.as_str());
+    let legacy_rel = "blobs/asset-png-deadbeef.txt";
+    std::fs::write(thread_dir.join(legacy_rel), &png).unwrap();
+    let index_path = thread_dir.join(INDEX_FILE);
+    let mut index = AssetService::read_index(&index_path).unwrap();
+    index.attachments.insert(
+        "legacy-cell.0".to_string(),
+        IndexEntry {
+            blob: BlobRef {
+                path: legacy_rel.to_string(),
+                size_bytes: png.len() as u64,
+            },
+            mime: "image/png".to_string(),
+            sha256: sha256_hex(&png),
+        },
+    );
+    AssetService::write_index(&index_path, &index).unwrap();
+
+    let (read_bytes, read_mime) = assets
+        .read_thread_blob(&thread_id, "legacy-cell.0")
+        .unwrap();
+    assert_eq!(read_bytes, png);
+    assert_eq!(read_mime, "image/png");
+
+    let url = assets
+        .mint(AssetSource::ThreadBlob {
+            thread_id: thread_id.clone(),
+            attachment_id: "legacy-cell.0".to_string(),
+        })
+        .unwrap();
+    let claim_id = url
+        .relative_url
+        .strip_prefix("/api/assets/")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap();
+    let served = assets.serve(claim_id).unwrap();
+    assert_eq!(served.bytes, png);
+    assert_eq!(served.content_type, "image/png");
+}

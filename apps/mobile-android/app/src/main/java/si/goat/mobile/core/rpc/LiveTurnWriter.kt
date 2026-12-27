@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.detail.withLiveCommandOutput
@@ -49,8 +50,13 @@ internal class LiveTurnWriter(
         flush(scopedId)
         val open = openRunId(scopedId)
         return items.filter { !it.isUnlogged && (open == null || it.runId == null || it.runId == open) }
-            .mapNotNullTo(HashSet()) { text.finish(scopedId, it.id, it.runId) }
+            .mapNotNullTo(HashSet()) { text.finish(scopedId, ThreadItemIds.source(rawThreadId(scopedId), it.id)?.itemId ?: it.id, it.runId) }
     }
+
+    private fun rawThreadId(scopedId: String): String = HostScopedThreadId.parse(scopedId).threadId
+
+    /** The id of the row that shows [itemId] of the turn that runs. */
+    fun rowId(scopedId: String, itemId: String, runId: String? = openRunId(scopedId)): String = ThreadItemIds.rowId(rawThreadId(scopedId), itemId, runId)
 
     private fun openRunId(scopedId: String): String? = threadFlows[scopedId]?.value?.runBoundaries?.openRun()?.runId
 
@@ -76,8 +82,9 @@ internal class LiveTurnWriter(
         val runId = threadFlows[scopedId]?.value?.let { it.forLiveItem() ?: it }?.runBoundaries?.openRun()?.runId
         val entry = text.write(scopedId, itemId, isAnswer, step) {
             // An item of an older turn can have the same id, and a list cannot hold two rows of one id.
-            val isTaken = threadFlows[scopedId]?.value?.items?.any { it.id == itemId && !it.isUnlogged } == true
-            if (isTaken) "$itemId@${runId.orEmpty()}" else itemId
+            val row = rowId(scopedId, itemId, runId)
+            val isTaken = runId == null && threadFlows[scopedId]?.value?.items?.any { it.id == row && !it.isUnlogged } == true
+            if (isTaken) "$itemId@${runId.orEmpty()}" else row
         } ?: return
         val hasRow = itemId.isNotEmpty() && entry.text.isNotBlank() && !(isAnswer && Beta18NoReplySuppression.isSuppressedStreamingAssistant(entry.text))
         if (hasRow && !isAnswer) {
@@ -147,7 +154,7 @@ internal class LiveTurnWriter(
         waiting.outputs.clear()
         threadFlows[scopedId]?.update { current ->
             val shown = thoughts.fold(current) { thread, itemId -> if (isLate && thread?.isStreaming == false) thread else thread?.withThought(scopedId, itemId) }
-            outputs.fold(shown) { thread, (itemId, output) -> thread?.withLiveCommandOutput(itemId, output.text.toString(), output.replaces) }
+            outputs.fold(shown) { thread, (itemId, output) -> thread?.withLiveCommandOutput(rowId(scopedId, itemId, thread.runBoundaries.openRun()?.runId), output.text.toString(), output.replaces) }
         }
     }
 

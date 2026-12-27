@@ -21,26 +21,29 @@ public enum GoatCoreLog {
     }
 
     public static func info(_ message: String) {
+        let safe = PushSecretRedactor.redact(message).text
         let testSink = lock.withLock { sink }
-        testSink?("INFO", message)
+        testSink?("INFO", safe)
         #if canImport(os)
-        logger.info("\(message, privacy: .public)")
+        logger.info("\(safe, privacy: .public)")
         #endif
     }
 
     public static func warning(_ message: String) {
+        let safe = PushSecretRedactor.redact(message).text
         let testSink = lock.withLock { sink }
-        testSink?("WARN", message)
+        testSink?("WARN", safe)
         #if canImport(os)
-        logger.warning("\(message, privacy: .public)")
+        logger.warning("\(safe, privacy: .public)")
         #endif
     }
 
     public static func error(_ message: String) {
+        let safe = PushSecretRedactor.redact(message).text
         let testSink = lock.withLock { sink }
-        testSink?("ERROR", message)
+        testSink?("ERROR", safe)
         #if canImport(os)
-        logger.error("\(message, privacy: .public)")
+        logger.error("\(safe, privacy: .public)")
         #endif
     }
 }

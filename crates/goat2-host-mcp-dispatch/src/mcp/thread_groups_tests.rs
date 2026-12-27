@@ -643,6 +643,7 @@ async fn busy_with_a_steer(
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             },
         )
         .await

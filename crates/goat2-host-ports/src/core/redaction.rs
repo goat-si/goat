@@ -288,3 +288,122 @@ pub fn json_values_redacted(
         other => other.clone(),
     }
 }
+
+/// Redact approval requests, completed items, and tool output values against live MCP approval
+/// secrets, then sanitize GenUI payloads (moved from `host_publish.rs`).
+pub fn redact_approval_events(values: &ApprovalValues, events: &mut [goat2_contracts::LogEvent]) {
+    use goat2_contracts::{LogEvent, RequestKind, TurnItemBody};
+    for event in &mut *events {
+        match event {
+            LogEvent::RequestOpened(opened) if opened.kind == RequestKind::Approval => {
+                opened.summary = values.redact(&opened.summary);
+                if let Some(context) = &mut opened.context {
+                    *context = values.redact(context);
+                }
+                if let Some(item) = &mut opened.item {
+                    redact_approval_item(values, item);
+                }
+                if let Some(options) = &mut opened.options {
+                    for option in options {
+                        option.label = values.redact(&option.label);
+                        option.consequence = values.redact(&option.consequence);
+                    }
+                }
+            }
+            LogEvent::ItemCompleted(done)
+                if matches!(done.item.body, TurnItemBody::ApprovalRequest { .. }) =>
+            {
+                redact_approval_item(values, &mut done.item);
+            }
+            LogEvent::ItemCompleted(done) => {
+                redact_approval_item(values, &mut done.item);
+                redact_tool_output_values(values, &mut done.item.body);
+            }
+            _ => {}
+        }
+    }
+    goat2_host_kit::genui_sanitize::sanitize_log_events(events);
+}
+
+/// Original tool output retained when sealing cut or redacted it, so a racing secret registration
+/// can reseal from the full original.
+pub enum SealedOriginal {
+    Command(String),
+    Dynamic(serde_json::Value),
+    FileChangePatch(String),
+}
+
+/// Seal one tool item's output in place against live `values` and the store's seal functions.
+pub fn seal_tool_output_with(
+    values: &ApprovalValues,
+    body: &mut TurnItemBody,
+    seal_command: fn(&str) -> Option<(String, bool)>,
+    seal_dynamic: fn(&serde_json::Value) -> Option<(serde_json::Value, bool)>,
+    seal_patch: fn(&str) -> Option<(String, bool)>,
+) -> Option<SealedOriginal> {
+    match body {
+        TurnItemBody::CommandExecution {
+            output,
+            output_omitted,
+            ..
+        } if output.as_ref().is_some_and(|o| !o.is_empty()) => {
+            let original = output.take().expect("checked above");
+            let redacted = values
+                .occurs_in(&original)
+                .then(|| values.redact(&original));
+            match seal_command(redacted.as_deref().unwrap_or(&original)) {
+                Some((kept, cut)) => {
+                    let changed = cut || kept != original;
+                    *output = Some(kept);
+                    changed.then_some(SealedOriginal::Command(original))
+                }
+                None => {
+                    *output_omitted = Some(true);
+                    None
+                }
+            }
+        }
+        TurnItemBody::DynamicTool {
+            output,
+            output_omitted,
+            ..
+        } if output.as_ref().is_some_and(|o| !o.is_null()) => {
+            let original = output.take().expect("checked above");
+            let redacted = json_values_occur(values, &original)
+                .then(|| json_values_redacted(values, &original));
+            match seal_dynamic(redacted.as_ref().unwrap_or(&original)) {
+                Some((kept, cut)) => {
+                    let changed = cut || kept != original;
+                    *output = Some(kept);
+                    changed.then_some(SealedOriginal::Dynamic(original))
+                }
+                None => {
+                    *output_omitted = Some(true);
+                    None
+                }
+            }
+        }
+        TurnItemBody::FileChange {
+            patch,
+            patch_omitted,
+            ..
+        } if patch.as_ref().is_some_and(|p| !p.is_empty()) => {
+            let original = patch.take().expect("checked above");
+            let redacted = (!values.is_empty()).then(|| {
+                crate::store::scrub_unified_patch_with(&original, |text| values.redact(text))
+            });
+            match seal_patch(redacted.as_deref().unwrap_or(&original)) {
+                Some((kept, ruleset_changed)) => {
+                    let changed = ruleset_changed || kept != original;
+                    *patch = Some(kept);
+                    changed.then_some(SealedOriginal::FileChangePatch(original))
+                }
+                None => {
+                    *patch_omitted = Some(true);
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+}

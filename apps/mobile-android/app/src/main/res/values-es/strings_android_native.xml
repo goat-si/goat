@@ -25,6 +25,14 @@
     <string name="artifacts_version_a11y">Versión %1$d</string>
     <string name="artifacts_version_of">v%1$d de %2$d</string>
     <string name="artifacts_version_detail">Versión %1$d · %2$s · %3$s</string>
+    <string name="artifacts_change_create">Creado</string>
+    <string name="artifacts_change_patch">Editado</string>
+    <string name="artifacts_change_replace">Reemplazado</string>
+    <string name="artifacts_change_restore">Restaurado</string>
+    <string name="artifacts_change_update">Actualizado</string>
+    <string name="artifacts_change_rename">Renombrado</string>
+    <string name="artifacts_change_other">Modificado</string>
+    <string name="artifacts_machine_fallback">tu computadora</string>
     <string name="artifacts_pin_version_a11y">Fijar esta versión</string>
     <string name="artifacts_unpin_version_a11y">Desfijar esta versión</string>
     <string name="artifacts_version_offline_unavailable">Esta versión nunca se abrió en este teléfono. Conéctate a %1$s para leerla.</string>

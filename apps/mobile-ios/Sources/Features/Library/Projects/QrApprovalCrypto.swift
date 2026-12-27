@@ -62,7 +62,7 @@ public final class KeychainQrApprovalSigningKeyProvider: QrApprovalSigningKeyPro
             throw QrApprovalServerError(
                 status: 500,
                 code: "keychain_write_failed",
-                message: "Could not persist biometric approval signing key to Keychain (OSStatus \(status))."
+                message: GoatL10n.sourceText("Could not persist biometric approval signing key to Keychain (OSStatus \(status)).")
             )
         }
         lock.withLock { cachedSeed = seed }

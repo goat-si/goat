@@ -48,7 +48,7 @@ final class S13aRemoteBrowserFloatTests: XCTestCase {
         XCTAssertEqual(model.cards[0].cursor, point)
         XCTAssertEqual(model.cards[0].errorMessage, "Oops")
         XCTAssertEqual(model.cards[0].machine, "Desk")
-        XCTAssertNil(model.cards[1].cursor)
+        XCTAssertEqual(model.cards.map(\.tabId), ["a"], "the person's own tab gets no card (P0-4)")
         input.unavailable = ["a": .privacyCurtain]
         model.update(input)
         XCTAssertNil(model.cards[0].frame)
@@ -98,7 +98,7 @@ final class S13aRemoteBrowserFloatSnapshotTests: XCTestCase {
         input.machine = "Mac"
         model.update(input)
         for (name, palette, scheme) in [("light", GoatColorPalette.light, ColorScheme.light), ("dark", .dark, .dark)] {
-            let view = RemoteBrowserThreadFloat(model: model, onOpen: { _ in }, onRelease: { _ in }, onClose: { _ in })
+            let view = RemoteBrowserThreadFloat(model: model, onOpen: { _ in }, onRelease: { _ in }, onHide: { _ in })
                 .environment(\.goatPalette, palette)
                 .environment(\.colorScheme, scheme)
                 .environment(\.remoteBrowserHeadlessRender, true)

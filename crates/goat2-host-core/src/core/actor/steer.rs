@@ -79,11 +79,12 @@ impl Actor {
         // never delivered a second time by itself.
         self.host.note_run_inputs(std::slice::from_ref(q));
         // An answer from before the steer is stored before it.
-        self.release_held_reply(&turn_id);
-        self.write_durable(vec![LogEvent::InputSteering(InputSteering {
+        self.release_held_reply(&turn_id).await;
+        self.write_durable_async(vec![LogEvent::InputSteering(InputSteering {
             input_id: q.input_id.clone(),
             run_id: run_id.clone(),
-        })])?;
+        })])
+        .await?;
         let store = &self.host.inner.store;
         let parent = card.as_ref().and_then(|c| c.side_chat_of.clone());
         let cwd = card
@@ -171,7 +172,7 @@ impl Actor {
                     }));
                 }
                 // Persisted before the input is acknowledged as steered.
-                self.write_durable(accepted_events)?;
+                self.write_durable_async(accepted_events).await?;
                 if let Phase::Running(run) = &mut self.phase
                     && run.run_id == run_id
                 {
@@ -212,13 +213,14 @@ impl Actor {
                         starts_run: None,
                     }));
                 }
-                self.write_durable(events)?;
+                self.write_durable_async(events).await?;
                 Ok(None)
             }
             SteerResult::RefusedUnowned { reason } => {
                 crate::bot::inputs_dropped(&self.host, &run_id, one);
                 // Fails closed: the input leaves the queue and is never retried.
-                self.append(vec![delivered(DeliveryOutcome::Refused)]);
+                self.append_async(vec![delivered(DeliveryOutcome::Refused)])
+                    .await;
                 Err(Refusal::new(Reason::SteerRefused, reason))
             }
             SteerResult::Unknown { .. } => {
@@ -233,7 +235,7 @@ impl Actor {
                         "Not sure a message reached the agent. Resend or drop it?".to_owned(),
                     )));
                 }
-                self.append(events);
+                self.append_async(events).await;
                 Ok(None)
             }
         }
@@ -355,7 +357,7 @@ impl Actor {
             .collect();
         let events = self.close_signins(&stale, "the engine that asked has stopped");
         if !events.is_empty() {
-            self.append(events);
+            self.append_async(events).await;
         }
         // System inputs still queued, or held behind a resend request (a continuation run cut
         // off between run.started and the engine's answer): a continuation among them must
@@ -521,6 +523,7 @@ impl Actor {
     pub(super) async fn on_session_request(
         &mut self,
         key: String,
+        named_item: Option<goat2_contracts::ItemId>,
         kind: RequestKind,
         summary: String,
         item: Option<Box<goat2_contracts::TurnItem>>,
@@ -532,6 +535,7 @@ impl Actor {
             return;
         }
         let request_id = RequestId::new(new_id("req"));
+        let cardless = item.is_none() && named_item.is_none();
         // The synthetic item id marks the request as a runless engine request across a restart.
         let item_id =
             goat2_contracts::ItemId::new(format!("{SESSION_REQUEST_ITEM_PREFIX}{request_id}"));
@@ -584,7 +588,7 @@ impl Actor {
             Vec::new()
         };
         events.push(LogEvent::RequestOpened(opened));
-        let recorded = self.append(events);
+        let recorded = self.append_async(events).await;
         if recorded.is_none() {
             // Nobody can see or answer an unrecorded request: decline it now so the engine does
             // not wait forever. The engine's error text can name the key: not logged.
@@ -600,6 +604,9 @@ impl Actor {
                 }
             }
             return;
+        }
+        if cardless {
+            self.cardless_session_requests.insert(request_id.clone());
         }
         self.session_requests.push((key, request_id));
     }

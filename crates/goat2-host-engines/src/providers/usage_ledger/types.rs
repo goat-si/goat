@@ -495,6 +495,11 @@ pub struct UsageLedgerConfig {
     pub max_bytes_per_file_per_scan: u64,
     /// Maximum directory recursion depth under each log root (default: 16).
     pub max_dir_depth: usize,
+    /// Raw event retention window in days for SQLite-backed ledgers (default: `Some(90)`).
+    /// Eligible raw events older than this window (plus safety margin) are collapsed into durable
+    /// `rollup_frozen_buckets` and pruned from `events` and `rollup_resolved_keys`. Set to `None`
+    /// to retain all raw events indefinitely (e.g. for historical raw-event parity tests).
+    pub raw_event_retention_days: Option<u32>,
 }
 
 impl UsageLedgerConfig {
@@ -504,6 +509,8 @@ impl UsageLedgerConfig {
     pub const DEFAULT_MAX_BYTES_PER_FILE_PER_SCAN: u64 = 32 * 1024 * 1024;
     /// Default maximum recursion depth when discovering logs.
     pub const DEFAULT_MAX_DIR_DEPTH: usize = 16;
+    /// Default raw event retention window (90 days, matching `UsageWindow::Quarter90d`).
+    pub const DEFAULT_RAW_EVENT_RETENTION_DAYS: u32 = 90;
 
     /// Build a standard configuration from `home_dir` and optional `data_dir`.
     pub fn new(home_dir: impl Into<PathBuf>, data_dir: Option<PathBuf>) -> Self {
@@ -543,6 +550,7 @@ impl UsageLedgerConfig {
             max_line_bytes: Self::DEFAULT_MAX_LINE_BYTES,
             max_bytes_per_file_per_scan: Self::DEFAULT_MAX_BYTES_PER_FILE_PER_SCAN,
             max_dir_depth: Self::DEFAULT_MAX_DIR_DEPTH,
+            raw_event_retention_days: Some(Self::DEFAULT_RAW_EVENT_RETENTION_DAYS),
         }
     }
 
@@ -760,7 +768,20 @@ impl UsageLedgerConfig {
             .unwrap_or_else(|| self.home_dir.join(".pi").join("agent").join("sessions"))
     }
 
-    /// Effective directory scanned for OMO session history.
+    /// Every directory scanned for OMO session history: [Self::effective_omo_dir], then ~/.omo/sessions, where
+    /// older versions kept it. Once when both are the same folder.
+    pub fn effective_omo_dirs(&self) -> Vec<PathBuf> {
+        let real = |dir: &PathBuf| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        let current = self.effective_omo_dir();
+        let older = self.home_dir.join(".omo").join("sessions");
+        if real(&current) == real(&older) {
+            vec![current]
+        } else {
+            vec![current, older]
+        }
+    }
+
+    /// The directory OMO keeps its session history in now.
     pub fn effective_omo_dir(&self) -> PathBuf {
         self.omo_sessions_dir
             .clone()
@@ -861,6 +882,7 @@ impl UsageLedgerConfig {
             .and_then(|dir| path(&dir))
             .unwrap_or_else(|| home.join(".omo").join("agent"));
             let session_dir = get("OMO_CODING_AGENT_SESSION_DIR")
+                .or_else(|| get("SENPI_CODING_AGENT_SESSION_DIR"))
                 .or_else(|| omo_settings_session_dir(&agent_dir));
             self.omo_sessions_dir = Some(
                 session_dir

@@ -30,11 +30,53 @@ enum GoatBotRefusal {
     }
 }
 
+/// The phone's own error sentences. They stay English in the error, because send failures are sorted by their words, and are
+/// translated where they are shown.
+enum GoatBotClientSentence {
+    private static let known: [GoatL10nSourceText] = [
+        "Attached images exceed the 80 MB per-message limit.",
+        "Bot name cannot be empty.",
+        "Bot session state unavailable. Reconnecting now.",
+        "Changing GOAT Bot home requires a Pool-enabled host or GOAT on desktop.",
+        "Chat title must be between 1 and 200 characters.",
+        "Choose a check-in on the computer.",
+        "Could not load current bot profile before updating appearance.",
+        "Enter an answer before submitting.",
+        "Image generator returned no image.",
+        "Message text cannot be empty.",
+        "Pair this phone with the bot's computer to edit it.",
+        "Primary bot session thread cannot be closed.",
+        "Reply message cannot be empty.",
+        "Settings write permission is required on this device.",
+        "The bot's main session thread cannot be closed.",
+        "The check-in belongs to a different thread.",
+        "This bot has no conversation yet.",
+        "This computer does not support changing GOAT Bot home.",
+        "This thread runs on another computer than the board.",
+        "Unsupported avatar image format.",
+    ]
+
+    /// Nil for an error with other words, such as the computer's own.
+    static func text(for error: any Error, locale: Locale = GoatL10n.activeLocale) -> String? {
+        guard case GoatCoreError.rpcFailure(let message) = error else { return nil }
+        if message == BotL10n.botUnavailable(Locale(identifier: "en")) { return BotL10n.botUnavailable(locale) }
+        if message.hasPrefix("Permission required to ") {
+            // English names the action.
+            return GoatSupportedLocale.resolve(from: locale) == .en ? message : BotL10n.notPermitted(locale)
+        }
+        return known.first { $0.template == message }.map { GoatL10n.sourceText($0, locale: locale) }
+    }
+}
+
 extension GoatBotFullViewModel {
     /// The app went to the background or came back. Its connections were closed meanwhile, so the chat reads its page again. The rows,
     /// the draft, the reader's place and a chat that was asked for stay as they are.
     func noteScene(isBackground: Bool, isActive: Bool) {
-        if isBackground { wasInBackground = true }
+        if isBackground {
+            wasInBackground = true
+            // The return reads the chat again, so nothing has to be tried until then.
+            recovery.cancelWait()
+        }
         guard isActive, wasInBackground else { return }
         wasInBackground = false
         // The screen is covered by another one. It catches up when it returns.

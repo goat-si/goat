@@ -104,6 +104,44 @@ pub struct RemoteOriginBinding {
     pub completion_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal_origin: bool,
+    /// The launching machine vouched for the run that launched this
+    /// ([crate::peer::MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inside_origin: bool,
+}
+
+impl RemoteOriginBinding {
+    /// Whether `key` is this launch's own message and the launching machine vouched for it.
+    pub fn vouches_for_launch(&self, key: &str) -> bool {
+        let (peer, launcher) = (&self.origin_peer_node_id, &self.origin_thread_id);
+        self.inside_origin
+            && (key == format!("remote:{}:launch", self.thread_id)
+                || key.starts_with(&format!("remote:{peer}:{launcher}:launch:")))
+    }
+}
+
+/// Later messages that a thread's launcher vouched for, by thread and input key, newest last. Kept in
+/// memory only: after a restart such a message keeps the per-app computer use card.
+#[derive(Debug, Default)]
+pub struct VouchedSends(std::collections::VecDeque<(ThreadId, String)>);
+
+impl VouchedSends {
+    const MAX: usize = 4096;
+
+    pub fn has(&self, thread: &ThreadId, key: &str) -> bool {
+        self.0.iter().any(|(to, sent)| to == thread && sent == key)
+    }
+
+    /// The vouch of the message with `key`, or none: an earlier one never stays on it.
+    pub fn set(&mut self, thread: &ThreadId, key: &str, vouched: bool) {
+        self.0.retain(|(to, sent)| to != thread || sent != key);
+        if vouched {
+            if self.0.len() >= Self::MAX {
+                self.0.pop_front();
+            }
+            self.0.push_back((thread.clone(), key.to_owned()));
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads
 
+import si.goat.mobile.core.rpc.LiveRequestWire.putAnswer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -323,44 +324,40 @@ internal class LiveInboxAndThreadsActions(
         val option = meta?.options?.firstOrNull { (id, label) -> id.equals(text, ignoreCase = true) || label.equals(text, ignoreCase = true) }?.first
         if (meta?.source == "decision" && option != null) return answerInboxDecision(ref, option)
         return answer(ref, InboxAction.ANSWER, InboxKind.QUESTION, text) { way ->
-            resolve(way) {
-                put("text", text)
-                meta?.firstQuestionId?.let { put("answers", JSONObject().put(it, text)) }
+            val asked = askedQuestions(ref, way) ?: meta?.questions.orEmpty().map { question ->
+                UserInputQuestion(question.id, "", question.text, question.options.map { UserInputOption(it.label, it.value) }, question.multiSelect)
             }
+            val answer = when {
+                meta?.source == "decision" -> RequestAnswer.Words(text)
+                asked.isEmpty() -> inWords(ref, way, mapOf(way.route.requestId to InboxQuestionAnswer.Single(text)))
+                else -> PendingUserInput(way.route.requestId, asked).answeredInWords(text)
+            }
+            resolve(way) { putAnswer(answer) }
         }
     }
 
     override suspend fun answerInboxQuestions(
         ref: InboxRequestRef,
         answers: Map<String, InboxQuestionAnswer>,
-    ): CoreActionResult {
-        val answersObj = JSONObject()
-        val flatText = buildList {
-            for ((qid, ans) in answers) {
-                when (ans) {
-                    is InboxQuestionAnswer.Single -> {
-                        answersObj.put(qid, ans.value)
-                        add(ans.value)
-                    }
-                    is InboxQuestionAnswer.Multiple -> {
-                        answersObj.put(qid, JSONArray(ans.values))
-                        add(ans.values.joinToString(", "))
-                    }
-                }
-            }
-        }.joinToString("\n")
-        return answer(ref, InboxAction.ANSWER, InboxKind.QUESTION, answers) { way ->
-            resolve(way) {
-                put("text", flatText)
-                put("answers", answersObj)
-            }
-        }
+    ): CoreActionResult = answer(ref, InboxAction.ANSWER, InboxKind.QUESTION, answers) { way ->
+        resolve(way) { putAnswer(if (askedQuestions(ref, way)?.isEmpty() == true) inWords(ref, way, answers) else RequestAnswer.ByQuestion(answers)) }
     }
+
+    /** For a request without questions. Only one that is known to be no decision takes "answers" too. */
+    private fun inWords(ref: InboxRequestRef, way: Way, answers: Map<String, InboxQuestionAnswer>): RequestAnswer {
+        val summary = RequestAnswer.toSummary(way.route.requestId, answers)
+        val card = cards.cards.value[ref.itemId]
+        return if ((card?.request?.facts?.kind ?: card?.listing?.row?.facts?.kind) == InboxKind.QUESTION) summary else RequestAnswer.Words(summary.text)
+    }
+
+    /** The questions of the request that is read from its thread, or null when it is not here. */
+    private fun askedQuestions(ref: InboxRequestRef, way: Way): List<UserInputQuestion>? =
+        cards.cards.value[ref.itemId]?.request?.takeIf { it.requestId == way.route.requestId }?.askedQuestions()
 
     override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult = when (optionId) {
         "resend" -> answer(ref, InboxAction.RESEND, InboxKind.RESEND)
         "dropped" -> answer(ref, InboxAction.DROP, InboxKind.RESEND)
-        else -> answer(ref, InboxAction.DECIDE, InboxKind.DECISION, optionId) { way -> resolve(way) { put("optionId", optionId) } }
+        else -> answer(ref, InboxAction.DECIDE, InboxKind.DECISION, optionId) { way -> resolve(way) { putAnswer(RequestAnswer.Option(optionId)) } }
     }
 
     override suspend fun openInboxHandoff(ref: InboxRequestRef): CoreValueResult<InboxHandoffHuman> {

@@ -153,7 +153,16 @@ impl Fake {
         args: &[&str],
         timeout: Duration,
     ) -> Result<Output, RunError> {
-        assert!(timeout <= Duration::from_secs(10));
+        let max_timeout = if program == "systemctl" && args.contains(&"stop") {
+            Duration::from_secs(105)
+        } else {
+            Duration::from_secs(10)
+        };
+        assert!(
+            timeout <= max_timeout,
+            "{program} {} timeout {timeout:?} exceeded {max_timeout:?}",
+            args.join(" ")
+        );
         self.calls
             .lock()
             .unwrap()
@@ -539,24 +548,48 @@ struct UpdateFake {
     version: &'static str,
     replacement_pid: u32,
     stop_calls: Mutex<Vec<u32>>,
+    stop_unit_calls: Mutex<usize>,
     absence_error: Mutex<Option<String>>,
     host_override: Mutex<Option<Value>>,
     manager_pid_override: Mutex<Option<u32>>,
+    active_state_override: Mutex<Option<&'static str>>,
+    deactivating_after_stop: Mutex<usize>,
+    deactivating_polls: Mutex<usize>,
     starts: Mutex<Vec<(u32, &'static str)>>,
     current_version: Mutex<Option<&'static str>>,
     fail_first_start: Mutex<bool>,
+    leave_activating_on_start_failure: Mutex<bool>,
     foreign_on_failure: Mutex<bool>,
     fail_first_reload: Mutex<bool>,
     stop_failure: Mutex<Option<&'static str>>,
     stopping_response: Mutex<Result<bool, String>>,
     exit_on_poll: Mutex<bool>,
     fail_manager_stop: Mutex<bool>,
+    verification_timeout: Mutex<Duration>,
 }
 impl ManagerRunner for UpdateFake {
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output, RunError> {
-        if args.contains(&"stop") && *self.fail_manager_stop.lock().unwrap() {
-            *self.fail_manager_stop.lock().unwrap() = false;
-            return Err(RunError::Timeout);
+        if args.contains(&"stop") {
+            *self.stop_unit_calls.lock().unwrap() += 1;
+            if *self.fail_manager_stop.lock().unwrap() {
+                *self.fail_manager_stop.lock().unwrap() = false;
+                *self.pid.lock().unwrap() = 0;
+                *self.active_state_override.lock().unwrap() = None;
+                return Err(RunError::Timeout);
+            }
+            if let Some(failure) = self.stop_failure.lock().unwrap().take() {
+                if failure != "still-running" {
+                    *self.pid.lock().unwrap() = 0;
+                    *self.active_state_override.lock().unwrap() = None;
+                }
+                return Err(RunError::Failed("scripted lost response".into()));
+            }
+            *self.active_state_override.lock().unwrap() = None;
+            let pending = *self.deactivating_after_stop.lock().unwrap();
+            *self.deactivating_polls.lock().unwrap() = pending;
+            if pending == 0 {
+                *self.pid.lock().unwrap() = 0;
+            }
         }
         if args.contains(&"daemon-reload") && *self.fail_first_reload.lock().unwrap() {
             *self.fail_first_reload.lock().unwrap() = false;
@@ -565,12 +598,16 @@ impl ManagerRunner for UpdateFake {
         if args.contains(&"start") {
             if *self.fail_first_start.lock().unwrap() {
                 *self.fail_first_start.lock().unwrap() = false;
+                if *self.leave_activating_on_start_failure.lock().unwrap() {
+                    *self.active_state_override.lock().unwrap() = Some("activating");
+                }
                 if *self.foreign_on_failure.lock().unwrap() {
                     *self.host_override.lock().unwrap() =
                         Some(json!({"running":true,"owner":"app","pid":99}));
                 }
                 return Err(RunError::Failed("scripted start failure".into()));
             }
+            *self.active_state_override.lock().unwrap() = None;
             let mut starts = self.starts.lock().unwrap();
             if starts.is_empty() {
                 *self.pid.lock().unwrap() = self.replacement_pid;
@@ -588,11 +625,22 @@ impl ManagerRunner for UpdateFake {
                 .lock()
                 .unwrap()
                 .unwrap_or(*self.pid.lock().unwrap());
+            let mut deactivating = self.deactivating_polls.lock().unwrap();
+            let state = if *deactivating > 0 {
+                *deactivating -= 1;
+                if *deactivating == 0 {
+                    *self.pid.lock().unwrap() = 0;
+                }
+                "deactivating"
+            } else if let Some(over) = *self.active_state_override.lock().unwrap() {
+                over
+            } else if pid == 0 {
+                "inactive"
+            } else {
+                "active"
+            };
             return Ok(Output {
-                stdout: format!(
-                    "ActiveState={}\nMainPID={pid}\n",
-                    if pid == 0 { "inactive" } else { "active" }
-                ),
+                stdout: format!("ActiveState={state}\nMainPID={pid}\n"),
             });
         }
         Ok(result)
@@ -641,7 +689,7 @@ impl ManagerRunner for UpdateFake {
         }
     }
     fn verification_timeout(&self) -> Duration {
-        Duration::from_millis(5)
+        *self.verification_timeout.lock().unwrap()
     }
 }
 fn update_fixture(
@@ -674,18 +722,24 @@ fn update_fixture(
             version,
             replacement_pid,
             stop_calls: Mutex::new(Vec::new()),
+            stop_unit_calls: Mutex::new(0),
             absence_error: Mutex::new(None),
             host_override: Mutex::new(None),
             manager_pid_override: Mutex::new(None),
+            active_state_override: Mutex::new(None),
+            deactivating_after_stop: Mutex::new(0),
+            deactivating_polls: Mutex::new(0),
             starts: Mutex::new(Vec::new()),
             current_version: Mutex::new(None),
             fail_first_start: Mutex::new(false),
+            leave_activating_on_start_failure: Mutex::new(false),
             foreign_on_failure: Mutex::new(false),
             fail_first_reload: Mutex::new(false),
             stop_failure: Mutex::new(None),
             stopping_response: Mutex::new(Ok(false)),
             exit_on_poll: Mutex::new(false),
             fail_manager_stop: Mutex::new(false),
+            verification_timeout: Mutex::new(Duration::from_millis(5)),
         },
         prefix,
         new,
@@ -736,11 +790,21 @@ fn lost_stop_response_is_reinspected() {
     for failure in ["stopped", "still-running"] {
         let f = fixture();
         let dir = f.path().join("data");
-        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
         *r.stop_failure.lock().unwrap() = Some(failure);
+        if failure == "stopped" {
+            *r.starts.lock().unwrap() = vec![(43, "old")];
+        }
         let result = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test");
         if failure == "stopped" {
-            assert!(result.is_ok(), "{result:?}");
+            // Stop errored on the manager call, reinspection confirmed the unit is inactive,
+            // and rollback cleanly restored and restarted the old service.
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("scripted lost response") && error.contains("rolled back to old"),
+                "{error}"
+            );
+            assert_eq!(*r.pid.lock().unwrap(), 43);
         } else {
             assert!(
                 result
@@ -756,7 +820,7 @@ fn uncertain_stop_waits_for_exit_or_reports_recovery() {
     for scenario in ["stopping", "no-response", "identity-mismatch"] {
         let f = fixture();
         let dir = f.path().join("data");
-        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+        let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
         *r.stop_failure.lock().unwrap() = Some("still-running");
         *r.stopping_response.lock().unwrap() = match scenario {
             "stopping" => Ok(true),
@@ -764,9 +828,18 @@ fn uncertain_stop_waits_for_exit_or_reports_recovery() {
             _ => Err("identity mismatch".into()),
         };
         *r.exit_on_poll.lock().unwrap() = scenario == "stopping";
+        if scenario == "stopping" {
+            *r.verification_timeout.lock().unwrap() = Duration::from_secs(2);
+            *r.starts.lock().unwrap() = vec![(43, "old")];
+        }
         let result = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test");
         if scenario == "stopping" {
-            assert!(result.is_ok(), "{result:?}");
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("scripted lost response") && error.contains("rolled back to old"),
+                "{error}"
+            );
+            assert_eq!(*r.pid.lock().unwrap(), 43);
         } else {
             let error = result.unwrap_err();
             assert!(error.contains("service state uncertain"), "{error}");
@@ -815,7 +888,8 @@ fn update_verifies_host_and_version_and_replaces_unit() {
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     let report = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
     assert_eq!(report["mainPid"], 42);
-    assert_eq!(*r.stop_calls.lock().unwrap(), vec![41]);
+    assert!(r.stop_calls.lock().unwrap().is_empty());
+    assert_eq!(*r.stop_unit_calls.lock().unwrap(), 1);
     assert!(
         std::fs::read_to_string(ctx(&r.base, f.path(), &dir).unit_path)
             .unwrap()
@@ -843,13 +917,10 @@ fn update_failure_restores_and_verifies_old_service() {
         );
         assert_eq!(std::fs::read(path).unwrap(), old_body);
         assert_eq!(*r.pid.lock().unwrap(), 43);
+        assert!(r.stop_calls.lock().unwrap().is_empty());
         assert_eq!(
-            *r.stop_calls.lock().unwrap(),
-            if failure == "version" {
-                vec![41, 42]
-            } else {
-                vec![41]
-            }
+            *r.stop_unit_calls.lock().unwrap(),
+            if failure == "version" { 2 } else { 1 }
         );
     }
 }
@@ -867,7 +938,8 @@ fn update_rollback_refuses_foreign_host_and_reports_recovery() {
             && error.contains("printf '%s'")
             && error.contains("daemon-reload")
     );
-    assert_eq!(*r.stop_calls.lock().unwrap(), vec![41]);
+    assert!(r.stop_calls.lock().unwrap().is_empty());
+    assert_eq!(*r.stop_unit_calls.lock().unwrap(), 1);
 }
 #[test]
 fn update_starts_an_installed_stopped_service() {
@@ -2583,24 +2655,26 @@ fn issue4765_a_property_missing_on_a_manager_that_has_it_is_refused() {
     }
 }
 
-/// #4765: after the host is asked to stop, systemd's RestartSec=5 timer runs; the manager job is
-/// stopped after at most 3 manager calls, well inside it even at 200 ms per call.
+/// #4765 + P0-1: the systemd unit itself is stopped first via `systemctl --user stop` (never
+/// via direct `stop_host`), so systemd's `RestartSec=5` timer never arms during an update.
 #[test]
 fn issue4765_update_stops_the_manager_job_within_three_calls_of_the_host_stop() {
     let f = fixture();
     let dir = f.path().join("data");
     let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
-    *u.base.latency.lock().unwrap() = Duration::from_millis(200);
+    *u.base.latency.lock().unwrap() = Duration::from_millis(50);
     update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
     let calls = u.base.calls.lock().unwrap();
-    let stop = calls.iter().position(|c| c == "STOP_HOST").unwrap();
-    let manager_stop = calls
-        .iter()
-        .position(|c| c.starts_with("systemctl --user stop "))
-        .unwrap();
-    let between = &calls[stop + 1..manager_stop];
-    assert!(between.len() <= 3, "{between:?}");
-    assert!(between.len() as u32 * 200 < 5_000);
+    assert!(
+        !calls.iter().any(|c| c == "STOP_HOST"),
+        "direct host stop must not precede systemctl --user stop: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("systemctl --user stop ")),
+        "systemctl --user stop must be called: {calls:?}"
+    );
 }
 
 /// #4765: an activation planned against one version refuses, before stopping anything, a service
@@ -2637,4 +2711,87 @@ fn issue4765_update_planned_against_another_version_changes_nothing() {
         Some("old"),
     )
     .unwrap();
+}
+
+/// P0-1 regression: updating a running systemd-managed service must stop it via
+/// `systemctl --user stop` BEFORE swapping the unit (never via `stop_host()` first, which
+/// lets systemd's `RestartSec=5` respawn the old PID and trip `require_idle`).
+#[test]
+fn p0_1_update_calls_systemctl_stop_first_without_stop_host_respawn_race() {
+    let f = fixture();
+    let dir = f.path().join("data");
+    let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+    let report = update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
+    assert_eq!(report["mainPid"], 42);
+    assert!(
+        u.stop_calls.lock().unwrap().is_empty(),
+        "must not stop the host directly via HTTP stop_host before systemctl --user stop"
+    );
+    let calls = u.base.calls.lock().unwrap();
+    let stop_idx = calls
+        .iter()
+        .position(|c| c.starts_with("systemctl --user stop "))
+        .expect("systemctl --user stop must be called");
+    let reload_idx = calls
+        .iter()
+        .position(|c| c == "systemctl --user daemon-reload")
+        .expect("daemon-reload must be called");
+    assert!(
+        stop_idx < reload_idx,
+        "systemctl --user stop must precede daemon-reload/swap: {calls:?}"
+    );
+}
+
+#[test]
+fn p0_1_update_waits_for_deactivating_unit_and_rotates_oversized_service_log() {
+    let f = fixture();
+    let dir = f.path().join("data");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("service.log");
+    // Seed an oversized service.log (> 2 MiB) so update rotates it while stopped.
+    let line = "2026-12-26 INFO goat2-host steady log line for rotation verification\n";
+    let mut big = String::with_capacity(2_300_000);
+    while big.len() <= super::super::SERVICE_LOG_MAX_BYTES as usize + 1024 {
+        big.push_str(line);
+    }
+    big.push_str("FINAL-LOG-MARKER\n");
+    std::fs::write(&log, &big).unwrap();
+
+    let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
+    *u.verification_timeout.lock().unwrap() = Duration::from_secs(2);
+    *u.deactivating_after_stop.lock().unwrap() = 2;
+    let report = update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
+    assert_eq!(report["mainPid"], 42);
+
+    let rotated = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        rotated.len() as u64 <= super::super::SERVICE_LOG_KEEP_BYTES,
+        "service.log should be bounded after update: {} bytes",
+        rotated.len()
+    );
+    assert!(rotated.ends_with("FINAL-LOG-MARKER\n"));
+}
+
+#[test]
+fn p0_1_rollback_stops_activating_auto_restart_unit_and_restores_old_service() {
+    let f = fixture();
+    let dir = f.path().join("data");
+    let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
+    let path = ctx(&r.base, f.path(), &dir).unit_path;
+    let old_body = std::fs::read(&path).unwrap();
+    // Simulate a failed new start that left systemd in `activating` (RestartSec=5 auto-restart).
+    *r.fail_first_start.lock().unwrap() = true;
+    *r.leave_activating_on_start_failure.lock().unwrap() = true;
+    *r.starts.lock().unwrap() = vec![(43, "old")];
+
+    let error = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap_err();
+    assert!(
+        error.contains("scripted start failure") && error.contains("rolled back to old"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), old_body);
+    assert_eq!(*r.pid.lock().unwrap(), 43);
+    // Forward stop + rollback stop of the `activating` unit = 2 manager stops, 0 direct host stops.
+    assert_eq!(*r.stop_unit_calls.lock().unwrap(), 2);
+    assert!(r.stop_calls.lock().unwrap().is_empty());
 }

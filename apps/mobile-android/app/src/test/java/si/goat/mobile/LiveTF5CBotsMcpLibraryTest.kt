@@ -661,7 +661,7 @@ class LiveTF5CBotsMcpLibraryTest {
         val askParams = JSONObject(askRpc.paramsJson)
         assertEquals("req-ask-1", askParams.getString("requestId"))
         assertEquals("answered", askParams.getString("outcome"))
-        assertEquals("Production", askParams.getString("text"))
+        assertFalse("The host would tell the agent the answer twice", askParams.has("text"))
         assertEquals("Production", askParams.getJSONObject("answers").getString("q-env"))
     }
 

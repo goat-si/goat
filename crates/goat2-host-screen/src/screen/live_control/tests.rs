@@ -96,6 +96,7 @@ impl BrowserLiveFramePort for ControlFakePort {
             _ => TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::CaptureTimeout,
                 receipt: None,
+                diagnostic: None,
             }),
         }
     }
@@ -619,6 +620,7 @@ impl BrowserLiveFramePort for NavFakePort {
                     return TabSend::Answered(ScreenTabOutcome::Refused {
                         reason: ScreenTabRefusalReason::TabLimit,
                         receipt: None,
+                        diagnostic: None,
                     });
                 }
                 *self.has_tab.lock().unwrap() = true;
@@ -650,6 +652,7 @@ impl BrowserLiveFramePort for NavFakePort {
                     return TabSend::Answered(ScreenTabOutcome::Refused {
                         reason: ScreenTabRefusalReason::UnsupportedOp,
                         receipt: None,
+                        diagnostic: None,
                     });
                 }
                 TabSend::Answered(ScreenTabOutcome::Ok {
@@ -671,6 +674,7 @@ impl BrowserLiveFramePort for NavFakePort {
                     return TabSend::Answered(ScreenTabOutcome::Refused {
                         reason,
                         receipt: None,
+                        diagnostic: None,
                     });
                 }
                 TabSend::Answered(ScreenTabOutcome::Ok {
@@ -704,6 +708,7 @@ impl BrowserLiveFramePort for NavFakePort {
             _ => TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::CaptureTimeout,
                 receipt: None,
+                diagnostic: None,
             }),
         }
     }

@@ -197,6 +197,20 @@ describe("motion.css compositor & reduced-motion invariants", () => {
     const { selector } = enclosingRule(css, css.indexOf("--goat-tree-loading-state: paused;"));
     expect(selector).toBe('html[data-motion-rest="true"] file-tree-container');
   });
+
+  it("pauses the 4 previously ungated infinite CSS animations at rest and disables [data-spin] under reduced motion", () => {
+    const liveVoicePanelCss = readFileSync(resolve(webSrc, "voice/liveVoicePanel.css"), "utf8");
+    expect(liveVoicePanelCss).toContain('html[data-motion-rest="true"] .goat2-live-streaming-dot');
+    expect(liveVoicePanelCss).toContain('html[data-motion-rest="true"] .goat2-live-utterance-waiting > i');
+    expect(liveVoicePanelCss).toContain('html[data-motion-rest="true"] .goat2-live-act-state[data-spin] > svg');
+
+    const contextUsageCss = readFileSync(resolve(webSrc, "threads/contextUsage.css"), "utf8");
+    expect(contextUsageCss).toContain('html[data-motion-rest="true"] [data-context-busy]');
+    expect(contextUsageCss).toContain('html[data-reduced-motion="true"] [data-context-busy]');
+
+    const appCss = readFileSync(resolve(webSrc, "app.css"), "utf8");
+    expect(appCss).toContain('html[data-reduced-motion="true"] [data-spin]');
+  });
 });
 
 describe("microMotion.css view, hover card and placeholder invariants", () => {

@@ -24,8 +24,6 @@ import {
 } from "../remoteOpen.ts";
 import {
   createMainComposerHandle,
-  formatQuotedMarkdownBlock,
-  formatQuotedReplyInsert,
   ThreadComposerHandleProvider,
   useComposerHandleContext,
 } from "../composerHandleContext.ts";
@@ -171,10 +169,12 @@ describe("Wave 3-3 desktop openInEditor & availableEditors wiring", () => {
 describe("Wave 3-3 quote-reply, composerReply, and ComposerHandleContext", () => {
   it("bridges publishMainComposer into ComposerHandleContext for Add-to-chat and Reply-to-Response", () => {
     const inserted: string[] = [];
+    const quoted: unknown[] = [];
     const withdraw = publishMainComposer("t-quote", {
       blocked: null,
       send: async () => true,
       insert: (text) => inserted.push(text),
+      quote: (quote) => quoted.push(quote) > 0,
     });
 
     const envId = EnvironmentId.make("goat2-local");
@@ -200,13 +200,9 @@ describe("Wave 3-3 quote-reply, composerReply, and ComposerHandleContext", () =>
       expect(handleRefValue!.current!.insertTextAtEnd("@src/App.tsx ")).toBe(true);
       expect(inserted[0]).toBe("@src/App.tsx ");
 
-      expect(
-        handleRefValue!.current!.replyToResponse({
-          citation: { text: "Line one\nLine two" },
-        }),
-      ).toBe(true);
-      expect(inserted[1]).toBe("> Line one\n> Line two\n\n");
-      expect(formatQuotedMarkdownBlock("Single line")).toBe("> Single line\n\n");
+      expect(handleRefValue!.current!.replyToResponse({ excerpt: "Line one", messageId: "m-1" })).toBe(true);
+      expect(quoted).toEqual([{ excerpt: "Line one", messageId: "m-1" }]);
+      expect(inserted).toHaveLength(1);
     } finally {
       act(() => {
         withdraw();
@@ -430,19 +426,9 @@ describe("Wave 3-3 quote-reply, composerReply, and ComposerHandleContext", () =>
     }
     expect(latestAvailable).toBe(false);
 
-    // Quote insertion into non-empty draft starts on a new paragraph line
-    expect(formatQuotedReplyInsert("hello", "")).toBe("> hello\n\n");
-    expect(formatQuotedReplyInsert("hello", "Existing draft")).toBe("\n\n> hello\n\n");
-    expect(formatQuotedReplyInsert("hello", "Existing draft\n")).toBe("\n> hello\n\n");
-    expect(formatQuotedReplyInsert("hello", "Existing draft\n\n")).toBe("> hello\n\n");
-
-    const draftInserts: string[] = [];
-    const handle = createMainComposerHandle(
-      { blocked: null, send: async () => true, insert: (t) => draftInserts.push(t) },
-      { readDraft: () => "Please check" },
-    );
-    expect(handle.replyToResponse({ text: "Quoted text" })).toBe(true);
-    expect(draftInserts[0]).toBe("\n\n> Quoted text\n\n");
+    // A composer that takes no quotes (its text answers a question) refuses the reply.
+    const handle = createMainComposerHandle({ blocked: null, send: async () => true, insert: () => {}, quote: () => false });
+    expect(handle.replyToResponse({ excerpt: "Quoted text" })).toBe(false);
   });
 
   it("enforces workspace containment and capture-phase drag interception in V1FilesSurface", async () => {

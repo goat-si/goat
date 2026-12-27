@@ -6,14 +6,17 @@ import Foundation
 
 public struct WatchIncomingReply: @unchecked Sendable {
     public var payload: [String: Any]
+    /// Transport provenance set exclusively by iOS `WatchConnectivitySessionDriver` / `WatchApprovalReplyMailbox`.
+    public var transport: WatchReplyTransport
 
     public var replyID: String? {
         guard let raw = payload["replyId"] as? String, !raw.isEmpty else { return nil }
         return raw
     }
 
-    public init(payload: [String: Any]) {
+    public init(payload: [String: Any], transport: WatchReplyTransport = .interactiveMessage) {
         self.payload = payload
+        self.transport = transport
     }
 }
 

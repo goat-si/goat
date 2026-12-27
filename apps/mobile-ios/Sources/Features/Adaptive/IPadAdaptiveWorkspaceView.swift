@@ -376,8 +376,12 @@ public struct IPadAdaptiveWorkspaceView<
     }
 
     private var sidebarTitle: String {
-        state.isSettingsOpen ? "Settings" : state.selectedTab.title
+        state.isSettingsOpen
+            ? GoatL10n.string(.settingsTitle, locale: effectiveLocale)
+            : state.selectedTab.localizedTitle(locale: effectiveLocale)
     }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     /// Compose follows the RN `onNewTask` gate: compact sidebar, Threads selected, Settings closed
     /// (`WorkspaceNativeTabs.ios.tsx:401-404`, `workspace-tabs-state.ts:333`).
@@ -419,7 +423,7 @@ public struct IPadAdaptiveWorkspaceView<
                 if showsBack {
                     AdaptiveFloatingHeaderButton(
                         systemName: "chevron.left",
-                        accessibilityLabel: "Back"
+                        accessibilityLabel: GoatL10n.string(.actionBack, locale: effectiveLocale)
                     ) {
                         state.back()
                     }
@@ -446,9 +450,7 @@ public struct IPadAdaptiveWorkspaceView<
                         if layout.usesSplitView && canOpenNewWindow {
                             AdaptiveFloatingHeaderButton(
                                 systemName: "rectangle.badge.plus",
-                                accessibilityLabel: GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                                    ? "새 창에서 열기"
-                                    : "Open in new window"
+                                accessibilityLabel: GoatL10n.sourceText("Open in new window", locale: effectiveLocale)
                             ) {
                                 openInNewWindow()
                             }
@@ -456,7 +458,9 @@ public struct IPadAdaptiveWorkspaceView<
                         if layout.inspectorSupported {
                             AdaptiveFloatingHeaderButton(
                                 systemName: "sidebar.right",
-                                accessibilityLabel: layout.inspectorVisible ? "Hide inspector" : "Show inspector"
+                                accessibilityLabel: layout.inspectorVisible
+                                    ? GoatL10n.sourceText("Hide inspector", locale: effectiveLocale)
+                                    : GoatL10n.sourceText("Show inspector", locale: effectiveLocale)
                             ) {
                                 state.toggleInspector()
                             }
@@ -528,6 +532,7 @@ private enum AdaptiveEmptyDetailMetrics {
 
 private struct AdaptiveAccountAvatarButton: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
 
     let initials: String
     let action: () -> Void
@@ -556,17 +561,22 @@ private struct AdaptiveAccountAvatarButton: View {
         }
         .buttonStyle(.plain)
         // AccountAvatarButton, AccountMenuPopover.tsx:36.
-        .accessibilityLabel("Account menu")
+        .accessibilityLabel(GoatL10n.string(
+            forKey: "adaptive_account_menu", defaultValue: "Account menu",
+            locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        ))
     }
 }
 
 private struct AdaptiveEmptyDestinationDetail: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .largeTitle) private var symbolSize: CGFloat = AdaptiveEmptyDetailMetrics.symbolSize
     let content: AdaptiveEmptyDetailContent
     let onNewThread: () -> Void
 
     var body: some View {
+        let newThread = GoatL10n.string(.actionNewThread, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         VStack(spacing: AdaptiveEmptyDetailMetrics.stackSpacing) {
             Image(systemName: content.symbol)
                 .font(.largeTitle)
@@ -584,7 +594,7 @@ private struct AdaptiveEmptyDestinationDetail: View {
                 .multilineTextAlignment(.center)
             if content.showsNewThread {
                 Button(action: onNewThread) {
-                    Text("New thread")
+                    Text(newThread)
                         .font(GoatTokens.Typography.rowTitle)
                         .foregroundStyle(palette.primaryForeground.color)
                         .padding(.horizontal, 20)
@@ -593,7 +603,7 @@ private struct AdaptiveEmptyDestinationDetail: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 8)
-                .accessibilityLabel("New thread")
+                .accessibilityLabel(newThread)
             }
         }
         .frame(maxWidth: AdaptiveEmptyDetailMetrics.textMaxWidth)

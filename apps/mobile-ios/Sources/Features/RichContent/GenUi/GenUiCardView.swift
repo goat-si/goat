@@ -189,12 +189,7 @@ struct GenUiCardView<Fallback: View>: View {
     }
 
     private func copyToPasteboard(_ value: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = value
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #endif
+        GoatSecurePasteboard.copy(value, sensitivity: .auto())
         haptics?.selectionTick()
     }
 }

@@ -107,7 +107,10 @@ pub fn chunk_markdown_doc(path: &str, kind: MemoryFileKind, content: &str) -> Ve
         })
         .or_else(|| episodic_date_from_path(path).and_then(extract_iso_date_prefix));
 
-    let body_offset = fm.body_start_offset.min(normalized.len());
+    let mut body_offset = fm.body_start_offset.min(normalized.len());
+    while body_offset > 0 && !normalized.is_char_boundary(body_offset) {
+        body_offset -= 1;
+    }
     let body_slice = &normalized[body_offset..];
     if body_slice.is_empty() {
         return Vec::new();
@@ -382,13 +385,11 @@ fn extract_bullet_bracket_date(line: &str) -> Option<String> {
         .unwrap_or(trimmed)
         .trim_start();
     let after_open = after_bullet.strip_prefix('[')?;
-    if after_open.len() < 11 || !after_open.is_char_boundary(11) {
+    let date = after_open.get(..10)?;
+    if after_open.as_bytes().get(10) != Some(&b']') {
         return None;
     }
-    if &after_open[10..11] != "]" {
-        return None;
-    }
-    extract_iso_date_prefix(&after_open[..10])
+    extract_iso_date_prefix(date)
 }
 
 fn update_max_date(slot: &mut Option<String>, candidate: String) {
@@ -402,10 +403,7 @@ fn extract_iso_date_prefix(raw: &str) -> Option<String> {
     let trimmed = raw
         .trim()
         .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';'));
-    if trimmed.len() < 10 || !trimmed.is_char_boundary(10) {
-        return None;
-    }
-    let prefix = &trimmed[..10];
+    let prefix = trimmed.get(..10)?;
     if is_valid_iso_date(prefix) {
         Some(prefix.to_owned())
     } else {
@@ -778,5 +776,140 @@ updated: 2026-12-02T00:00:00Z
         let tail0 = tail_n_chars(&chunks[0].body, CHUNK_OVERLAP_CHARS);
         assert_eq!(tail0.chars().count(), CHUNK_OVERLAP_CHARS);
         assert!(chunks[1].body.starts_with(tail0));
+    }
+
+    #[test]
+    fn issue_7394_bracket_tags_in_hangul_and_cjk_never_panic() {
+        // All 7 lines from GitHub issue #7394's repro table.
+        let cases: &[(&str, Option<&str>)] = &[
+            ("- [2026-12-26] 회의 기록", Some("2026-12-26")),
+            ("- [메모] 오늘 회의", None),
+            ("[메모] 오늘 회의", None),
+            ("- [회의] 내일 일정", None),
+            ("- [全体] 会議の記録", None),
+            ("- [memo] 오늘 회의", None),
+            ("- [todo] buy milk today", None),
+        ];
+
+        for &(line, expected_date) in cases {
+            let chunks = chunk_markdown_doc("concepts/notes.md", MemoryFileKind::Concept, line);
+            assert_eq!(chunks.len(), 1, "expected 1 chunk for line `{line}`");
+            assert_eq!(
+                chunks[0].observed_at.as_deref(),
+                expected_date,
+                "unexpected observed_at for line `{line}`"
+            );
+            assert_eq!(chunks[0].body, line);
+        }
+    }
+
+    #[test]
+    fn issue_7394_memory_store_search_succeeds_with_korean_bracket_tag_file() {
+        use crate::{EditRequest, MemoryStore, SearchRequest};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = MemoryStore::open(dir.path(), "test-device").expect("open store");
+        store
+            .write_file(EditRequest {
+                path: "concepts/deploy.md".to_owned(),
+                content: "# Deploy\n- nightly deploy runs at 3am\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "test".to_owned(),
+                source: None,
+            })
+            .expect("write deploy.md");
+        store
+            .write_file(EditRequest {
+                path: "concepts/notes.md".to_owned(),
+                content: "# Notes\n- [메모] 오늘 회의\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "test".to_owned(),
+                source: None,
+            })
+            .expect("write notes.md");
+
+        let found = store
+            .search(SearchRequest {
+                query: "nightly deploy".to_owned(),
+                scope: None,
+                project_key: None,
+                thread_id: None,
+                limit: Some(10),
+                time_budget_ms: None,
+                byte_budget: None,
+            })
+            .expect("search must succeed with Korean bracket tags in another file");
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].path, "concepts/deploy.md");
+
+        let found_v2 = store
+            .search_v2(
+                crate::search::HybridSearchV2Request {
+                    query: "nightly deploy".to_owned(),
+                    limit: Some(10),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("search_v2 must succeed with Korean bracket tags in another file");
+        assert_eq!(found_v2.hits.len(), 1);
+        assert_eq!(found_v2.hits[0].path, "concepts/deploy.md");
+    }
+
+    #[test]
+    fn multibyte_cjk_emoji_and_combining_fuzz_never_panics_in_chunker() {
+        let prefixes = ["", "- ", "* ", "+ ", "   - ", "  [", "["];
+        let tags = [
+            "가",
+            "메모",
+            "회의록",
+            "전체회의",
+            "全体",
+            "日本語テスト",
+            "🚀",
+            "🚀🎉",
+            "🚀🎉🔥",
+            "a🚀b한글",
+            "e\u{0301}메모",
+            "2026-12-한",
+            "2026-12-26",
+            "2026-12-26🚀",
+        ];
+        let tails = [
+            "",
+            " ",
+            " 오",
+            " 오늘",
+            " 오늘 회의",
+            " 🚀 테스트",
+            "a",
+            "ab",
+        ];
+
+        let mut doc = String::from("---\ntitle: \"한글 🚀 제목\"\n---\n\n## 요약 🚀\n");
+        for prefix in prefixes {
+            for tag in tags {
+                for tail in tails {
+                    let bracketed = if prefix.ends_with('[') {
+                        format!("{prefix}{tag}]{tail}")
+                    } else {
+                        format!("{prefix}[{tag}]{tail}")
+                    };
+                    doc.push_str(&bracketed);
+                    doc.push('\n');
+                }
+            }
+        }
+        doc.push_str("\n## 이전 기록\n<!-- observed:한글🚀 superseded:2026-12-26 -->\n- [메모] 🇰🇷 가족 모임\n");
+
+        let chunks = chunk_markdown_doc("concepts/fuzz-utf8.md", MemoryFileKind::Concept, &doc);
+        assert!(!chunks.is_empty());
+        for chunk in &chunks {
+            assert!(chunk.body.chars().count() <= MAX_CHUNK_CHARS);
+        }
     }
 }

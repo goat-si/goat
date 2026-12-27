@@ -12,6 +12,7 @@ import type { PrActionScope } from "./forgePrActionsPort";
 import type { usePrActions } from "./usePrActions";
 import { deriveChecksState, mergeRequiredContexts } from "./pullRequestPresentation";
 import { pullRequestIsHeld } from "./pullRequestHold";
+import { unlessChanged, type KeepText } from "../ui-state/keptText";
 
 type State = ReturnType<typeof usePrActions>;
 export function PrChangeBase({ detail, state, port, canWrite, github, scope, onRefresh }: { detail: PullRequestDetail; state: State; port: ForgePort; canWrite: boolean; github: boolean; scope: PrActionScope | null; onRefresh: () => void }) {
@@ -130,9 +131,14 @@ export function PrDeleteConfirmation({ open, setOpen, detail, state, port }: { o
   const t = useWebT();
   return <AlertDialog open={open} onOpenChange={setOpen}><AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{t("pullRequestPanel.deleteQuestion", { branch: detail.summary.headBranch })}</AlertDialogTitle><AlertDialogDescription>{t("pullRequestPanel.deleteExplanation")}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" disabled={state.pending} onClick={() => setOpen(false)}>{t("settings.archived.cancel")}</Button><Button variant="destructive" disabled={state.pending || !actionPolicy(detail, state, port).action("delete-branch") || state.permissions?.capabilities.deleteBranch !== true} onClick={() => { void state.perform("action", { action: "delete-branch" }).then((ok) => { if (ok) setOpen(false); }); }}>{t("branchDelete.deleteBranch")}</Button></AlertDialogFooter></AlertDialogPopup></AlertDialog>;
 }
-export function PrDescriptionEditor({ body, canEdit, state, draft, setDraft }: { body: string | undefined; canEdit: boolean; state: State; draft: string | null; setDraft: (value: string | null) => void }) {
+/** The description being written, and the one it started from. */
+export type PrDescriptionDraft = { readonly text: string; readonly base: string };
+export function PrDescriptionEditor({ body, canEdit, state, draft: kept, setDraft }: { body: string | undefined; canEdit: boolean; state: State; draft: PrDescriptionDraft | undefined; setDraft: KeepText<PrDescriptionDraft> }) {
   const t = useWebT();
-  if (draft === null && (!canEdit || body === undefined)) return null;
-  if (draft === null) return <Button size="xs" variant="ghost" aria-label={t("pullRequestPanel.editDescription")} disabled={state.pending} onClick={() => setDraft(body ?? "")}>{t("common.memoryFileEdit")}</Button>;
-  return <div className="space-y-2"><textarea aria-label={t("forge.prDescription")} className="min-h-32 w-full rounded-sm border border-border bg-background p-2 text-xs" value={draft} disabled={state.pending} onChange={(event) => setDraft(event.target.value)} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={state.pending} onClick={() => setDraft(null)}>{t("settings.archived.cancel")}</Button><Button size="xs" variant="outline" aria-label={t("pullRequestPanel.saveDescription")} disabled={state.pending || !canEdit} onClick={() => { if (draft === body) setDraft(null); else void state.perform("update", { body: draft }).then((ok) => { if (ok) setDraft(null); }); }}>{state.pending ? t("pullRequestPanel.working") : t("common.memoryEditorSave")}</Button></div></div>;
+  // Already the description (a save that ended while another pull request was open): nothing is left to write.
+  const draft = kept && kept.text === body && kept.base !== body ? undefined : kept;
+  if (!draft && (!canEdit || body === undefined)) return null;
+  if (!draft) return <Button size="xs" variant="ghost" aria-label={t("pullRequestPanel.editDescription")} disabled={state.pending} onClick={() => setDraft({ text: body ?? "", base: body ?? "" })}>{t("common.memoryFileEdit")}</Button>;
+  const changed = !state.pending && body !== undefined && draft.base !== body;
+  return <div className="space-y-2"><textarea aria-label={t("forge.prDescription")} className="min-h-32 w-full rounded-sm border border-border bg-background p-2 text-xs" value={draft.text} disabled={state.pending} onChange={(event) => setDraft({ ...draft, text: event.target.value })} />{changed ? <p role="status" className="text-xs text-muted-foreground">{t("common.keptTextChanged")}</p> : null}<div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={state.pending} onClick={() => setDraft(undefined)}>{t(changed ? "common.keptTextUseNew" : "settings.archived.cancel")}</Button><Button size="xs" variant="outline" aria-label={changed ? undefined : t("pullRequestPanel.saveDescription")} disabled={state.pending || !canEdit} onClick={() => { if (draft.text === body) setDraft(undefined); else void state.perform("update", { body: draft.text }).then((ok) => { if (ok) setDraft(unlessChanged(draft)); }); }}>{state.pending ? t("pullRequestPanel.working") : t(changed ? "common.keptTextReplace" : "common.memoryEditorSave")}</Button></div></div>;
 }

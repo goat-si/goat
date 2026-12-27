@@ -178,7 +178,7 @@ public final class NewTaskFlowStore {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(pullRequestLinks).write(to: url, options: .atomic)
         } catch {
-            setDraftNotice("The pull request could not be saved with this draft: \(error.localizedDescription)", draftId: draftId)
+            setDraftNotice(GoatL10n.sourceText("The pull request could not be saved with this draft: \(error.localizedDescription)"), draftId: draftId)
         }
     }
 
@@ -390,8 +390,8 @@ public final class NewTaskFlowStore {
         if let environmentId, let fleet = (client as? any GoatCoreNewTaskFleetClient)?.fleetTarget(environmentId: environmentId) {
             guard !needsCheckout else {
                 alert = NewTaskFlowAlert(
-                    title: "\(fleet.machineLabel) stays on its branch",
-                    message: "Start in a new worktree from this branch, or switch branches on \(fleet.machineLabel) first."
+                    title: GoatL10n.sourceText("\(fleet.machineLabel) stays on its branch"),
+                    message: GoatL10n.sourceText("Start in a new worktree from this branch, or switch branches on \(fleet.machineLabel) first.")
                 )
                 return false
             }
@@ -494,7 +494,7 @@ public final class NewTaskFlowStore {
             }
             // What was left out of the share, by the share sheet or the import, and what could not be read now.
             var notices = share.warnings
-            if !staged.unreadable.isEmpty { notices.append("Could not attach \(staged.unreadable.joined(separator: ", ")).") }
+            if !staged.unreadable.isEmpty { notices.append(GoatL10n.sourceText("Could not attach \(staged.unreadable.joined(separator: ", ")).")) }
             if !notices.isEmpty { self.setDraftNotice(notices.joined(separator: "\n"), draftId: draftId) }
             // The share is done when the draft was discarded meanwhile, or when its own copies are on disk.
             let record = self.store.record(draftId)

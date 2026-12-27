@@ -39,7 +39,7 @@ public struct PullRequestsListContentView: View {
             .padding(.bottom, 10)
 
             if !viewModel.listErrors.isEmpty && !entries.isEmpty {
-                PullRequestListErrorsBannerView(messages: viewModel.listErrors)
+                PullRequestListErrorsBannerView(messages: viewModel.listErrors.map { PullRequestErrorText.known($0) })
             }
 
             if viewModel.loadState == .loading && !viewModel.hasLoadedOnce {

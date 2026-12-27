@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { webT } from "../i18n/index.ts";
 import { newId } from "../host/client.ts";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { keptStoreOf } from "../ui-state/keptText.ts";
 import { raise } from "../lib/raise.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
@@ -60,7 +62,8 @@ async function commentOnPullRequest(
 }
 
 export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey: string) {
-  const store = discussionStore(port);
+  const client = useOptionalHostClient();
+  const store = discussionStore(port, client ? keptStoreOf(client) : undefined);
   const snapshot = useSyncExternalStore(store.subscribe, () => store.get(scopeKey), () => store.get(scopeKey));
   const update = (change: (current: typeof snapshot) => typeof snapshot) => store.update(scopeKey, change);
   const fail = (method: string, error: unknown) => {

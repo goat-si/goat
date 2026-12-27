@@ -130,10 +130,10 @@ export class FakeArtifacts {
   }
 
   /** ART-UX (scene "artifacts-fleet"): how another machine answers through the connected host: after delayMs, or with
-   * remote_unreachable as goat2-host answers for a machine it cannot reach (ui_panel.rs). */
-  private readonly answers = new Map<string, { readonly delayMs: number; readonly unreachable: boolean }>();
-  setMachineAnswer(nodeId: string, answer: { readonly delayMs?: number; readonly unreachable?: boolean }) {
-    this.answers.set(nodeId, { delayMs: answer.delayMs ?? 0, unreachable: answer.unreachable === true });
+   * remote_unreachable as goat2-host answers for a machine it cannot reach (ui_panel.rs), or as one too old for the library. */
+  private readonly answers = new Map<string, { readonly delayMs: number; readonly unreachable: boolean; readonly outdated: boolean }>();
+  setMachineAnswer(nodeId: string, answer: { readonly delayMs?: number; readonly unreachable?: boolean; readonly outdated?: boolean }) {
+    this.answers.set(nodeId, { delayMs: answer.delayMs ?? 0, unreachable: answer.unreachable === true, outdated: answer.outdated === true });
   }
 
   /** One of the artifact command frames; null when the frame is not one of them. */
@@ -145,6 +145,11 @@ export class FakeArtifacts {
       setTimeout(() => {
         if (behaviour.unreachable) {
           resolve({ ok: false, code: "unavailable", reason: "remote_unreachable", message: label + " is offline or unreachable" });
+          return;
+        }
+        // As goat2-host answers for a peer without artifact_library/1: its artifacts can only be listed.
+        if (behaviour.outdated && (frame.type === "artifact_query" || frame.type === "artifact_facets")) {
+          resolve({ ok: false, code: "unavailable", reason: "remote_outdated", message: label + " runs an older GOAT" });
           return;
         }
         void Promise.resolve(this.commandNow(frame, shellOrigin)).then((answer) => resolve(answer ?? { ok: false, code: "unavailable", reason: "not_available", message: "Not an artifact command." }));
@@ -489,7 +494,7 @@ function libraryText(kind: string, title: string, n: number): string {
   return kind === "html" ? "<!doctype html><html><head><title>" + title + "</title></head><body><h1>" + title + "</h1><p>" + body + "</p></body></html>" : "# " + title + "\n\n" + body + "\n";
 }
 
-export function seedDemoArtifactLibrary(store: FakeArtifacts, nowMs: number) {
+export function seedDemoArtifactLibrary(store: FakeArtifacts, nowMs: number, size = DEMO_LIBRARY_SIZE) {
   const projects = ["api-server", "web-dashboard", "goat", "opencodex"];
   const add = (machine: MachineRef | null, n: number, createdAtMs: number) => {
     const [purpose, kinds, titles] = LIBRARY_WORDS[(n * 7 + (n >> 3)) % LIBRARY_WORDS.length] ?? ["other", ["markdown"], ["Notes"]];
@@ -497,6 +502,15 @@ export function seedDemoArtifactLibrary(store: FakeArtifacts, nowMs: number) {
     const title = (titles[(n >> 2) % titles.length] ?? "Notes") + " " + String(n + 1);
     store.seed({ machine, title, kind, purpose, projectId: projects[(n * n) % projects.length] ?? "goat", texts: [libraryText(kind, title, n)], createdAtMs });
   };
-  for (let n = 0; n < DEMO_LIBRARY_SIZE; n += 1) add(null, n, nowMs - (n + 1) * 11 * 60_000);
+  for (let n = 0; n < size; n += 1) add(null, n, nowMs - (n + 1) * 11 * 60_000);
   for (let n = 0; n < 5; n += 1) add({ nodeId: "studio-node", name: "Mac Studio" }, n * 9 + 200_000, nowMs - (n + 1) * 47 * 60_000);
+}
+
+/** Scene "artifacts-partial" (e2e/artifacts-library.spec.ts): a small library with three machines that do not answer and
+ * one too old for the library, which every read of the page then says. */
+export function seedDemoArtifactPartial(store: FakeArtifacts, nowMs: number) {
+  seedDemoArtifactLibrary(store, nowMs, 240);
+  store.seed({ machine: { nodeId: "fleet-a", name: "Atlas" }, title: "Atlas report", kind: "markdown", projectId: "goat", createdAtMs: nowMs - 3_600_000, texts: ["# Atlas report\n"] });
+  store.setMachineAnswer("fleet-a", { outdated: true });
+  for (const nodeId of ["fleet-e", "fleet-f", "fleet-g"]) store.setMachineAnswer(nodeId, { delayMs: 400, unreachable: true });
 }

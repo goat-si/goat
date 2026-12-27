@@ -1073,6 +1073,14 @@ pub struct ActionResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "OpenedSurfacesStatus")]
     pub opened_surfaces_status: Option<OpenedSurfacesStatus>,
+    /// The main window a `click` in a utility panel (Fonts, Find, an
+    /// inspector) may have changed. Such a panel acts on the app's main window
+    /// by design; absent when the click could only reach its own window. It
+    /// names where to look, not that anything changed there. The click already
+    /// ran, so a client that cannot parse this field must not repeat it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub acts_on_window_id: Option<u32>,
     /// The point a pointer action (click, double_click, right_click,
     /// move_cursor, scroll, drag) aimed at, in `coordinate_space`, as its
     /// producer reports it; for drag, the end point. It says where the input
@@ -1087,6 +1095,28 @@ pub struct ActionResult {
     /// snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hit: Option<ActionHit>,
+    /// The attached sheet or file panel a `click` or `press_key` was aimed at.
+    /// Reported for every effect, including `unverifiable`. It says where the
+    /// input was aimed, not that the sheet is still open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub attached_sheet: Option<ActionAttachedSheet>,
+}
+
+/// A sheet attached to a parent window. On macOS the sheet can belong to
+/// another process than its parent, as file panels often do.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Record)]
+#[serde(deny_unknown_fields)]
+pub struct ActionAttachedSheet {
+    /// The process that owns the sheet window.
+    #[schemars(schema_with = "opened_pid_schema")]
+    pub pid: u32,
+    #[schemars(schema_with = "opened_window_id_schema")]
+    pub window_id: u64,
+    /// The app window the sheet is attached to. For a sheet on top of a file
+    /// panel that is itself attached, this is still the app's own window.
+    #[schemars(schema_with = "opened_window_id_schema")]
+    pub parent_window_id: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Record)]
@@ -1177,6 +1207,8 @@ pub enum ActionResultValidationError {
     OpenedSurfacesForbidden,
     OpenedSurfacesContradictEffect,
     OpenedSurfaceInvalid,
+    ActsOnWindowInvalid,
+    AttachedSheetInvalid,
 }
 
 impl std::fmt::Display for ActionResultValidationError {
@@ -1202,7 +1234,13 @@ impl std::fmt::Display for ActionResultValidationError {
                 "absent, unavailable, or not checked status cannot have a list"
             }
             Self::OpenedSurfacesContradictEffect => "opened surfaces contradict the action effect",
+            Self::ActsOnWindowInvalid => {
+                "acts_on_window_id must be a real window id on an action that ran"
+            }
             Self::OpenedSurfaceInvalid => "opened surface has invalid identity, target, or bounds",
+            Self::AttachedSheetInvalid => {
+                "attached sheet needs a pid, a window id, and a different parent window id"
+            }
         })
     }
 }
@@ -1271,6 +1309,20 @@ impl ActionResult {
             .is_some_and(|point| !point.x.is_finite() || !point.y.is_finite())
         {
             return Err(ActionResultValidationError::PointNotFinite);
+        }
+        if self
+            .acts_on_window_id
+            .is_some_and(|id| id == 0 || self.effect == ActionEffect::Refused)
+        {
+            return Err(ActionResultValidationError::ActsOnWindowInvalid);
+        }
+        if self.attached_sheet.as_ref().is_some_and(|sheet| {
+            sheet.pid == 0
+                || sheet.window_id == 0
+                || sheet.parent_window_id == 0
+                || sheet.window_id == sheet.parent_window_id
+        }) {
+            return Err(ActionResultValidationError::AttachedSheetInvalid);
         }
         if self.focus_restoration.as_ref().is_some_and(|focus| {
             focus.status != ActionFocusRestorationStatus::Abandoned && focus.reason.is_some()
@@ -1416,8 +1468,10 @@ mod tests {
             menu_items: None,
             opened_surfaces: None,
             opened_surfaces_status: None,
+            acts_on_window_id: None,
             point: None,
             hit: None,
+            attached_sheet: None,
             fast_path: None,
             committed: None,
         }
@@ -1686,6 +1740,8 @@ mod tests {
         assert_eq!(
             properties.keys().map(String::as_str).collect::<Vec<_>>(),
             [
+                "acts_on_window_id",
+                "attached_sheet",
                 "committed",
                 "delivery",
                 "effect",
@@ -1867,6 +1923,114 @@ mod tests {
             }
         });
         assert!(serde_json::from_value::<ActionResult>(escalation_extension).is_err());
+    }
+
+    #[test]
+    fn acts_on_window_id_is_additive_and_only_for_an_action_that_ran() {
+        let plain = json!({"effect": "unverifiable", "route": "accessibility"});
+        let without = serde_json::from_value::<ActionResult>(plain.clone()).unwrap();
+        without.validate_invariants().unwrap();
+        assert_eq!(serde_json::to_value(without).unwrap(), plain);
+
+        let mut carrying = plain.clone();
+        carrying["acts_on_window_id"] = json!(71);
+        let with = serde_json::from_value::<ActionResult>(carrying.clone()).unwrap();
+        with.validate_invariants().unwrap();
+        assert_eq!(serde_json::to_value(with).unwrap(), carrying);
+
+        let mut zero = plain.clone();
+        zero["acts_on_window_id"] = json!(0);
+        let refused = json!({
+            "effect": "refused", "route": "accessibility", "acts_on_window_id": 71
+        });
+        for bad in [zero, refused] {
+            let parsed = serde_json::from_value::<ActionResult>(bad).unwrap();
+            assert_eq!(
+                parsed.validate_invariants(),
+                Err(ActionResultValidationError::ActsOnWindowInvalid)
+            );
+        }
+
+        // A client built with `deny_unknown_fields` before this field rejects
+        // only the replies that carry it, so it must take the contract and the
+        // driver together.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ClientBefore {
+            #[allow(dead_code)]
+            effect: ActionEffect,
+            #[allow(dead_code)]
+            route: ActionRoute,
+        }
+        assert!(serde_json::from_value::<ClientBefore>(plain).is_ok());
+        assert!(serde_json::from_value::<ClientBefore>(carrying).is_err());
+    }
+
+    #[test]
+    fn attached_sheet_is_optional_closed_and_round_trips_for_every_effect() {
+        let sheet = json!({"pid": 912, "window_id": 90, "parent_window_id": 71});
+        for extra in [
+            json!({"effect": "confirmed", "evidence": [{"kind": "window_change"}]}),
+            json!({"effect": "unverifiable"}),
+            json!({"effect": "suspected_noop"}),
+        ] {
+            let mut value = extra;
+            value["route"] = json!("accessibility");
+            // A reply without the field stays valid and does not grow one.
+            let without = serde_json::from_value::<ActionResult>(value.clone()).unwrap();
+            without.validate_invariants().unwrap();
+            assert_eq!(serde_json::to_value(without).unwrap(), value);
+
+            value["attached_sheet"] = sheet.clone();
+            let with = serde_json::from_value::<ActionResult>(value.clone())
+                .expect("attached_sheet is an additive optional field");
+            with.validate_invariants().unwrap();
+            assert_eq!(serde_json::to_value(with).unwrap(), value);
+        }
+
+        for bad in [
+            json!({"pid": 912, "window_id": 90}),
+            json!({"pid": 912, "window_id": 90, "parent_window_id": 71, "title": "Open"}),
+            json!({"pid": -1, "window_id": 90, "parent_window_id": 71}),
+        ] {
+            let value = json!({
+                "effect": "unverifiable", "route": "accessibility", "attached_sheet": bad
+            });
+            assert!(serde_json::from_value::<ActionResult>(value).is_err());
+        }
+        // Ids are real: zero, or a sheet that is its own parent, is refused.
+        for bad in [
+            json!({"pid": 0, "window_id": 90, "parent_window_id": 71}),
+            json!({"pid": 912, "window_id": 0, "parent_window_id": 71}),
+            json!({"pid": 912, "window_id": 90, "parent_window_id": 0}),
+            json!({"pid": 912, "window_id": 90, "parent_window_id": 90}),
+        ] {
+            let value = json!({
+                "effect": "unverifiable", "route": "accessibility", "attached_sheet": bad
+            });
+            let parsed = serde_json::from_value::<ActionResult>(value).unwrap();
+            assert!(parsed.validate_invariants().is_err());
+        }
+    }
+
+    #[test]
+    fn a_strict_client_built_before_attached_sheet_rejects_only_replies_that_carry_it() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct StrictClientBeforeAttachedSheet {
+            #[allow(dead_code)]
+            effect: ActionEffect,
+            #[allow(dead_code)]
+            route: ActionRoute,
+        }
+        let plain = json!({"effect": "unverifiable", "route": "accessibility"});
+        assert!(serde_json::from_value::<StrictClientBeforeAttachedSheet>(plain.clone()).is_ok());
+        let mut carrying = plain;
+        carrying["attached_sheet"] = json!({"pid": 912, "window_id": 90, "parent_window_id": 71});
+        assert!(
+            serde_json::from_value::<StrictClientBeforeAttachedSheet>(carrying).is_err(),
+            "documented compatibility limit: bump the vendored contract together with the driver"
+        );
     }
 
     #[test]

@@ -184,55 +184,59 @@ public enum ThreadPrWatchParser {
     }
 
     public static func statusLabel(_ status: ThreadPrWatchStatus, locale: Locale) -> String {
-        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
         switch status {
-        case .merged: return ko ? "병합됨" : "Merged"
-        case .closed: return ko ? "닫힘" : "Closed"
-        case .stopped: return ko ? "감시 중지됨" : "GOAT stopped watching"
-        case .checksFailed: return ko ? "체크 실패" : "Checks failed"
-        case .conflict: return ko ? "충돌 발생" : "Conflict"
-        case .queueRemoved: return ko ? "병합 대기열에서 제외됨" : "Left merge queue"
-        case .rebase: return ko ? "리베이스 필요" : "Needs rebase"
-        case .approval: return ko ? "승인 대기" : "Awaiting approval"
-        case .comment: return ko ? "새 코멘트" : "New comments"
-        case .checksPassed: return ko ? "체크 통과" : "Checks passed"
-        case .noChecks: return ko ? "체크 없음" : "No checks"
-        case .other: return ko ? "업데이트" : "Update"
+        case .merged: return GoatL10n.sourceText("Merged", locale: locale)
+        case .closed: return GoatL10n.sourceText("Closed", locale: locale)
+        case .stopped: return GoatL10n.sourceText("GOAT stopped watching", locale: locale)
+        case .checksFailed: return GoatL10n.sourceText("Checks failed", locale: locale)
+        case .conflict: return GoatL10n.sourceText("Conflict", locale: locale)
+        case .queueRemoved: return GoatL10n.sourceText("Left merge queue", locale: locale)
+        case .rebase: return GoatL10n.sourceText("Needs rebase", locale: locale)
+        case .approval: return GoatL10n.sourceText("Awaiting approval", locale: locale)
+        case .comment: return GoatL10n.sourceText("New comments", locale: locale)
+        case .checksPassed: return GoatL10n.sourceText("Checks passed", locale: locale)
+        case .noChecks: return GoatL10n.sourceText("No checks", locale: locale)
+        case .other: return GoatL10n.sourceText("Update", locale: locale)
         }
     }
 
     public static func eventLabel(_ event: ThreadPrWatchEvent, locale: Locale) -> String {
-        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
         let count = event.count ?? 0
         switch event.kind {
         case .checksPassed:
             guard let c = event.count else { return statusLabel(.checksPassed, locale: locale) }
-            if ko { return event.required ? "필수 체크 \(c)개 모두 통과" : "체크 \(c)개 모두 통과" }
-            if event.required { return c == 1 ? "1 required check passed" : "All \(c) required checks passed" }
-            return c == 1 ? "1 check passed" : "All \(c) checks passed"
+            if event.required {
+                return c == 1 ? GoatL10n.sourceText("1 required check passed", locale: locale)
+                    : GoatL10n.sourceText("All \(c) required checks passed", locale: locale)
+            }
+            return c == 1 ? GoatL10n.sourceText("1 check passed", locale: locale)
+                : GoatL10n.sourceText("All \(c) checks passed", locale: locale)
         case .checksFailed:
             guard count > 0 else { return statusLabel(.checksFailed, locale: locale) }
-            return ko ? "체크 \(count)개 실패" : (count == 1 ? "1 check failed" : "\(count) checks failed")
+            return count == 1 ? GoatL10n.sourceText("1 check failed", locale: locale)
+                : GoatL10n.sourceText("\(count) checks failed", locale: locale)
         case .comment:
-            return ko ? "새 코멘트 \(count)개" : (count == 1 ? "1 new comment" : "\(count) new comments")
+            return count == 1 ? GoatL10n.sourceText("1 new comment", locale: locale)
+                : GoatL10n.sourceText("\(count) new comments", locale: locale)
         case .approval:
-            return ko ? "승인 대기 중인 워크플로 \(count)개" : (count == 1 ? "1 workflow run awaiting approval" : "\(count) workflow runs awaiting approval")
+            return count == 1 ? GoatL10n.sourceText("1 workflow run awaiting approval", locale: locale)
+                : GoatL10n.sourceText("\(count) workflow runs awaiting approval", locale: locale)
         case .conflict:
-            return ko ? "\(event.base ?? "") 브랜치와 충돌" : "Conflicts with \(event.base ?? "")"
+            return GoatL10n.sourceText("Conflicts with \(event.base ?? "")", locale: locale)
         case .rebase:
-            return ko ? "\(event.base ?? "") 기준 리베이스 필요" : "Needs a rebase onto \(event.base ?? "")"
+            return GoatL10n.sourceText("Needs a rebase onto \(event.base ?? "")", locale: locale)
         case .queueRemoved:
-            return ko ? "병합 대기열에서 제외됨" : "Removed from the merge queue"
+            return GoatL10n.sourceText("Removed from the merge queue", locale: locale)
         case .noChecks:
-            guard let mins = event.count else { return ko ? "보고된 체크 없음" : "No checks have reported" }
-            return ko ? "\(mins)분 동안 보고된 체크 없음" : (mins == 1 ? "No checks have reported after 1 minute" : "No checks have reported after \(mins) minutes")
+            guard let mins = event.count else { return GoatL10n.sourceText("No checks have reported", locale: locale) }
+            return mins == 1 ? GoatL10n.sourceText("No checks have reported after 1 minute", locale: locale)
+                : GoatL10n.sourceText("No checks have reported after \(mins) minutes", locale: locale)
         default:
             return event.text ?? statusLabel(.other, locale: locale)
         }
     }
 
     public static func summaryLabel(for wake: ThreadPrWatchWake, locale: Locale) -> String {
-        let ko = GoatSupportedLocale.resolve(from: locale) == .ko
         if wake.items.count == 1, let item = wake.items.first {
             let fresh = freshEvents(for: item)
             let status = (item.status == .merged || item.status == .closed || fresh.isEmpty)
@@ -249,7 +253,8 @@ public enum ThreadPrWatchParser {
             let label = statusLabel(group.status, locale: locale)
             return group.numbers.count > 4 ? "\(label) (\(group.numbers.count))" : "\(label) " + group.numbers.map { "#\($0)" }.joined(separator: ", ")
         }.joined(separator: ", ")
-        let prefix = ko ? "PR 업데이트 \(wake.items.count)건" : (wake.items.count == 1 ? "1 PR update" : "\(wake.items.count) PR updates")
+        let prefix = wake.items.count == 1 ? GoatL10n.sourceText("1 PR update", locale: locale)
+            : GoatL10n.sourceText("\(wake.items.count) PR updates", locale: locale)
         return "\(prefix) · \(groupText)"
     }
 
@@ -334,7 +339,6 @@ struct ThreadPrWatchEventRowView: View {
     @State private var isExpanded = false
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
-    private var isKo: Bool { GoatSupportedLocale.resolve(from: effectiveLocale) == .ko }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -371,7 +375,7 @@ struct ThreadPrWatchEventRowView: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, 4)
-                    .accessibilityLabel(isKo ? "PR 열기" : "Open pull request")
+                    .accessibilityLabel(GoatL10n.sourceText("Open pull request", locale: effectiveLocale))
                 }
             }
 
@@ -403,13 +407,13 @@ struct ThreadPrWatchEventRowView: View {
                     .font(.caption2.weight(.medium)).foregroundStyle(statusColor(item.status))
                     .padding(.horizontal, 6).padding(.vertical, 2).background(palette.recessedTray.color, in: Capsule())
                 if item.stoppedWatching && !terminal {
-                    Text(isKo ? "감시 중지됨" : "GOAT stopped watching").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                    Text(GoatL10n.sourceText("GOAT stopped watching", locale: effectiveLocale)).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                 }
             }
             if !fresh.isEmpty { eventList(fresh) }
             if !earlier.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(isKo ? "이전 이벤트" : "Earlier").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                    Text(GoatL10n.sourceText("Earlier", locale: effectiveLocale)).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     eventList(earlier)
                 }.opacity(0.8)
             }
@@ -432,7 +436,7 @@ struct ThreadPrWatchEventRowView: View {
                             if let urlString = detail.url {
                                 Button { openSafeURL(urlString) } label: {
                                     Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.iconMuted.color)
-                                }.buttonStyle(.plain).accessibilityLabel(isKo ? "링크 열기" : "Open link")
+                                }.buttonStyle(.plain).accessibilityLabel(GoatL10n.sourceText("Open link", locale: effectiveLocale))
                             }
                         }.padding(.leading, 10)
                     }
@@ -477,8 +481,7 @@ struct ThreadBoardWakeEventRowView: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let isKo = GoatSupportedLocale.resolve(from: effectiveLocale) == .ko
-        let title = isKo ? "보드 업데이트" : "Board update"
+        let title = GoatL10n.sourceText("Board update", locale: effectiveLocale)
         let openBoard = matchingBoardOpener
 
         VStack(alignment: .leading, spacing: 0) {
@@ -503,7 +506,7 @@ struct ThreadBoardWakeEventRowView: View {
                 .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(openBoard != nil ? (isKo ? "보드 열기" : "Open board") : title)
+            .accessibilityLabel(openBoard != nil ? GoatL10n.sourceText("Open board", locale: effectiveLocale) : title)
 
             if openBoard == nil, isExpanded {
                 VStack(alignment: .leading, spacing: 4) {

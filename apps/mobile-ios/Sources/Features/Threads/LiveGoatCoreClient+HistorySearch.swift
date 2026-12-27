@@ -426,7 +426,7 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
                         if let gen = issuedGen { engine.applyHistorySearchError(generation: gen, message: "cancelled", cancelled: true) }
                         return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: nil, sideChatIDs: [], error: CancellationError(), notAvailable: false)
                     } catch {
-                        let s = ((error as? LiveStructuredRPCError).map { "\($0.reason) \($0.message)" } ?? error.localizedDescription).lowercased()
+                        let s = ((error as? LiveStructuredRPCError).map { "\($0.reason) \($0.message)" } ?? error.englishDescription).lowercased()
                         let unavail = s.contains("not_available") || s.contains("unsupported") || s.contains("unknown_method")
                         return HostBatch(index: idx, transportEnvID: target.transportEnvID, projected: nil, sideChatIDs: [], error: error, notAvailable: unavail)
                     }

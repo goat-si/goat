@@ -37,6 +37,8 @@ mod guard_defaults_tests;
 mod guards;
 #[cfg(all(test, unix))]
 mod home_escape_tests;
+#[cfg(test)]
+mod inproc_foreground_toctou_tests;
 mod input_budget;
 pub mod ios_diagnostics;
 #[cfg(all(test, unix))]

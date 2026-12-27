@@ -1,7 +1,12 @@
 import Foundation
 
 enum SecretProvidersL10n {
-    private static func pick(_ ko: String, _ en: String) -> String { SecretVaultL10n.pick(ko, en) }
+    private static func pick(_ ko: String, _ en: GoatL10nSourceText) -> String { GoatL10n.sourceText(en, ko: ko) }
+
+    /// Korean whose particle depends on the name before it. A catalog entry cannot choose one, so the Korean stays here.
+    private static func pickWithParticle(_ ko: String, _ en: GoatL10nSourceText) -> String {
+        GoatL10n.isKoreanLocale() ? ko : GoatL10n.sourceText(en)
+    }
 
     static var title: String { pick("1Password 계정", "1Password accounts") }
     static var intro: String {
@@ -40,7 +45,7 @@ enum SecretProvidersL10n {
     }
 
     static func removeTitle(_ account: OnePasswordAccount) -> String {
-        pick("\(SecretVaultL10n.particle(account.title, "를", "을")) 제거할까요?", "Remove \(account.title)?")
+        pickWithParticle("\(SecretVaultL10n.particle(account.title, "를", "을")) 제거할까요?", "Remove \(account.title)?")
     }
     static func removeMessage(_ uses: [OnePasswordUse]) -> String {
         guard !uses.isEmpty else { return pick("1Password의 항목은 그대로 있어요.", "Your items in 1Password stay as they are.") }
@@ -63,7 +68,7 @@ enum SecretProvidersL10n {
 
     static func problem(_ problem: SecretProvidersProblem, machine: String) -> String {
         switch problem {
-        case .offline: pick("\(SecretVaultL10n.particle(machine, "가", "이")) 연결되어 있지 않아요.", "\(machine) is not connected.")
+        case .offline: pickWithParticle("\(SecretVaultL10n.particle(machine, "가", "이")) 연결되어 있지 않아요.", "\(machine) is not connected.")
         case .notSupported: pick("\(machine)의 GOAT 2를 업데이트하면 여기에서 관리할 수 있어요.", "Update GOAT 2 on \(machine) to manage its accounts here.")
         case .notAllowed: pick("이 폰은 \(machine)의 설정을 바꿀 수 없어요.", "This phone may not change the settings of \(machine).")
         case .changed: pick("다른 곳에서 계정을 바꿨어요. 새 목록을 확인하고 다시 해 주세요.", "The accounts were changed elsewhere. Check the new list and try again.")

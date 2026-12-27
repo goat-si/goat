@@ -33,7 +33,7 @@ private final class AVAudioRecorderDelegateBridge: NSObject, AVAudioRecorderDele
             return (isActive, expectedRecorder, handler)
         }
         guard active, let expected, recorder === expected, let callback else { return }
-        callback(.encodeError(sessionID: sessionID, message: error?.localizedDescription ?? "Voice recording was interrupted."))
+        callback(.encodeError(sessionID: sessionID, message: error?.localizedDescription ?? GoatL10n.sourceText("Voice recording was interrupted.")))
     }
 }
 #endif

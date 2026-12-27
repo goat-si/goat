@@ -168,6 +168,7 @@ function StartedThreadTelemetryActive({ card, showMachineLoad }: { readonly card
   const quota = resolveThreadDetailsQuota({ card, entries, feed, fleetUsage, now });
   return <ThreadDetailsTelemetryStrip
     quotaWindows={quota.windows}
+    quotaSummary={quota.summary}
     quotaAccountLabel={quota.accountLabel}
     machineNodeId={card.machine?.nodeId ?? null}
     showMachineLoad={showMachineLoad}

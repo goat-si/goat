@@ -51,6 +51,7 @@ fn input(id: &str) -> LogEvent {
         request_hash: None,
         starts_run: false,
         model_override: None,
+        quoted_message: None,
     })
 }
 

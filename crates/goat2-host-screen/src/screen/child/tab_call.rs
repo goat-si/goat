@@ -139,9 +139,10 @@ impl CellState<'_> {
             ..
         } = self;
         let input = &mut **input;
-        if method.effecting()
-            && let Some(halted_id) = *cell_halted_by
-        {
+        let effecting = method.effecting()
+            || (method == screen::tabs::TabMethod::Screenshot
+                && frame.pointer("/args/0/path").is_some());
+        if effecting && let Some(halted_id) = *cell_halted_by {
             actions.locked().note_tab(method);
             let response = not_run_response(halted_id);
             let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
@@ -293,7 +294,7 @@ impl CellState<'_> {
         };
         // Only a call that can change the tab can have landed; a read that is
         // stopped mid-wait is never counted.
-        if method.effecting() {
+        if effecting {
             landed.locked().insert(call_id);
         }
         actions.locked().note_tab(method);
@@ -360,7 +361,7 @@ impl CellState<'_> {
                 // Dropping the in-flight tab future immediately runs
                 // `TabRelay::PendingGuard` (`HostFrame::ScreenTabCancel`)
                 // and `HeadlessBrowser::PendingGuard` (`cancel`).
-                let may_have_landed = method.effecting();
+                let may_have_landed = effecting;
                 let err_obj = if may_have_landed {
                     json!({
                         "code": "computer_use_emergency_stopped",
@@ -429,7 +430,7 @@ impl CellState<'_> {
         };
         if !may_have_landed {
             landed.locked().remove(&call_id);
-        } else if method.effecting() && body.get("error").is_some() {
+        } else if effecting && body.get("error").is_some() {
             // 3-surface cell halt interlock (G-06): an effecting tab call that fails after
             // effect may have landed halts subsequent effecting calls across App, Tab, and Phone.
             // Successful committed writes and `nothingSent` refusals do not halt.

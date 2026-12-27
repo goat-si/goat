@@ -80,6 +80,8 @@ it("one card_changed among 10,000 re-renders one row", async () => {
 
   await act(async () => {
     transport.emit({ type: "card_changed", subId, card: card(42, N + 1, "Renamed") });
+    // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+    await new Promise((resolve) => setTimeout(resolve, 170));
     await frame();
   });
   expect(el.querySelectorAll("li")[42]!.textContent).toBe("Renamed");

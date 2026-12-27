@@ -87,6 +87,50 @@ public enum MermaidDiagramType: String, Sendable, Equatable, Hashable, CaseItera
         }
     }
 
+    func localizedName(locale: Locale) -> String {
+        switch self {
+        case .flowchart: return GoatL10n.sourceText("Flowchart", locale: locale)
+        case .sequence: return GoatL10n.sourceText("Sequence", locale: locale)
+        case .state: return GoatL10n.sourceTextInContext("diagram", "State", locale: locale)
+        case .classDiagram: return GoatL10n.sourceTextInContext("diagram", "Class", locale: locale)
+        case .erDiagram: return GoatL10n.sourceText("ER Diagram", locale: locale)
+        case .xyChart: return GoatL10n.sourceText("XY Chart", locale: locale)
+        case .pie: return GoatL10n.sourceText("Pie Chart", locale: locale)
+        case .gantt: return GoatL10n.sourceText("Gantt", locale: locale)
+        case .gitGraph: return GoatL10n.sourceText("Git Graph", locale: locale)
+        case .mindmap: return GoatL10n.sourceText("Mindmap", locale: locale)
+        case .timeline: return GoatL10n.sourceTextInContext("diagram", "Timeline", locale: locale)
+        case .journey: return GoatL10n.sourceText("User Journey", locale: locale)
+        case .quadrantChart: return GoatL10n.sourceText("Quadrant Chart", locale: locale)
+        case .requirement: return GoatL10n.sourceTextInContext("diagram", "Requirement", locale: locale)
+        case .c4: return GoatL10n.sourceText("C4 Diagram", locale: locale)
+        case .sankey: return GoatL10n.sourceText("Sankey", locale: locale)
+        case .block: return GoatL10n.sourceTextInContext("diagram", "Block", locale: locale)
+        case .packet: return GoatL10n.sourceTextInContext("diagram", "Packet", locale: locale)
+        case .kanban: return GoatL10n.sourceText("Kanban", locale: locale)
+        case .architecture: return GoatL10n.sourceTextInContext("diagram", "Architecture", locale: locale)
+        case .radar: return GoatL10n.sourceText("Radar Chart", locale: locale)
+        case .treemap: return GoatL10n.sourceText("Treemap", locale: locale)
+        case .info: return GoatL10n.sourceTextInContext("diagram", "Info", locale: locale)
+        case .agentflow: return GoatL10n.sourceText("Agentflow", locale: locale)
+        case .usecase: return GoatL10n.sourceText("Use Case", locale: locale)
+        case .railroad: return GoatL10n.sourceText("Railroad", locale: locale)
+        case .treeView: return GoatL10n.sourceText("Tree View", locale: locale)
+        case .venn: return GoatL10n.sourceText("Venn", locale: locale)
+        case .cynefin: return GoatL10n.sourceText("Cynefin", locale: locale)
+        case .wardley: return GoatL10n.sourceText("Wardley Map", locale: locale)
+        case .swimlane: return GoatL10n.sourceText("Swimlane", locale: locale)
+        case .ishikawa: return GoatL10n.sourceText("Ishikawa", locale: locale)
+        case .eventmodeling: return GoatL10n.sourceText("Event Modeling", locale: locale)
+        case .unknown: return GoatL10n.sourceText("Diagram", locale: locale)
+        }
+    }
+
+    /// The name inside a sentence for VoiceOver.
+    func spokenName(locale: Locale) -> String {
+        GoatSupportedLocale.resolve(from: locale) == .en ? displayName.lowercased() : localizedName(locale: locale)
+    }
+
     /// Canonical `pele 1.8.0` `DiagramType` string identifier.
     public var peleTypeName: String? {
         switch self {

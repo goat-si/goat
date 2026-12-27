@@ -117,3 +117,57 @@ fn blocked_browser_hosts_round_trip_and_bad_lists_are_refused() {
         assert!(refused.is_err(), "{bad}");
     }
 }
+
+#[test]
+fn browser_capture_redaction_defaults_to_skip_localhost_and_refuses_unknown_updates() {
+    use goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction as Mode;
+    assert_eq!(
+        HostSettings::default().browser_capture_redaction,
+        Mode::SkipLocalhost
+    );
+    let read = |settings: serde_json::Value| {
+        serde_json::from_value::<HostSettingsFile>(json!({"version": 1, "settings": settings}))
+            .unwrap()
+            .settings
+    };
+    assert_eq!(
+        read(json!({"goatBotAlerts": "off"})).browser_capture_redaction,
+        Mode::SkipLocalhost,
+        "a settings file from before the setting"
+    );
+    for (wire, mode) in [
+        ("all", Mode::All),
+        ("skip-localhost", Mode::SkipLocalhost),
+        ("off", Mode::Off),
+    ] {
+        let settings = read(json!({"browserCaptureRedaction": wire}));
+        assert_eq!(settings.browser_capture_redaction, mode);
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["browserCaptureRedaction"],
+            json!(wire)
+        );
+    }
+    let unknown = read(json!({"browserCaptureRedaction": "some-later-mode"}));
+    assert_eq!(
+        unknown.browser_capture_redaction,
+        Mode::All,
+        "screens everything"
+    );
+
+    let update = |value: serde_json::Value| {
+        serde_json::from_value::<ClientFrame>(json!({
+            "type": "update_settings", "reqId": "r1", "clientRequestId": "c1",
+            "browserCaptureRedaction": value
+        }))
+    };
+    match update(json!("off")).unwrap() {
+        ClientFrame::UpdateSettings {
+            browser_capture_redaction,
+            ..
+        } => assert_eq!(browser_capture_redaction, Some(Mode::Off)),
+        other => panic!("unexpected frame {other:?}"),
+    }
+    for bad in [json!(null), json!("none"), json!(false)] {
+        assert!(update(bad.clone()).is_err(), "{bad}");
+    }
+}

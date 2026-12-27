@@ -23,11 +23,11 @@ internal object MarkdownTableLineBreaks {
         return buildAnnotatedString {
             var cursor = 0
             for (tag in breaks) {
-                append(cell.subSequence(cursor, tag.first))
+                if (cursor < tag.first) append(cell.subSequence(cursor, tag.first))
                 append('\n')
                 cursor = tag.last + 1
             }
-            append(cell.subSequence(cursor, cell.length))
+            if (cursor < cell.length) append(cell.subSequence(cursor, cell.length))
         }
     }
 }

@@ -163,7 +163,7 @@ class Beta24SettingsConnectorsTest {
 
         live.refuse += "update_settings"
         ui.click("Off")
-        ui.await("the refusal to show") { ui.has("Host rejected") }
+        ui.await("the refusal to show") { ui.has("The host couldn't complete this request.") }
         assertTrue("A refused choice must not look saved", ui.isSelected("Needs you and results"))
     }
 

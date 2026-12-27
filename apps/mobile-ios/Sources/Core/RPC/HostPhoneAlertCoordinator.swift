@@ -350,9 +350,20 @@ final class PhoneAlertCoordinator: @unchecked Sendable {
         let structuralKey = SealedPushKeys.of(
             environment: environment, kind: alert.kind.rawValue, thread: alert.threadID, bot: alert.botID, request: alert.requestID
         )
+        let rTitle = PushSecretRedactor.redactOptional(alert.title)
+        let rSubtitle = PushSecretRedactor.redactOptional(alert.subtitle)
+        let rPreview = PushSecretRedactor.redactOptional(alert.preview)
+        let rLocalTitle = PushSecretRedactor.redactOptional(threadTitle)
+        let didRedact = rTitle.redacted || rSubtitle.redacted || rPreview.redacted || rLocalTitle.redacted
         let facts = PhoneAlertFacts(
-            kind: alert.kind.rawValue, title: alert.title, subtitle: alert.subtitle, body: alert.preview, detail: alert.detail,
-            bodyCut: alert.bodyCut, hasRequest: alert.requestID != nil, localTitle: threadTitle
+            kind: alert.kind.rawValue,
+            title: rTitle.text,
+            subtitle: rSubtitle.text,
+            body: rPreview.text,
+            detail: alert.detail,
+            bodyCut: alert.bodyCut || didRedact,
+            hasRequest: alert.requestID != nil,
+            localTitle: rLocalTitle.text
         )
         return PhoneAlertNotificationPayload(
             identifier: key?.collapseToken(structuralKey) ?? "goat-alert/\(structuralKey)",

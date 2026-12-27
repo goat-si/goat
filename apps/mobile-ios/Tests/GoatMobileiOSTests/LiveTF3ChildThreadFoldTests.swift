@@ -272,8 +272,8 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         collapsedInput.now = t0.addingTimeInterval(60)
         let collapsed = ThreadListPartition.build(collapsedInput)
 
-        // Collapsed by default: none of the 4 folded children render as rows!
-        XCTAssertEqual(collapsed.rows.map(\.id), [parent.id, pinnedChild.id, forkThread.id])
+        // Collapsed by default: none of the 4 folded children render as rows! The pinned child leads in Pinned.
+        XCTAssertEqual(collapsed.rows.map(\.id), [pinnedChild.id, parent.id, forkThread.id])
         // Parent is lifted into Priority rank 0 because its folded remote child needs approval!
         XCTAssertEqual(collapsed.priorityThreadIDs, [parent.id])
 

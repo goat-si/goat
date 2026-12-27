@@ -48,8 +48,6 @@
     <string name="b22t_fork_new_worktree">在新的 worktree 中分叉</string>
     <string name="b22t_context_used">已使用 %1$d%% 上下文</string>
     <string name="b22t_model_unavailable">%1$s 在此电脑上不可用。请选择其他模型。</string>
-    <string name="b22t_computer_use_active">代理可以使用此电脑</string>
-    <string name="b22t_computer_use_end">结束电脑使用</string>
     <string name="b22t_child_finished">%1$s 已完成</string>
     <string name="b22t_child_failed">%1$s 失败</string>
     <string name="b22t_child_stopped">%1$s 已停止</string>

@@ -288,17 +288,20 @@ impl RoutingTabPort {
         };
         let live = source.browser_policy();
         let mut sent = self.sent_policy.lock().await;
+        let capture_redaction = Some(live.capture_redaction);
         let (agent_access, hosts) = (live.allows_agents(), live.blocked_hosts);
-        if sent
-            .as_ref()
-            .is_some_and(|p| p.agent_access == agent_access && p.blocked_browser_hosts == hosts)
-        {
+        if sent.as_ref().is_some_and(|p| {
+            p.agent_access == agent_access
+                && p.blocked_browser_hosts == hosts
+                && p.capture_redaction == capture_redaction
+        }) {
             return;
         }
         let policy = ScreenBrowserPolicy {
             generation: sent.as_ref().map_or(1, |p| p.generation + 1),
             agent_access,
             blocked_browser_hosts: hosts,
+            capture_redaction,
         };
         *sent = Some(policy.clone());
         drop(sent);
@@ -730,7 +733,9 @@ impl RoutingTabPort {
 fn nothing_reached_a_page(sent: &TabSend) -> bool {
     match sent {
         TabSend::Unavailable | TabSend::NotSent => true,
-        TabSend::Answered(ScreenTabOutcome::Refused { reason, receipt }) => {
+        TabSend::Answered(ScreenTabOutcome::Refused {
+            reason, receipt, ..
+        }) => {
             matches!(
                 reason,
                 ScreenTabRefusalReason::Unavailable
@@ -752,6 +757,11 @@ fn attempt(engine: &BrowserEngine, sent: &TabSend) -> EngineAttempt {
         }
         TabSend::Unavailable => Some("no browser was available".to_owned()),
         TabSend::NotSent => Some("the request was not sent in time".to_owned()),
+        TabSend::Answered(ScreenTabOutcome::Unknown { reason })
+            if matches!(reason.as_str(), "navigation_failed" | "navigation_blocked") =>
+        {
+            Some("the page did not load".to_owned())
+        }
         TabSend::NoAnswer
         | TabSend::Answered(ScreenTabOutcome::Unknown { .. } | ScreenTabOutcome::Other(_)) => {
             Some("no answer; the tab may have opened".to_owned())
@@ -768,6 +778,7 @@ fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     TabSend::Answered(ScreenTabOutcome::Refused {
         reason,
         receipt: None,
+        diagnostic: None,
     })
 }
 

@@ -269,6 +269,15 @@ final class NewTaskComposerDesktopAppsCache {
 }
 
 extension NewTaskComposerTriggerLogic {
+    private static func stateLabel(_ state: PrState) -> String {
+        switch state {
+        case .open: GoatL10n.sourceTextInContext("state", "Open")
+        case .draft: GoatL10n.sourceText("Draft")
+        case .merged: GoatL10n.sourceText("Merged")
+        case .closed: GoatL10n.sourceText("Closed")
+        }
+    }
+
     static var pullRequestsUnavailable: String { GoatL10n.sourceText("Pull requests are unavailable for this project.") }
 
     /// `#` rows (RN `useComposerPullRequestSearch`, `state/queries.ts:223-269`): digits match the start of the number, words
@@ -292,7 +301,7 @@ extension NewTaskComposerTriggerLogic {
                 let link = url.absoluteString.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
                 return ComposerTriggerCandidate(
                     id: "pr:\(entry.id)", kind: .pullRequest, title: "#\(entry.number)",
-                    subtitle: "\(entry.isDraft ? PrState.draft.rawValue : entry.state.rawValue) · \(entry.title)",
+                    subtitle: "\(stateLabel(entry.isDraft ? .draft : entry.state)) · \(entry.title)",
                     symbol: "arrow.triangle.pull", aliases: [], action: .insert("[#\(entry.number)](\(link))")
                 )
             }

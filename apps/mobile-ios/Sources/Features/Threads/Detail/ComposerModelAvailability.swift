@@ -93,9 +93,7 @@ struct ComposerModelUnavailableNotice: View {
     let openModelSettings: () -> Void
 
     var body: some View {
-        let title = GoatL10n.isKoreanLocale(locale)
-            ? "모델을 사용할 수 없습니다. 모델 설정 열기"
-            : "Model unavailable. Open model settings."
+        let title = GoatL10n.sourceText("Model unavailable. Open model settings.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         Button(action: openModelSettings) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")

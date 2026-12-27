@@ -1,6 +1,7 @@
 import type { Project } from "@goat2/contracts-rs";
 import { webT } from "../i18n/index.ts";
-import type { ForgePort } from "./forgePort.ts";
+import { useState } from "react";
+import { usePortSupport, type ForgePort } from "./forgePort.ts";
 import type { IssueExecute } from "./IssueWriteControls.tsx";
 import type { ProjectPullRequestPageState, WorkspacePullRequestProject } from "./pullRequestsScreen.logic.ts";
 
@@ -27,4 +28,15 @@ export function issueExecutor(port: ForgePort): IssueExecute {
     if (!port.issueWrite) throw new Error(webT("pullRequestPanel.issueLoadFailed"));
     return port.issueWrite({ cwd: target.cwd, issue: { host: target.host, repository: target.repository, number: target.number }, input, ...(target.threadId ? { threadId: target.threadId } : {}), ...(target.machine ? { machine: target.machine } : {}), ...(target.expectedAccountId ? { expectedAccountId: target.expectedAccountId } : {}) });
   };
+}
+
+/** Whether issues can be written here. The forms stay on screen (`shown`) while a lost connection comes back; only
+ * sending waits for it (`online`). */
+export function useIssueWrite(port: ForgePort): { readonly shown: boolean; readonly online: boolean } {
+  const online = usePortSupport(port, (current) => current.supportsIssueWrite?.() === true && current.issueWrite !== undefined);
+  const reconnecting = usePortSupport(port, (current) => current.isReconnecting?.());
+  const [seen, setSeen] = useState(online);
+  const shown = online || (seen && reconnecting);
+  if (seen !== shown) setSeen(shown);
+  return { shown, online };
 }

@@ -312,6 +312,22 @@ final class Build25MenuComposerApprovalsTests: XCTestCase {
         XCTAssertEqual(model.sendErrorMessage, ThreadTypedApproval.needsTapMessage(locale: GoatL10n.activeLocale))
     }
 
+    /// The word answers the quoted message, which can be about something else.
+    func testAQuotedYesNeitherAnswersNorDeclines() async throws {
+        let live = try await Self.connected()
+        let model = await openThread(live, [Self.approval("req-quoted")])
+        let quote = GoatQuotedMessage(excerpt: "Shall I also fix the tests?", messageId: "m-1")
+        model.draftText = "yes"
+        model.composerQuote = quote
+        let sent = await model.sendDraft()
+        XCTAssertFalse(sent)
+        XCTAssertTrue(live.host.calls("send_chat_approval").isEmpty)
+        XCTAssertTrue(live.host.calls("resolve_request").isEmpty)
+        XCTAssertEqual(model.draftText, "yes")
+        XCTAssertEqual(model.composerQuote, quote)
+        XCTAssertEqual(model.sendErrorMessage, ThreadTypedApproval.needsTapMessage(locale: GoatL10n.activeLocale))
+    }
+
     func testMoreThanTheWordStillDeclinesWithFeedback() async throws {
         let live = try await Self.connected()
         let model = await openThread(live, [Self.approval("req-feedback")])

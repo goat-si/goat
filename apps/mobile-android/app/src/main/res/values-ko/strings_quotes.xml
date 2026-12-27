@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quote_title">인용한 메시지</string>
+    <string name="quote_spoken">인용한 메시지: %1$s</string>
+    <string name="quote_spoken_from">%1$s의 메시지 인용: %2$s</string>
+    <string name="quote_show_original">원본 보기</string>
+    <string name="quote_remove">인용 취소</string>
+    <string name="quote_original_away">원본 메시지는 여기에 표시되지 않습니다.</string>
+    <string name="quote_author_you">나</string>
+    <string name="quote_author_assistant">어시스턴트</string>
+    <string name="quote_edit_blocked">이 메시지를 수정하려면 먼저 입력창의 인용을 취소하세요.</string>
+</resources>

@@ -84,6 +84,7 @@ async fn typed_local_thread_send_validates_mode_and_key_before_dedup_or_child_re
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
     .await

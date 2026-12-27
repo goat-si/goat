@@ -110,7 +110,7 @@ struct SecretRequestSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             heading(SecretVaultL10n.pick("GOAT가 확인한 정보", "Checked by GOAT"))
             VStack(alignment: .leading, spacing: 12) {
-                fact(SecretVaultL10n.pick("종류", "Type"), kindName)
+                fact(SecretVaultL10n.pick("종류", "Type", context: "kind"), kindName)
                 if let origin = card.siteOrigin { fact(SecretVaultL10n.pick("사이트", "Site"), origin, isCode: true) }
                 fact(SecretVaultL10n.pick("기기", "Machine"), machine)
                 Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)

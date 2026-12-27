@@ -229,11 +229,36 @@ pub enum ConnectorCatalogCategory {
     DeclarativeTemplate,
 }
 
+crate::open_enum! {
+    /// What a catalog entry is for, in the person's terms. Clients build their filter chips from the
+    /// topics present in the catalog and never show an empty one. A topic of a newer host has no chip.
+    pub enum ConnectorTopic {
+        Productivity => "productivity",
+        Communication => "communication",
+        Developer => "developer",
+        Design => "design",
+        Device => "device",
+    }
+}
+
+crate::open_enum! {
+    /// Why nobody can connect a catalog entry yet. Clients show the entry as unavailable with this
+    /// reason and offer no connect action, also for a reason they do not know.
+    pub enum ConnectorUnavailableReason {
+        /// The service only lets in apps it has approved, and GOAT is not approved yet.
+        NeedsProviderApproval => "needs_provider_approval",
+        /// The companion program this entry runs is not published yet.
+        NotReleased => "not_released",
+    }
+}
+
 /// Metadata-only reference to one signed-in account slot of a connector (zero raw tokens).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorAccountRef {
     pub id: String,
+    /// The person's own name for the slot, or the account the app named at sign-in. Equal to `id` when
+    /// neither is known.
     pub label: String,
     pub auth_kind: String,
     #[serde(default)]
@@ -607,6 +632,23 @@ pub struct StarterCatalogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub phase2_recipe_kind: Option<DeclarativeRecipeKind>,
+    /// Absent from a host before this field. Clients then list the entry under All only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub topic: Option<ConnectorTopic>,
+    /// The host's short list of entries to introduce first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub featured: bool,
+    /// Set when the entry cannot be connected yet. The host refuses to install it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unavailable_reason: Option<ConnectorUnavailableReason>,
+    /// This host signs in with GOAT's own approved OAuth client, so the person needs none even when
+    /// `requires_app_registration` is set. Absent means no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub managed_oauth_client: bool,
 }
 
 /// Unified channel status summary surfaced inside the Connectors Hub.
@@ -652,6 +694,26 @@ pub struct ConnectorsSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub default_write_tier: Option<ToolApprovalTier>,
+    /// Catalog ids suggested from what this host already has connected, best first. Never an entry
+    /// that is installed or connected. Empty when nothing relevant is connected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub recommended_ids: Vec<String>,
+    /// The names of the tools each connector in `needs_reconsent` asks to use, so the person sees them
+    /// before allowing it. Keyed by connector id. An id is missing when the host has not read the list
+    /// since it started.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(optional, as = "Option<BTreeMap<String, Vec<String>>>")]
+    pub review_tools: BTreeMap<String, Vec<String>>,
+    /// The same tools with the host's own classification of each.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(optional, as = "Option<BTreeMap<String, Vec<ConnectorToolSummary>>>")]
+    pub review_tool_details: BTreeMap<String, Vec<ConnectorToolSummary>>,
+    /// Catalog ids with `requiresAppRegistration` whose OAuth client is already saved on this host,
+    /// so sign-in can start without the setup form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub own_client_ids: Vec<String>,
     /// Google Workspace AI-transfer policy of the default provider sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

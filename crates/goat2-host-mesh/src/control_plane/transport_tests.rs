@@ -363,7 +363,10 @@ async fn an_automatic_voter_that_is_off_is_paced_and_policy_still_decides() {
         early, 6,
         "every heartbeat dials while the voter could still cause an election"
     );
-    assert!((10..=20).contains(&late), "{late} dials for 34 heartbeats");
+    assert!(
+        (4..=12).contains(&late),
+        "{late} dials for 34 heartbeats (exponential backoff to 15 s)"
+    );
 
     // Forbidden: refused here, without a dial.
     allowed.send_modify(|peers| peers.clear());
@@ -377,4 +380,130 @@ async fn an_automatic_voter_that_is_off_is_paced_and_policy_still_decides() {
         peers.insert("B".into());
     });
     connect().await;
+}
+
+/// Audit #6 P1-3 + P0-1 liveness proof: a `PeerDirectory`-gated dialer (matching `PenRaftDialer`'s
+/// `resolve_dial_target` + non-`LocalRefusal` `OfflineFastFail` contract) suppresses rapid Pen
+/// dials while `!member.online`, arms `Gate` backoff, wakes immediately on `came_online`, and
+/// still lets an unannounced returning Learner (`Signal::Nothing`) catch up within 20 s.
+#[tokio::test(start_paused = true)]
+async fn offline_snapshot_fast_fails_arms_gate_and_preserves_unannounced_learner_recovery() {
+    use super::transport::DialTarget;
+
+    struct DirectoryGatedDialer {
+        peers: Arc<PeerDirectory>,
+        bindings: Arc<Bindings>,
+        inner: InProcDialer,
+        pen_dials: Arc<AtomicUsize>,
+    }
+
+    impl RaftDialer for DirectoryGatedDialer {
+        fn dial(&self, target: NodeId, addr: &str) -> RaftDialFuture {
+            match self
+                .peers
+                .resolve_dial_target(target, addr, Some(&self.bindings))
+            {
+                DialTarget::Ready(_) => {
+                    self.pen_dials.fetch_add(1, Ordering::SeqCst);
+                    self.inner.dial(target, addr)
+                }
+                DialTarget::NoRoute => Box::pin(async move {
+                    Err(goat2_control::wire::LocalRefusal::error(
+                        io::ErrorKind::NotConnected,
+                        "no route",
+                    ))
+                }),
+                DialTarget::OfflineFastFail { pen_node_id } => Box::pin(async move {
+                    Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        format!("Pen snapshot marks peer {pen_node_id} offline"),
+                    ))
+                }),
+            }
+        }
+    }
+
+    for announce in [false, true] {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let router = Arc::new(InProcClusterRouter::default());
+        let pen_dials = Arc::new(AtomicUsize::new(0));
+        let bindings = Arc::new(Bindings::in_memory());
+        let mut cps = Vec::new();
+        for (i, dir) in dirs.iter().enumerate() {
+            let (id, machine) = (i as u64 + 1, format!("m{}", i + 1));
+            let mut config = ControlPlaneConfig::cluster_member(
+                dir.path().to_path_buf(),
+                machine,
+                id,
+                "cluster-offline-gate",
+                i == 0,
+            );
+            config.timings = ControlTimings::relay();
+            let mk_dialer = || InProcDialer {
+                caller_pen_node_id: PEN[i].into(),
+                router: router.clone(),
+            };
+            let cp = ControlPlaneHandle::start_with_dialer(config, Arc::new(mk_dialer()))
+                .await
+                .unwrap();
+            if i == 0 {
+                let gated = Arc::new(DirectoryGatedDialer {
+                    peers: cp.peers().clone(),
+                    bindings: bindings.clone(),
+                    inner: mk_dialer(),
+                    pen_dials: pen_dials.clone(),
+                });
+                cp.attach_transport(gated, Some(bindings.clone()));
+            }
+            cps.push(cp);
+        }
+        for (cp, other) in [(&cps[0], 1), (&cps[1], 0)] {
+            cp.peers().upsert_peer(PeerEndpoint {
+                node_id: other as u64 + 1,
+                machine_id: format!("m{}", other + 1),
+                pen_node_id: PEN[other].into(),
+                noise_pub: Some("fixture".into()),
+            });
+        }
+        let lead = cps[0].clone();
+        lead.wait_for_leader(Duration::from_secs(60)).await.unwrap();
+        lead.sync_pen_snapshot(&[member(PEN[1], false)], &bindings);
+
+        let joining = lead.clone();
+        let mut joined = tokio::spawn(async move { joining.add_learner(2, "m2").await });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(120), &mut joined)
+                .await
+                .is_err(),
+            "offline learner must not join"
+        );
+        let dials_in_2m = pen_dials.load(Ordering::SeqCst);
+        assert!(
+            (1..=10).contains(&dials_in_2m),
+            "expected bounded <=10 Pen probes in 120 s (1 per 15 s), got {dials_in_2m}"
+        );
+
+        // Learner comes back online either unannounced (Signal::Nothing) or announced (came_online).
+        router.register(2, cps[1].clone());
+        if announce {
+            lead.sync_pen_snapshot(&[member(PEN[1], true)], &bindings);
+        }
+        let back = tokio::time::Instant::now();
+        joined.await.unwrap().expect("returning learner caught up");
+        let took = back.elapsed();
+        if announce {
+            assert!(
+                took < Duration::from_secs(1),
+                "announced return must wake immediately, took {took:?}"
+            );
+        } else {
+            assert!(
+                took < Duration::from_secs(20),
+                "unannounced returning learner must recover within 20 s, took {took:?}"
+            );
+        }
+        for cp in cps {
+            cp.shutdown().await;
+        }
+    }
 }

@@ -111,6 +111,7 @@ struct ThreadCodeModeCallsView: View {
 /// How a run ended: "Run interrupted" and the host's reason under it.
 struct ThreadRunEndRowView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let activity: ThreadFeedActivity
     let onCopy: () -> Void
 
@@ -132,6 +133,6 @@ struct ThreadRunEndRowView: View {
         .padding(.vertical, 6)
         .modifier(ThreadWorkLogPressable(onTap: nil, onLongPress: onCopy))
         .accessibilityElement(children: .combine)
-        .accessibilityAction(named: "Copy") { onCopy() }
+        .accessibilityAction(named: Text(GoatL10n.sourceText("Copy", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))) { onCopy() }
     }
 }

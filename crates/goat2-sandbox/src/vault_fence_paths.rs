@@ -19,7 +19,7 @@ const MACOS_DATA_VOLUME: &str = "/System/Volumes/Data";
 
 /// `path` without links and, on macOS, without [MACOS_DATA_VOLUME]. Every path of a plan goes through this, because
 /// they are compared as text.
-pub(super) fn real_path(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn real_path(path: &Path) -> io::Result<PathBuf> {
     let real = std::fs::canonicalize(path)?;
     if cfg!(target_os = "macos")
         && let Ok(rest) = real.strip_prefix(MACOS_DATA_VOLUME)

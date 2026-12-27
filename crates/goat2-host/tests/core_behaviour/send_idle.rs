@@ -556,10 +556,10 @@ async fn under_critical_pressure_the_next_person_send_starts_once_the_first_turn
     assert!(!t.host.admits_new_run(), "one starting run at a time");
     assert_eq!(t.host.admission().waiting, 1);
     assert!(
-        t.host
-            .pressure()
-            .busy_message()
-            .starts_with("This Mac is busy: memory"),
+        t.host.pressure().busy_message().starts_with(&format!(
+            "{}: memory",
+            goat2_host_kit::pressure::Snapshot::host_busy_label()
+        )),
         "the reason it waits"
     );
 

@@ -91,6 +91,11 @@ pub struct FileCursor {
     /// The newest attempts the provider refused, kept with the cursor's metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<UsageEvent>,
+    /// Unix timestamp watermark (seconds) below which this cursor's raw events have already been
+    /// collapsed into `rollup_frozen_buckets` and pruned from `events`. Preserved across file
+    /// resets/moves so re-parsing never double-counts pruned history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned_before_secs: Option<i64>,
     /// Database bookkeeping (SQLite mode only); never serialized.
     #[serde(skip)]
     pub slot: CursorSlot,
@@ -119,6 +124,12 @@ impl FileCursor {
         } else {
             !self.events.is_empty()
         }
+    }
+
+    /// True when this cursor's identity must be kept if its file disappears (either it still holds
+    /// raw events, or older events from this file were already collapsed into frozen rollups).
+    pub fn retains_history(&self) -> bool {
+        self.has_events() || self.pruned_before_secs.is_some()
     }
 
     /// Insert a new event or merge it in-place into an existing event sharing the same

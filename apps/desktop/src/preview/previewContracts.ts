@@ -33,6 +33,8 @@ export type DesktopPreviewNavStatus =
       title: string;
       code: number;
       description: string;
+      /** The page had arrived before its load broke off, so what is there can be read. */
+      committed?: true;
     };
 
 export type DesktopPreviewColorScheme = "system" | "light" | "dark";
@@ -78,6 +80,8 @@ export interface DesktopPreviewTabState {
   capturing: boolean;
   /** An agent CDP lease or step is active (plus bounded post-step grace); keeps hidden guest painting at 60 Hz. */
   agentActive?: boolean;
+  /** An agent holds the tab, so the person's keyboard focus must not stay in it; absent when it may, and on older hosts. */
+  keyboardShielded?: boolean;
   /** Additive internal IPC signal; absent on older hosts. */
   unresponsive?: boolean;
   /** Loading has continued for at least ten seconds; absent on older hosts. */
@@ -283,6 +287,7 @@ export interface PreviewAutomationLoadError {
   readonly url: string;
   readonly code: number;
   readonly description: string;
+  readonly committed?: true;
 }
 
 export interface DesktopPreviewScreenshotArtifact {

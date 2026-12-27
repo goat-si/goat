@@ -27,10 +27,13 @@ import {
   DECISION_QUESTION_ID,
   dockRequests,
   HANDOFF_QUESTION_ID,
+  knownOptions,
   resendUserInput,
   SECRET_QUESTION_ID,
   signinUserInput,
+  type Goat2DockRequests,
 } from "../dock/requests.ts";
+import { askText, textWasCut } from "../dock/approvalText.ts";
 import { webT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
@@ -289,6 +292,20 @@ export function hostInboxItemForPending(
   return getHostInboxIndex(source)?.byPendingKey.get(pendingHostKey(threadId, requestId));
 }
 
+/** The listed approval when the host sent all of its text (a summary or a shortened item is not that), else null. */
+function wholeHostApproval(item: HostDecisionItem | undefined): ThreadPendingApproval | null {
+  if (item === undefined || item.truncated === true || trimNonEmpty(item.pending?.approval?.prompt) === undefined) return null;
+  const projected = hostItemToPendingRequest(item);
+  return projected.kind === "approval" && projected.request.responseCapability === "live" && !projected.request.incomplete ? projected.request : null;
+}
+
+/** The thread's dock, with the listed approval in place of one whose item the thread has not loaded. */
+export function withWholeHostApproval(dock: Goat2DockRequests | null, item: HostDecisionItem | undefined): Goat2DockRequests | null {
+  const whole = wholeHostApproval(item);
+  if (dock === null || whole === null || !dock.unloaded.has(whole.requestId)) return dock;
+  return { ...dock, approvals: dock.approvals.map((approval) => (approval.requestId === whole.requestId ? whole : approval)) };
+}
+
 function hostItemToPendingRequest(
   item: HostDecisionItem,
 ): { readonly kind: "approval"; readonly request: ThreadPendingApproval } | { readonly kind: "user_input"; readonly request: ThreadPendingUserInput } {
@@ -298,8 +315,12 @@ function hostItemToPendingRequest(
   const context = trimNonEmpty(item.context);
   if (item.kind === "approval" || item.pending?.approval !== undefined) {
     const prompt = trimNonEmpty(item.pending?.approval?.prompt);
-    const detail = named !== undefined && named !== "Request" ? named : (prompt ?? context ?? title);
-    const reason = context && context !== detail ? context : prompt && prompt !== detail ? prompt : undefined;
+    // The prompt is what is approved, as in the dock: the title is a summary that the host cuts.
+    const asked = prompt === undefined ? askText(named === "Request" ? "" : item.title, item.context) : null;
+    const detail = prompt ?? trimNonEmpty(asked?.text) ?? context ?? title;
+    const reason = context && context !== detail ? context : prompt && named && !detail.startsWith(named) ? named : undefined;
+    const incomplete = item.truncated !== true && (textWasCut(prompt) || textWasCut(context) || asked?.cut === true);
+    const options = item.pending?.approval?.options;
     // Never enable live approval actions when the Hub-forwarded summary lacks an authoritative
     // pending/dock requestId or is marked truncated (open-thread-only until live detail resolves).
     const canRespond = hasAuthoritativeHostRequestId(item) && item.truncated !== true;
@@ -311,9 +332,10 @@ function hostItemToPendingRequest(
         createdAt: item.createdAt,
         detail,
         ...(reason !== undefined ? { reason } : {}),
-        options: [],
+        options: incomplete ? [{ decision: "decline", label: webT("inbox.approval.deny") }] : options && options.length > 0 ? knownOptions(options) : [],
         responseCapability: canRespond ? "live" : "not_resumable",
         supportsFeedback: false,
+        ...(incomplete ? { incomplete: "cut" as const } : {}),
       },
     };
   }
@@ -467,7 +489,9 @@ export function inboxPendingRequestsForThread(
         const reqId = hostRequestIdOf(item);
         const existingApproval = loadedApprovalsById.get(reqId);
         if (existingApproval) {
-          approvals.push(existingApproval);
+          // The list has no reason of the request, so it never stands in for an item that the thread holds.
+          const isItemMissing = loadedThread?.items[reqId] === undefined;
+          approvals.push((existingApproval.incomplete && isItemMissing ? wholeHostApproval(item) : null) ?? existingApproval);
           continue;
         }
         const existingInput = loadedInputsById.get(reqId);

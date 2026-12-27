@@ -57,18 +57,19 @@ fn every_recipe_runs_as_this_user_with_an_official_source() {
     }
 }
 
-/// Antigravity, Muse Code and fx install with the script each vendor's own install page gives
-/// (antigravity.google/docs/cli/getting-started, dev.meta.ai/docs/muse-code,
+/// Antigravity, OmO, Muse Code and fx install with the script each vendor's own install page gives
+/// (antigravity.google/docs/cli/getting-started, omo.dev/docs/install, dev.meta.ai/docs/muse-code,
 /// fx.sh/docs/getting-started/installation), each putting its CLI in `~/.local/bin`.
 #[cfg(unix)]
 #[test]
-fn antigravity_muse_and_fx_use_their_vendors_installers() {
+fn antigravity_omo_muse_and_fx_use_their_vendors_installers() {
     for (driver, url, binary) in [
         (
             "antigravity",
             "https://antigravity.google/cli/install.sh",
             "agy",
         ),
+        ("omo", "https://get.omo.dev/install.sh", "omo"),
         ("muse", "https://dev.meta.ai/install.sh", "muse"),
         ("fx", "https://fx.sh/setup.sh", "fx"),
     ] {
@@ -81,7 +82,7 @@ fn antigravity_muse_and_fx_use_their_vendors_installers() {
 
 /// Google's installer stops at once (exit 0) when `~/.local/bin/agy` exists, and the CLI updates
 /// itself: a reinstall or update of an installed Antigravity is refused with why, never reported as
-/// done. Every other recipe reinstalls (Muse Code's refreshes its launcher, fx's replaces fx).
+/// done. OmO updates with its own command, which the refusal names. Every other recipe reinstalls (Muse Code's refreshes its launcher, fx's replaces fx).
 #[test]
 fn a_self_updating_cli_is_never_reinstalled_over_itself() {
     let agy = recipe_for("antigravity");
@@ -91,7 +92,13 @@ fn a_self_updating_cli_is_never_reinstalled_over_itself() {
         assert!(why.contains("updates itself"), "{why}");
         assert_eq!(reinstall_refusal(agy, false), None);
     }
-    for recipe in RECIPES.iter().filter(|r| r.driver != "antigravity") {
+    if cfg!(unix) {
+        let omo = recipe_for("omo").expect("omo recipe");
+        let why = reinstall_refusal(omo, true).expect("refused while installed");
+        assert!(why.contains("omo update"), "{why}");
+        assert_eq!(reinstall_refusal(omo, false), None);
+    }
+    for recipe in (RECIPES.iter()).filter(|r| !["antigravity", "omo"].contains(&r.driver)) {
         assert_eq!(reinstall_refusal(recipe, true), None, "{}", recipe.driver);
     }
 }
@@ -629,6 +636,30 @@ fn a_repair_targets_only_a_proven_npm_global_install() {
     // The manifest gone: no proof.
     std::fs::remove_file(prefix.join("lib/node_modules/@openai/codex/package.json")).unwrap();
     assert_eq!(repair_prefix(codex, Some(found)), None);
+}
+
+/// An OmO that npm installed before the vendor's installer was used is still found in its prefix, so a copy
+/// GOAT installed that way can still be removed.
+#[cfg(unix)]
+#[test]
+fn an_omo_that_npm_installed_is_still_recognized_and_removable() {
+    let dir = tempfile::tempdir().unwrap();
+    let omo = recipe_for("omo").unwrap();
+    let prefix = dir.path().join("npm");
+    let found = npm_global_install(&prefix, "omo-ai", "omo");
+    assert_eq!(
+        repair_prefix(omo, found.to_str()),
+        Some(std::fs::canonicalize(&prefix).unwrap())
+    );
+    let native = dir.path().join(".local/bin/omo");
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, "").unwrap();
+    assert_eq!(repair_prefix(omo, native.to_str()), None);
+    let remove = remove_script(omo).expect("npm removes it");
+    assert!(
+        remove.contains("npm uninstall -g") && remove.contains("omo-ai"),
+        "{remove}"
+    );
 }
 
 /// The repair prefix reaches npm as one argument (spaces and quotes stay literal); without one

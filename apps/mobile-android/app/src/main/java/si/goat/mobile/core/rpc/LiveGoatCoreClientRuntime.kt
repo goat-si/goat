@@ -80,6 +80,8 @@ internal class LiveGoatCoreClientRuntime(
 
     val newTaskCatalogFlow = MutableStateFlow(NewTaskCatalog.NotAttached)
     @Volatile internal var pullRequestRouting = PullRequestRoutingPermissions.NotAttached
+    /** In the language of the phone. */
+    @Volatile internal var alreadyAnsweredError: () -> String = { "This question was already answered." }
     val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     private val drainRunning = AtomicBoolean(false)
@@ -489,7 +491,7 @@ internal class LiveGoatCoreClientRuntime(
         val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
         flow.update { current ->
             val base = current ?: defaultThreadSnapshot(scopedId)
-            val itemId = change.itemId.ifBlank { "stream-${change.revision}" }
+            val itemId = change.itemId.ifBlank { null }?.let { frames.threadFrames.live.rowId(scopedId, it) } ?: "stream-${change.revision}"
             val existingIdx = base.items.indexOfLast { it.id == itemId }
             val existing = base.items.getOrNull(existingIdx)
             val nextItems = when {

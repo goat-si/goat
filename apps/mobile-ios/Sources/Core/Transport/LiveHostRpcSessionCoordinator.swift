@@ -7,7 +7,7 @@ import GoatClientCore
 struct LiveStructuredRPCError: Error, LocalizedError, Sendable {
     let reason: String
     let message: String
-    var errorDescription: String? { message }
+    var errorDescription: String? { GoatCoreErrorText.shown(message) }
 }
 
 // MARK: - RS-6 / R-19A HostRpcClientHandle Coordinator

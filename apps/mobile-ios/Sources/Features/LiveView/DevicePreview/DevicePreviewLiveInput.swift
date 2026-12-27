@@ -106,12 +106,12 @@ public extension DevicePreviewGeometry {
 public enum DevicePreviewStatusCopy {
     /// PhysicalIosDevicePreview.tsx:537 uses three dots; DeviceStreamWebView.tsx:238 an ellipsis.
     public static func connecting(isPhysical: Bool) -> String {
-        isPhysical ? "Connecting to device..." : "Connecting to device…"
+        GoatL10n.sourceText(isPhysical ? "Connecting to device..." : "Connecting to device…")
     }
 
     /// PhysicalIosDevicePreview.tsx:525 Retry; DeviceStreamWebView.tsx:234 Reconnect.
     public static func retryTitle(isPhysical: Bool) -> String {
-        isPhysical ? "Retry" : "Reconnect"
+        GoatL10n.sourceText(isPhysical ? "Retry" : "Reconnect")
     }
 }
 

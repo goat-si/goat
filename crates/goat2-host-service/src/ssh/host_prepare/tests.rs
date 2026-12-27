@@ -86,6 +86,8 @@ type ExecResponder = Box<dyn Fn(&str, &str) -> Result<SshExecOutput, SshTranspor
 struct MockTransport {
     exec_calls: Mutex<Vec<(String, String)>>,
     uploads: Mutex<Vec<RecordedUpload>>,
+    /// Those of files that GOAT made for this.
+    own_uploads: Mutex<Vec<String>>,
     exec_queue: Mutex<VecDeque<ExecResponder>>,
 }
 
@@ -94,6 +96,7 @@ impl MockTransport {
         Self {
             exec_calls: Mutex::new(Vec::new()),
             uploads: Mutex::new(Vec::new()),
+            own_uploads: Mutex::default(),
             exec_queue: Mutex::new(VecDeque::new()),
         }
     }
@@ -187,6 +190,21 @@ impl SshTransport for MockTransport {
             bytes,
         });
         Ok(())
+    }
+
+    async fn upload_own_file(
+        &self,
+        host: &str,
+        local_path: &Path,
+        remote_path: &str,
+        timeout_duration: Duration,
+    ) -> Result<(), SshTransportError> {
+        self.own_uploads
+            .lock()
+            .unwrap()
+            .push(remote_path.to_owned());
+        self.upload_file(host, local_path, remote_path, timeout_duration)
+            .await
     }
 }
 
@@ -354,7 +372,7 @@ async fn fresh_install_from_archive_verifies_sha256_starts_service_and_waits_hea
     // 1. Probe: fresh host
     transport.push_exec_ok("OS=Linux\nARCH=aarch64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
     // 2. mktemp -d
-    transport.push_exec_ok("/tmp/goat2-prepare.abc123\n");
+    transport.push_exec_ok("/tmp/goat2-prepare.abc12345\n");
     // 3. remote sha256 matches local digest
     transport.push_exec_ok(format!("{expected_sha}\n"));
     // 4. installer runs (without service confirmation so ServiceStart invokes service install)
@@ -393,21 +411,24 @@ async fn fresh_install_from_archive_verifies_sha256_starts_service_and_waits_hea
     assert_eq!(uploads[0].host, "pen-cc-09");
     assert_eq!(
         uploads[0].remote_path,
-        "/tmp/goat2-prepare.abc123/install-goat2-server.sh"
+        "/tmp/goat2-prepare.abc12345/install-goat2-server.sh"
     );
     assert_eq!(
         uploads[1].remote_path,
-        "/tmp/goat2-prepare.abc123/goat2-host.tar.gz"
+        "/tmp/goat2-prepare.abc12345/goat2-host.tar.gz"
     );
     assert_eq!(uploads[1].bytes, b"fake-tar-gz-payload");
+    // The script lies where agents see nothing, and the artifact where the person put it.
+    let own = transport.own_uploads.lock().unwrap().clone();
+    assert_eq!(own, [uploads[0].remote_path.clone()]);
 
     let cmds = transport.exec_commands();
     assert_eq!(cmds.len(), 9);
-    assert!(cmds[3].contains("--archive '/tmp/goat2-prepare.abc123/goat2-host.tar.gz'"));
+    assert!(cmds[3].contains("--archive '/tmp/goat2-prepare.abc12345/goat2-host.tar.gz'"));
     assert!(cmds[3].contains(&format!("--sha256 '{expected_sha}'")));
     assert!(cmds[3].contains("--version '0.5.0'"));
     assert!(cmds[3].contains("--yes"));
-    assert!(cmds[4].contains("rm -rf -- '/tmp/goat2-prepare.abc123'"));
+    assert!(cmds[4].contains("rm -rf -- '/tmp/goat2-prepare.abc12345'"));
     assert!(cmds[5].contains("service install --data-dir"));
 }
 
@@ -419,7 +440,7 @@ async fn upgrade_when_version_differs_or_force_upgrade_set() {
         transport.push_exec_ok(
             "OS=Darwin\nARCH=arm64\nBIN=/Users/dev/.local/bin/goat2-host\nVERSION={\"version\":\"0.4.0\"}\nHEALTHY=yes\nWRITABLE=yes\n",
         );
-        transport.push_exec_ok("/tmp/goat2-prepare.upg01\n");
+        transport.push_exec_ok("/tmp/goat2-prepare.upg01234\n");
         transport.push_exec_ok("Service was registered but not started\n");
         transport.push_exec_ok(""); // cleanup
         transport.push_exec_ok("{\"running\":true}\n"); // activation
@@ -459,7 +480,7 @@ async fn upgrade_when_version_differs_or_force_upgrade_set() {
         transport.push_exec_ok(
             "OS=Linux\nARCH=x86_64\nBIN=/home/ubuntu/.local/bin/goat2-host\nVERSION={\"version\":\"0.5.0\"}\nHEALTHY=yes\nWRITABLE=yes\n",
         );
-        transport.push_exec_ok("/tmp/goat2-prepare.force01\n");
+        transport.push_exec_ok("/tmp/goat2-prepare.force001\n");
         transport.push_exec_ok("Installed 0.5.0\n");
         transport.push_exec_ok(""); // cleanup
         transport.push_exec_ok("{\"running\":true}\n"); // activation
@@ -519,7 +540,7 @@ async fn sha256_mismatch_local_and_remote_fail_closed() {
     {
         let transport = MockTransport::new();
         transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
-        transport.push_exec_ok("/tmp/goat2-prepare.badsha\n");
+        transport.push_exec_ok("/tmp/goat2-prepare.badsha01\n");
         transport.push_exec_ok(format!("{wrong_sha}\n")); // corrupted remote file
         transport.push_exec_ok(""); // rm -rf cleanup
 
@@ -541,7 +562,7 @@ async fn sha256_mismatch_local_and_remote_fail_closed() {
 
         let cmds = transport.exec_commands();
         assert_eq!(cmds.len(), 4);
-        assert!(cmds[3].contains("rm -rf -- '/tmp/goat2-prepare.badsha'"));
+        assert!(cmds[3].contains("rm -rf -- '/tmp/goat2-prepare.badsha01'"));
         assert!(!cmds.iter().any(|c| c.contains("install-goat2-server.sh")));
     }
 }
@@ -589,7 +610,7 @@ async fn ssh_auth_failure_fails_closed_at_probe_without_prompting() {
 async fn health_wait_timeout_fails_closed_at_health_wait() {
     let transport = MockTransport::new();
     transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
-    transport.push_exec_ok("/tmp/goat2-prepare.hlth\n");
+    transport.push_exec_ok("/tmp/goat2-prepare.hlth0001\n");
     transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
     transport.push_exec_ok(""); // cleanup
     // Push plenty of unhealthy poll responses until the 50ms timeout expires.
@@ -653,7 +674,7 @@ async fn join_code_is_passed_to_installer_and_never_leaked_in_errors() {
     {
         let transport = MockTransport::new();
         transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
-        transport.push_exec_ok("/tmp/goat2-prepare.joinok\n");
+        transport.push_exec_ok("/tmp/goat2-prepare.joinok01\n");
         transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
         transport.push_exec_ok(""); // cleanup
         transport.push_exec_ok("HTTP_STATUS=200\nVERSION={\"version\":\"0.6.0\"}\n");
@@ -1195,7 +1216,7 @@ fn feed_never_read(
 fn fresh_install_transport() -> MockTransport {
     let transport = MockTransport::new();
     transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
-    transport.push_exec_ok("/tmp/goat2-prepare.feed\n");
+    transport.push_exec_ok("/tmp/goat2-prepare.feed0001\n");
     transport.push_exec_ok(format!("{SERVICE_RUNNING_CONFIRMATION}\n"));
     transport.push_exec_ok(""); // cleanup
     transport.push_exec_ok("HTTP_STATUS=200\n");
@@ -1320,7 +1341,7 @@ async fn force_upgrade_from_the_feed_without_a_version_pins_the_feeds_tag() {
     transport.push_exec_ok(
         "OS=Linux\nARCH=x86_64\nBIN=/home/dev/.local/bin/goat2-host\nVERSION={\"version\":\"goat2-v0.1.0-nightly.20261201.1\"}\nHEALTHY=yes\nWRITABLE=yes\n",
     );
-    transport.push_exec_ok("/tmp/goat2-prepare.force\n");
+    transport.push_exec_ok("/tmp/goat2-prepare.force002\n");
     transport.push_exec_ok("installed\n");
     // The steps after the install (activation, health, diagnosis) answer nothing useful; this test reads the
     // install command only.
@@ -1410,7 +1431,7 @@ fn exec_failure_leaves_out_the_ssh_clients_own_warnings() {
 async fn a_keepalive_started_host_is_ready_without_a_service_install() {
     let transport = MockTransport::new();
     transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
-    transport.push_exec_ok("/tmp/goat2-prepare.keep\n");
+    transport.push_exec_ok("/tmp/goat2-prepare.keep0001\n");
     transport.push_exec_ok(format!(
         "Installed goat2-v0.1.0-nightly.20261213.3\n{KEEPALIVE_RUNNING_CONFIRMATION}\nNo systemd user manager here; /home/u/.local/share/goat2-host/keepalive.sh keeps the host running (stop it: kill 1).\n"
     ));
@@ -1461,4 +1482,94 @@ async fn a_service_host_reports_no_keepalive_mode() {
     let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
     assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
     assert_eq!(res.service_mode, None);
+}
+
+/// Agents on this machine can open the file from which the script is sent. With a Vault fence the script runs over there only when it
+/// arrived as GOAT wrote it.
+#[tokio::test]
+async fn with_a_fence_a_changed_install_script_does_not_run() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let _fence = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let probe = "OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n";
+    let request = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        version: Some("0.5.0".into()),
+        ..Default::default()
+    };
+    let config = fast_test_config();
+    let sent = config.install_script_source.clone().unwrap();
+    let digest = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(sent.as_bytes())
+    );
+
+    for (there, runs) in [("0".repeat(64), false), (digest, true)] {
+        let transport = MockTransport::new();
+        transport.push_exec_ok(probe);
+        transport.push_exec_ok("/tmp/goat2-prepare.abc12345\n");
+        transport.push_exec_ok(format!("{there}\n"));
+        if runs {
+            transport.push_exec(|_, _| Err(SshTransportError::Io("enough".into())));
+        }
+        transport.push_exec_ok(""); // cleanup
+        let result = prepare_host_with_config(&transport, &request, &config).await;
+        let commands = transport.exec_commands();
+        assert!(commands[2].contains("sha256sum"), "{commands:?}");
+        let is_install = |command: &String| command.contains("--base-url");
+        assert_eq!(commands.iter().any(is_install), runs, "{commands:?}");
+        assert_eq!(result.status, SshHostPrepareStatus::Failed);
+        if !runs {
+            assert_eq!(result.stage, SshHostPrepareStage::Verify);
+        }
+    }
+}
+
+#[tokio::test]
+async fn create_remote_staging_dir_and_cleanup_reject_unsafe_paths() {
+    for bad in [
+        "/",
+        "/tmp",
+        "/home/ubuntu",
+        "/etc",
+        "/goat2-prepare.12345678",
+        "/tmp/goat2-prepare.12345678/",
+        "/tmp/goat2-prepare.short",
+        "/tmp//goat2-prepare.12345678",
+        "/tmp/./goat2-prepare.12345678",
+        "/tmp/../tmp/goat2-prepare.12345678",
+        "/tmp/goat2-prepare.1234$567",
+        "/tmp/bad;dir/goat2-prepare.12345678",
+    ] {
+        let transport = MockTransport::new();
+        transport.push_exec_ok(format!("{bad}\n"));
+        assert!(
+            create_remote_staging_dir(&transport, "devbox", Duration::from_secs(5), None)
+                .await
+                .is_err(),
+            "create_remote_staging_dir must reject {bad:?}"
+        );
+        assert!(
+            super::windows::Platform::Posix
+                .cleanup_command(bad)
+                .is_err(),
+            "cleanup_command must reject {bad:?}"
+        );
+    }
+
+    for good in [
+        "/tmp/goat2-prepare.AbCd1234",
+        "/var/folders/aa/bb/T/goat2-prepare.1234_56-7.8",
+    ] {
+        let transport = MockTransport::new();
+        transport.push_exec_ok(format!("{good}\n"));
+        let created = create_remote_staging_dir(&transport, "devbox", Duration::from_secs(5), None)
+            .await
+            .unwrap_or_else(|e| panic!("expected {good:?} to be accepted: {e}"));
+        assert_eq!(created, good);
+        let cleanup = super::windows::Platform::Posix
+            .cleanup_command(good)
+            .unwrap_or_else(|e| panic!("expected cleanup for {good:?}: {e}"));
+        assert_eq!(cleanup, format!("rm -rf -- '{good}'"));
+    }
 }

@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="l10n_capsule_open_agents">이 턴의 에이전트 열기</string>
+    <string name="l10n_capsule_force_stop">강제 중지</string>
+    <string name="l10n_capsule_force_stop_title">에이전트를 강제 중지할까요?</string>
+    <string name="l10n_capsule_force_stop_message">중지에 응답하지 않았어요. 강제 중지하면 턴이 끝나고 에이전트의 프로세스가 종료돼요. 작업 중인 다른 스레드가 함께 쓰는 프로세스는 남겨 둬요.</string>
+    <string name="l10n_wt_setting_up">워크트리 준비 중…</string>
+    <string name="l10n_wt_setup_script">준비 스크립트</string>
+    <string name="l10n_wt_cancelled">워크트리 준비를 취소했어요</string>
+    <string name="l10n_wt_failed">워크트리 준비에 실패했어요</string>
+    <string name="l10n_wt_script_failed">준비 스크립트가 실패했어요</string>
+    <string name="l10n_wt_ready">워크트리 준비 완료</string>
+    <string name="l10n_wt_ready_script_failed">워크트리는 준비됐지만 준비 스크립트가 실패했어요</string>
+    <string name="l10n_wt_title">워크트리 준비</string>
+    <string name="l10n_wt_details_a11y">워크트리 준비 세부 정보</string>
+    <string name="l10n_wt_details">세부 정보</string>
+    <string name="l10n_wt_background_a11y">백그라운드 준비가 아직 실행 중이에요: %1$s. 준비 진행 상황 보기.</string>
+    <string name="l10n_wt_background">백그라운드 준비</string>
+    <string name="l10n_wt_show_details_a11y">%1$s. 준비 세부 정보 보기.</string>
+    <string name="l10n_wt_cancel_setup">준비 취소</string>
+    <string name="l10n_wt_work_locally">로컬에서 작업</string>
+    <string name="l10n_wt_output_a11y">준비 스크립트 출력</string>
+    <string name="l10n_wt_stage_fetch">기준 브랜치 가져오기</string>
+    <string name="l10n_wt_stage_checkout">파일 체크아웃</string>
+    <string name="l10n_wt_stage_submodules">서브모듈 초기화</string>
+    <string name="l10n_wt_stage_setup_script">준비 스크립트 실행</string>
+    <string name="l10n_wt_stage_agent">에이전트 시작</string>
+    <string name="l10n_wt_stage_a11y">%1$s, %2$s</string>
+    <string name="l10n_wt_status_pending">대기</string>
+    <string name="l10n_wt_status_running">실행 중</string>
+    <string name="l10n_wt_status_done">완료</string>
+    <string name="l10n_wt_status_skipped">건너뜀</string>
+    <string name="l10n_wt_status_warning">경고</string>
+    <string name="l10n_wt_status_failed">실패</string>
+    <string name="l10n_ts_settings_title">스레드 설정</string>
+    <string name="l10n_ts_model">모델: %1$s</string>
+    <string name="l10n_ts_model_default">기본값</string>
+    <string name="l10n_ts_change_model">모델 변경</string>
+    <string name="l10n_ts_fork">스레드 포크</string>
+    <string name="l10n_ts_fork_failed">스레드를 포크하지 못했어요.</string>
+    <string name="l10n_ts_clear_session">세션 지우기</string>
+    <string name="l10n_ts_clear_failed">세션을 지우지 못했어요.</string>
+    <string name="l10n_ts_model_failed">모델 선택을 바꾸지 못했어요.</string>
+    <string name="l10n_ts_queued_title">대기 중인 메시지</string>
+    <string name="l10n_ts_queued_empty">이 스레드에 대기 중인 메시지가 없어요.</string>
+    <string name="l10n_ts_background_empty">이 스레드에서 실행 중인 백그라운드 작업이 없어요.</string>
+    <string name="l10n_ts_stop">중지</string>
+    <string name="l10n_ca_approval_from">%1$s의 승인 요청</string>
+    <string name="l10n_ca_waiting_on_you">내 응답을 기다리는 중: %1$s</string>
+    <string name="l10n_ca_open_worker">작업자 열기</string>
+    <string name="l10n_ca_subagent">하위 에이전트</string>
+    <string name="l10n_ca_send_failed">응답을 보내지 못했어요.</string>
+    <string name="l10n_bio_approve_request">요청 승인</string>
+    <string name="l10n_bio_approve_request_subtitle">이 호스트 요청을 승인하려면 인증하세요.</string>
+    <string name="l10n_bio_approve_action">작업 승인</string>
+    <string-array name="l10n_capsule_status_text">
+        <item>작업 중 {0}</item>
+        <item>중지에 응답하지 않음</item>
+        <item>중지하는 중…</item>
+        <item>중지하는 중...</item>
+        <item>강제 중지하는 중...</item>
+        <item>강제 중지</item>
+        <item>에이전트 강제 중지</item>
+        <item>중지</item>
+        <item>백그라운드 작업 중지</item>
+        <item>실행 중 · {0}</item>
+        <item>대기 중 · {0}</item>
+        <item>{0*} 실행 중</item>
+        <item>{0*} 기다리는 중</item>
+        <item>{0*} 실행 중</item>
+        <item>{0*} 기다리는 중</item>
+        <item>{0*}, {1*}</item>
+        <item>{0*}, {1*}</item>
+        <item>하위 에이전트</item>
+        <item>명령</item>
+        <item>모니터</item>
+        <item>백그라운드 작업</item>
+        <item>하위 에이전트 {0#}개</item>
+        <item>하위 에이전트 {0#}개</item>
+        <item>명령 {0#}개</item>
+        <item>명령 {0#}개</item>
+        <item>모니터 {0#}개</item>
+        <item>모니터 {0#}개</item>
+        <item>백그라운드 작업 {0#}개</item>
+        <item>백그라운드 작업 {0#}개</item>
+        <item>{0#}개 완료</item>
+        <item>에이전트 {1#}개 중 {0#}개 작업 중</item>
+        <item>에이전트 {1#}개 중 {0#}개 작업 중</item>
+        <item>에이전트 {0#}개 완료</item>
+        <item>에이전트 {0#}개 완료</item>
+    </string-array>
+    <string-array name="l10n_capsule_stop_text">
+        <item>백그라운드 작업을 중지하지 못했어요</item>
+        <item>에이전트를 강제 중지하지 못했어요</item>
+        <item>다시 시도하세요.</item>
+        <item>{1#}개 중 {0#}개를 중지했어요. 중지하지 못함: {2*}</item>
+        <item>중지하지 못함: {0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>이 스레드</item>
+    </string-array>
+    <string-array name="l10n_bot_approval_text">
+        <item>명령 실행</item>
+        <item>파일 읽기</item>
+        <item>파일 변경</item>
+        <item>앱 접근</item>
+        <item>앱 권한</item>
+        <item>로그인</item>
+        <item>컴퓨터 조작 재개</item>
+        <item>권한 필요</item>
+        <item>컴퓨터 조작</item>
+        <item>한 번 허용</item>
+        <item>세션 허용</item>
+        <item>이 세션에서 항상 허용</item>
+        <item>거절</item>
+        <item>로그인 필요</item>
+        <item>계속</item>
+        <item>취소</item>
+        <item>컴퓨터 조작 일시 중지됨</item>
+        <item>재개</item>
+        <item>일시 중지 유지</item>
+        <item>컴퓨터 조작 권한</item>
+        <item>다시 확인</item>
+        <item>나중에</item>
+        <item>컴퓨터 조작 승인</item>
+        <item>승인 필요</item>
+        <item>스레드 업데이트를 기다리는 중…</item>
+        <item>이 요청은 더 이상 열려 있지 않아요</item>
+        <item>다른 기기에서 답했거나 에이전트가 닫았을 수 있어요. 여기서 더 할 일은 없어요.</item>
+        <item>생체 인증 승인을 취소했어요.</item>
+        <item>알 수 없거나 이미 처리된 승인 {0}은(는) 처리할 수 없어요.</item>
+        <item>인증이 끝나기 전에 승인 {0}이(가) 바뀌었거나 이미 처리됐어요.</item>
+        <item>승인하려면 인증하세요: {0*}</item>
+        <item>지침</item>
+        <item>수락</item>
+        <item>닫기</item>
+        <item>수락됨</item>
+        <item>거절됨</item>
+        <item>만료됨</item>
+        <item>검토 대기 중</item>
+        <item>제안을 처리하지 못했어요: {0}</item>
+    </string-array>
+</resources>

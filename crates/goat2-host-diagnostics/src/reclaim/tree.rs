@@ -200,18 +200,30 @@ pub(super) fn aside_name(root: &Path) -> PathBuf {
     root.join(format!("{ASIDE_PREFIX}{}", uuid::Uuid::new_v4().simple()))
 }
 
-/// Moves `path`, an entry that was `checked` before, to its private name `aside`, where nothing can open it by its old name any more, and reads it again. It stays aside
-/// only when it is the same entry and nothing in it was used since; otherwise it goes back.
+/// Moves `path`, an entry that was `checked` before, to its private name `aside`, where nothing
+/// can open it by its old name any more, and reads it again. It stays aside only when it is the
+/// same entry and nothing in it was used since; otherwise it goes back.
+///
+/// On Unix, when `path` lies beneath `aside.parent()`, every intermediate directory from
+/// `aside.parent()` down to `path.parent()` is opened step-by-step with `O_NOFOLLOW | O_DIRECTORY`
+/// and moved via `renameat`, preventing symlink-traversal TOCTOU attacks.
 pub(super) fn set_aside(
     path: &Path,
     aside: &Path,
     checked: &Tree,
     reads: Reads,
 ) -> Result<(), NotRemoved> {
-    match fs::rename(path, aside) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(NotRemoved::Changed),
-        Err(e) => return Err(NotRemoved::Failed(e.to_string())),
+    #[cfg(unix)]
+    {
+        anchored_rename_to_aside(path, aside)?;
+    }
+    #[cfg(not(unix))]
+    {
+        match fs::rename(path, aside) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(NotRemoved::Changed),
+            Err(e) => return Err(NotRemoved::Failed(e.to_string())),
+        }
     }
     let same = inspect(aside, true, reads).is_ok_and(|now| {
         now.id == checked.id && now.keep.is_none() && now.last_used <= checked.last_used
@@ -223,45 +235,323 @@ pub(super) fn set_aside(
     Ok(())
 }
 
-/// A rename that never replaces what has the new name.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    use std::ffi::CString;
+#[cfg(unix)]
+mod anchored {
+    use std::ffi::{CString, OsStr};
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::ffi::OsStrExt;
-    let old = CString::new(from.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    let new = CString::new(to.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    // SAFETY: both names are NUL-terminated and live for the call.
-    #[cfg(target_os = "macos")]
-    let failed = unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_EXCL) } != 0;
-    // SAFETY: as above; the raw call works with every C library.
-    #[cfg(target_os = "linux")]
-    let failed = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            old.as_ptr(),
-            libc::AT_FDCWD,
-            new.as_ptr(),
-            1 as libc::c_uint, // RENAME_NOREPLACE
+    use std::path::{Component, Path};
+
+    use super::{KEPT_MARK, NotRemoved};
+
+    pub(super) struct DirFd(OwnedFd);
+
+    impl DirFd {
+        pub(super) fn as_raw_fd(&self) -> RawFd {
+            self.0.as_raw_fd()
+        }
+    }
+
+    pub(super) enum ParentFd {
+        Root,
+        Child(DirFd),
+    }
+
+    impl ParentFd {
+        pub(super) fn raw<'a>(&'a self, root: &'a DirFd) -> RawFd {
+            match self {
+                Self::Root => root.as_raw_fd(),
+                Self::Child(dir) => dir.as_raw_fd(),
+            }
+        }
+    }
+
+    fn cstr(os: &OsStr) -> io::Result<CString> {
+        CString::new(os.as_bytes()).map_err(io::Error::other)
+    }
+
+    fn open_root(root: &Path) -> io::Result<DirFd> {
+        let name = cstr(root.as_os_str())?;
+        // SAFETY: `name` is NUL-terminated and live for the call.
+        let fd = unsafe {
+            libc::open(
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is a newly opened valid descriptor owned exclusively here.
+        Ok(DirFd(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn open_child(parent: RawFd, name: &CString) -> io::Result<DirFd> {
+        // SAFETY: `parent` is a valid directory fd and `name` is NUL-terminated.
+        let fd = unsafe {
+            libc::openat(
+                parent,
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is a newly opened valid descriptor owned exclusively here.
+        Ok(DirFd(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn rel_components(root: &Path, path: &Path) -> io::Result<Vec<CString>> {
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path outside aside root"))?;
+        let mut out = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(part) => out.push(cstr(part)?),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "non-normal path component",
+                    ));
+                }
+            }
+        }
+        if out.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path equals aside root",
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Opens `root` and walks each intermediate component of `path` beneath `root` with
+    /// `O_NOFOLLOW | O_DIRECTORY`. When `create_missing` is true, absent intermediate directories
+    /// are created via `mkdirat` without ever following a symlink.
+    pub(super) fn open_parent(
+        root: &Path,
+        path: &Path,
+        create_missing: bool,
+    ) -> io::Result<(DirFd, ParentFd, CString)> {
+        let root_fd = open_root(root)?;
+        let mut comps = rel_components(root, path)?;
+        let leaf = comps
+            .pop()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path equals aside root"))?;
+        let mut current = ParentFd::Root;
+        for comp in comps {
+            let parent_raw = current.raw(&root_fd);
+            let next = match open_child(parent_raw, &comp) {
+                Ok(dir) => dir,
+                Err(err) if create_missing && err.kind() == io::ErrorKind::NotFound => {
+                    // SAFETY: `parent_raw` is an open directory fd and `comp` is NUL-terminated.
+                    let mk = unsafe { libc::mkdirat(parent_raw, comp.as_ptr(), 0o700) };
+                    if mk != 0 {
+                        let mk_err = io::Error::last_os_error();
+                        if mk_err.kind() != io::ErrorKind::AlreadyExists {
+                            return Err(mk_err);
+                        }
+                    }
+                    open_child(parent_raw, &comp)?
+                }
+                Err(err) => return Err(err),
+            };
+            current = ParentFd::Child(next);
+        }
+        Ok((root_fd, current, leaf))
+    }
+
+    pub(super) fn rename_to_aside(path: &Path, aside: &Path) -> Result<(), NotRemoved> {
+        let Some(root) = aside.parent() else {
+            return Err(NotRemoved::Failed("aside path has no parent".to_owned()));
+        };
+        let Some(aside_leaf) = aside.file_name() else {
+            return Err(NotRemoved::Failed("aside path has no file name".to_owned()));
+        };
+        let aside_leaf = cstr(aside_leaf).map_err(|e| NotRemoved::Failed(e.to_string()))?;
+        let (root_fd, parent_fd, leaf) = match open_parent(root, path, false) {
+            Ok(v) => v,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(NotRemoved::Changed),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+                return Err(NotRemoved::Changed);
+            }
+            Err(e) => return Err(NotRemoved::Failed(e.to_string())),
+        };
+        // SAFETY: both fds are open directory descriptors and both names are NUL-terminated.
+        let rc = unsafe {
+            libc::renameat(
+                parent_fd.raw(&root_fd),
+                leaf.as_ptr(),
+                root_fd.as_raw_fd(),
+                aside_leaf.as_ptr(),
+            )
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::NotFound {
+            Err(NotRemoved::Changed)
+        } else {
+            Err(NotRemoved::Failed(err.to_string()))
+        }
+    }
+
+    /// A `renameat` that never replaces an existing entry at the destination.
+    fn renameat_excl(from_fd: RawFd, from: &CString, to_fd: RawFd, to: &CString) -> io::Result<()> {
+        // SAFETY: both fds are open directory descriptors and both names are NUL-terminated.
+        #[cfg(target_os = "macos")]
+        let failed = unsafe {
+            libc::renameatx_np(
+                from_fd,
+                from.as_ptr(),
+                to_fd,
+                to.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        } != 0;
+        // SAFETY: as above; the raw syscall works across C libraries on Linux.
+        #[cfg(target_os = "linux")]
+        let failed = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                from_fd,
+                from.as_ptr(),
+                to_fd,
+                to.as_ptr(),
+                1 as libc::c_uint, // RENAME_NOREPLACE
+            )
+        } != 0;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let failed = {
+            return renameat_if_free(from_fd, from, to_fd, to);
+        };
+        if !failed {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) => {
+                renameat_if_free(from_fd, from, to_fd, to)
+            }
+            _ => Err(error),
+        }
+    }
+
+    fn renameat_if_free(
+        from_fd: RawFd,
+        from: &CString,
+        to_fd: RawFd,
+        to: &CString,
+    ) -> io::Result<()> {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `to_fd` is an open directory fd, `to` is NUL-terminated, `st` is valid storage.
+        let exists = unsafe {
+            libc::fstatat(
+                to_fd,
+                to.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == 0;
+        if exists {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let stat_err = io::Error::last_os_error();
+        if stat_err.kind() != io::ErrorKind::NotFound {
+            return Err(stat_err);
+        }
+        // SAFETY: both fds are open directory descriptors and both names are NUL-terminated.
+        if unsafe { libc::renameat(from_fd, from.as_ptr(), to_fd, to.as_ptr()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    pub(super) fn put_back_anchored(
+        aside: &Path,
+        path: &Path,
+        create_missing: bool,
+    ) -> io::Result<()> {
+        let root = aside
+            .parent()
+            .ok_or_else(|| io::Error::other("aside path has no parent"))?;
+        let aside_leaf = aside
+            .file_name()
+            .ok_or_else(|| io::Error::other("aside path has no file name"))?;
+        let aside_c = cstr(aside_leaf)?;
+        let (root_fd, parent_fd, leaf) = open_parent(root, path, create_missing)?;
+        if renameat_excl(
+            root_fd.as_raw_fd(),
+            &aside_c,
+            parent_fd.raw(&root_fd),
+            &leaf,
         )
-    } != 0;
-    if !failed {
-        return Ok(());
+        .is_ok()
+        {
+            return Ok(());
+        }
+        let mut kept = leaf.into_bytes();
+        kept.extend_from_slice(format!("{KEPT_MARK}{}", uuid::Uuid::new_v4().simple()).as_bytes());
+        let kept_c = CString::new(kept).map_err(io::Error::other)?;
+        // SAFETY: both fds are open directory descriptors and both names are NUL-terminated.
+        if unsafe {
+            libc::renameat(
+                root_fd.as_raw_fd(),
+                aside_c.as_ptr(),
+                parent_fd.raw(&root_fd),
+                kept_c.as_ptr(),
+            )
+        } == 0
+        {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        // A file system without such a rename.
-        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) => rename_if_free(from, to),
-        _ => Err(error),
+
+    /// Fallback when `put_back` cannot traverse back to `path` without symlinks: rename `aside`
+    /// inside `aside.parent()` to a `.goat-kept-*` name so later passes never treat it as
+    /// checked-and-deletable `.goat-reclaim-*`.
+    pub(super) fn keep_in_root(aside: &Path) -> io::Result<()> {
+        let root = aside
+            .parent()
+            .ok_or_else(|| io::Error::other("aside path has no parent"))?;
+        let aside_leaf = aside
+            .file_name()
+            .ok_or_else(|| io::Error::other("aside path has no file name"))?;
+        let aside_c = cstr(aside_leaf)?;
+        let root_fd = open_root(root)?;
+        let kept_c = CString::new(format!("{KEPT_MARK}{}", uuid::Uuid::new_v4().simple()))
+            .map_err(io::Error::other)?;
+        // SAFETY: `root_fd` is an open directory fd and both names are NUL-terminated.
+        if unsafe {
+            libc::renameat(
+                root_fd.as_raw_fd(),
+                aside_c.as_ptr(),
+                root_fd.as_raw_fd(),
+                kept_c.as_ptr(),
+            )
+        } == 0
+        {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(unix)]
+fn anchored_rename_to_aside(path: &Path, aside: &Path) -> Result<(), NotRemoved> {
+    anchored::rename_to_aside(path, aside)
+}
+
+#[cfg(not(unix))]
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    rename_if_free(from, to)
-}
-
-fn rename_if_free(from: &Path, to: &Path) -> io::Result<()> {
     if fs::symlink_metadata(to).is_ok() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -271,13 +561,42 @@ fn rename_if_free(from: &Path, to: &Path) -> io::Result<()> {
 /// Never over something that took the name meanwhile: then the entry stays beside it, under a name
 /// no later pass treats as checked.
 pub(super) fn put_back(aside: &Path, path: &Path) {
-    if rename_new(aside, path).is_ok() {
-        return;
+    #[cfg(unix)]
+    {
+        if let Err(error) = anchored::put_back_anchored(aside, path, false) {
+            tracing::warn!(%error, "an entry moved aside for cleanup could not be put back directly");
+            if let Err(keep_err) = anchored::keep_in_root(aside) {
+                tracing::warn!(%keep_err, "an entry moved aside for cleanup could not be kept in root");
+            }
+        }
     }
-    let mut kept = path.as_os_str().to_owned();
-    kept.push(format!("{KEPT_MARK}{}", uuid::Uuid::new_v4().simple()));
-    if let Err(error) = fs::rename(aside, &kept) {
-        tracing::warn!(%error, "an entry moved aside for cleanup could not be put back");
+    #[cfg(not(unix))]
+    {
+        if rename_new(aside, path).is_ok() {
+            return;
+        }
+        let mut kept = path.as_os_str().to_owned();
+        kept.push(format!("{KEPT_MARK}{}", uuid::Uuid::new_v4().simple()));
+        if let Err(error) = fs::rename(aside, &kept) {
+            tracing::warn!(%error, "an entry moved aside for cleanup could not be put back");
+        }
+    }
+}
+
+/// Puts back an entry from an interrupted check, creating absent intermediate directories inside
+/// `aside.parent()` without ever following symlinks.
+pub(super) fn put_back_creating_parents(aside: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        anchored::put_back_anchored(aside, path, true)
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        put_back(aside, path);
+        Ok(())
     }
 }
 

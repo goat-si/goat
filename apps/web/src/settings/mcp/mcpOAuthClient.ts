@@ -20,7 +20,21 @@ export interface McpOAuthHostConfig {
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-export type McpOAuthFailure = McpOAuthErrorCode | "network";
+/** The host's answers about sending Google data to the AI in use (code in the error body, on any connector route). */
+export type GoogleAiFailure =
+  | "google_ai_transfer_fingerprint_stale"
+  | "google_ai_transfer_blocked"
+  | "google_ai_transfer_consent_required"
+  | "google_ai_transfer_unavailable";
+const GOOGLE_AI_FAILURES: ReadonlySet<string> = new Set<GoogleAiFailure>([
+  "google_ai_transfer_fingerprint_stale",
+  "google_ai_transfer_blocked",
+  "google_ai_transfer_consent_required",
+  "google_ai_transfer_unavailable",
+]);
+export const isGoogleAiFailure = (code: unknown): code is GoogleAiFailure => typeof code === "string" && GOOGLE_AI_FAILURES.has(code);
+
+export type McpOAuthFailure = McpOAuthErrorCode | GoogleAiFailure | "network";
 
 /** The authorization page of the sign-in this store started, while it waits; opened: the browser took it (#5572). */
 export interface McpOAuthAuthorization {
@@ -38,12 +52,22 @@ export interface McpOAuthSnapshot {
   readonly authorization: McpOAuthAuthorization | null;
 }
 
+export interface McpSignInSteps {
+  readonly prepare?: () => Promise<McpOAuthFailure | null>;
+  readonly wanted?: () => boolean;
+}
+
 export interface McpOAuthStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): McpOAuthSnapshot;
   refresh(): Promise<void>;
-  /** accountId: the connector account to sign in, when the server has more than one. */
-  signIn(server: string, clientId?: string, accountId?: string): Promise<boolean>;
+  /**
+   * Starts a sign-in. accountId: the connector account to sign in, when the server has more than one.
+   * `prepare` runs after the browser tab is reserved (a plain browser opens one only during the click) and before the login
+   * request: App Connections installs the app there. A failure it returns ends the sign-in. `wanted` is asked once more
+   * before the page opens: the person may have cancelled while the host prepared it.
+   */
+  signIn(server: string, clientId?: string, accountId?: string, steps?: McpSignInSteps): Promise<boolean>;
   signOut(server: string): Promise<boolean>;
 }
 
@@ -76,12 +100,14 @@ const ERROR_CODES: ReadonlySet<string> = new Set<McpOAuthErrorCode>([
   "pkce_unsupported",
   "registration_unavailable",
   "registration",
+  "dcr_forbidden",
   "token_exchange",
   "refresh",
   "invalid_state",
   "issuer_mismatch",
   "access_denied",
   "store",
+  "store_locked",
   "invalid_request",
   "too_many_sign_ins",
 ]);
@@ -109,7 +135,8 @@ function parseConnections(raw: unknown): Record<string, McpOAuthConnection> | nu
 async function failureOf(resp: Response): Promise<McpOAuthFailure> {
   try {
     const body: unknown = await resp.json();
-    const code = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+    const { error: code, code: policy } = (body && typeof body === "object" ? body : {}) as { error?: unknown; code?: unknown };
+    if (isGoogleAiFailure(policy)) return policy;
     return typeof code === "string" && ERROR_CODES.has(code) ? (code as McpOAuthErrorCode) : "network";
   } catch {
     return "network";
@@ -216,7 +243,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     }
   }
 
-  async function signIn(server: string, clientId?: string, accountId?: string): Promise<boolean> {
+  async function signIn(server: string, clientId?: string, accountId?: string, { prepare, wanted = () => true }: McpSignInSteps = {}): Promise<boolean> {
     const config = deps.config();
     if (!config || snapshot.busy) return false;
     // Before any await: a plain browser opens its tab only during the click.
@@ -224,6 +251,12 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     let handedOver = false;
     set({ busy: server, failure: null });
     try {
+      const refused = prepare ? await prepare() : null;
+      if (refused !== null) {
+        browser.cancel();
+        set({ busy: null, failure: { server, code: refused } });
+        return false;
+      }
       const body: { server: string; clientId?: string; accountId?: string } = { server };
       const trimmed = clientId?.trim();
       if (trimmed) body.clientId = trimmed;
@@ -243,6 +276,11 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       if (!url) {
         browser.cancel();
         set({ busy: null, failure: { server, code: "unsafe_endpoint" } });
+        return false;
+      }
+      if (!wanted()) {
+        browser.cancel();
+        set({ busy: null });
         return false;
       }
       handedOver = true;

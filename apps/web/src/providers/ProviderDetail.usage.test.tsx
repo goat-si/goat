@@ -17,6 +17,16 @@ function entryWithUsage(usage?: ServerProviderEntry["usage"]): ServerProviderEnt
 }
 
 describe("ProviderDetail UsageSection", () => {
+  it("lists Antigravity's Gemini windows only, and nothing when it reports no Gemini window", () => {
+    const claude = { id: "3p-weekly", kind: "weekly" as const, label: "Claude and GPT models · Weekly", usedPercent: 96 };
+    const gemini = { id: "gemini-weekly", kind: "weekly" as const, label: "Gemini Models · Weekly", usedPercent: 14 };
+    const html = (...windows: Array<typeof claude | typeof gemini>) => renderToStaticMarkup(
+      <UsageSection e={{ ...entryWithUsage({ providerInstanceId: "antigravity", checkedAt: AT, windows }), driver: "antigravity" }} now={NOW} />);
+    expect(html(gemini, claude)).toContain("86% left");
+    expect(html(gemini, claude)).not.toContain("Claude and GPT");
+    expect(html(claude)).toBe("");
+  });
+
   it("omits the section cleanly when usage is absent or has no windows", () => {
     expect(renderToStaticMarkup(<UsageSection e={entryWithUsage(undefined)} now={NOW} />)).toBe("");
     expect(

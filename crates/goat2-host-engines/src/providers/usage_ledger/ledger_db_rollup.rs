@@ -28,10 +28,62 @@ use super::types::{
     UsageBucketReport, UsageEvent, UsageLedgerSnapshot, UsageProvider, UsageWindow,
 };
 
+/// Additive durable table storing collapsed `>90d` rollups after raw `events` and
+/// `rollup_resolved_keys` have been pruned. Survives `rebuild_rollups` (e.g. pricing catalog
+/// changes) and is strictly partitioned from live `events` / `rollup_session_buckets`.
+pub(super) const SCHEMA_FROZEN_ROLLUPS: &str = "
+CREATE TABLE IF NOT EXISTS rollup_frozen_buckets (
+    bucket_30m INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    first_seen_secs INTEGER,
+    first_seen_nanos INTEGER,
+    last_seen_secs INTEGER,
+    last_seen_nanos INTEGER,
+    event_count INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    reasoning_tokens INTEGER NOT NULL,
+    estimated_cost_pico BLOB NOT NULL,
+    reported_cost_pico BLOB NOT NULL,
+    reported_event_count INTEGER NOT NULL,
+    effective_cost_pico BLOB NOT NULL,
+    priced_event_count INTEGER NOT NULL,
+    unpriced_event_count INTEGER NOT NULL,
+    PRIMARY KEY (bucket_30m, provider, session_id, model)
+) WITHOUT ROWID;
+";
+
 /// Schema v2 additive DDL: timestamp index, materialized rollup tables, and dir mtime cache.
 pub(super) const SCHEMA_V2: &str = "
 CREATE INDEX IF NOT EXISTS idx_events_ts_provider ON events (ts_secs, provider);
 CREATE TABLE IF NOT EXISTS rollup_session_buckets (
+    bucket_30m INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    first_seen_secs INTEGER,
+    first_seen_nanos INTEGER,
+    last_seen_secs INTEGER,
+    last_seen_nanos INTEGER,
+    event_count INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    reasoning_tokens INTEGER NOT NULL,
+    estimated_cost_pico BLOB NOT NULL,
+    reported_cost_pico BLOB NOT NULL,
+    reported_event_count INTEGER NOT NULL,
+    effective_cost_pico BLOB NOT NULL,
+    priced_event_count INTEGER NOT NULL,
+    unpriced_event_count INTEGER NOT NULL,
+    PRIMARY KEY (bucket_30m, provider, session_id, model)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rollup_frozen_buckets (
     bucket_30m INTEGER NOT NULL,
     provider TEXT NOT NULL,
     session_id TEXT NOT NULL,
@@ -87,6 +139,34 @@ const META_ROLLUP_READY: &str = "rollup_ready";
 const META_ROLLUP_PRICING_FP: &str = "rollup_pricing_fp";
 const META_CACHED_WIRE_SNAPSHOT: &str = "cached_wire_snapshot";
 const META_CACHED_WIRE_PRICING_FP: &str = "cached_wire_pricing_fp";
+const META_ROLLUP_LAST_PRUNED_AT: &str = "rollup_last_pruned_at";
+/// Minimum interval between completed `>90d` prune passes (6 hours).
+pub(super) const PRUNE_COOLDOWN_SECS: i64 = 6 * 60 * 60;
+/// Maximum raw event rows deleted per scan transaction so initial backlogs drain smoothly.
+pub(super) const PRUNE_BATCH_EVENTS: usize = 50_000;
+/// Maximum rows held in Rust heap per inner chunk during pruning (keeps peak heap O(1)).
+const PRUNE_CHUNK_ROWS: usize = 512;
+
+/// Ensures `rollup_frozen_buckets` exists on pre-existing v2 databases without bumping schema version.
+pub(super) fn ensure_frozen_rollup_table(conn: &Connection) -> rusqlite::Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rollup_frozen_buckets')",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    conn.execute_batch(SCHEMA_FROZEN_ROLLUPS)
+}
+
+/// Clears durable frozen rollups (used only on a full legacy checkpoint re-import).
+pub(super) fn clear_frozen_rollups(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "DELETE FROM rollup_frozen_buckets;
+         DELETE FROM meta WHERE key = 'rollup_last_pruned_at';",
+    )
+}
 
 fn to_i64(v: u64) -> i64 {
     i64::from_ne_bytes(v.to_ne_bytes())
@@ -1099,6 +1179,7 @@ pub(super) fn query_snapshot_from_rollups<Tz: TimeZone>(
     for bucket_30m in exact_buckets {
         visit_exact_bucket_events(conn, bucket_30m, &mut |ev| acc.add(ev))?;
     }
+    fold_frozen_into_snapshot(conn, &mut acc)?;
     for ev in direct {
         acc.add(ev);
     }
@@ -1205,8 +1286,484 @@ pub(super) fn query_bucket_from_rollups<Tz: TimeZone>(
     for bucket_30m in exact_buckets {
         visit_exact_bucket_events(conn, bucket_30m, &mut |ev| acc.add(ev))?;
     }
+    fold_frozen_into_bucket(conn, cutoff, &mut acc)?;
     for ev in direct {
         acc.add(ev);
     }
     Ok(acc.finish())
+}
+
+/// Folds durable `rollup_frozen_buckets` into a multi-window [`SnapshotAccumulator`] using exact
+/// window cutoff checks (never invoking `visit_exact_bucket_events`, because frozen rows have no
+/// underlying raw `events` rows).
+pub(super) fn fold_frozen_into_snapshot<Tz: TimeZone>(
+    conn: &Connection,
+    acc: &mut SnapshotAccumulator<'_, Tz>,
+) -> rusqlite::Result<()> {
+    let (today_cutoff, week_cutoff, month_cutoff, quarter_cutoff) = acc.cutoffs();
+    let mut stmt = conn.prepare_cached(
+        "SELECT bucket_30m, provider, session_id, model,
+                first_seen_secs, first_seen_nanos, last_seen_secs, last_seen_nanos,
+                event_count, input_tokens, cache_read_tokens, cache_write_tokens,
+                output_tokens, reasoning_tokens,
+                estimated_cost_pico, reported_cost_pico, reported_event_count,
+                effective_cost_pico, priced_event_count, unpriced_event_count
+         FROM rollup_frozen_buckets
+         ORDER BY bucket_30m",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(raw) = rows.next()? {
+        let row = read_rollup_row(raw)?;
+        acc.add_rollup_to_window(UsageWindow::All, &row);
+        if let Some(first) = row.first_seen {
+            if first >= today_cutoff {
+                acc.add_rollup_to_window(UsageWindow::Today, &row);
+            }
+            if first >= week_cutoff {
+                acc.add_rollup_to_window(UsageWindow::Week7d, &row);
+            }
+            if first >= month_cutoff {
+                acc.add_rollup_to_window(UsageWindow::Month30d, &row);
+            }
+            if first >= quarter_cutoff {
+                acc.add_rollup_to_window(UsageWindow::Quarter90d, &row);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Folds durable `rollup_frozen_buckets` matching `cutoff` into a single-window [`WindowAccumulator`].
+pub(super) fn fold_frozen_into_bucket<Tz: TimeZone>(
+    conn: &Connection,
+    cutoff: Option<DateTime<Utc>>,
+    acc: &mut WindowAccumulator<'_, Tz>,
+) -> rusqlite::Result<()> {
+    visit_frozen_buckets_for_window(conn, cutoff, &mut |row| acc.add_rollup(row))
+}
+
+/// Visits every `rollup_frozen_buckets` row included in a window with `cutoff` (`None` = `All`).
+pub(super) fn visit_frozen_buckets_for_window(
+    conn: &Connection,
+    cutoff: Option<DateTime<Utc>>,
+    f: &mut dyn FnMut(&RollupBucketRow),
+) -> rusqlite::Result<()> {
+    let min_bucket = cutoff.map_or(NO_TS_BUCKET, |c| bucket_for_ts(Some(c)));
+    let mut stmt = conn.prepare_cached(
+        "SELECT bucket_30m, provider, session_id, model,
+                first_seen_secs, first_seen_nanos, last_seen_secs, last_seen_nanos,
+                event_count, input_tokens, cache_read_tokens, cache_write_tokens,
+                output_tokens, reasoning_tokens,
+                estimated_cost_pico, reported_cost_pico, reported_event_count,
+                effective_cost_pico, priced_event_count, unpriced_event_count
+         FROM rollup_frozen_buckets
+         WHERE bucket_30m >= ?1
+         ORDER BY bucket_30m",
+    )?;
+    let mut rows = stmt.query([min_bucket])?;
+    while let Some(raw) = rows.next()? {
+        let row = read_rollup_row(raw)?;
+        let include = match cutoff {
+            None => true,
+            Some(c) => row.first_seen.is_some_and(|first| first >= c),
+        };
+        if include {
+            f(&row);
+        }
+    }
+    Ok(())
+}
+
+fn load_frozen_bucket(
+    conn: &Connection,
+    key: &BucketKey,
+) -> rusqlite::Result<Option<StoredBucket>> {
+    let (bucket_30m, provider, session_id, model) = key;
+    let mut stmt = conn.prepare_cached(
+        "SELECT first_seen_secs, first_seen_nanos, last_seen_secs, last_seen_nanos,
+                event_count, input_tokens, cache_read_tokens, cache_write_tokens,
+                output_tokens, reasoning_tokens,
+                estimated_cost_pico, reported_cost_pico, reported_event_count,
+                effective_cost_pico, priced_event_count, unpriced_event_count
+         FROM rollup_frozen_buckets
+         WHERE bucket_30m = ?1 AND provider = ?2 AND session_id = ?3 AND model = ?4",
+    )?;
+    stmt.query_row(
+        params![bucket_30m, provider.as_str(), session_id, model],
+        |row| {
+            Ok(StoredBucket {
+                first_seen: decode_ts(row.get(0)?, row.get(1)?, 0)?,
+                last_seen: decode_ts(row.get(2)?, row.get(3)?, 2)?,
+                event_count: to_u64(row.get(4)?),
+                input_tokens: to_u64(row.get(5)?),
+                cache_read_tokens: to_u64(row.get(6)?),
+                cache_write_tokens: to_u64(row.get(7)?),
+                output_tokens: to_u64(row.get(8)?),
+                reasoning_tokens: to_u64(row.get(9)?),
+                estimated_cost_pico: decode_i128(row, 10)?,
+                reported_cost_pico: decode_i128(row, 11)?,
+                reported_event_count: to_u64(row.get(12)?),
+                effective_cost_pico: decode_i128(row, 13)?,
+                priced_event_count: to_u64(row.get(14)?),
+                unpriced_event_count: to_u64(row.get(15)?),
+            })
+        },
+    )
+    .optional()
+}
+
+fn upsert_frozen_bucket_row(
+    conn: &Connection,
+    key: &BucketKey,
+    acc: &StoredBucket,
+) -> rusqlite::Result<()> {
+    let (bucket_30m, provider, session_id, model) = key;
+    if acc.event_count == 0 {
+        return Ok(());
+    }
+    conn.prepare_cached(
+        "INSERT INTO rollup_frozen_buckets (
+             bucket_30m, provider, session_id, model,
+             first_seen_secs, first_seen_nanos, last_seen_secs, last_seen_nanos,
+             event_count, input_tokens, cache_read_tokens, cache_write_tokens,
+             output_tokens, reasoning_tokens,
+             estimated_cost_pico, reported_cost_pico, reported_event_count,
+             effective_cost_pico, priced_event_count, unpriced_event_count
+         ) VALUES (
+             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+             ?15, ?16, ?17, ?18, ?19, ?20
+         )
+         ON CONFLICT(bucket_30m, provider, session_id, model) DO UPDATE SET
+             first_seen_secs = excluded.first_seen_secs,
+             first_seen_nanos = excluded.first_seen_nanos,
+             last_seen_secs = excluded.last_seen_secs,
+             last_seen_nanos = excluded.last_seen_nanos,
+             event_count = excluded.event_count,
+             input_tokens = excluded.input_tokens,
+             cache_read_tokens = excluded.cache_read_tokens,
+             cache_write_tokens = excluded.cache_write_tokens,
+             output_tokens = excluded.output_tokens,
+             reasoning_tokens = excluded.reasoning_tokens,
+             estimated_cost_pico = excluded.estimated_cost_pico,
+             reported_cost_pico = excluded.reported_cost_pico,
+             reported_event_count = excluded.reported_event_count,
+             effective_cost_pico = excluded.effective_cost_pico,
+             priced_event_count = excluded.priced_event_count,
+             unpriced_event_count = excluded.unpriced_event_count",
+    )?
+    .execute(params![
+        bucket_30m,
+        provider.as_str(),
+        session_id,
+        model,
+        acc.first_seen.map(|ts| ts.timestamp()),
+        acc.first_seen
+            .map(|ts| i64::from(ts.timestamp_subsec_nanos())),
+        acc.last_seen.map(|ts| ts.timestamp()),
+        acc.last_seen
+            .map(|ts| i64::from(ts.timestamp_subsec_nanos())),
+        to_i64(acc.event_count),
+        to_i64(acc.input_tokens),
+        to_i64(acc.cache_read_tokens),
+        to_i64(acc.cache_write_tokens),
+        to_i64(acc.output_tokens),
+        to_i64(acc.reasoning_tokens),
+        encode_i128(acc.estimated_cost_pico).as_slice(),
+        encode_i128(acc.reported_cost_pico).as_slice(),
+        to_i64(acc.reported_event_count),
+        encode_i128(acc.effective_cost_pico).as_slice(),
+        to_i64(acc.priced_event_count),
+        to_i64(acc.unpriced_event_count),
+    ])?;
+    Ok(())
+}
+
+/// Result of one bounded `>retention_days` raw-event collapse pass.
+#[derive(Debug, Default)]
+pub(super) struct PruneOutcome {
+    pub(super) deleted_raw_events: usize,
+    pub(super) deleted_resolved_keys: usize,
+    /// Per cursor id whose events were pruned: `(remaining_stored_events, safe_pruned_before_secs)`.
+    pub(super) touched_cursors: HashMap<i64, (u64, Option<i64>)>,
+}
+
+fn flush_frozen_delta(
+    conn: &Connection,
+    frozen_delta: &mut HashMap<BucketKey, StoredBucket>,
+    catalog: &PricingCatalog,
+    cancel: &AtomicBool,
+) -> rusqlite::Result<()> {
+    for (idx, (key, delta)) in frozen_delta.drain().enumerate() {
+        if (idx & 63) == 0 && is_cancelled(cancel) {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                Some("usage ledger scan cancelled".to_owned()),
+            ));
+        }
+        let mut combined = load_frozen_bucket(conn, &key)?.unwrap_or_default();
+        combined.merge_from(&delta);
+        upsert_frozen_bucket_row(conn, &key, &combined)?;
+        recompute_single_bucket(conn, &key, catalog)?;
+    }
+    Ok(())
+}
+
+/// Collapses eligible raw events older than `retention_days` (plus a 1-hour bucket safety margin
+/// so active `Quarter90d` boundary buckets are never touched) from `events` and
+/// `rollup_resolved_keys` into durable `rollup_frozen_buckets`, preserving exact totals, session
+/// counts, and idempotency.
+///
+/// Processes rows in fixed [`PRUNE_CHUNK_ROWS`] chunks so Rust heap stays O(1) even when pruning
+/// tens of thousands of historical events.
+///
+/// Must run inside the caller's write transaction while `is_rollup_valid(conn, catalog)` is true.
+/// Excludes `active = -1` (persisted direct events) and active whole-file/SQLite cursors
+/// (`gemini`, `opencode`, `antigravity`, `cursor`) whose scanners re-parse the entire file on edit.
+pub(super) fn prune_old_raw_events(
+    conn: &Connection,
+    now: DateTime<Utc>,
+    retention_days: u32,
+    cooldown_secs: i64,
+    batch_limit: usize,
+    catalog: &PricingCatalog,
+    cancel: &AtomicBool,
+) -> rusqlite::Result<PruneOutcome> {
+    if is_cancelled(cancel) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+            Some("usage ledger scan cancelled".to_owned()),
+        ));
+    }
+    let now_secs = now.timestamp();
+    if cooldown_secs > 0
+        && let Some(last) =
+            meta_get(conn, META_ROLLUP_LAST_PRUNED_AT)?.and_then(|v| v.parse::<i64>().ok())
+        && now_secs.saturating_sub(last) < cooldown_secs
+    {
+        return Ok(PruneOutcome::default());
+    }
+
+    let cutoff_bucket = bucket_for_ts(Some(now - Duration::days(i64::from(retention_days)))) - 2;
+    let cutoff_secs = cutoff_bucket.saturating_mul(BUCKET_SECS);
+    let batch_limit = batch_limit.max(1);
+
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS prune_eligible_cursors (id INTEGER PRIMARY KEY);
+         DELETE FROM temp.prune_eligible_cursors;
+         INSERT INTO temp.prune_eligible_cursors (id)
+         SELECT id FROM cursors
+         WHERE active = 0
+            OR (active = 1 AND json_extract(state, '$.provider') IN (
+                'codex', 'claude', 'grok', 'pi', 'omo', 'other'
+            ));",
+    )?;
+
+    let mut frozen_delta: HashMap<BucketKey, StoredBucket> =
+        HashMap::with_capacity(PRUNE_CHUNK_ROWS);
+    let mut touched_cursor_max_ts: HashMap<i64, i64> = HashMap::new();
+    let mut deleted_raw_events = 0usize;
+    let mut deleted_resolved_keys = 0usize;
+    let mut hit_batch_limit = false;
+
+    let bucket_key_for = |ev: &UsageEvent| -> BucketKey {
+        (
+            bucket_for_ts(ev.timestamp),
+            ev.provider,
+            ev.session_id.clone(),
+            ev.model.clone(),
+        )
+    };
+
+    // 1. Prune eligible unkeyed raw events in bounded O(1)-heap chunks (oldest-first, SQL-filtered before LIMIT).
+    let unkeyed_sql = {
+        let cols: String = EVENT_COLUMNS
+            .split(',')
+            .map(|c| format!("e.{}", c.trim()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "SELECT e.cursor_id, e.seq, {cols}
+             FROM events e
+             JOIN temp.prune_eligible_cursors c ON c.id = e.cursor_id
+             WHERE e.ts_secs IS NOT NULL AND e.ts_secs < ?1 AND e.dedup_key IS NULL
+             ORDER BY e.ts_secs ASC, e.cursor_id ASC, e.seq ASC
+             LIMIT ?2"
+        )
+    };
+    while deleted_raw_events < batch_limit {
+        let chunk_cap = (batch_limit - deleted_raw_events).min(PRUNE_CHUNK_ROWS);
+        let chunk_i64 = i64::try_from(chunk_cap).unwrap_or(i64::MAX);
+        let unkeyed_chunk: Vec<(i64, i64, UsageEvent)> = {
+            let mut stmt = conn.prepare_cached(&unkeyed_sql)?;
+            let mut rows = stmt.query(params![cutoff_secs, chunk_i64])?;
+            let mut out = Vec::with_capacity(chunk_cap);
+            while let Some(row) = rows.next()? {
+                if (out.len() & 127) == 0 && is_cancelled(cancel) {
+                    return Err(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                        Some("usage ledger scan cancelled".to_owned()),
+                    ));
+                }
+                out.push((row.get(0)?, row.get(1)?, read_event(row, 2)?));
+            }
+            out
+        };
+        if unkeyed_chunk.is_empty() {
+            break;
+        }
+        {
+            let mut del_ev =
+                conn.prepare_cached("DELETE FROM events WHERE cursor_id = ?1 AND seq = ?2")?;
+            for (cursor_id, seq, ev) in unkeyed_chunk {
+                if (deleted_raw_events & 127) == 0 && is_cancelled(cancel) {
+                    return Err(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                        Some("usage ledger scan cancelled".to_owned()),
+                    ));
+                }
+                if let Some(ts) = ev.timestamp {
+                    let ts_s = ts.timestamp();
+                    touched_cursor_max_ts
+                        .entry(cursor_id)
+                        .and_modify(|m| *m = (*m).max(ts_s))
+                        .or_insert(ts_s);
+                }
+                frozen_delta
+                    .entry(bucket_key_for(&ev))
+                    .or_default()
+                    .add_event(&ev, catalog);
+                del_ev.execute(params![cursor_id, seq])?;
+                deleted_raw_events += 1;
+            }
+        }
+        flush_frozen_delta(conn, &mut frozen_delta, catalog, cancel)?;
+    }
+    if deleted_raw_events >= batch_limit {
+        hit_batch_limit = true;
+    }
+
+    // 2. Prune eligible keyed groups in bounded O(1)-heap chunks whose resolved bucket AND every
+    //    raw occurrence in `events` are strictly older than cutoff and belong to eligible cursors.
+    while !hit_batch_limit && deleted_raw_events < batch_limit {
+        let chunk_cap = (batch_limit - deleted_raw_events).min(PRUNE_CHUNK_ROWS);
+        let chunk_i64 = i64::try_from(chunk_cap).unwrap_or(i64::MAX);
+        let keyed_chunk: Vec<UsageEvent> = {
+            let mut stmt = conn.prepare_cached(
+                "SELECT rk.provider, rk.model, rk.session_id, rk.dedup_key, rk.ts_secs, rk.ts_nanos,
+                        rk.input_tokens, rk.cache_read_tokens, rk.cache_write_tokens,
+                        rk.cache_write_5m_tokens, rk.cache_write_1h_tokens, rk.output_tokens,
+                        rk.reasoning_tokens, rk.reported_cost_usd, NULL
+                 FROM rollup_resolved_keys rk
+                 WHERE rk.bucket_30m != ?1 AND rk.bucket_30m < ?2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM events e
+                       WHERE e.dedup_key = rk.dedup_key
+                         AND e.provider = rk.provider
+                         AND (
+                             e.ts_secs IS NULL
+                             OR e.ts_secs >= ?3
+                             OR e.cursor_id NOT IN (SELECT id FROM temp.prune_eligible_cursors)
+                         )
+                   )
+                 ORDER BY rk.bucket_30m ASC
+                 LIMIT ?4",
+            )?;
+            let mut rows =
+                stmt.query(params![NO_TS_BUCKET, cutoff_bucket, cutoff_secs, chunk_i64])?;
+            let mut out = Vec::with_capacity(chunk_cap);
+            while let Some(row) = rows.next()? {
+                if (out.len() & 127) == 0 && is_cancelled(cancel) {
+                    return Err(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                        Some("usage ledger scan cancelled".to_owned()),
+                    ));
+                }
+                out.push(read_event(row, 0)?);
+            }
+            out
+        };
+        if keyed_chunk.is_empty() {
+            break;
+        }
+        {
+            let mut raw_occ_stmt = conn.prepare_cached(
+                "SELECT cursor_id, ts_secs FROM events WHERE dedup_key = ?1 AND provider = ?2",
+            )?;
+            let mut del_raw_stmt =
+                conn.prepare_cached("DELETE FROM events WHERE dedup_key = ?1 AND provider = ?2")?;
+            let mut del_key_stmt = conn.prepare_cached(
+                "DELETE FROM rollup_resolved_keys WHERE provider = ?1 AND dedup_key = ?2",
+            )?;
+            for ev in keyed_chunk {
+                if (deleted_resolved_keys & 127) == 0 && is_cancelled(cancel) {
+                    return Err(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                        Some("usage ledger scan cancelled".to_owned()),
+                    ));
+                }
+                let Some(dk) = ev.dedup_key.as_deref() else {
+                    continue;
+                };
+                {
+                    let mut occ_rows = raw_occ_stmt.query(params![dk, ev.provider.as_str()])?;
+                    while let Some(row) = occ_rows.next()? {
+                        let cid: i64 = row.get(0)?;
+                        let ts_s: Option<i64> = row.get(1)?;
+                        if let Some(ts_s) = ts_s {
+                            touched_cursor_max_ts
+                                .entry(cid)
+                                .and_modify(|m| *m = (*m).max(ts_s))
+                                .or_insert(ts_s);
+                        }
+                    }
+                }
+                let raw_del = del_raw_stmt.execute(params![dk, ev.provider.as_str()])?;
+                del_key_stmt.execute(params![ev.provider.as_str(), dk])?;
+                frozen_delta
+                    .entry(bucket_key_for(&ev))
+                    .or_default()
+                    .add_event(&ev, catalog);
+                deleted_raw_events += raw_del;
+                deleted_resolved_keys += 1;
+                if deleted_raw_events >= batch_limit {
+                    hit_batch_limit = true;
+                    break;
+                }
+            }
+        }
+        flush_frozen_delta(conn, &mut frozen_delta, catalog, cancel)?;
+    }
+
+    // 3. Compute safe `pruned_before_secs` watermarks and updated stored_events counts per cursor.
+    let mut touched_cursors = HashMap::with_capacity(touched_cursor_max_ts.len());
+    {
+        let mut cursor_stat_stmt = conn.prepare_cached(
+            "SELECT COUNT(*), MIN(CASE WHEN ts_secs IS NOT NULL AND ts_secs < ?2 THEN ts_secs END)
+             FROM events WHERE cursor_id = ?1",
+        )?;
+        for (cid, max_deleted_ts) in touched_cursor_max_ts {
+            let (remaining, min_rem_old): (i64, Option<i64>) = cursor_stat_stmt
+                .query_row(params![cid, cutoff_secs], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            let safe_watermark = match min_rem_old {
+                None => Some(cutoff_secs),
+                Some(min_rem) if min_rem > max_deleted_ts => Some(min_rem),
+                Some(_) => None,
+            };
+            touched_cursors.insert(cid, (u64::try_from(remaining).unwrap_or(0), safe_watermark));
+        }
+    }
+
+    conn.execute("DELETE FROM temp.prune_eligible_cursors", [])?;
+
+    if !hit_batch_limit {
+        meta_set(conn, META_ROLLUP_LAST_PRUNED_AT, &now_secs.to_string())?;
+    }
+
+    Ok(PruneOutcome {
+        deleted_raw_events,
+        deleted_resolved_keys,
+        touched_cursors,
+    })
 }

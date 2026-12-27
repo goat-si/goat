@@ -110,6 +110,8 @@ pub fn classify(
     enum Kind {
         Terminal,
         Limit(i64),
+        /// A refusal that passes by itself, whatever wait the text around it names.
+        Pause,
     }
     let limit = |reason| Some((reason, Kind::Limit(QUOTA_ESTIMATE_MS)));
     let short = |reason| Some((reason, Kind::Limit(RATE_LIMIT_ESTIMATE_MS)));
@@ -135,8 +137,9 @@ pub fn classify(
             (429, _) => short(R::RateLimited),
             // An overloaded service says nothing about the account unless it names a reset.
             (529, _) if signal.reset_at_ms.is_some() => short(R::RateLimited),
-            // Antigravity answers 401 and 403 for passing trouble too: a short pause, no verdict.
-            (401 | 403, ANTIGRAVITY) => short(R::RateLimited),
+            // Antigravity answers 401 and 403 for passing trouble too: a short pause, no verdict. A
+            // sign-in that ended for good arrives as CredentialsRevoked.
+            (401 | 403, ANTIGRAVITY) => Some((R::RateLimited, Kind::Pause)),
             (401, _) => terminal(R::NeedsReauth),
             // OpenCode Go: not offered on this plan. Codex and Claude: a policy or model refusal.
             // Cursor names its refused sign-ins.
@@ -156,6 +159,7 @@ pub fn classify(
     let official = signal.reset_at_ms.filter(|at| *at > now_ms);
     let (reset_at_ms, official_reset) = match kind {
         Kind::Terminal => (now_ms.saturating_add(QUARANTINE_RECHECK_MS), false),
+        Kind::Pause => (now_ms.saturating_add(RATE_LIMIT_ESTIMATE_MS), false),
         Kind::Limit(estimate) => (
             official.unwrap_or_else(|| now_ms.saturating_add(estimate)),
             official.is_some(),

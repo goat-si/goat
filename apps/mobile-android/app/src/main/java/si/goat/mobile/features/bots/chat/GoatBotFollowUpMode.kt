@@ -107,7 +107,7 @@ internal val GoatBotEntry.User.waitsOnThisPhone: Boolean
 internal fun GoatBotFullUiState.withoutEditOfAnotherChat(): GoatBotFullUiState {
     val open = snapshot?.activeThreadId
     if (editingQueuedId == null || open == null || open == editingQueuedThreadId) return this
-    return copy(editingQueuedId = null, editingQueuedThreadId = null, composerText = "")
+    return copy(editingQueuedId = null, editingQueuedThreadId = null, editingQueuedQuote = null, composerText = "")
 }
 
 /** Edit moves only the text back, so a message of this phone that has files does not offer it. */

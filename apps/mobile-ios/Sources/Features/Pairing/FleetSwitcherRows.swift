@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Copy and colors of one machine row (FleetSwitcherSheet.tsx:42-73,184-199; Android `values-ko/fleet_strings.xml`).
 public enum FleetRowCopy {
-    private static func pair(en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pair(en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func statusLabel(_ status: FleetMachineStatus) -> String {
@@ -168,8 +168,8 @@ public struct FleetHubPrompt: Sendable, Equatable {
 
 /// EN/KO copy for `OfflineHubRecoveryBannerView` matching Android `values[-ko]/threads_strings.xml`.
 public enum OfflineHubRecoveryCopy {
-    private static func pair(en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pair(en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func fallbackHubLabel(locale: Locale = GoatL10n.activeLocale) -> String {

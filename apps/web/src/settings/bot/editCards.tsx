@@ -9,7 +9,7 @@ import { BotFacePicker } from "../../bot-home/BotFacePicker.tsx";
 import { openMediaStudio } from "../../media-gen/studio.ts";
 import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { Button, MUTED, text } from "../../providers/ui.tsx";
-import { characterCount, editIdentity, formatCount, identityChanges, identityValue, INSTRUCTIONS_MAX, instructionsProblem, liveInstructions, rebaseRefusedIdentity, rebaseRefusedInstructions, sentIdentityEdits, settleIdentityEdits, type FieldEdit, type IdentityDraft, type IdentityEdits } from "./botSettingsModel.ts";
+import { characterCount, editIdentity, formatCount, identityChangedMeanwhile, identityChanges, identityValue, INSTRUCTIONS_MAX, instructionsChangedMeanwhile, instructionsProblem, liveInstructions, rebaseRefusedIdentity, rebaseRefusedInstructions, sentIdentityEdits, settleIdentityEdits, type FieldEdit, type IdentityDraft, type IdentityEdits } from "./botSettingsModel.ts";
 import { BORDER, BotCard, FieldLabel, fieldStyle, InlineError, Note, SUBTLE, useCardCommand } from "./ui.tsx";
 import { useWebT } from "../../i18n/index.ts";
 
@@ -24,6 +24,7 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
   const value: IdentityDraft = identityValue(bot, draft);
   const changes = identityChanges(bot, draft);
   const dirty = Object.keys(changes).length > 0;
+  const newer = !cmd.busy && identityChangedMeanwhile(bot, draft);
   const nameMissing = value.name.trim() === "";
   const isMain = bot.role === "main";
   const remoteMachineId = useRemoteBots()?.machine.nodeId ?? null;
@@ -39,9 +40,9 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
   return (
     <BotCard title={tr("settings.bot.identity.title")} data="identity" busy={cmd.busy} description={tr("settings.bot.identity.description")}
       footer={<>
-        {nameMissing ? <InlineError>{tr("settings.bot.identity.nameMissing")}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => { setDraft(() => undefined); cmd.setError(null); }} disabled={!dirty || cmd.busy}>{tr("settings.bot.discard")}</Button>
-        <Button primary onClick={() => void save()} disabled={!dirty || nameMissing || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr("settings.bot.save")}</Button>
+        {nameMissing ? <InlineError>{tr("settings.bot.identity.nameMissing")}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : newer ? <Note>{tr("common.keptTextChanged")}</Note> : null}
+        <Button onClick={() => { setDraft(() => undefined); cmd.setError(null); }} disabled={!dirty || cmd.busy}>{tr(newer ? "common.keptTextUseNew" : "settings.bot.discard")}</Button>
+        <Button primary onClick={() => void save()} disabled={!dirty || nameMissing || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr(newer ? "common.keptTextReplace" : "settings.bot.save")}</Button>
       </>}>
       <div style={{ alignItems: "flex-start", display: "flex", gap: 16 }}>
         <div aria-hidden="true" style={{ alignItems: "center", backgroundColor: "var(--surface-code-well)", borderRadius: "var(--radius-control)", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 64, justifyContent: "center", width: 64 }}>
@@ -83,6 +84,7 @@ export function InstructionsCard({ bot, editable, draft, setDraft, sent, setSent
   const edit = liveInstructions(bot, draft);
   const value = edit?.value ?? saved;
   const dirty = edit !== undefined && edit.value !== saved;
+  const newer = !cmd.busy && instructionsChangedMeanwhile(bot, draft);
   const problem = instructionsProblem(value);
   const save = async () => {
     if (!dirty || problem || !editable || cmd.busy || !edit) return;
@@ -96,9 +98,9 @@ export function InstructionsCard({ bot, editable, draft, setDraft, sent, setSent
     <BotCard title={tr("settings.bot.instructions.title")} data="instructions" busy={cmd.busy}
       description={tr("settings.bot.instructions.description", { name: bot.name })}
       footer={<>
-        {problem ? <InlineError>{problem}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => { setDraft(() => undefined); cmd.setError(null); }} disabled={!dirty || cmd.busy}>{tr("settings.bot.discard")}</Button>
-        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr("settings.bot.save")}</Button>
+        {problem ? <InlineError>{problem}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : newer ? <Note>{tr("common.keptTextChanged")}</Note> : null}
+        <Button onClick={() => { setDraft(() => undefined); cmd.setError(null); }} disabled={!dirty || cmd.busy}>{tr(newer ? "common.keptTextUseNew" : "settings.bot.discard")}</Button>
+        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr(newer ? "common.keptTextReplace" : "settings.bot.save")}</Button>
       </>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <div style={{ alignItems: "baseline", display: "flex", justifyContent: "space-between" }}>

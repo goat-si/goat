@@ -87,7 +87,7 @@ final class PastJobsModel {
             )
             guard !isClosed else { return }
             guard let page = parseJobListJson(listJson: answer) else {
-                throw GoatCoreError.rpcFailure(message: "The computer's answer could not be read.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The computer's answer could not be read."))
             }
             let known = Set(host.jobs.map(\.id))
             hosts[index].jobs += page.jobs.map { ExternalJobItem(environmentID: host.environmentID, job: $0) }.filter { !known.contains($0.id) }

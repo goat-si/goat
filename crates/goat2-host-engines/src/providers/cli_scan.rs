@@ -87,7 +87,7 @@ pub fn npm_leftovers(prefix: &Path) -> Vec<PathBuf> {
         "lib/node_modules"
     });
     let mut found: Vec<PathBuf> = install_recipes::all()
-        .filter_map(install_recipes::npm_package)
+        .filter_map(install_recipes::known_npm_package)
         .flat_map(|package| {
             let package = modules.join(package);
             let start = format!(

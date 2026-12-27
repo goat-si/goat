@@ -107,6 +107,7 @@ describe("BotChat for the Hub on another machine", () => {
     transport.emit({ type: "host_status", subId: status.subId, remoteAssets: true, remotePanels: true } as HostFrame);
     const card = makeBotCard(THREAD, { machine: HOME, cardSeq: 2 });
     transport.emit({ type: "card_changed", subId: cards.subId, card });
+    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: 2 } });
     const mounted = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }));
     teardown.push(mounted.unmount);
     await flush();

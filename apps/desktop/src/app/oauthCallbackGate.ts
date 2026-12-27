@@ -1,6 +1,9 @@
-import { DESKTOP_OAUTH_CALLBACK_SCHEMES, type OAuthCallbackScheme } from "./deepLinks.ts";
+import { DESKTOP_OAUTH_CALLBACK_SCHEMES, ownCustomSchemeOf, type OAuthCallbackScheme } from "./deepLinks.ts";
+import { isUntrustedSandboxShellPathname } from "../window/rendererNavigation.ts";
 
-const STANDARD_NON_CUSTOM_PROTOCOLS = new Set(["http:", "https:", "file:", "about:", "data:"]);
+export { ownCustomSchemeOf };
+
+const CONTROL_OR_WS = /[\s\u0000-\u001f\u007f]/;
 
 export type AuthCallbackGateDecision =
   | { readonly allowed: true; readonly scheme: OAuthCallbackScheme }
@@ -14,36 +17,14 @@ export type AuthCallbackGateDecision =
         | "scheme_mismatch";
     };
 
-/** Returns the running channel's own custom scheme (`goat2`, `goat2-nightly`, `goat2-preview`, or `goat2-dev` for local http(s) dev). */
-export function ownCustomSchemeOf(applicationUrl: string): OAuthCallbackScheme | null {
-  try {
-    const parsed = new URL(applicationUrl);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") return "goat2-dev";
-    if (STANDARD_NON_CUSTOM_PROTOCOLS.has(parsed.protocol)) return null;
-    const scheme = parsed.protocol.slice(0, -1).toLowerCase();
-    return (DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme)
-      ? (scheme as OAuthCallbackScheme)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Exact origin check supporting both standard `http:`/`https:` origins and custom desktop app schemes
- * (`goat2://app/` where `URL.origin` serializes as `"null"`).
- */
 export function isExactAppOrigin(candidateUrl: string | undefined, applicationUrl: string): boolean {
-  if (typeof candidateUrl !== "string" || candidateUrl.length === 0) return false;
+  if (typeof candidateUrl !== "string" || candidateUrl.length === 0 || CONTROL_OR_WS.test(candidateUrl)) return false;
   try {
     const app = new URL(applicationUrl);
-    const candidate = new URL(candidateUrl);
-    if (app.host === "" || candidate.host === "") return false;
-    if (candidate.protocol !== app.protocol || candidate.host !== app.host) return false;
-    if (app.protocol === "http:" || app.protocol === "https:") {
-      return candidate.origin === app.origin;
-    }
-    return true;
+    const cand = new URL(candidateUrl);
+    if (app.host === "" || cand.host === "" || app.username || app.password || cand.username || cand.password) return false;
+    if (cand.protocol !== app.protocol || cand.host !== app.host || isUntrustedSandboxShellPathname(cand.pathname)) return false;
+    return app.protocol === "http:" || app.protocol === "https:" ? cand.origin === app.origin : true;
   } catch {
     return false;
   }
@@ -73,11 +54,20 @@ export function evaluateAuthCallbackGate(input: AuthCallbackGateInput): AuthCall
 export function createAuthFlowActivationTracker(options?: { readonly now?: () => number; readonly ttlMs?: number }) {
   const now = options?.now ?? Date.now;
   const ttlMs = options?.ttlMs ?? 15 * 60_000;
-  let expiresAt = 0;
+  let expiresAt: number | null = null;
+  let armedSenderUrl: string | undefined;
+  const clear = (): void => { expiresAt = null; armedSenderUrl = undefined; };
+  const consumeActivation = () => {
+    if (expiresAt === null || now() > expiresAt) { clear(); return { active: false, armedSenderUrl: undefined }; }
+    const s = armedSenderUrl;
+    clear();
+    return { active: true, armedSenderUrl: s };
+  };
   return {
-    markActivated(): void { expiresAt = now() + ttlMs; },
-    isActivated(): boolean { return now() <= expiresAt; },
-    consumeIfActive(): boolean { if (now() > expiresAt) return false; expiresAt = 0; return true; },
-    clear(): void { expiresAt = 0; },
+    markActivated(senderFrameUrl?: string): void { expiresAt = now() + ttlMs; armedSenderUrl = senderFrameUrl; },
+    isActivated(): boolean { return expiresAt !== null && now() <= expiresAt; },
+    consumeActivation,
+    consumeIfActive: () => consumeActivation().active,
+    clear,
   };
 }

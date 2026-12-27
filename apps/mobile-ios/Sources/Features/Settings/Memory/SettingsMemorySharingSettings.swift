@@ -97,11 +97,11 @@ public final class SettingsMemorySharingViewModel {
     }
 
     public var sharingStatusLabel: String {
-        guard let hub else { return error != nil ? "Sharing unavailable" : "Loading sharing…" }
+        guard let hub else { return error != nil ? GoatL10n.sourceText("Sharing unavailable") : GoatL10n.sourceText("Loading sharing…") }
         switch hub.settings {
-        case .hub: return "This device is the hub"
-        case .member(let hubEnvID, _, _, _): return "Shares memory with \(name(for: hubEnvID))"
-        case .disabled: return "Memory off"
+        case .hub: return GoatL10n.sourceText("This device is the hub")
+        case .member(let hubEnvID, _, _, _): return GoatL10n.sourceText("Shares memory with \(name(for: hubEnvID))")
+        case .disabled: return GoatL10n.sourceText("Memory off")
         }
     }
 
@@ -146,7 +146,7 @@ public final class SettingsMemorySharingViewModel {
             }
         } catch {
             hub = nil
-            self.error = "Sharing unavailable"
+            self.error = GoatL10n.sourceText("Sharing unavailable")
         }
     }
 
@@ -199,24 +199,24 @@ public final class SettingsMemorySharingViewModel {
             pendingOwnerInput = nil
             pending = nil
         } catch let legacy as GoatCoreLegacyMemoryError where legacy.code == .revisionChanged {
-            enterRecovery("Conversation access changed on another device. Review the latest settings before trying again.")
+            enterRecovery(GoatL10n.sourceText("Conversation access changed on another device. Review the latest settings before trying again."))
         } catch {
-            self.error = "Could not update access. Retry to continue the same request."
+            self.error = GoatL10n.sourceText("Could not update access. Retry to continue the same request.")
         }
     }
 
     public func submitDeviceSetup(rotate: Bool) async {
         guard let hub, let deviceID = selectedDeviceID, !busy, !recovery, canHub, isDeviceWritable(deviceID) else { return }
         guard environments.contains(where: { $0.environmentID == deviceID && $0.isConnected }) else {
-            error = "Connect the device in Settings → Connections first."
+            error = GoatL10n.sourceText("Connect the device in Settings → Connections first.")
             return
         }
         guard Self.isValidHubEndpoint(endpoint) else {
-            error = "Enter a valid Hub address using HTTPS, or HTTP for localhost."
+            error = GoatL10n.sourceText("Enter a valid Hub address using HTTPS, or HTTP for localhost.")
             return
         }
         if Self.isLoopbackAddress(endpoint) {
-            error = "Localhost points to the device itself. Enter a hub address reachable from the other device."
+            error = GoatL10n.sourceText("Localhost points to the device itself. Enter a hub address reachable from the other device.")
             return
         }
         busy = true
@@ -233,7 +233,7 @@ public final class SettingsMemorySharingViewModel {
                 input: .init(requestId: SettingsMemoryScreenParts.operationID(), expectedVersion: hub.version, action: provAction)
             )
             guard let cred = provResult.credential else {
-                self.error = "Device setup did not finish. Retry to continue. If you reload, use Replace key on the device row to recover, or Remove to clean up."
+                self.error = GoatL10n.sourceText("Device setup did not finish. Retry to continue. If you reload, use Replace key on the device row to recover, or Remove to clean up.")
                 return
             }
             _ = try await client.updateLegacyMemoryHubSettings(
@@ -258,11 +258,11 @@ public final class SettingsMemorySharingViewModel {
             selectedDeviceID = nil
             onSharingRefresh()
         } catch let legacy as GoatCoreLegacyMemoryError where legacy.code == .capacityExceeded && legacy.capacity?.dimension == "members" {
-            enterRecovery("Device limit reached. Remove a device to add another.")
+            enterRecovery(GoatL10n.sourceText("Device limit reached. Remove a device to add another."))
         } catch let legacy as GoatCoreLegacyMemoryError where legacy.code == .revisionChanged {
-            enterRecovery("Device settings changed during setup. Setup may be incomplete. Review the latest devices, then Replace key to recover or Remove to clean up.")
+            enterRecovery(GoatL10n.sourceText("Device settings changed during setup. Setup may be incomplete. Review the latest devices, then Replace key to recover or Remove to clean up."))
         } catch {
-            self.error = "Device setup did not finish. Retry to continue. If you reload, use Replace key on the device row to recover, or Remove to clean up."
+            self.error = GoatL10n.sourceText("Device setup did not finish. Retry to continue. If you reload, use Replace key on the device row to recover, or Remove to clean up.")
         }
     }
 
@@ -281,7 +281,7 @@ public final class SettingsMemorySharingViewModel {
     }
 
     public func stopRetrying() {
-        enterRecovery("Setup may be incomplete. Review the latest settings. Use Replace key to recover or Remove to clean up.")
+        enterRecovery(GoatL10n.sourceText("Setup may be incomplete. Review the latest settings. Use Replace key to recover or Remove to clean up."))
     }
 
     private func enterRecovery(_ message: String) {
@@ -307,9 +307,9 @@ public final class SettingsMemorySharingViewModel {
             confirm = nil
             onSharingRefresh()
         } catch let legacy as GoatCoreLegacyMemoryError where legacy.code == .revisionChanged {
-            enterRecovery("Sharing changed on another device. Review the latest settings before trying again.")
+            enterRecovery(GoatL10n.sourceText("Sharing changed on another device. Review the latest settings before trying again."))
         } catch {
-            self.error = "Sharing update failed. Retry to continue the same request."
+            self.error = GoatL10n.sourceText("Sharing update failed. Retry to continue the same request.")
         }
     }
 }
@@ -320,40 +320,40 @@ public struct SettingsMemorySharingSectionView: View {
     public init(model: SettingsMemorySharingViewModel) { self.model = model }
 
     public var body: some View {
-        Section("Sharing") {
+        Section(GoatL10n.sourceText("Sharing")) {
             SettingsMemoryInlineCopy(model.sharingStatusLabel)
-            if model.isHubMode { SettingsMemoryInlineCopy("Memory is on.") }
+            if model.isHubMode { SettingsMemoryInlineCopy(GoatL10n.sourceText("Memory is on.")) }
             if let sync = model.syncStatus, let hub = model.hub, hub.settings != .disabled {
                 SettingsMemoryInlineCopy(SettingsMemorySyncPresentation.present(status: sync, hubDiagnosticsCapable: false, diagnostics: nil).label)
             }
             if model.hub != nil {
                 if model.isDisabledMode {
-                    SettingsMemoryActionRow(label: "Make this device the hub", disabled: model.blocked) {
+                    SettingsMemoryActionRow(label: GoatL10n.sourceText("Make this device the hub"), disabled: model.blocked) {
                         Task { await model.makeThisDeviceHub() }
                     }
                 } else {
-                    SettingsMemoryActionRow(label: "Turn sharing off", disabled: model.blocked) {
+                    SettingsMemoryActionRow(label: GoatL10n.sourceText("Turn sharing off"), disabled: model.blocked) {
                         model.confirm = .disable
                     }
                 }
             }
             if model.confirm == .disable {
-                SettingsMemoryInlineCopy("Stop sharing on this device?")
-                SettingsMemoryInlineCopy("Saved memories stay.")
-                SettingsMemoryActionRow(label: "Stop sharing", disabled: model.blocked) {
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Stop sharing on this device?"))
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Saved memories stay."))
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Stop sharing"), disabled: model.blocked) {
                     Task { await model.confirmStopSharing() }
                 }
-                SettingsMemoryActionRow(label: "Cancel", disabled: model.busy || model.pending != nil) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Cancel"), disabled: model.busy || model.pending != nil) {
                     model.confirm = nil
                 }
             }
             if let error = model.error {
                 SettingsMemoryInlineCopy(error)
-                SettingsMemoryActionRow(label: model.recovery ? "Review latest settings" : "Retry", disabled: model.busy) {
+                SettingsMemoryActionRow(label: model.recovery ? GoatL10n.sourceText("Review latest settings") : GoatL10n.sourceText("Retry"), disabled: model.busy) {
                     Task { await model.retry() }
                 }
                 if model.pending != nil {
-                    SettingsMemoryActionRow(label: "Stop retrying", disabled: model.busy) {
+                    SettingsMemoryActionRow(label: GoatL10n.sourceText("Stop retrying"), disabled: model.busy) {
                         model.stopRetrying()
                     }
                 }
@@ -369,82 +369,82 @@ public struct SettingsMemorySharingSectionView: View {
 
     private func devicesSection(hub: GoatCoreLegacyMemoryHubSettingsView) -> some View {
         let knownMembers = Set(hub.members.map(\.environmentId))
-        return Section("Devices") {
+        return Section(GoatL10n.sourceText("Devices")) {
             ForEach(hub.members.filter { $0.environmentId != model.environmentID }, id: \.environmentId) { member in
                 let id = member.environmentId
                 let connected = model.candidateDevices.contains { $0.environmentID == id }
                 let reason: String? = !connected
-                    ? "Connect this device in Settings → Connections to replace its key."
-                    : (!model.isDeviceWritable(id) ? "Settings write permission is required to replace this key." : nil)
+                    ? GoatL10n.sourceText("Connect this device in Settings → Connections to replace its key.")
+                    : (!model.isDeviceWritable(id) ? GoatL10n.sourceText("Settings write permission is required to replace this key.") : nil)
                 SettingsMemoryInlineCopy(model.name(for: id))
-                if member.status == .pendingAck { SettingsMemoryInlineCopy("Waiting for the device to confirm") }
+                if member.status == .pendingAck { SettingsMemoryInlineCopy(GoatL10n.sourceText("Waiting for the device to confirm")) }
                 if let reason { SettingsMemoryInlineCopy(reason) }
-                SettingsMemoryActionRow(label: "Replace key for \(model.name(for: id))", disabled: model.blocked || reason != nil) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Replace key for \(model.name(for: id))"), disabled: model.blocked || reason != nil) {
                     model.selectedDeviceID = id; model.confirm = .rotate
                 }
-                SettingsMemoryActionRow(label: "Remove \(model.name(for: id))", disabled: model.blocked) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Remove \(model.name(for: id))"), disabled: model.blocked) {
                     model.confirm = .removeMember(id)
                 }
             }
-            SettingsMemoryInlineCopy("Add device")
-            SettingsMemoryInlineCopy("Choose a connected device that supports memory.")
+            SettingsMemoryInlineCopy(GoatL10n.sourceText("Add device"))
+            SettingsMemoryInlineCopy(GoatL10n.sourceText("Choose a connected device that supports memory."))
             let addable = model.candidateDevices.filter { !knownMembers.contains($0.environmentID) }
             ForEach(addable) { device in
-                SettingsMemoryActionRow(label: "Add \(device.label)", disabled: model.blocked) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Add \(device.label)"), disabled: model.blocked) {
                     model.selectedDeviceID = device.environmentID; model.confirm = .add
                 }
             }
             if addable.isEmpty {
-                SettingsMemoryInlineCopy("Connect another device in Settings → Connections first.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Connect another device in Settings → Connections first."))
             }
             if (model.confirm == .add || model.confirm == .rotate), let deviceID = model.selectedDeviceID {
-                SettingsMemoryInlineCopy(model.confirm == .add ? "Add \(model.name(for: deviceID))?" : "Replace key for \(model.name(for: deviceID))?")
-                SettingsMemoryField(label: "Hub address", text: $model.endpoint, disabled: model.blocked)
+                SettingsMemoryInlineCopy(model.confirm == .add ? GoatL10n.sourceText("Add \(model.name(for: deviceID))?") : GoatL10n.sourceText("Replace key for \(model.name(for: deviceID))?"))
+                SettingsMemoryField(label: GoatL10n.sourceText("Hub address"), text: $model.endpoint, disabled: model.blocked)
                 SettingsMemoryInlineCopy(SettingsMemorySharingViewModel.isLoopbackAddress(model.endpoint)
-                    ? "Localhost points to the device itself. Enter a hub address reachable from the other device."
-                    : "Address the device uses to reach this hub. Check that the device can reach it; saving an address does not verify connectivity.")
+                    ? GoatL10n.sourceText("Localhost points to the device itself. Enter a hub address reachable from the other device.")
+                    : GoatL10n.sourceText("Address the device uses to reach this hub. Check that the device can reach it; saving an address does not verify connectivity."))
                 if !model.isDeviceWritable(deviceID) {
-                    SettingsMemoryInlineCopy("Settings write permission is required on this device.")
+                    SettingsMemoryInlineCopy(GoatL10n.sourceText("Settings write permission is required on this device."))
                 }
-                SettingsMemoryActionRow(label: "Confirm", disabled: model.blocked || !model.isDeviceWritable(deviceID) || SettingsMemorySharingViewModel.isLoopbackAddress(model.endpoint)) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Confirm"), disabled: model.blocked || !model.isDeviceWritable(deviceID) || SettingsMemorySharingViewModel.isLoopbackAddress(model.endpoint)) {
                     Task { await model.submitDeviceSetup(rotate: model.confirm == .rotate) }
                 }
-                SettingsMemoryActionRow(label: "Cancel", disabled: model.busy || model.pending != nil) { model.confirm = nil }
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Cancel"), disabled: model.busy || model.pending != nil) { model.confirm = nil }
             }
             if case .removeMember(let memberID) = model.confirm {
-                SettingsMemoryInlineCopy("Remove \(model.name(for: memberID))?")
-                SettingsMemoryInlineCopy("This device will lose access to shared memory.")
-                SettingsMemoryActionRow(label: "Remove device", disabled: model.blocked, destructive: true) {
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Remove \(model.name(for: memberID))?"))
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("This device will lose access to shared memory."))
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Remove device"), disabled: model.blocked, destructive: true) {
                     Task { await model.confirmRemoveMember(memberID) }
                 }
-                SettingsMemoryActionRow(label: "Cancel", disabled: model.busy || model.pending != nil) { model.confirm = nil }
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Cancel"), disabled: model.busy || model.pending != nil) { model.confirm = nil }
             }
         }
     }
 
     private var originalConversationsSection: some View {
         let policy = model.ownerPolicyPresentation
-        return Section("Original conversations") {
-            SettingsMemoryInlineCopy("When a memory points to a conversation on this device, these devices can open the original. Removing a device applies to later requests and to results still on the hub.")
+        return Section(GoatL10n.sourceText("Original conversations")) {
+            SettingsMemoryInlineCopy(GoatL10n.sourceText("When a memory points to a conversation on this device, these devices can open the original. Removing a device applies to later requests and to results still on the hub."))
             ForEach(policy?.desiredRequesterIDs ?? [], id: \.self) { id in
                 SettingsMemoryInlineCopy(model.name(for: id))
                 if policy?.pendingEnrollmentIDs.contains(id) == true {
-                    SettingsMemoryInlineCopy("Waiting for the device to confirm")
+                    SettingsMemoryInlineCopy(GoatL10n.sourceText("Waiting for the device to confirm"))
                 }
-                SettingsMemoryActionRow(label: "Remove conversation access for \(model.name(for: id))", disabled: model.busy || model.recovery || !model.canOwner || model.pending != nil) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Remove conversation access for \(model.name(for: id))"), disabled: model.busy || model.recovery || !model.canOwner || model.pending != nil) {
                     Task { await model.toggleOwnerRequester(id) }
                 }
             }
             ForEach(policy?.pendingRemovalIDs ?? [], id: \.self) { id in
-                SettingsMemoryInlineCopy("\(model.name(for: id)) · Removal pending")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("\(model.name(for: id)) · Removal pending"))
             }
             ForEach(model.candidateDevices.filter { !(policy?.desiredRequesterIDs.contains($0.environmentID) ?? false) }) { device in
-                SettingsMemoryActionRow(label: "Allow \(device.label)", disabled: model.busy || model.recovery || !model.canOwner || model.owner == nil || model.pending != nil) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Allow \(device.label)"), disabled: model.busy || model.recovery || !model.canOwner || model.owner == nil || model.pending != nil) {
                     Task { await model.toggleOwnerRequester(device.environmentID) }
                 }
             }
             if !model.canOwner {
-                SettingsMemoryInlineCopy("Settings write permission is required.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Settings write permission is required."))
             }
         }
     }

@@ -367,6 +367,7 @@ fn run_indexer(
         if stopped() {
             return;
         }
+        index.note_index_write();
         let result = match job.work {
             // The caller waits for these and reports or retries a failure itself.
             Work::Rewritten(id, reply) => {

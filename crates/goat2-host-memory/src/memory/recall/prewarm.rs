@@ -65,13 +65,34 @@ impl TurnMemoryPrewarm {
         policy_generation: u64,
         thread_ceiling: LaunchMemoryCeiling,
     ) -> Self {
-        Self::start_with_deadline(
+        Self::start_with_embed_prewarm(
+            service,
+            req,
+            prior_chunks,
+            policy_generation,
+            thread_ceiling,
+            true,
+        )
+    }
+
+    /// Like [`Self::start`], allowing callers under host memory pressure to keep Exact + FTS5 +
+    /// Bot-notes turn recall active while skipping Bekko embed-worker prewarming.
+    pub fn start_with_embed_prewarm(
+        service: Arc<MemoryService>,
+        req: TurnRecallRequest,
+        prior_chunks: HashSet<(String, String)>,
+        policy_generation: u64,
+        thread_ceiling: LaunchMemoryCeiling,
+        allow_embed_prewarm: bool,
+    ) -> Self {
+        Self::start_with_deadline_and_embed_prewarm(
             service,
             req,
             prior_chunks,
             policy_generation,
             thread_ceiling,
             Duration::from_millis(MEMORY_RECALL_DEADLINE_MS),
+            allow_embed_prewarm,
         )
     }
 
@@ -83,11 +104,33 @@ impl TurnMemoryPrewarm {
         thread_ceiling: LaunchMemoryCeiling,
         deadline: Duration,
     ) -> Self {
+        Self::start_with_deadline_and_embed_prewarm(
+            service,
+            req,
+            prior_chunks,
+            policy_generation,
+            thread_ceiling,
+            deadline,
+            true,
+        )
+    }
+
+    fn start_with_deadline_and_embed_prewarm(
+        service: Arc<MemoryService>,
+        req: TurnRecallRequest,
+        prior_chunks: HashSet<(String, String)>,
+        policy_generation: u64,
+        thread_ceiling: LaunchMemoryCeiling,
+        deadline: Duration,
+        allow_embed_prewarm: bool,
+    ) -> Self {
         let pinned_exclude_shared = req.exclude_shared_memory;
         let pinned_bot_id = req.bot_id.clone();
 
         let handle = if req.resolved_policy().allows_read() && !should_skip_recall(&req) {
-            service.trigger_turn_prewarm();
+            if allow_embed_prewarm {
+                service.trigger_turn_prewarm();
+            }
             let svc = Arc::clone(&service);
             let req_cloned = req.clone();
             let mut dedup_cloned = prior_chunks.clone();
@@ -521,5 +564,48 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn start_with_embed_prewarm_false_preserves_exact_fts_turn_recall() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(tmp.path().to_path_buf(), "dev-pressure", true, false)
+            .expect("open");
+        svc.write_file(goat2_memory::EditRequest {
+            path: "concepts/alpha.md".to_owned(),
+            content: "# Alpha\n\n## Current\n- Build pipeline runs nightly deploy checks.\n"
+                .to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "test".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write");
+
+        let mut req = sample_req(true, ThreadKind::User);
+        req.current_user_message = "Check nightly deploy checks status".to_owned();
+        let prewarm = TurnMemoryPrewarm::start_with_deadline_and_embed_prewarm(
+            Arc::clone(&svc),
+            req,
+            HashSet::new(),
+            1,
+            LaunchMemoryCeiling::KindDefault,
+            Duration::from_secs(10),
+            false,
+        );
+        assert!(prewarm.is_spawned());
+        let stopped = AtomicBool::new(false);
+        let notify = Notify::new();
+        let res = prewarm
+            .finish(true, false, false, None, &stopped, &notify)
+            .await
+            .expect("Exact+FTS5 turn recall must still run when embed prewarm is disabled");
+        assert!(
+            !res.output.chunks.is_empty(),
+            "expected Exact+FTS5 recalled chunks under pressure"
+        );
+        assert!(!svc.model_manager().is_vector_ready());
     }
 }

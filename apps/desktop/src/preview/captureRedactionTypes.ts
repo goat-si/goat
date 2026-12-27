@@ -38,6 +38,8 @@ export interface CollectedFrame {
   readonly used: number;
   /** The text budget ran out: every text-bearing element must be masked. */
   readonly overflow: boolean;
+  /** window.origin of the document this was read from. */
+  readonly origin?: string;
 }
 
 export interface FrameDecision {
@@ -46,6 +48,8 @@ export interface FrameDecision {
   readonly maskAllText: boolean;
   /** Of show: hidden empty fields that would be shown in sight too, so that they may come into view. */
   readonly plain?: ReadonlyArray<number>;
+  /** Shown fields that would be masked if they held anything: an instruction not to write a secret there is no proof. */
+  readonly whileEmpty?: ReadonlyArray<number>;
 }
 
 export interface FrameVerification {
@@ -58,6 +62,8 @@ export interface FrameVerification {
   readonly rects?: ReadonlyArray<RedactionRect>;
   /** Viewport-clipped content-box offsets of shown child iframe owners keyed by frameId. */
   readonly childFrameRects?: Readonly<Record<string, RedactionRect>>;
+  /** Screenshots: this frame's CSS pixels per CSS pixel inside each of those iframes. Null: not a plain scale. */
+  readonly childFrameScale?: Readonly<Record<string, { readonly x: number; readonly y: number } | null>>;
   /** Iframe, object and embed elements that stay masked, rendered or not. */
   readonly hiddenOwners?: number;
   /** Screenshots: per rect, the box around every position it had since the masks were first verified. */
@@ -70,10 +76,17 @@ export interface FrameVerification {
   readonly masked?: boolean;
   /** Screenshots: the frame masks text or a field whose value it could show elsewhere. Absent counts as true. */
   readonly hides?: boolean;
+  /** Screenshots: a field that is not drawn holds a secret, or could take one for a moment. Absent counts as true. */
+  readonly couldTakeSecret?: boolean;
   /** Screenshots: every text run and shown field the page changed since the masks were first verified, to be judged. */
   readonly changed?: { readonly texts: ReadonlyArray<CollectedText>; readonly fields: ReadonlyArray<CollectedField> };
   /** Screenshots: how many elements that may have shown a shadow root were taken out of the page (helper takeOut). */
   readonly takenOut?: number;
+  /**
+   * Screenshots: changed holds the text of changes from before main's decision that hid nothing in this frame. How many
+   * elements they took out (helper takeOut(true)). Main masks those changes (helper maskEarly) if another frame hides or could take a secret.
+   */
+  readonly early?: number;
   /** Frame devicePixelRatio at verification time. */
   readonly dpr?: number;
   /** Frame CSS viewport width at verification time. */
@@ -117,6 +130,7 @@ export type AdoptResult = "kept" | "added" | "bare" | "failed";
 export interface MaskGeometry {
   readonly rects: RedactionRect[];
   readonly childFrameRects: Record<string, RedactionRect>;
+  readonly childFrameScale: Record<string, { readonly x: number; readonly y: number } | null>;
   readonly failures: number;
   readonly hiddenOwners: number;
   readonly viewportWidth: number;

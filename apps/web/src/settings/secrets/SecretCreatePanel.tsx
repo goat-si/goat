@@ -27,6 +27,7 @@ import {
   type SecretEntry,
 } from "./types.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { keptPlace, unlessChanged, useKeptText } from "../../ui-state/keptText.ts";
 
 const FORM_GRID: CSSProperties = {
   display: "grid",
@@ -49,9 +50,14 @@ export interface SecretCreatePanelProps {
   readonly copy: SecretsCopy;
   readonly onSubmit: (input: CreateSecretInput) => Promise<SecretsMutationResult<SecretEntry>>;
   readonly onCancel: () => void;
+  readonly machineId?: string | undefined;
 }
 
-export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePanelProps) {
+/** What names the secret. Its value is not in here: that one is never kept outside the open form. */
+interface SecretLabels { readonly name: string; readonly scope: SecretScope; readonly domain: string; readonly description: string }
+const NO_LABELS: SecretLabels = { name: "", scope: "global", domain: "", description: "" };
+
+export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: SecretCreatePanelProps) {
   const imeForm = useImeSafeFormProps();
   const forgetOnFailure = useContext(ForgetSecretValueOnFailure);
   const webT = useWebT();
@@ -63,10 +69,9 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
   const descId = `${idPrefix}-desc`;
   const valueId = `${idPrefix}-value`;
 
-  const [name, setName] = useState("");
-  const [scope, setScope] = useState<SecretScope>("global");
-  const [domain, setDomain] = useState("");
-  const [description, setDescription] = useState("");
+  const [labels, setLabels] = useKeptText<SecretLabels>(keptPlace("new-secret", machineId));
+  const { name, scope, domain, description } = labels ?? NO_LABELS;
+  const write = (patch: Partial<SecretLabels>) => setLabels((current) => ({ ...(current ?? NO_LABELS), ...patch }));
   const valueInputRef = useRef<HTMLInputElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -151,10 +156,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
         if (result.ok) {
           // Clear write-only secret material immediately from the uncontrolled DOM input after saving.
           clearSecretInput();
-          setName("");
-          setDomain("");
-          setDescription("");
-          setScope("global");
+          setLabels(unlessChanged(labels));
           setFormError(null);
         } else {
           if (forgetOnFailure) clearSecretInput();
@@ -191,7 +193,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
               aria-invalid={nameError !== null}
               aria-describedby={nameError ? `${nameId}-err` : `${nameId}-hint`}
               onChange={(event) => {
-                setName(event.target.value);
+                write({ name: event.target.value });
                 if (nameError) setNameError(null);
               }}
               style={INPUT_STYLE}
@@ -217,7 +219,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
               name="secretScope"
               value={scope}
               disabled={submitting}
-              onChange={(event) => setScope(event.target.value as SecretScope)}
+              onChange={(event) => write({ scope: event.target.value as SecretScope })}
               style={{ ...SELECT_STYLE, height: 32, padding: "5px 28px 5px 9px" }}
             >
               {SECRET_SCOPES.map((item) => (
@@ -244,7 +246,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
               aria-invalid={domainError !== null}
               aria-describedby={domainError ? `${domainId}-err` : undefined}
               onChange={(event) => {
-                setDomain(event.target.value);
+                write({ domain: event.target.value });
                 if (domainError) setDomainError(null);
               }}
               style={INPUT_STYLE}
@@ -268,7 +270,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
               value={description}
               disabled={submitting}
               placeholder={copy.descriptionPlaceholder}
-              onChange={(event) => setDescription(event.target.value)}
+              onChange={(event) => write({ description: event.target.value })}
               style={INPUT_STYLE}
             />
           </div>
@@ -360,6 +362,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
             disabled={submitting}
             onClick={() => {
               clearSecretInput();
+              setLabels(undefined);
               onCancel();
             }}
             style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting) }}

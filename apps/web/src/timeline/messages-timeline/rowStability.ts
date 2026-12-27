@@ -159,6 +159,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.isExpandedToolGroup === bw.isExpandedToolGroup &&
         a.displayLabel === bw.displayLabel &&
+        a.repeatCount === bw.repeatCount &&
         a.turnDiffSummary === bw.turnDiffSummary &&
         Equal.equals(a.groupedEntries, bw.groupedEntries)
       );

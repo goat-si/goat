@@ -1,7 +1,7 @@
 // Answers to another machine whose outcome is unknown (no reply, or the link dropped while one was awaited). The answer
 // may have arrived, so sending the same one again uses the same command key and that machine takes it once. A different
 // answer waits while the card that sent the first is still open, as in the composer dock (requests/useDock.tsx). Once
-// the person has left that card its typed text is gone, so another answer may go: a request that did take the first one
+// the person has left that card, another answer may go: a request that did take the first one
 // is closed by then, and its machine refuses the second.
 import { newId } from "../host/client.ts";
 

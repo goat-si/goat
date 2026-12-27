@@ -455,7 +455,8 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
         XCTAssertEqual(capturedPhone.first?.viaPush, false)
         XCTAssertEqual(
             capturedPhone.first?.deepLink,
-            .detail(.goatBot(botId: "ops-bot", rosterEnvironmentId: "env-hub"))
+            .detail(.thread(.existing(GoatThreadRef(environmentId: "env-hub", threadId: "env-hub::thr-bot-42")))),
+            "the thread is the chat the reply is in"
         )
 
         let tempWebFrame = """
@@ -651,7 +652,10 @@ final class LiveIOSBlindSpot2Tests: XCTestCase {
             "threadId": "thr-bot-9",
             "kind": "bot_reply",
         ])
-        XCTAssertEqual(fromBotReplyWithThread, .detail(.goatBot(botId: "ops-bot", rosterEnvironmentId: "env-studio")))
+        XCTAssertEqual(
+            fromBotReplyWithThread,
+            .detail(.thread(.existing(GoatThreadRef(environmentId: "env-studio", threadId: "env-studio::thr-bot-9"))))
+        )
     }
 
     @MainActor

@@ -42,6 +42,7 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     brew: None,
                     empty_version_exit_zero: false,
                     link_child: None,
+                    writable: None,
                     windows: false,
                 });
             }
@@ -114,6 +115,16 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     .filter(|c| c.command == *command)
                 {
                     cand.empty_version_exit_zero = true;
+                }
+            }
+            ["WRITABLE", command, flag] => {
+                let writable = *flag == "1";
+                for cand in facts
+                    .candidates
+                    .iter_mut()
+                    .filter(|c| c.command == *command)
+                {
+                    cand.writable = Some(writable);
                 }
             }
             ["SHIM", command, cli] => {

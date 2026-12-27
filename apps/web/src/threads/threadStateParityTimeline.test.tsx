@@ -568,7 +568,8 @@ describe("Fix 5: Sidebar Goal/Woke, SideChat Goal paused, Header launchedBy, Tim
       appliedSeq: 2,
       updatedAt: "2026-12-01T10:02:00.000Z",
     });
-    seedCards(transport, [launcher, settledCard, compactingCard]);
+    // The thread open in ThreadMode stays: without its card it would be a deleted one.
+    seedCards(transport, [launcher, snoozedChild, settledCard, compactingCard]);
     const wrapTimeline = (node: React.ReactNode) =>
       createElement(V1I18n, {
         children: createElement("div", { style: { display: "flex", height: "600px", width: "800px", flexDirection: "column" } }, node),
@@ -688,7 +689,7 @@ describe("Fix 5: Sidebar Goal/Woke, SideChat Goal paused, Header launchedBy, Tim
       lastSnoozeWakeAt: "2026-12-01T10:02:00.000Z",
       updatedAt: "2026-12-01T10:02:00.000Z",
     });
-    seedCards(transport, [wokeCard]);
+    seedCards(transport, [snoozedChild, wokeCard]);
     rerenderTimeline(
       wrapTimeline(
         createElement(V1ThreadTimeline, {

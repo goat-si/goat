@@ -12,7 +12,11 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws
+    func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws
     func goatBotCanReach(botID: String, chatID: String) async -> Bool
+    func goatBotConnectionID(botID: String, chatID: String) -> String?
     func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws
     func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws
     func goatBotEditQueued(botID: String, chatID: String, inputID: String, text: String) async throws
@@ -68,7 +72,15 @@ public extension GoatBotClientCalls {
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws {
         try await goatBotSend(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey)
     }
+    func goatBotSend(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws {
+        try await goatBotSend(
+            botID: botID, chatID: chatID, text: quote?.fallbackText(text) ?? text, attachments: attachments, clientKey: clientKey, mode: mode
+        )
+    }
     func goatBotCanReach(botID: String, chatID: String) async -> Bool { true }
+    func goatBotConnectionID(botID: String, chatID: String) -> String? { nil }
     func goatBotSteerQueued(botID: String, chatID: String, inputID: String) async throws { throw unattached("steerQueued") }
     func goatBotCancelQueued(botID: String, chatID: String, inputID: String) async throws {
         throw unattached("cancelQueued")
@@ -175,7 +187,15 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     ) async throws {
         try await calls.goatBotSend(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode)
     }
+    public func send(
+        botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?, quote: GoatQuotedMessage?
+    ) async throws {
+        try await calls.goatBotSend(
+            botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey, mode: mode, quote: quote
+        )
+    }
     public func canReach(botID: String, chatID: String) async -> Bool { await calls.goatBotCanReach(botID: botID, chatID: chatID) }
+    public func connectionID(botID: String, chatID: String) -> String? { calls.goatBotConnectionID(botID: botID, chatID: chatID) }
     public func steerQueued(botID: String, chatID: String, inputID: String) async throws {
         try await calls.goatBotSteerQueued(botID: botID, chatID: chatID, inputID: inputID)
     }

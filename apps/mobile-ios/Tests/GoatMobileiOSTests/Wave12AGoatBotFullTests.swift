@@ -340,8 +340,9 @@ final class Wave12AGoatBotFullTests: XCTestCase {
         while viewModel.attachmentsBeingFitted > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(viewModel.attachmentAlert?.message, "'huge.png' exceeds the 10 MB attachment limit.")
     }
-    // C-gate P1-1: another chat never shows this chat's draft (useGoatBotDraftOwner.ts:40-66). Build31BotDraftTests keeps the words.
-    func testChatSwitchDropsDraftAndStagedFiles() async throws {
+    // C-gate P1-1: another chat never shows this chat's draft. Build 33 keeps the files with their chat, as Build31BotDraftTests keeps
+    // the words. They were deleted before, also a photo just taken that exists nowhere else.
+    func testChatSwitchKeepsStagedFilesWithTheirChat() async throws {
         let service = ScriptedGoatBotService()
         let viewModel = await GoatBotFullTestHarness.loaded(service)
         viewModel.composerText = "for the main chat"
@@ -350,7 +351,16 @@ final class Wave12AGoatBotFullTests: XCTestCase {
         viewModel.selectChat("chat-release")
         XCTAssertEqual(viewModel.composerText, "")
         XCTAssertTrue(viewModel.attachments.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(URL(string: staged.localURI)).path))
+        let file = try XCTUnwrap(URL(string: staged.localURI))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        viewModel.stageData(Data("y".utf8), fileName: "b.txt", mimeType: "text/plain", failureTitle: GoatBotChatCopy.attachFailed)
+        let other = viewModel.attachments
+        XCTAssertEqual(other.map(\.fileName), ["b.txt"])
+        viewModel.selectChat("chat-main")
+        XCTAssertEqual(viewModel.attachments, [staged])
+        XCTAssertEqual(try Data(contentsOf: file), Data("x".utf8))
+        viewModel.selectChat("chat-release")
+        XCTAssertEqual(viewModel.attachments, other)
         await viewModel.loadTask?.value
     }
 

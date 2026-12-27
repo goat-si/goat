@@ -175,7 +175,7 @@ struct SettingsMemoryOverviewTab: View {
                                     .frame(width: 24)
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(file.filingOnly ? "\(file.path) (filing)" : file.path)
+                                    Text(file.filingOnly ? GoatL10n.sourceText("\(file.path) (filing)") : file.path)
                                         .font(.body)
                                         .foregroundStyle(palette.foreground.color)
                                     Text("\(SettingsMemoryV2Helpers.formatBytes(file.bytes)) · \(file.synced ? GoatL10n.sourceText("Synced") : GoatL10n.sourceText("Local only"))")

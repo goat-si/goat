@@ -6,25 +6,23 @@ import UIKit
 /// Quote reply for the words selected in a message. Nil where the message's own menu offers no Quote reply.
 struct MessageSelectionQuote: Equatable {
     let title: String
+    /// The message the words are from. The host finds the whole original by it.
+    let messageID: String
     /// The whole message. It is quoted when nothing is selected.
     let message: String
     /// The chat whose composer takes the words.
     let chat: ObjectIdentifier
-    /// Puts words into the composer. The limit cuts a whole message short, and selected words have none.
-    let perform: @MainActor (_ words: String, _ limit: Int?) -> Void
+    /// Quotes the message in the composer, with the words that were selected in it.
+    let perform: @MainActor (_ message: String, _ selected: String?) -> Void
 
     /// The same words into the same chat. Otherwise every text would be updated with each piece of a reply that is being written.
     static func == (one: Self, other: Self) -> Bool {
-        one.title == other.title && one.message == other.message && one.chat == other.chat
+        one.title == other.title && one.messageID == other.messageID && one.message == other.message && one.chat == other.chat
     }
 
     @MainActor
     func quote(_ selected: String) {
-        if selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            perform(message, GoatBotMessageActionsResolver.maxQuoteChars)
-        } else {
-            perform(selected, nil)
-        }
+        perform(message, selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : selected)
     }
 }
 

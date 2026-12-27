@@ -411,7 +411,7 @@ pub fn note_line(
     let marker = replaces.map(replaces_marker).unwrap_or_default();
     Some(format!(
         "- {}: {text}{source}{marker}",
-        &day[..10.min(day.len())]
+        &day[..day.floor_char_boundary(10)]
     ))
 }
 

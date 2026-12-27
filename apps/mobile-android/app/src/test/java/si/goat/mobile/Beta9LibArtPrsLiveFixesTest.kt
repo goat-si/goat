@@ -158,6 +158,7 @@ class Beta9LibArtPrsLiveFixesTest {
         override fun versionSummaryLatest(versionOf: String, latest: String, machineLabel: String) = "$versionOf ($latest) · $machineLabel"
         override fun versionSummary(versionOf: String, machineLabel: String) = "$versionOf · $machineLabel"
         override fun versionDetail(version: Int, change: String, formattedDate: String) = "v$version · $change · $formattedDate"
+        override fun versionChange(change: si.goat.mobile.features.artifacts.ArtifactVersionChange) = change.name.lowercase()
         override fun deleteConfirm(title: String, versionCount: Int) = "Delete $title ($versionCount)?"; override fun deletedNotice() = "Deleted"
         override fun pinLimitError(maxPinned: Int) = "Limit $maxPinned"; override fun pinLimitNote(maxPinned: Int) = "Limit $maxPinned"
         override fun pinOfflineNote(machineLabel: String) = "Offline $machineLabel"; override fun pinChangeFailed() = "Pin failed"

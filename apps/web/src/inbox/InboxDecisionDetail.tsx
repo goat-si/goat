@@ -26,6 +26,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { decisionInbox } from "../state/decisionInbox";
 import { useThreadShell } from "../state/entities";
 import { dockRequests } from "../dock/requests.ts";
+import { withWholeHostApproval } from "./feed.ts";
 import { inboxCardRows, type InboxCardRow } from "./feed";
 import { DecisionCardBody } from "./InboxDecisionCard";
 import { ApprovalCardBody, HandoffCardBody, QuestionCardBody } from "./InboxRequestCards";
@@ -163,7 +164,7 @@ function SelectedItemDetail({
   // The other machine refuses this answer from anywhere but its own app: show what it asks, with no live controls.
   const ownerOnlyMachine = machineName !== null && isOwnerOnlyRequestId(requestId) ? machineName : null;
 
-  const effectiveDock =
+  const effectiveDock = withWholeHostApproval(
     live.openDock ??
     (sourceThread
       ? dockRequests(
@@ -171,7 +172,9 @@ function SelectedItemDetail({
           sourceThread.items,
           { decisionFreeText: live.decisionFreeText !== false },
         )
-      : null);
+      : null),
+    meta.hostItem,
+  );
 
   const decisionView = extractDecisionView({
     item,
@@ -188,7 +191,7 @@ function SelectedItemDetail({
           card,
           requestId,
           hostRequestKind: meta.hostItem?.pending?.approval?.kind,
-          liveApprovals: effectiveDock?.approvals ?? [],
+          liveApprovals: effectiveDock?.approvals.filter((approval) => !approval.incomplete) ?? [],
           summary: item.request.detail ?? meta.hostItem?.title,
           truncated: meta.truncated,
         })
@@ -201,8 +204,8 @@ function SelectedItemDetail({
       | { readonly outcome: "answered"; readonly text: string }
       | { readonly outcome: "decided"; readonly optionId: string },
     requestIdOverride?: string,
-  ) => {
-    if (submitting || ownerOnlyMachine !== null) return;
+  ): Promise<boolean> => {
+    if (submitting || ownerOnlyMachine !== null) return false;
     const hostHasAuthRequestId =
       meta.hostItem === undefined ||
       Boolean(meta.hostItem.pending?.requestId?.trim()) ||
@@ -213,7 +216,7 @@ function SelectedItemDetail({
       liveOpen === null &&
       (meta.truncated || !hostHasAuthRequestId)
     ) {
-      return;
+      return false;
     }
     setSubmitting(true);
     setFailure(null);
@@ -229,12 +232,13 @@ function SelectedItemDetail({
       setSubmitting(false);
       if (!result.ok) {
         setFailure({ requestId, message: result.message });
-        return;
+        return false;
       }
     } else if (!result.ok) {
-      return;
+      return false;
     }
     onResolved(item.id);
+    return true;
   };
 
   const disabled = !source.connected || ownerOnlyMachine !== null;
@@ -341,6 +345,7 @@ function SelectedItemDetail({
               key={requestKey}
               decision={decisionView}
               threadId={meta.threadId}
+              machine={meta.machine}
               cwd={threadCwd}
               createdAt={item.createdAt}
               nowMs={nowMs}
@@ -373,7 +378,7 @@ function SelectedItemDetail({
               nowMs={nowMs}
               disabled={disabled}
               submitting={submitting}
-              onRespond={(decision) => submitToHost({ outcome: decision })}
+              onRespond={async (decision) => { await submitToHost({ outcome: decision }); }}
               onSkip={() => onSkip(item.id)}
               onOpenComputerUseSettings={onOpenComputerUseSettings}
             />
@@ -406,7 +411,7 @@ function SelectedItemDetail({
               hostClient={hostClient}
               disabled={disabled}
               submitting={submitting}
-              onResolve={(outcome) => submitToHost({ outcome })}
+              onResolve={async (outcome) => { await submitToHost({ outcome }); }}
               onOpenThread={() => onOpenThread(meta.threadId)}
             />
           ) : null}

@@ -79,6 +79,7 @@
     <string name="a8_media_delete_message">Dies kann nicht rückgängig gemacht werden.</string>
     <string name="a8_media_delete">Löschen</string>
     <string name="a8_media_close">Schließen</string>
+    <string name="a8_media_open_full_screen">Im Vollbild öffnen</string>
     <string name="a8_media_info">Info</string>
     <string name="a8_media_before">Vorher</string>
     <string name="a8_media_after">Nachher</string>

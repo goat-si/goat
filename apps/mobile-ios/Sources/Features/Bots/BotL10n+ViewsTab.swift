@@ -122,36 +122,6 @@ extension BotL10n {
         )
     }
 
-    static func pairTitle(_ l: Locale) -> String {
-        text(
-            l,
-            en: "Pair your GOAT machine",
-            de: "Deinen GOAT-Computer koppeln",
-            es: "Empareja tu equipo GOAT",
-            fr: "Appairez votre machine GOAT",
-            ja: "GOAT マシンをペアリング",
-            ko: "GOAT 컴퓨터 페어링",
-            ptBR: "Pareie sua máquina GOAT",
-            ru: "Выполните сопряжение с компьютером GOAT",
-            zh: "配对你的 GOAT 设备"
-        )
-    }
-
-    static func pairSubtitle(_ l: Locale) -> String {
-        text(
-            l,
-            en: "Connect with a QR code and 6-digit verification",
-            de: "Mit QR-Code und 6-stelliger Bestätigung verbinden",
-            es: "Conéctate con un código QR y una verificación de 6 dígitos",
-            fr: "Connexion par code QR et vérification à 6 chiffres",
-            ja: "QRコードと6桁の確認コードで接続",
-            ko: "QR 코드와 6자리 인증으로 연결해요",
-            ptBR: "Conecte com um código QR e uma verificação de 6 dígitos",
-            ru: "Подключение по QR-коду с 6-значным подтверждением",
-            zh: "通过二维码和 6 位验证码连接"
-        )
-    }
-
     static func pairInstructions(_ l: Locale) -> String {
         text(
             l,

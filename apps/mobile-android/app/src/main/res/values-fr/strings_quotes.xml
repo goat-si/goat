@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quote_title">Message cité</string>
+    <string name="quote_spoken">Message cité : %1$s</string>
+    <string name="quote_spoken_from">Message cité de %1$s : %2$s</string>
+    <string name="quote_show_original">Afficher l\'original</string>
+    <string name="quote_remove">Retirer la citation</string>
+    <string name="quote_original_away">Le message d\'origine n\'est pas affiché ici.</string>
+    <string name="quote_author_you">Vous</string>
+    <string name="quote_author_assistant">Assistant</string>
+    <string name="quote_edit_blocked">Retirez la citation de la zone de saisie avant de modifier ce message.</string>
+</resources>

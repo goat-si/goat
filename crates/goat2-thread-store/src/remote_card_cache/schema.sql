@@ -1,3 +1,7 @@
+CREATE TABLE remote_cache_meta (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE remote_machines (
     node_id TEXT PRIMARY KEY NOT NULL,
     name TEXT,
@@ -18,6 +22,7 @@ CREATE TABLE remote_cards (
     updated_at_ms INTEGER NOT NULL,
     card_seq INTEGER NOT NULL,
     pinned INTEGER NOT NULL DEFAULT 0,
+    eviction_tier INTEGER NOT NULL DEFAULT 0,
     card_json TEXT NOT NULL,
     PRIMARY KEY (node_id, thread_id)
 ) WITHOUT ROWID;
@@ -34,4 +39,6 @@ CREATE INDEX idx_remote_cards_all ON remote_cards(updated_at_ms DESC, node_id, t
 CREATE INDEX idx_remote_cards_machine ON remote_cards(node_id, updated_at_ms DESC, thread_id);
 CREATE INDEX idx_remote_cards_machine_status
     ON remote_cards(node_id, status, updated_at_ms DESC, thread_id);
+CREATE INDEX idx_remote_cards_evict
+    ON remote_cards(node_id, pinned, eviction_tier, updated_at_ms ASC, thread_id DESC);
 CREATE INDEX idx_remote_tombstones_gc ON remote_tombstones(node_id, deleted_at_seq, thread_id);

@@ -15,7 +15,8 @@ extension LiveGoatCoreClient: NewTaskStartReplayClient {
             for item in request.attachments {
                 uploaded.append(try await uploadDraftAttachment(transportEnvironmentId: envID, attachment: item, progress: { _ in }))
             }
-            payload = LiveGoatCoreClientProjections.encodeJSON(try startParams(request, text: text, environmentID: envID, uploaded: uploaded))
+            let params = try startParams(request, text: text, environmentID: envID, uploaded: uploaded)
+            payload = LiveGoatCoreClientProjections.encodeJSON(try await placedStart(params, transportEnvironmentID: envID) ?? params)
             try willStart(payload)
         } catch { throw NewTaskStartRefused(reason: error) }
         let ref = try await sendStart(payload, commandID: request.commandId, threadID: request.threadId, environmentID: envID)

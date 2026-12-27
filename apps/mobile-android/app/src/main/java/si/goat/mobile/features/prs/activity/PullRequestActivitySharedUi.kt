@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import androidx.compose.ui.platform.LocalContext
 import si.goat.mobile.features.prs.ui.LocalForgeLinkOpener
 import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.BorderStroke
@@ -61,7 +62,6 @@ import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.RichContentWebLinks
-import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /**
@@ -225,10 +225,9 @@ internal fun PullRequestMarkdownText(
 ) {
     val colors = GoatTheme.colors
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val openUrl: (String) -> Unit = onOpenUrl ?: LocalForgeLinkOpener.current ?: { url ->
-        if (RichContentWebLinks.isWeb(url) && !isWebLinkNeverFromAMessage(url)) {
-            runCatching { uriHandler.openUri(url) }
-        }
+        if (RichContentWebLinks.isWeb(url)) RichContentWebLinks.openBrowserOrSay(context, uriHandler, url)
     }
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     Column(

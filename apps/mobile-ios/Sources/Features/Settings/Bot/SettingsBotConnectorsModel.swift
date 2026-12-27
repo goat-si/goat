@@ -32,14 +32,14 @@ final class SettingsBotHomeModel {
               !snapshot.targets.contains(where: { $0.id == homeID && $0.connected }) else { return [] }
         return snapshot.targets.filter { $0.id != homeID && $0.connected && $0.supportsBot }
     }
-    var homeStatus: String {
-        guard let snapshot else { return "Loading…" }
-        guard snapshot.resolutionKnown else { return "Loading…" }
-        guard let id = snapshot.homeID else { return "Not chosen yet" }
+    var homeStatus: String { homeStatusText(locale: GoatL10n.activeLocale) }
+    func homeStatusText(locale: Locale) -> String {
+        guard let snapshot, snapshot.resolutionKnown else { return GoatL10n.sourceText("Loading…", locale: locale) }
+        guard let id = snapshot.homeID else { return GoatL10n.sourceText("Not chosen yet", locale: locale) }
         guard let target = snapshot.targets.first(where: { $0.id == id }) else {
-            return "Not connected (\(id.prefix(8)))"
+            return GoatL10n.sourceText("Not connected (\(id.prefix(8)))", locale: locale)
         }
-        return target.connected ? target.label : "Waiting for \(target.label)"
+        return target.connected ? target.label : GoatL10n.sourceText("Waiting for \(target.label)", locale: locale)
     }
     func canSelectHome(_ id: String) -> Bool {
         guard snapshot?.supported == true, snapshot?.resolutionKnown == true, !busy,
@@ -118,7 +118,7 @@ final class SettingsBotConnectorsModel {
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
     /// RN runPost (useMobileConnectors.ts:358-376): the host's own redacted message, else "Request failed.".
     static func hostRefusal(_ error: any Error) -> String {
-        SettingsBotErrorFormatter.message(error, fallback: SettingsConnectorText.requestFailed.string())
+        SettingsBotSentence.text(SettingsBotErrorFormatter.message(error, fallback: SettingsConnectorText.requestFailed.string()))
     }
     var showsLoadedContent: Bool { snapshot != nil }
     var canStartOAuth: Bool { acceptsScheme(callbackScheme) }

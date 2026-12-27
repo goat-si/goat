@@ -273,6 +273,7 @@ fn every_offered_answer_can_be_sent() {
                 approval_decisions: Vec::new(),
                 has_options: true,
                 secret_kind: secret_kind.map(str::to_owned),
+                exact: false,
             };
             let actions = available_actions(&facts, InboxRequestPhase::Ready, true);
             assert!(!actions.is_empty());
@@ -312,4 +313,143 @@ fn only_the_last_answered_requests_are_remembered() {
     }
     assert_eq!(state.answered_request_ids.len(), 32);
     assert_eq!(state.answered_request_ids.last().unwrap(), "r39");
+}
+
+#[test]
+fn p1_3_approval_request_exact_survives_inbox_matcher_and_fleet_fail_closed() {
+    let opened = |seq: u64, id: &str, inline_item: Option<Value>| {
+        let mut line = json!({
+            "seq": seq,
+            "type": "request.opened",
+            "requestId": id,
+            "runId": "run-1",
+            "itemId": format!("it-{id}"),
+            "kind": "approval",
+            "summary": "Run command"
+        });
+        if let Some(it) = inline_item {
+            line.as_object_mut().unwrap().insert("item".into(), it);
+        }
+        line
+    };
+    let completed = |seq: u64, id: &str, exact_field: Option<Value>| {
+        let mut item = json!({
+            "id": format!("it-{id}"),
+            "type": "approval_request",
+            "requestId": id,
+            "requestKind": "command",
+            "prompt": "ls -la"
+        });
+        if let Some(val) = exact_field {
+            item.as_object_mut().unwrap().insert("exact".into(), val);
+        }
+        json!({
+            "seq": seq,
+            "type": "item.completed",
+            "runId": "run-1",
+            "item": item
+        })
+    };
+
+    // 1. exact: true survives matcher
+    let exact_true = open_requests(&[
+        opened(1, "r-true", None),
+        completed(2, "r-true", Some(json!(true))),
+    ]);
+    assert_eq!(
+        serde_json::to_value(&exact_true[0].facts)
+            .unwrap()
+            .get("exact"),
+        Some(&json!(true))
+    );
+
+    // 2. exact: false and legacy omitted fail closed (exact omitted in JSON == false)
+    let exact_false = open_requests(&[
+        opened(1, "r-false", None),
+        completed(2, "r-false", Some(json!(false))),
+    ]);
+    assert_eq!(
+        serde_json::to_value(&exact_false[0].facts)
+            .unwrap()
+            .get("exact"),
+        None
+    );
+
+    let legacy_omitted =
+        open_requests(&[opened(1, "r-legacy", None), completed(2, "r-legacy", None)]);
+    assert_eq!(
+        serde_json::to_value(&legacy_omitted[0].facts)
+            .unwrap()
+            .get("exact"),
+        None
+    );
+
+    // 3. Conflicting inline item (exact: true) + logged item (serialized-omitted false) fails closed
+    let conflict = open_requests(&[
+        opened(
+            1,
+            "r-conflict",
+            Some(json!({"id": "it-r-conflict", "prompt": "ls", "exact": true})),
+        ),
+        completed(2, "r-conflict", None),
+    ]);
+    assert_eq!(
+        serde_json::to_value(&conflict[0].facts)
+            .unwrap()
+            .get("exact"),
+        None,
+        "conflicting inline exact=true and completed omitted/false must fail closed"
+    );
+
+    // 4. InboxFleet preserves exact from pending.item and fails closed on conflicting serialized-omitted false
+    let mut fleet = InboxFleet::new();
+    fleet.set_computers(vec![InboxComputer {
+        environment_id: "env-1".into(),
+        node_id: Some("node-1".into()),
+        name: Some("Mac".into()),
+        is_connected: true,
+    }]);
+    fleet.apply_list(
+        "env-1",
+        &[
+            json!({
+                "id": "pending:thr-1:req-exact",
+                "source": "pending_request",
+                "kind": "approval",
+                "status": "open",
+                "title": "Exact command",
+                "createdAt": "2026-12-26T00:00:02Z",
+                "pending": {
+                    "threadId": "thr-1",
+                    "requestId": "req-exact",
+                    "approval": { "kind": "command", "prompt": "ls" },
+                    "item": { "type": "approval_request", "exact": true }
+                }
+            }),
+            json!({
+                "id": "pending:thr-1:req-conflict",
+                "source": "pending_request",
+                "kind": "approval",
+                "status": "open",
+                "title": "Conflict command",
+                "createdAt": "2026-12-26T00:00:01Z",
+                "pending": {
+                    "threadId": "thr-1",
+                    "requestId": "req-conflict",
+                    "approval": { "kind": "command", "prompt": "ls", "exact": true },
+                    "item": { "type": "approval_request" }
+                }
+            }),
+        ],
+    );
+    let rows = fleet.rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        serde_json::to_value(&rows[0].facts).unwrap().get("exact"),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        serde_json::to_value(&rows[1].facts).unwrap().get("exact"),
+        None
+    );
 }

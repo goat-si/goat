@@ -170,3 +170,99 @@ fn a_linked_ledger_is_not_followed() {
         Err(StoredUsageError::Unreadable)
     );
 }
+
+#[test]
+fn read_stored_usage_includes_frozen_rollups_after_retention_pruning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let log_dir = home.join(".claude/projects/p0");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let log = log_dir.join("sess-prune.jsonl");
+    let make_line = |session: &str,
+                     req_id: &str,
+                     ts: &str,
+                     msg_id: &str,
+                     model: &str,
+                     in_tok: u64,
+                     out_tok: u64| {
+        serde_json::json!({
+            "type": "assistant",
+            "sessionId": session,
+            "requestId": req_id,
+            "timestamp": ts,
+            "message": {
+                "id": msg_id,
+                "model": model,
+                "role": "assistant",
+                "usage": {
+                    "input_tokens": in_tok,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                    "output_tokens": out_tok,
+                }
+            }
+        })
+        .to_string()
+    };
+    let body = format!(
+        "{}\n{}\n",
+        make_line(
+            "s-old",
+            "r-old",
+            "2026-06-01T01:00:00Z",
+            "m-old",
+            "claude-sonnet-4-6",
+            120,
+            30,
+        ),
+        make_line(
+            "s-new",
+            "r-new",
+            "2026-12-20T01:00:00Z",
+            "m-new",
+            "claude-opus-4-6",
+            80,
+            20,
+        ),
+    );
+    std::fs::write(&log, body).unwrap();
+
+    let mut cfg = UsageLedgerConfig::new(&home, Some(data.clone()));
+    cfg.raw_event_retention_days = Some(90);
+    let mut ledger = UsageLedger::open(cfg);
+    ledger.set_prune_controls(Some(at(NOW)), 0, 50_000);
+    ledger.scan().unwrap();
+    drop(ledger);
+
+    // Verify >90d raw event was pruned from `events` into `rollup_frozen_buckets`.
+    let conn = Connection::open(data.join("usage-ledger-cursor.sqlite3")).unwrap();
+    let raw_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    let frozen_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM rollup_frozen_buckets", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(raw_count, 1);
+    assert_eq!(frozen_count, 1);
+
+    let all = read(&data, UsageWindow::All).unwrap();
+    assert_eq!(all.bucket.totals.event_count, 2);
+    assert_eq!(all.bucket.totals.input_tokens, 200);
+    assert_eq!(all.bucket.totals.output_tokens, 50);
+
+    let week = read(&data, UsageWindow::Week7d).unwrap();
+    assert_eq!(week.bucket.totals.event_count, 1);
+    assert_eq!(week.bucket.totals.input_tokens, 80);
+
+    // Modifying a frozen bucket changes `events_sha256`.
+    conn.execute(
+        "UPDATE rollup_frozen_buckets SET output_tokens = output_tokens + 1",
+        [],
+    )
+    .unwrap();
+    let changed = read(&data, UsageWindow::All).unwrap();
+    assert_ne!(all.events_sha256, changed.events_sha256);
+}

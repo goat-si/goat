@@ -20,7 +20,7 @@ extension LiveGoatCoreClient {
         try Task.checkCancellation()
         let snapshot = frames.botSettings.snapshot(for: id)
         guard try requireAttachedSocket(for: id) == socket, snapshot.canManageAccount else {
-            throw GoatCoreError.rpcFailure(message: "Refresh Account on an owner-paired computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Refresh Account on an owner-paired computer."))
         }
         return snapshot.phones ?? []
     }

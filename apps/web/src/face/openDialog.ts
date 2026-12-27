@@ -23,22 +23,46 @@ export function behindDialog(element: Element): boolean {
   return top !== undefined && !top.contains(element);
 }
 
+function hasDialog(nodes: NodeList): boolean {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (!(node instanceof Element)) continue;
+    if (node.matches(DIALOG)) return true;
+    // Skip subtree query on leaf elements (e.g. streamed word <span>s).
+    if (node.childElementCount > 0 && node.querySelector(DIALOG) !== null) return true;
+  }
+  return false;
+}
+
 /** Tells the listener each time another dialog is on top, or none. */
 export function watchDialogs(listener: () => void): void {
   if (observer !== null || typeof MutationObserver === "undefined") return;
+  let scheduled = false;
   const read = () => {
     const now = [...document.querySelectorAll(DIALOG)].filter(covers);
     const top = open.at(-1);
     open = [...open.filter((dialog) => now.includes(dialog)), ...now.filter((dialog) => !open.includes(dialog))];
     if (open.at(-1) !== top) listener();
   };
-  // An answer that streams in changes the page many times a second, so only what came or went is looked at.
-  const matters = ({ type, addedNodes, removedNodes }: MutationRecord) =>
-    type === "attributes" ||
-    (removedNodes.length > 0 && open.some((dialog) => !dialog.isConnected)) ||
-    [...addedNodes].some((node) => node instanceof Element && (node.matches(DIALOG) || node.querySelector(DIALOG) !== null));
+  const scheduleRead = () => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      read();
+    });
+  };
+  // An answer that streams in changes the page many times a second, so ignore non-dialog attribute toggles
+  // (e.g. <details open>) and leaf insertions without walking the DOM.
+  const matters = (record: MutationRecord) => {
+    if (record.type === "attributes") {
+      return record.target instanceof Element && (record.target.matches(DIALOG) || open.includes(record.target));
+    }
+    if (record.removedNodes.length > 0 && open.some((dialog) => !dialog.isConnected)) return true;
+    return record.addedNodes.length > 0 && hasDialog(record.addedNodes);
+  };
   observer = new MutationObserver((changes) => {
-    if (changes.some(matters)) read();
+    if (!scheduled && changes.some(matters)) scheduleRead();
   });
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-modal", "data-closed", "open"] });
   read();

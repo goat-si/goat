@@ -4,13 +4,13 @@ use super::*;
 
 impl Actor {
     /// The engine went on after the held message, so it was not the answer: stored as it is.
-    pub(super) fn release_held_reply(&mut self, turn_id: &str) {
+    pub(super) async fn release_held_reply(&mut self, turn_id: &str) {
         if let Phase::Running(run) = &mut self.phase
             && run.turn_id == turn_id
             && let Some(line) = run.held_reply.take()
         {
             self.host.stream_done(&self.id, &line.item.id);
-            self.append(vec![LogEvent::ItemCompleted(line)]);
+            self.append_async(vec![LogEvent::ItemCompleted(line)]).await;
         }
     }
 
@@ -36,7 +36,7 @@ impl Actor {
         match &event {
             EngineEvent::TextDelta { turn_id, .. }
             | EngineEvent::ItemStarted { turn_id, .. }
-            | EngineEvent::RequestOpened { turn_id, .. } => self.release_held_reply(turn_id),
+            | EngineEvent::RequestOpened { turn_id, .. } => self.release_held_reply(turn_id).await,
             EngineEvent::ItemCompleted { turn_id, item, .. }
                 if matches!(item.body, TurnItemBody::AssistantMessage { .. })
                     // Codex reports some work only when it is done, so it never had a start. The plan that ACP
@@ -44,7 +44,7 @@ impl Actor {
                     || !(matches!(item.body, TurnItemBody::TodoList { .. })
                         || self.host.is_item_running(&self.id, &item.id)) =>
             {
-                self.release_held_reply(turn_id);
+                self.release_held_reply(turn_id).await;
             }
             _ => {}
         }
@@ -55,9 +55,10 @@ impl Actor {
                 let recorded = match self.host.inner.store.card(&self.id) {
                     Some(card) if card.goal == goal => true,
                     Some(_) => self
-                        .append(vec![LogEvent::GoalUpdated(goat2_contracts::GoalUpdated {
+                        .append_async(vec![LogEvent::GoalUpdated(goat2_contracts::GoalUpdated {
                             goal: goal.clone(),
                         })])
+                        .await
                         .is_some(),
                     None => false,
                 };
@@ -317,7 +318,7 @@ impl Actor {
                     // Its text stays live until the line is stored.
                     run.held_reply = Some(line);
                     if !pre_events.is_empty() {
-                        self.append(pre_events);
+                        self.append_async(pre_events).await;
                     }
                     return;
                 }
@@ -325,7 +326,7 @@ impl Actor {
                 // subscriber never sends its text after that line (core/mod.rs StreamingText).
                 self.host.stream_done(&self.id, &item_id);
                 pre_events.push(LogEvent::ItemCompleted(line));
-                self.append(pre_events);
+                self.append_async(pre_events).await;
             }
             EngineEvent::RequestOpened {
                 turn_id,
@@ -404,7 +405,7 @@ impl Actor {
                     )
                 };
                 events.push(LogEvent::RequestOpened(opened.clone()));
-                if self.append(events).is_none() {
+                if self.append_async(events).await.is_none() {
                     // Nobody can see it (a fence stops the engine anyway): never leave it waiting.
                     if let Phase::Running(run) = &mut self.phase {
                         run.engine_requests.retain(|(k, _)| *k != key);
@@ -460,13 +461,14 @@ impl Actor {
                 if let Some(request_id) = request
                     && self.is_open(&request_id)
                 {
-                    self.append(vec![LogEvent::RequestResolved(RequestResolved {
+                    self.append_async(vec![LogEvent::RequestResolved(RequestResolved {
                         request_id,
                         outcome: RequestOutcome::Cancel,
                         option_id: None,
                         text: Some("closed by the engine".to_owned()),
                         answers: None,
-                    })]);
+                    })])
+                    .await;
                 }
             }
             EngineEvent::TurnFinished { turn_id, outcome } => {
@@ -712,21 +714,25 @@ impl Actor {
                                 })
                             })
                             .collect();
-                        let _ = self.write_durable(events);
+                        let _ = self.write_durable_async(events).await;
                     }
                 }
                 crate::engine::SteerStatus::Cancelled { reason } => {
-                    self.requeue_cancelled_steer(&turn_id, input_ids, &reason);
+                    self.requeue_cancelled_steer(&turn_id, input_ids, &reason)
+                        .await;
                 }
             },
             // Engine work outside a GOAT-started turn (Muse, Pi, OpenCode background turns).
             EngineEvent::SessionRequestOpened {
                 key,
+                item_id,
                 kind,
                 summary,
                 item,
-                ..
-            } => self.on_session_request(key, kind, summary, item).await,
+            } => {
+                self.on_session_request(key, item_id, kind, summary, item)
+                    .await
+            }
             EngineEvent::ContinuationRequested { key, text } => {
                 self.on_continuation(key, text).await;
             }
@@ -809,7 +815,7 @@ impl Actor {
     /// from v1, which marks it cancelled): its inputs go back to the queue as followups with the
     /// same input ids, like [SteerResult::Declined]. The log gets a second `input.delivered`
     /// (steer, declined) per input; the fold puts the input back. No new message is written.
-    pub(super) fn requeue_cancelled_steer(
+    pub(super) async fn requeue_cancelled_steer(
         &mut self,
         turn_id: &str,
         input_ids: Vec<InputId>,
@@ -852,7 +858,7 @@ impl Actor {
             return;
         }
         tracing::info!(thread = %self.id, reason, "steer cancelled by the engine: requeued as followup");
-        if self.append(events).is_none() {
+        if self.append_async(events).await.is_none() {
             // Not recorded: the inputs stay accepted steers of this run, so a later cancel for
             // them can still requeue them.
             if let Phase::Running(run) = &mut self.phase {
@@ -959,7 +965,7 @@ impl Actor {
                         SIGNIN_SUMMARY.to_owned(),
                     )
                 }));
-                let recorded = self.append(open_events);
+                let recorded = self.append_async(open_events).await;
                 if recorded.is_none() {
                     // Nobody can see or answer an unrecorded request: decline the engine's
                     // request now instead of holding its key.

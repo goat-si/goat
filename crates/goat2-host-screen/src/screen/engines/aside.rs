@@ -228,6 +228,7 @@ impl AsideEngine {
                 generation: 0,
                 agent_access: true,
                 blocked_browser_hosts: Vec::new(),
+                capture_redaction: None,
             }),
         }
     }
@@ -906,6 +907,7 @@ pub(super) fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     TabSend::Answered(ScreenTabOutcome::Refused {
         reason,
         receipt: None,
+        diagnostic: None,
     })
 }
 

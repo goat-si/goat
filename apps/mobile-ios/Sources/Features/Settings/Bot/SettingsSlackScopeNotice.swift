@@ -6,15 +6,15 @@ struct SettingsSlackScopeNotice: View {
     @Environment(\.locale) private var locale
     let report: SettingsSlackScopeReport?
     @State private var showHelp = false
-    private let descriptions = [
-        "users:read": "People lookup",
-        "im:write": "Direct messages",
-        "channels:join": "Read channels the bot is not in",
-        "chat:write.public": "Post without joining",
-        "mpim:read": "Group direct messages",
-        "mpim:history": "Group direct messages",
-        "team:read": "Workspace name",
-    ]
+    private var descriptions: [String: String] { [
+        "users:read": GoatL10n.sourceText("People lookup", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+        "im:write": GoatL10n.sourceText("Direct messages", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+        "channels:join": GoatL10n.sourceText("Read channels the bot is not in", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+        "chat:write.public": GoatL10n.sourceText("Post without joining", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+        "mpim:read": GoatL10n.sourceText("Group direct messages", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+        "mpim:history": GoatL10n.sourceText("Group direct messages", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+        "team:read": GoatL10n.sourceText("Workspace name", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+    ] }
 
     private var t: SettingsChannelsL10n { SettingsChannelsL10n(locale) }
 
@@ -37,7 +37,7 @@ struct SettingsSlackScopeNotice: View {
                             .foregroundStyle(palette.warning.color)
                         ForEach(report.missingFeature, id: \.self) { scope in
                             if let description = descriptions[scope] {
-                                Text(t("\(scope) · \(description)"))
+                                Text("\(scope) · \(description)")
                                     .font(.caption)
                                     .foregroundStyle(palette.foregroundMuted.color)
                             } else {

@@ -233,4 +233,44 @@ describe("watchHostStatus", () => {
       client.close();
     }
   });
+
+  it("sends a quote in the order it was written, and as text after the host refuses the field in an error frame", () => {
+    const sent: ClientFrame[] = [];
+    const hooks: { onFrame?: (f: import("./wire.ts").HostFrame) => void; onState?: (s: ConnectionState) => void } = {};
+    let transportState: ConnectionState = "closed";
+    const transport: Transport = {
+      get state() { return transportState; },
+      send(frame) { sent.push(frame); },
+      onFrame(cb) { hooks.onFrame = cb; return () => {}; },
+      onState(cb) { hooks.onState = cb; return () => {}; },
+      close() {},
+    };
+    const frame = (body: object) => hooks.onFrame?.(body as import("./wire.ts").HostFrame);
+    const inputs = () => sent.flatMap((f) => (f.type === "send_input" ? [f] : []));
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    try {
+      const quote = { excerpt: "one", messageId: "a-1" };
+      client.sendMessage({ threadId: "t" }, "why?", "followup", undefined, undefined, undefined, quote);
+      client.sendMessage({ threadId: "t" }, "second", "followup");
+      client.sendMessage({ threadId: "other" }, "elsewhere", "followup");
+      transportState = "open";
+      hooks.onState?.("open");
+      const cards = sent.find((f) => f.type === "subscribe_cards");
+      frame({ type: "cards_caught_up", subId: cards?.type === "subscribe_cards" ? cards.subId : "", cursor: { epoch: "e1", cardSeq: 0 } });
+      // The quote waits for the host's status, and what was written after it in the same thread waits too.
+      expect(inputs().map((f) => f.text)).toEqual(["elsewhere"]);
+      const status = sent.find((f) => f.type === "subscribe_host_status");
+      frame({ type: "host_status", subId: status?.type === "subscribe_host_status" ? status.subId : "", quotedReply: true });
+      expect(inputs().map((f) => f.text)).toEqual(["elsewhere", "why?", "second"]);
+      expect(inputs()[1]).toMatchObject({ quotedMessage: quote });
+
+      frame({ type: "error", reqId: inputs()[1]?.reqId, code: "bad_frame", message: "unknown field quotedMessage" });
+      expect(inputs()[3]).toMatchObject({ text: "> one\n\nwhy?", clientRequestId: inputs()[1]?.clientRequestId });
+      expect(inputs()[3]).not.toHaveProperty("quotedMessage");
+      frame({ type: "error", reqId: inputs()[3]?.reqId, code: "bad_frame", message: "refused again" });
+      expect(inputs()).toHaveLength(4);
+    } finally {
+      client.close();
+    }
+  });
 });

@@ -302,7 +302,7 @@ struct SettingsChannelCustomBot: View {
                         SecureField(t("xapp-1-..."), text: $appToken)
                             .settingsBorderedInput()
                     }
-                    SecureField(botTokenPlaceholder, text: $botToken)
+                    SecureField(t(botTokenPlaceholder), text: $botToken)
                         .settingsBorderedInput()
                     if platform == .slack {
                         SecureField(t("Signing secret (optional)"), text: $signingSecret)

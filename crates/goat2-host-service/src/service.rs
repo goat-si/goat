@@ -209,6 +209,121 @@ fn home() -> Option<PathBuf> {
 /// someone else's and is never overwritten or removed.
 pub(crate) const MARKER: &str = "GOAT 2 server (goat2-host service)";
 
+/// Size ceiling for `<data_dir>/service.log` before in-place tail rotation (2 MiB).
+pub const SERVICE_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Tail retained in `<data_dir>/service.log` when rotated (512 KiB, aligned to a line boundary).
+pub const SERVICE_LOG_KEEP_BYTES: u64 = 512 * 1024;
+
+/// Bounds `<data_dir>/service.log` in place when it exceeds [SERVICE_LOG_MAX_BYTES], keeping at
+/// most [SERVICE_LOG_KEEP_BYTES] of the most recent lines. Intended to be called only while holding
+/// the service lock and while the managed service is confirmed stopped, so no extra files appear
+/// in `data_dir` and the next start appends cleanly to the rotated file.
+pub fn rotate_service_log(data_dir: &Path) -> std::io::Result<bool> {
+    rotate_service_log_with_limits(data_dir, SERVICE_LOG_MAX_BYTES, SERVICE_LOG_KEEP_BYTES)
+}
+
+/// [rotate_service_log] with explicit size limits. Refuses symlinks and non-regular files.
+pub fn rotate_service_log_with_limits(
+    data_dir: &Path,
+    max_bytes: u64,
+    keep_bytes: u64,
+) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    if max_bytes == 0 {
+        return Ok(false);
+    }
+    let path = data_dir.join("service.log");
+    let pre_meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !pre_meta.is_file() || pre_meta.file_type().is_symlink() || pre_meta.len() <= max_bytes {
+        return Ok(false);
+    }
+
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = open_opts.open(&path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() <= max_bytes {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != pre_meta.dev() || meta.ino() != pre_meta.ino() {
+            return Ok(false);
+        }
+    }
+
+    let keep = keep_bytes.min(max_bytes);
+    let mut tail = Vec::new();
+    if keep > 0 {
+        let start = meta.len().saturating_sub(keep);
+        file.seek(SeekFrom::Start(start))?;
+        Read::take(file, keep).read_to_end(&mut tail)?;
+    } else {
+        drop(file);
+    }
+
+    let retained = match tail.iter().position(|&b| b == b'\n') {
+        Some(pos) if pos + 1 < tail.len() => &tail[pos + 1..],
+        _ => &tail[..],
+    };
+
+    let tmp = data_dir.join(format!(
+        ".service.log.rotate-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut write_opts = std::fs::OpenOptions::new();
+    write_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        write_opts.mode(0o600);
+    }
+    let mut out = write_opts.open(&tmp)?;
+    let write_res = out.write_all(retained).and_then(|()| out.sync_all());
+    drop(out);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+
+    // Re-check destination identity right before replacing so we never swap over a newly-placed
+    // symlink or unrelated file.
+    let current_meta = match std::fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+    };
+    let still_same = current_meta.is_file() && !current_meta.file_type().is_symlink();
+    #[cfg(unix)]
+    let still_same = {
+        use std::os::unix::fs::MetadataExt;
+        still_same && current_meta.dev() == meta.dev() && current_meta.ino() == meta.ino()
+    };
+    if !still_same {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(false);
+    }
+
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(true)
+}
+
 /// `None` for the default data dir (`~/.goat2`), else 8 hex of its path's SHA-256.
 pub fn suffix(data_dir: &Path) -> Option<String> {
     if home().is_some_and(|h| h.join(".goat2") == data_dir) {
@@ -710,5 +825,52 @@ mod tests {
             "ExecStart=:\"/opt/goat $USER/goat2-host\" \"serve\" \"--wait\" \"--data-dir\" \"/home/a b/data ${HOME}%%\""
         ));
         assert!(render_unit_s4b(&spec).is_err());
+    }
+
+    #[test]
+    fn rotate_service_log_bounds_oversized_log_in_place_without_extra_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("service.log");
+        // Missing log or zero max_bytes is a no-op.
+        assert!(!rotate_service_log_with_limits(dir.path(), 128, 64).unwrap());
+        assert!(!rotate_service_log_with_limits(dir.path(), 0, 64).unwrap());
+
+        // Under-limit log is left untouched.
+        std::fs::write(&log, "line 1\nline 2\n").unwrap();
+        assert!(!rotate_service_log_with_limits(dir.path(), 128, 64).unwrap());
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "line 1\nline 2\n");
+
+        // Oversized log is rotated in place keeping a clean newline-aligned tail.
+        let mut content = String::new();
+        for i in 0..40 {
+            content.push_str(&format!("entry-{i:03}-payload\n"));
+        }
+        std::fs::write(&log, &content).unwrap();
+        assert!(rotate_service_log_with_limits(dir.path(), 200, 100).unwrap());
+        let after = std::fs::read_to_string(&log).unwrap();
+        assert!(after.len() <= 100, "rotated size: {}", after.len());
+        assert!(after.ends_with("entry-039-payload\n"), "{after:?}");
+        assert!(
+            after.starts_with("entry-"),
+            "retained tail must start on a clean line boundary: {after:?}"
+        );
+        // No sidecar backup or temp files remain in data_dir.
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["service.log"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rotate_service_log_refuses_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("outside.txt");
+        let payload = "x".repeat(512);
+        std::fs::write(&target, &payload).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("service.log")).unwrap();
+        assert!(!rotate_service_log_with_limits(dir.path(), 100, 50).unwrap());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), payload);
     }
 }

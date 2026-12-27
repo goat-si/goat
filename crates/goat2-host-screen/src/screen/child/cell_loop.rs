@@ -35,6 +35,7 @@ pub(super) struct CellEnv<'a> {
     pub(super) site_notes: Option<&'a screen::site_notes::SiteNotesStore>,
     pub(super) browser_policy: &'a dyn screen::browser_policy::BrowserPolicySource,
     pub(super) phone_engine: &'a Option<Arc<dyn screen::phone_port::PhoneEngine>>,
+    pub(super) lanes: Option<&'a screen::lanes::CellLanes>,
     pub(super) surface_policy: &'a Option<screen::supervisor::SurfacePolicy>,
     pub(super) code_limits: screen::goat_port::CodeCellLimits,
     pub(super) app_limits: screen::app_port::AppLimits,
@@ -44,6 +45,14 @@ pub(super) struct CellEnv<'a> {
 }
 
 impl CellEnv<'_> {
+    /// Takes a surface for this cell's input, waiting a bounded time for another cell's.
+    pub(super) async fn enter_lane(&self, surface: screen::lanes::Surface) -> bool {
+        match self.lanes {
+            Some(lanes) => lanes.enter(surface, self.deadline).await,
+            None => true,
+        }
+    }
+
     /// Past the Pool brain permit (this machine paused or slept, or the cell started late).
     pub(super) fn brain_passed(&self) -> bool {
         self.brain_deadline.is_some_and(|(until, until_wall_ms)| {
@@ -405,6 +414,24 @@ impl CellState<'_> {
         // Tab calls go through the desktop relay; any other method on a tab
         // target is not connected yet (never the app engine's).
         let tab_target = screen::tabs::is_tab_target(&frame);
+        // Input waits for its surface. A group of app calls does so once it is whole, and a halted
+        // cell answers without it.
+        if self.cell_halted_by.is_none()
+            && let Some(surface) = screen::lanes::input_surface(method_name, tab_target)
+            && (surface != screen::lanes::Surface::Desktop || extract_batch_meta(&frame).is_none())
+            && !env.enter_lane(surface).await
+        {
+            let response = screen::lanes::busy_response(surface);
+            note_input(actions, method_name, tab_target);
+            record_screen_call(actions, &frame, &response, call_started);
+            let input = &mut *self.input;
+            send_frame(
+                input,
+                &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":response["error"]}),
+            )
+            .await?;
+            return Ok(Flow::Continue);
+        }
         if let Some(method) = screen::tabs::TabMethod::route(method_name, tab_target) {
             return self.on_tab_call(env, frame, method, call_started).await;
         }
@@ -445,6 +472,22 @@ impl CellState<'_> {
         .await?;
         record_screen_call(actions, &frame, &response, call_started);
         Ok(Flow::Continue)
+    }
+}
+
+/// Counts an input that never reached its route, as the route would have.
+fn note_input(
+    actions: &std::sync::Mutex<screen::supervisor::CellActions>,
+    method: &str,
+    tab_target: bool,
+) {
+    let mut actions = actions.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(method) = screen::tabs::TabMethod::route(method, tab_target) {
+        actions.note_tab(method);
+    } else if let Some(method) = screen::phone_port::PhoneMethod::from_wire(method) {
+        actions.note_phone(method);
+    } else if let Some(method) = screen::app_port::AppMethod::from_wire(method) {
+        actions.note_app(method);
     }
 }
 

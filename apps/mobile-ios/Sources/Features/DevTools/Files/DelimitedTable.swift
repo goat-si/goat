@@ -183,6 +183,7 @@ public func parseDelimitedPreview(
 /// RN `features/files/DelimitedFilePreview.tsx`: horizontally and vertically scrollable delimited table with
 /// lazy rows, fixed 192pt columns, selectable text cells, and a viewport-wide truncation notice banner.
 public struct DelimitedTableView: View {
+    @Environment(\.locale) private var locale
     public nonisolated static let cellWidth: CGFloat = 192
     public nonisolated static let estimatedRowHeight: CGFloat = 38
     public nonisolated static let truncationNoticeText =
@@ -211,8 +212,8 @@ public struct DelimitedTableView: View {
         if table.rows.isEmpty {
             GoatEmptyStateView(
                 symbolName: "tablecells",
-                title: "Empty table",
-                subtitle: "This file has no rows to display."
+                title: GoatL10n.sourceText("Empty table", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                subtitle: GoatL10n.sourceText("This file has no rows to display.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
             )
             .background(palette.sheet.color)
         } else {
@@ -250,7 +251,7 @@ public struct DelimitedTableView: View {
     }
 
     private var truncationNotice: some View {
-        Text(Self.truncationNoticeText)
+        Text(GoatL10n.sourceText("Table limited to the first 100 rows and 30 columns. Source shows the rest.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             .font(GoatTokens.Typography.caption)
             .foregroundStyle(palette.warning.color)
             .fixedSize(horizontal: false, vertical: true)

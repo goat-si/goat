@@ -33,6 +33,7 @@ async fn proxy_relay_refusal_policy_and_shutdown() {
         policy: Arc::new(move || AgentPolicy {
             agent_access: flag.load(Ordering::SeqCst),
             blocked_hosts: vec![],
+            capture_redaction: None,
         }),
         lookup: None,
     })
@@ -79,6 +80,7 @@ async fn proxy_refuses_blocked_dns() {
         policy: Arc::new(|| AgentPolicy {
             agent_access: true,
             blocked_hosts: vec![],
+            capture_redaction: None,
         }),
         lookup: Some(lookup),
     })
@@ -97,6 +99,7 @@ async fn drop_stops_listener_and_connections() {
         policy: Arc::new(|| AgentPolicy {
             agent_access: true,
             blocked_hosts: vec![],
+            capture_redaction: None,
         }),
         lookup: None,
     })
@@ -138,6 +141,7 @@ async fn rejects_unsupported_socks_requests() {
         policy: Arc::new(|| AgentPolicy {
             agent_access: true,
             blocked_hosts: vec![],
+            capture_redaction: None,
         }),
         lookup: None,
     })
@@ -173,6 +177,7 @@ async fn a_loopback_connection_waits_for_its_own_grant_and_no_other() {
         policy: Arc::new(|| AgentPolicy {
             agent_access: true,
             blocked_hosts: vec![],
+            capture_redaction: None,
         }),
         lookup: None,
     })

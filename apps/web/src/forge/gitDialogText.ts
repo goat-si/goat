@@ -1,7 +1,9 @@
 // What a person typed into the Git dialogs and has not used yet, per thread and repository, until the page reloads.
+// It waits with the other forms' text (ui-state/keptText.ts), so it stays with its owner through a host restart.
 // The dialogs' other choices (files, base, template, draft, the action itself) are not kept: they start fresh.
 import type { GitStackedAction } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client";
+import { createKeptStore, keptPlace, keptStoreOf } from "../ui-state/keptText";
 
 export interface GitDialogText {
   readonly message: string;
@@ -10,22 +12,20 @@ export interface GitDialogText {
 }
 
 const NOTHING: GitDialogText = { message: "", title: "", body: "" };
-const WITHOUT_CLIENT = {};
-/** By host client, which is made anew for another account or host. */
-const kept = new WeakMap<object, Map<string, GitDialogText>>();
+const withoutClient = createKeptStore<unknown>();
+const storeOf = (client: HostClient | null) => (client ? keptStoreOf(client) : withoutClient);
+const placeOf = (scope: string) => keptPlace("git-dialog", scope);
 
 export function readGitDialogText(client: HostClient | null, scope: string): GitDialogText {
-  return kept.get(client ?? WITHOUT_CLIENT)?.get(scope) ?? NOTHING;
+  return (storeOf(client).get(placeOf(scope)) as GitDialogText | undefined) ?? NOTHING;
 }
 
 /** Keeps the given parts and leaves the others. An empty part forgets what it held. */
 export function keepGitDialogText(client: HostClient | null, scope: string, parts: Partial<GitDialogText>): void {
-  const owner = client ?? WITHOUT_CLIENT;
-  const scopes = kept.get(owner) ?? new Map<string, GitDialogText>();
-  kept.set(owner, scopes);
-  const next = { ...readGitDialogText(client, scope), ...parts };
-  if (next.message || next.title || next.body) scopes.set(scope, next);
-  else scopes.delete(scope);
+  storeOf(client).update(placeOf(scope), (current) => {
+    const next = { ...((current as GitDialogText | undefined) ?? NOTHING), ...parts };
+    return next.message || next.title || next.body ? next : undefined;
+  });
 }
 
 /** After an action succeeded: a commit has used the message, a new pull request the title and description. */

@@ -282,11 +282,14 @@ impl AssetService {
             };
         }
         let thread_dir = path.parent().ok_or(AssetError::Storage)?;
-        let name = format!(
-            "asset-{}-{:08x}.txt",
-            extension_for(mime),
-            rand::random::<u32>()
-        );
+        let ext = if mime == "text/html" {
+            "html"
+        } else {
+            sniff_media_mime(bytes)
+                .map(extension_for)
+                .unwrap_or_else(|| extension_for(mime))
+        };
+        let name = format!("asset-{:08x}.{ext}", rand::random::<u32>());
         let blob = write_new_blob(thread_dir, &name, bytes)?;
         index.v = 1;
         index.attachments.insert(

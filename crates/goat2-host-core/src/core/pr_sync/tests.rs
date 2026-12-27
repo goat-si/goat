@@ -1,4 +1,5 @@
 use super::*;
+use goat2_contracts::{ThreadCard, ThreadKind, ThreadStatus};
 
 #[test]
 fn first_revision_after_negative_lookup_invalidates_the_stale_result() {

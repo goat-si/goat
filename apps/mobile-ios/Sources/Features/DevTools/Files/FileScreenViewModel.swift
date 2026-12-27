@@ -195,7 +195,8 @@ final class FileScreenViewModel {
 
     /// The machine's name for the disconnected notice (RN `environment.presentation.entry.target.label`,
     /// `WorkspaceFilePreviewError.tsx:30`); RN falls back to "Environment".
-    var environmentLabel = "Environment"
+    var environmentLabel = "Environment" { didSet { hasExplicitEnvironmentLabel = true } }
+    private(set) var hasExplicitEnvironmentLabel = false
 
     /// RN `retryConnection` (`WorkspaceFilePreviewError.tsx:20-24`): Retry now asks the machine to reconnect and
     /// retries the preview at the same time; the preview's own result shows whether it worked.

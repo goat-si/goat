@@ -80,6 +80,21 @@ pub fn resource_matches(resource: &str, server_url: &str) -> bool {
     rp == sp || sp.starts_with(&format!("{rp}/")) || rp.is_empty()
 }
 
+/// Google states its issuer without a trailing slash in its metadata and its callback.
+pub(super) const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+
+/// The issuer identifiers the metadata may state when a resource document declares `declared`:
+/// exactly that one (RFC 8414 section 3.3), and for Google the pair its own documents use. Its
+/// Workspace resources declare `https://accounts.google.com/`. Both name one origin over https, so no
+/// other server can answer for either, and the stated one is bound for the callback check.
+fn accepted_issuers(declared: &str) -> Vec<String> {
+    let mut accepted = vec![declared.to_owned()];
+    if declared.strip_suffix('/') == Some(GOOGLE_ISSUER) {
+        accepted.push(GOOGLE_ISSUER.to_owned());
+    }
+    accepted
+}
+
 /// Well-known candidates for `base` with `suffix` inserted between origin and path (RFC 8414
 /// section 3.1 / RFC 9728 section 3.1), then at the root.
 fn well_known(base: &Url, suffix: &str) -> Vec<String> {
@@ -263,7 +278,7 @@ pub async fn discover_with_hint(
             (
                 resource.to_owned(),
                 issuer.clone(),
-                vec![issuer],
+                accepted_issuers(&issuer),
                 strings(doc.get("scopes_supported")),
             )
         }
@@ -338,6 +353,27 @@ pub async fn discover_with_hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_googles_declared_issuer_may_be_stated_without_its_slash() {
+        assert_eq!(
+            accepted_issuers("https://accounts.google.com/"),
+            [
+                "https://accounts.google.com/",
+                "https://accounts.google.com"
+            ]
+        );
+        for exact in [
+            "https://accounts.google.com",
+            "https://accounts.google.com//",
+            "https://accounts.google.com/tenant/",
+            "http://accounts.google.com/",
+            "https://accounts.google.com.evil.example/",
+            "https://auth.example.com/",
+        ] {
+            assert_eq!(accepted_issuers(exact), [exact]);
+        }
+    }
 
     #[test]
     fn resource_must_be_the_server_or_a_same_origin_prefix() {

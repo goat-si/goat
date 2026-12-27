@@ -160,3 +160,17 @@ fn sanitize_screen_run_meta_supports_safe_phone_targets_and_verbs() {
     );
     assert_eq!(calls[1].verb, "open app");
 }
+
+#[test]
+fn a_cells_waiting_time_is_kept_as_a_whole_number_only() {
+    let clean = |waited: serde_json::Number| {
+        sanitize_screen_run_meta(&ScreenRunMeta {
+            waited_ms: Some(waited),
+            ..Default::default()
+        })
+        .and_then(|meta| meta.waited_ms)
+    };
+    assert_eq!(clean(63_778u64.into()), Some(63_778u64.into()));
+    assert_eq!(clean(serde_json::Number::from(-1)), None);
+    assert_eq!(clean(serde_json::Number::from_f64(1.5).unwrap()), None);
+}

@@ -105,7 +105,9 @@ pub(crate) fn fast_route(
     });
     let mut signals = fast_tier::FastTierInput {
         text: &q.text,
-        attachments: q.attachments.len() + q.context_records.len(),
+        attachments: q.attachments.len()
+            + q.context_records.len()
+            + usize::from(q.quoted_message.is_some()),
         // A person's own message, never a usage-limit retry that keeps the person's source.
         from_person: from_person(q) && is_person_message(q),
         prior_turn_used_tools: false,

@@ -209,6 +209,7 @@ final class PreviewProjectOverviewBacking: @unchecked Sendable {
 extension PreviewGoatCoreClient {
     public func loadProjectOverviewSnapshot() async throws -> SettingsProjectOverviewSnapshot {
         try checkForcedError()
+        if demoMode != nil { return SettingsProjectOverviewSnapshot(environments: [], groups: [], threads: [], olderSettledByEnvironment: nil) }
         return projectOverview.loadSnapshot()
     }
 

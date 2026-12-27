@@ -125,9 +125,10 @@ struct ConnectAppsProjection: Equatable, Sendable {
         for connector in input.connectors {
             let entry = entries.first { $0.id == connector.catalogPresetID } ?? entries.first { $0.id == connector.id }
             if let entry { used.insert(entry.id) }
+            if isClosed(connector, in: input.catalog), !hasSomethingToDisconnect(connector) { continue }
             apps.append(installed(connector, entry: entry, input: input))
         }
-        for entry in entries where !used.contains(entry.id) {
+        for entry in entries where !used.contains(entry.id) && !input.catalog.isClosedGoogleApp(connectorID: entry.id, presetID: nil) {
             if let platform = entry.channelPlatform {
                 apps.append(channel(platform, name: entry.displayName, entry: entry, input: input))
             } else {
@@ -148,6 +149,18 @@ struct ConnectAppsProjection: Equatable, Sendable {
         )
     }
 
+    // MARK: Closed Google apps
+
+    private static func isClosed(_ connector: SettingsBotConnector, in catalog: SettingsConnectorCatalog) -> Bool {
+        catalog.isClosedGoogleApp(connectorID: connector.id, presetID: connector.catalogPresetID)
+    }
+
+    /// A Google app nobody can connect is not listed as a placeholder (App Review 2.1(a)). One that was connected stays, so that the
+    /// person can sign out of it.
+    private static func hasSomethingToDisconnect(_ connector: SettingsBotConnector) -> Bool {
+        !connector.accounts.isEmpty || ["connected", "needs_reconsent", "expired"].contains(connector.onboardingState)
+    }
+
     // MARK: One app
 
     private static func installed(
@@ -165,7 +178,7 @@ struct ConnectAppsProjection: Equatable, Sendable {
             return true
         }
         var host = hostRule(connector, mode: mode, hasApproval: approval)
-        let isClosed = input.catalog.isClosedGoogleApp(connectorID: connector.id, presetID: connector.catalogPresetID)
+        let isClosed = isClosed(connector, in: input.catalog)
         let reason = unavailable(entry) ?? (isClosed ? .notReleased : nil)
         if host.state == .connected, input.appsToConfirm.contains(connector.id) {
             // No answer counts while the computer cannot hold anyone to it. Signing out is still possible.
@@ -243,7 +256,7 @@ struct ConnectAppsProjection: Equatable, Sendable {
     }
 
     private static func available(_ entry: SettingsConnectorCatalogEntry, input: ConnectAppsInput) -> ConnectApp {
-        let reason = unavailable(entry) ?? (input.catalog.isClosedGoogleApp(connectorID: entry.id, presetID: nil) ? .notReleased : nil)
+        let reason = unavailable(entry)
         let canInstall = input.catalog.phoneCanInstall && !entry.macOSOnly && entry.oauthSupported && reason == nil
         let mode = signInMode(oauth: entry.oauthSupported, authMode: entry.authMode, brandID: entry.id, hasClient: entry.managedOAuthClient)
         var state = ConnectAppsState.notConnected

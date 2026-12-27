@@ -18,6 +18,8 @@ extension LiveGoatCoreClientBotSettingsStore {
         let poolOwner: LiveBotPoolOwner?
         /// True whenever `poolOwner` or `poolMain` is present (non-null) in `host_status`, even while `phase != "ready"`.
         let poolPresent: Bool
+        /// The host takes `send_input.quotedMessage` and `rewind_branch.editedInputId`.
+        let quotedReply: Bool
     }
 
     static func parseHostStatus(_ root: [String: Any]) -> ParsedHostStatus {
@@ -41,7 +43,8 @@ extension LiveGoatCoreClientBotSettingsStore {
             poolBrainPrimaryNodeID: parseNodeID(poolObj?["primary"]),
             poolBrainAnsweringNodeID: parseNodeID(poolObj?["answering"]),
             poolOwner: LiveBotPoolOwner.parse(from: root),
-            poolPresent: hasPoolOwner || hasPoolMain
+            poolPresent: hasPoolOwner || hasPoolMain,
+            quotedReply: (root["quotedReply"] as? Bool) ?? false
         )
     }
 
@@ -50,6 +53,7 @@ extension LiveGoatCoreClientBotSettingsStore {
         let botModelPolicy: Bool
         let goatBotHome: Bool
         let channelLedger: Bool
+        var quotedReply = false
     }
 
     static func parseHelloCapabilities(_ raw: Any?) -> ParsedHelloCapabilities {
@@ -59,7 +63,8 @@ extension LiveGoatCoreClientBotSettingsStore {
                 hostMemory: caps.contains("host_memory"),
                 botModelPolicy: caps.contains("bot_model_policy/1"),
                 goatBotHome: caps.contains("goatBotHome") || caps.contains("goat_bot_home") || caps.contains("goat_bot_home/1"),
-                channelLedger: true
+                channelLedger: true,
+                quotedReply: caps.contains("quoted_reply/1")
             )
         }
         if let dict = raw as? [String: Any] {
@@ -67,7 +72,8 @@ extension LiveGoatCoreClientBotSettingsStore {
                 hostMemory: (dict["host_memory"] as? Bool) ?? (dict["hostMemory"] as? Bool) ?? false,
                 botModelPolicy: (dict["botModelPolicy"] as? Bool) ?? (dict["bot_model_policy/1"] as? Bool) ?? false,
                 goatBotHome: (dict["goatBotHome"] as? Bool) ?? (dict["goat_bot_home"] as? Bool) ?? false,
-                channelLedger: (dict["channelLedger"] as? Bool) ?? true
+                channelLedger: (dict["channelLedger"] as? Bool) ?? true,
+                quotedReply: (dict["quotedReply"] as? Bool) ?? (dict["quoted_reply/1"] as? Bool) ?? false
             )
         }
         return ParsedHelloCapabilities(hostMemory: false, botModelPolicy: false, goatBotHome: false, channelLedger: true)

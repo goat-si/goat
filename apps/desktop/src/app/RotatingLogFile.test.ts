@@ -303,4 +303,153 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
       assert.equal(readFileSync(`${filePath}.2`, "utf8"), "aaaaaaaa\n");
     });
   });
+
+  describe("buffered async Writable stream path (P0-7)", () => {
+    it("buffers chunks in memory on write() without per-chunk sync disk writes and flushes coalesced batches asynchronously", async () => {
+      const directory = tempDir();
+      const filePath = join(directory, "host.log");
+      const log = new RotatingLogFile(filePath, { maxBytes: 4096, maxFiles: 2, flushIntervalMs: 500 });
+      log.write("chunk-1\n");
+      log.write("chunk-2\n");
+      log.write("chunk-3\n");
+      // Must buffer asynchronously instead of synchronously creating/writing per chunk on the Main thread.
+      assert.equal(existsSync(filePath), false, "write() synchronously wrote to disk on the same tick");
+      await log.flush();
+      assert.equal(readFileSync(filePath, "utf8"), "chunk-1\nchunk-2\nchunk-3\n");
+      await new Promise<void>((resolve) => log.end(resolve));
+    });
+
+    it("rotates asynchronously across bursts, honors maxBytes cap trimming, and supports flushSync() for exit safety", async () => {
+      const directory = tempDir();
+      const filePath = join(directory, "host.log");
+      const log = new RotatingLogFile(filePath, { maxBytes: 24, maxFiles: 2, flushIntervalMs: 500 });
+      log.write("111111111111\n");
+      await log.flush();
+      log.write("222222222222\n");
+      log.write("333333333333\n");
+      log.flushSync();
+      assert.ok(statSync(filePath).size <= 24);
+      assert.match(readFileSync(filePath, "utf8"), /333333333333\n$/);
+      await new Promise<void>((resolve) => log.end(resolve));
+    });
+
+    it("handles Windows fallback (no O_NOFOLLOW) asynchronously without throwing ENOENT on first write", async () => {
+      const directory = tempDir();
+      const filePath = join(directory, "win-async.log");
+      const log = new RotatingLogFile(filePath, {
+        maxBytes: 100,
+        maxFiles: 2,
+        openFlags: WINDOWS_OPEN_FLAGS,
+        flushIntervalMs: 500,
+      });
+      log.write("alpha\n");
+      log.write("beta\n");
+      await log.flush();
+      assert.equal(readFileSync(filePath, "utf8"), "alpha\nbeta\n");
+      await new Promise<void>((resolve) => log.end(resolve));
+    });
+
+    it("does not hang on a FIFO in the async flush path", async () => {
+      const directory = tempDir();
+      const filePath = join(directory, "fifo-async.log");
+      execFileSync("mkfifo", [filePath]);
+      const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1, flushIntervalMs: 500 });
+      log.write("line\n");
+      await log.flush();
+      assert.equal(lstatSync(filePath).isFIFO(), true);
+      await new Promise<void>((resolve) => log.end(resolve));
+    });
+
+    it("never loses a threshold-sized (>32KB) burst on immediate flushSync() or process.exit(0)", () => {
+      const directory = tempDir();
+      const filePath = join(directory, "exit-flush.log");
+      const log = new RotatingLogFile(filePath, { maxBytes: 128 * 1024, maxFiles: 1, flushIntervalMs: 500 });
+      const payload = "FATAL_SYNC:" + "X".repeat(40_000) + "\n";
+      log.write(payload);
+      log.flushSync();
+      assert.equal(readFileSync(filePath, "utf8"), payload);
+
+      // Child process calling process.exit(0) right after a >32KB write must flush via process.on("exit").
+      const exitFile = join(directory, "child-exit.log");
+      const moduleUrl = new URL("./RotatingLogFile.ts", import.meta.url).href;
+      execFileSync(process.execPath, [
+        "--input-type=module",
+        "-e",
+        `import { RotatingLogFile } from ${JSON.stringify(moduleUrl)};
+         const log = new RotatingLogFile(${JSON.stringify(exitFile)}, { maxBytes: 128 * 1024, maxFiles: 1, flushIntervalMs: 5000 });
+         log.write("FATAL_BEFORE_EXIT:" + "X".repeat(40_000) + "\\n");
+         process.exit(0);`,
+      ]);
+      const written = readFileSync(exitFile, "utf8");
+      assert.ok(written.startsWith("FATAL_BEFORE_EXIT:"), "process exit lost buffered threshold batch");
+      assert.equal(written.length, "FATAL_BEFORE_EXIT:".length + 40_000 + 1);
+    });
+
+    it("destroy() waits for in-flight async drain without losing or reordering writes", async () => {
+      const directory = tempDir();
+      const filePath = join(directory, "destroy-drain.log");
+      const log = new RotatingLogFile(filePath, { maxBytes: 64 * 1024, maxFiles: 1, flushIntervalMs: 1, flushThresholdBytes: 16 });
+      log.write("first-batch-1234567890\n");
+      // Let microtask start async drain, then queue a second batch and destroy immediately.
+      await Promise.resolve();
+      log.write("second-batch-1234567890\n");
+      await new Promise<void>((resolve) => {
+        log.once("close", resolve);
+        log.destroy();
+      });
+      assert.equal(readFileSync(filePath, "utf8"), "first-batch-1234567890\nsecond-batch-1234567890\n");
+    });
+
+    it("enforces post-startup symlink, hard-link, and Windows dangling symlink safety in the async path", async () => {
+      const directory = tempDir();
+      const target = join(directory, "outside.txt");
+      writeFileSync(target, "keep");
+      let now = 0;
+
+      // Post-startup symlink on POSIX path
+      const symLogPath = join(directory, "sym-async.log");
+      const symLog = new RotatingLogFile(symLogPath, { maxBytes: 1000, maxFiles: 1, now: () => now, flushIntervalMs: 500 });
+      symLog.write("first\n");
+      await symLog.flush();
+      rmSync(symLogPath);
+      symlinkSync(target, symLogPath);
+      symLog.write("refused\n");
+      await symLog.flush();
+      assert.equal(readFileSync(target, "utf8"), "keep");
+      now += 10_000;
+      symLog.write("resumed\n");
+      await symLog.flush();
+      assert.equal(readFileSync(target, "utf8"), "keep");
+      assert.equal(readFileSync(symLogPath, "utf8"), "resumed\n");
+
+      // Post-startup hard link on POSIX path
+      const hardLogPath = join(directory, "hard-async.log");
+      const hardLog = new RotatingLogFile(hardLogPath, { maxBytes: 1000, maxFiles: 1, now: () => now, flushIntervalMs: 500 });
+      hardLog.write("one\n");
+      await hardLog.flush();
+      const linked = join(directory, "linked-async.txt");
+      linkSync(hardLogPath, linked);
+      hardLog.write("two\n");
+      await hardLog.flush();
+      assert.equal(readFileSync(linked, "utf8"), "one\n");
+
+      // Windows dangling symlink on async path
+      const winLogPath = join(directory, "win-dangling-async.log");
+      const winLog = new RotatingLogFile(winLogPath, {
+        maxBytes: 1000,
+        maxFiles: 1,
+        now: () => 0,
+        openFlags: WINDOWS_OPEN_FLAGS,
+        flushIntervalMs: 500,
+      });
+      winLog.write("first\n");
+      await winLog.flush();
+      rmSync(winLogPath);
+      const missing = join(directory, "never-created-async.txt");
+      symlinkSync(missing, winLogPath);
+      winLog.write("refused\n");
+      await winLog.flush();
+      assert.equal(existsSync(missing), false);
+    });
+  });
 });

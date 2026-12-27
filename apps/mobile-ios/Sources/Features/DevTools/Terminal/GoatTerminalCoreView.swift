@@ -20,7 +20,7 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   /// Set by Ghostty while a hover runs (TerminalCoreSupport.swift).
   var hoveredLink: String?
   var programClipboard = TerminalProgramClipboard()
-  var copyToClipboard: (String) -> Void = { UIPasteboard.general.string = $0 }
+  var copyToClipboard: (String) -> Void = { _ = GoatSecurePasteboard.copy($0, sensitivity: .sensitive()) }
   var menuLink: URL?
   var menuActions: [TerminalLinkAction] = []
   /// Where the screen can open a link. A localhost address means the thread's computer, so the phone never opens it itself.
@@ -228,6 +228,8 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
     scrollPanGesture.addTarget(self, action: #selector(handleViewportPan(_:)))
     scrollPanGesture.maximumNumberOfTouches = 2
     scrollPanGesture.cancelsTouchesInView = false
+    // Refuses touches that start on the leading screen edge, which belong to the navigation stack's swipe back.
+    scrollPanGesture.delegate = self
     terminalViewport.addGestureRecognizer(scrollPanGesture)
     selectionGesture.addTarget(self, action: #selector(handleSelection(_:)))
     terminalViewport.addGestureRecognizer(selectionGesture)
@@ -464,13 +466,13 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
         ) { _ in action.perform() }
       } + [
         UIAction(title: TerminalL10n.string(.copyLink), image: UIImage(systemName: "doc.on.doc")) { _ in
-          UIPasteboard.general.string = url.absoluteString
+          _ = GoatSecurePasteboard.copy(url.absoluteString, sensitivity: .auto())
         },
       ])
     }
     guard let surface, ghostty_surface_has_selection(surface) else { return nil }
     return UIMenu(children: [UIAction(title: GoatL10n.string(.actionCopy), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
-      if let text = self?.selectedText() { UIPasteboard.general.string = text }
+      if let text = self?.selectedText() { _ = GoatSecurePasteboard.copy(text, sensitivity: .sensitive()) }
     }])
   }
 

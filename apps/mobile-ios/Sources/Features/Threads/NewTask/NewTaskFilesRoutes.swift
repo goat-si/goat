@@ -8,11 +8,11 @@ import AppKit
 
 /// RN `FilesUnavailable` / `ThreadFilesRouteScreen` / `AttachmentDocumentBody` unavailable copy.
 public enum NewTaskFilesUnavailableCopy {
-    public static let filesTitle = "Files unavailable"
-    public static let noWorkspaceDetail = "This thread does not have an active workspace path."
-    public static let fileTitle = "File unavailable"
-    public static let invalidPathDetail = "This file path is invalid."
-    public static let missingAttachmentDetail = "This draft attachment could not be found."
+    public static var filesTitle: String { GoatL10n.sourceText("Files unavailable") }
+    public static var noWorkspaceDetail: String { GoatL10n.sourceText("This thread does not have an active workspace path.") }
+    public static var fileTitle: String { GoatL10n.sourceText("File unavailable") }
+    public static var invalidPathDetail: String { GoatL10n.sourceText("This file path is invalid.") }
+    public static var missingAttachmentDetail: String { GoatL10n.sourceText("This draft attachment could not be found.") }
 }
 
 /// Resolved presentation model for a local draft attachment preview.
@@ -47,7 +47,7 @@ public enum NewTaskFilesRouteSupport {
             environmentId: project.environmentId,
             projectId: project.id,
             cwd: cwd,
-            projectName: project.title
+            projectName: newTaskShownProjectTitle(project.title)
         )
     }
 
@@ -75,16 +75,16 @@ public enum NewTaskFilesRouteSupport {
     public static func attachmentSubtitle(sizeLabel: String, localURL: URL?) -> String {
         let trimmed = sizeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            return "Draft attachment · \(trimmed)"
+            return GoatL10n.sourceText("Draft attachment · \(trimmed)")
         }
         if let localURL,
            let attributes = try? FileManager.default.attributesOfItem(atPath: localURL.path),
            let byteCount = attributes[.size] as? NSNumber,
            byteCount.int64Value > 0 {
             let formatted = ByteCountFormatter.string(fromByteCount: byteCount.int64Value, countStyle: .file)
-            return "Draft attachment · \(formatted)"
+            return GoatL10n.sourceText("Draft attachment · \(formatted)")
         }
-        return "Draft attachment"
+        return GoatL10n.sourceText("Draft attachment")
     }
 
     @MainActor
@@ -168,16 +168,16 @@ public struct NewTaskFilesScreen: View {
                 )
                 .id(context)
             } else if flow.isLoadingContext {
-                ProgressView("Opening files...")
+                ProgressView(GoatL10n.sourceText("Opening files..."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(palette.sheet.color.ignoresSafeArea())
-                    .navigationTitle("Files")
+                    .navigationTitle(GoatL10n.sourceText("Files"))
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
             } else {
                 NewTaskFilesUnavailableView(
-                    navigationTitle: "Files",
+                    navigationTitle: GoatL10n.sourceText("Files"),
                     title: NewTaskFilesUnavailableCopy.filesTitle,
                     detail: NewTaskFilesUnavailableCopy.noWorkspaceDetail
                 )
@@ -248,7 +248,7 @@ public struct NewTaskFileScreen: View {
             if let context = NewTaskFilesRouteSupport.filesContext(for: flow) {
                 if trimmedPath.isEmpty {
                     NewTaskFilesUnavailableView(
-                        navigationTitle: "Files",
+                        navigationTitle: GoatL10n.sourceText("Files"),
                         title: NewTaskFilesUnavailableCopy.fileTitle,
                         detail: NewTaskFilesUnavailableCopy.invalidPathDetail
                     )
@@ -262,16 +262,16 @@ public struct NewTaskFileScreen: View {
                     .id("\(context.environmentId)|\(context.cwd ?? "")|\(trimmedPath)|\(line.map(String.init) ?? "")")
                 }
             } else if flow.isLoadingContext {
-                ProgressView("Opening file...")
+                ProgressView(GoatL10n.sourceText("Opening file..."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(palette.sheet.color.ignoresSafeArea())
-                    .navigationTitle((trimmedPath as NSString).lastPathComponent.isEmpty ? "Files" : (trimmedPath as NSString).lastPathComponent)
+                    .navigationTitle((trimmedPath as NSString).lastPathComponent.isEmpty ? GoatL10n.sourceText("Files") : (trimmedPath as NSString).lastPathComponent)
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
             } else {
                 NewTaskFilesUnavailableView(
-                    navigationTitle: "Files",
+                    navigationTitle: GoatL10n.sourceText("Files"),
                     title: NewTaskFilesUnavailableCopy.filesTitle,
                     detail: NewTaskFilesUnavailableCopy.noWorkspaceDetail
                 )
@@ -309,7 +309,7 @@ public struct NewTaskAttachmentScreen: View {
             switch preview {
             case .missing:
                 NewTaskFilesUnavailableView(
-                    navigationTitle: "Attachment",
+                    navigationTitle: GoatL10n.sourceText("Attachment"),
                     title: NewTaskFilesUnavailableCopy.fileTitle,
                     detail: NewTaskFilesUnavailableCopy.missingAttachmentDetail
                 )
@@ -376,7 +376,7 @@ public struct NewTaskAttachmentScreen: View {
             Image(systemName: "photo")
                 .font(.system(size: 28, weight: .medium))
                 .foregroundStyle(palette.iconMuted.color)
-            Text("Image unavailable")
+            Text(GoatL10n.sourceText("Image unavailable"))
                 .font(GoatTokens.Typography.rowTitle)
                 .foregroundStyle(palette.foreground.color)
         }
@@ -418,7 +418,7 @@ public struct NewTaskAttachmentScreen: View {
                 Text(NewTaskFilesUnavailableCopy.fileTitle)
                     .font(GoatTokens.Typography.rowTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text("The local attachment file could not be opened.")
+                Text(GoatL10n.sourceText("The local attachment file could not be opened."))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
@@ -482,13 +482,13 @@ public struct NewTaskAttachmentScreen: View {
                 Button(role: .destructive) {
                     removeFromDraft()
                 } label: {
-                    Label("Remove from draft", systemImage: "trash")
+                    Label(GoatL10n.sourceText("Remove from draft"), systemImage: "trash")
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .foregroundStyle(palette.foreground.color)
             }
-            .accessibilityLabel("File actions")
+            .accessibilityLabel(GoatL10n.sourceText("File actions"))
         }
     }
 
@@ -515,7 +515,7 @@ public struct NewTaskAttachmentScreen: View {
 extension NewTaskFlowStore {
     /// Stages bytes in the active draft within its attachment count and the composer's size limits.
     func addDraftFile(name: String, mimeType: String, data: Data) async -> String? {
-        guard let draftId = activeDraftId, store.record(draftId) != nil else { return "This draft is no longer open." }
+        guard let draftId = activeDraftId, store.record(draftId) != nil else { return GoatL10n.sourceText("This draft is no longer open.") }
         let limit = context?.maxAttachments ?? NewTaskDraftViewModel.defaultMaxAttachments
         if !mimeType.lowercased().hasPrefix("image/"), Int64(data.count) > ThreadDetailViewModel.maxFileAttachmentBytes {
             return ThreadDetailViewModel.fileSizeLimitErrorMessage(fileName: name, isKorean: GoatL10n.isKoreanLocale(GoatL10n.activeLocale))
@@ -525,9 +525,9 @@ extension NewTaskFlowStore {
                 let sent = try ComposerImageFit.sendable(data, name: name, mimeType: mimeType)
                 return (sent, try SentAttachmentFile(data: sent.data, name: sent.name))
             }.value
-            guard let record = store.record(draftId) else { return "This draft is no longer open." }
+            guard let record = store.record(draftId) else { return GoatL10n.sourceText("This draft is no longer open.") }
             guard record.attachments.count < limit else {
-                return "This message already has as many attachments as it can hold."
+                return GoatL10n.sourceText("This message already has as many attachments as it can hold.")
             }
             let item = ComposerAttachmentItem(
                 id: "att-\(makeID())", fileName: sent.name, mimeType: sent.mimeType,
@@ -539,7 +539,7 @@ extension NewTaskFlowStore {
             let saved = store.record(draftId)?.attachmentItems.first { $0.id == item.id }
             guard let saved, saved.localURI != item.localURI else {
                 store.update(draftId) { $0.attachments.removeAll { $0.id == item.id } }
-                return store.lastWriteError ?? "The file could not be saved to this draft."
+                return store.lastWriteError ?? GoatL10n.sourceText("The file could not be saved to this draft.")
             }
             return nil
         } catch {
@@ -559,9 +559,9 @@ extension NewTaskFlowStore {
             }
             return nil
         case .tooLargeForInline:
-            return "This text is too long to paste inline."
+            return GoatL10n.sourceText("This text is too long to paste inline.")
         case .exceedsInputLimit:
-            return "Pasting this text would exceed the message character limit."
+            return GoatL10n.sourceText("Pasting this text would exceed the message character limit.")
         }
     }
 }

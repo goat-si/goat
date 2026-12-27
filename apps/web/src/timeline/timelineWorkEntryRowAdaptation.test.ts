@@ -14,6 +14,69 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   // The thumbnail's corner follows the corner setting.
   ["h-20 max-w-32 rounded-sm object-contain", "h-20 max-w-32 rounded object-contain"],
   // Phase 09 + 10: work-log 14px/1.5px micro-glyphs, 3px mid-dot run dedupe, cd directory suffix, and trailing meta alignment.
+  // Consecutive identical unresolved failed tool calls render a subtle ×N count badge beside the label.
+  ["  repeatCount?: number | undefined;\n", ""],
+  [
+    `            {props.repeatCount !== undefined && props.repeatCount > 1 ? (
+              <span
+                data-work-repeat-count={props.repeatCount}
+                className={cn(
+                  "ms-1.5 inline-flex shrink-0 items-center rounded-md px-1.5 text-xs font-medium tabular-nums",
+                  warning ? "bg-warning/10 text-warning" : "bg-destructive/10 text-destructive",
+                )}
+              >
+                {\`×\${props.repeatCount}\`}
+              </span>
+            ) : null}
+`,
+    "",
+  ],
+  ["  const hasRepeatCount = props.repeatCount !== undefined && props.repeatCount > 1;\n", ""],
+  ["commandDirectory || hasRepeatCount || auditLabel", "commandDirectory || auditLabel"],
+  [
+    `  const accessiblePreview =
+    [
+      threadLabel?.text ??
+        (commandDirectory
+          ? \`\${previewText} \${tr("timeline.workCommandDirectory", { directory: commandDirectory })}\`
+          : previewText),
+      answerPreview,
+      toolSummary,
+      auditLabel,
+      lineCounts ? lineCountsAccessibleText(lineCounts) : null,
+    ]
+      .filter(Boolean)
+      .join(": ") + (hasRepeatCount ? \` ×\${props.repeatCount}\` : "");`,
+    `  const accessiblePreview = [
+    threadLabel?.text ??
+      (commandDirectory
+        ? \`\${previewText} \${tr("timeline.workCommandDirectory", { directory: commandDirectory })}\`
+        : previewText),
+    answerPreview,
+    toolSummary,
+    auditLabel,
+    lineCounts ? lineCountsAccessibleText(lineCounts) : null,
+  ]
+    .filter(Boolean)
+    .join(": ");`,
+  ],
+  [
+    `            {hasRepeatCount ? (
+              <span
+                data-work-repeat-count={props.repeatCount}
+                className={cn(
+                  "shrink-0 rounded-md px-1.5 text-xs font-medium tabular-nums",
+                  showDestructiveRowStyle
+                    ? "bg-destructive/10 text-destructive"
+                    : "bg-muted text-secondary-label",
+                )}
+              >
+                {\`×\${props.repeatCount}\`}
+              </span>
+            ) : null}
+`,
+    "",
+  ],
   ['import "./TimelineWorkLog.css";\n', ""],
   ['import { workEntryCommandDisplayParts } from "../../timeline/messages-timeline/workEntryLabels";\n', ""],
   ["  WORK_LOG_GLYPH_CLASS,\n  WorkLogMidDot,\n", ""],

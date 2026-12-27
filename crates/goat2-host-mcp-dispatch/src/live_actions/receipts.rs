@@ -191,6 +191,7 @@ impl Receipt {
             && row.attachments.is_empty()
             && row.context_records.is_empty()
             && row.model_override.is_none()
+            && row.quoted_message.is_none()
     }
 
     fn feed(&mut self, id: &ThreadId, line: &LogLine) -> Option<(State, &'static str)> {

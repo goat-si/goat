@@ -13,6 +13,8 @@ public struct RemoteBrowserScreenView: View {
     @Bindable private var viewModel: RemoteBrowserViewModel
     private let onClose: (() -> Void)?
     private let managesLifecycle: Bool
+    /// Closing a tab ends it on the computer, so the menu item only asks; this dialog does it.
+    @State private var confirmsCloseTab = false
 
     public init(viewModel: RemoteBrowserViewModel, onClose: (() -> Void)? = nil, managesLifecycle: Bool = true) {
         self.viewModel = viewModel
@@ -41,6 +43,18 @@ public struct RemoteBrowserScreenView: View {
         }
         .onChange(of: viewModel.closedLastTab) { _, closed in
             if closed { onClose?() }
+        }
+        .confirmationDialog(
+            RemoteBrowserL10n.closeTabConfirmTitle(locale: language),
+            isPresented: $confirmsCloseTab,
+            titleVisibility: .visible
+        ) {
+            Button(t(.closeTab), role: .destructive) {
+                Task { _ = await viewModel.closeActiveTab() }
+            }
+            .disabled(!viewModel.canCloseActiveTab)
+        } message: {
+            Text(RemoteBrowserL10n.closeTabConfirmMessage(machineName: viewModel.remoteMachineName, locale: language))
         }
         .onChange(of: scenePhase) { _, phase in
             // RN useAppForeground: only background ends the live view; inactive keeps it.
@@ -96,7 +110,7 @@ public struct RemoteBrowserScreenView: View {
             if viewModel.showsCloseActiveTab {
                 Divider()
                 Button(role: .destructive) {
-                    Task { _ = await viewModel.closeActiveTab() }
+                    confirmsCloseTab = true
                 } label: {
                     Label(
                         viewModel.isClosingTab ? t(.closingTab) : t(.closeTab),

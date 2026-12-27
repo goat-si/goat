@@ -668,9 +668,10 @@ fn stage_from_open_file(
         return Err("upload file exceeds 100 MiB size limit");
     }
 
-    let dir_path = new_staging_dir()?;
-    let guard = StagedUploadDir::new(dir_path.clone());
-    let canonical_root = fs::canonicalize(&dir_path).map_err(|_| "staging canonicalize failed")?;
+    let folder = new_staging_dir()?;
+    let canonical_root =
+        fs::canonicalize(folder.path()).map_err(|_| "staging canonicalize failed")?;
+    let guard = StagedUploadDir::new(folder);
     let safe_name = sanitize_basename(leaf_seg);
     let dest_path = canonical_root.join(&safe_name);
 
@@ -731,6 +732,25 @@ pub(crate) fn stage_upload_file_path(
             directory::stage_directory(&root, &segments, directory::DIRECTORY_LIMITS)
         }
     }
+}
+
+/// Whether a refused upload path names a place outside every upload folder, so the refusal can explain the folder
+/// rule. It decides nothing about an upload. It reads only the path's text, never the file, so the answer does not
+/// tell whether the file exists; a path that could be uploaded from nowhere is not explained.
+pub(crate) fn is_outside_upload_folders(raw: &str, allowed_roots: &[PathBuf]) -> bool {
+    let clean = if cfg!(windows) {
+        strip_verbatim(raw)
+    } else {
+        raw.to_owned()
+    };
+    let path = Path::new(&clean);
+    if !has_valid_root_syntax(path) || is_sensitive_upload_path(path) {
+        return false;
+    }
+    !allowed_roots.iter().any(|root| {
+        strip_prefix_fs(path, &simplify_path(root.clone())).is_some()
+            || canonicalize_clean(root).is_ok_and(|real| strip_prefix_fs(path, &real).is_some())
+    })
 }
 
 #[cfg(test)]

@@ -34,10 +34,10 @@ public struct SettingsMemoryLegacyContentView: View {
         statusRowsSection
         SettingsMemorySyncDiagnosticsView(model: model.syncDiagnostics)
         SettingsMemorySharingSectionView(model: model.sharing)
-        Section("Memories") {
+        Section(GoatL10n.sourceText("Memories")) {
             SettingsMemoryInlineCopy(model.unavailableMemoriesMessage)
             if model.statusError != nil {
-                SettingsMemoryActionRow(label: "Retry memory status", symbol: "arrow.clockwise") {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Retry memory status"), symbol: "arrow.clockwise") {
                     Task { await model.refreshSyncStatus() }
                 }
             }
@@ -67,7 +67,7 @@ public struct SettingsMemoryLegacyContentView: View {
     @ViewBuilder
     private var statusRowsSection: some View {
         if !model.statusRows.isEmpty {
-            Section("Memory status") {
+            Section(GoatL10n.sourceText("Memory status")) {
                 ForEach(model.statusRows, id: \.self) { label in
                     SettingsMemoryInlineCopy(label)
                 }
@@ -76,11 +76,11 @@ public struct SettingsMemoryLegacyContentView: View {
     }
 
     private var scopePickerSection: some View {
-        Section("Memory scope") {
+        Section(GoatL10n.sourceText("Memory scope")) {
             Menu {
-                Button("User") { Task { await model.chooseScope(.user) } }
+                Button(GoatL10n.sourceText("User")) { Task { await model.chooseScope(.user) } }
                 if model.paramThreadRef != nil {
-                    Button("Thread") { Task { await model.chooseScope(.thread) } }
+                    Button(GoatL10n.sourceText("Thread")) { Task { await model.chooseScope(.thread) } }
                         .disabled(!model.canSelectThreadScope)
                 }
                 ForEach(model.projects) { project in
@@ -89,7 +89,7 @@ public struct SettingsMemoryLegacyContentView: View {
                 }
             } label: {
                 HStack {
-                    Label("Memory scope", systemImage: "book")
+                    Label(GoatL10n.sourceText("Memory scope"), systemImage: "book")
                         .foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 8)
                     Text(model.scopeSelectionLabel)
@@ -99,19 +99,19 @@ public struct SettingsMemoryLegacyContentView: View {
             .listRowBackground(palette.groupedCard.color)
 
             if !model.permissions.canWrite && !model.projects.isEmpty {
-                SettingsMemoryInlineCopy("Project scope requires memory write permission to look up its shared key.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Project scope requires memory write permission to look up its shared key."))
             }
             if let error = model.scopeError {
                 SettingsMemoryInlineCopy(error)
             } else if model.browseScope == nil {
-                SettingsMemoryInlineCopy("Loading project memory scope")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Loading project memory scope"))
             }
         }
     }
 
     private var importScopeSection: some View {
-        Section("Import scope") {
-            SettingsMemoryInlineCopy("Select a scope for imports. Existing memories keep their scope.")
+        Section(GoatL10n.sourceText("Import scope")) {
+            SettingsMemoryInlineCopy(GoatL10n.sourceText("Select a scope for imports. Existing memories keep their scope."))
             ForEach(SettingsMemoryLegacyViewModel.ImportScopeKind.allCases) { kind in
                 let disabled: Bool = switch kind {
                 case .user: false
@@ -131,15 +131,15 @@ public struct SettingsMemoryLegacyContentView: View {
             if let title = model.selectedProjectTitle {
                 SettingsMemoryInlineCopy(title)
             } else {
-                SettingsMemoryInlineCopy("No project selected. User scope is available; select a project for project scope.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("No project selected. User scope is available; select a project for project scope."))
             }
             SettingsMemoryProjectPickerView(
                 model: model.projectPicker,
-                label: "Choose project…",
-                candidateLabel: "Select project: "
+                label: GoatL10n.sourceText("Choose project…"),
+                candidateLabel: { GoatL10n.sourceText("Select project: \($0)") }
             )
             if model.projectRef != nil {
-                SettingsMemoryActionRow(label: "Clear selected project", symbol: "xmark.circle") {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Clear selected project"), symbol: "xmark.circle") {
                     model.clearSelectedProject()
                 }
             }
@@ -147,9 +147,9 @@ public struct SettingsMemoryLegacyContentView: View {
     }
 
     private var memoriesListSection: some View {
-        Section("Memories") {
+        Section(GoatL10n.sourceText("Memories")) {
             if !model.memoryEnabled {
-                SettingsMemoryInlineCopy("Saved memories stay. Turn on memory to save new memories.")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("Saved memories stay. Turn on memory to save new memories."))
             }
             if let notice = model.notice {
                 SettingsMemoryInlineCopy(notice)
@@ -168,19 +168,19 @@ public struct SettingsMemoryLegacyContentView: View {
             if let batch = model.batch {
                 SettingsMemoryBatchControlsView(batch: batch, moveModel: model.batchMoveModel)
             }
-            SettingsMemoryField(label: "Search memory", text: $model.query)
-            SettingsMemoryActionRow(label: "Search", symbol: "magnifyingglass") {
+            SettingsMemoryField(label: GoatL10n.sourceText("Search memory"), text: $model.query)
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Search"), symbol: "magnifyingglass") {
                 Task { await model.submitSearch() }
             }
             if !model.query.isEmpty || !model.activeSearch.isEmpty {
-                SettingsMemoryActionRow(label: "Clear", symbol: "xmark") {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Clear"), symbol: "xmark") {
                     Task { await model.clearSearch() }
                 }
             }
             SettingsSymbolToggle(
                 symbol: "exclamationmark.shield",
-                label: "Include quarantined",
-                subtitle: model.activeSearch.isEmpty ? nil : "Quarantined memories are excluded from search.",
+                label: GoatL10n.sourceText("Include quarantined"),
+                subtitle: model.activeSearch.isEmpty ? nil : GoatL10n.sourceText("Quarantined memories are excluded from search."),
                 isOn: Binding(
                     get: { model.activeSearch.isEmpty ? model.includeQuarantined : false },
                     set: { value in Task { await model.setIncludeQuarantined(value) } }
@@ -189,7 +189,7 @@ public struct SettingsMemoryLegacyContentView: View {
             .disabled(!model.activeSearch.isEmpty)
 
             SettingsMemoryActionRow(
-                label: "Remember something",
+                label: GoatL10n.sourceText("Remember something"),
                 symbol: "plus",
                 disabled: !model.permissions.canWrite || !model.memoryEnabled || model.browseScope == nil
             ) {
@@ -211,23 +211,23 @@ public struct SettingsMemoryLegacyContentView: View {
                           let msg = SettingsMemoryLegacyPresentation.pageMessage(for: page, searching: !model.activeSearch.isEmpty) {
                     msg
                 } else {
-                    "Waiting for memory access or fresh data. Refresh to try again."
+                    GoatL10n.sourceText("Waiting for memory access or fresh data. Refresh to try again.")
                 }
                 SettingsMemoryInlineCopy(emptyCopy)
             }
 
             if model.page == nil || model.pageError != nil {
-                SettingsMemoryActionRow(label: "Refresh memories", symbol: "arrow.clockwise") {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Refresh memories"), symbol: "arrow.clockwise") {
                     Task { await model.loadPage() }
                 }
             }
             if model.page?.nextCursor != nil {
-                SettingsMemoryActionRow(label: "Next page", symbol: "chevron.right") {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Next page"), symbol: "chevron.right") {
                     Task { await model.nextPage() }
                 }
             }
             if model.cursor != nil {
-                SettingsMemoryActionRow(label: "First page", symbol: "chevron.left.2") {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("First page"), symbol: "chevron.left.2") {
                     Task { await model.firstPage() }
                 }
             }
@@ -238,9 +238,9 @@ public struct SettingsMemoryLegacyContentView: View {
         let preview: String = if item.status == "active", let text = item.payload?.text {
             SettingsMemoryLegacyPresentation.preview(for: text)
         } else if item.status == "forgotten" {
-            "Forgotten memory"
+            GoatL10n.sourceText("Forgotten memory")
         } else {
-            "Conflicting memory"
+            GoatL10n.sourceText("Conflicting memory")
         }
         let presented = SettingsMemoryLegacyPresentation.presentItem(item)
         return Button {
@@ -251,7 +251,7 @@ public struct SettingsMemoryLegacyContentView: View {
                     .font(.body)
                     .foregroundStyle(item.status == "forgotten" ? palette.foregroundMuted.color : palette.foreground.color)
                 if item.status == "forgotten" {
-                    Text("The memory body has been removed.")
+                    Text(GoatL10n.sourceText("The memory body has been removed."))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -261,7 +261,7 @@ public struct SettingsMemoryLegacyContentView: View {
                 SettingsMemoryProvenanceBadge(item: item)
             }
         }
-        .accessibilityLabel("Open memory: \(preview)")
+        .accessibilityLabel(GoatL10n.sourceText("Open memory: \(preview)"))
         .listRowBackground(palette.groupedCard.color)
     }
 }
@@ -276,8 +276,8 @@ public struct SettingsMemoryLegacyDetailContentView: View {
     }
 
     public var body: some View {
-        Section("Memory details") {
-            SettingsMemoryActionRow(label: "Back to memories", symbol: "chevron.left") {
+        Section(GoatL10n.sourceText("Memory details")) {
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Back to memories"), symbol: "chevron.left") {
                 model.close()
             }
             if let notice = model.notice { SettingsMemoryInlineCopy(notice) }
@@ -301,15 +301,15 @@ public struct SettingsMemoryLegacyDetailContentView: View {
                         .foregroundStyle(palette.foreground.color)
                         .textSelection(.enabled)
                         .listRowBackground(palette.groupedCard.color)
-                    let provider = revision.provenance.provider ?? "User"
+                    let provider = revision.provenance.provider ?? GoatL10n.sourceText("User")
                     let device = model.deviceName(for: revision.provenance.environmentId)
-                    SettingsMemoryInlineCopy("Source: \(provider) · \(device)")
-                    SettingsMemoryActionRow(label: "Edit", symbol: "pencil", disabled: !model.canEdit) {
+                    SettingsMemoryInlineCopy(GoatL10n.sourceText("Source: \(provider) · \(device)"))
+                    SettingsMemoryActionRow(label: GoatL10n.sourceText("Edit"), symbol: "pencil", disabled: !model.canEdit) {
                         model.beginEdit()
                     }
                     ForEach(Array(payload.evidence.enumerated()), id: \.offset) { _, evidence in
                         if let sourceThread = evidence.sourceThread, !evidence.messageIds.isEmpty {
-                            let label = "Read original on \(model.deviceName(for: sourceThread.environmentId))"
+                            let label = GoatL10n.sourceText("Read original on \(model.deviceName(for: sourceThread.environmentId))")
                             SettingsMemoryActionRow(label: label, symbol: "doc.text", disabled: !model.canReadOriginal) {
                                 Task { await model.openSource(for: evidence) }
                             }
@@ -319,54 +319,54 @@ public struct SettingsMemoryLegacyDetailContentView: View {
             } else {
                 if model.loadFailed || model.gapNotice == nil {
                     SettingsMemoryInlineCopy(
-                        model.loadFailed ? "Could not load this memory." : "Memory unavailable or awaiting fresh access."
+                        model.loadFailed ? GoatL10n.sourceText("Could not load this memory.") : GoatL10n.sourceText("Memory unavailable or awaiting fresh access.")
                     )
                 } else if let line = model.gapNotice?.line {
                     SettingsMemoryInlineCopy(line)
                 }
                 if model.gapNotice?.showAgain == true {
-                    SettingsMemoryActionRow(label: "Show again", symbol: "eye") { model.showAgain() }
+                    SettingsMemoryActionRow(label: GoatL10n.sourceText("Show again"), symbol: "eye") { model.showAgain() }
                 }
             }
             if let move = model.moveModel {
                 SettingsMemoryMoveControlView(model: move)
             }
             if model.item != nil && !model.forgetRetry {
-                SettingsMemoryActionRow(label: "Forget", symbol: "trash", disabled: !model.canForget, destructive: true) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Forget"), symbol: "trash", disabled: !model.canForget, destructive: true) {
                     model.confirmForget = true
                 }
             }
-            if model.forgetPending { SettingsMemoryInlineCopy("Forget request pending.") }
+            if model.forgetPending { SettingsMemoryInlineCopy(GoatL10n.sourceText("Forget request pending.")) }
             if model.forgetRetry {
-                SettingsMemoryActionRow(label: "Retry forget request", symbol: "arrow.clockwise", disabled: !model.permissions.canWrite || model.forgetPending) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Retry forget request"), symbol: "arrow.clockwise", disabled: !model.permissions.canWrite || model.forgetPending) {
                     Task { await model.performForget() }
                 }
             }
-            SettingsMemoryActionRow(label: "Refresh details", symbol: "arrow.clockwise") {
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Refresh details"), symbol: "arrow.clockwise") {
                 Task { await model.load() }
             }
         }
         .modifier(SettingsMemoryConfirmationModifier(
-            title: "Forget this memory?",
-            message: "Forget this memory and its derived content?"
+            title: GoatL10n.sourceText("Forget this memory?"),
+            message: GoatL10n.sourceText("Forget this memory and its derived content?")
                 + ((model.item?.status == "active" && (model.item?.payload?.evidence.contains(where: { $0.origin == "import" }) ?? false))
                     ? " \(SettingsMemoryLegacyPresentation.forgetImportNotice)" : ""),
-            confirmLabel: "Confirm forget",
+            confirmLabel: GoatL10n.sourceText("Confirm forget"),
             isPresented: $model.confirmForget,
             onConfirm: { Task { await model.performForget() } }
         ))
 
         if model.sourceInput != nil && model.item != nil {
-            Section("Original") {
-                SettingsMemoryActionRow(label: "Close original", symbol: "xmark") { model.closeSource() }
+            Section(GoatL10n.sourceTextInContext("memory", "Original")) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Close original"), symbol: "xmark") { model.closeSource() }
                 SettingsMemoryInlineCopy(
                     model.sourcePage.map { $0.messages.map(\.text).joined(separator: "\n\n") }
-                        ?? "Original unavailable. Check source permissions and the owner's connection."
+                        ?? GoatL10n.sourceText("Original unavailable. Check source permissions and the owner's connection.")
                 )
-                SettingsMemoryActionRow(label: "Refresh original", symbol: "arrow.clockwise") {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Refresh original"), symbol: "arrow.clockwise") {
                     Task { await model.refreshSource() }
                 }
-                SettingsMemoryActionRow(label: "Next original page", symbol: "chevron.right", disabled: model.sourcePage?.nextCursor == nil) {
+                SettingsMemoryActionRow(label: GoatL10n.sourceText("Next original page"), symbol: "chevron.right", disabled: model.sourcePage?.nextCursor == nil) {
                     Task { await model.nextSourcePage() }
                 }
             }
@@ -376,23 +376,23 @@ public struct SettingsMemoryLegacyDetailContentView: View {
     }
 
     private var historySection: some View {
-        Section("History") {
+        Section(GoatL10n.sourceText("History")) {
             if let item = model.item, let history = model.history {
                 ForEach(history.revisions, id: \.revision.revisionId) { pair in
                     let num = model.originalNumber(for: pair.revision.revisionId)
                     let time = SettingsMemoryLegacyPresentation.formatTime(pair.revision.createdAtUtc)
-                    let provider = pair.revision.provenance.provider ?? "User"
+                    let provider = pair.revision.provenance.provider ?? GoatL10n.sourceText("User")
                     let isOriginal = history.resolutions.contains { $0.resolution.inputRevisionIds.contains(pair.revision.revisionId) }
-                    SettingsMemoryInlineCopy(isOriginal ? "Original \(num) · \(time) · \(provider)" : "Version \(num) · \(time) · \(provider)")
-                    SettingsMemoryInlineCopy(pair.payload?.text ?? "Original unavailable")
+                    SettingsMemoryInlineCopy(isOriginal ? GoatL10n.sourceText("Original \(num) · \(time) · \(provider)") : GoatL10n.sourceText("Version \(num) · \(time) · \(provider)"))
+                    SettingsMemoryInlineCopy(pair.payload?.text ?? GoatL10n.sourceText("Original unavailable"))
                 }
                 ForEach(history.resolutions, id: \.resolution.resolutionId) { entry in
                     let view = SettingsMemoryLegacyPresentation.presentResolution(entry)
                     SettingsMemoryInlineCopy(model.resolutionHeading(for: entry))
                     SettingsMemoryInlineCopy(
-                        "Applied: \(SettingsMemoryLegacyPresentation.formatTime(view.appliedAtUtc)) · Revert deadline: \(SettingsMemoryLegacyPresentation.formatTime(view.revertDeadlineUtc))"
+                        GoatL10n.sourceText("Applied: \(SettingsMemoryLegacyPresentation.formatTime(view.appliedAtUtc)) · Revert deadline: \(SettingsMemoryLegacyPresentation.formatTime(view.revertDeadlineUtc))")
                     )
-                    SettingsMemoryInlineCopy(entry.payload?.judgment ?? "Judgment unavailable")
+                    SettingsMemoryInlineCopy(entry.payload?.judgment ?? GoatL10n.sourceText("Judgment unavailable"))
                     if item.status == "active", model.memoryEnabled,
                        item.revision?.revisionId == entry.resolution.resultRevisionId,
                        entry.resolution.revertsResolutionId == nil {
@@ -404,24 +404,24 @@ public struct SettingsMemoryLegacyDetailContentView: View {
                 SettingsMemoryInlineCopy(SettingsMemoryLegacyPresentation.revertResultLabel(value))
             }
             ForEach(model.history?.reports ?? [], id: \.reportId) { report in
-                let attempts = report.automaticAttempts.map(String.init) ?? "Unknown"
-                SettingsMemoryInlineCopy("\(SettingsMemoryLegacyPresentation.reportLabel(report)) · Automatic attempts: \(attempts)")
+                let attempts = report.automaticAttempts.map(String.init) ?? GoatL10n.sourceText("Unknown")
+                SettingsMemoryInlineCopy(GoatL10n.sourceText("\(SettingsMemoryLegacyPresentation.reportLabel(report)) · Automatic attempts: \(attempts)"))
             }
             if !model.exhaustedReports.isEmpty {
                 SettingsMemoryInlineCopy(
-                    "Select up to 32 exhausted failed reports. Resetting attempts lets the delivery worker try again; it does not generate a new report."
+                    GoatL10n.sourceText("Select up to 32 exhausted failed reports. Resetting attempts lets the delivery worker try again; it does not generate a new report.")
                 )
                 ForEach(Array(model.exhaustedReports.enumerated()), id: \.element.reportId) { index, report in
                     let selected = model.selectedReportIDs.contains(report.reportId)
                     SettingsSymbolToggle(
                         symbol: "checkmark.circle",
-                        label: "Select exhausted report \(index + 1)",
+                        label: GoatL10n.sourceText("Select exhausted report \(index + 1)"),
                         isOn: Binding(get: { selected }, set: { _ in model.toggleReportSelection(report.reportId) })
                     )
                     .disabled(!model.permissions.canAdminister || model.reportRetryBusy || (!selected && model.selectedReportIDs.count >= 32))
                 }
                 SettingsMemoryActionRow(
-                    label: "Retry selected reports",
+                    label: GoatL10n.sourceText("Retry selected reports"),
                     symbol: "arrow.clockwise",
                     disabled: model.selectedReportIDs.isEmpty || !model.permissions.canAdminister || model.reportRetryBusy
                 ) {
@@ -429,11 +429,11 @@ public struct SettingsMemoryLegacyDetailContentView: View {
                 }
             }
             if let notice = model.reportRetryNotice { SettingsMemoryInlineCopy(notice) }
-            SettingsMemoryInlineCopy("History is live. Return to the first page to see new changes.")
-            SettingsMemoryActionRow(label: "Next history page", symbol: "chevron.right", disabled: model.history?.nextCursor == nil) {
+            SettingsMemoryInlineCopy(GoatL10n.sourceText("History is live. Return to the first page to see new changes."))
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Next history page"), symbol: "chevron.right", disabled: model.history?.nextCursor == nil) {
                 Task { await model.nextHistoryPage() }
             }
-            SettingsMemoryActionRow(label: "First history page", symbol: "chevron.left.2", disabled: model.historyCursor == nil) {
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("First history page"), symbol: "chevron.left.2", disabled: model.historyCursor == nil) {
                 Task { await model.firstHistoryPage() }
             }
         }
@@ -450,25 +450,25 @@ public struct SettingsMemoryLegacyDetailContentView: View {
         if let timeNotice = display.timeNotice { SettingsMemoryInlineCopy(timeNotice) }
         if let reason = display.reason { SettingsMemoryInlineCopy(reason) }
         if let notice = display.notice { SettingsMemoryInlineCopy(notice) }
-        if !model.permissions.canRevert { SettingsMemoryInlineCopy("Memory write permission is required to revert.") }
+        if !model.permissions.canRevert { SettingsMemoryInlineCopy(GoatL10n.sourceText("Memory write permission is required to revert.")) }
         if let error = model.revertError { SettingsMemoryInlineCopy(error) }
         if let result = model.revertResult { SettingsMemoryInlineCopy(SettingsMemoryLegacyPresentation.revertResultLabel(result)) }
         if (model.revertResult == nil || model.revertResult?.status == "refused"), display.canRevert, model.permissions.canRevert {
-            SettingsMemoryInlineCopy("Choose the retained original to restore.")
+            SettingsMemoryInlineCopy(GoatL10n.sourceText("Choose the retained original to restore."))
             ForEach(display.restorableRevisionIDs, id: \.self) { revID in
                 let num = model.originalNumber(for: revID)
                 let isSelected = model.selectedRevertResolutionID == entry.resolution.resolutionId && model.selectedRevertRevisionID == revID
-                SettingsMemoryActionRow(label: isSelected ? "Selected original \(num)" : "Restore original \(num)", disabled: model.revertBusy) {
+                SettingsMemoryActionRow(label: isSelected ? GoatL10n.sourceText("Selected original \(num)") : GoatL10n.sourceText("Restore original \(num)"), disabled: model.revertBusy) {
                     model.selectRevertOriginal(resolutionID: entry.resolution.resolutionId, revisionID: revID)
                 }
             }
             SettingsMemoryActionRow(
-                label: model.revertError != nil ? "Retry revert request" : "Revert resolution",
+                label: model.revertError != nil ? GoatL10n.sourceText("Retry revert request") : GoatL10n.sourceText("Revert resolution"),
                 disabled: model.selectedRevertResolutionID != entry.resolution.resolutionId || model.selectedRevertRevisionID == nil || model.revertBusy
             ) {
                 Task { await model.submitRevert(for: entry) }
             }
-            SettingsMemoryActionRow(label: "Cancel revert", disabled: model.revertBusy) {
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Cancel revert"), disabled: model.revertBusy) {
                 model.cancelRevert()
             }
         }

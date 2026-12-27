@@ -34,11 +34,12 @@ public enum ThreadListClientResolver {
 extension CutoverGatedGoatCoreClient: ThreadListActionsClient {
     private func forward(
         _ operation: String,
+        refusal: GoatL10nSourceText,
         _ body: @escaping @Sendable (any ThreadListActionsClient) async throws -> Void
     ) async throws {
         try await gated(operation) { underlying in
             guard let client = underlying as? any ThreadListActionsClient else {
-                throw GoatCoreError.rpcFailure(message: "This machine cannot \(operation) yet.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText(refusal))
             }
             try await body(client)
         }
@@ -52,52 +53,74 @@ extension CutoverGatedGoatCoreClient: ThreadListActionsClient {
     }
 
     public func settleThread(threadID: String) async throws {
-        try await forward("settle threads") { try await $0.settleThread(threadID: threadID) }
+        try await forward("settle threads", refusal: "This machine cannot settle threads yet.") {
+            try await $0.settleThread(threadID: threadID)
+        }
     }
 
     public func unsettleThread(threadID: String) async throws {
-        try await forward("un-settle threads") { try await $0.unsettleThread(threadID: threadID) }
+        try await forward("un-settle threads", refusal: "This machine cannot un-settle threads yet.") {
+            try await $0.unsettleThread(threadID: threadID)
+        }
     }
 
     public func snoozeThread(threadID: String, until: Date) async throws {
-        try await forward("snooze threads") { try await $0.snoozeThread(threadID: threadID, until: until) }
+        try await forward("snooze threads", refusal: "This machine cannot snooze threads yet.") {
+            try await $0.snoozeThread(threadID: threadID, until: until)
+        }
     }
 
     public func unsnoozeThread(threadID: String) async throws {
-        try await forward("wake threads") { try await $0.unsnoozeThread(threadID: threadID) }
+        try await forward("wake threads", refusal: "This machine cannot wake threads yet.") {
+            try await $0.unsnoozeThread(threadID: threadID)
+        }
     }
 
     public func renameThread(threadID: String, title: String) async throws {
-        try await forward("rename threads") { try await $0.renameThread(threadID: threadID, title: title) }
+        try await forward("rename threads", refusal: "This machine cannot rename threads yet.") {
+            try await $0.renameThread(threadID: threadID, title: title)
+        }
     }
 
     public func deleteThread(threadID: String) async throws {
-        try await forward("delete threads") { try await $0.deleteThread(threadID: threadID) }
+        try await forward("delete threads", refusal: "This machine cannot delete threads yet.") {
+            try await $0.deleteThread(threadID: threadID)
+        }
     }
 
     public func markThreadUnread(threadID: String) async throws {
-        try await forward("mark threads unread") { try await $0.markThreadUnread(threadID: threadID) }
+        try await forward("mark threads unread", refusal: "This machine cannot mark threads unread yet.") {
+            try await $0.markThreadUnread(threadID: threadID)
+        }
     }
 
     public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
-        try await forward("mark threads read") { try await $0.markThreadRead(threadID: threadID, visitedAt: visitedAt) }
+        try await forward("mark threads read", refusal: "This machine cannot mark threads read yet.") {
+            try await $0.markThreadRead(threadID: threadID, visitedAt: visitedAt)
+        }
     }
 
     public func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws {
-        try await forward("arrange threads") { try await $0.moveThread(threadID: threadID, direction: direction) }
+        try await forward("arrange threads", refusal: "This machine cannot arrange threads yet.") {
+            try await $0.moveThread(threadID: threadID, direction: direction)
+        }
     }
 
     public func setThreadAutoSettle(threadID: String, enabled: Bool) async throws {
-        try await forward("change auto-settle") {
+        try await forward("change auto-settle", refusal: "This machine cannot change auto-settle yet.") {
             try await $0.setThreadAutoSettle(threadID: threadID, enabled: enabled)
         }
     }
 
     public func turnThreadIntoProject(threadID: String) async throws {
-        try await forward("turn threads into projects") { try await $0.turnThreadIntoProject(threadID: threadID) }
+        try await forward("turn threads into projects", refusal: "This machine cannot turn threads into projects yet.") {
+            try await $0.turnThreadIntoProject(threadID: threadID)
+        }
     }
 
     public func regenerateThreadTitle(threadID: String) async throws {
-        try await forward("regenerate titles") { try await $0.regenerateThreadTitle(threadID: threadID) }
+        try await forward("regenerate titles", refusal: "This machine cannot regenerate titles yet.") {
+            try await $0.regenerateThreadTitle(threadID: threadID)
+        }
     }
 }

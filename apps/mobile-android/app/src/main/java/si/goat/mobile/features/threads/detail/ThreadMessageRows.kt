@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.features.quotes.GoatQuoteBlock
+import si.goat.mobile.features.quotes.GoatQuoteStyle
+import si.goat.mobile.features.quotes.quoteHighlight
 import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import androidx.compose.foundation.background
 import androidx.compose.ui.res.stringResource
@@ -11,6 +15,12 @@ import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
@@ -62,6 +72,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.core.rpc.TurnThreadCreatedTarget
 import si.goat.mobile.features.secrets.ComposerSecretReferences
 import si.goat.mobile.features.secrets.SentSecretChips
@@ -122,6 +133,7 @@ internal fun ThreadUserMessageRow(
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
     onOpenActions: (() -> Unit)? = null,
+    onOpenQuote: ((QuotedMessage) -> Unit)? = null,
     onQuote: ((String) -> Unit)? = null,
     actionsMenu: @Composable () -> Unit = {},
 ) {
@@ -131,8 +143,24 @@ internal fun ThreadUserMessageRow(
     val displayBody = secrets.text
     val review = remember(displayBody) { ComposerReviewComments.split(displayBody) }
     val copyText = remember(item.body) { userMessageWords(item.body) }
+    // A queued message's × removes it for good, so it asks first (the queue strip asks the same way).
+    var confirmingRemove by remember(item.id) { mutableStateOf(false) }
+    val cancelQueued = footer.onCancelQueued
+    if (confirmingRemove && cancelQueued != null) {
+        GoatConfirmDialog(
+            title = stringResource(R.string.hb_queue_remove_title),
+            message = stringResource(R.string.hb_queue_remove_message),
+            confirmLabel = stringResource(R.string.hb_queue_remove),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                confirmingRemove = false
+                cancelQueued()
+            },
+            onDismiss = { confirmingRemove = false },
+        )
+    }
 
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+    Column(Modifier.fillMaxWidth().quoteHighlight(item.id), horizontalAlignment = Alignment.End) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Column(
                 modifier = Modifier
@@ -143,6 +171,12 @@ internal fun ThreadUserMessageRow(
             ) {
                 splitInstructions.block?.let { block ->
                     StandingInstructionsRow(block = block)
+                }
+                remember(item.quote, item.body) { item.quote?.takeUnless { QuotedReplies.isCommand(item.body) } }?.let { quote ->
+                    GoatQuoteBlock(
+                        quote.authorLabel, quote.excerpt, GoatQuoteStyle.SENT,
+                        onClick = onOpenQuote?.let { open -> { open(quote) } },
+                    )
                 }
                 if (review.body.isNotBlank()) {
                     CollapsibleUserMessageBody(
@@ -185,7 +219,12 @@ internal fun ThreadUserMessageRow(
             footer.onMoveQueuedUp?.let { moveUp -> ReplyActionButton(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.b23t_queue_up), moveUp) }
             footer.onMoveQueuedDown?.let { moveDown -> ReplyActionButton(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.b23t_queue_down), moveDown) }
             footer.onEditPending?.let { edit -> ReplyActionButton(Icons.Outlined.Edit, stringResource(R.string.b23t_edit_message), edit) }
-            footer.onCancelQueued?.let { cancel -> ReplyActionButton(Icons.Rounded.Close, stringResource(R.string.b23t_cancel_queued), cancel) }
+            if (cancelQueued != null) {
+                // Set apart from Edit and Move: each 32dp button takes touches 8dp past its edges, so 16dp here leaves 4dp
+                // that belongs to neither, and a near miss does not land on Remove.
+                Spacer(Modifier.width(16.dp))
+                ReplyActionButton(Icons.Rounded.Close, stringResource(R.string.b23t_cancel_queued), { confirmingRemove = true })
+            }
             if (!footer.pending) ThreadUserMessageBranchFooterActions(item)
             if (copyText.isNotBlank()) {
                 ReplyActionButton(Icons.Outlined.ContentCopy, stringResource(R.string.b23t_copy_message), { onCopy(InlineMarkScanner.strip(copyText)) })
@@ -239,6 +278,7 @@ internal fun ThreadAssistantMessageRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .quoteHighlight(item.id)
             .padding(horizontal = 4.dp)
             .padding(bottom = if (hasOnlyMenu) 0.dp else if (footer == null) 4.dp else if (onOpenActions != null && threadTargets.isEmpty() && artifacts.isEmpty()) 8.dp else 20.dp),
     ) {

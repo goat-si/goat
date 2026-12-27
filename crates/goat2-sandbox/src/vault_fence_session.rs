@@ -32,10 +32,10 @@ pub(super) fn startup(
         let mut next = given.clone();
         for _ in 0..MAX_LINKS {
             match find(&next)? {
-                Found::Missing => {
-                    out.add_missing(&next);
-                    break;
-                }
+                Found::Missing => match out.add_missing(&next) {
+                    Some(target) => next = target,
+                    None => break,
+                },
                 Found::At(real) => {
                     out.names.insert(entry_itself(&next)?);
                     if !must_stay_writable(&real) {
@@ -57,20 +57,51 @@ pub(super) fn startup(
     Ok(out)
 }
 
+/// The missing folders above `given`, a place that is hidden and not there yet, and the name that is still free. Whoever makes one
+/// of them as a link decides where a service that starts later puts its socket. Linux cannot keep a name free.
+pub(super) fn missing_above(
+    given: &Path,
+) -> Result<(BTreeSet<PathBuf>, BTreeSet<PathBuf>), FenceRefusal> {
+    let mut out = Startup::default();
+    let mut next = given.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        next = match find(&next)? {
+            Found::Missing => match out.add_missing(&next) {
+                Some(target) => target,
+                None => break,
+            },
+            Found::BrokenLink(link) => {
+                let target = std::fs::read_link(&link)
+                    .map_err(|err| cannot("read the link", &link, &err))?;
+                link.parent().unwrap_or(Path::new("/")).join(target)
+            }
+            Found::At(_) => break,
+        };
+    }
+    Ok((out.names, out.parents))
+}
+
 impl Startup {
-    fn add_missing(&mut self, path: &Path) {
+    /// The answer is where to go on when a folder above `path` is a link that leads to nothing. Whoever makes what it leads
+    /// to makes the startup file.
+    fn add_missing(&mut self, path: &Path) -> Option<PathBuf> {
         let above = (path.ancestors().skip(1))
             .find_map(|dir| Some((path.strip_prefix(dir).ok()?, real_path(dir).ok()?)));
-        let Some((rest, folder)) = above else {
-            return;
-        };
+        let (rest, folder) = above?;
         if rest.components().any(|part| part == Component::ParentDir) {
-            return;
+            return None;
+        }
+        let mut parts = rest.components();
+        let link = folder.join(parts.next()?);
+        if let Ok(target) = std::fs::read_link(&link) {
+            self.names.insert(link);
+            return Some(folder.join(target).join(parts.as_path()));
         }
         let name = folder.join(rest);
         let parents = name.ancestors().skip(1).take_while(|dir| **dir != folder);
         self.parents.extend(parents.map(Path::to_path_buf));
         self.names.insert(name);
+        None
     }
 }
 

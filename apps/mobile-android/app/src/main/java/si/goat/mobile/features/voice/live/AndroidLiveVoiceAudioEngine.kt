@@ -292,6 +292,12 @@ class AndroidLiveVoiceAudioEngine(
 
     private val lock = Any()
     private val playbackControlLock = Any()
+
+    /**
+     * One report about the audio at a time, so an old one never undoes an unmute that follows a loss. Never taken under [lock],
+     * because a report may need that too.
+     */
+    private val reportLock = Any()
     private val muted = AtomicBoolean(false)
 
     /** Belongs to one recorder. An old one that ends late must not end the next one too. */
@@ -604,10 +610,12 @@ class AndroidLiveVoiceAudioEngine(
     private fun reportAudioPause() {
         controlScope.launch {
             if (!hasOutsideMedia.get() && !recording.get()) return@launch
-            val isPaused = focusSuppressed.get()
-            routeListener?.onAudioPaused(isPaused)
-            // The audio went for good while the call was told that it is back.
-            if (!isPaused && synchronized(lock) { focusSuppressed.get() && !focusHeld }) reportAudioTaken()
+            synchronized(reportLock) {
+                val isPaused = focusSuppressed.get()
+                routeListener?.onAudioPaused(isPaused)
+                // The audio went for good while the call was told that it is back.
+                if (!isPaused && synchronized(lock) { focusSuppressed.get() && !focusHeld }) reportAudioTaken()
+            }
         }
     }
 
@@ -624,7 +632,7 @@ class AndroidLiveVoiceAudioEngine(
                 }
                 if (isCurrent) {
                     reportAudioPause()
-                    if (permanent) reportAudioTaken()
+                    if (permanent) synchronized(reportLock) { reportAudioTaken() }
                     cutPlayback()
                 }
             },

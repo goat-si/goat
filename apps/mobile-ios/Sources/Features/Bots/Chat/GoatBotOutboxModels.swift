@@ -34,6 +34,8 @@ struct GoatBotOutboxRecord: Codable, Equatable, Sendable {
     var mode: String?
     /// Set when the message is addressed to another bot with @.
     var addressedBot: Address?
+    /// The message this one quotes. How it goes to the computer is decided at the first send (`GoatQuotedSendForms`).
+    var quotedMessage: GoatQuotedMessage?
 }
 
 struct GoatBotOutboxEntry: Codable, Equatable, Sendable {

@@ -184,6 +184,7 @@ fn retire(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     bound.full_observation_id = None;
     bound.structural_diff = false;
     bound.last_read_cut = false;
+    bound.tree_read_at = None;
     bound.pages = None;
     bound.elements_by_token = None;
     bound.rows = None;

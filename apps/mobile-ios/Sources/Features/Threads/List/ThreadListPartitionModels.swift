@@ -66,6 +66,8 @@ public struct ThreadListLaunchGroupModel: Sendable, Equatable, Identifiable {
 
 /// One entry of the Threads list (RN `ThreadListV2ListItem`, `threadListV2ListItems.ts:20-112`).
 public enum ThreadListItem: Sendable, Equatable, Identifiable {
+    /// Heads the pinned threads at the top of the list, above Priority (web `ThreadSidebarProjectsView.tsx`).
+    case pinnedHeader(count: Int)
     case priorityHeader(count: Int)
     case threadsDivider
     case row(ThreadListRowModel)
@@ -74,6 +76,7 @@ public enum ThreadListItem: Sendable, Equatable, Identifiable {
 
     public var id: String {
         switch self {
+        case .pinnedHeader: return "pinned-header"
         case .priorityHeader: return "priority-header"
         case .threadsDivider: return "threads-divider"
         case .row(let row): return "row:\(row.id)"

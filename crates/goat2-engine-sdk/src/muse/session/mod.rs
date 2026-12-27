@@ -4,31 +4,42 @@
 //! through, so TurnItem host fields, redaction, delta holdback, UsageLimited and Exited are the helper
 //! path's own.
 
+mod agents;
+mod compact;
+mod detail;
+mod mode;
 mod notify;
+mod relay;
 mod requests;
 mod scrub;
 mod start;
 mod state;
 mod stream;
+mod tasks;
 mod turns;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::{RuntimeMode, ThreadId};
+use goat2_contracts::{EngineDriver, EngineItemLocator, EngineTurnRef, RunId, ThreadId, TurnItem};
 use goat2_engine_api::{
-    EngineError, EngineInput, EngineSession, Instructions, RequestAnswer, SendGate, SteerResult,
-    TurnSettings, TurnStartResult,
+    EngineError, EngineEvent, EngineInput, EngineSession, Instructions, ProgramStatus,
+    RequestAnswer, RunningProgram, SendGate, SteerResult, SubagentDetail, TurnSettings,
+    TurnStartResult,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, watch};
 
 use super::launch::close_parts;
+use super::program::RunningCli;
 use super::wire::{CommandOptions, MspClient, MspError, MspInbound};
 use crate::attachments::AttachmentResolver;
 use crate::jsonl::Inbound;
 use crate::process::{ChildProcess, group_rss_bytes_of};
+use mode::ModeError;
+use relay::Relay;
 use scrub::Scrubber;
 use state::State;
 use stream::DeltaStage;
@@ -41,6 +52,9 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// The exit reason the translator reports after a stop (the helper's own output ending).
 const OUTPUT_ENDED: &str = "engine closed its output";
 
+/// How long a forced stop waits for the kill it asked for (TERM, 300 ms, KILL, reap).
+const FORCE_SHUTDOWN_CAP: Duration = Duration::from_secs(2);
+
 /// What the session needs from its start parameters.
 struct Config {
     thread_id: ThreadId,
@@ -48,16 +62,13 @@ struct Config {
     usage_instance_id: String,
     /// `modelSelection.instanceId`.
     model_instance_id: String,
-    /// The session's runtime mode, as the helper received it (`safe_runtime_mode`).
-    runtime_mode: RuntimeMode,
-    cwd: String,
+    /// Launched without the sandbox. Fixed for the life of the process.
+    full_access: bool,
+    /// The thread's folder, then its additional ones.
+    workspace_roots: Vec<String>,
+    /// Where `session/setModel` routes.
+    provider_id: String,
     resumed: bool,
-}
-
-impl Config {
-    fn full_access(&self) -> bool {
-        self.runtime_mode == RuntimeMode::FullAccess
-    }
 }
 
 struct Inner {
@@ -73,6 +84,19 @@ struct Inner {
     start_cancel: Mutex<Arc<crate::jsonl::WriteCancel>>,
     /// The helper's event redaction (redact.ts redactEvent) on everything the stage lets out.
     scrubber: Scrubber,
+    /// The events the translator has no record for.
+    relay: Arc<Relay>,
+    /// `state.closed`, readable without the state lock.
+    exited: AtomicBool,
+    /// Turns true when a stop may no longer wait for Muse to drain.
+    forced: watch::Sender<bool>,
+    /// Turns true once the process is gone.
+    stopped: watch::Sender<bool>,
+    cli: RunningCli,
+    /// One mode or model change at a time.
+    config_lock: tokio::sync::Mutex<()>,
+    /// A subagent item changed ([detail::read_subagent_detail] waits for its result).
+    item_changed: Notify,
     process: tokio::sync::Mutex<Option<ChildProcess>>,
     pgid: u32,
     /// P0-01.8: the start's gate; `turn/start` (it carries the preamble) and `turn/steer` go through it.
@@ -106,8 +130,28 @@ impl Inner {
     fn send_all(&self, events: Vec<Value>) {
         for event in events {
             let event = self.scrubber.scrub_event(event);
+            if let Some(live) = self.relay.live_event(&event) {
+                self.relay.push(&self.events, live);
+                continue;
+            }
             let _ = self.events.send(Inbound::Record(json!({ "event": event })));
         }
+    }
+
+    /// Muse admitted the turn GOAT started for `run_id`.
+    fn turn_started(&self, run_id: Option<RunId>, turn_id: &str) {
+        let Some(run_id) = run_id else { return };
+        let turn = EngineTurnRef {
+            driver: EngineDriver::Muse,
+            id: turn_id.to_string(),
+        };
+        self.relay
+            .push(&self.events, EngineEvent::TurnStarted { run_id, turn });
+    }
+
+    fn mark_closed(&self, state: &mut State) {
+        state.closed = true;
+        self.exited.store(true, Ordering::Release);
     }
 
     /// The item stopped streaming (redact.ts `flushItem`).
@@ -173,23 +217,25 @@ impl Inner {
         if state.closed {
             return;
         }
-        state.closed = true;
+        self.end_session(state, json!({ "type": "failed", "reason": reason }));
+        self.emit(json!({ "type": "exited", "reason": reason }));
+        let inner = Arc::clone(self);
+        tokio::spawn(async move { inner.close_native().await });
+    }
+
+    /// Everything open ends: the held wake, the shown requests, agents and the admitted turn.
+    fn end_session(&self, state: &mut State, outcome: Value) {
+        self.mark_closed(state);
         self.withdraw_wake(state);
         let turn = state.active.take();
         if let Some(turn) = &turn {
             turn.finish();
         }
         self.close_all_pending(state);
+        self.cancel_outliving(state);
         if let Some(turn) = turn.filter(|turn| turn.admitted) {
-            self.emit(json!({
-                "type": "turn_finished",
-                "turnId": turn.id,
-                "outcome": { "type": "failed", "reason": reason },
-            }));
+            self.emit(json!({ "type": "turn_finished", "turnId": turn.id, "outcome": outcome }));
         }
-        self.emit(json!({ "type": "exited", "reason": reason }));
-        let inner = Arc::clone(self);
-        tokio::spawn(async move { inner.close_native().await });
     }
 
     fn close_all_pending(&self, state: &mut State) {
@@ -209,7 +255,8 @@ impl Inner {
     async fn close_native(&self) {
         let process = self.process.lock().await.take();
         if let Some(process) = process {
-            close_parts(&self.client, process).await;
+            close_parts(&self.client, process, self.forced.subscribe()).await;
+            self.stopped.send_replace(true);
         }
         let _ = self.events.send(Inbound::Closed(OUTPUT_ENDED.to_string()));
     }
@@ -272,7 +319,7 @@ impl EngineSession for MuseSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
-        turns::start_continuation(&self.inner, key, &inputs, settings)
+        turns::start_continuation(&self.inner, key, &inputs, settings).await
     }
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
@@ -297,12 +344,85 @@ impl EngineSession for MuseSession {
         Ok(())
     }
 
-    /// The helper answers `unsupported`: Muse changes model per turn (`session/setModel` before
-    /// `turn/start`) and runtime mode only with a fresh host.
-    async fn set_config(&self, _settings: &TurnSettings) -> Result<(), EngineError> {
-        Err(EngineError::Unsupported(
-            "this engine cannot change model or runtime mode inside a session".into(),
-        ))
+    /// `session/setApprovalMode` and `session/setModel`. Entering or leaving full access changes a launch
+    /// flag, so that needs another process.
+    async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
+        let inner = &self.inner;
+        if self.is_exited() {
+            return Err(EngineError::Unavailable("Muse host is closed".into()));
+        }
+        if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
+            return Err(EngineError::Unsupported(
+                "the model belongs to another Muse instance".into(),
+            ));
+        }
+        inner.lock().config_epoch += 1;
+        let config = inner.config_lock.lock().await;
+        let changed = async {
+            match mode::sync_mode(inner, &settings.runtime_mode, &config).await {
+                Ok(()) => {}
+                Err(ModeError::NeedsNewProcess) => {
+                    return Err(EngineError::Unsupported(turns::NEEDS_FRESH_HOST.into()));
+                }
+                Err(ModeError::Failed(_)) => {
+                    return Err(EngineError::Transport(turns::MODE_NOT_CHANGED.into()));
+                }
+            }
+            mode::sync_model(inner, &settings.model_selection, &config)
+                .await
+                .map_err(|_| EngineError::Transport("Muse did not change the model".into()))
+        }
+        .await;
+        inner.lock().config_epoch += 1;
+        changed
+    }
+
+    async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
+        detail::read_item(&self.inner, locator).await
+    }
+
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<SubagentDetail>, EngineError> {
+        detail::read_subagent_detail(&self.inner, item_id).await
+    }
+
+    fn reports_turn_started(&self) -> bool {
+        true
+    }
+
+    fn running_program(&self) -> Option<RunningProgram> {
+        let path = self.inner.cli.path()?.to_string_lossy();
+        Some(RunningProgram {
+            path: self.inner.relay.scrub_text(&path),
+            version: self.inner.cli.version.clone(),
+        })
+    }
+
+    /// Also stale once a turn asked to enter or leave full access: a new process gets the other sandbox flag.
+    /// A stale session is restarted before its next turn, which would end its background work, so while any
+    /// runs the answer is to keep the session.
+    fn program_status(&self) -> ProgramStatus {
+        let needs_new_process = {
+            let state = self.inner.lock();
+            if state.background.is_running() {
+                return ProgramStatus::Unknown;
+            }
+            state.needs_new_process
+        };
+        if needs_new_process {
+            return ProgramStatus::Stale;
+        }
+        self.inner.cli.status()
+    }
+
+    fn is_exited(&self) -> bool {
+        self.inner.exited.load(Ordering::Acquire)
+    }
+
+    fn has_pending_background_work(&self) -> bool {
+        self.inner.lock().has_pending_work()
     }
 
     fn group_rss_bytes(&self) -> Option<u64> {
@@ -329,21 +449,28 @@ impl EngineSession for MuseSession {
             if state.closed {
                 return;
             }
-            state.closed = true;
-            self.inner.withdraw_wake(&mut state);
-            let turn = state.active.take();
-            if let Some(turn) = &turn {
-                turn.finish();
-            }
-            self.inner.close_all_pending(&mut state);
-            if let Some(turn) = turn.filter(|turn| turn.admitted) {
-                self.inner.emit(json!({
-                    "type": "turn_finished",
-                    "turnId": turn.id,
-                    "outcome": { "type": "interrupted" },
-                }));
-            }
+            let outcome = json!({ "type": "interrupted" });
+            self.inner.end_session(&mut state, outcome);
         }
         self.inner.close_native().await;
+    }
+
+    /// [Self::shutdown] without the drain, also for one already under way: TERM, KILL within 300 ms, reaped.
+    async fn force_shutdown(&self, reason: &str) {
+        {
+            let mut state = self.inner.lock();
+            if !state.closed {
+                let outcome = json!({ "type": "interrupted" });
+                self.inner.end_session(&mut state, outcome);
+                self.inner
+                    .emit(json!({ "type": "exited", "reason": reason }));
+            }
+        }
+        self.inner.forced.send_replace(true);
+        // On its own task: the kill goes on if the caller stops waiting.
+        let inner = Arc::clone(&self.inner);
+        tokio::spawn(async move { inner.close_native().await });
+        let mut stopped = self.inner.stopped.subscribe();
+        let _ = tokio::time::timeout(FORCE_SHUTDOWN_CAP, stopped.wait_for(|gone| *gone)).await;
     }
 }

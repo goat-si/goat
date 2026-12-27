@@ -13,9 +13,15 @@ export const wireInstance = (e: ServerProviderEntry, patch: Partial<{ enabled: b
   };
 };
 
-/** Opens an http(s) sign-in or docs link in the system browser (the desktop shell's window-open handler). The wire's
- * SignInUrl scheme check is case-insensitive, so this one is too. */
+/** Opens an http(s) sign-in or docs link in the system browser (desktop openExternal IPC, or window.open on web).
+ * The wire's SignInUrl scheme check is case-insensitive, so this one is too. */
 export function openUrl(url: string) {
   const safe = safeHttpUrl(url);
-  if (safe) window.open(safe, "_blank", "noopener,noreferrer");
+  if (!safe) return;
+  const openExternal = typeof window !== "undefined" ? window.goat2Desktop?.openExternal : undefined;
+  if (typeof openExternal === "function") {
+    void openExternal(safe).catch(() => undefined);
+    return;
+  }
+  window.open(safe, "_blank", "noopener,noreferrer");
 }

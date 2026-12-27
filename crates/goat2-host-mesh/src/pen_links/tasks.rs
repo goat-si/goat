@@ -513,9 +513,22 @@ pub(super) async fn member(
             }
         }
     }
+    let mut bindings_rx = weak.upgrade().map(|links| links.bindings.watch_changes());
     let mut failures = 0u32;
+    let mut refused_attempts = 0u32;
+    let mut last_refusal: Option<Refusal> = None;
     loop {
-        let sleep_for = {
+        enum NextWait {
+            Dial(Duration),
+            Refused {
+                delay: Duration,
+                refusal: Refusal,
+                claimed: String,
+                claimed_holder: Option<String>,
+                self_device: Option<String>,
+            },
+        }
+        let next_wait = {
             let Some(links) = weak.upgrade() else {
                 return;
             };
@@ -548,7 +561,9 @@ pub(super) async fn member(
             };
             match probe.await {
                 Some(hello) => {
-                    let decision = {
+                    failures = 0;
+                    let claimed = hello.machine.node_id.clone();
+                    let (decision, changed, claimed_holder, self_device) = {
                         let _reconcile = links
                             .reconcile_lock
                             .lock()
@@ -565,16 +580,22 @@ pub(super) async fn member(
                         if !still_current {
                             return;
                         }
+                        if let Some(rx) = &mut bindings_rx {
+                            rx.borrow_and_update();
+                        }
+                        let claimed_holder = links.bindings.node_of(&claimed);
+                        let self_device = links.bindings.device_of(&info.node_id);
                         let now =
                             chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
                         let names = |node: &str| links.member_name(node);
-                        let decision = decide(
+                        let (decision, changed) = decide_with_change(
                             &links.bindings,
                             &links.alerts,
                             &info.node_id,
                             &hello,
                             &now,
                             names,
+                            last_refusal.as_ref(),
                         );
                         if matches!(decision, Decision::Link(_)) {
                             {
@@ -587,7 +608,7 @@ pub(super) async fn member(
                             }
                             links.reconcile_links_locked();
                         }
-                        decision
+                        (decision, changed, claimed_holder, self_device)
                     };
                     match decision {
                         Decision::Link(_) => {
@@ -595,18 +616,98 @@ pub(super) async fn member(
                             links.probe_new_member(&info.node_id);
                             return;
                         }
-                        Decision::Refused(_) => {
-                            links.notify_change();
-                            REFUSED_RETRY
+                        Decision::Refused(refusal) => {
+                            if changed {
+                                links.notify_change();
+                            }
+                            refused_attempts = refused_attempts.saturating_add(1);
+                            last_refusal = Some(refusal.clone());
+                            NextWait::Refused {
+                                delay: refused_retry_delay(refused_attempts),
+                                refusal,
+                                claimed,
+                                claimed_holder,
+                                self_device,
+                            }
                         }
                     }
                 }
                 None => {
                     failures = failures.saturating_add(1);
-                    goat2_mesh::connect::retry_delay(f64::from(failures - 1), rand::random(), false)
+                    NextWait::Dial(goat2_mesh::connect::retry_delay(
+                        f64::from(failures - 1),
+                        rand::random(),
+                        false,
+                    ))
                 }
             }
         };
-        tokio::time::sleep(sleep_for).await;
+        match next_wait {
+            NextWait::Dial(sleep_for) => tokio::time::sleep(sleep_for).await,
+            NextWait::Refused {
+                delay,
+                refusal,
+                claimed,
+                claimed_holder,
+                self_device,
+            } => {
+                let sleep = tokio::time::sleep(delay);
+                tokio::pin!(sleep);
+                loop {
+                    tokio::select! {
+                        _ = &mut sleep => break,
+                        res = async {
+                            match &mut bindings_rx {
+                                Some(rx) => rx.changed().await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            if res.is_err() {
+                                return;
+                            }
+                            let relevant = {
+                                let Some(links) = weak.upgrade() else {
+                                    return;
+                                };
+                                if links.stopped.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                let still_current = links
+                                    .members
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .get(&info.node_id)
+                                    .is_some_and(|m| m.member_gen == member_gen);
+                                if !still_current {
+                                    return;
+                                }
+                                match &refusal {
+                                    Refusal::DeviceHeld { .. } => {
+                                        links.bindings.node_of(&claimed) != claimed_holder
+                                            || links.bindings.device_of(&info.node_id)
+                                                != self_device
+                                    }
+                                    Refusal::NodeChanged { .. } => {
+                                        links.bindings.device_of(&info.node_id) != self_device
+                                    }
+                                    Refusal::Full => {
+                                        links.bindings.len() < 1000
+                                            || links.bindings.device_of(&info.node_id)
+                                                != self_device
+                                    }
+                                    Refusal::NotSaved => true,
+                                    Refusal::Invalid => false,
+                                }
+                            };
+                            if relevant {
+                                refused_attempts = 0;
+                                last_refusal = None;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

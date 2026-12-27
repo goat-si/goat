@@ -102,13 +102,8 @@ pub mod remote_panel {
 
     use crate::core::Host;
 
-    pub(crate) use goat2_host_peer::remote_panel::panel_thread_id;
     pub(crate) use goat2_host_ports::ws::remote_panel::validate::{
         WorkspaceAccess, validate_peer_git_repo_boundary, validate_peer_thread_cwd,
-    };
-    pub(crate) use goat2_host_ports::ws::remote_panel::{
-        clear_panel_machine, is_forge_write_panel_frame, is_mutating_panel_frame,
-        requires_pr_templates,
     };
 
     pub(crate) async fn execute_peer_panel_frame(
@@ -162,10 +157,6 @@ pub mod remote_settings {
     use serde_json::Value;
 
     use crate::core::Host;
-
-    pub(crate) use goat2_host_peer::remote_settings::{
-        clear_settings_machine, is_mutating_settings_frame,
-    };
 
     pub(crate) async fn execute_peer_settings_frame(
         host: &Host,

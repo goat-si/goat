@@ -145,6 +145,7 @@ async fn send_message(host: &Host, thread: &ThreadId, key: &str, text: &str) {
         attachments: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
         workspace_strategy: None,
     })
     .await

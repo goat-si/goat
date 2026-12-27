@@ -225,7 +225,9 @@ final class ThreadChildRequestsModel {
     }
 
     func answer(_ question: Question, answers: [String: ThreadUserInputAnswer], for viewModel: ThreadDetailViewModel) async {
-        guard question.card.canRespond, question.card.questions.allSatisfy({ !$0.required || answers[$0.id] != nil }) else { return }
+        guard question.card.canRespond, question.card.questions.allSatisfy({ !$0.required || answers[$0.id] != nil }),
+              await viewModel.agreesToAIData(in: SecretAnswerText.scope(question.card.decisionID, in: "child of \(viewModel.draftKey)"))
+        else { return }
         let wire = ThreadDetailViewModel.normalizedQuestionAnswers(answers, for: question.card)
         await send(question.id, childThreadID: question.childThreadID, for: viewModel) {
             if let scoped = viewModel.client as? any ThreadDetailResendActionsClient {

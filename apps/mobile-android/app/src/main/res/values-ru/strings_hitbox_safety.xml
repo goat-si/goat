@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_browser_hide_preview">Скрыть превью</string>
+    <string name="hb_browser_close_tab_title">Закрыть эту вкладку на компьютере?</string>
+    <string name="hb_browser_close_tab_message">Страница закроется на компьютере, где она открыта. Агент, который ещё её использует, потеряет её.</string>
+    <string name="hb_queue_remove_title">Удалить сообщение из очереди?</string>
+    <string name="hb_queue_remove_message">Оно не будет отправлено.</string>
+    <string name="hb_queue_remove">Удалить</string>
+    <string name="hb_swipe_stop_title">Остановить эту ветку?</string>
+    <string name="hb_swipe_stop_message">Агент сразу прекратит работу. Уже сделанное останется.</string>
+    <string name="hb_swipe_stop">Остановить</string>
+    <string name="hb_swipe_discard_draft_title">Удалить этот черновик?</string>
+    <string name="hb_swipe_delete_unsent_title">Удалить это неотправленное сообщение?</string>
+    <string name="hb_swipe_discard_message">Оно больше нигде не сохранено.</string>
+    <string name="hb_swipe_discard">Удалить</string>
+    <string name="hb_swipe_delete">Удалить</string>
+</resources>

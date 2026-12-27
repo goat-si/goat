@@ -32,6 +32,7 @@ import {
   PREVIEW_PROMPT_REQUEST_CHANNEL,
   PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
+import { registerAppWindowPermissionsInstaller } from "./security/appWindowPermissions.ts";
 import type { DocViewerContentsLike, DocViewerSessionLike } from "./security/docViewerIsolation.ts";
 import { performForceQuitAndRelaunch } from "./updates/forceQuitRelaunch.ts";
 import { registerUpdateReadinessSources } from "./updates/updateReadinessGate.ts";
@@ -118,6 +119,9 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     activateTrayWindow,
     checkMacAccessibilityAccess,
   } = deps;
+  registerAppWindowPermissionsInstaller((targetSession, options) =>
+    m.installAppWindowPermissions(targetSession, { isAppUrl: options?.isAppUrl ?? isAppUrl }),
+  );
   let screenRelayRef: ReturnType<Subsystems["createScreenRelay"]> | undefined;
   const agentTabHost = createAgentTabHost({
     liveAppWindows,

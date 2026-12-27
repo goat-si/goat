@@ -283,7 +283,20 @@ fn resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks
             filtered[0],
             canonicalize_clean(&agent_downloads_dir_for_thread(&data_dir, "thr_alpha")).unwrap()
         );
+        // An ordinary file below such a workspace stays refused, and the refusal can name the folder rule.
+        let below = bad_ws.join("notes/plan.txt");
+        let below = below.to_str().unwrap();
+        assert!(validate_upload_file_path(below, &filtered).is_err());
+        assert_eq!(
+            is_outside_upload_folders(below, &filtered),
+            bad_ws != ssh_dir,
+            "{below}"
+        );
     }
+    assert!(!is_outside_upload_folders(
+        ws_file.to_str().unwrap(),
+        &roots
+    ));
 
     // Personal folder names match in any case on every OS (Linux spells them `~/Downloads`), and a project nested
     // inside one is still a normal workspace.

@@ -1008,8 +1008,17 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
         XCTAssertEqual(vm.outboxEntries.count, 1)
         XCTAssertEqual(vm.sendErrorMessage, "Outbox locked")
 
-        // Success merges text + attachments, cancels outbox, preserves staged file on disk, and requests composer focus.
+        // A quote chosen for the draft never goes with the words of a message that has none.
         spy.cancelOutboxError = nil
+        vm.composerQuote = GoatQuotedMessage(excerpt: "Fixed the login.", messageId: "m-1")
+        let quotedEdit = await vm.editPendingOutboxEntry(id: "outbox-edit-1")
+        XCTAssertFalse(quotedEdit)
+        XCTAssertEqual(vm.draftText, "Existing draft")
+        XCTAssertEqual(vm.composerQuote?.messageId, "m-1")
+        XCTAssertEqual(vm.outboxEntries.count, 1)
+        vm.composerQuote = nil
+
+        // Success merges text + attachments, cancels outbox, preserves staged file on disk, and requests composer focus.
         let focusBefore = vm.composerFocusSequence
         let succeededEdit = await vm.editPendingOutboxEntry(id: "outbox-edit-1")
         XCTAssertTrue(succeededEdit)

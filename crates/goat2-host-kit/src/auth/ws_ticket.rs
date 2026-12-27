@@ -298,23 +298,55 @@ impl WsTicketStore {
     }
 
     /// Deterministic variant of [`Self::consume_for_origin`].
+    ///
+    /// Validates an origin-bound ticket before removing it when no `Origin` header is supplied so
+    /// an originless request cannot burn a legitimate client's one-time ticket. An explicitly
+    /// presented mismatched or malformed `Origin` header still burns the ticket (anti-probing).
     pub fn consume_for_origin_at(
         &self,
         raw_ticket: &str,
         presented_origin: Option<&str>,
         now: Instant,
     ) -> Result<WsTicketPrincipal, WsTicketError> {
-        let principal = self.consume_at(raw_ticket, now)?;
-        if let Some(expected_origin) = &principal.origin {
-            let normalized_presented = presented_origin.and_then(normalize_origin);
-            let matches = normalized_presented.as_deref().is_some_and(|actual| {
-                crate::http_guard::constant_time_eq(expected_origin.as_bytes(), actual.as_bytes())
-            });
+        validate_ticket_syntax(raw_ticket)?;
+        let candidate_digest = self.compute_digest(raw_ticket.as_bytes());
+
+        let mut tickets = self
+            .inner
+            .tickets
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(record) = tickets.get(&candidate_digest) else {
+            return Err(WsTicketError::InvalidOrConsumed);
+        };
+        if !crate::http_guard::constant_time_eq(&record.digest, &candidate_digest) {
+            return Err(WsTicketError::InvalidOrConsumed);
+        }
+        if now > record.expires_at {
+            tickets.remove(&candidate_digest);
+            return Err(WsTicketError::Expired);
+        }
+        if let Some(expected_origin) = &record.principal.origin {
+            let Some(raw_presented) = presented_origin else {
+                return Err(WsTicketError::OriginMismatch);
+            };
+            let matches = normalize_origin(raw_presented)
+                .as_deref()
+                .is_some_and(|actual| {
+                    crate::http_guard::constant_time_eq(
+                        expected_origin.as_bytes(),
+                        actual.as_bytes(),
+                    )
+                });
             if !matches {
+                tickets.remove(&candidate_digest);
                 return Err(WsTicketError::OriginMismatch);
             }
         }
-        Ok(principal)
+        let record = tickets
+            .remove(&candidate_digest)
+            .ok_or(WsTicketError::InvalidOrConsumed)?;
+        Ok(record.principal)
     }
 
     /// Number of non-expired tickets currently held at `Instant::now()`.

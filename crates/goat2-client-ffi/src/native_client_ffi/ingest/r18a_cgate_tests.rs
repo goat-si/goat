@@ -502,6 +502,9 @@ fn r18a_cgate_p1_4_validation_parity_rejects_mismatched_env_and_empty_kind_filte
         is_running: false,
         needs_you: false,
         is_archived: false,
+        is_pinned: false,
+        parent_thread_id: None,
+        launcher_key: None,
         json_blob: r#"{"id":"thr-1"}"#.into(),
     };
     let mismatched_card = ParsedShellCard {
@@ -644,4 +647,64 @@ fn r18a_cgate_p1_5_orphaned_chunked_cursor_nonces_purged_and_p2_2_hydrate_drains
         0,
         "parsed_card_to_index_record must set PRIORITY_FLAG_PINNED for pinnedAt"
     );
+}
+
+#[test]
+fn single_pass_card_parsing_extracts_pinned_and_lineage_without_reparsing_json_blob() {
+    use super::parser::parse_pipeline_frame_single_pass;
+    use super::v3_store::parsed_card_to_index_record;
+    use goat2_client_core::pipeline::types::ParsedPipelineFrame;
+
+    let frame = json!({
+        "type": "cards",
+        "cards": [
+            {
+                "id": "child-1",
+                "title": "Child",
+                "status": "idle",
+                "pinnedAt": "2026-12-26T00:00:00Z",
+                "launchedBy": { "threadId": "parent-1", "environmentId": "env-host" },
+                "updatedAtMs": 500
+            },
+            {
+                "id": "child-2",
+                "title": "Child 2",
+                "status": "idle",
+                "pinned": true,
+                "launchedBy": "goat2-remote:node%2Da:root-9",
+                "updatedAtMs": 600
+            }
+        ]
+    })
+    .to_string();
+
+    let ParsedPipelineFrame::CardsSnapshot { cards, .. } = parse_pipeline_frame_single_pass(&frame)
+    else {
+        panic!("expected CardsSnapshot");
+    };
+    assert_eq!(cards.len(), 2);
+    assert!(cards[0].is_pinned);
+    assert_eq!(cards[0].parent_thread_id.as_deref(), Some("parent-1"));
+    assert_eq!(cards[0].launcher_key.as_deref(), Some("env-host:parent-1"));
+    assert!(cards[1].is_pinned);
+    assert_eq!(
+        cards[1].parent_thread_id.as_deref(),
+        Some("goat2-remote:node%2Da:root-9")
+    );
+    assert_eq!(
+        cards[1].launcher_key.as_deref(),
+        Some("goat2-remote:node-a:root-9")
+    );
+
+    // Strip json_blob to `{}` to prove parsed_card_to_index_record never re-parses JSON!
+    let mut stripped = cards[0].clone();
+    stripped.json_blob = "{}".to_owned();
+    let rec = parsed_card_to_index_record(&stripped, "env-a", 100);
+    assert_ne!(
+        rec.priority_flags & goat2_client_cache::PRIORITY_FLAG_PINNED,
+        0
+    );
+    assert_eq!(rec.parent_thread_id.as_deref(), Some("parent-1"));
+    assert_eq!(rec.launcher_key.as_deref(), Some("env-host:parent-1"));
+    assert!(!rec.is_root);
 }

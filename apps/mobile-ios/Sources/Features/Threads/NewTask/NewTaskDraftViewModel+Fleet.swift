@@ -74,6 +74,12 @@ extension NewTaskDraftViewModel {
 
         let transportId = target.transportEnvironmentId
         let task = Task { @MainActor [weak self] in
+            // The file leaves the phone as soon as it is attached, so the question comes before that.
+            guard await self?.agreesToAIData(joins: true) == true else {
+                guard let self, !Task.isCancelled, self.uploadGenerations[attachmentId] == generation else { return }
+                self.attachmentUploadStates[attachmentId] = .failed(AppStoreComplianceL10n.uploadNeedsConsent(GoatL10n.activeLocale))
+                return
+            }
             do {
                 let uploaded = try await client.uploadDraftAttachment(
                     transportEnvironmentId: transportId,

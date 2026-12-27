@@ -129,7 +129,7 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
     func setSubmoduleMode(groupID: String, mode: ProjectWorktreeSubmoduleMode) async throws {
         let core = try requireClient()
         _ = try resolveGroupTarget(groupID: groupID, core: core)
-        throw GoatCoreError.rpcFailure(message: "Worktree submodule mode update is not exposed on this host protocol.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Worktree submodule mode update is not exposed on this host protocol."))
     }
 
     func addLocalProject(environmentID: String, path: String) async throws -> ManagedProjectGroup {
@@ -199,7 +199,7 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
               !trimmedProvider.isEmpty,
               !trimmedCwd.isEmpty else {
             throw GoatCoreError.rpcFailure(
-                message: "Repository must specify an account/owner (e.g. 'owner/repo') to publish."
+                message: GoatL10n.sourceText("Repository must specify an account/owner (e.g. 'owner/repo') to publish.")
             )
         }
         // The owner can be an organisation. The host publishes as the person signed in there and compares that account.
@@ -256,14 +256,14 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
         _ = (environmentID, projectID, title, remoteURL, destinationPath)
         // `clone_project` is `LocalUiOnly` on paired phone sockets (`phone_policy.rs:829`).
         throw GoatCoreError.rpcFailure(
-            message: "Cloning repositories is only available from GOAT on desktop or web."
+            message: GoatL10n.sourceText("Cloning repositories is only available from GOAT on desktop or web.")
         )
     }
 
     func lookupRepository(environmentID: String, providerID: String, query: String) async throws -> AddProjectRepositoryRef {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Enter a repository URL or owner/name.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Enter a repository URL or owner/name."))
         }
         let remoteURL: String
         if trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://") || trimmed.hasPrefix("git@") {

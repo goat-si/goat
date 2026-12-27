@@ -28,7 +28,7 @@ public enum AccountMenuItem: String, CaseIterable, Identifiable, Sendable {
         case .pairedHosts:
             return GoatL10n.isKoreanLocale(locale)
                 ? GoatL10n.string(.machinesTitle, locale: locale)
-                : "Paired hosts"
+                : GoatL10n.sourceText("Paired hosts", locale: locale)
         case .pullRequests:
             return GoatL10n.string(.prTitle, locale: locale)
         case .mediaStudio:
@@ -100,14 +100,12 @@ extension WorkspaceViewModel {
         guard !machines.isEmpty else {
             return GoatL10n.isKoreanLocale(locale)
                 ? GoatL10n.string(.libraryNoPairedMachines, locale: locale)
-                : "No hosts paired"
+                : GoatL10n.sourceText("No hosts paired", locale: locale)
         }
         let online = machines.onlineCount
-        if GoatL10n.isKoreanLocale(locale) {
-            return "\(online)/\(machines.count) \(GoatL10n.string(.commonOnline, locale: locale))"
-        }
-        let noun = machines.count == 1 ? "paired host" : "paired hosts"
-        return "\(online) of \(machines.count) \(noun) online"
+        return machines.count == 1
+            ? GoatL10n.sourceText("\(online) of 1 paired host online", locale: locale)
+            : GoatL10n.sourceText("\(online) of \(machines.count) paired hosts online", locale: locale)
     }
 
     /// RN `selectedMediaEnvironment` (`AccountMenuPopover.tsx:155-162`): the machine chosen in the Machines sheet
@@ -223,7 +221,7 @@ extension WorkspaceViewModel {
             if usesTerminalComposer {
                 return GoatL10n.isKoreanLocale(locale)
                     ? GoatL10n.string(.terminalNewSession, locale: locale)
-                    : "New terminal"
+                    : GoatL10n.sourceText("New terminal", locale: locale)
             }
             return canStartNewTask ? GoatL10n.string(.actionNewThread, locale: locale) : nil
         case .inbox, .library: return nil

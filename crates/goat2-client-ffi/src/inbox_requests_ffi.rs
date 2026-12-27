@@ -258,6 +258,9 @@ pub struct FfiInboxRequestFacts {
     pub has_options: bool,
     /// What a secret request asks for (`login`, `card`, `code`, `secret`). `nil` while it is not known.
     pub secret_kind: Option<String>,
+    /// Whether an approval's prompt and reason show the whole action (`false` when hidden facts exist or omitted).
+    #[uniffi(default = false)]
+    pub exact: bool,
 }
 
 impl From<core::InboxRequestFacts> for FfiInboxRequestFacts {
@@ -267,6 +270,7 @@ impl From<core::InboxRequestFacts> for FfiInboxRequestFacts {
             approval_decisions: facts.approval_decisions,
             has_options: facts.has_options,
             secret_kind: facts.secret_kind,
+            exact: facts.exact,
         }
     }
 }
@@ -278,6 +282,7 @@ impl From<FfiInboxRequestFacts> for core::InboxRequestFacts {
             approval_decisions: facts.approval_decisions,
             has_options: facts.has_options,
             secret_kind: facts.secret_kind,
+            exact: facts.exact,
         }
     }
 }

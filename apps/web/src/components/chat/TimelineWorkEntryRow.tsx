@@ -197,6 +197,7 @@ type WorkEntryRowProps = {
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
   displayLabel?: string | undefined;
+  repeatCount?: number | undefined;
   deduplicatedGlyph?: boolean | undefined;
   onToggleEntry?: ((collapsed: boolean) => void) | undefined;
   onContentReady?: (() => void) | undefined;
@@ -339,6 +340,17 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             className={cn("text-sm font-medium", warning ? "text-warning" : "text-destructive")}
           >
             {label}
+            {props.repeatCount !== undefined && props.repeatCount > 1 ? (
+              <span
+                data-work-repeat-count={props.repeatCount}
+                className={cn(
+                  "ms-1.5 inline-flex shrink-0 items-center rounded-md px-1.5 text-xs font-medium tabular-nums",
+                  warning ? "bg-warning/10 text-warning" : "bg-destructive/10 text-destructive",
+                )}
+              >
+                {`×${props.repeatCount}`}
+              </span>
+            ) : null}
           </span>
         }
         trailing={
@@ -554,23 +566,25 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(sharedLabel, threadTarget, locale);
   const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry), locale);
+  const hasRepeatCount = props.repeatCount !== undefined && props.repeatCount > 1;
   const labelClassName = cn(
-    commandDirectory || auditLabel || answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",
+    commandDirectory || hasRepeatCount || auditLabel || answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",
     "truncate",
     headingClass,
   );
-  const accessiblePreview = [
-    threadLabel?.text ??
-      (commandDirectory
-        ? `${previewText} ${tr("timeline.workCommandDirectory", { directory: commandDirectory })}`
-        : previewText),
-    answerPreview,
-    toolSummary,
-    auditLabel,
-    lineCounts ? lineCountsAccessibleText(lineCounts) : null,
-  ]
-    .filter(Boolean)
-    .join(": ");
+  const accessiblePreview =
+    [
+      threadLabel?.text ??
+        (commandDirectory
+          ? `${previewText} ${tr("timeline.workCommandDirectory", { directory: commandDirectory })}`
+          : previewText),
+      answerPreview,
+      toolSummary,
+      auditLabel,
+      lineCounts ? lineCountsAccessibleText(lineCounts) : null,
+    ]
+      .filter(Boolean)
+      .join(": ") + (hasRepeatCount ? ` ×${props.repeatCount}` : "");
   const accessibleDisplayText = showFailedIndicator
     ? tr("threadView.toolCallFailedAfter", { label: accessiblePreview })
     : accessiblePreview;
@@ -697,6 +711,19 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             {auditLabel ? (
               <span data-auto-review={audit} className="shrink-0 rounded-md bg-muted px-1.5 text-xs font-medium text-secondary-label">
                 {auditLabel}
+              </span>
+            ) : null}
+            {hasRepeatCount ? (
+              <span
+                data-work-repeat-count={props.repeatCount}
+                className={cn(
+                  "shrink-0 rounded-md px-1.5 text-xs font-medium tabular-nums",
+                  showDestructiveRowStyle
+                    ? "bg-destructive/10 text-destructive"
+                    : "bg-muted text-secondary-label",
+                )}
+              >
+                {`×${props.repeatCount}`}
               </span>
             ) : null}
           </p>

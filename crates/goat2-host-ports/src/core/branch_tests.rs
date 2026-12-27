@@ -79,6 +79,7 @@ fn append_turn(
             sender_thread_id: None,
             creation_source: None,
             model_override: None,
+            quoted_message: None,
         }),
     ));
     seq += 1;
@@ -325,6 +326,7 @@ fn out_of_order_lines_normalize_chronologically_and_keep_accepted_steers() {
             sender_thread_id: None,
             creation_source: None,
             model_override: None,
+            quoted_message: None,
         }),
     ));
     lines.push(LogLine::new(
@@ -450,9 +452,21 @@ fn native_fork_fallback_only_allows_unsupported_and_input_size_rejects_oversized
         context_records: Vec::new(),
         restore_checkpoint_turn: None,
         expected_plan_hash: None,
+        edited_input_id: None,
+        quoted_message: None,
         authority: None,
     };
     assert!(validate_rewind_request_input_size(&big_req).is_err());
+
+    // The quote of the edited message counts too, before the session is retired.
+    let mut near = RewindBranchReq {
+        new_text: Some("x".repeat(goat2_contracts::limits::BLOB_THRESHOLD_BYTES - 1_000)),
+        ..big_req
+    };
+    assert!(validate_rewind_request_input_size(&near).is_ok());
+    near.quoted_message =
+        serde_json::from_value(serde_json::json!({ "excerpt": "가".repeat(600) })).unwrap();
+    assert!(validate_rewind_request_input_size(&near).is_err());
 }
 
 #[test]

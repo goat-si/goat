@@ -3,8 +3,8 @@
     "path": "artifact.create",
     "name": "goat_artifact_create",
     "summary": "Create a durable artifact",
-    "description": "Save text (HTML, Markdown, SVG, Mermaid, chart JSON or code) as a durable, versioned artifact on this machine, linked to the calling thread. Returns the artifact, its version 1 and link, the Markdown link that opens it from any thread.",
-    "guide": "Use for output the person keeps and revises (pages, diagrams, reports), not for scratch text. Text is UTF-8, at most 1 MiB. Keep the returned artifactId and latestVersion: artifact.update needs both. Name the artifact to people and other threads with the returned link, [title](goat-artifact://v1/<artifactId>). A retry with the same clientRequestId and arguments replays the first answer; the same key with other arguments is refused.",
+    "description": "Save text (HTML, Markdown, SVG, Mermaid, chart JSON or code) as a durable, versioned artifact on this machine, linked to the calling thread. Pass inline text or an absolute workspace/thread/scratch file path (at most 1 MiB, UTF-8). Returns the artifact, version 1 and link.",
+    "guide": "Use for output the person keeps and revises (pages, diagrams, reports), not for scratch text. Pass either inline text or an absolute workspace/thread/scratch file path (prefer path for large files instead of huge inline arguments; never both). Content is UTF-8, at most 1 MiB; path uses the same fail-closed file checks as artifact.promote. Keep the returned artifactId and latestVersion: artifact.update needs both. Name the artifact to people and other threads with the returned link, [title](goat-artifact://v1/<artifactId>). A retry with the same clientRequestId and arguments replays the first answer; the same key with other arguments is refused.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Writes only this host's private artifact store; it starts no thread and changes no workspace.",
@@ -42,7 +42,13 @@
         "text": {
           "type": "string",
           "maxLength": 1048576,
-          "description": "The full text, UTF-8, at most 1 MiB."
+          "description": "The full inline text, UTF-8, at most 1 MiB (instead of path)."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute path of a UTF-8 text file (at most 1 MiB) in this thread's workspace, thread folder or scratch folder (instead of text)."
         },
         "projectId": {
           "type": "string",
@@ -90,7 +96,6 @@
       "required": [
         "title",
         "kind",
-        "text",
         "clientRequestId"
       ],
       "additionalProperties": false
@@ -104,6 +109,18 @@
           "text": "<h1>Release 2.4</h1><p>All checks green.</p>",
           "clientRequestId": "status-page-1"
         }
+      },
+      {
+        "title": "Create a large HTML artifact from a workspace file with storage",
+        "args": {
+          "title": "Interactive report",
+          "kind": "html",
+          "path": "/work/repo/out/report.html",
+          "capabilities": {
+            "storage": true
+          },
+          "clientRequestId": "report-file-1"
+        }
       }
     ],
     "idempotencyReason": "The artifact request ledger keeps each clientRequestId (per calling thread and operation) with its committed answer in the same transaction as the write, so a retry after a lost answer or a host restart replays it; nothing is recorded for a refused write."
@@ -112,8 +129,8 @@
     "path": "artifact.update",
     "name": "goat_artifact_update",
     "summary": "Add a version to an artifact",
-    "description": "Make a new version of an artifact from its latest version: replace the whole text, or replace one exact occurrence of oldText with newText. Fails with a conflict when expectedVersion is not the latest.",
-    "guide": "Pass expectedVersion = the latestVersion you last read; on a conflict read the artifact again and redo the edit. Prefer oldText/newText for small edits: oldText must occur exactly once (not found or ambiguous are refused and nothing is written). The answer carries the new latestVersion.",
+    "description": "Make a new version of an artifact from its latest version: replace the whole text with inline text or an absolute workspace/thread/scratch file path (at most 1 MiB, UTF-8), or replace one exact occurrence of oldText with newText. Preserves stored window.goat.storage data. Fails with a conflict when expectedVersion is not the latest.",
+    "guide": "Pass expectedVersion = the latestVersion you last read; on a conflict read the artifact again and redo the edit. Pass exactly one of: text (inline full replacement), path (absolute workspace/thread/scratch UTF-8 file, at most 1 MiB; prefer for large updates), or oldText+newText (prefer for small edits; oldText must occur once). Updating preserves stored window.goat.storage data across versions. The answer carries the new latestVersion.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Writes only this host's private artifact store; it starts no thread and changes no workspace.",
@@ -144,7 +161,13 @@
         "text": {
           "type": "string",
           "maxLength": 1048576,
-          "description": "New full text (instead of oldText/newText)."
+          "description": "New full inline text (instead of path or oldText/newText)."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Absolute path of a UTF-8 text file (at most 1 MiB) in this thread's workspace, thread folder or scratch folder (replaces full text; instead of text or oldText/newText)."
         },
         "oldText": {
           "type": "string",
@@ -181,6 +204,15 @@
           "oldText": "<h1>Release 2.4</h1>",
           "newText": "<h1>Release 2.5</h1>",
           "clientRequestId": "status-page-2"
+        }
+      },
+      {
+        "title": "Replace from a large workspace file",
+        "args": {
+          "artifactId": "art_0123456789abcdef0123456789abcdef",
+          "expectedVersion": 1,
+          "path": "/work/repo/out/report-v2.html",
+          "clientRequestId": "status-page-3"
         }
       }
     ],
@@ -494,8 +526,8 @@
     "path": "artifact.promote",
     "name": "goat_artifact_promote",
     "summary": "Save a workspace file as an artifact",
-    "description": "Copy one UTF-8 text file (at most 1 MiB) from this thread's workspace, thread folder or scratch folder into a new durable artifact with origin imported.",
-    "guide": "path is absolute. Links are never followed, and secret-like files (.env, .ssh, .aws, .gnupg, keys, credential stores, .git) are refused. kind defaults from the extension (html, md, svg, mmd, else code); title defaults to the file name.",
+    "description": "Copy one UTF-8 text file (at most 1 MiB) from this thread's workspace, thread folder or scratch folder into a new durable artifact with origin imported. Optionally declare capabilities (such as {storage: true} for html) and purpose.",
+    "guide": "path is absolute. Links are never followed, and secret-like files (.env, .ssh, .aws, .gnupg, keys, credential stores, .git) are refused. kind defaults from the extension (html, md, svg, mmd, else code); title defaults to the file name. Pass capabilities (such as {storage: true} for html) and purpose with the same validation as artifact.create.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Writes only this host's private artifact store; it starts no thread and changes no workspace.",
@@ -542,6 +574,35 @@
           "maxLength": 256,
           "description": "Optional owning project."
         },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "storage": {
+              "type": "boolean",
+              "description": "An html artifact may keep data with window.goat.storage (get, set, delete, keys)."
+            },
+            "ai": {
+              "type": "boolean",
+              "description": "An html artifact may ask a text model with window.goat.ai (complete(prompt), json(prompt, schema), limits()) after the person allows it. Such an artifact cannot be shared by link."
+            }
+          },
+          "additionalProperties": false,
+          "description": "What the artifact may do when it runs; all off by default."
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "report",
+            "plan",
+            "design",
+            "guide",
+            "app",
+            "visual",
+            "code",
+            "other"
+          ],
+          "description": "What it is for; left out, the host decides from title, kind and content. A person can change it."
+        },
         "clientRequestId": {
           "type": "string",
           "minLength": 1,
@@ -562,6 +623,17 @@
         "args": {
           "path": "/work/repo/out/report.html",
           "clientRequestId": "promote-report-1"
+        }
+      },
+      {
+        "title": "Promote an interactive HTML file with storage",
+        "args": {
+          "path": "/work/repo/out/app.html",
+          "capabilities": {
+            "storage": true
+          },
+          "purpose": "app",
+          "clientRequestId": "promote-app-1"
         }
       }
     ],

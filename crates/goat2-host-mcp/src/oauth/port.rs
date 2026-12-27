@@ -105,6 +105,10 @@ impl McpOAuthApi for McpOAuthBroker {
         McpOAuthBroker::save_sealed_connector_secret(self, slot_key, plaintext)
     }
 
+    fn has_sealed_connector_secret(&self, slot_key: &str) -> bool {
+        McpOAuthBroker::has_sealed_connector_secret(self, slot_key)
+    }
+
     fn remove_connector_install_secrets(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
         McpOAuthBroker::remove_connector_install_secrets(self, server)
     }

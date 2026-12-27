@@ -156,7 +156,7 @@ public struct AdaptiveWorkspaceLayout: Equatable, Sendable {
     }
 
     public var sidebarToggleLabel: String {
-        sidebarVisible ? "Maximize content" : "Show thread sidebar"
+        sidebarVisible ? GoatL10n.sourceText("Maximize content") : GoatL10n.sourceText("Show thread sidebar")
     }
 
     /// RN `useWorkspaceSidebarHeaderItem.ts`: the split column uses the maximize glyph while the
@@ -404,8 +404,8 @@ public struct AdaptiveEmptyDetailContent: Equatable, Sendable {
         if settingsOpen {
             return AdaptiveEmptyDetailContent(
                 symbol: "sidebar.left",
-                title: "Select a setting",
-                message: "Choose a page from the sidebar.",
+                title: GoatL10n.string(forKey: "adaptive_empty_setting_title", defaultValue: "Select a setting"),
+                message: GoatL10n.string(forKey: "adaptive_empty_setting_detail", defaultValue: "Choose a page from the sidebar."),
                 showsNewThread: false
             )
         }
@@ -415,8 +415,8 @@ public struct AdaptiveEmptyDetailContent: Equatable, Sendable {
         case .threads, .bots:
             return AdaptiveEmptyDetailContent(
                 symbol: "sidebar.left",
-                title: "Select a thread",
-                message: "Choose a thread from the sidebar or start a new thread.",
+                title: GoatL10n.string(forKey: "adaptive_empty_thread_title", defaultValue: "Select a thread"),
+                message: GoatL10n.string(forKey: "adaptive_empty_thread_detail", defaultValue: "Choose a thread from the sidebar or start a new thread."),
                 showsNewThread: true
             )
         }

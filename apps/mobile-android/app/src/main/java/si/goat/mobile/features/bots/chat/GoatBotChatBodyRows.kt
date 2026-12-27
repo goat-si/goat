@@ -1,6 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import si.goat.mobile.core.rpc.HISTORY_GAP_STUCK
 import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.core.rpc.isTooLargeLineId
@@ -22,12 +24,13 @@ internal fun GoatBotEntryBody(
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
     onAnswerFreeform: ((String, String) -> Unit)? = null,
+    onAnswerForm: ((String, Map<String, List<String>>) -> Unit)? = null,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
     onRetryMessage: ((String) -> Unit)? = null,
     onEditMessage: ((String) -> Unit)? = null,
     onDiscardMessage: ((String) -> Unit)? = null,
-    onQuoteMessage: ((String) -> Unit)? = null,
+    quotes: GoatBotQuoteActions? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     replyFold: GoatBotReplyFold? = null,
@@ -36,7 +39,10 @@ internal fun GoatBotEntryBody(
     /** Reads the messages of a gap again that could not be loaded. */
     onReadGap: (() -> Unit)? = null,
     hasFooter: Boolean = true,
+    /** The reply whose time and "..." stand under this artifact card. */
+    footerReply: GoatBotEntry.Bot? = null,
 ) {
+    val onQuote: ((String?) -> Unit)? = remember(quotes, entry) { quotes?.let { { selected -> it.onQuote(entry, selected) } } }
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
             entry = entry,
@@ -46,8 +52,9 @@ internal fun GoatBotEntryBody(
             onRetry = onRetryMessage?.let { cb -> { cb(entry.id) } },
             onEdit = onEditMessage?.takeIf { entry.canReturnToComposer }?.let { cb -> { cb(entry.id) } },
             onDiscard = onDiscardMessage?.let { cb -> { cb(entry.id) } },
-            canQuote = canAnswer,
-            onQuote = onQuoteMessage,
+            canQuote = canAnswer && state.editingQueuedId == null,
+            onQuote = onQuote,
+            onOpenQuote = quotes?.onOpen,
             onCopyFeedback = onCopyFeedback,
             onActionError = onActionError,
         )
@@ -74,8 +81,8 @@ internal fun GoatBotEntryBody(
                     visualScopeId = "goat-bot:${entry.id}",
                     entryId = entry.id,
                     fold = replyFold,
-                    canQuote = canAnswer,
-                    onQuote = onQuoteMessage,
+                    canQuote = canAnswer && state.editingQueuedId == null,
+                    onQuote = onQuote,
                     onCopyFeedback = onCopyFeedback,
                     onActionError = onActionError,
                     hasFooter = hasFooter,
@@ -83,7 +90,15 @@ internal fun GoatBotEntryBody(
             }
             // An open request is answered in the dock, with all its questions. Its card stays once it is answered.
             val docked = entry.isQuestionOpen && LocalBotChatRequests.current.any { it.requestId == entry.askId }
-            if (entry.options.isNotEmpty() && !docked) {
+            if (entry.form != null && entry.isQuestionOpen && !docked) {
+                GoatBotQuestionForm(
+                    entryId = entry.rowKey,
+                    form = entry.form,
+                    canAnswer = canAnswer && onAnswerForm != null,
+                    isSending = entry.id in state.answeringMessageIds,
+                    onAnswer = { answers -> onAnswerForm?.invoke(entry.id, answers) },
+                )
+            } else if (entry.isQuestion && !docked) {
                 GoatBotQuestionCard(
                     entry = entry,
                     canAnswer = canAnswer && entry.id !in state.answeringMessageIds,
@@ -108,11 +123,20 @@ internal fun GoatBotEntryBody(
             nowMillis = state.nowMillis,
             onResolve = { accept -> onResolve(entry.proposal.proposalId, accept) },
         )
-        is GoatBotEntry.Artifact -> GoatBotArtifactRow(
-            title = entry.displayTitle,
-            version = entry.version,
-            onClick = onOpenArtifact?.let { open -> { open(entry.artifactId, entry.version) } },
-        )
+        is GoatBotEntry.Artifact -> Column {
+            GoatBotArtifactCard(entry, isOnline = state.snapshot?.isOnline != false, onOpen = onOpenArtifact)
+            if (footerReply != null) {
+                GoatBotCardFooter(
+                    reply = footerReply,
+                    createdAtMillis = entry.createdAtMillis,
+                    position = position,
+                    canQuote = canAnswer && state.editingQueuedId == null,
+                    onQuote = remember(quotes, footerReply) { quotes?.let { { selected -> it.onQuote(footerReply, selected) } } },
+                    onCopyFeedback = onCopyFeedback,
+                    onActionError = onActionError,
+                )
+            }
+        }
         is GoatBotEntry.HtmlRender -> ThreadHtmlRenderRetainedCard(
             row = ThreadFeedRow.HtmlRender(
                 key = entry.id,

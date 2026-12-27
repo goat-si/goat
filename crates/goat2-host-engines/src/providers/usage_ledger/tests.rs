@@ -2679,6 +2679,18 @@ fn pi_and_omo_session_dirs_follow_their_environment_variables() {
     );
     assert_eq!(agent.effective_omo_dir(), PathBuf::from("/srv/omo"));
 
+    // OMO's own session variable, then the engine's, then the agent folder.
+    let engine = UsageLedgerConfig::new(&home, None).with_env(env(&[
+        ("OMO_CODING_AGENT_DIR", "/opt/omo-agent"),
+        ("SENPI_CODING_AGENT_SESSION_DIR", "~/engine-sessions"),
+    ]));
+    assert_eq!(engine.effective_omo_dir(), home.join("engine-sessions"));
+    let both = UsageLedgerConfig::new(&home, None).with_env(env(&[
+        ("SENPI_CODING_AGENT_SESSION_DIR", "~/engine-sessions"),
+        ("OMO_CODING_AGENT_SESSION_DIR", "/srv/omo"),
+    ]));
+    assert_eq!(both.effective_omo_dir(), PathBuf::from("/srv/omo"));
+
     // A relative path depends on the agent's working directory: ignored.
     let relative = UsageLedgerConfig::new(&home, None)
         .with_env(env(&[("PI_CODING_AGENT_SESSION_DIR", "rel/sessions")]));
@@ -2694,6 +2706,53 @@ fn pi_and_omo_session_dirs_follow_their_environment_variables() {
     .unwrap();
     let settings = UsageLedgerConfig::new(&home, None).with_env(env(&[]));
     assert_eq!(settings.effective_omo_dir(), home.join("omo-elsewhere"));
+}
+
+/// Older OMO versions kept sessions in ~/.omo/sessions. They count beside the current folder, and once when both
+/// names lead to the same files.
+#[test]
+fn omo_sessions_in_the_older_flat_folder_count_once() {
+    let line = |id: &str| {
+        format!(
+            r#"{{"type":"usage","id":"{id}","timestamp":"2026-11-30T09:01:00.000Z","provider":"openai","model":"gpt-6.1-terra","usage":{{"input":40,"output":20}}}}"#
+        ) + "
+"
+    };
+    let events = |home: &Path, vars: &'static [(&'static str, &'static str)]| {
+        let config = UsageLedgerConfig::new(home, None).with_env(|key| {
+            let found = vars.iter().find(|(name, _)| *name == key);
+            found.map(|(_, value)| (*value).to_owned())
+        });
+        let mut ledger = UsageLedger::in_memory(config);
+        let files = ledger.scan_without_save().files_discovered;
+        let snap = ledger.snapshot_at(parse_utc("2026-11-30T12:00:00Z"));
+        let mut rows = snap.today.by_provider.iter();
+        let omo = rows.find(|row| row.provider == UsageProvider::Omo);
+        (files, omo.map_or(0, |row| row.aggregate.event_count))
+    };
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let current = home.join(".omo/agent/sessions");
+    let flat = home.join(".omo/sessions");
+    fs::create_dir_all(&current).unwrap();
+    fs::write(current.join("new.jsonl"), line("new")).unwrap();
+    assert_eq!(events(&home, &[]), (1, 1), "no older folder");
+
+    fs::create_dir_all(&flat).unwrap();
+    fs::write(flat.join("old.jsonl"), line("old")).unwrap();
+    assert_eq!(events(&home, &[]), (2, 2));
+    // The older folder, or the one above it, named as the current one.
+    let named = &[("OMO_CODING_AGENT_SESSION_DIR", "~/.omo/sessions")];
+    assert_eq!(events(&home, named), (1, 1));
+    let above = &[("OMO_CODING_AGENT_SESSION_DIR", "~/.omo")];
+    assert_eq!(events(&home, above), (2, 2));
+
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(&flat).unwrap();
+        std::os::unix::fs::symlink(&current, &flat).unwrap();
+        assert_eq!(events(&home, &[]), (1, 1), "a link to the current folder");
+    }
 }
 
 #[test]

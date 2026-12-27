@@ -148,24 +148,28 @@ final class Build27UseControlsTests: XCTestCase {
 
     // MARK: Float card
 
-    func testTheCardClosesItsTabAndExplainsARefusal() async {
+    /// P0-2: the card's close mark hides the preview on this phone and leaves the tab open on the computer, for a phone that
+    /// may control the browser and for one that may only watch.
+    func testTheCardHidesItsPreviewAndLeavesTheTabOpen() async {
         let service = PreviewRemoteBrowserService(tabs: [.init(id: "a", owner: .agent), .init(id: "u", owner: .unknown)])
-        let feeder = LiveBrowserFloatFeeder(service: service, threadId: "thread")
+        let feeder = LiveBrowserFloatFeeder(service: service, threadId: "thread", dismissals: RemoteBrowserFloatDismissals())
         feeder.start()
         await waitUntilPolled("one card") { feeder.model.cards.map(\.tabId) == ["a"] }
-        XCTAssertEqual(feeder.model.cards.first?.canClose, true)
-        await service.setFailsCloseTab(true)
-        await feeder.close(tabId: "a")
-        XCTAssertEqual(feeder.model.cards.first?.closeError, "Could not close browser tab.")
-        await service.setFailsCloseTab(false)
-        await feeder.close(tabId: "a")
+        feeder.hide(tabId: "a")
         XCTAssertTrue(feeder.model.cards.isEmpty)
+        let closed = await service.closedTabIDs()
+        XCTAssertEqual(closed, [])
         feeder.stop()
 
-        let watcher = LiveBrowserFloatFeeder(service: PreviewRemoteBrowserService(liveAccess: .viewOnly), threadId: "thread")
+        let watched = PreviewRemoteBrowserService(liveAccess: .viewOnly)
+        let watcher = LiveBrowserFloatFeeder(service: watched, threadId: "thread", dismissals: RemoteBrowserFloatDismissals())
         watcher.start()
         await waitUntilPolled("cards") { !watcher.model.cards.isEmpty }
-        XCTAssertFalse(watcher.model.cards.contains(where: \.canClose))
+        let shown = watcher.model.visibleCard?.tabId
+        watcher.hide(tabId: shown ?? "")
+        XCTAssertNotEqual(watcher.model.visibleCard?.tabId, shown)
+        let watchedClosed = await watched.closedTabIDs()
+        XCTAssertEqual(watchedClosed, [])
         watcher.stop()
     }
 

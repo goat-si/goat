@@ -190,6 +190,9 @@ public enum ThreadListPartition {
         for thread in roots {
             switch section(thread, lift: effectiveLift(for: thread.id)) {
             case .snoozed: snoozed.append(thread)
+            // Web `ThreadSidebarProjectsView.tsx`: every pinned root that is not snoozed shows once in Pinned at the top,
+            // a Priority or settled one included, and keeps its status on the row.
+            case _ where thread.isPinned: pinned.append(thread)
             case .priority(let rank): priority.append((rank, thread))
             case .settled: settled.append(thread)
             case .pinned: pinned.append(thread)
@@ -298,26 +301,30 @@ public enum ThreadListPartition {
         }
 
         var items: [ThreadListItem] = []
+        if !pinned.isEmpty {
+            items.append(.pinnedHeader(count: pinned.count))
+            let ordered = orderedByPinKey(pinned, keys: lifecycle.pinOrderKeys)
+            for (index, thread) in ordered.enumerated() {
+                appendRow(
+                    thread, variant: .card, snoozed: false, pinned: true,
+                    moveIndex: index, moveCount: ordered.count, into: &items
+                )
+            }
+        }
         if !windowPriority.isEmpty {
             items.append(.priorityHeader(count: windowPriority.count))
             for thread in windowPriority {
-                appendRow(thread, variant: .card, snoozed: false, pinned: thread.isPinned, into: &items)
+                appendRow(thread, variant: .card, snoozed: false, pinned: false, into: &items)
             }
         }
         var activeItems: [ThreadListItem] = []
-        for (index, thread) in pinned.enumerated() {
-            appendRow(
-                thread, variant: .card, snoozed: false, pinned: true,
-                moveIndex: index, moveCount: pinned.count, into: &activeItems
-            )
-        }
         for (index, thread) in windowActive.enumerated() {
             appendRow(
                 thread, variant: .card, snoozed: false, pinned: false,
                 moveIndex: index, moveCount: windowActive.count, into: &activeItems
             )
         }
-        if !windowPriority.isEmpty && !activeItems.isEmpty {
+        if (!pinned.isEmpty || !windowPriority.isEmpty) && !activeItems.isEmpty {
             items.append(.threadsDivider)
         }
         items += activeItems
@@ -367,5 +374,19 @@ public enum ThreadListPartition {
             if !groups.isEmpty { layout.unreadGroupsByRowID[thread.id] = groups }
         }
         return layout
+    }
+
+    /// Web `sortPinnedThreadsByOrderKey`: keyed pins by key, then unkeyed pins, each group in listed order. The listed
+    /// order alone is not enough: the list merges the host page with selected, held and live rows after it.
+    static func orderedByPinKey(_ pinned: [ThreadSummary], keys: [String: String]) -> [ThreadSummary] {
+        guard !keys.isEmpty else { return pinned }
+        return pinned.enumerated().sorted { lhs, rhs in
+            switch (keys[lhs.element.id], keys[rhs.element.id]) {
+            case let (left?, right?) where left != right: return left < right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
     }
 }

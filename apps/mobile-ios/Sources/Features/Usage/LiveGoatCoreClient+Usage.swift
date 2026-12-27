@@ -528,7 +528,7 @@ extension LiveGoatCoreClient {
                 return true
             }
         }
-        let desc = error.localizedDescription.lowercased()
+        let desc = error.englishDescription.lowercased()
         return desc.contains("unknown_frame") || desc.contains("not_available") || desc.contains("unsupported")
     }
 

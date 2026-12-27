@@ -192,6 +192,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

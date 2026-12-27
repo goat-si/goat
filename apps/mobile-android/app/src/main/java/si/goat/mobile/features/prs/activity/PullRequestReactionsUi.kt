@@ -1,5 +1,7 @@
 package si.goat.mobile.features.prs.activity
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -269,7 +271,7 @@ internal fun PullRequestReactionErrorDialog(
         text = { Text(detail.orEmpty(), style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("OK", color = GoatTheme.colors.foreground)
+                Text(stringResource(R.string.action_ok), color = GoatTheme.colors.foreground)
             }
         },
     )

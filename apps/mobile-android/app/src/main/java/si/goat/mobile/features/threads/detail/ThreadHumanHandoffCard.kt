@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.platform.LocalContext
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -67,6 +69,7 @@ fun ThreadHumanHandoffCard(
 ) {
     val colors = GoatTheme.colors
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val canRespond = request.responseCapability == RequestResponseCapability.LIVE
     val enabled = canOperateThread && canRespond && !isOffline && !responding
@@ -169,7 +172,7 @@ fun ThreadHumanHandoffCard(
                             text = tr("Open sign-in page"),
                             enabled = enabled,
                             fullWidth = true,
-                            onClick = { runCatching { uriHandler.openUri(safeUrl) } },
+                            onClick = { RichContentWebLinks.openBrowserOrSay(context, uriHandler, safeUrl) },
                         )
                     }
                     human.userCode?.let { code ->

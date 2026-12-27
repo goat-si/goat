@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_browser_hide_preview">Ocultar vista previa</string>
+    <string name="hb_browser_close_tab_title">¿Cerrar esta pestaña en el ordenador?</string>
+    <string name="hb_browser_close_tab_message">La página se cierra en el ordenador que la ejecuta. Un agente que aún la use la pierde.</string>
+    <string name="hb_queue_remove_title">¿Quitar el mensaje en cola?</string>
+    <string name="hb_queue_remove_message">No se enviará.</string>
+    <string name="hb_queue_remove">Quitar</string>
+    <string name="hb_swipe_stop_title">¿Detener este hilo?</string>
+    <string name="hb_swipe_stop_message">El agente deja de trabajar ahora. Lo que ya hizo se conserva.</string>
+    <string name="hb_swipe_stop">Detener</string>
+    <string name="hb_swipe_discard_draft_title">¿Descartar este borrador?</string>
+    <string name="hb_swipe_delete_unsent_title">¿Eliminar este mensaje sin enviar?</string>
+    <string name="hb_swipe_discard_message">No está guardado en ningún otro sitio.</string>
+    <string name="hb_swipe_discard">Descartar</string>
+    <string name="hb_swipe_delete">Eliminar</string>
+</resources>

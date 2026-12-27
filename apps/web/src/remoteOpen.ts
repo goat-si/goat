@@ -3,6 +3,7 @@
 // and remote-capable editors reflect the live desktop editor discovery snapshot.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { EDITORS, type EditorId, type EnvironmentId } from "@goat2/contracts";
+import { safeHttpUrl } from "./safeHttpUrl.ts";
 import { useDesktopAvailableEditors } from "./state/shell";
 import { useRemoteThreadMachine } from "./remote/RemoteSurfaceNotice";
 import { useTimelineThreadId } from "./timeline/threadContext";
@@ -78,6 +79,11 @@ export function isAllowedRemoteEditorUrl(rawUrl: string): boolean {
 
 export async function openRemoteEditorUrl(url: string): Promise<boolean> {
   if (typeof window === "undefined" || !isAllowedRemoteEditorUrl(url)) return false;
+  const safeWebUrl = safeHttpUrl(url);
+  const openExternal = window.goat2Desktop?.openExternal;
+  if (safeWebUrl && typeof openExternal === "function") {
+    return openExternal(safeWebUrl).catch(() => false);
+  }
   window.open(url, "_blank", "noopener,noreferrer");
   return true;
 }

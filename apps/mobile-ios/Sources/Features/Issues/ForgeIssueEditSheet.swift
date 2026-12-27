@@ -94,7 +94,7 @@ struct ForgeIssueEditSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let actionError = viewModel.actionErrorMessage {
-                        Text(actionError)
+                        Text(ForgeIssuesL10n.error(actionError, locale: locale))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.danger.color)
                     }

@@ -1072,6 +1072,7 @@ async fn remote_worker_grant(mesh: &Mesh) -> goat2_host::api::McpGrant {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

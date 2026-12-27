@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use goat2_client_core::rpc::MAX_RPC_FRAME_BYTES;
+
 use crate::pen_transport_ffi::{PenCloseEvent, PenListenerError, PenPathKind, PenSocketListener};
 use crate::supervisor_ffi::{
     FfiSupervisorCommand, FfiSupervisorEvictionReason, FfiSupervisorFreezeReason,
@@ -214,6 +216,10 @@ impl InternalPenSocketBridge {
         generation: u64,
         text: String,
     ) {
+        // P1-6: Reject oversized frames BEFORE `peek_frame_envelope` parses or allocates.
+        if text.len() > MAX_RPC_FRAME_BYTES {
+            return;
+        }
         let now_ms = self.current_ts_ms();
         let epoch = self.attachment_epoch.load(Ordering::SeqCst);
 

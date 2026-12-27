@@ -1,6 +1,7 @@
 // Real Chromium Light & Dark proof for thread-level Usage limits on a secondary account:
-// primary account sits at 76% while this thread's secondary account ("Work Google") shows its own 90% 7d
+// primary account sits at 76% while this thread's secondary account ("Work Google") shows its own 86% 7d
 // capsule and open Usage limits popover with the account label and zero leakage from the primary account.
+// Antigravity shows its Gemini windows only, and the capsule its Gemini week (owner, 2026-12-26).
 import "../app.css";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -28,7 +29,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function antigravityEntry(instanceId: string, displayName: string, geminiUsed: number, claudeGptUsed: number): ServerProviderEntry {
+function antigravityEntry(instanceId: string, displayName: string, geminiUsed: number, geminiFiveHourUsed: number, claudeGptUsed: number): ServerProviderEntry {
   const base = demoProviderEntries("2026-12-13T12:00:00.000Z").find((item) => item.instanceId === "codex")!;
   const { usage: _ignoredUsage, ...baseWithoutUsage } = base;
   return {
@@ -48,11 +49,25 @@ function antigravityEntry(instanceId: string, displayName: string, geminiUsed: n
           resetsAt: "2026-12-18T12:00:00.000Z",
         },
         {
+          id: "gemini-5h",
+          kind: "session",
+          label: "Gemini Models · 5-hour",
+          usedPercent: geminiFiveHourUsed,
+          resetsAt: "2026-12-13T15:00:00.000Z",
+        },
+        {
           id: "3p-weekly",
           kind: "weekly",
           label: "Claude and GPT models · Weekly",
           usedPercent: claudeGptUsed,
           resetsAt: "2026-12-18T12:00:00.000Z",
+        },
+        {
+          id: "3p-5h",
+          kind: "session",
+          label: "Claude and GPT models · 5-hour",
+          usedPercent: claudeGptUsed + 2,
+          resetsAt: "2026-12-13T15:00:00.000Z",
         },
       ],
     },
@@ -82,8 +97,8 @@ for (const theme of ["light", "dark"] as const) {
     document.documentElement.style.colorScheme = theme;
     setWebLocaleForTest("en");
 
-    const primary = antigravityEntry("antigravity", "Primary Google", 24, 28);
-    const secondary = antigravityEntry("antigravity-work", "Work Google", 6, 10);
+    const primary = antigravityEntry("antigravity", "Primary Google", 24, 28, 30);
+    const secondary = antigravityEntry("antigravity-work", "Work Google", 14, 57, 96);
     const baseCard = thread_card__example as unknown as ThreadCard;
     const secondaryCard = {
       ...baseCard,
@@ -152,7 +167,7 @@ for (const theme of ["light", "dark"] as const) {
 
     const quotaCapsule = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [data-telemetry-quota]');
     await expect.poll(quotaCapsule).not.toBeNull();
-    expect(quotaCapsule()?.textContent).toContain("90%");
+    expect(quotaCapsule()?.textContent).toBe("86%7d");
     expect(quotaCapsule()?.textContent).not.toContain("76%");
     expect(quotaCapsule()?.textContent).not.toContain("72%");
 
@@ -167,9 +182,10 @@ for (const theme of ["light", "dark"] as const) {
       .toBeGreaterThanOrEqual(0.99);
     expect(document.querySelector("[data-telemetry-quota-account]")?.textContent).toBe("Work Google");
     expect(popover()?.textContent).toContain("Gemini Models");
-    expect(popover()?.textContent).toContain("94%");
-    expect(popover()?.textContent).toContain("Claude and GPT models");
-    expect(popover()?.textContent).toContain("90%");
+    expect(popover()?.textContent).toContain("86%");
+    expect(popover()?.textContent).toContain("43%");
+    expect(popover()?.textContent).not.toContain("Claude");
+    expect(quotaCapsule()?.getAttribute("aria-label")).not.toContain("Claude");
 
     await page.screenshot({ path: `../../.vitest/thread-usage-limits-${theme}.png` });
   });

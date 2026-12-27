@@ -986,6 +986,7 @@ fn run(fun: &str, a: &[Value]) -> Value {
             let placed = a[0].as_object().map(|p| FramePlaced {
                 frame: rect(&p["frame"]).expect("frame"),
                 window: p.get("window").and_then(rect),
+                sheet: None,
             });
             match frames::aim_of(placed, rect(&a[1])) {
                 Some(ComputerUseOverlayPoint { fx, fy }) => json!({"fx": fx, "fy": fy}),

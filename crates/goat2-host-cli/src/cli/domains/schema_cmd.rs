@@ -1,9 +1,12 @@
-//! goat2 schema: the JSON Schema and TypeScript of GOAT's contracts, from the types this program was
-//! compiled with. Needs no host, data folder or source checkout.
+//! goat2 schema: the JSON Schema and TypeScript of GOAT's contracts, from the generated files of the source this
+//! program was built from (packed by build.rs). Needs no host, data folder or source checkout.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 
-use goat2_contracts::codegen::{SCHEMA_DIR, TS_DIR, render_json_schemas, render_typescript};
+// Only the folder names: calling the generator here would link it for every contract type (docs/RELEASE.md "Host
+// binary size").
+use goat2_contracts::codegen::{SCHEMA_DIR, TS_DIR};
 use serde_json::{Value, json};
 
 use crate::cli::args::{SchemaArgs, SchemaFormat};
@@ -26,9 +29,12 @@ pub fn execute_output(args: &SchemaArgs, json: bool) -> CliOutput {
 
 type Failure = (&'static str, String);
 
+static SCHEMAS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/schemas.deflate"));
+static TYPES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/types.deflate"));
+
 fn render(args: &SchemaArgs, json: bool) -> Result<String, Failure> {
     let known = match args.format {
-        SchemaFormat::Json => schemas(),
+        SchemaFormat::Json => schemas()?,
         SchemaFormat::TypeScript => types()?,
     };
     if args.list {
@@ -64,28 +70,46 @@ fn render(args: &SchemaArgs, json: bool) -> Result<String, Failure> {
     }
 }
 
+/// Text by repository path, from a pack (build.rs has the format).
+fn unpack(pack: &[u8]) -> Result<BTreeMap<String, String>, Failure> {
+    let read = || -> Option<BTreeMap<String, String>> {
+        let mut text = String::new();
+        let mut packed = flate2::read::DeflateDecoder::new(pack);
+        packed.read_to_string(&mut text).ok()?;
+        let (index, parts) = text.split_once('\0')?;
+        let parts: Vec<&str> = parts.split_terminator('\0').collect();
+        (index.lines())
+            .map(|line| {
+                let mut words = line.split(' ');
+                let path = words.next()?.to_owned();
+                let text = words.map(|number| parts.get(number.parse::<usize>().ok()?).copied());
+                Some((path, text.collect::<Option<String>>()?))
+            })
+            .collect()
+    };
+    read().ok_or_else(|| {
+        (
+            "schema_failed",
+            "The contract types inside this program could not be read.".to_owned(),
+        )
+    })
+}
+
 /// Schema text by type name.
-fn schemas() -> BTreeMap<String, String> {
+fn schemas() -> Result<BTreeMap<String, String>, Failure> {
     let prefix = format!("{SCHEMA_DIR}/");
-    (render_json_schemas().into_iter())
+    Ok((unpack(SCHEMAS)?.into_iter())
         .filter_map(|(path, text)| {
             let name = path.strip_prefix(&prefix)?.strip_suffix(".schema.json")?;
             Some((name.to_owned(), text))
         })
-        .collect()
+        .collect())
 }
 
 /// TypeScript text by type name.
 fn types() -> Result<BTreeMap<String, String>, Failure> {
     let prefix = format!("{TS_DIR}/");
-    // The error names a temporary path, which helps no one here.
-    let files = render_typescript().map_err(|_| {
-        (
-            "schema_failed",
-            "The TypeScript types could not be written to the temporary folder.".to_owned(),
-        )
-    })?;
-    Ok((files.into_iter())
+    Ok((unpack(TYPES)?.into_iter())
         .filter_map(|(path, text)| {
             let name = path.strip_prefix(&prefix)?.strip_suffix(".ts")?;
             let name = name.rsplit('/').next()?;

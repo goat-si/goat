@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use crate::api::{self, ErrorCode, SurfaceResult};
 
 pub mod agent_attachments;
+/// Host-free answers of the artifact commands and tools (moved from goat2-host-core).
+pub mod artifact_answers;
 pub mod artifact_transfer;
 pub mod artifacts;
 pub mod cell_recover;

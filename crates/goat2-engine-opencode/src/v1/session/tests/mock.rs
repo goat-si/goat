@@ -95,6 +95,12 @@ struct FakeState {
     statuses: HashMap<String, String>,
     mcp_status: Option<String>,
     mcp_failures: HashMap<String, String>,
+    /// Holds every external MCP registration (never GOAT's own).
+    mcp_gate: Option<Gate>,
+    /// Policy updates of a session answer this HTTP status instead of success.
+    update_failures: HashMap<String, u16>,
+    /// Holds the first policy update of this session.
+    update_gate: Option<(String, Gate)>,
     history: Vec<Value>,
     model_limits: Option<Value>,
     active: bool,
@@ -161,6 +167,13 @@ impl Fake {
         f(&mut self.shared.state.lock().unwrap())
     }
 
+    /// The rules session has now.
+    pub(super) fn stored_rules(&self, id: &str) -> Vec<Value> {
+        self.with(|state| state.permissions.get(id).cloned())
+            .and_then(|rules| rules.as_array().cloned())
+            .unwrap_or_default()
+    }
+
     /// Every call so far as (method, arguments), method names as the TS fake recorded them.
     pub(super) fn calls(&self) -> Vec<(String, Value)> {
         self.with(|state| state.calls.clone())
@@ -213,6 +226,25 @@ impl Fake {
                 .mcp_failures
                 .insert(name.to_owned(), message.to_owned())
         });
+    }
+
+    /// Hold every external MCP registration.
+    pub(super) fn hold_external_mcp(&self) -> Gate {
+        let gate = Gate::new();
+        self.with(|state| state.mcp_gate = Some(gate.clone()));
+        gate
+    }
+
+    /// Hold the next policy update of a session before the server takes it.
+    pub(super) fn hold_update(&self, id: &str) -> Gate {
+        let gate = Gate::new();
+        self.with(|state| state.update_gate = Some((id.to_owned(), gate.clone())));
+        gate
+    }
+
+    /// Answer the policy updates of session `id` with `status`.
+    pub(super) fn fail_update(&self, id: &str, status: u16) {
+        self.with(|state| state.update_failures.insert(id.to_owned(), status));
     }
 
     pub(super) fn set_history(&self, history: Value) {
@@ -400,7 +432,26 @@ async fn events(State(shared): App) -> Response {
         .unwrap()
 }
 
+/// Keep the policy a request wrote as OpenCode 1.15 does: rules are added to the ones the session has
+/// (the last match wins), metadata is replaced.
+fn store_policy(shared: &Shared, id: &str, body: &Value) {
+    let mut state = shared.state.lock().unwrap();
+    if let Some(permission) = body.get("permission") {
+        let rules = state
+            .permissions
+            .entry(id.to_owned())
+            .or_insert_with(|| json!([]));
+        if let (Some(rules), Some(added)) = (rules.as_array_mut(), permission.as_array()) {
+            rules.extend(added.iter().cloned());
+        }
+    }
+    if let Some(metadata) = body.get("metadata") {
+        state.metadata.insert(id.to_owned(), metadata.clone());
+    }
+}
+
 async fn create(State(shared): App, Json(body): Json<Value>) -> Json<Value> {
+    store_policy(&shared, SESSION, &body);
     record(&shared, "create", body);
     Json(json!({"id": SESSION}))
 }
@@ -463,13 +514,27 @@ async fn status(State(shared): App) -> Json<Value> {
     Json(before.unwrap_or_else(|| snapshot(&shared.state.lock().unwrap())))
 }
 
-async fn update(
-    State(shared): App,
-    Path(id): Path<String>,
-    Json(body): Json<Value>,
-) -> Json<Value> {
-    record(&shared, "update", with_session(&id, body));
-    Json(json!({}))
+async fn update(State(shared): App, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    record(&shared, "update", with_session(&id, body.clone()));
+    let gate = {
+        let mut state = shared.state.lock().unwrap();
+        state.update_gate.take_if(|(held, _)| *held == id)
+    };
+    if let Some((_, gate)) = gate {
+        gate.pass().await;
+    }
+    let failure = shared
+        .state
+        .lock()
+        .unwrap()
+        .update_failures
+        .get(&id)
+        .copied();
+    if let Some(status) = failure {
+        return StatusCode::from_u16(status).unwrap().into_response();
+    }
+    store_policy(&shared, &id, &body);
+    Json(json!({})).into_response()
 }
 
 async fn messages(State(shared): App) -> Response {
@@ -641,6 +706,10 @@ async fn abort(State(shared): App, Path(id): Path<String>) -> Response {
 async fn mcp_add(State(shared): App, Json(body): Json<Value>) -> Response {
     record(&shared, "mcp.add", body.clone());
     let name = body["name"].as_str().unwrap_or("goat").to_owned();
+    let gate = shared.state.lock().unwrap().mcp_gate.clone();
+    if let Some(gate) = gate.filter(|_| name != "goat") {
+        gate.pass().await;
+    }
     let (failure, status) = {
         let state = shared.state.lock().unwrap();
         (

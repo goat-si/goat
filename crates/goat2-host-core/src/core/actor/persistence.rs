@@ -119,6 +119,7 @@ impl Actor {
                     source: None,
                     request_hash: None,
                     model_override: None,
+                    quoted_message: None,
                 };
                 let ack = Box::pin(self.accept_with_ceiling_inner(
                     input,

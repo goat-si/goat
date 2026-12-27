@@ -183,13 +183,13 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
         // Fail closed on transport/cutover errors and only send canonical GOAT 2 `update_settings` keys.
         guard !ServerControlsWireCodec.encodePatch(patch, wireContract: .goat2).isEmpty else {
             throw GoatCoreError.rpcFailure(
-                message: "This host setting is only supported on GOAT desktop or web."
+                message: GoatL10n.sourceText("This host setting is only supported on GOAT desktop or web.")
             )
         }
         let live = try await mobileLiveClient(client)
         guard live.frames.botSettings.snapshot(for: environmentID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(
-                message: "This phone does not have permission to change settings on this computer."
+                message: GoatL10n.sourceText("This phone does not have permission to change settings on this computer.")
             )
         }
         // Fail closed if writing full-replacement `blockedBrowserHosts` without prior HostSettings
@@ -204,14 +204,14 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
                 timeout: liveReadTimeout
             ) else {
                 throw GoatCoreError.rpcFailure(
-                    message: "Could not load current host settings before updating blocked browser hosts. Try again."
+                    message: GoatL10n.sourceText("Could not load current host settings before updating blocked browser hosts. Try again.")
                 )
             }
             cache.set(liveSnap.settings, for: environmentID, hydrated: true)
             if !liveSnap.settings.blockedBrowserHosts.isEmpty
                 || liveSnap.settings.blockedBrowserHosts != unhydratedBaseline {
                 throw GoatCoreError.rpcFailure(
-                    message: "Loaded existing blocked browser hosts from this computer. Refresh and try again."
+                    message: GoatL10n.sourceText("Loaded existing blocked browser hosts from this computer. Refresh and try again.")
                 )
             }
         }
@@ -238,7 +238,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
     public func removeComputerUseAllowedApp(environmentID: String, app: String) async throws -> [String] {
         let trimmed = app.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "App name cannot be empty.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("App name cannot be empty."))
         }
         if isPreviewClient {
             var next = cache.get(environmentID) ?? ServerControlsSettings()
@@ -250,7 +250,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
         // `crates/goat2-host-ws/src/ws/phone_policy.rs` enforces `RevokeComputerUseApp` as `LocalUiOnly`
         // on paired phone sockets; refuse honestly instead of spamming RPCs or faking local removal.
         throw GoatCoreError.rpcFailure(
-            message: "Removing always-allowed Computer Use apps is only available from GOAT on desktop."
+            message: GoatL10n.sourceText("Removing always-allowed Computer Use apps is only available from GOAT on desktop.")
         )
     }
 
@@ -260,7 +260,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
             return ComputerUseControlSnapshot(emergencyStopped: false)
         }
         guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
-            throw GoatCoreError.rpcFailure(message: "Computer Use control is unavailable on this client.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Computer Use control is unavailable on this client."))
         }
         let snap = try await sec.resumeComputerUse(environmentID: environmentID)
         cache.setEmergencyStopped(snap.stopped, for: environmentID)
@@ -272,7 +272,7 @@ public final class LiveSettingsServerControlsService: SettingsServerControlsServ
 
     public func checkFleetUpdates(environmentID: String) async throws -> FleetUpdateCheckSnapshot {
         guard let sec = client as? any GoatSecondarySettingsClientProtocol else {
-            throw GoatCoreError.rpcFailure(message: "Fleet update check is unavailable on this client.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Fleet update check is unavailable on this client."))
         }
         return try await sec.fleetUpdateCheck(
             environmentID: environmentID,

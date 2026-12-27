@@ -157,6 +157,7 @@ mod remote_launch_person_turn {
                         request_hash: None,
                         target_boundary: None,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 )
@@ -184,6 +185,7 @@ mod remote_launch_person_turn {
                         request_hash: None,
                         target_boundary: None,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 )
@@ -211,6 +213,7 @@ mod remote_launch_person_turn {
                         request_hash: None,
                         target_boundary: None,
                         model_override: None,
+                        quoted_message: None,
                     },
                     tx,
                 )
@@ -928,4 +931,6 @@ mod remote_launch_person_turn {
             "no new approval card on the person's turn"
         );
     }
+
+    include!("full_access_app_tests.rs");
 }

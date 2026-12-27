@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// EN/KO copy of the live feed rows: running tools, media cards and the tasks banner.
+/// Copy of the live feed rows: running tools, media cards and the tasks banner.
 enum ThreadLiveFeedL10n {
-    private static func pick(_ english: String, _ korean: String) -> String {
-        GoatL10n.isKoreanLocale(GoatL10n.activeLocale) ? korean : english
+    private static func pick(_ english: GoatL10nSourceText, _ korean: String) -> String {
+        GoatL10n.sourceText(english, ko: korean)
     }
 
     static var viewLive: String { pick("View live", "실시간 보기") }
@@ -36,11 +36,12 @@ enum ThreadLiveFeedL10n {
     static var forkInWorktree: String { pick("Fork in a new worktree", "새 워크트리에서 포크") }
     static var cancel: String { pick("Cancel", "취소") }
     static var previewUnavailable: String { pick("Preview unavailable", "미리보기를 사용할 수 없음") }
-    static func references(_ count: Int) -> String { pick(count == 1 ? "1 ref" : "\(count) refs", "참조 \(count)개") }
-    static func keyframes(_ count: Int) -> String { pick(count == 1 ? "1 keyframe" : "\(count) keyframes", "키프레임 \(count)개") }
+    static func references(_ count: Int) -> String { count == 1 ? pick("1 ref", "참조 1개") : pick("\(count) refs", "참조 \(count)개") }
+    static func keyframes(_ count: Int) -> String { count == 1 ? pick("1 keyframe", "키프레임 1개") : pick("\(count) keyframes", "키프레임 \(count)개") }
 
     static func taskCount(_ completed: Int, _ total: Int) -> String {
-        pick("\(completed)/\(total) \(total == 1 ? "task" : "tasks")", "작업 \(completed)/\(total)")
+        total == 1 ? pick("\(completed)/\(total) task", "작업 \(completed)/\(total)")
+            : pick("\(completed)/\(total) tasks", "작업 \(completed)/\(total)")
     }
     static func taskStatus(_ status: ThreadFeedTaskStatus) -> String {
         switch status {

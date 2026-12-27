@@ -51,7 +51,8 @@ import {
 } from "./shortcuts.ts";
 import { panelKeyOf, type UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { botNavigationIds, stepBotId } from "./botNavigation.ts";
+import { homeBotOrder } from "../bot-home/botHomeModel.ts";
+import { stepBotId } from "./botNavigation.ts";
 import { runBotTabCommand } from "./botTabCommands.ts";
 import { innerSidebarJumpItems, railSlotElement, topSectionsToggle, visibleSpaceRows } from "./sidebarJump.ts";
 import { webT } from "../i18n/index.ts";
@@ -393,7 +394,7 @@ export function dispatchDailyShortcut(
     case "previous_bot":
     case "next_bot":
     case "jump_bot": {
-      const ids = botNavigationIds(cur.rows, cur.ui.pinned);
+      const ids = homeBotOrder(cur.rows);
       const current = cur.ui.mode === "bots" ? cur.ui.botId : null;
       const target = action.type === "jump_bot" ? ids[action.index] : stepBotId(ids, current, action.type === "previous_bot" ? -1 : 1);
       if (!target) return false;
@@ -642,7 +643,7 @@ export function dispatchDailyShortcut(
         return true;
       }
       if (cur.ui.mode === "bots") {
-        const target = botNavigationIds(cur.rows, cur.ui.pinned)[action.index];
+        const target = homeBotOrder(cur.rows)[action.index];
         if (!target) return false;
         event.preventDefault();
         deps.setUi({ mode: "bots", botId: target, panelThreadId: null });

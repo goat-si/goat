@@ -106,6 +106,18 @@ pub(super) fn promote_payload(args_sha256: &str) -> String {
     payload_hash(&serde_json::json!(["promote", args_sha256]))
 }
 
+/// A path-based `artifact.create` ledger payload under `opKind = "create"` (domain-separated from
+/// inline `create_payload`, so reusing a key between `text` and `path` always conflicts).
+pub(super) fn create_path_payload(args_sha256: &str) -> String {
+    payload_hash(&serde_json::json!(["create_path", args_sha256]))
+}
+
+/// A path-based `artifact.update` ledger payload under `opKind = "update"` (domain-separated from
+/// inline `update_payload`, so reusing a key between `text`/`patch` and `path` always conflicts).
+pub(super) fn update_path_payload(args_sha256: &str) -> String {
+    payload_hash(&serde_json::json!(["update_path", args_sha256]))
+}
+
 pub(super) fn update_payload(req: &UpdateArtifact) -> String {
     let edit = match &req.edit {
         ArtifactEdit::Patch { old_text, new_text } => serde_json::json!([

@@ -1,4 +1,5 @@
 import { gtFallback, type useGT } from "gt-react";
+import { shownQuotaWindows } from "@goat2/client/antigravity-quota";
 import { presentChildSetup } from "@goat2/client/runtime/hubDevices";
 import type { FleetMachine, FleetSnapshot } from "@goat2/client/runtime/state/fleet";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
@@ -756,7 +757,7 @@ export function quotaRows(
   const byAccount = new Map<string, { quota: HostStatusQuota; host: string | null }>();
   for (const row of rows) {
     for (const quota of row.entry?.metrics?.quotas ?? []) {
-      if (quota.limits.unavailable !== undefined || quota.limits.windows.length === 0) continue;
+      if (quota.limits.unavailable !== undefined || shownQuotaWindows(quota.driver, quota.limits.windows).length === 0) continue;
       const fingerprint = quota.limits.credentialFingerprint;
       const key =
         fingerprint === undefined
@@ -770,7 +771,7 @@ export function quotaRows(
   }
   return [...byAccount]
     .map(([key, { quota, host }]): FleetQuotaRow => {
-      const windows = quota.limits.windows
+      const windows = shownQuotaWindows(quota.driver, quota.limits.windows)
         .toSorted((left, right) => right.usedPercent - left.usedPercent)
         .slice(0, maxWindows)
         .map(({ id, label, usedPercent }) => ({ id, label, usedPercent }));

@@ -43,6 +43,7 @@ fn input(text: &str) -> QueuedInput {
         mode: InputMode::Followup,
         attachments: Vec::new(),
         model_override: None,
+        quoted_message: None,
     }
 }
 

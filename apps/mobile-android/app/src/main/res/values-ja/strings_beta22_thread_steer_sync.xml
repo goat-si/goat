@@ -48,8 +48,6 @@
     <string name="b22t_fork_new_worktree">新しいワークツリーでフォーク</string>
     <string name="b22t_context_used">コンテキストの%1$d%%を使用</string>
     <string name="b22t_model_unavailable">%1$s はこのコンピューターで使えません。別のモデルを選んでください。</string>
-    <string name="b22t_computer_use_active">エージェントがこのコンピューターを操作できます</string>
-    <string name="b22t_computer_use_end">コンピューター操作を終了</string>
     <string name="b22t_child_finished">%1$s が完了しました</string>
     <string name="b22t_child_failed">%1$s が失敗しました</string>
     <string name="b22t_child_stopped">%1$s が停止しました</string>

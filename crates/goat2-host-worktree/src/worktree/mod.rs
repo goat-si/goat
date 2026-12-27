@@ -15,6 +15,7 @@
 //! - [`setup_script`]: runs the project's `runOnWorktreeCreate` script in the new worktree.
 
 pub mod admin;
+pub(crate) mod admin_entry;
 pub mod agent_rules;
 pub mod attach;
 pub mod blocking;

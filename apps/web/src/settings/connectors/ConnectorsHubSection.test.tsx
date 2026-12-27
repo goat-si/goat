@@ -3,6 +3,10 @@ import type { ConnectorApprovalPreview, ConnectorsSnapshot } from "@goat2/contra
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "../../host/client.ts";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { memoryStorage } from "../../host/outbox.ts";
+import { OfflineTransport } from "../../host/transport.ts";
 import { V1I18n } from "../../i18n.tsx";
 import { SETTINGS_CONNECTORS_PATH, SETTINGS_SKILLS_MCP_PATH, resolveSettingsRoute } from "../SettingsMode.tsx";
 import { ConnectorApprovalCard } from "./ConnectorApprovalCard.tsx";
@@ -340,6 +344,28 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     };
     expect(found("slack")).toEqual(["slack"]);
     expect(found("github")).toEqual([]);
+  });
+
+  it("keeps an app's instructions in work while the page is away", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(MOCK_SNAPSHOT));
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const show = async () => {
+      cleanup?.();
+      const el = mount(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={true} /></HostProvider>);
+      await act(async () => { for (let turn = 0; turn < 4; turn += 1) await Promise.resolve(); });
+      return el;
+    };
+    const field = (el: HTMLElement) => el.querySelector<HTMLTextAreaElement>("#conn-inst-gmail");
+    let el = await show();
+    act(() => [...el.querySelectorAll("button")].find((button) => button.textContent === "Manage")!.click());
+    expect(field(el)?.value).toBe("Keep replies brief.");
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(el), "Keep replies brief and in Korean.");
+      field(el)!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    el = await show();
+    expect(field(el)?.value).toBe("Keep replies brief and in Korean.");
+    client.close();
   });
 
   it("keeps an MCP server a person named github, with its brand chip", async () => {

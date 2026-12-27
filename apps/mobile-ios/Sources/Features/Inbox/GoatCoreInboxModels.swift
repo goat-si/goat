@@ -194,7 +194,7 @@ public struct InboxHandoffRequest: Sendable, Equatable, Hashable, Codable {
 /// RN `HandoffHuman` (`HumanHandoffCard.tsx:354-404`): instructions shown after `Review request`
 /// (`handoff_take_over`) so the person can complete the step and confirm completion.
 public struct InboxHandoffHuman: Sendable, Equatable, Hashable, Codable {
-    public static let defaultLocation = "The agent's workspace"
+    public static var defaultLocation: String { GoatL10n.sourceText("The agent's workspace") }
 
     public let location: String
     public let fingerprint: String?

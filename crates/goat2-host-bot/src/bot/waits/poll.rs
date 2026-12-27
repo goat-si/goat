@@ -296,6 +296,7 @@ pub(super) async fn deliver(host: &Host, wake: PendingWake, now: Now) {
             request_hash: None,
             target_boundary: None,
             model_override: None,
+            quoted_message: None,
         };
         let accepted = if inserted {
             #[cfg(test)]

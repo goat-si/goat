@@ -60,6 +60,8 @@ public final class RemoteBrowserViewModel {
     }
 
     public var textDraft = ""
+    /// Unsent text at the start of the field, so the next one that fails goes behind it.
+    @ObservationIgnored var returnedText = ""
     public internal(set) var diagnostics: [String] = []
     public internal(set) var blockedActionCount = 0
     public internal(set) var droppedStaleFrameCount = 0
@@ -190,7 +192,8 @@ public final class RemoteBrowserViewModel {
         loadState == .live && capabilities.canOperate && unavailableReason != .disconnected && isStopped
     }
 
-    /// Visibility for the Close Tab control (`PHIL-04`: stays stable while closing instead of disappearing).
+    /// Visibility for the Close Tab control (`PHIL-04`: stays stable while closing instead of disappearing). Only an agent
+    /// tab can be closed from the phone; the person's own tabs are theirs to close on the computer.
     public var showsCloseActiveTab: Bool {
         surface == .browser
             && loadState == .live
@@ -198,7 +201,13 @@ public final class RemoteBrowserViewModel {
             && capabilities.canOperate
             && liveAccess == .watchAndControl
             && activeTabId != nil
+            && Self.isAgentTab(activeTabId, in: tabs)
             && unavailableReason != .disconnected
+    }
+
+    static func isAgentTab(_ tabId: String?, in tabs: [RemoteBrowserTab]) -> Bool {
+        guard let tabId else { return false }
+        return tabs.first { $0.id == tabId }?.owner == .agent
     }
 
     /// Whether tapping Close Tab is currently enabled (disabled while a close RPC is in flight).

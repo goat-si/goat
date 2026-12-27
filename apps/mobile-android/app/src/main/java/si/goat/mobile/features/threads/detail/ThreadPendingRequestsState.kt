@@ -1,10 +1,13 @@
 package si.goat.mobile.features.threads.detail
 
+import org.json.JSONArray
+import org.json.JSONObject
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.answerValue
 import si.goat.mobile.features.threads.responseCapability
 
 /** RN `PendingApprovalCard.tsx:153-170,253-285`; pending membership protects stale requests. */
@@ -25,7 +28,7 @@ fun canRespondToUserInput(
     closed: Boolean,
     pendingIds: Set<String>,
 ): Boolean = request.requestId in pendingIds && request.responseCapability == RequestResponseCapability.LIVE &&
-    canOperate && !responding && !closed
+    canOperate && !responding && !closed && !request.isItemOnly
 
 /** RN `packages/goat2-client/src/shared/userInputDraft.ts:34-206`. */
 class ThreadPendingRequestsState {
@@ -33,6 +36,23 @@ class ThreadPendingRequestsState {
     private val drafts = mutableMapOf<Pair<String, String>, Draft>()
     private val attachments = mutableMapOf<Pair<String, String>, List<ComposerAttachment>>()
     private val versions = mutableMapOf<String, Long>()
+
+    /** The choices and words, without files, for a screen that is built anew. */
+    fun saved(): String = JSONArray().apply {
+        drafts.forEach { (key, draft) -> put(JSONObject().put("request", key.first).put("question", key.second).put("selected", JSONArray(draft.selected)).putOpt("custom", draft.custom)) }
+    }.toString()
+
+    /** Takes over what was chosen or written before the request was here. A choice that is no longer offered is dropped. */
+    fun adopt(request: PendingUserInput) {
+        val before = request.itemOnlyId?.takeIf { it != request.requestId } ?: return
+        for (question in request.questions) {
+            val offered = question.options.map { it.answerValue() }
+            val key = request.requestId to question.id
+            drafts.remove(before to question.id)?.let { draft -> drafts.putIfAbsent(key, draft.copy(selected = draft.selected.filter { it in offered })) }
+            attachments.remove(before to question.id)?.let { attachments.putIfAbsent(key, it) }
+        }
+    }
+
     private fun changed(requestId: String) { versions[requestId] = (versions[requestId] ?: 0) + 1 }
     fun version(requestId: String): Long = versions[requestId] ?: 0
     fun attachments(requestId: String, questionId: String): List<ComposerAttachment> = attachments[requestId to questionId].orEmpty()
@@ -113,5 +133,16 @@ class ThreadPendingRequestsState {
             result[question.id] = answer
         }
         return result
+    }
+
+    companion object {
+        fun restored(saved: String) = ThreadPendingRequestsState().apply {
+            val rows = JSONArray(saved)
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                val selected = row.getJSONArray("selected")
+                drafts[row.getString("request") to row.getString("question")] = Draft(List(selected.length(), selected::getString), row.opt("custom") as? String)
+            }
+        }
     }
 }

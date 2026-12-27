@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quote_title">引用したメッセージ</string>
+    <string name="quote_spoken">引用したメッセージ: %1$s</string>
+    <string name="quote_spoken_from">%1$sのメッセージの引用: %2$s</string>
+    <string name="quote_show_original">元のメッセージを表示</string>
+    <string name="quote_remove">引用を取り消す</string>
+    <string name="quote_original_away">元のメッセージはここには表示されていません。</string>
+    <string name="quote_author_you">自分</string>
+    <string name="quote_author_assistant">アシスタント</string>
+    <string name="quote_edit_blocked">このメッセージを編集する前に、入力欄の引用を取り消してください。</string>
+</resources>

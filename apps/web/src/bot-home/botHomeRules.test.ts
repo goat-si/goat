@@ -1,49 +1,13 @@
-// W5 S5a pure rules: the pinned grid cap and roster order (A3, D3/D4), the Library projection (A2), Suggested (A1) and
+// W5 S5a pure rules: the Library projection (A2), Suggested (A1) and
 // what the Connect Hub reads from Slack and the fleet (UX-STATE-01: unknown stays unknown).
 import { describe, expect, it, vi } from "vitest";
 import type { ChatAttachment, FleetMachine, LogLine } from "@goat2/contracts-rs";
 import { item, line } from "../host/fakeHost.ts";
-import type { BotRowData } from "../host/store.ts";
 import { suggestions, SUGGESTED_LIMIT } from "../slot-features/bot-inspector/botSuggestions.ts";
 import type { HostClient } from "../host/client.ts";
-import { computersHubState, SLACK_REFRESH_MS, slackHubState, slackStatusStore } from "./connectStatus.ts";
+import { computersHubState } from "./computersStatus.ts";
+import { SLACK_REFRESH_MS, slackHubState, slackStatusStore } from "../slot-features/bot-inspector/connectStatus.ts";
 import { filterLibrary, formatBytes, libraryGroupOf, libraryItems } from "../slot-features/bot-inspector/libraryItems.ts";
-import { PINNED_COLUMNS, PINNED_ROWS, pinnedColumns, pinnedTiles, rosterRows } from "./pinnedBots.ts";
-
-const bot = (botId: string, state: BotRowData["state"] = "idle", role: BotRowData["role"] = "member", updatedAt: string | null = null): BotRowData =>
-  ({ botId, threadId: null, name: botId, purpose: "", face: null, role, state, line: "", updatedAt, card: null });
-
-describe("pinnedTiles and rosterRows", () => {
-  const rows = Array.from({ length: 10 }, (_, i) => bot("b" + i));
-  it("caps the grid at two rows of four until expanded, skipping pins whose bot is gone", () => {
-    expect(PINNED_COLUMNS * PINNED_ROWS).toBe(8);
-    const ids = [...rows.map((r) => r.botId), "deleted"];
-    expect(pinnedTiles(rows, ids, false)).toMatchObject({ hidden: 2 });
-    expect(pinnedTiles(rows, ids, false).shown.map((r) => r.botId)).toEqual(ids.slice(0, 8));
-    expect(pinnedTiles(rows, ids, true)).toMatchObject({ hidden: 0 });
-    expect(pinnedTiles(rows, ids, true).shown).toHaveLength(10);
-    expect(pinnedTiles(rows, ["b3", "b1"], false).shown.map((r) => r.botId)).toEqual(["b3", "b1"]);
-  });
-  it("caps a narrower grid at two rows of the columns that fit it (quarter row, at least 52 px a tile)", () => {
-    expect([0, 100, 108, 163, 164, 219, 220, 400].map(pinnedColumns)).toEqual([4, 1, 2, 2, 3, 3, 4, 4]);
-    const ids = rows.map((r) => r.botId);
-    expect(pinnedTiles(rows, ids, false, 2)).toMatchObject({ hidden: 6 });
-    expect(pinnedTiles(rows, ids, false, 3).shown).toHaveLength(6);
-  });
-  it("lists every unpinned bot once: main first, then newest first, whatever each bot is doing", () => {
-    const list = [
-      bot("z", "idle", "member", "2026-12-16T09:00:00Z"), bot("w", "working", "member", "2026-12-14T09:00:00Z"), bot("m", "idle", "main"),
-      bot("n", "needs-you", "member", "2026-12-23T09:00:00Z"), bot("p", "idle", "member", "2026-12-24T14:00:00Z"), bot("a", "idle", "member", "2026-12-24T13:34:00Z"),
-    ];
-    expect(rosterRows(list, ["p"]).map((r) => r.botId)).toEqual(["m", "a", "n", "z", "w"]);
-  });
-  it("orders equal times by id and puts bots without a readable time last, whatever order they arrive in", () => {
-    // The same moment, written with and without milliseconds and with an offset.
-    const list = [bot("x"), bot("c", "idle", "member", "2026-12-24T22:34:00+09:00"), bot("bad", "idle", "member", "soon"), bot("a", "idle", "member", "2026-12-24T13:34:00.000Z"), bot("b", "idle", "member", "2026-12-24T13:34:00Z")];
-    expect(rosterRows(list, []).map((r) => r.botId)).toEqual(["a", "b", "c", "bad", "x"]);
-    expect(rosterRows([...list].reverse(), []).map((r) => r.botId)).toEqual(["a", "b", "c", "bad", "x"]);
-  });
-});
 
 const att = (id: string, mimeType: string, type: string = "file"): ChatAttachment => ({ type, id, name: id, mimeType, sizeBytes: 10 });
 

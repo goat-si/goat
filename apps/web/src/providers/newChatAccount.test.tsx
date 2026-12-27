@@ -247,6 +247,21 @@ describe("limits of one model family", () => {
 });
 
 describe("the account the limit bar offers", () => {
+  it("reads the Antigravity windows that meter the model, also one whose reset has just passed", () => {
+    const [neon, opus] = ["gemini-4-neon", "claude-opus-5-5"] as const;
+    const agy = (used: Readonly<Record<string, number>>): ServerProviderEntry => ({
+      ...personal, instanceId: "antigravity", driver: "antigravity",
+      probe: { ...personal.probe, models: [neon, opus].map((slug) => ({ ...personal.probe.models[0]!, slug })) },
+      usage: { providerInstanceId: "antigravity", checkedAt: "2026-12-22T23:59:00.000Z",
+        windows: Object.entries(used).map(([id, usedPercent]) => ({ id, kind: "weekly" as const, label: id, usedPercent, resetsAt: "2026-12-22T23:59:30.000Z" })) },
+    });
+    const start = (used: Readonly<Record<string, number>>) => unaskedSelection([agy(used)], view())?.model;
+    expect(start({ "gemini-weekly": 14, "gemini-5h": 57, "3p-weekly": 100 })).toBe(neon);
+    expect(start({ "gemini-weekly": 14, "gemini-5h": 100, "3p-weekly": 10 })).toBe(opus);
+    // Nothing has room: the chat keeps the first model and shows its limit.
+    expect(start({ "gemini-weekly": 14, "gemini-5h": 100, "3p-weekly": 100 })).toBe(neon);
+  });
+
   it("is signed in with a plan as far as the host knows, and spends no credits", () => {
     const offered = (e: ServerProviderEntry) => nextOpenAccount(accountsOf([personal, e], personal, view()), "codex", MODEL, NOW, view())?.instanceId;
     expect(offered(work)).toBe("codex-2");

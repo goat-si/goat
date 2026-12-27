@@ -94,6 +94,7 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
             generation: 5,
             agent_access: true,
             blocked_browser_hosts: vec!["127.0.0.1".to_owned()],
+            capture_redaction: None,
         })
         .await;
     let status: ScreenTabRequest =

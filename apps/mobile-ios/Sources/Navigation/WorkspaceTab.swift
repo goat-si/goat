@@ -62,7 +62,7 @@ public enum WorkspaceTab: String, CaseIterable, Identifiable, Sendable, Hashable
     public func localizedMuseComposerPlaceholder(locale: Locale) -> String? {
         switch self {
         case .bots:
-            return GoatL10n.isKoreanLocale(locale) ? "GOAT에게 메시지 보내기" : "Message GOAT"
+            return GoatL10n.sourceText("Message GOAT", locale: locale)
         case .threads:
             return GoatL10n.string(.actionNewThread, locale: locale)
         case .inbox, .library:

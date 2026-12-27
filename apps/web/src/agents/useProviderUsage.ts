@@ -56,6 +56,7 @@ function createUsageClock() {
 
 interface ScopedUsageSource {
   readonly source: ProviderWireUsage | undefined;
+  readonly driver: string | undefined;
   readonly unavailable: boolean;
   readonly feedStale: boolean;
 }
@@ -82,7 +83,7 @@ function useUsageSource(selection: Selection | null, machine: MachineRef | null)
     const source =
       reading && reading.usage.providerInstanceId === selection?.instanceId ? reading.usage : undefined;
     const feedStale = !fleetUsage.live || machineRow?.state !== "online";
-    return { source, unavailable, feedStale };
+    return { source, driver: reading?.driver, unavailable, feedStale };
   }
 
   const entry = selection ? entries?.find((item) => item.instanceId === selection.instanceId) : undefined;
@@ -90,19 +91,20 @@ function useUsageSource(selection: Selection | null, machine: MachineRef | null)
     entry && entry.usage?.providerInstanceId === selection?.instanceId ? entry.usage : undefined;
   return {
     source,
+    driver: entry?.driver,
     unavailable: localFeed?.status === "refused",
     feedStale: localFeed?.status !== "live",
   };
 }
 
 export function useProviderUsage(selection: Selection | null, machine: MachineRef | null = null) {
-  const { source, unavailable, feedStale } = useUsageSource(selection, machine);
+  const { source, driver, unavailable, feedStale } = useUsageSource(selection, machine);
   const model = selection?.model ?? "";
   // The reset time does not depend on the clock; only whether it has passed does.
-  const resetsAt = selectUsage(source, model, 0).resetsAt;
+  const resetsAt = selectUsage(source, model, 0, driver).resetsAt;
   const [clock] = useState(createUsageClock);
   const { now } = useSyncExternalStore((onChange) => clock.subscribe(resetsAt, onChange), clock.read, clock.read);
-  const result = selectUsage(source, model, now);
+  const result = selectUsage(source, model, now, driver);
   if (unavailable) return { ...result, state: "unavailable" as const };
   return { ...result, stale: result.stale || feedStale };
 }

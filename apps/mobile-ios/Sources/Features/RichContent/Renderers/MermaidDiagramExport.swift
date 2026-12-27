@@ -36,7 +36,7 @@ enum MermaidDiagramExport {
 
     /// The viewer item for an exported diagram: a local export, so the menu offers Copy image and Save or share only.
     static func viewerItem(_ url: URL) -> ThreadMediaItem {
-        ThreadMediaItem(id: 0, title: "Mermaid diagram", source: .localExport(url), kind: .image)
+        ThreadMediaItem(id: 0, title: GoatL10n.sourceText("Mermaid diagram"), source: .localExport(url), kind: .image)
     }
 
     /// Removes an export `png` made, with its folder, when the viewer closes; anything else is left alone.
@@ -60,8 +60,7 @@ struct MermaidSVGFullscreenSheet: View {
 
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
-        let title = "Mermaid · \(diagramType.displayName)"
+        let title = "Mermaid · \(diagramType.localizedName(locale: effectiveLocale))"
 
         NavigationStack {
             Group {
@@ -85,10 +84,10 @@ struct MermaidSVGFullscreenSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isKorean ? "완료" : "Done") {
+                    Button(GoatL10n.sourceText("Done", locale: effectiveLocale)) {
                         onDismiss()
                     }
-                    .accessibilityLabel(isKorean ? "\(title) 닫기" : "Close \(title)")
+                    .accessibilityLabel(GoatL10n.sourceText("Close \(title)", locale: effectiveLocale))
                 }
             }
         }

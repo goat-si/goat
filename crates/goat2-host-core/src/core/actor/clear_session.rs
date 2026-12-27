@@ -338,7 +338,7 @@ impl Actor {
     #[inline(never)]
     pub(super) fn rewind_branch(
         &mut self,
-        req: RewindBranchReq,
+        mut req: RewindBranchReq,
     ) -> BoxFuture<'_, Result<RewindBranchOut, Refusal>> {
         Box::pin(async move {
             let (card, _) = self.branch_preflight("rewinding the conversation")?;
@@ -349,6 +349,26 @@ impl Actor {
                     "target run not found in this thread",
                 )
             })?;
+            // A command takes no quote (accept refuses to show one the engine does not get).
+            if req
+                .new_text
+                .as_deref()
+                .is_some_and(|text| !goat2_contracts::is_slash_command(text))
+            {
+                let (store, id) = (self.host.inner.store.clone(), self.id.clone());
+                let (run, edited) = (req.target_run_id.clone(), req.edited_input_id.clone());
+                req.quoted_message = tokio::task::spawn_blocking(move || {
+                    goat2_host_ports::core::quoted_message::quote_of_edited(
+                        store.as_ref(),
+                        &id,
+                        &run,
+                        edited.as_ref(),
+                    )
+                })
+                .await
+                .map_err(|e| Refusal::passing(Reason::Internal, e.to_string()))?
+                .map_err(|msg| Refusal::passing(Reason::InvalidRequest, msg))?;
+            }
             bp::validate_rewind_request_input_size(&req)
                 .map_err(|msg| Refusal::passing(Reason::PayloadTooLarge, msg))?;
             let checkpoint_refusal = |(code, message): (&'static str, String)| {

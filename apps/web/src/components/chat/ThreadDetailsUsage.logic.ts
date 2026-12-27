@@ -6,13 +6,14 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@goat2/contracts";
 import {
-  antigravityWindowLimitsModel,
   collectLimitAccounts,
   collectLimitPools,
   collectProviderUsageLimits,
   displayLimitWindows,
   hubRoutes,
   instanceHubs,
+  quotaWindowsForModel,
+  shownQuotaWindows,
   type LimitPoolWindow,
 } from "@goat2/shared/usageLimits";
 import { limitsNotice } from "@goat2/shared/usageLimits";
@@ -36,10 +37,11 @@ export function resolveThreadDetailsLimits(
   const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now, model);
   // Only this instance's data: the report keeps one instance per login, and any other entry may be
   // a different login or workspace, so fall back to the instance's own snapshot.
-  const own =
+  const reported =
     report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
     provider.usageLimits;
-  if (!own) return null;
+  if (!reported) return null;
+  const own = { ...reported, windows: shownQuotaWindows(provider.driver, reported.windows) };
   const hubs = instanceHubs(provider, sources);
   if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
@@ -62,9 +64,7 @@ function hubPool(
             ...account,
             usageLimits: {
               ...account.usageLimits,
-              windows: account.usageLimits.windows.filter((window) =>
-                antigravityWindowLimitsModel(window, model),
-              ),
+              windows: quotaWindowsForModel(account.driver, account.usageLimits.windows, model),
             },
           }
         : account,

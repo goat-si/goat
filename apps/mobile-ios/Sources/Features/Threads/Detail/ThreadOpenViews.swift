@@ -119,8 +119,10 @@ struct ThreadRequestCheckNotice: View {
 /// Follows the thread's socket and speaks changes of its connection while the screen is shown.
 struct ThreadOpenEffects: ViewModifier {
     @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
     let viewModel: ThreadDetailViewModel
     @State private var announcer = ThreadOpenAnnouncer()
+    @State private var isShown = false
 
     private struct Spoken: Equatable {
         let content: ThreadContentState
@@ -129,6 +131,15 @@ struct ThreadOpenEffects: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .onAppear {
+                isShown = true
+                viewModel.opening.slowRetry.setVisible(scenePhase != .background)
+            }
+            .onDisappear {
+                isShown = false
+                viewModel.opening.slowRetry.setVisible(false)
+            }
+            .onChange(of: scenePhase) { _, phase in viewModel.opening.slowRetry.setVisible(isShown && phase != .background) }
             .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange).receive(on: DispatchQueue.main)) { _ in
                 viewModel.syncSocketStatus()
             }

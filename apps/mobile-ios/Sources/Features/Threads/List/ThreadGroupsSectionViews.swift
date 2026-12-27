@@ -33,10 +33,9 @@ public struct ThreadGroupsSectionListView: View {
 
     public var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         VStack(alignment: .leading, spacing: 8) {
             // RN's label has no button; New group is in a thread's menu (Web `sectionMenu.ts`).
-            Text(isKo ? "스레드 그룹" : "Thread groups")
+            Text(GoatL10n.sourceText("Thread groups", locale: effectiveLocale))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityAddTraits(.isHeader)
@@ -62,12 +61,12 @@ public struct ThreadGroupsSectionListView: View {
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(palette.foregroundMuted.color)
                                 if section.workingCount > 0 {
-                                    Text(isKo ? "실행 중 \(section.workingCount)" : "\(section.workingCount) working")
+                                    Text(GoatL10n.sourceText("\(section.workingCount) working", locale: effectiveLocale))
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(palette.foregroundMuted.color)
                                 }
                                 if section.needsAttentionCount > 0 {
-                                    Text(isKo ? "확인 필요 \(section.needsAttentionCount)" : "\(section.needsAttentionCount) needs you")
+                                    Text(GoatL10n.sourceText("\(section.needsAttentionCount) needs you", locale: effectiveLocale))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(palette.warning.color)
                                 }
@@ -76,17 +75,17 @@ public struct ThreadGroupsSectionListView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityValue(isCollapsed ? (isKo ? "접힘" : "Collapsed") : (isKo ? "펼쳐짐" : "Expanded"))
+                        .accessibilityValue(isCollapsed ? GoatL10n.sourceText("Collapsed", locale: effectiveLocale) : GoatL10n.sourceText("Expanded", locale: effectiveLocale))
                         Menu {
-                            Button(isKo ? "보드 열기" : "Open board") { onOpenBoard(section.group) }
-                            Button(isKo ? "그룹 이름 변경" : "Rename group") {
+                            Button(GoatL10n.sourceText("Open board", locale: effectiveLocale)) { onOpenBoard(section.group) }
+                            Button(GoatL10n.sourceText("Rename group", locale: effectiveLocale)) {
                                 onRenameGroup(section.group)
                             }
-                            Button(isKo ? "위로 이동" : "Move up") { onMoveGroup(section.group, .up) }
+                            Button(GoatL10n.sourceText("Move up", locale: effectiveLocale)) { onMoveGroup(section.group, .up) }
                                 .disabled(ThreadGroupsStore.neighbour(of: section.group, .up, in: sections.map(\.group)) == nil)
-                            Button(isKo ? "아래로 이동" : "Move down") { onMoveGroup(section.group, .down) }
+                            Button(GoatL10n.sourceText("Move down", locale: effectiveLocale)) { onMoveGroup(section.group, .down) }
                                 .disabled(ThreadGroupsStore.neighbour(of: section.group, .down, in: sections.map(\.group)) == nil)
-                            Button(isKo ? "그룹 삭제" : "Delete group", role: .destructive) {
+                            Button(GoatL10n.sourceText("Delete group", locale: effectiveLocale), role: .destructive) {
                                 onDeleteGroup(section.group)
                             }
                         } label: {
@@ -96,14 +95,14 @@ public struct ThreadGroupsSectionListView: View {
                                 .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                                 .contentShape(Rectangle())
                         }
-                        .accessibilityLabel(isKo ? "그룹 옵션" : "Group options")
+                        .accessibilityLabel(GoatL10n.sourceText("Group options", locale: effectiveLocale))
                     }
                     .padding(.leading, 16)
                     .padding(.trailing, 4)
 
                     if !isCollapsed {
                         if section.threads.isEmpty {
-                            Text(isKo ? "이 그룹에 표시할 스레드가 없습니다." : "No threads in this group yet.")
+                            Text(GoatL10n.sourceText("No threads in this group yet.", locale: effectiveLocale))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.horizontal, 28)
@@ -114,17 +113,17 @@ public struct ThreadGroupsSectionListView: View {
                                     onSelectThread(thread)
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Text(thread.title)
+                                        Text(GoatThreadTitle.display(thread.title))
                                             .font(.subheadline)
                                             .foregroundStyle(palette.foreground.color)
                                             .lineLimit(1)
                                         Spacer()
                                         if thread.status == .approval || thread.status == .input || thread.status == .request {
-                                            Text(isKo ? "확인 필요" : "Needs you")
+                                            Text(GoatL10n.sourceText("Needs you", locale: effectiveLocale))
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(palette.warning.color)
                                         } else if thread.status == .working || thread.runState == .running {
-                                            Text(isKo ? "실행 중" : "Working")
+                                            Text(GoatL10n.sourceText("Working", locale: effectiveLocale))
                                                 .font(.caption2)
                                                 .foregroundStyle(palette.foregroundMuted.color)
                                         }

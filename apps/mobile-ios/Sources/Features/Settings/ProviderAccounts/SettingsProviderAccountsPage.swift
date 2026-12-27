@@ -86,11 +86,7 @@ struct SettingsProviderAccountsPage: View {
                 if let error = model.errorMessage {
                     Section {
                         SettingsProviderErrorLine(text: error)
-                        if GoatL10n.isKoreanLocale(effectiveLocale) {
-                            Button("다시 시도") { retryGeneration += 1; Task { await model.load() } }
-                        } else {
-                            Button("Try again") { retryGeneration += 1; Task { await model.load() } }
-                        }
+                        Button(GoatL10n.sourceText("Try again", locale: effectiveLocale)) { retryGeneration += 1; Task { await model.load() } }
                     }
                 }
                 ForEach(model.orderedIDs.compactMap { id in model.environments.first { $0.id == id } }) { environment in
@@ -171,6 +167,7 @@ struct SettingsProviderAccountsPage: View {
         }
     }
     @ViewBuilder private func environmentContent(_ environment: SettingsProviderEnvironment) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let applies = model.requested == environment.id
         let candidates = environment.providers.map { provider in
             SettingsProviderSelectionCandidate(instanceID: provider.instanceID, driver: provider.driver,
@@ -182,7 +179,7 @@ struct SettingsProviderAccountsPage: View {
         let selected = selection.accounts.compactMap { candidate in environment.providers.first { $0.instanceID == candidate.instanceID } }
         if applies {
             let highlighted = environment.providers.first { $0.instanceID == selection.highlighted?.instanceID }
-            Text(SettingsProviderAccountsSelection.prompt(foundLabel: highlighted.map { SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID, displayName: $0.displayName, modelRoute: $0.modelRoute) }, requestedLabel: SettingsProviderAccountsSelection.label(driver: driver, instanceID: instanceID)))
+            Text(SettingsProviderAccountsSelection.prompt(foundLabel: highlighted.map { SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID, displayName: $0.displayName, modelRoute: $0.modelRoute) }, requestedLabel: SettingsProviderAccountsSelection.label(driver: driver, instanceID: instanceID), locale: effectiveLocale))
                 .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
         }
         ForEach(selected) { provider in
@@ -216,7 +213,7 @@ struct SettingsProviderAccountsPage: View {
             .buttonStyle(.settingsRowAction)
             .id(ProviderCreatedAccount(environmentID: environment.id, instanceID: provider.instanceID))
             .listRowBackground(selection.highlighted?.instanceID == provider.instanceID ? palette.rowSelected.color : palette.groupedCard.color)
-            .accessibilityValue(selection.highlighted?.instanceID == provider.instanceID ? "Requested provider setup" : "")
+            .accessibilityValue(selection.highlighted?.instanceID == provider.instanceID ? GoatL10n.sourceText("Requested provider setup", locale: effectiveLocale) : "")
             .accessibilityAddTraits(selection.highlighted?.instanceID == provider.instanceID ? .isSelected : [])
         }
         if environment.canManageProviders && environment.canMutateProviderInstance {
@@ -230,7 +227,7 @@ struct SettingsProviderAccountsPage: View {
             Text(SettingsL10n.pair(
                 en: "Other providers can be configured in web or desktop Settings.",
                 ko: "다른 공급자는 웹 또는 데스크톱 설정에서 구성할 수 있습니다.",
-                locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                locale: effectiveLocale
             )).foregroundStyle(palette.foregroundMuted.color)
         }
     }

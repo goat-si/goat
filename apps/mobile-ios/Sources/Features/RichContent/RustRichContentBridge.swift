@@ -375,7 +375,7 @@ public enum RustRichContentBridge {
                 decodedPoints = []
             }
             return GoatChartSeries(
-                id: "series-\(idx)", name: entry.name, values: entry.values, points: decodedPoints, hexColor: entry.color,
+                id: "series-\(idx)", name: GoatChartFallbackName.shown(entry.name, rawJSON: rawJSON), values: entry.values, points: decodedPoints, hexColor: entry.color,
                 colorIndex: entry.colorIndex, valuePrefix: entry.valuePrefix, valueSuffix: entry.valueSuffix
             )
         }
@@ -385,7 +385,8 @@ public enum RustRichContentBridge {
         let spec = GoatChartSpec(
             kind: kind, title: result.spec.title, subtitle: result.spec.subtitle, footer: result.spec.footer,
             unit: result.spec.unit, format: formatHint, xLabel: result.spec.xLabel, yLabel: result.spec.yLabel,
-            showValues: result.spec.showValues, showLegend: result.spec.showLegend, labels: result.spec.labels, series: series
+            showValues: result.spec.showValues, showLegend: result.spec.showLegend,
+            labels: result.spec.labels.map { $0 == "Other" ? GoatChartFallbackName.shown($0, rawJSON: rawJSON) : $0 }, series: series
         )
         return .success(spec, repaired: result.repaired)
     }

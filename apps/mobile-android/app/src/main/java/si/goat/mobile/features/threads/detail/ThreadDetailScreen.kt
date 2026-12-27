@@ -2,11 +2,9 @@ package si.goat.mobile.features.threads.detail
 
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.snapshotFlow
-import si.goat.mobile.features.liveview.overlay.Wave11FAutomationStripSlot
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardSheetHost
 import si.goat.mobile.features.liveview.overlay.Wave11FFeedOverlays
 import si.goat.mobile.features.liveview.overlay.Wave11FPreviewDockStrip
-import si.goat.mobile.features.liveview.overlay.visiblePreviewChips
 import si.goat.mobile.features.liveview.overlay.rememberWave11FThreadSurfaces
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -42,6 +40,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import si.goat.mobile.features.quotes.LocalQuoteHighlight
+import si.goat.mobile.features.quotes.QuoteOriginalSheet
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.R
@@ -217,9 +217,10 @@ fun ThreadDetailScreen(
     }
     val canSteerNowFlow = remember(viewModel) { viewModel.uiState.map { it.isStreaming && it.canSteerActiveTurn }.distinctUntilChanged() }
     val canSteerNow by canSteerNowFlow.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.let { it.isStreaming && it.canSteerActiveTurn })
+    val quoteOriginals = rememberThreadQuoteOriginals(coreClient, threadKey, feedController, listState)
     val feedActions = remember(
         canSteerNow, feedController, viewModel, controlCoordinator, branchDispatcher, clipboard, resolvedOnOpenThread, wave11f, coreClient,
-        environmentId, rawId, navigator, workspaceRoot, actionSlice, pendingMessages,
+        environmentId, rawId, navigator, workspaceRoot, actionSlice, pendingMessages, quoteOriginals,
     ) {
         ThreadFeedActions(
             onToggleRunFold = feedController::toggleRunFold,
@@ -283,11 +284,11 @@ fun ThreadDetailScreen(
             currentEnvironmentId = environmentId,
             currentMachine = decodeRemoteMachineThreadId(rawId)?.nodeId,
             onRetryFileChangeDiff = feedController::retryFileChangeDiff,
-            onQuoteReply = { quoted ->
-                viewModel.updateDraftText(
-                    ThreadMessageActionsResolver.mergeQuotedIntoDraft(viewModel.uiState.value.draftText, quoted),
-                )
+            onQuoteReply = { item, words, selected ->
+                quoteOfMessage(item, words, resources.getString(R.string.quote_author_you), resources.getString(R.string.quote_author_assistant), selected)
+                    ?.let(viewModel::setQuote)
             },
+            onOpenQuote = quoteOriginals::open,
             onPreCompactFork = if (branchDispatcher.isAvailable) branchDispatcher::preCompactFork else null,
             branchOptions = { runId -> ThreadLogFactsStore.branchesFor(rawId).optionsFor(runId) { resources.getString(R.string.b22t_version, it) } },
             pendingMessages = pendingMessages,
@@ -300,6 +301,7 @@ fun ThreadDetailScreen(
     ThreadStatusSheetSlot(viewModel, coreClient, threadKey, branchDispatcher)
     val branchControls = rememberThreadBranchControls(session, draftStore, resolvedOnOpenThread)
     ThreadBranchEditSheet(branchControls)
+    QuoteOriginalSheet(quoteOriginals)
 
     Column(
         modifier = modifier
@@ -323,11 +325,11 @@ fun ThreadDetailScreen(
                 onOpenComputerUseHistory = onOpenComputerUseHistory,
             )
         }
-        Wave11FAutomationStripSlot(wave11f)
 
         val findReportProvider = remember(viewModel) { { viewModel.uiState.value.let { aiReportProvider(it.availableModels, it.composerSelection) } } }
         CompositionLocalProvider(
             LocalThreadBranchControls provides branchControls, LocalLiveViewThread provides liveViewThread, LocalAiReportProvider provides findReportProvider,
+            LocalQuoteHighlight provides quoteOriginals.highlight,
         ) {
             ThreadFeedPane(
                 coreClient = coreClient,
@@ -467,14 +469,13 @@ private fun ThreadFeedPane(
         PreparationActions(state, enabled = online && feed.canOperateThread, onRetry = feedController.extras::retryPreparation)
     }
     ProvideRichContent(richScope) {
-        val chips = visiblePreviewChips(wave11f)
         Column(modifier = modifier) {
             CompositionLocalProvider(LocalPreparationActions provides preparationActions) {
                 ThreadWorktreeSetupSlot(feed = feed, controller = feedController, canWork = online && feed.canOperateThread, onOpenThread = feedActions.onOpenThread)
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 ThreadFeedList(
-                    // The browser chips sit below the feed. The round button floats only while the end is out of sight.
+                    // Nothing floats over the feed but the round button, and only while the end is out of sight.
                     hasFloatingChips = false,
                     hidesRows = feed.hidesRows,
                     olderHistory = feed.olderHistory,
@@ -511,7 +512,7 @@ private fun ThreadFeedPane(
                 // Find also reads the messages a closed fold hides, and opens the fold to show one.
                 val messages = remember(feed.rows, extras.messages) { findableMessages(feed.rows, extras.messages) }
                 Wave11FFeedOverlays(
-                    wave11f, messages, listState, chips,
+                    wave11f, messages, listState,
                     hasOlderHistory = feed.hasMoreHistory, isLoadingOlder = feed.olderHistory == ThreadOlderHistory.LOADING, onLoadOlder = feedController::loadOlderHistory,
                 ) { id ->
                     val index = feedListIndexOf(feed.rows) { it is ThreadFeedRow.Message && it.message.item.id == id }
@@ -522,7 +523,6 @@ private fun ThreadFeedPane(
 
             Wave11FPreviewDockStrip(
                 surfaces = wave11f,
-                chips = chips,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

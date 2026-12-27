@@ -172,7 +172,7 @@ public struct AddProjectRepositoryRef: Sendable, Equatable {
 /// The computer refuses `clone_project` from a phone (phone_policy.rs, CloneProject), so a clone row says where it works.
 private func cloneRowTitle(_ title: String, desktopOnly: Bool) -> String {
     guard desktopOnly else { return title }
-    return title + (GoatL10n.isKoreanLocale(GoatL10n.activeLocale) ? " (데스크톱 전용)" : " (desktop only)")
+    return GoatL10n.sourceText("\(title) (desktop only)", ko: "\(title) (데스크톱 전용)")
 }
 
 // RN: apps/mobile/src/features/projects/AddProjectScreen.tsx:285-418
@@ -214,12 +214,12 @@ public func addProjectSourceRows(for env: AddProjectEnvironment) -> [AddProjectS
         } else if !provider.isReady {
             subtitle = provider.readinessHint ?? ""
         } else {
-            subtitle = "Clone \(provider.label) \(provider.hint)"
+            subtitle = GoatL10n.sourceText("Clone \(provider.label) \(provider.hint)")
         }
         rows.append(
             AddProjectSourceRow(
                 kind: .provider(provider.id),
-                title: cloneRowTitle("\(provider.label) repository", desktopOnly: env.isPenSocket),
+                title: cloneRowTitle(GoatL10n.sourceText("\(provider.label) repository"), desktopOnly: env.isPenSocket),
                 subtitle: subtitle,
                 isEnabled: ready
             )

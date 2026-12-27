@@ -111,7 +111,12 @@ public struct ConnectionDiagnosis: Equatable, Sendable {
     /// A LAN address that does not answer can be iOS refusing Local Network access.
     public let suggestsLocalNetworkSettings: Bool
 
-    private enum Cause: String {
+    private let cause: Cause
+    private let host: String
+    private let hasAddress: Bool
+    private let usesRelay: Bool
+
+    private enum Cause: String, Sendable {
         case offline = "phone_offline", refused = "not_accepted", relayAuth = "relay_auth", hostOffline = "host_offline"
         case timeout, busy, unknown
     }
@@ -156,7 +161,8 @@ public struct ConnectionDiagnosis: Equatable, Sendable {
         return ConnectionDiagnosis(
             headline: headline(cause, host: host), hops: hops,
             steps: steps(cause, host: host, hasAddress: address != nil, usesRelay: usesRelay), facts: facts,
-            suggestsLocalNetworkSettings: failed == .host && !usesRelay && (cause == .timeout || cause == .unknown)
+            suggestsLocalNetworkSettings: failed == .host && !usesRelay && (cause == .timeout || cause == .unknown),
+            cause: cause, host: host, hasAddress: address != nil, usesRelay: usesRelay
         )
     }
 
@@ -173,48 +179,94 @@ public struct ConnectionDiagnosis: Equatable, Sendable {
         }
     }
 
-    private static func label(_ part: Part, host: String) -> String {
+    private static func text(_ value: GoatL10nSourceText, locale: Locale?) -> String {
+        locale.map { GoatL10n.sourceText(value, locale: $0) } ?? value.text
+    }
+
+    private static func label(_ part: Part, host: String, locale: Locale? = nil) -> String {
         switch part {
-        case .phone: "This phone"
-        case .relay: "Relay"
-        case .host: "GOAT on \(host)"
+        case .phone: text("This phone", locale: locale)
+        case .relay: text("Relay", locale: locale)
+        case .host: text("GOAT on \(host)", locale: locale)
         }
     }
 
-    private static func headline(_ cause: Cause, host: String) -> String {
+    private static func headline(_ cause: Cause, host: String, locale: Locale? = nil) -> String {
         switch cause {
-        case .offline: "This phone is offline"
-        case .refused: "GOAT on \(host) did not accept this phone"
-        case .relayAuth: "The relay did not accept this connection"
-        case .hostOffline: "\(host) is not connected to the relay"
-        case .timeout: "\(host) did not answer in time"
-        case .busy: "The relay has too many connections"
-        case .unknown: "GOAT on \(host) did not answer"
+        case .offline: text("This phone is offline", locale: locale)
+        case .refused: text("GOAT on \(host) did not accept this phone", locale: locale)
+        case .relayAuth: text("The relay did not accept this connection", locale: locale)
+        case .hostOffline: text("\(host) is not connected to the relay", locale: locale)
+        case .timeout: text("\(host) did not answer in time", locale: locale)
+        case .busy: text("The relay has too many connections", locale: locale)
+        case .unknown: text("GOAT on \(host) did not answer", locale: locale)
         }
     }
 
-    private static func steps(_ cause: Cause, host: String, hasAddress: Bool, usesRelay: Bool) -> [String] {
+    private static func steps(_ cause: Cause, host: String, hasAddress: Bool, usesRelay: Bool, locale: Locale? = nil) -> [String] {
         switch cause {
         case .offline:
-            return ["Connect this phone to Wi\u{2011}Fi or cellular. GOAT reconnects on its own."]
+            return [text("Connect this phone to Wi\u{2011}Fi or cellular. GOAT reconnects on its own.", locale: locale)]
         case .refused:
             return [
-                "On \(host), open Settings > Connections and show a new pairing code.",
-                "Remove \(host) from this phone, then pair it again.",
+                text("On \(host), open Settings > Connections and show a new pairing code.", locale: locale),
+                text("Remove \(host) from this phone, then pair it again.", locale: locale),
             ]
         case .relayAuth:
-            return ["Reconnect. If it keeps failing, pair this phone with \(host) again."]
+            return [text("Reconnect. If it keeps failing, pair this phone with \(host) again.", locale: locale)]
         case .busy:
-            return ["Wait a minute. GOAT retries on its own.", "Close GOAT on devices you are not using."]
+            return [text("Wait a minute. GOAT retries on its own.", locale: locale), text("Close GOAT on devices you are not using.", locale: locale)]
         case .hostOffline:
-            return ["Make sure \(host) is awake, online and running GOAT.", "Reconnect."]
+            return [text("Make sure \(host) is awake, online and running GOAT.", locale: locale), text("Reconnect.", locale: locale)]
         case .timeout, .unknown:
-            var steps = ["Make sure \(host) is awake and running GOAT."]
-            if hasAddress { steps.append("Check that the address is current and that this phone is on the same network or tailnet.") }
-            if !usesRelay { steps.append("Allow Local Network access for GOAT in iOS Settings.") }
-            steps.append("Reconnect. If it keeps failing, copy the diagnostics.")
+            var steps = [text("Make sure \(host) is awake and running GOAT.", locale: locale)]
+            if hasAddress { steps.append(text("Check that the address is current and that this phone is on the same network or tailnet.", locale: locale)) }
+            if !usesRelay { steps.append(text("Allow Local Network access for GOAT in iOS Settings.", locale: locale)) }
+            steps.append(text("Reconnect. If it keeps failing, copy the diagnostics.", locale: locale))
             return steps
         }
+    }
+
+    struct Display {
+        let headline: String
+        let hops: [Hop]
+        let steps: [String]
+        let facts: [Fact]
+    }
+
+    func localized(locale: Locale) -> Display {
+        let translatedHops = hops.map { Hop(id: $0.id, label: Self.label($0.id, host: host, locale: locale), result: $0.result) }
+        let translatedFacts = facts.map { fact in
+            let label: String = switch fact.label {
+            case "Cause": Self.text("Cause", locale: locale)
+            case "Close code": Self.text("Close code", locale: locale)
+            case "Refusal": Self.text("Refusal", locale: locale)
+            case "Attempts": Self.text("Attempts", locale: locale)
+            case "Route": Self.text("Route", locale: locale)
+            case "Address": Self.text("Address", locale: locale)
+            case "App version": Self.text("App version", locale: locale)
+            case "Error": Self.text("Error", locale: locale)
+            case "Trace ID": Self.text("Trace ID", locale: locale)
+            default: fact.label
+            }
+            let value: String
+            if fact.label == "Route" {
+                switch fact.value {
+                case "Relay": value = Self.text("Relay", locale: locale)
+                case "Direct, then relay": value = Self.text("Direct, then relay", locale: locale)
+                case "Direct": value = Self.text("Direct", locale: locale)
+                default: value = fact.value
+                }
+            } else {
+                value = fact.value
+            }
+            return Fact(label: label, value: value)
+        }
+        return Display(
+            headline: Self.headline(cause, host: host, locale: locale), hops: translatedHops,
+            steps: Self.steps(cause, host: host, hasAddress: hasAddress, usesRelay: usesRelay, locale: locale),
+            facts: translatedFacts
+        )
     }
 
     /// One plain-text block for a bug report (connectionDiagnosisText).

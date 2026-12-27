@@ -38,19 +38,39 @@ use goat2_host_peer::pen_retry::{RETRY, RaftReconnectBackoff, Reopens, next_rest
 /// and sent nothing): past it the run ends and every stream closes, so a member removed meanwhile keeps no access.
 pub(crate) const SNAPSHOT_STALE_LIMIT: Duration = Duration::from_secs(15);
 
-/// Where this machine's phones send push requests: the relay from `push-relay.json` and the account of this node's
-/// entitlement. None until both exist.
-pub fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
-    let cfg = goat2_host_core::push::config::PushRelayConfig::load(data_dir)?;
-    let credentials = goat2_host_core::push::credentials::load(
-        &pen_node(data_dir).dir,
-        cfg.account_override.as_deref(),
+use goat2_host_core::push::{config as push_cfg, credentials as push_creds};
+use goat2_host_ports::push::doorbell::{CredentialSource, Relay as PushRelay};
+
+fn push_ctx(data_dir: &Path) -> push_cfg::PenPushContext {
+    let n = pen_node(data_dir);
+    let relays = goat2_host_mesh::phones::allowed_relays(n.channel);
+    push_cfg::PenPushContext::new(
+        data_dir,
+        n.dir,
+        relays,
+        n.channel == goat2_mesh::pen::PenChannel::Dev,
     )
-    .ok()?;
-    Some(goat2_contracts::PhonePushTarget {
-        base_url: cfg.base_url,
-        account_id: credentials.account_id,
+}
+
+struct GuardedPenCreds(push_cfg::GuardedPenCredentials);
+impl CredentialSource for GuardedPenCreds {
+    fn load(&self) -> Result<push_creds::PushCredentials, push_creds::CredError> {
+        self.0.load()
+    }
+}
+
+/// Doorbell push relay route for `server.rs` (default relay enabled only for real hosts).
+pub fn push_relay_for_server(data_dir: &Path, allow_default: bool) -> Option<PushRelay> {
+    let (cfg, creds) = push_ctx(data_dir).relay_and_creds(allow_default)?;
+    Some(PushRelay {
+        cfg,
+        creds: Arc::new(GuardedPenCreds(creds)),
     })
+}
+
+/// Where this machine's phones send push requests: resolved relay and this node's entitlement account.
+pub fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> {
+    push_ctx(data_dir).push_target()
 }
 
 /// The Pen service name for the replicated Raft control plane (`goat2-raft`).
@@ -418,6 +438,9 @@ async fn session(
     mesh: &MeshParts,
     pen_seen: Option<&Arc<tokio::sync::Notify>>,
 ) -> Result<String, String> {
+    if host.this_machine().is_none() {
+        return Err("this machine's identity is not known yet".into());
+    }
     let mut first_watch = watch_snapshots(node).await.map_err(|e| e.to_string())?;
     let first = first_watch
         .snapshots

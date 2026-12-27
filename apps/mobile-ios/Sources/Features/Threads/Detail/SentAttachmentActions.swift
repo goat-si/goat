@@ -99,6 +99,7 @@ struct OfflineAttachmentLoader: SentAttachmentLoading {
 }
 
 struct SentAttachmentActions<Label: View>: View {
+    @Environment(\.locale) private var locale
     let thread: GoatThreadRef
     let item: ThreadMessageAttachment
     let loader: any SentAttachmentLoading
@@ -172,12 +173,12 @@ struct SentAttachmentActions<Label: View>: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel((playable ? "Play " : "Open ") + item.name)
+                .accessibilityLabel(playable ? GoatL10n.sourceText("Play \(item.name)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Open \(item.name)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
         }
         .overlay {
             if operation != nil && isAudio {
-                ProgressView("Opening attachment")
+                ProgressView(GoatL10n.sourceText("Opening attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
         }
         .overlay(alignment: .trailing) {
@@ -187,7 +188,7 @@ struct SentAttachmentActions<Label: View>: View {
         }
         .contextMenu {
             if isVideo {
-                Button("Open fullscreen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                Button(GoatL10n.sourceText("Open fullscreen", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), systemImage: "arrow.up.left.and.arrow.down.right") {
                     if playingFile != nil {
                         player?.pause()
                         isFullscreenPresented = true
@@ -196,7 +197,7 @@ struct SentAttachmentActions<Label: View>: View {
                     }
                 }
             }
-            Button("Share", systemImage: "square.and.arrow.up") { operation = .share }
+            Button(GoatL10n.sourceText("Share", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), systemImage: "square.and.arrow.up") { operation = .share }
         }
         .disabled(operation != nil)
         .task(id: operation) {
@@ -274,9 +275,9 @@ struct SentAttachmentActions<Label: View>: View {
             index: 0,
             loader: viewerLoader
         )
-        .alert("Could not open attachment", isPresented: $failed) {
-            Button("OK", role: .cancel) {}
-        } message: { Text("The attachment could not be opened.") }
+        .alert(GoatL10n.sourceText("Could not open attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), isPresented: $failed) {
+            Button(GoatL10n.sourceText("OK", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) {}
+        } message: { Text(GoatL10n.sourceText("The attachment could not be opened.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) }
         .sheet(item: $shareFile) { file in
             #if canImport(UIKit)
             SentShareSheet(file: file)
@@ -300,10 +301,11 @@ struct SentAttachmentActions<Label: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Open \(item.name) fullscreen")
+        .accessibilityLabel(GoatL10n.sourceText("Open \(item.name) fullscreen", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
     }
 
     private struct SentVideoPosterCard: View {
+        @Environment(\.locale) private var locale
         @Environment(\.goatPalette) private var palette
         let name: String
         let sizeLabel: String
@@ -330,7 +332,7 @@ struct SentAttachmentActions<Label: View>: View {
                         if isLoading {
                             ProgressView()
                                 .tint(.white)
-                                .accessibilityLabel("Opening video")
+                                .accessibilityLabel(GoatL10n.sourceText("Opening video", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         } else {
                             ZStack {
                                 Circle()
@@ -347,7 +349,7 @@ struct SentAttachmentActions<Label: View>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Play \(name)")
+                .accessibilityLabel(GoatL10n.sourceText("Play \(name)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
             .frame(maxWidth: min(300, ThreadMarkdownVideoLayout.resolveInlineMaxWidth(aspectRatio: aspectRatio)))
             .aspectRatio(aspectRatio, contentMode: .fit)
@@ -362,7 +364,7 @@ struct SentAttachmentActions<Label: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open \(name) fullscreen")
+                .accessibilityLabel(GoatL10n.sourceText("Open \(name) fullscreen", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             }
             .overlay(alignment: .bottomTrailing) {
                 HStack(spacing: 4) {

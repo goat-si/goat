@@ -50,6 +50,10 @@ public final class SettingsLicensesViewModel {
     public func openProjectSource(_ url: URL) { onOpenURL(url) }
 
     public func notice(for entryKey: String) -> OpenSourceLicenseNotice {
+        notice(for: entryKey, locale: nil)
+    }
+
+    func notice(for entryKey: String, locale: Locale?) -> OpenSourceLicenseNotice {
         guard let entry = manifest.flatMap({ OpenSourceLicenseManifest.find($0.entries, key: entryKey) }) else {
             return OpenSourceLicenseNotice(
                 isUnavailable: true, title: "", subtitle: "", noticeText: "", projectSource: nil,
@@ -57,7 +61,9 @@ public final class SettingsLicensesViewModel {
                 projectSourceLabel: "Project source", projectSourceHint: "Opens the project website"
             )
         }
-        let parts = [entry.version, entry.license, OpenSourceLicenseManifest.formatBundles(entry.bundles)]
+        let bundles = locale.map { OpenSourceLicenseManifest.formatBundles(entry.bundles, locale: $0) }
+            ?? OpenSourceLicenseManifest.formatBundles(entry.bundles)
+        let parts = [entry.version, entry.license, bundles]
             .compactMap { value -> String? in
                 guard let value, !value.isEmpty else { return nil }
                 return value

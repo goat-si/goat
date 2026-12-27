@@ -134,7 +134,7 @@ it("keeps the composer in place, focused and holding the draft while the bot's h
 });
 
 
-it.each([1200, 742])("draws the loading chat where the loaded one stands, answers as lines and only the person in a bubble (%i px)", async (width) => {
+it.each([1200, 742])("draws the loading chat where the loaded one stands (%i px)", async (width) => {
   await page.viewport(1400, 760);
   act(() => setWebLocaleForTest("en"));
   const card = makeBotCard(THREAD);

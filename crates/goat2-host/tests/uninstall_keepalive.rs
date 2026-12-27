@@ -181,19 +181,20 @@ impl Drop for Machine {
 fn finalize(m: &Machine, wipe: Value) -> Value {
     let plan = m.home().join("plan.json");
     let receipt = m.home().join("receipt.json");
-    std::fs::write(
-        &plan,
-        json!({
-            "deviceId": "scratch", "dataDir": m.data(), "home": m.home(), "uninstall": true,
-            "wipe": wipe, "notBeforeMs": 0, "receiptPath": receipt,
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let text = json!({
+        "deviceId": "scratch", "dataDir": m.data(), "home": m.home(), "uninstall": true,
+        "wipe": wipe, "notBeforeMs": 0, "receiptPath": receipt,
+    })
+    .to_string();
+    std::fs::write(&plan, &text).unwrap();
     let out = m
         .command(&m.bin().join("goat2-host"))
         .args(["decommission-finalize", "--plan"])
         .arg(&plan)
+        .arg("--sha256")
+        .arg(goat2_host_service::decommission::plan_digest(
+            text.as_bytes(),
+        ))
         .output()
         .unwrap();
     let receipt = std::fs::read(&receipt).unwrap_or_else(|_| {

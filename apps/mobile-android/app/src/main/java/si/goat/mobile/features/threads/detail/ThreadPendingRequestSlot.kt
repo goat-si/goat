@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,169 +73,173 @@ internal fun ThreadPendingRequestSlot(
     val bothPresent = presentCount > 1
     val maxSlotHeight = pendingRequestSlotMaxHeightDp(screenHeightDp, bothPresent).dp
     val maxQuestionHeight = maxSlotHeight
-    Column(
-        modifier = Modifier
-            .goatChatColumn()
-            .heightIn(max = maxSlotHeight)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = if (bothPresent) 8.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (bothPresent) 8.dp else 12.dp),
-    ) {
-        if (isChecking) Text(stringResource(R.string.b24o_request_checking), style = PendingNoteStyle, color = colors.foregroundMuted)
-        if (approval != null && feed.approvalPresentation != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ThreadPendingRequestPager(
-                    index = feed.approvalIndex,
-                    count = feed.approvalCount,
-                    label = stringResource(R.string.b33_pending_approvals),
-                    onPrev = { controller.selectApproval(-1) },
-                    onNext = { controller.selectApproval(1) },
+    Column(Modifier.goatChatColumn()) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = maxSlotHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = if (bothPresent) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (bothPresent) 8.dp else 12.dp),
+        ) {
+            if (isChecking) Text(stringResource(R.string.b24o_request_checking), style = PendingNoteStyle, color = colors.foregroundMuted)
+            if (approval != null && feed.approvalPresentation != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ThreadPendingRequestPager(
+                        index = feed.approvalIndex,
+                        count = feed.approvalCount,
+                        label = stringResource(R.string.b33_pending_approvals),
+                        onPrev = { controller.selectApproval(-1) },
+                        onNext = { controller.selectApproval(1) },
+                    )
+                    ThreadPendingApprovalCard(
+                        approval = approval,
+                        presentation = feed.approvalPresentation,
+                        canOperateThread = feed.canOperateThread,
+                        responding = feed.respondingRequestId == approval.requestId,
+                        isChecking = isChecking,
+                        closed = feed.approvalClosed,
+                        compact = bothPresent,
+                        onRespond = { decision -> controller.respondToApproval(approval.requestId, decision) },
+                    )
+                }
+            }
+            if (question != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThreadPendingRequestPager(
+                        index = feed.questionIndex,
+                        count = feed.questionCount,
+                        label = stringResource(R.string.b33_pending_questions),
+                        onPrev = { controller.selectQuestion(-1) },
+                        onNext = { controller.selectQuestion(1) },
+                    )
+                    ThreadPendingQuestionCard(
+                        request = question,
+                        drafts = ThreadQuestionDraftView(
+                            selectedValues = { questionId -> controller.selectedValues(question.requestId, questionId) },
+                            customAnswer = { questionId -> controller.customAnswer(question.requestId, questionId, question.questions.firstOrNull { it.id == questionId }?.initialAnswer) },
+                        ),
+                        canSubmit = feed.questionAnswers != null,
+                        canOperateThread = feed.canOperateThread,
+                        responding = isChecking || feed.respondingRequestId == question.requestId,
+                        collapsed = feed.questionCollapsed,
+                        maxHeight = maxQuestionHeight,
+                        onToggleCollapsed = controller::toggleQuestionCollapsed,
+                        onSelectOption = { q, value -> controller.selectUserInputOption(question.requestId, q, value) },
+                        onChangeCustomAnswer = { questionId, text ->
+                            controller.changeUserInputCustomAnswer(question.requestId, questionId, text)
+                        },
+                        onSubmit = controller::submitUserInput,
+                        onDismiss = controller::dismissUserInput,
+                        onStop = onStop,
+                        attachmentControl = { questionId, enabled, content ->
+                            QuestionAttachments(
+                                askId = question.requestId,
+                                questionId = questionId,
+                                allowCustomAnswer = true,
+                                environmentId = environmentId,
+                                attachments = controller.questionAttachments(question.requestId, questionId),
+                                otherQuestionsAttachmentCount = controller.otherQuestionAttachmentCount(question.requestId, questionId),
+                                disabled = !enabled || !feed.canOperateThread,
+                                hostCalls = hostCalls,
+                                onAttachmentsAdded = { controller.addQuestionAttachments(question.requestId, questionId, it) },
+                                onRemoveAttachment = { controller.removeQuestionAttachment(question.requestId, questionId, it) },
+                                customAnswerContent = { content() },
+                            )
+                        },
+                    )
+                }
+            }
+            if (childRequests.isNotEmpty()) {
+                val navigator = LocalGoatNavigator.current
+                ThreadChildApprovals(
+                    requests = childRequests,
+                    onRespond = controller.childApprovals::respond,
+                    onOpenWorker = remember(navigator, environmentId) { threadLinkOpener(navigator, environmentId) },
                 )
-                ThreadPendingApprovalCard(
-                    approval = approval,
-                    presentation = feed.approvalPresentation,
+            }
+            if (secret != null) {
+                val connections = rememberSecretCardConnections(secret, hostCalls as? GoatCoreClient)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ThreadPendingRequestPager(
+                        index = feed.secretIndex,
+                        count = feed.secretCount,
+                        label = stringResource(R.string.b33_pending_secrets),
+                        onPrev = { controller.selectSecret(-1) },
+                        onNext = { controller.selectSecret(1) },
+                    )
+                    val summary = secret.inboxItem?.takeUnless { secret.isNamed }
+                    if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadSecretRequestCard(
+                        request = secret,
+                        canOperateThread = feed.canOperateThread,
+                        responding = feed.respondingRequestId == secret.requestId,
+                        onSubmit = { reply, path ->
+                            val calls = connections.calls
+                            controller.submitSecret(secret.requestId, reply, if (calls != null && path != null) ({ calls.answer(path, secret.requestId, reply) }) else null)
+                        },
+                        onDecline = { controller.declineSecret(secret.requestId) },
+                        onMarkOpened = { controller.markSecretOpened(secret.requestId) },
+                        connections = connections,
+                        gone = heldSecret.gone,
+                    )
+                }
+            }
+            if (handoff != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ThreadPendingRequestPager(
+                        index = feed.handoffIndex,
+                        count = feed.handoffCount,
+                        label = stringResource(R.string.b33_pending_handoffs),
+                        onPrev = { controller.selectHandoff(-1) },
+                        onNext = { controller.selectHandoff(1) },
+                    )
+                    val summary = handoff.inboxItem?.takeUnless { handoff.isNamed }
+                    if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadHumanHandoffCard(
+                        request = handoff,
+                        canOperateThread = feed.canOperateThread,
+                        isOffline = feed.isOffline,
+                        responding = feed.respondingRequestId == handoff.requestId,
+                        onReview = { controller.reviewHandoff(handoff.requestId) },
+                        onComplete = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.COMPLETED) },
+                        onDecline = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.DECLINED) },
+                        onCancel = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.CANCELLED) },
+                        onAllowAlways = if (handoff.isAppRequest) {
+                            { controller.respondHandoff(handoff.requestId, InboxHandoffAction.ALLOW_ALWAYS) }
+                        } else null,
+                    )
+                }
+            }
+            if (pendingResend != null) {
+                val resendInFlight = when (feed.respondingRequestId) {
+                    "${pendingResend.requestId}:resend" -> ThreadResendInFlightAction.RESEND
+                    "${pendingResend.requestId}:dropped" -> ThreadResendInFlightAction.DROP
+                    else -> null
+                }
+                ThreadUnconfirmedResendBanner(
+                    request = pendingResend,
                     canOperateThread = feed.canOperateThread,
-                    responding = feed.respondingRequestId == approval.requestId,
-                    isChecking = isChecking,
-                    closed = feed.approvalClosed,
-                    compact = bothPresent,
-                    onRespond = { decision -> controller.respondToApproval(approval.requestId, decision) },
+                    responding = isChecking || resendInFlight != null || feed.respondingRequestId == pendingResend.requestId,
+                    inFlightAction = resendInFlight,
+                    onResend = { controller.respondToResend(pendingResend.requestId, resend = true, onResolved = onResendResolved) },
+                    onDrop = { controller.respondToResend(pendingResend.requestId, resend = false, onResolved = onResendResolved) },
                 )
             }
-        }
-        if (question != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ThreadPendingRequestPager(
-                    index = feed.questionIndex,
-                    count = feed.questionCount,
-                    label = stringResource(R.string.b33_pending_questions),
-                    onPrev = { controller.selectQuestion(-1) },
-                    onNext = { controller.selectQuestion(1) },
-                )
-                ThreadPendingQuestionCard(
-                    request = question,
-                    drafts = ThreadQuestionDraftView(
-                        selectedValues = { questionId -> controller.selectedValues(question.requestId, questionId) },
-                        customAnswer = { questionId -> controller.customAnswer(question.requestId, questionId, question.questions.firstOrNull { it.id == questionId }?.initialAnswer) },
-                    ),
-                    canSubmit = feed.questionAnswers != null,
+            if (usageLimit != null) {
+                ThreadUsageLimitRecoveryCard(
+                    recovery = usageLimit,
                     canOperateThread = feed.canOperateThread,
-                    responding = isChecking || feed.respondingRequestId == question.requestId,
-                    collapsed = feed.questionCollapsed,
-                    maxHeight = maxQuestionHeight,
-                    onToggleCollapsed = controller::toggleQuestionCollapsed,
-                    onSelectOption = { q, value -> controller.selectUserInputOption(question.requestId, q, value) },
-                    onChangeCustomAnswer = { questionId, text ->
-                        controller.changeUserInputCustomAnswer(question.requestId, questionId, text)
-                    },
-                    onSubmit = controller::submitUserInput,
-                    onDismiss = controller::dismissUserInput,
-                    onStop = onStop,
-                    attachmentControl = { questionId, enabled, content ->
-                        QuestionAttachments(
-                            askId = question.requestId,
-                            questionId = questionId,
-                            allowCustomAnswer = true,
-                            environmentId = environmentId,
-                            attachments = controller.questionAttachments(question.requestId, questionId),
-                            otherQuestionsAttachmentCount = controller.otherQuestionAttachmentCount(question.requestId, questionId),
-                            disabled = !enabled || !feed.canOperateThread,
-                            hostCalls = hostCalls,
-                            onAttachmentsAdded = { controller.addQuestionAttachments(question.requestId, questionId, it) },
-                            onRemoveAttachment = { controller.removeQuestionAttachment(question.requestId, questionId, it) },
-                            customAnswerContent = { content() },
-                        )
-                    },
+                    responding = feed.respondingRequestId == usageLimit.requestId ||
+                        feed.respondingRequestId == "usage-retry:${usageLimit.runId}" ||
+                        feed.respondingRequestId == "usage-snooze:${usageLimit.runId ?: usageLimit.requestId}",
+                    onRetry = { usageLimit.runId?.let(controller::retryUsageLimit) },
+                    onDismiss = { controller.dismissUsageLimit(usageLimit.requestId, usageLimit.runId) },
+                    onToggleSnooze = if (usageLimit.canSchedule) controller::toggleUsageLimitSnooze else null,
                 )
             }
         }
-        if (childRequests.isNotEmpty()) {
-            val navigator = LocalGoatNavigator.current
-            ThreadChildApprovals(
-                requests = childRequests,
-                onRespond = controller.childApprovals::respond,
-                onOpenWorker = remember(navigator, environmentId) { threadLinkOpener(navigator, environmentId) },
-            )
+        // Outside of what scrolls. The question card fills that area, and below it a refusal was out of sight.
+        feed.errorMessage?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = PendingNoteStyle, color = colors.danger)
         }
-        if (secret != null) {
-            val connections = rememberSecretCardConnections(secret, hostCalls as? GoatCoreClient)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ThreadPendingRequestPager(
-                    index = feed.secretIndex,
-                    count = feed.secretCount,
-                    label = stringResource(R.string.b33_pending_secrets),
-                    onPrev = { controller.selectSecret(-1) },
-                    onNext = { controller.selectSecret(1) },
-                )
-                val summary = secret.inboxItem?.takeUnless { secret.isNamed }
-                if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadSecretRequestCard(
-                    request = secret,
-                    canOperateThread = feed.canOperateThread,
-                    responding = feed.respondingRequestId == secret.requestId,
-                    onSubmit = { reply, path ->
-                        val calls = connections.calls
-                        controller.submitSecret(secret.requestId, reply, if (calls != null && path != null) ({ calls.answer(path, secret.requestId, reply) }) else null)
-                    },
-                    onDecline = { controller.declineSecret(secret.requestId) },
-                    onMarkOpened = { controller.markSecretOpened(secret.requestId) },
-                    connections = connections,
-                    gone = heldSecret.gone,
-                )
-            }
-        }
-        if (handoff != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ThreadPendingRequestPager(
-                    index = feed.handoffIndex,
-                    count = feed.handoffCount,
-                    label = stringResource(R.string.b33_pending_handoffs),
-                    onPrev = { controller.selectHandoff(-1) },
-                    onNext = { controller.selectHandoff(1) },
-                )
-                val summary = handoff.inboxItem?.takeUnless { handoff.isNamed }
-                if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadHumanHandoffCard(
-                    request = handoff,
-                    canOperateThread = feed.canOperateThread,
-                    isOffline = feed.isOffline,
-                    responding = feed.respondingRequestId == handoff.requestId,
-                    onReview = { controller.reviewHandoff(handoff.requestId) },
-                    onComplete = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.COMPLETED) },
-                    onDecline = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.DECLINED) },
-                    onCancel = { controller.respondHandoff(handoff.requestId, InboxHandoffAction.CANCELLED) },
-                    onAllowAlways = if (handoff.isAppRequest) {
-                        { controller.respondHandoff(handoff.requestId, InboxHandoffAction.ALLOW_ALWAYS) }
-                    } else null,
-                )
-            }
-        }
-        if (pendingResend != null) {
-            val resendInFlight = when (feed.respondingRequestId) {
-                "${pendingResend.requestId}:resend" -> ThreadResendInFlightAction.RESEND
-                "${pendingResend.requestId}:dropped" -> ThreadResendInFlightAction.DROP
-                else -> null
-            }
-            ThreadUnconfirmedResendBanner(
-                request = pendingResend,
-                canOperateThread = feed.canOperateThread,
-                responding = isChecking || resendInFlight != null || feed.respondingRequestId == pendingResend.requestId,
-                inFlightAction = resendInFlight,
-                onResend = { controller.respondToResend(pendingResend.requestId, resend = true, onResolved = onResendResolved) },
-                onDrop = { controller.respondToResend(pendingResend.requestId, resend = false, onResolved = onResendResolved) },
-            )
-        }
-        if (usageLimit != null) {
-            ThreadUsageLimitRecoveryCard(
-                recovery = usageLimit,
-                canOperateThread = feed.canOperateThread,
-                responding = feed.respondingRequestId == usageLimit.requestId ||
-                    feed.respondingRequestId == "usage-retry:${usageLimit.runId}" ||
-                    feed.respondingRequestId == "usage-snooze:${usageLimit.runId ?: usageLimit.requestId}",
-                onRetry = { usageLimit.runId?.let(controller::retryUsageLimit) },
-                onDismiss = { controller.dismissUsageLimit(usageLimit.requestId, usageLimit.runId) },
-                onToggleSnooze = if (usageLimit.canSchedule) controller::toggleUsageLimitSnooze else null,
-            )
-        }
-        feed.errorMessage?.let { Text(it, style = PendingNoteStyle, color = colors.danger) }
     }
 }

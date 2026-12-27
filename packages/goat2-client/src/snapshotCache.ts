@@ -6,7 +6,6 @@ import { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
 import { isEndedCardStatus, sameCardValue } from "./cardSync.ts";
 import { parseAccessRefusal, type HostAccessRefusal } from "./connectionLifecycle.ts";
 import type { StoragePort, TimerPort } from "./ports.ts";
-import { loadStoredJson, saveStoredJson } from "./storage.ts";
 import { foldedTurnsFrom } from "./threadSync.ts";
 
 /** Trailing debounce window for synchronous cache writes (avoids main-thread stalls on reconnect bursts). */
@@ -14,11 +13,54 @@ export const SNAPSHOT_CACHE_DEBOUNCE_MS = 2_000;
 /** How long a debounced write may wait for an idle moment before it runs anyway. */
 export const SNAPSHOT_CACHE_IDLE_TIMEOUT_MS = 1_000;
 /** How often a lazy save is written while requests keep coming (a steady card feed asks on every push). */
-export const SNAPSHOT_CACHE_LAZY_MS = 30_000;
+export const SNAPSHOT_CACHE_LAZY_MS = 120_000;
 /** Maximum cards cached (waiting, running, pinned, bot, then the most recently updated ones; cardCache.ts). */
 export const CACHE_CARDS_MAX = 200;
 /** Maximum thread transcripts cached (never serializes up to 200 watched threads). */
-export const CACHE_THREADS_MAX = 8;
+export const CACHE_THREADS_MAX = 2;
+/** Hard UTF-8 byte ceiling for the serialized snapshot cache payload (avoids multi-MB sync localStorage writes). */
+export const SNAPSHOT_CACHE_MAX_BYTES = 256 * 1024;
+/** Individual lines larger than this (e.g. heavy tool output / inline blob) are excluded from the cached suffix. */
+const SNAPSHOT_CACHE_MAX_LINE_BYTES = 32 * 1024;
+
+/** Exact UTF-8 byte length of `text` without allocating a Uint8Array (works in pure ES environments without DOM lib). */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < text.length) {
+        const low = text.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          bytes += 4;
+          i += 1;
+          continue;
+        }
+      }
+      bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Compact fingerprint of serialized JSON text for dirty-skip without retaining the full payload string in memory. */
+function digestCacheText(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = (((h2 << 5) + h2) ^ c) >>> 0;
+  }
+  const head = text.slice(0, 32);
+  const tail = text.length > 32 ? text.slice(-32) : "";
+  let h3 = 0x811c9dc5;
+  for (let i = 0; i < head.length; i++) h3 = Math.imul(h3 ^ head.charCodeAt(i), 0x01000193) >>> 0;
+  for (let i = 0; i < tail.length; i++) h3 = Math.imul(h3 ^ tail.charCodeAt(i), 0x01000193) >>> 0;
+  return `${text.length}:${h1.toString(36)}:${h2.toString(36)}:${h3.toString(36)}`;
+}
 
 /** An idle-time scheduler (Web: requestIdleCallback). `request` returns null when the platform has none right now. */
 export interface IdlePort<Handle = unknown> {
@@ -67,6 +109,7 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
   let idleRun: { handle: IdleHandle } | null = null;
   let flushBound = false;
   let lazy: { build: () => Snapshot | null; timer: TimerHandle } | null = null;
+  let lastWrittenDigest: string | null = null;
 
   const cancelScheduled = () => {
     if (timer !== null) { timers.clearTimeout(timer.handle); timer = null; }
@@ -75,6 +118,18 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
   const dropLazy = () => {
     if (lazy !== null) timers.clearTimeout(lazy.timer);
     lazy = null;
+  };
+  const writeIfDirty = (snapshot: Snapshot) => {
+    let text: string;
+    try { text = JSON.stringify(snapshot); } catch { return; }
+    const digest = digestCacheText(text);
+    if (digest === lastWrittenDigest) return;
+    try {
+      storage().setItem(key, text);
+      lastWrittenDigest = digest;
+    } catch {
+      /* best effort: keep previous digest so a later retry writes */
+    }
   };
   const flush = () => {
     cancelScheduled();
@@ -85,7 +140,7 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
     try { built = waiting?.build() ?? null; } catch { /* best effort: the stored copy stays, and the next save tries again */ }
     const next = built !== null ? { snapshot: built } : pending;
     pending = null;
-    if (next !== null) saveStoredJson(storage, key, next.snapshot);
+    if (next !== null) writeIfDirty(next.snapshot);
   };
   const bind = () => { if (!flushBound && bindFlush) flushBound = bindFlush(flush); };
   const attempt = (op: (port: StoragePort) => void) => { try { op(storage()); } catch { /* best effort */ } };
@@ -97,7 +152,17 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
   };
 
   return {
-    load: () => loadStoredJson<Snapshot | null>(storage, key, () => null),
+    load: () => {
+      try {
+        const raw = storage().getItem(key);
+        if (raw === null) return null;
+        const parsed = JSON.parse(raw) as Snapshot | null;
+        lastWrittenDigest = digestCacheText(raw);
+        return parsed;
+      } catch {
+        return null;
+      }
+    },
     save(snapshot) {
       pending = { snapshot };
       // This snapshot is newer than anything a waiting lazy save was asked for.
@@ -114,6 +179,7 @@ export function createSnapshotCacheStore<Snapshot, TimerHandle = unknown, IdleHa
     },
     clear() {
       pending = null;
+      lastWrittenDigest = null;
       dropLazy();
       cancelScheduled();
       attempt((port) => port.removeItem(key));
@@ -142,6 +208,8 @@ export interface SnapshotCacheLimits {
   readonly threads: number;
   /** Lines kept per cached thread (its last ones). */
   readonly lines: number;
+  /** Maximum UTF-8 byte size for the serialized payload (defaults to SNAPSHOT_CACHE_MAX_BYTES). */
+  readonly maxBytes?: number;
 }
 
 export interface SnapshotCachePayload<C, B, Line> {
@@ -153,27 +221,101 @@ export interface SnapshotCachePayload<C, B, Line> {
 }
 
 /**
- * What a client caches of its state: the cards selectCachedCards keeps, the bots, and the last lines of the newest
- * threads with their replay rules and the folded-turn digests that reach those lines. `sharesCards` is true when the
- * payload holds the state's own card map, which then left the client (a later card must copy it first).
+ * What a client caches of its state: the cards selectCachedCards keeps, the bots, and the last unmodified lines of
+ * the newest threads with their replay rules and the folded-turn digests that reach those lines. Oversized lines and
+ * threads that push the serialized payload past `maxBytes` are shed cleanly as whole lines/threads (never mutated in
+ * place, so cold-start cursor resume stays lossless). `sharesCards` is true when the payload holds the state's own
+ * card map, which then left the client (a later card must copy it first).
  */
 export function buildSnapshotCachePayload<C extends ThreadCard, B, V extends CacheableThreadView<unknown>>(
   state: { readonly cards: Record<string, C>; readonly bots: B; readonly threads: Readonly<Record<string, V>> },
   limits: SnapshotCacheLimits,
 ): { payload: SnapshotCachePayload<C, B, V["lines"][number]>; sharesCards: boolean } {
-  const cards = selectCachedCards(state.cards, limits.cards);
+  const maxBytes = limits.maxBytes ?? SNAPSHOT_CACHE_MAX_BYTES;
+  let cards = selectCachedCards(state.cards, limits.cards);
   const lines: Record<string, Array<V["lines"][number]>> = {};
   const replayRules: Record<string, number> = {};
   const foldedTurns: Record<string, FoldedTurnDigest[]> = {};
-  for (const view of selectCachedThreads(Object.values(state.threads), state.cards, limits.threads)) {
-    const kept = view.lines.slice(-limits.lines);
-    lines[view.threadId] = kept;
-    if (view.replayRule !== undefined) replayRules[view.threadId] = view.replayRule;
+  const selectedViews = selectCachedThreads(Object.values(state.threads), state.cards, limits.threads);
+  const viewById = new Map<string, V>();
+  const keptOrder: string[] = [];
+
+  const syncThreadMeta = (threadId: string, view: V, kept: Array<V["lines"][number]>) => {
+    if (kept.length === 0) {
+      delete lines[threadId];
+      delete replayRules[threadId];
+      delete foldedTurns[threadId];
+      return;
+    }
+    lines[threadId] = kept;
+    if (view.replayRule !== undefined) replayRules[threadId] = view.replayRule;
+    else delete replayRules[threadId];
     const first = kept[0] as { readonly seq?: unknown } | undefined;
     const digests = typeof first?.seq === "number" ? foldedTurnsFrom(view.foldedTurns, first.seq) : undefined;
-    if (digests) foldedTurns[view.threadId] = digests;
+    if (digests) foldedTurns[threadId] = digests;
+    else delete foldedTurns[threadId];
+  };
+
+  for (const view of selectedViews) {
+    const tail = view.lines.slice(-limits.lines);
+    // Drop any oversized heavy line (tool outputs / inline blobs) by keeping only the unmodified contiguous suffix after it.
+    let start = 0;
+    for (let i = tail.length - 1; i >= 0; i--) {
+      let lineBytes = 0;
+      try { lineBytes = utf8ByteLength(JSON.stringify(tail[i])); } catch { lineBytes = SNAPSHOT_CACHE_MAX_LINE_BYTES + 1; }
+      if (lineBytes > SNAPSHOT_CACHE_MAX_LINE_BYTES) {
+        start = i + 1;
+        break;
+      }
+    }
+    const kept = start === 0 ? tail : tail.slice(start);
+    if (kept.length === 0) continue;
+    viewById.set(view.threadId, view);
+    keptOrder.push(view.threadId);
+    syncThreadMeta(view.threadId, view, kept);
   }
-  return { payload: { cards, bots: state.bots, lines, replayRules, foldedTurns }, sharesCards: cards === state.cards };
+
+  const payload: SnapshotCachePayload<C, B, V["lines"][number]> = { cards, bots: state.bots, lines, replayRules, foldedTurns };
+  const payloadBytes = () => {
+    try { return utf8ByteLength(JSON.stringify(payload)); } catch { return maxBytes + 1; }
+  };
+
+  // Shed whole oldest lines from the largest cached thread first (tie-break oldest) until within maxBytes.
+  while (payloadBytes() > maxBytes) {
+    let targetId: string | null = null;
+    let targetBytes = -1;
+    for (let idx = keptOrder.length - 1; idx >= 0; idx--) {
+      const id = keptOrder[idx];
+      if (id === undefined) continue;
+      const cur = lines[id];
+      if (!cur || cur.length === 0) continue;
+      let b = 0;
+      try { b = utf8ByteLength(JSON.stringify(cur)); } catch { b = maxBytes + 1; }
+      if (b > targetBytes) {
+        targetBytes = b;
+        targetId = id;
+      }
+    }
+    if (targetId === null) break;
+    const view = viewById.get(targetId);
+    const current = lines[targetId];
+    if (!view || !current) break;
+    const nextCount = current.length <= 1 ? 0 : Math.floor(current.length / 2);
+    const next = nextCount === 0 ? [] : current.slice(-nextCount);
+    syncThreadMeta(targetId, view, next);
+  }
+
+  // If cards + bots alone exceed maxBytes, trim lowest-priority oldest cards until within budget.
+  if (payloadBytes() > maxBytes) {
+    let cardCount = Object.keys(cards).length;
+    while (cardCount > 0 && payloadBytes() > maxBytes) {
+      cardCount = cardCount <= 1 ? 0 : Math.floor(cardCount / 2);
+      cards = cardCount === 0 ? ({} as Record<string, C>) : selectCachedCards(cards, cardCount);
+      payload.cards = cards;
+    }
+  }
+
+  return { payload, sharesCards: payload.cards === state.cards };
 }
 
 /**

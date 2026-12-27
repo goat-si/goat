@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "Coordinate multi-bot workflows with dependency stages, parallel limits, and zero-token pre-checks.",
   "settings.routines.team.title": "Team routines",
   "settings.routines.team.unavailable": "Team routine catalog is not available on this host.",
+  "settings.routines.team.validationBotUnavailable": "The bot of a step is not available right now. Choose another one, or wait until it is back.",
   "settings.routines.team.validationCycle": "Step dependencies cannot form a cycle.",
   "settings.routines.team.validationDuplicateStep": "Step IDs must be unique.",
   "settings.routines.team.validationNameRequired": "Enter a name for the team routine.",

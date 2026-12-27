@@ -8,18 +8,25 @@ final class GoatBotChatReloads: @unchecked Sendable {
 
     private let lock = NSLock()
     private let retryAfter: @Sendable (_ failures: Int) -> Duration
+    private let connection: @Sendable () -> String?
+    private let isPaused: @Sendable () -> Bool
     private let read: @Sendable () async -> Bool
     private var task: Task<Void, Never>?
-    private var pause: Task<Void, Never>?
+    private var pause: Task<Bool, Never>?
     private var isWanted = false
     private var isEnded = false
 
-    /// "read" returns false when the page could not be read.
+    /// "read" returns false when the page could not be read. "connection" names the one it is read on, nil without one. While
+    /// "isPaused" says that the app is in the background, a failed read is not tried again.
     init(
         retryAfter: @escaping @Sendable (_ failures: Int) -> Duration = { GoatBotChatRecovery.delay(afterFailures: $0) },
+        connection: @escaping @Sendable () -> String? = { nil },
+        isPaused: @escaping @Sendable () -> Bool = { false },
         read: @escaping @Sendable () async -> Bool
     ) {
         self.retryAfter = retryAfter
+        self.connection = connection
+        self.isPaused = isPaused
         self.read = read
     }
 
@@ -34,12 +41,13 @@ final class GoatBotChatReloads: @unchecked Sendable {
     }
 
     func end() {
-        let running = lock.withLock { () -> [Task<Void, Never>?] in
+        let (running, waiting) = lock.withLock { () -> (Task<Void, Never>?, Task<Bool, Never>?) in
             isEnded = true
             defer { task = nil; pause = nil }
-            return [task, pause]
+            return (task, pause)
         }
-        running.forEach { $0?.cancel() }
+        running?.cancel()
+        waiting?.cancel()
     }
 
     private func run(after first: Duration) async {
@@ -48,7 +56,7 @@ final class GoatBotChatReloads: @unchecked Sendable {
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
             lock.withLock { isWanted = false }
-            let changes = GoatBotWorkspaceChanges()
+            let changes = GoatBotWorkspaceChanges(), startedOn = connection()
             delay = Self.gathering
             if await read() {
                 failures = 0
@@ -60,17 +68,26 @@ final class GoatBotChatReloads: @unchecked Sendable {
                 // While the computer or the Hub before it is away nothing else would ask again, because the read is also
                 // what subscribes to the chat.
                 failures += 1
-                await rest(retryAfter(failures), changes)
+                if await rest(retryAfter(failures), changes, startedOn: startedOn) { failures = 0 }
+                // The return to the app connects again, and that is a change of the workspace.
+                let returns = GoatBotWorkspaceChanges()
+                if isPaused() { for await _ in returns.stream where !isPaused() { break } }
+                withExtendedLifetime(returns) {}
             }
         }
     }
 
-    private func rest(_ delay: Duration, _ changes: GoatBotWorkspaceChanges) async {
-        let resting = Task { await GoatBotChatRecovery.pause(delay, changes) }
+    /// True when the computer is back on another connection.
+    private func rest(_ delay: Duration, _ changes: GoatBotWorkspaceChanges, startedOn: String?) async -> Bool {
+        let connection = connection
+        let resting = Task {
+            await GoatBotChatRecovery.pause(delay, changes, isBack: { connection().map { $0 != startedOn } ?? false })
+        }
         lock.withLock {
             if isEnded { resting.cancel() } else { pause = resting }
         }
-        await resting.value
+        let isBack = await resting.value
         lock.withLock { pause = nil }
+        return isBack
     }
 }

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // What a signed-in person typed or sent stays through a host restart (a new token and port each time) and a draft
 // also through an app quit, and none of it ever crosses to another account, a signed-out host or a refused device.
+import type { QuotedMessage } from "@goat2/contracts-rs";
 import { act, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openEditor, renderer, RestartableHost, type AccountAnswer, type Renderer } from "../test/restartableHost.tsx";
@@ -305,7 +306,7 @@ describe("an open question's answer and the message set aside for it", () => {
     function Composer() {
       const thread = m.provider.useThread(THREAD);
       const draft = m.drafts.useComposerDraft(m.drafts.composerDraftKeyForThread(THREAD));
-      const dock = m.dock.useComposerDock({ threadId: THREAD, openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: false, draft: draft.text, setDraft: draft.setText });
+      const dock = m.dock.useComposerDock({ threadId: THREAD, openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: false, draft: draft.text, messageDraftKey: m.drafts.composerDraftKeyForThread(THREAD), setDraft: draft.setText });
       input = dock.onInput;
       asking = dock.active === "question";
       return null;
@@ -434,6 +435,32 @@ describe("an open question's answer and the message set aside for it", () => {
     expect(next.field()?.value).toBe("the message I was writing\n\ntyped meanwhile");
   });
 
+  it("keep both quotes when the message set aside and the one typed before the late confirmation each have one", async () => {
+    host.start();
+    const m = await renderer();
+    const app = await asked(m);
+    await app.input("the message I was writing");
+    act(() => { m.drafts.setComposerDraftQuote(app.key(), { excerpt: "The first answer", messageId: "m-1" }); });
+    const answered = ask();
+    host.stop();
+    host.start();
+    await app.pass(2_000);
+    app.close();
+
+    answered();
+    host.account = "network-error";
+    host.start();
+    const later = await renderer();
+    const next = await asked(later);
+    await next.input("typed meanwhile");
+    act(() => { later.drafts.setComposerDraftQuote(next.key(), { excerpt: "The second answer", messageId: "m-2" }); });
+    host.account = "owner";
+    await next.pass(15_000);
+    expect(later.drafts.getComposerDraft(next.key())).toMatchObject({
+      text: "the message I was writing\n\n> The second answer\n\ntyped meanwhile", quotedMessage: { messageId: "m-1" },
+    });
+  });
+
   it("are not shown to another account", async () => {
     host.start();
     ask();
@@ -450,11 +477,12 @@ describe("an open question's answer and the message set aside for it", () => {
 describe("while nobody has said whose account it is", () => {
   const notice = (app: { container: HTMLElement }) => app.container.querySelector("[data-owner-pending]");
   /** A window whose host restarted with a draft and a message kept, and whose account cannot be read. */
-  async function unanswered(answer: AccountAnswer = "starting") {
+  async function unanswered(answer: AccountAnswer = "starting", quote?: QuotedMessage) {
     host.start();
     const m = await renderer();
     const app = await editor(m, { children: <m.pending.OwnerPendingNotice /> });
     app.type("the earlier draft");
+    if (quote) act(() => { m.drafts.setComposerDraftQuote(app.key(), quote); });
     host.stop();
     await app.pass();
     await app.send("kept message");
@@ -539,6 +567,21 @@ describe("while nobody has said whose account it is", () => {
     app.close();
     expect(Object.keys((JSON.parse(localStorage.getItem("goat2:composer-drafts:v1")!) as { byKey: object }).byKey)).toHaveLength(1);
     expect(m.identity.hostAccountAnswered()).toBe(true);
+  });
+
+  const early = { excerpt: "The first answer", messageId: "m-1" };
+  const late = { excerpt: "The second answer", messageId: "m-2" };
+  it.each([
+    ["the draft takes it", undefined, late, "the earlier draft\n\ntyped since"],
+    ["the earlier one stays and the later one is written above its words", early, early, "the earlier draft\n\n> The second answer\n\ntyped since"],
+  ])("keeps a quote chosen while the account was not confirmed: %s", async (_name, before, kept, text) => {
+    const { app, m } = await unanswered("starting", before);
+    await app.pass(60_000);
+    app.type("typed since");
+    act(() => { m.drafts.setComposerDraftQuote(app.key(), late); });
+    host.account = "owner";
+    await app.pass(15_000);
+    expect(m.drafts.getComposerDraft(app.key())).toMatchObject({ text, quotedMessage: kept });
   });
 
   it("opens at once for a network error, as today, and still brings everything back", async () => {

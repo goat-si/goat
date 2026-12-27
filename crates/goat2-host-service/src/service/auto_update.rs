@@ -543,11 +543,19 @@ pub fn start_detached_command(
     let Some(program) = argv.first() else {
         return Err("nothing to start".into());
     };
-    let out = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .map_err(|e| format!("cannot open {}: {e}", log.display()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // The log can lie in a temporary folder, where agents could put a link in its place, or a pipe that waits for a reader.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let failed = |e: std::io::Error| format!("cannot open {}: {e}", log.display());
+    let out = options.open(log).map_err(failed)?;
+    if !out.metadata().map_err(failed)?.is_file() {
+        return Err(failed(std::io::Error::other("it is not a file")));
+    }
     let err = out.try_clone().map_err(|e| e.to_string())?;
     let bus_env = user_bus_env();
     let placement = placement_here(bus_env.as_ref());

@@ -101,40 +101,13 @@ fn holder_text(holder: &Option<Box<HostJson>>) -> String {
 /// supervisor reads it as "attach to that one", never as a crash.
 pub const ALREADY_RUNNING_EXIT: i32 = 75;
 
-/// This binary's version: `GOAT2_BUILD_VERSION` when stamped by a release build (matching the
-/// release tag / `latest` pointer, e.g. `goat2-v0.1.0`), otherwise the crate version plus the
-/// build commit when `GOAT2_BUILD_COMMIT` is set (scripts/build-dev-app.sh).
-pub fn version() -> String {
-    if let Some(ver) = option_env!("GOAT2_BUILD_VERSION")
-        && !ver.is_empty()
-    {
-        return ver.to_owned();
-    }
-    let base = env!("CARGO_PKG_VERSION");
-    match option_env!("GOAT2_BUILD_COMMIT") {
-        Some(commit) if !commit.is_empty() => {
-            format!("{base}+{}", &commit[..commit.len().min(12)])
-        }
-        _ => base.to_owned(),
-    }
-}
+pub use crate::version::version;
 
 /// Stamps [version] into goat2-host-kit's build info, which the crates below the facade read
-/// (PART_HOT_W2 section 3 rule 6). Every entry point calls it first: `goat2-host`'s `main`,
-/// [start_with_keep_awake] / [start_with_engine] / [start], and [run_cli]. The first call wins.
+/// (PART_HOT_W2 section 3 rule 6). Every entry point calls it first: `goat2-host`'s `main` and
+/// [start_with_keep_awake] / [start_with_engine] / [start]. The first call wins. `bin/goat2.rs` stamps for itself.
 pub fn stamp_build_info() {
     goat2_host_kit::build_info::set(version());
-}
-
-/// The `goat2` CLI's entry: stamps the build info, then runs the CLI on `argv` (without argv[0]).
-pub async fn run_cli(argv: Vec<String>) -> crate::cli::CliOutput {
-    stamp_build_info();
-    crate::cli::run_args(argv).await
-}
-
-/// [run_cli] on `std::env::args()` (skipping argv[0]); `bin/goat2.rs` calls it.
-pub async fn run_cli_from_env() -> crate::cli::CliOutput {
-    run_cli(std::env::args().skip(1).collect()).await
 }
 
 pub use goat2_host_kit::net::{PortGuard, bind_exclusive, with_tcp_nodelay};
@@ -477,16 +450,7 @@ async fn start_inner(
     let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
     let phone_alerts =
         goat2_host_ports::push::phone_alerts::PhoneAlertHub::sealed(&data_dir, phones.clone());
-    let relay = goat2_host_core::push::config::PushRelayConfig::load(&data_dir).map(|cfg| {
-        let creds = goat2_host_core::push::doorbell::PenCredentials {
-            pen_home: crate::pen_service::pen_node(&data_dir).dir,
-            account_override: cfg.account_override.clone(),
-        };
-        goat2_host_ports::push::doorbell::Relay {
-            cfg,
-            creds: Arc::new(creds),
-        }
-    });
+    let relay = crate::pen_service::push_relay_for_server(&data_dir, real_engine);
     let doorbell = goat2_host_core::push::doorbell::Doorbell::spawn_routes(
         relay,
         Arc::new(host.doorbell_gate()),

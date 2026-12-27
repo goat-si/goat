@@ -16,15 +16,14 @@ public enum BotWorkStateKind: String, Sendable, Equatable, Hashable {
     }
 
     public func localizedLabel(locale: Locale = .current) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .queued: return isKo ? "대기 중" : "Queued"
-        case .working: return isKo ? "작업 중" : "Working"
-        case .waitingForYou: return isKo ? "확인 필요" : "Waiting for you"
-        case .waitingReset: return isKo ? "한도 초기화 대기" : "Waiting for reset"
-        case .noProgress: return isKo ? "진행 없음" : "Looks stuck"
-        case .done: return isKo ? "완료" : "Done"
-        case .unknown: return isKo ? "진행 중" : "Active"
+        case .queued: return GoatL10n.sourceText("Queued", locale: locale)
+        case .working: return GoatL10n.sourceText("Working", locale: locale)
+        case .waitingForYou: return GoatL10n.sourceText("Waiting for you", locale: locale)
+        case .waitingReset: return GoatL10n.sourceText("Waiting for reset", locale: locale)
+        case .noProgress: return GoatL10n.sourceText("Looks stuck", locale: locale)
+        case .done: return GoatL10n.sourceText("Done", locale: locale)
+        case .unknown: return GoatL10n.sourceTextInContext("work-status", "Active", locale: locale)
         }
     }
 }

@@ -152,8 +152,6 @@ internal object OutboxCopy {
     )
     private const val NOT_SAVED_EN = "Your answer could not be saved. Please try again."
 
-    /** What formatUserFacingHostRejection says when the host gave no words of its own. */
-    private const val NO_REASON = "Host rejected '"
 
     private val savedTexts: Set<String> = HashSet(MESSAGE_SAVED.values + ANSWER_SAVED.values + MESSAGE_SAVED_EN + ANSWER_SAVED_EN)
 
@@ -164,7 +162,7 @@ internal object OutboxCopy {
     fun notRemoved(locale: Locale = Locale.getDefault()): String = pick(NOT_REMOVED, NOT_REMOVED_EN, locale)
     fun answerNotSaved(locale: Locale = Locale.getDefault()): String = pick(NOT_SAVED, NOT_SAVED_EN, locale)
     fun answerRefused(hostReason: String?, locale: Locale = Locale.getDefault()): String =
-        pick(ANSWER_REFUSED, ANSWER_REFUSED_EN, locale) + hostReason?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith(NO_REASON) }?.let { " ($it)" }.orEmpty()
+        pick(ANSWER_REFUSED, ANSWER_REFUSED_EN, locale) + hostReason?.trim()?.takeIf { it.isNotEmpty() && !RpcUserCopy.isRefusedWithoutReason(it) }?.let { " ($it)" }.orEmpty()
 
     /** True for a sentence that is only right while the message waits. */
     fun saysSaved(text: String?): Boolean = text != null && text in savedTexts

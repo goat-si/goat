@@ -13,6 +13,31 @@ pub(crate) type PenLinksSlot = Arc<std::sync::Mutex<Option<Arc<crate::pen_links:
 /// (`fleet_work`, `live_heads`, `pen_links`, `ssh_transport`) are private to this module; the
 /// rest of the crate goes through the accessors. The `pen_links` slot itself is shared with the
 /// Pen service that fills it ([Self::pen_links_slot]).
+/// This machine's identity slot: seeded synchronously on `Host::open` from `environment-id` + fast
+/// OS hostname so Pen phone/peer streams never 503 during the 5s friendly-label (`scutil`/`hostnamectl`)
+/// probe, then enriched asynchronously with the friendly label unless pinned by a test (`set_machine`).
+struct MachineSlot {
+    value: Option<Result<goat2_contracts::MachineRef, String>>,
+    pinned: bool,
+}
+
+fn fast_machine_label() -> String {
+    goat2_fleet::probe::hostname()
+        .map(|h| h.trim().to_owned())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "GOAT environment".to_owned())
+}
+
+fn seed_machine(device_id: std::io::Result<String>) -> Result<goat2_contracts::MachineRef, String> {
+    match device_id {
+        Ok(id) => goat2_fleet::machine_ref(&id, &fast_machine_label()).ok_or_else(|| {
+            "this machine's device id (environment-id in the data folder) is not a valid machine id"
+                .to_owned()
+        }),
+        Err(error) => Err(format!("this machine's device id cannot be read: {error}")),
+    }
+}
+
 pub struct MeshState {
     /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
     /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
@@ -20,8 +45,8 @@ pub struct MeshState {
     /// This machine's live heads (Plane ①, FLEET-WIRE-2): its running and needs-you threads as compact heads, kept by
     /// the same card task as [Self::fleet_work] and announced on `/mesh/host_status`. None until seeded.
     live_heads: Mutex<Option<goat2_mesh::live_heads::LiveHeadTracker>>,
-    /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
-    machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
+    /// This machine for the fleet feed and Pen routers: its MachineRef, or why the feed is off (device id unreadable).
+    machine: std::sync::RwLock<MachineSlot>,
     /// The machine name the person chose in Pen, shown on this machine's fleet rows (#5795).
     machine_name: crate::identity::ChosenMachineName,
     /// Remote machines' card links (R-D); unset = this host holds no remote cards.
@@ -61,7 +86,11 @@ pub struct MeshState {
 impl MeshState {
     /// Built where `Host::open` built these fields, with the same expressions in the same order:
     /// `pen_links` is the slot whose clone `Host::open` already gave the fleet updater.
-    pub(super) fn new(data_dir: &std::path::Path, pen_links: PenLinksSlot) -> Self {
+    pub(super) fn new(
+        data_dir: &std::path::Path,
+        pen_links: PenLinksSlot,
+        device_id: std::io::Result<String>,
+    ) -> Self {
         Self {
             fleet_work: Mutex::new(None),
             live_heads: Mutex::new(None),
@@ -86,7 +115,10 @@ impl MeshState {
             code_joins: Arc::default(),
             phones: OnceLock::new(),
             identity_alerts: Arc::default(),
-            machine: OnceLock::new(),
+            machine: std::sync::RwLock::new(MachineSlot {
+                value: Some(seed_machine(device_id)),
+                pinned: false,
+            }),
             machine_name: Default::default(),
             lan: Default::default(),
             activity_leases: ActivityLeaseRegistry::new(),
@@ -111,9 +143,42 @@ impl MeshState {
         f(&mut self.live_heads.lock().expect("live heads"))
     }
 
-    /// This machine for the fleet feed, once read.
-    pub(super) fn machine(&self) -> &OnceLock<Result<goat2_contracts::MachineRef, String>> {
-        &self.machine
+    /// This machine for the fleet feed and Pen routers, seeded synchronously on `Host::open`.
+    pub(super) fn machine(&self) -> Option<Result<goat2_contracts::MachineRef, String>> {
+        self.machine
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .value
+            .clone()
+    }
+
+    /// Overwrites and pins this machine's identity (tests: `set_machine` / `set_machine_for_test`)
+    /// so background friendly-label enrichment never clobbers a test-pinned value.
+    pub(super) fn set_machine_pinned(&self, machine: goat2_contracts::MachineRef) {
+        let mut slot = self.machine.write().unwrap_or_else(|p| p.into_inner());
+        slot.value = Some(Ok(machine));
+        slot.pinned = true;
+    }
+
+    /// Enriches the synchronously seeded machine's display name with the OS friendly label
+    /// (`scutil --get ComputerName` / `hostnamectl --pretty`) unless pinned by a test. Returns
+    /// `true` when the displayed name changed so fleet subscribers wake.
+    pub(super) fn enrich_machine_label(&self, label: &str) -> bool {
+        let mut slot = self.machine.write().unwrap_or_else(|p| p.into_inner());
+        if slot.pinned {
+            return false;
+        }
+        let Some(Ok(machine)) = slot.value.as_mut() else {
+            return false;
+        };
+        let Some(updated) = goat2_fleet::machine_ref(&machine.node_id, label) else {
+            return false;
+        };
+        if updated.name == machine.name {
+            return false;
+        }
+        machine.name = updated.name;
+        true
     }
 
     /// The machine name chosen in Pen for this machine's fleet rows.
@@ -271,5 +336,49 @@ impl PenServiceTask {
             task.abort();
             let _ = task.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod machine_slot_tests {
+    use super::*;
+
+    #[test]
+    fn seeded_machine_can_be_enriched_until_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = MeshState::new(dir.path(), Arc::default(), Ok("dev-12345".to_owned()));
+        let seeded = mesh
+            .machine()
+            .expect("machine seeded synchronously")
+            .expect("valid id");
+        assert_eq!(seeded.node_id, "dev-12345");
+        assert!(!seeded.name.is_empty());
+
+        // Background friendly label enrichment updates an unpinned machine name.
+        assert!(mesh.enrich_machine_label("Studio Mac"));
+        assert_eq!(mesh.machine().unwrap().unwrap().name, "Studio Mac");
+        // No-op when label is unchanged.
+        assert!(!mesh.enrich_machine_label("Studio Mac"));
+
+        // Explicit test pin (`set_machine`) overrides and blocks later background enrichment.
+        let pinned = goat2_contracts::MachineRef {
+            node_id: "pinned-node".into(),
+            name: "Pinned Host".into(),
+        };
+        mesh.set_machine_pinned(pinned.clone());
+        assert!(!mesh.enrich_machine_label("Other Label"));
+        assert_eq!(mesh.machine().unwrap().unwrap(), pinned);
+    }
+
+    #[test]
+    fn invalid_device_id_seeds_error_and_ignores_enrichment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = MeshState::new(dir.path(), Arc::default(), Ok("not a valid id".to_owned()));
+        let err = mesh
+            .machine()
+            .expect("error seeded synchronously")
+            .expect_err("invalid id must be Err");
+        assert!(err.contains("device id"));
+        assert!(!mesh.enrich_machine_label("Studio Mac"));
     }
 }

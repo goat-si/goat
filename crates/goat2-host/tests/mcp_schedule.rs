@@ -968,6 +968,7 @@ async fn mcp_schedule_approval_gate_covers_create_update_delete_and_decline() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1225,6 +1226,7 @@ async fn mcp_schedule_hard_blocks_recursive_create_from_fresh_and_bound_schedule
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

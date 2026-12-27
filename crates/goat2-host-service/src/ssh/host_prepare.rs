@@ -22,12 +22,12 @@ use goat2_contracts::{
     ProviderCliDiagnosis, SshHostPrepareResult, SshHostPrepareStage, SshHostPrepareStatus,
     SshHostServiceMode,
 };
+use goat2_engine_api::vault_fence::HostFolder;
 use goat2_secret_redaction::{redact_exact_needles, redact_text};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::time::{Instant, sleep, timeout};
-use uuid::Uuid;
 
 /// Default remote data directory when not specified in [`SshHostPrepareRequest`].
 pub const DEFAULT_DATA_DIR: &str = "~/.goat2";
@@ -220,6 +220,18 @@ pub trait SshTransport: Send + Sync + 'static {
         timeout_duration: Duration,
     ) -> Result<(), SshTransportError>;
 
+    /// [Self::upload_file] for a file that GOAT made in a [HostFolder], which agents do not see.
+    async fn upload_own_file(
+        &self,
+        host: &str,
+        local_path: &Path,
+        remote_path: &str,
+        timeout_duration: Duration,
+    ) -> Result<(), SshTransportError> {
+        self.upload_file(host, local_path, remote_path, timeout_duration)
+            .await
+    }
+
     /// This transport with extra `-o` options on every ssh and scp (Add a machine: the host-key pin and the
     /// flattened jump route), or None when it takes none (test doubles).
     fn with_options(&self, _options: Vec<String>) -> Option<std::sync::Arc<dyn SshTransport>> {
@@ -366,7 +378,7 @@ impl SshTransport for ProcessSshTransport {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let child = super::host_key::start_ssh(&mut cmd, &self.auth_mode, &exec_args)
+        let child = super::host_key::start_ssh(&mut cmd, &self.auth_mode, &exec_args, None)
             .await
             .map_err(|e| SshTransportError::Io(format!("failed to spawn ssh: {e}")))?;
 
@@ -399,6 +411,32 @@ impl SshTransport for ProcessSshTransport {
         remote_path: &str,
         timeout_duration: Duration,
     ) -> Result<(), SshTransportError> {
+        self.upload(host, local_path, remote_path, timeout_duration, None)
+            .await
+    }
+
+    async fn upload_own_file(
+        &self,
+        host: &str,
+        local_path: &Path,
+        remote_path: &str,
+        timeout_duration: Duration,
+    ) -> Result<(), SshTransportError> {
+        let folder = local_path.parent();
+        self.upload(host, local_path, remote_path, timeout_duration, folder)
+            .await
+    }
+}
+
+impl ProcessSshTransport {
+    async fn upload(
+        &self,
+        host: &str,
+        local_path: &Path,
+        remote_path: &str,
+        timeout_duration: Duration,
+        private_folder: Option<&Path>,
+    ) -> Result<(), SshTransportError> {
         let scp_target = format_scp_target(host, remote_path);
         super::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
@@ -416,9 +454,10 @@ impl SshTransport for ProcessSshTransport {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let child = super::host_key::start_ssh(&mut cmd, &self.auth_mode, &scp_args_text)
-            .await
-            .map_err(|e| SshTransportError::Io(format!("failed to spawn scp: {e}")))?;
+        let child =
+            super::host_key::start_ssh(&mut cmd, &self.auth_mode, &scp_args_text, private_folder)
+                .await
+                .map_err(|e| SshTransportError::Io(format!("failed to spawn scp: {e}")))?;
 
         let output = timeout(timeout_duration, child.wait_with_output())
             .await
@@ -526,13 +565,17 @@ struct ProbeInfo {
     writable: bool,
 }
 
+/// A script that runs on another machine, in a folder that agents do not see. It goes with this value.
 struct LocalTempFile {
     path: PathBuf,
+    _folder: HostFolder,
 }
 
 impl LocalTempFile {
     fn create_with_contents(contents: &str) -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!("goat2-install-{}.sh", Uuid::new_v4()));
+        let folder = HostFolder::new("goat2-install-")
+            .map_err(|e| format!("failed to create a temporary installer folder: {e}"))?;
+        let path = folder.path().join("install.sh");
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -547,17 +590,14 @@ impl LocalTempFile {
             .map_err(|e| format!("failed to write temporary installer file: {e}"))?;
         file.flush()
             .map_err(|e| format!("failed to flush temporary installer file: {e}"))?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            _folder: folder,
+        })
     }
 
     fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for LocalTempFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 

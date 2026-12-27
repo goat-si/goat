@@ -337,6 +337,10 @@ pub(super) struct DaemonOpener(pub(super) Arc<OnceLock<Weak<Shared>>>);
 
 impl SessionOpener for DaemonOpener {
     fn open(&self, request: OpenRequest) -> OpenFuture {
+        self.open_with_offline(request, false)
+    }
+
+    fn open_with_offline(&self, request: OpenRequest, use_offline_memory: bool) -> OpenFuture {
         let shared = self.0.get().and_then(Weak::upgrade);
         Box::pin(async move {
             let no_daemon = || OpenFailure {
@@ -359,12 +363,13 @@ impl SessionOpener for DaemonOpener {
             let _cancel = CancelOnDrop(owner.clone());
             let opened = shared
                 .sessions
-                .open_member(
+                .open_member_with_offline(
                     &core,
                     &peer,
                     target_payload(&request.target),
                     &paths,
                     &owner,
+                    use_offline_memory,
                 )
                 .await
                 .map_err(|e| open_failure(&e))?;

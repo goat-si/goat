@@ -14,6 +14,7 @@
           "type": "boolean"
         },
         "label": {
+          "description": "The person's own name for the slot, or the account the app named at sign-in. Equal to `id` when\nneither is known.",
           "type": "string"
         },
         "needsSignIn": {

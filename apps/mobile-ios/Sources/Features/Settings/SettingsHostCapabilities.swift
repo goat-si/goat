@@ -37,7 +37,7 @@ public struct SettingsHubMachine: Identifiable, Equatable, Sendable {
             hostAddress: summary.hostAddress,
             isOnline: summary.status == .online || summary.status == .degraded,
             hasConnectionError: summary.status == .authExpired,
-            connectionError: summary.status == .authExpired ? "Sign-in expired. Reconnect this computer." : nil
+            connectionError: summary.status == .authExpired ? GoatL10n.sourceText("Sign-in expired. Reconnect this computer.") : nil
         )
     }
 }

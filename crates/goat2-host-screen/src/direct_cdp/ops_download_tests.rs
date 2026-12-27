@@ -38,21 +38,21 @@ fn programs_are_known_by_their_cleaned_name() {
 
 #[test]
 fn storing_moves_one_regular_file_into_its_own_folder() {
-    let (context, tab) = (PrivateDir::create().unwrap(), PrivateDir::create().unwrap());
+    let (context, tab) = (incoming().unwrap(), TabFolder::create().unwrap());
     let from = context.path().join("id-1");
     std::fs::write(&from, b"a,b").unwrap();
-    let (folder, path, bytes) = store(&from, tab.path(), "id-1", "report.csv").unwrap();
+    let (folder, path, bytes) = store(&from, &tab, "id-1", "report.csv").unwrap();
     assert_eq!((bytes, folder.parent()), (3, Some(tab.path())));
     assert_eq!(std::fs::read(&path).unwrap(), b"a,b");
     assert!(!from.exists());
     // A folder is no file, a missing one neither, and a sparse file past the cap is refused.
-    assert!(store(context.path(), tab.path(), "id-2", "x").is_err());
-    assert!(store(&from, tab.path(), "id-3", "x").is_err());
+    assert!(store(context.path(), &tab, "id-2", "x").is_err());
+    assert!(store(&from, &tab, "id-3", "x").is_err());
     let big = std::fs::File::create(&from).unwrap();
     big.set_len(MAX_DOWNLOAD_BYTES + 1).unwrap();
     drop(big);
     assert_eq!(
-        store(&from, tab.path(), "id-4", "x"),
+        store(&from, &tab, "id-4", "x"),
         Err(DownloadState::TooLarge)
     );
     #[cfg(unix)]

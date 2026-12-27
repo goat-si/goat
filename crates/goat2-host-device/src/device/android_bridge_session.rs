@@ -252,6 +252,16 @@ impl AndroidBridgeSession {
         Ok(screen)
     }
 
+    /// Reads the live screen without overwriting `self.seen`, so pre-dispatch foreground and
+    /// security checks never invalidate a caller's active snapshot refs.
+    pub async fn peek_screen(&self) -> Result<ObserveResult, BridgeError> {
+        let mut screen = self.read_screen().await?;
+        if self.is_protected(screen.package_name.as_deref()) {
+            screen.nodes.clear();
+        }
+        Ok(screen)
+    }
+
     fn check_unlocked(screen: &ObserveResult) -> Result<(), BridgeError> {
         match screen.locked {
             Some(false) => Ok(()),

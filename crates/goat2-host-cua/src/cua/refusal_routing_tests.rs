@@ -190,6 +190,30 @@ fn two_tier_classification_matrix_and_os_neutral_save_panel() {
 }
 
 #[test]
+fn goat7_panel_and_user_busy_refusals_are_tier2_with_safe_guidance() {
+    for code in ["panel_key_not_bound", "user_busy"] {
+        assert_eq!(
+            classify_refusal_tier(Some(code), "driver_refused"),
+            RefusalTier::PassThrough,
+            "{code} must remain an operational Tier 2 refusal"
+        );
+        let guidance = pass_through_guidance(code);
+        assert_eq!(guidance.next_call, Some("await app.observe()"), "{code}");
+        assert_ne!(guidance.recovery_action, RecoveryAction::AskUser, "{code}");
+        assert_ne!(guidance.recovery_action, RecoveryAction::Stop, "{code}");
+    }
+    let panel = pass_through_guidance("panel_key_not_bound");
+    assert!(
+        panel
+            .next_step
+            .contains("Do not replay raw Return or Escape")
+    );
+    assert_eq!(panel.playbook, Some("xpc-sheets-dialogs"));
+    let busy = pass_through_guidance("user_busy");
+    assert!(busy.next_step.contains("retry the step once"));
+}
+
+#[test]
 fn driver_boundary_refusal_codes_route_to_expected_tiers_and_guidance() {
     assert_eq!(
         classify_refusal_tier(Some("security_prompt_active"), "security_prompt"),
@@ -258,6 +282,34 @@ fn session_ended_routes_to_retry_not_stop_while_session_revoked_stays_stop() {
         RecoveryAction::Stop,
         "session_revoked must remain Stop"
     );
+}
+
+/// A refused app.menu or right click must not be sent back to app.menu: the way on is another control or the
+/// foreground, and an open file panel or sheet comes before that.
+#[test]
+fn background_unavailable_never_sends_a_refused_menu_back_to_the_menu() {
+    let guidance = pass_through_guidance("background_unavailable");
+    let step = guidance.next_step;
+    let at = |needle: &str| {
+        step.find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} is missing from: {step}"))
+    };
+    assert!(at("Do not repeat") < at("app.menu(...)"), "{step}");
+    assert!(!step.contains("setValue, menu()"), "{step}");
+    assert!(
+        at("file panel or sheet") < at("await app.bringToFront()"),
+        "{step}"
+    );
+    assert!(step.contains("cannot make the parent window key"), "{step}");
+    assert!(at("await app.bringToFront()") < at("await app.endForeground()"));
+    // The circle ends there: a command still refused in front is most likely off.
+    assert!(step.contains("still refused"), "{step}");
+    assert!(step.contains("switched off"), "{step}");
+    // Many Windows apps have no classic menu at all, which is not a disabled item.
+    assert!(step.contains("no such menu"), "{step}");
+    assert_eq!(guidance.next_call, Some("await app.observe()"));
+    assert_eq!(guidance.playbook, Some("multi-window-appkit"));
+    assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
 }
 
 #[test]
@@ -357,4 +409,12 @@ fn a_disabled_menu_item_has_its_own_guidance() {
     assert_eq!(guidance.next_call, Some("await app.observe()"));
     // Its driver counterpart carries a next_call of its own.
     assert!(host_next_call_preferred("menu_item_disabled"));
+}
+
+/// An open sheet or panel keeps the key focus on macOS, so bringing the window forward is not the way.
+#[test]
+fn window_not_key_names_an_open_sheet_first_on_macos_only() {
+    let next = pass_through_guidance("window_not_key").next_step;
+    assert_eq!(next.contains("sheet"), cfg!(target_os = "macos"), "{next}");
+    assert!(next.contains("await app.bringToFront()"), "{next}");
 }

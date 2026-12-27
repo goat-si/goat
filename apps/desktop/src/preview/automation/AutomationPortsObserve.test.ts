@@ -381,7 +381,7 @@ test("a lease taken while confirm() is paused settles without focus emulation an
   lease.end();
 });
 
-test("an auto-accepted alert is not reported as pending; dialog() then refuses unavailable and a later confirm still answers", async () => {
+test("an auto-accepted alert is not reported as pending; dialog() then says that none is open and a later confirm still answers", async () => {
   const d = dialogHarness();
   const port = d.ports.portFor(THREAD);
   const ref = (await port.openAgentTab({ requestId: id(1), url: "https://dialogs.example/" })) as AgentTabRef;
@@ -393,7 +393,7 @@ test("an auto-accepted alert is not reported as pending; dialog() then refuses u
   assert.equal(afterAlert.dialog, undefined, "an alert that was already accepted is not an open dialog");
   const lease = (await settlesWithin(port.cdp(ref))) as CdpLease;
   const nothingOpen = await lease.send("Page.handleJavaScriptDialog", { accept: true }, id(2));
-  assert.equal("kind" in nothingOpen ? nothingOpen.reason : nothingOpen.receipt?.kind, "unavailable");
+  assert.equal("kind" in nothingOpen ? nothingOpen.reason : nothingOpen.receipt?.kind, "no_open_dialog");
   lease.end();
 
   const replies = d.pageDialog("confirm", "Leave the page?");

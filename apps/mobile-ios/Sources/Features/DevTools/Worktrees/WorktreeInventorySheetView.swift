@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Recessed Precision SwiftUI sheet for Worktree Inventory & Thread Workspace Status (`U-P1-4`).
 public struct WorktreeInventorySheetView: View {
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable private var viewModel: WorktreeInventoryViewModel
@@ -15,13 +17,13 @@ public struct WorktreeInventorySheetView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.sheet.color.ignoresSafeArea())
-                .navigationTitle(WorktreeInventoryL10n.title())
+                .navigationTitle(WorktreeInventoryL10n.title(locale: effectiveLocale))
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(WorktreeInventoryL10n.close()) { dismiss() }
+                        Button(WorktreeInventoryL10n.close(locale: effectiveLocale)) { dismiss() }
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button {
@@ -29,7 +31,7 @@ public struct WorktreeInventorySheetView: View {
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
-                        .accessibilityLabel(WorktreeInventoryL10n.refresh())
+                        .accessibilityLabel(WorktreeInventoryL10n.refresh(locale: effectiveLocale))
                         .disabled(viewModel.loadState == .loading)
                     }
                 }
@@ -44,10 +46,10 @@ public struct WorktreeInventorySheetView: View {
     private var content: some View {
         switch viewModel.loadState {
         case .idle, .loading:
-            GoatLoadingSkeletonView(label: WorktreeInventoryL10n.loading(), rowCount: 4)
+            GoatLoadingSkeletonView(label: WorktreeInventoryL10n.loading(locale: effectiveLocale), rowCount: 4)
         case .failed(let message):
             GoatErrorStateView(
-                title: WorktreeInventoryL10n.loadFailedTitle(),
+                title: WorktreeInventoryL10n.loadFailedTitle(locale: effectiveLocale),
                 message: message,
                 onRetry: { Task { await viewModel.load() } }
             )
@@ -73,21 +75,21 @@ public struct WorktreeInventorySheetView: View {
                         )
                     }
                     if let machine = viewModel.relayedMachineName {
-                        notice(WorktreeInventoryL10n.relayedNotice(machine: machine))
+                        notice(WorktreeInventoryL10n.relayedNotice(machine: machine, locale: effectiveLocale))
                     }
                     if viewModel.isRemovalUnavailable {
-                        notice(WorktreeInventoryL10n.removalUnavailable())
+                        notice(WorktreeInventoryL10n.removalUnavailable(locale: effectiveLocale))
                     }
                     if !(viewModel.inventory?.worktrees.isEmpty ?? true) {
-                        GoatSearchField(WorktreeInventoryL10n.searchPlaceholder(), text: $viewModel.searchQuery)
+                        GoatSearchField(WorktreeInventoryL10n.searchPlaceholder(locale: effectiveLocale), text: $viewModel.searchQuery)
                     }
                     if viewModel.relayedMachineName != nil {
                         EmptyView()
                     } else if viewModel.filteredWorktrees.isEmpty {
                         GoatEmptyStateView(
                             symbolName: "arrow.triangle.branch",
-                            title: WorktreeInventoryL10n.emptyTitle(),
-                            subtitle: WorktreeInventoryL10n.emptyMessage()
+                            title: WorktreeInventoryL10n.emptyTitle(locale: effectiveLocale),
+                            subtitle: WorktreeInventoryL10n.emptyMessage(locale: effectiveLocale)
                         )
                     } else {
                         LazyVStack(spacing: 10) {
@@ -104,10 +106,10 @@ public struct WorktreeInventorySheetView: View {
                         }
                     }
                     if viewModel.inventory?.truncated == true {
-                        notice(WorktreeInventoryL10n.truncatedNotice())
+                        notice(WorktreeInventoryL10n.truncatedNotice(locale: effectiveLocale))
                     }
                     if !viewModel.snapshots.isEmpty {
-                        Text(WorktreeInventoryL10n.snapshotsSection())
+                        Text(WorktreeInventoryL10n.snapshotsSection(locale: effectiveLocale))
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(.top, 4)
@@ -133,28 +135,36 @@ public struct WorktreeInventorySheetView: View {
 
 /// Asks before a worktree is removed, and once more before unsaved work is removed anyway.
 private struct WorktreeRemovalAlert: ViewModifier {
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     let viewModel: WorktreeInventoryViewModel
+
+    init(viewModel: WorktreeInventoryViewModel) {
+        self.viewModel = viewModel
+    }
 
     func body(content: Content) -> some View {
         content.alert(
-            WorktreeInventoryL10n.confirmTitle(force: viewModel.pendingRemoval?.force == true),
+            WorktreeInventoryL10n.confirmTitle(force: viewModel.pendingRemoval?.force == true, locale: effectiveLocale),
             isPresented: Binding(
                 get: { viewModel.pendingRemoval != nil },
                 set: { if !$0 { viewModel.cancelRemoval() } }
             ),
             presenting: viewModel.pendingRemoval
         ) { removal in
-            Button(WorktreeInventoryL10n.cancel(), role: .cancel) {}
-            Button(WorktreeInventoryL10n.confirmAction(force: removal.force), role: .destructive) {
+            Button(WorktreeInventoryL10n.cancel(locale: effectiveLocale), role: .cancel) {}
+            Button(WorktreeInventoryL10n.confirmAction(force: removal.force, locale: effectiveLocale), role: .destructive) {
                 Task { await viewModel.confirmRemoval(removal) }
             }
         } message: { removal in
-            Text(WorktreeInventoryL10n.confirmMessage(removal))
+            Text(WorktreeInventoryL10n.confirmMessage(removal, locale: effectiveLocale))
         }
     }
 }
 
 public struct ThreadWorkspaceStatusRow: View {
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Environment(\.goatPalette) private var palette
     public let status: ThreadWorkspaceStatusSnapshot
     public let canRestore: Bool
@@ -188,11 +198,11 @@ public struct ThreadWorkspaceStatusRow: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(WorktreeInventoryL10n.threadWorkspaceSection())
+                Text(WorktreeInventoryL10n.threadWorkspaceSection(locale: effectiveLocale))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                 Spacer(minLength: 8)
-                Text(WorktreeInventoryL10n.workspaceStateLabel(status.state))
+                Text(WorktreeInventoryL10n.workspaceStateLabel(status.state, locale: effectiveLocale))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .padding(.horizontal, 8)
@@ -213,25 +223,25 @@ public struct ThreadWorkspaceStatusRow: View {
                     .truncationMode(.middle)
             }
             if status.setupIncomplete {
-                Text(WorktreeInventoryL10n.setupIncompleteWarning())
+                Text(WorktreeInventoryL10n.setupIncompleteWarning(locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.danger.color)
             }
             if canRestore {
                 GoatSecondaryButton(
-                    WorktreeInventoryL10n.restoreWorkspace(),
+                    WorktreeInventoryL10n.restoreWorkspace(locale: effectiveLocale),
                     isDisabled: isRestoring,
                     action: onRestore
                 )
             }
             if let removalError {
-                Text(removalError)
+                Text(WorktreeInventoryL10n.displayedRemovalError(removalError, locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.danger.color)
             }
             if canRemove {
                 GoatSecondaryButton(
-                    WorktreeInventoryL10n.removeThreadWorktree(),
+                    WorktreeInventoryL10n.removeThreadWorktree(locale: effectiveLocale),
                     isDestructive: true,
                     isDisabled: isRemoving,
                     action: onRemove
@@ -245,6 +255,8 @@ public struct ThreadWorkspaceStatusRow: View {
 }
 
 public struct WorktreeInventoryRowView: View {
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Environment(\.goatPalette) private var palette
     public let item: WorktreeInventoryItem
     public let canRemove: Bool
@@ -284,11 +296,11 @@ public struct WorktreeInventoryRowView: View {
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if item.isMain { badge(WorktreeInventoryL10n.mainBadge()) }
-                if !item.isManaged { badge(WorktreeInventoryL10n.manualBadge()) }
-                if item.isMissing { badge(WorktreeInventoryL10n.missingBadge()) }
-                if item.threads.contains(where: \.busy) { badge(WorktreeInventoryL10n.busyBadge()) }
-                if item.cleanup?.planned == true { badge(WorktreeInventoryL10n.cleanupPlannedBadge()) }
+                if item.isMain { badge(WorktreeInventoryL10n.mainBadge(locale: effectiveLocale)) }
+                if !item.isManaged { badge(WorktreeInventoryL10n.manualBadge(locale: effectiveLocale)) }
+                if item.isMissing { badge(WorktreeInventoryL10n.missingBadge(locale: effectiveLocale)) }
+                if item.threads.contains(where: \.busy) { badge(WorktreeInventoryL10n.busyBadge(locale: effectiveLocale)) }
+                if item.cleanup?.planned == true { badge(WorktreeInventoryL10n.cleanupPlannedBadge(locale: effectiveLocale)) }
             }
             Text(item.path)
                 .font(.caption)
@@ -300,7 +312,8 @@ public struct WorktreeInventoryRowView: View {
                     dirtyCount: item.dirtyCount,
                     aheadCount: item.aheadCount,
                     threadCount: item.threads.count,
-                    sizeBytes: item.sizeBytes
+                    sizeBytes: item.sizeBytes,
+                    locale: effectiveLocale
                 ))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -318,11 +331,11 @@ public struct WorktreeInventoryRowView: View {
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
                     .disabled(isRemovalBlocked)
-                    .accessibilityLabel(WorktreeInventoryL10n.removeNamed(displayName))
+                    .accessibilityLabel(WorktreeInventoryL10n.removeNamed(displayName, locale: effectiveLocale))
                 }
             }
             if let removalError {
-                Text(removalError)
+                Text(WorktreeInventoryL10n.displayedRemovalError(removalError, locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.danger.color)
                     .fixedSize(horizontal: false, vertical: true)

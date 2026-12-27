@@ -66,6 +66,7 @@ export function buildMockReleaseBundle(input: {
   readonly includeMldsa65?: boolean;
   readonly includeLinuxAppImageAndDeb?: boolean;
   readonly includeLatestYml?: boolean;
+  readonly includeChannelSafeWebDist?: boolean;
   readonly salt?: string;
 }): MockReleaseBundle {
   const repo = input.repo ?? "goat-si/goat2-releases";
@@ -112,6 +113,11 @@ export function buildMockReleaseBundle(input: {
     files.set(entry.name, Buffer.from(`host:${salt}:${entry.name}`, "utf8"));
   }
 
+  const channelSafeWebDistName = `goat2-web-dist-${shortSha}.tar.gz`;
+  if (input.includeChannelSafeWebDist) {
+    files.set(channelSafeWebDistName, Buffer.from(`web-dist:${salt}:${channelSafeWebDistName}`, "utf8"));
+  }
+
   files.set("install-goat2-server.sh", Buffer.from(`#!/bin/sh\n# ${input.tag}\n`, "utf8"));
   files.set("install-goat2-server.ps1", Buffer.from(`# ${input.tag}\n`, "utf8"));
   files.set("latest", Buffer.from(`${input.tag}\n`, "utf8"));
@@ -119,7 +125,12 @@ export function buildMockReleaseBundle(input: {
 
   const dlBase = `https://github.com/${repo}/releases/download/${encodeURIComponent(input.tag)}`;
 
-  const manifestAssets = [...desktopEntries.map((e) => e.name), ...optionalLinuxNames, ...hostEntries.map((e) => e.name)]
+  const manifestAssets = [
+    ...desktopEntries.map((e) => e.name),
+    ...optionalLinuxNames,
+    ...hostEntries.map((e) => e.name),
+    ...(input.includeChannelSafeWebDist ? [channelSafeWebDistName] : []),
+  ]
     .sort()
     .map((name) => {
       const bytes = files.get(name) ?? new Uint8Array();

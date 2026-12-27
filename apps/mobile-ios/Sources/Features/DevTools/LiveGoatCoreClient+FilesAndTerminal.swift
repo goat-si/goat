@@ -241,7 +241,7 @@ extension LiveGoatCoreClient {
         guard let rawThreadID, !rawThreadID.isEmpty else {
             throw GoatFolderRefusal(
                 reason: "not_available",
-                message: "Folders can only be created inside a thread workspace."
+                message: GoatL10n.sourceText("Folders can only be created inside a thread workspace.")
             )
         }
         var payload: [String: Any] = [
@@ -379,7 +379,7 @@ extension LiveGoatCoreClient {
                 )
                 guard (200..<300).contains(sinkResp.status) else {
                     try? FileManager.default.removeItem(at: dest)
-                    throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(sinkResp.status)).")
+                    throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not download file asset (HTTP \(sinkResp.status))."))
                 }
                 try requirePairedMachine(envID)
                 return dest
@@ -390,7 +390,7 @@ extension LiveGoatCoreClient {
         }
         let binary = try await bridge.penHttpFetchData(request: httpReq, maxBytes: 50 * 1024 * 1024)
         guard (200..<300).contains(binary.status) else {
-            throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(binary.status)).")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Could not download file asset (HTTP \(binary.status))."))
         }
         try requirePairedMachine(envID)
         try binary.data.write(to: dest, options: .atomic)

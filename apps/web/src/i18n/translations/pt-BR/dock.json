@@ -1,10 +1,13 @@
 {
   "dock.approval.dismiss": "Dispensar",
   "dock.approval.header": "Aprovação",
+  "dock.approval.incomplete": "Este texto pode estar incompleto. Você poderá aprovar quando a solicitação inteira for exibida.",
+  "dock.approval.loadWhole": "Carregar a solicitação inteira",
   "dock.approval.option.accept": "Aprovar",
   "dock.approval.option.acceptForSession": "Sempre permitir nesta sessão",
   "dock.approval.option.cancel": "Cancelar",
   "dock.approval.option.decline": "Recusar",
+  "dock.approval.useButton": "Para aprovar esta solicitação, use o botão no cartão dela.",
   "dock.decision.header": "Decisão",
   "dock.decision.headerProfile": "Decisão · {profile}",
   "dock.decision.recommended": "{consequence} (Recomendado)",

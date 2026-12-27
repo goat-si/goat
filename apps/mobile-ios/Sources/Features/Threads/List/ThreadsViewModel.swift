@@ -135,6 +135,8 @@ public final class ThreadsViewModel {
     public var renameTarget: ThreadSummary?
     public var renameText = ""
     public var deleteTarget: ThreadSummary?
+    /// A running thread whose Stop waits for the person's answer.
+    public var stopTarget: ThreadSummary?
     public var customSnoozeTarget: ThreadSummary?
     public internal(set) var undoNotice: ThreadsUndoNotice?
 
@@ -194,6 +196,7 @@ public final class ThreadsViewModel {
         /// `snoozePresets` minute rollovers must never bust `cachedLayouts`.
         let lifecycles: [String: ThreadListLifecycle]
         let capabilities: [String: ThreadListCapabilities]
+        let pinOrderKeys: [String: String]
         let searchQuery: String
         let machineID: String?
         let projectName: String?
@@ -366,6 +369,7 @@ public final class ThreadsViewModel {
             threads: threads,
             lifecycles: lifecycle.lifecycles,
             capabilities: lifecycle.capabilities,
+            pinOrderKeys: lifecycle.pinOrderKeys,
             searchQuery: query,
             machineID: selectedMachineID,
             projectName: resolvedProject,

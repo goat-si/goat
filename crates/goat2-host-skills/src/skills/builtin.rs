@@ -33,7 +33,7 @@ pub use self::computer_use::{
 };
 pub use self::guides::{
     ARTIFACTS_SKILL_MD, CODE_MODE_SKILL_MD, GOAT_DISCIPLINE_SKILL, SCREEN_CODE_SKILL_MD,
-    browser_skill_md, goat_docs_skill,
+    artifacts_skill_md, browser_skill_md, goat_docs_skill,
 };
 pub use crate::skills::cloud_agents::{CLOUD_AGENTS_SKILL_MD, CLOUD_AGENTS_SKILL_SLUG};
 pub use crate::skills::genui::{
@@ -432,7 +432,7 @@ pub fn code_mode_skill_pointer(skill_path: Option<&Path>) -> String {
 /// Compact browser core section for GOAT 2's live `goat_screen_run` browser API (< 4,000 bytes).
 pub fn browser_skill_core(_listed: impl Fn(&str) -> bool) -> String {
     "<browser>\n\
-Web: `screen.tab()`/`screen.openTab()` in `goat_screen_run` (prefer API/CLI); other browsers only if named or failed twice. `tab.read()` for text, `tab.observe()` for refs. Verdicts: `confirmed`; `unverifiable` (observe, never resend); `refused` (dismiss, re-observe). Claim unclaimed user tabs; secrets only via `tab.fillSecret`/`tab.fillLogin`.\n\
+Use `screen.tab()` in `goat_screen_run` for all page renders (local HTML, dev servers, responsive QA, screenshots). Launch Chrome/Chromium/Playwright/Puppeteer only on explicit request or required project tests. Repeat in child briefs. Never use temp HOME on macOS. `tab.read()`/`tab.observe()`. Secrets only via `tab.fillSecret`/`tab.fillLogin`.\n\
 </browser>"
         .to_owned()
 }
@@ -660,8 +660,16 @@ pub fn build_session_skills(
         }
     }
     if has_artifacts {
-        let dir = builtin_root.join("artifacts");
-        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", ARTIFACTS_SKILL_MD) {
+        // Materialize Code-Mode-on and Code-Mode-off variants to separate non-colliding folders
+        // under `builtin-skills/` so concurrent sessions with different Code Mode settings never
+        // overwrite each other's guide.
+        let dir = if has_code_mode {
+            builtin_root.join("code-mode-variants").join("artifacts")
+        } else {
+            builtin_root.join("artifacts")
+        };
+        let md = artifacts_skill_md(has_code_mode);
+        if let Some(path) = install_file_if_changed(&dir, "SKILL.md", &md) {
             out.set_safe_env("GOAT_ARTIFACTS_SKILL_PATH", path.to_string_lossy());
             out.artifacts_skill_path = Some(path);
         }

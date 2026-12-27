@@ -18,18 +18,18 @@ enum ThreadMarkdownInlineAttachments {
     static func makeIconAttachment(
         image: ThreadMarkdownPlatformImage,
         aligningTo font: ThreadMarkdownPlatformFont,
-        pointSize: CGFloat
+        pointSize: CGFloat,
+        linkURL: URL?
     ) -> NSTextAttachment {
-        let attachment = NSTextAttachment()
-        attachment.image = image
+        let attachment = LinkIconTextAttachment.icon(image, linkURL: linkURL)
         let yOffset = ((font.capHeight - pointSize) / 2.0).rounded()
         attachment.bounds = CGRect(x: 0, y: yOffset, width: pointSize, height: pointSize)
         return attachment
     }
 
     /// Appends a live `.link` / `.boldLink` span to an `NSMutableAttributedString`, prepending an inline
-    /// `NSTextAttachment` icon for recognized source-control hosts (GitHub, GitLab, Bitbucket, Azure DevOps,
-    /// GitCafe, Forgejo, Cursor Origin) and workspace/file links (`pierre_*.png`).
+    /// `LinkIconTextAttachment` for recognized source-control hosts (GitHub, GitLab, Bitbucket, Azure DevOps,
+    /// GitCafe, Forgejo, Cursor Origin) and workspace/file links (`pierre_*.png`). Only the text gets `.link`.
     static func appendLiveLink(
         label: String,
         href: String,
@@ -70,13 +70,13 @@ enum ThreadMarkdownInlineAttachments {
             if let linkURL { chipBaseAttrs[.link] = linkURL }
 
             if let image = ThreadMarkdownLinkIcons.platformImage(for: fileIcon, pointSize: iconSize) {
-                appendRun(narrowNoBreakSpace, chipBaseAttrs)
-                let attachment = makeIconAttachment(image: image, aligningTo: fileFont, pointSize: iconSize)
+                // With the link, the space in front of the icon would be a link of its own to VoiceOver.
+                appendRun(narrowNoBreakSpace, chipBaseAttrs.filter { $0.key != .link })
+                let attachment = makeIconAttachment(image: image, aligningTo: fileFont, pointSize: iconSize, linkURL: linkURL)
                 var iconAttrs = extraAttributes
                 iconAttrs[.font] = fileFont
                 iconAttrs[.backgroundColor] = chipBackground
                 iconAttrs[.paragraphStyle] = paragraphStyle
-                if let linkURL { iconAttrs[.link] = linkURL }
                 let iconPart = NSMutableAttributedString(attachment: attachment)
                 iconPart.addAttributes(iconAttrs, range: NSRange(location: 0, length: iconPart.length))
                 output.append(iconPart)
@@ -96,11 +96,10 @@ enum ThreadMarkdownInlineAttachments {
                    pointSize: iconSize
                )
             {
-                let attachment = makeIconAttachment(image: image, aligningTo: linkFont, pointSize: iconSize)
+                let attachment = makeIconAttachment(image: image, aligningTo: linkFont, pointSize: iconSize, linkURL: linkURL)
                 var iconAttrs = extraAttributes
                 iconAttrs[.font] = linkFont
                 iconAttrs[.paragraphStyle] = paragraphStyle
-                iconAttrs[.link] = linkURL
                 let iconPart = NSMutableAttributedString(attachment: attachment)
                 iconPart.addAttributes(iconAttrs, range: NSRange(location: 0, length: iconPart.length))
                 output.append(iconPart)
@@ -148,8 +147,7 @@ enum ThreadMarkdownInlineAttachments {
             .withConfiguration(UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
             .withTintColor(iconMutedColor, renderingMode: .alwaysOriginal)
         {
-            let attachment = NSTextAttachment()
-            attachment.image = symbolImage
+            let attachment = LinkIconTextAttachment.icon(symbolImage, linkURL: linkURL)
             let size = symbolImage.size
             let yOffset = ((chipFont.capHeight - size.height) / 2.0).rounded()
             attachment.bounds = CGRect(x: 0, y: yOffset, width: size.width, height: size.height)
@@ -157,7 +155,6 @@ enum ThreadMarkdownInlineAttachments {
             iconAttrs[.font] = chipFont
             iconAttrs[.backgroundColor] = chipBackground
             iconAttrs[.paragraphStyle] = paragraphStyle
-            if let linkURL { iconAttrs[.link] = linkURL }
             let iconPart = NSMutableAttributedString(attachment: attachment)
             iconPart.addAttributes(iconAttrs, range: NSRange(location: 0, length: iconPart.length))
             output.append(iconPart)
@@ -167,8 +164,7 @@ enum ThreadMarkdownInlineAttachments {
             let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
                 .applying(.init(paletteColors: [iconMutedColor]))
             let symbolImage = baseSymbol.withSymbolConfiguration(config) ?? baseSymbol
-            let attachment = NSTextAttachment()
-            attachment.image = symbolImage
+            let attachment = LinkIconTextAttachment.icon(symbolImage, linkURL: linkURL)
             let size = symbolImage.size
             let yOffset = ((chipFont.capHeight - size.height) / 2.0).rounded()
             attachment.bounds = CGRect(x: 0, y: yOffset, width: size.width, height: size.height)
@@ -176,7 +172,6 @@ enum ThreadMarkdownInlineAttachments {
             iconAttrs[.font] = chipFont
             iconAttrs[.backgroundColor] = chipBackground
             iconAttrs[.paragraphStyle] = paragraphStyle
-            if let linkURL { iconAttrs[.link] = linkURL }
             let iconPart = NSMutableAttributedString(attachment: attachment)
             iconPart.addAttributes(iconAttrs, range: NSRange(location: 0, length: iconPart.length))
             output.append(iconPart)

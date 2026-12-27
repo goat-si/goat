@@ -89,6 +89,35 @@ async fn test_host_with_machine(dir: &std::path::Path, name: Option<&str>) -> Ho
     host
 }
 
+#[tokio::test]
+async fn the_recent_conversation_keeps_the_quoted_words_of_a_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+        "../../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    let id = goat2_contracts::ThreadId::new("t-quoted");
+    let created = serde_json::json!({ "kind": "user", "title": "t", "engine": card.engine, "followUpMode": "steer" });
+    host.store()
+        .create(&id, serde_json::from_value(created).unwrap())
+        .unwrap();
+    let sent = serde_json::json!({
+        "type": "input.accepted", "inputId": "in-1", "from": { "kind": "user" }, "mode": "followup",
+        "text": "fix this", "clientRequestId": "c-1", "quotedMessage": { "excerpt": "the quoted words" },
+    });
+    host.store()
+        .append(&id, vec![serde_json::from_value(sent).unwrap()])
+        .unwrap();
+    let told = tail(&host, &id, &[]);
+    assert!(
+        matches!(told.as_slice(), [Said::Person(text)] if text == "> the quoted words\n\nfix this"),
+        "{}",
+        told.len()
+    );
+    host.shutdown().await;
+}
+
 mod prompts_and_memory;
 
 mod rotation;

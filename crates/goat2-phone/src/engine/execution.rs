@@ -150,7 +150,8 @@ impl CommandEngine {
 
         // Mutating commands below: enforce every safety fence fail-closed.
         let is_fill_secret = matches!(command, PhoneCommand::FillSecret { .. });
-        if self.privacy_curtain.is_active(device_id) {
+        let curtain_before = self.privacy_curtain.snapshot(device_id);
+        if curtain_before.active {
             return refused(
                 None,
                 "privacy_curtain_active",
@@ -207,10 +208,6 @@ impl CommandEngine {
         };
 
         let active_snapshot = last_obs.as_ref().map(|o| o.snapshot_id.clone());
-        let secret_handle = match &command {
-            PhoneCommand::FillSecret { handle, .. } => Some(handle.clone()),
-            _ => None,
-        };
         if let PhoneCommand::OpenApp { bundle_id } = &command
             && !crate::guards::is_exact_bundle_id(bundle_id)
         {
@@ -219,41 +216,6 @@ impl CommandEngine {
                 "invalid_argument",
                 json!({ "method": method, "reason": crate::guards::BUNDLE_ID_REQUIRED }),
             );
-        }
-        let policy_fg = match &command {
-            PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.clone()),
-            _ => last_obs.as_ref().and_then(|o| o.foreground_bundle.clone()),
-        };
-        let policy_ctx = PolicyContext {
-            device_id: device_id.to_owned(),
-            platform,
-            foreground_bundle: policy_fg,
-            allow_control: true,
-            method: method.to_owned(),
-            is_mutating: true,
-            secret_handle,
-        };
-        match self.policy_guard.evaluate(&policy_ctx) {
-            PolicyDecision::Allow | PolicyDecision::RequireSecret { .. } => {}
-            PolicyDecision::Deny { code, reason } => {
-                let err_code = if code == "blocked_bundle" {
-                    "blocked_bundle"
-                } else {
-                    "policy_denied"
-                };
-                return refused(
-                    active_snapshot,
-                    err_code,
-                    json!({ "method": method, "code": code, "reason": reason }),
-                );
-            }
-            PolicyDecision::RequireHuman { reason, .. } => {
-                return refused(
-                    active_snapshot,
-                    "wait_auth_required",
-                    json!({ "method": method, "reason": reason }),
-                );
-            }
         }
 
         if is_fill_secret {
@@ -276,6 +238,7 @@ impl CommandEngine {
                     active_epoch,
                     call_id,
                     active_snapshot,
+                    curtain_before,
                     handle,
                     mode,
                     snapshot_id,
@@ -285,6 +248,91 @@ impl CommandEngine {
                 .await;
         }
 
+        // Fresh live foreground/security probe (non-mutating peek) so app switches or secure
+        // surfaces appearing after the last observe() never slip past in-process dispatch.
+        let live_obs = match driver.peek_observation(device_id).await {
+            Ok(obs) => obs,
+            Err(_) => {
+                return refused(
+                    active_snapshot,
+                    "foreground_app_unknown",
+                    json!({ "method": method, "code": "foreground_app_unknown" }),
+                );
+            }
+        };
+        if live_obs.secure_screen_detected {
+            let code = match command {
+                PhoneCommand::Tap { .. }
+                | PhoneCommand::Fill { .. }
+                | PhoneCommand::Swipe { .. }
+                | PhoneCommand::Pinch { .. }
+                | PhoneCommand::Rotate { .. } => "secure_screen_active",
+                _ => "secure_screen_detected",
+            };
+            return refused(
+                active_snapshot,
+                code,
+                json!({ "method": method, "code": code }),
+            );
+        }
+        let Some(live_fg) = live_obs
+            .foreground_bundle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return refused(
+                active_snapshot,
+                "foreground_app_unknown",
+                json!({ "method": method, "code": "foreground_app_unknown" }),
+            );
+        };
+        if let PhoneCommand::OpenApp { bundle_id } = &command
+            && let Some(denial) = self.evaluate_live_bundle_policy(
+                device_id,
+                platform,
+                bundle_id,
+                method,
+                None,
+                active_snapshot.clone(),
+            )
+        {
+            return denial;
+        }
+        if let Some(denial) = self.evaluate_live_bundle_policy(
+            device_id,
+            platform,
+            live_fg,
+            method,
+            None,
+            active_snapshot.clone(),
+        ) {
+            return denial;
+        }
+        if !matches!(command, PhoneCommand::OpenApp { .. })
+            && let Some(prev_fg) = last_obs
+                .as_ref()
+                .and_then(|o| o.foreground_bundle.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            && !prev_fg.eq_ignore_ascii_case(live_fg)
+        {
+            return refused(
+                active_snapshot,
+                "foreground_changed",
+                json!({
+                    "method": method,
+                    "code": "foreground_changed",
+                    "expectedForegroundBundle": prev_fg,
+                    "actualForegroundBundle": live_fg,
+                }),
+            );
+        }
+
+        let is_ref_bound = matches!(
+            command,
+            PhoneCommand::Tap { .. } | PhoneCommand::Fill { .. }
+        );
         let (driver_cmd, detail) = match command {
             PhoneCommand::Tap {
                 ref_id,
@@ -297,7 +345,11 @@ impl CommandEngine {
                             return refused(active_snapshot, code, json!({ "method": method }));
                         }
                     };
-                if el.is_secure {
+                let live_secure = live_obs
+                    .elements
+                    .iter()
+                    .any(|e| e.element_ref.ref_id == el_ref.ref_id && e.is_secure);
+                if el.is_secure || live_secure {
                     return refused(
                         active_snapshot,
                         "policy_denied",
@@ -328,7 +380,11 @@ impl CommandEngine {
                             return refused(active_snapshot, code, json!({ "method": method }));
                         }
                     };
-                if el.is_secure {
+                let live_secure = live_obs
+                    .elements
+                    .iter()
+                    .any(|e| e.element_ref.ref_id == el_ref.ref_id && e.is_secure);
+                if el.is_secure || live_secure {
                     return refused(
                         active_snapshot,
                         "policy_denied",
@@ -363,15 +419,17 @@ impl CommandEngine {
                 motion,
                 edge,
             } => {
-                if let Some(obs) = last_obs.as_ref() {
-                    if obs.secure_screen_detected {
-                        return refused(
-                            active_snapshot,
-                            "secure_screen_active",
-                            json!({ "method": method }),
-                        );
-                    }
-                    if obs.elements.iter().any(|el| {
+                if let Some(obs) = last_obs.as_ref()
+                    && obs.secure_screen_detected
+                {
+                    return refused(
+                        active_snapshot,
+                        "secure_screen_active",
+                        json!({ "method": method }),
+                    );
+                }
+                let hits_secure = |obs: &Observation| {
+                    obs.elements.iter().any(|el| {
                         el.is_secure
                             && crate::swipe::segment_intersects_box(
                                 f64::from(start_x),
@@ -380,17 +438,18 @@ impl CommandEngine {
                                 f64::from(end_y),
                                 &el.bounds,
                             )
-                    }) {
-                        return refused(
-                            active_snapshot,
-                            "policy_denied",
-                            json!({
-                                "method": method,
-                                "code": "secure_element_blocked",
-                                "reason": "swipe trajectory intersects a secure element; blocked",
-                            }),
-                        );
-                    }
+                    })
+                };
+                if hits_secure(&live_obs) || last_obs.as_ref().is_some_and(hits_secure) {
+                    return refused(
+                        active_snapshot,
+                        "policy_denied",
+                        json!({
+                            "method": method,
+                            "code": "secure_element_blocked",
+                            "reason": "swipe trajectory intersects a secure element; blocked",
+                        }),
+                    );
                 }
                 let detail = json!({
                     "method": method,
@@ -434,9 +493,11 @@ impl CommandEngine {
                         json!({ "method": method, "reason": "pinch parameters must be finite and positive" }),
                     );
                 }
-                if let Some(obs) = last_obs.as_ref()
-                    && (obs.secure_screen_detected
-                        || point_hits_secure_element(obs, center_x, center_y))
+                if point_hits_secure_element(&live_obs, center_x, center_y)
+                    || last_obs.as_ref().is_some_and(|obs| {
+                        obs.secure_screen_detected
+                            || point_hits_secure_element(obs, center_x, center_y)
+                    })
                 {
                     return refused(
                         active_snapshot,
@@ -485,9 +546,11 @@ impl CommandEngine {
                         json!({ "method": method, "reason": "rotate parameters must be finite" }),
                     );
                 }
-                if let Some(obs) = last_obs.as_ref()
-                    && (obs.secure_screen_detected
-                        || point_hits_secure_element(obs, center_x, center_y))
+                if point_hits_secure_element(&live_obs, center_x, center_y)
+                    || last_obs.as_ref().is_some_and(|obs| {
+                        obs.secure_screen_detected
+                            || point_hits_secure_element(obs, center_x, center_y)
+                    })
                 {
                     return refused(
                         active_snapshot,
@@ -544,6 +607,17 @@ impl CommandEngine {
                 (DriverCommand::ScrollUntilVisible { options }, detail)
             }
             PhoneCommand::PressKey { key } => {
+                if live_obs.has_password_field || has_secure_field(&live_obs) {
+                    return refused(
+                        active_snapshot,
+                        "policy_denied",
+                        json!({
+                            "method": method,
+                            "code": "secure_field_requires_fill_secret",
+                            "reason": "secure password field active; use phone.fillSecret() instead of phone.pressKey()",
+                        }),
+                    );
+                }
                 let detail = json!({ "method": method, "key": key });
                 (DriverCommand::PressKey { key }, detail)
             }
@@ -558,6 +632,19 @@ impl CommandEngine {
             _ => unreachable!("non-mutating commands handled above"),
         };
 
+        // Final TOCTOU recheck immediately before dispatch across the async probe window.
+        let expected_snap = if is_ref_bound {
+            active_snapshot.as_ref()
+        } else {
+            None
+        };
+        if let Err(code) = self
+            .recheck_pre_dispatch_fences(device_id, active_epoch, curtain_before, expected_snap)
+            .await
+        {
+            return refused(active_snapshot, code, json!({ "method": method }));
+        }
+
         let res = driver
             .send_command(device_id, driver_cmd, active_epoch)
             .await;
@@ -571,6 +658,102 @@ impl CommandEngine {
             res,
         )
         .await
+    }
+
+    /// Evaluates both `sensitive_denylist` (`is_protected_app`) and `policy_guard` against a
+    /// live foreground or target bundle, returning a fail-closed refusal receipt when denied.
+    pub(super) fn evaluate_live_bundle_policy(
+        &self,
+        device_id: &str,
+        platform: Platform,
+        bundle: &str,
+        method: &'static str,
+        secret_handle: Option<crate::protocol::SecretHandle>,
+        active_snapshot: Option<SnapshotId>,
+    ) -> Option<CommandReceipt> {
+        if self.is_protected_app(bundle) {
+            return Some(refused(
+                active_snapshot,
+                "hard_denied_app",
+                json!({ "method": method, "code": "hard_denied_app" }),
+            ));
+        }
+        let policy_ctx = PolicyContext {
+            device_id: device_id.to_owned(),
+            platform,
+            foreground_bundle: Some(bundle.to_owned()),
+            allow_control: true,
+            method: method.to_owned(),
+            is_mutating: true,
+            secret_handle,
+        };
+        match self.policy_guard.evaluate(&policy_ctx) {
+            PolicyDecision::Allow | PolicyDecision::RequireSecret { .. } => None,
+            PolicyDecision::Deny { code, reason } => {
+                let err_code = if code == "hard_denied_app" {
+                    "hard_denied_app"
+                } else if code == "blocked_bundle" {
+                    "blocked_bundle"
+                } else {
+                    "policy_denied"
+                };
+                Some(refused(
+                    active_snapshot,
+                    err_code,
+                    json!({ "method": method, "code": code, "reason": reason }),
+                ))
+            }
+            PolicyDecision::RequireHuman { reason, .. } => Some(refused(
+                active_snapshot,
+                "wait_auth_required",
+                json!({ "method": method, "reason": reason }),
+            )),
+        }
+    }
+
+    /// Final pre-dispatch TOCTOU recheck after async probes: ensures privacy curtain did not
+    /// activate or transition, emergency stop is clear, the control epoch is still valid (not
+    /// paused/revoked/expired), the session is not tainted or waiting for auth, and any bound
+    /// element snapshot is still current.
+    pub(super) async fn recheck_pre_dispatch_fences(
+        &self,
+        device_id: &str,
+        active_epoch: u64,
+        curtain_before: crate::guards::CurtainSnapshot,
+        expected_snapshot: Option<&SnapshotId>,
+    ) -> Result<(), &'static str> {
+        let curtain_now = self.privacy_curtain.snapshot(device_id);
+        if curtain_now.active || curtain_now != curtain_before {
+            return Err("privacy_curtain_active");
+        }
+        let state = self.state.lock().await;
+        if state.emergency_stopped
+            || state
+                .sessions
+                .get(device_id)
+                .is_some_and(|s| s.emergency_stopped)
+        {
+            return Err("emergency_stopped");
+        }
+        if let Err(denied) = state.locks.validate_epoch_detailed(device_id, active_epoch) {
+            return Err(denied.error_code());
+        }
+        let Some(session) = state.sessions.get(device_id) else {
+            return Err("device_not_found");
+        };
+        if session.taint.is_tainted() {
+            return Err("tainted_session");
+        }
+        if session.wait_auth.is_pending() {
+            return Err("wait_auth_pending");
+        }
+        if let Some(expected) = expected_snapshot {
+            match &session.last_observation {
+                Some(latest) if &latest.snapshot_id == expected => {}
+                _ => return Err("stale_snapshot"),
+            }
+        }
+        Ok(())
     }
 
     pub async fn execute_batch(

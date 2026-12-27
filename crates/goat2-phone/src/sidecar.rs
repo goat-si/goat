@@ -19,6 +19,7 @@ use std::time::Duration;
 use goat2_engine_api::owned_groups::{OwnedGroup, register_child};
 use goat2_engine_api::process::scrub_host_runtime_env;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
+use goat2_engine_api::vault_fence::HostFolder;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -196,7 +197,8 @@ struct SpawnedSidecar {
     /// Guard arguments it was started with ([PhoneGuardToggles::serve_args]).
     serve_args: Vec<&'static str>,
     socket_path: PathBuf,
-    owned_socket_dir: Option<PathBuf>,
+    /// Held for as long as the sidecar runs.
+    _owned_socket_dir: Option<HostFolder>,
     stderr_drain: Option<tokio::task::JoinHandle<()>>,
     /// Records the sidecar's process group in `host.json` while it runs on Unix (A9).
     _group: Option<OwnedGroup>,
@@ -283,12 +285,12 @@ impl Drop for SidecarTransport {
             }
             kill_child_tree_now(&mut s.child, &s.tree);
             let _ = s.child.try_wait();
-            cleanup_owned_socket(&s.socket_path, s.owned_socket_dir.as_deref());
+            cleanup_owned_socket(&s.socket_path);
         }
     }
 }
 
-fn cleanup_owned_socket(socket_path: &Path, owned_dir: Option<&Path>) {
+fn cleanup_owned_socket(socket_path: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(socket_path)
         && !meta.file_type().is_symlink()
     {
@@ -301,9 +303,6 @@ fn cleanup_owned_socket(socket_path: &Path, owned_dir: Option<&Path>) {
         && !meta.file_type().is_symlink()
     {
         let _ = std::fs::remove_file(&lock_path);
-    }
-    if let Some(dir) = owned_dir {
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -420,7 +419,7 @@ impl SidecarTransport {
         if let Some(drain) = s.stderr_drain.take() {
             drain.abort();
         }
-        cleanup_owned_socket(&s.socket_path, s.owned_socket_dir.as_deref());
+        cleanup_owned_socket(&s.socket_path);
     }
 
     fn alloc_id(&self) -> u64 {
@@ -459,7 +458,7 @@ impl SidecarTransport {
                             drain.abort();
                         }
                         dead.tree.close();
-                        cleanup_owned_socket(&dead.socket_path, dead.owned_socket_dir.as_deref());
+                        cleanup_owned_socket(&dead.socket_path);
                     }
                 }
             }
@@ -496,7 +495,7 @@ impl SidecarTransport {
             (explicit.clone(), None)
         } else {
             let dir = make_uid_scoped_socket_dir()?;
-            let sock = dir.join(SIDECAR_SOCKET_FILE);
+            let sock = dir.path().join(SIDECAR_SOCKET_FILE);
             (sock, Some(dir))
         };
 
@@ -529,7 +528,7 @@ impl SidecarTransport {
         self.stderr_ring.clear();
         let (mut child, tree) = ProcessTree::spawn(&mut cmd, |cmd| spawn_locked(|| cmd.spawn()))
             .map_err(|err| {
-                cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
+                cleanup_owned_socket(&socket_path);
                 crate::sidecar_failure::classify_spawn_error(&err, &provisioned.executable)
                     .into_phone_error()
             })?;
@@ -559,7 +558,7 @@ impl SidecarTransport {
                 {
                     drain.abort();
                 }
-                cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
+                cleanup_owned_socket(&socket_path);
                 return Err(crate::sidecar_failure::SidecarFailure::new(
                     crate::sidecar_failure::SidecarFailureKind::Launch,
                     "owned_group_unrecorded",
@@ -594,7 +593,7 @@ impl SidecarTransport {
                     "agent-iphone sidecar exited before ready"
                 );
             }
-            cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
+            cleanup_owned_socket(&socket_path);
             return Err(err);
         }
 
@@ -604,7 +603,7 @@ impl SidecarTransport {
             tree,
             serve_args,
             socket_path: socket_path.clone(),
-            owned_socket_dir,
+            _owned_socket_dir: owned_socket_dir,
             stderr_drain,
             _group: group,
         });

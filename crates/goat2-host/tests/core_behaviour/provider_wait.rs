@@ -332,7 +332,14 @@ async fn a_provider_retry_shows_its_cause_and_attempt_until_the_model_answers() 
 #[tokio::test]
 async fn silence_after_a_connection_retry_stops_the_turn_and_fails_the_run_with_the_cause() {
     let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 300, 60_000)).await;
-    let id = start_user_thread(&t, "pw-stall", Some("go")).await;
+    let id = start_user_thread(&t, "pw-stall", None).await;
+    let quote = serde_json::json!({ "excerpt": "the quoted words", "messageId": "m-1" });
+    let send = serde_json::from_value(serde_json::json!({
+        "type": "send_input", "reqId": "q", "clientRequestId": "pw-quote", "threadId": id,
+        "text": "go", "mode": "followup", "quotedMessage": quote,
+    }))
+    .unwrap();
+    t.host.command(send).await.unwrap();
     eventually("running", || running(&t, &id)).await;
     let waits = Waits::new(&t, &id);
     retry(&t, &id, ProviderFailureClass::TransportError, 3, None);
@@ -377,11 +384,13 @@ async fn silence_after_a_connection_retry_stops_the_turn_and_fails_the_run_with_
     let sent: Vec<_> = events(&t, &id)
         .into_iter()
         .filter_map(|e| match e {
-            LogEvent::InputAccepted(i) if i.client_request_id.starts_with("retry:") => Some(i.text),
+            LogEvent::InputAccepted(i) if i.client_request_id.starts_with("retry:") => {
+                Some((i.text, serde_json::to_value(i.quoted_message).unwrap()))
+            }
             _ => None,
         })
         .collect();
-    assert_eq!(sent, vec!["go".to_owned()]);
+    assert_eq!(sent, vec![("go".to_owned(), quote)]);
     // Nothing is shown any more: a second Retry is a workspace retry, refused.
     let refused = t.host.command(retry_frame("pw-retry-2")).await.unwrap_err();
     assert_eq!(refused.reason, "not_allowed", "{refused:?}");

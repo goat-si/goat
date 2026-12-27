@@ -62,7 +62,13 @@ public protocol ThreadOpenClient: Sendable {
     /// Returns once the subscription that follows a first page has caught up.
     func waitForThreadReplay(threadID: String, machineID: String?) async
     func threadSocketStatus(threadID: String, machineID: String?) -> ThreadSocketStatus
+    /// The screen waits longer than a working connection needs. Finds out whether the connection is still there.
+    func probeIfSlow(threadID: String, machineID: String?)
     func logThreadOpen(threadID: String, machineID: String?, cachedPaint: Duration?, firstPage: Duration?, outcome: String)
+}
+
+public extension ThreadOpenClient {
+    func probeIfSlow(threadID: String, machineID: String?) {}
 }
 
 public enum ThreadOpenClientResolver {
