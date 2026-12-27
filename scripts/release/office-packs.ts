@@ -135,16 +135,21 @@ export function officePackLockDrift(lock: OfficePackLock, installed: OfficePackL
   return drift;
 }
 
-/** Writes one pack's files as they are published, each checked against the lock before and after compression. */
+/** One file as it is published, checked against the lock before and after compression. */
+export function packOfficePackFile(file: OfficePackFile, webRoot?: string): Uint8Array {
+  const bytes = readFileSync(officePackSourcePath(file, webRoot));
+  if (sha256(bytes) !== file.sha256) throw new Error(`${file.package}/${file.path} does not match the office pack lock`);
+  const encoded = encode(bytes, file.encoding);
+  if (file.encoding === "gzip" && sha256(gunzipSync(encoded)) !== file.sha256) throw new Error(`${file.path} did not survive compression`);
+  return encoded;
+}
+
+/** Writes one pack's files as they are published. */
 export function writeOfficePackAssets(lock: OfficePackLock, pack: string, outDir: string, webRoot?: string): string[] {
   mkdirSync(outDir, { recursive: true });
   return packFiles(lock, pack).map((file) => {
-    const bytes = readFileSync(officePackSourcePath(file, webRoot));
-    if (sha256(bytes) !== file.sha256) throw new Error(`${file.package}/${file.path} does not match the office pack lock`);
-    const encoded = encode(bytes, file.encoding);
-    if (file.encoding === "gzip" && sha256(gunzipSync(encoded)) !== file.sha256) throw new Error(`${file.path} did not survive compression`);
     const name = officePackAssetName(file);
-    writeFileSync(join(outDir, name), encoded);
+    writeFileSync(join(outDir, name), packOfficePackFile(file, webRoot));
     return name;
   });
 }

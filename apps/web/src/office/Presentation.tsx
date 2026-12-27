@@ -1,4 +1,5 @@
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
+import type { OfficePackBlobs } from "../office-pack/officePackFiles";
 import "~/i18n/groups/office";
 import { useState, useSyncExternalStore } from "react";
 import {
@@ -14,6 +15,7 @@ import { createPresentationSession } from "./presentationSession";
 
 export default function Presentation(props: {
   readonly bytes: ArrayBuffer;
+  readonly pack: OfficePackBlobs;
   readonly onDetails: (text: string) => void;
   readonly onError: (cause: unknown) => void;
 }) {
@@ -21,6 +23,7 @@ export default function Presentation(props: {
   const [session] = useState(() =>
     createPresentationSession({
       bytes: props.bytes,
+      pack: props.pack,
       onDetails: props.onDetails,
       onError: props.onError,
     }),

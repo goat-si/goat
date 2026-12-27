@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { exfilTrapCommands } from "./src/test/exfilTrapCommands.ts";
 import { stunListenerCommands } from "./src/test/stunListenerCommands.ts";
+import { officePackAssetsPlugin, officePackEnginePlugin } from "./vite-plugin-office-packs.ts";
 import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
 
 // Vitest 5 applies process.env.VITEST_MAX_WORKERS after fileParallelism=false in resolveConfig(),
@@ -89,7 +90,9 @@ const COMPILED_UNIT_TESTS = [
 
 export default defineConfig({
   assetsInclude: ["**/*.wasm"],
+  plugins: [officePackEnginePlugin(), officePackAssetsPlugin({ hosted: false })],
   optimizeDeps: {
+    rolldownOptions: { plugins: [officePackEnginePlugin()] },
     include: [
       ...LIFTED_OPTIMIZE_DEPS,
       "saxes",

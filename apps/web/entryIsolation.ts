@@ -129,5 +129,6 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]node_modules[\\/]@noble[\\/]curves[\\/]/,
   // 3-Office preview viewer (DOCX/XLSX/PPTX): loads lazily only when opening an Office document.
   /[\\/]src[\\/]office[\\/]/,
+  /[\\/]src[\\/]office-pack[\\/]/,
   /[\\/]node_modules[\\/]@betteroffice[\\/]/,
 ];

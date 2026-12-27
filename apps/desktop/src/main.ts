@@ -66,6 +66,7 @@ import {
   registerDesktopProtocol,
   registerDesktopSchemePrivilegesSync,
 } from "./electron/ElectronProtocol.ts";
+import { officePackBaseUrl } from "./electron/officePackRelay.ts";
 import { enforcePackagedCookieEncryptionPolicy } from "./electron/cookieEncryptionPolicy.ts";
 import {
   desktopChannelIdentity,
@@ -886,7 +887,7 @@ const boot = () => {
     logDesktopStartup({
       log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart,
     });
-    registerDesktopProtocol(scheme, webRoot);
+    registerDesktopProtocol(scheme, webRoot, officePackBaseUrl(IS_DEV_CHANNEL, process.env.GOAT2_OFFICE_PACK_BASE_URL));
     // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links
     // (open-url and argv are handled below): it waits for the first paint (SB-01).
     afterFirstPaint.run("protocol-client registration", () => registerProtocolClients({ IS_DEV_CHANNEL, scheme, log }));

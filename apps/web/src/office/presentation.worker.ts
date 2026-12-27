@@ -1,6 +1,7 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 // Import fonts FIRST so configureFontCdn({ baseUrl: false }) runs before any engine module loads.
 import "./fonts";
+import { prepareOfficePackFiles, useOfficePack } from "../office-pack/officePackFiles";
 import {
   initWasm,
   needsElementDecode,
@@ -44,6 +45,8 @@ const state: WorkerState = { deck: undefined };
 serveWorker<SlideMethods>({
   open: async (input) => {
     if (state.deck) throw new Error("The worker already holds a deck");
+    useOfficePack(input.pack);
+    await prepareOfficePackFiles(["pptx_wasm_bg.wasm", "metafile_svg_wasm_bg.wasm"]);
     await initWasm();
 
     const bytes = new Uint8Array(input.bytes);

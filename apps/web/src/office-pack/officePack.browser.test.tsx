@@ -1,0 +1,95 @@
+// The on-demand pack in a real browser: private storage, the pack worker and the engine workers together.
+import JSZip from "jszip";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import "../app.css";
+import "../index.css";
+import { OfficeFilePreview } from "../components/files/OfficeFilePreview.tsx";
+import { V1I18n } from "../i18n.tsx";
+import { officePackFile, officePackFiles } from "./officePacks.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+});
+
+async function wordFile(text: string): Promise<string> {
+  const zip = new JSZip();
+  const head = '<?xml version="1.0" encoding="UTF-8"?>';
+  zip.file(
+    "[Content_Types].xml",
+    head +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+  );
+  zip.file(
+    "_rels/.rels",
+    head +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+  );
+  zip.file(
+    "word/document.xml",
+    head +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`,
+  );
+  return URL.createObjectURL(await zip.generateAsync({ type: "blob" }));
+}
+
+function open(src: string, name = "note.docx"): HTMLElement {
+  cleanup?.();
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:800px;height:600px";
+  document.body.append(container);
+  const root = createRoot(container);
+  act(() =>
+    root.render(
+      <V1I18n>
+        <OfficeFilePreview src={src} name={name} kind="docx" />
+      </V1I18n>,
+    ),
+  );
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  return container;
+}
+
+const packFolder = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("office-packs", { create: true });
+const text = (container: HTMLElement) => container.textContent ?? "";
+
+describe("Office viewer pack in the browser", () => {
+  it("does not download the viewer for a file that is not a document", async () => {
+    const container = open(URL.createObjectURL(new Blob(["just text, renamed"])));
+    await expect.poll(() => text(container), { timeout: 15_000 }).toContain("No preview for this file");
+    const names: string[] = [];
+    for await (const name of (await packFolder() as unknown as { keys(): AsyncIterable<string> }).keys()) names.push(name);
+    expect(names).toEqual([]);
+  }, 30_000);
+
+  it("keeps the pack, refuses a changed engine file, and repairs it on retry", async () => {
+    const src = await wordFile("Pack check \uD55C\uAE00");
+    let container = open(src);
+    await expect.poll(() => text(container), { timeout: 60_000 }).toContain("Pack check");
+    const folder = await packFolder();
+    for (const file of officePackFiles("office")) {
+      expect((await (await folder.getFileHandle(file.sha256)).getFile()).size, file.name).toBe(file.bytes);
+    }
+
+    // Same size, one byte different: only the hash can tell. If an engine loaded from anywhere else, the document would open.
+    const engine = await folder.getFileHandle(officePackFile("docx_edit_bg.wasm").sha256);
+    const writable = await engine.createWritable({ keepExistingData: true });
+    await writable.write({ type: "write", position: 5_000_000, data: new Uint8Array([1, 2, 3, 4]) });
+    await writable.close();
+    container = open(src);
+    await expect.poll(() => text(container), { timeout: 30_000 }).toContain("Could not get the document viewer");
+    expect(container.querySelector("canvas")).toBeNull();
+
+    const retry = [...container.querySelectorAll("button")].find((button) => button.textContent === "Try again");
+    act(() => retry?.click());
+    await expect.poll(() => text(container), { timeout: 60_000 }).toContain("Pack check");
+  }, 150_000);
+});

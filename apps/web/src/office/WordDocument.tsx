@@ -1,5 +1,6 @@
 /* oxlint-disable react/no-array-index-key -- Text spans retain their order within an immutable page. */
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
+import type { OfficePackBlobs } from "../office-pack/officePackFiles";
 import "~/i18n/groups/office";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { Fragment, useState, useSyncExternalStore } from "react";
@@ -14,6 +15,7 @@ import { createWordSession, type WordPageTextStore } from "./wordSession";
 
 export default function WordDocument(props: {
   readonly bytes: ArrayBuffer;
+  readonly pack: OfficePackBlobs;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onDetails: (text: string) => void;
   readonly onError: (cause: unknown) => void;
@@ -21,6 +23,7 @@ export default function WordDocument(props: {
   const [session] = useState(() =>
     createWordSession({
       bytes: props.bytes,
+      pack: props.pack,
       onDetails: props.onDetails,
       onError: props.onError,
     }),

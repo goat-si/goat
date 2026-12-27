@@ -1,4 +1,5 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
+import type { OfficePackBlobs } from "../office-pack/officePackFiles";
 import "~/i18n/groups/office";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import type { CellAddr, Selection } from "@betteroffice/xlsx/headless";
@@ -18,6 +19,7 @@ import { createSpreadsheetSession, type SpreadsheetClient } from "./spreadsheetS
 
 export default function Spreadsheet(props: {
   readonly bytes: ArrayBuffer;
+  readonly pack: OfficePackBlobs;
   readonly view: WorkbookView;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onDetails: (text: string) => void;
@@ -27,6 +29,7 @@ export default function Spreadsheet(props: {
   const [session] = useState(() =>
     createSpreadsheetSession({
       bytes: props.bytes,
+      pack: props.pack,
       view: props.view,
       onDetails: props.onDetails,
       onError: props.onError,

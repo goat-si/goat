@@ -1,6 +1,7 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 // Import fonts FIRST so configureFontCdn({ baseUrl: false }) runs before any engine module loads.
 import "./fonts";
+import { prepareOfficePackFiles, useOfficePack } from "../office-pack/officePackFiles";
 import {
   initWasm,
   openWorkbook,
@@ -41,6 +42,8 @@ const loadFonts = sheetFonts();
 serveWorker<SheetMethods>({
   open: async (input) => {
     if (state.opened) throw new Error("The worker already holds a workbook");
+    useOfficePack(input.pack);
+    await prepareOfficePackFiles(["xlsx_wasm_bg.wasm"]);
     await initWasm(undefined, { png: true });
     const workbook = openWorkbook(new Uint8Array(input.bytes));
     const info = workbook.sheetInfo();

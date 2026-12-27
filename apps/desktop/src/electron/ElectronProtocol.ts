@@ -10,6 +10,7 @@ import {
   DOC_VIEWER_SHELL_PATH,
 } from "@goat2/client/doc-viewer-sandbox";
 import { untrustedSandboxShellPath } from "../window/rendererNavigation.ts";
+import { OFFICE_PACK_PATH_PREFIX, serveOfficePackAsset } from "./officePackRelay.ts";
 
 export const DESKTOP_HOST = "app";
 export const LIVE_VISUAL_SHELL_PATH = "/live-visual-shell.html";
@@ -212,9 +213,18 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
 }
 
 /** Serves the packaged renderer from `assetDirectory` with v1's content security policy. */
-export function registerDesktopProtocol(scheme: string, assetDirectory: string): void {
+export function registerDesktopProtocol(scheme: string, assetDirectory: string, officePackBaseUrl?: string): void {
   Electron.protocol.handle(scheme, async (request) => {
-    const pathname = new URL(request.url).pathname;
+    const { host, pathname } = new URL(request.url);
+    if (host === DESKTOP_HOST && pathname.startsWith(OFFICE_PACK_PATH_PREFIX)) {
+      const response = await serveOfficePackAsset(request, {
+        assetDirectory,
+        baseUrl: officePackBaseUrl,
+        // No cookies or stored credentials: this is the app's own request, never the person's session.
+        fetch: (url, init) => Electron.net.fetch(url, { ...init, credentials: "omit", cache: "no-store" }),
+      });
+      return withSecurityHeaders(response, securityHeadersForDesktopPath(scheme, pathname));
+    }
     return withSecurityHeaders(await serveDesktopAsset(request, assetDirectory), securityHeadersForDesktopPath(scheme, pathname));
   });
 }
