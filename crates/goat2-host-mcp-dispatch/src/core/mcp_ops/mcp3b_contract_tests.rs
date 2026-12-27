@@ -3348,6 +3348,7 @@ async fn thread_read_supports_before_position_alias_tail_and_own_thread() {
         host.append(
             &parent_id,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 stall: None,
                 run_id: Some(caller.run_id.clone()),
                 kind: NotifyKind::Ack,
@@ -3528,6 +3529,7 @@ async fn thread_read_honors_view_run_limit_and_max_chars_per_item() {
         host.append(
             &parent_id,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 stall: None,
                 run_id: Some(RunId::new(run_name)),
                 kind: NotifyKind::Ack,
@@ -4422,6 +4424,7 @@ fn make_thread_with_details(
             .append(
                 &card.id,
                 vec![LogEvent::UserNotified(UserNotified {
+                    work: None,
                     stall: None,
                     run_id: None,
                     kind: NotifyKind::Ack,

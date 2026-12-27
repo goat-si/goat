@@ -254,6 +254,7 @@ impl Actor {
                         Ok(notice) => {
                             self.append(vec![LogEvent::UserNotified(
                                 goat2_contracts::UserNotified {
+                                    work: None,
                                     run_id: None,
                                     kind: goat2_contracts::NotifyKind::Result,
                                     text: notice,
