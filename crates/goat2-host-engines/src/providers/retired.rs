@@ -6,25 +6,29 @@ use super::{ACP_REGISTRY, Providers};
 
 /// The name of the retired provider that a driver, or an ACP registry agent, belonged to.
 pub(super) fn retired(driver: &str, agent: Option<&str>) -> Option<&'static str> {
-    let id = match driver {
-        ACP_REGISTRY => agent?,
-        "cursorCloud" => "cursor",
-        "gemini-cli" | "geminiCli" => "gemini",
-        other => other,
+    let id = if driver == ACP_REGISTRY {
+        agent?.trim()
+    } else {
+        driver
     };
     let mut agents = RETIRED_AGENTS.iter();
     agents.find(|(was, _)| *was == id).map(|(_, name)| *name)
 }
 
 impl Providers {
-    /// Why nothing runs on `instance_id` any more, when its provider was retired. An id no saved account has is read
-    /// as the driver it is named after, as a default account is.
-    pub fn retired_refusal(&self, instance_id: &str) -> Option<String> {
-        let name = match self.instance(instance_id) {
+    /// The name of the retired provider that instance_id belonged to. An id no saved account has is read as the
+    /// driver it is named after, as a default account is.
+    pub fn retired_name(&self, instance_id: &str) -> Option<&'static str> {
+        match self.instance(instance_id) {
             Some(saved) if self.factory_of(&saved).is_some() => None,
             Some(saved) => retired(&saved.driver, saved.acp_agent_id.as_deref()),
             None => retired(instance_id, None),
-        }?;
+        }
+    }
+
+    /// Why no chat runs on instance_id any more, when its provider was retired.
+    pub fn retired_refusal(&self, instance_id: &str) -> Option<String> {
+        let name = self.retired_name(instance_id)?;
         Some(format!(
             "GOAT no longer supports {name}. Its chats stay readable. Start a new chat with another provider."
         ))
@@ -43,7 +47,9 @@ mod tests {
         for driver in ["gemini", "gemini-cli", "geminiCli"] {
             assert_eq!(retired(driver, None), Some("Gemini CLI"));
         }
-        assert_eq!(retired(ACP_REGISTRY, Some("gemini")), Some("Gemini CLI"));
+        for agent in ["gemini", "gemini-cli", "geminiCli"] {
+            assert_eq!(retired(ACP_REGISTRY, Some(agent)), Some("Gemini CLI"));
+        }
         for (driver, agent) in [
             ("antigravity", None),
             (ACP_REGISTRY, Some("kimi")),

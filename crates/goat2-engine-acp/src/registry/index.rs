@@ -15,9 +15,15 @@ pub const DRIVER_KIND: &str = "acpRegistry";
 pub const CLIENT_LABEL: &str = "ACP Registry";
 pub const HAS_DEFAULT_INSTANCE: bool = false;
 pub const MAX_AGENTS: usize = 512;
-/// Registry agents GOAT no longer supports, by id and name. [decode] drops them, so none is listed,
-/// installed or started.
-pub const RETIRED_AGENTS: [(&str, &str); 2] = [("cursor", "Cursor"), ("gemini", "Gemini CLI")];
+/// Providers GOAT no longer supports: every id one was saved under, and its name. [decode] drops the
+/// registry agents among them, so none is listed, installed or started.
+pub const RETIRED_AGENTS: [(&str, &str); 5] = [
+    ("cursor", "Cursor"),
+    ("cursorCloud", "Cursor"),
+    ("gemini", "Gemini CLI"),
+    ("gemini-cli", "Gemini CLI"),
+    ("geminiCli", "Gemini CLI"),
+];
 pub const MAX_REGISTRY_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -237,7 +243,7 @@ mod tests {
             let npx = serde_json::json!({"npx": {"package": "agent@1.2.3"}});
             serde_json::json!({"id": id, "name": id, "version": "1", "description": "", "distribution": npx})
         };
-        let agents = ["cursor", "gemini", "kimi"].map(agent);
+        let agents = ["cursor", "gemini", "gemini-cli", "kimi"].map(agent);
         let doc = serde_json::json!({"version": "1", "agents": agents}).to_string();
         let left = decode(doc.as_bytes()).unwrap().agents;
         assert_eq!(left.iter().map(|a| &*a.id).collect::<Vec<_>>(), ["kimi"]);
