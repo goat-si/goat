@@ -3,7 +3,6 @@
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, isNonReinstallableFailure, moveProvider, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, titleParts, unchecked } from "./view.ts";
-import { madeByRequest } from "./accountRequests.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -132,21 +131,11 @@ describe("switched-off instances", () => {
 });
 
 describe("first run and accounts", () => {
-  it("keeps unnamed accounts and adopts unnamed creates, with case-insensitive ids", () => {
+  it("keeps unnamed accounts and allocates ids case-insensitively", () => {
     const { displayName: _name, ...base } = byId(demo(), "codex-2");
     const unnamed = { ...base, instanceId: "CODEX-2", enabled: false, probe: { ...base.probe, auth: { status: "unauthenticated" as const } } };
     expect(nextInstanceId([unnamed], "codex")).toBe("codex-3");
     expect(addedProviders([unnamed], []).map((e) => e.instanceId)).toContain("CODEX-2");
-    expect(madeByRequest([unnamed], { id: "CODEX-2", name: "" })).toBe(unnamed);
-  });
-
-  it("never takes over an account where another window began a sign-in", () => {
-    const { displayName: _name, ...base } = byId(demo(), "codex-2");
-    const unnamed = { ...base, probe: { ...base.probe, auth: { status: "unauthenticated" as const } } };
-    for (const phase of ["starting", "waiting", "verifying", "succeeded"] as const) {
-      const theirs = { ...unnamed, authFlow: { instanceId: "codex-2", phase, flowId: "flow-1" } } as typeof unnamed;
-      expect(madeByRequest([theirs], { id: "codex-2", name: "" })).toBeUndefined();
-    }
   });
 
   it("prefers a typed name to the host automatic account name", () => {

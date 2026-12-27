@@ -385,6 +385,7 @@ describe("ProvidersMode UX requirements", () => {
       expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", {
         instanceId: "acpRegistry_qwen_code",
         driver: "acpRegistry",
+        createOnly: true,
         acpAgentId: "qwen-code",
         enabled: true,
         displayName: "Qwen Code",
@@ -414,6 +415,7 @@ describe("ProvidersMode UX requirements", () => {
       expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", {
         instanceId: "acpRegistry_oh_my_pi",
         driver: "acpRegistry",
+        createOnly: true,
         acpAgentId: "omp",
         enabled: true,
         displayName: "Oh My Pi",

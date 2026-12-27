@@ -4,6 +4,7 @@ import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { accountsTestHost, buttonNamed, click, type } from "./__tests__/accountsTestHost.tsx";
+import { holdAccountId } from "./accountRequests.ts";
 import { useProviderEntries } from "./context.tsx";
 import type { Selection } from "./defaultSelection.ts";
 import { ModelChip } from "./ModelChip.tsx";
@@ -190,7 +191,7 @@ describe("adding an account", () => {
 
   it("adds an unnamed account and shows its automatic name after sign-in", async () => {
     await start("");
-    expect(host.sent("goat2.setProviderInstance")).toEqual([{ instanceId: "codex-3", driver: "codex", enabled: true }]);
+    expect(host.sent("goat2.setProviderInstance")).toEqual([expect.objectContaining({ instanceId: "codex-3", driver: "codex", enabled: true, createOnly: true, clientRequestId: expect.any(String) })]);
     expect(host.sent("providerAuth.start")).toEqual([{ instanceId: "codex-3" }]);
     await finish("alice@example.com");
     expect(dialog().textContent).toContain("a•••@example.com is ready");
@@ -208,8 +209,10 @@ describe("adding an account", () => {
     await submit();
     await click(buttonNamed(dialog(), "Cancel"));
     await vi.waitFor(() => expect($("[data-add-account]")).toBeNull());
+    host.loseAnswer("goat2.setProviderInstance");
     await act(async () => { answer(); await Promise.resolve(); });
     await vi.waitFor(() => expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-3" }]));
+    expect(host.sent("goat2.setProviderInstance")[0]).toEqual(host.sent("goat2.setProviderInstance")[1]);
     expect(exists()).toBe(false);
     expect(host.sent("providerAuth.start")).toEqual([]);
   });
@@ -234,7 +237,7 @@ describe("adding an account", () => {
     await act(async () => { host.fake.completeAuth(second, "side@example.com"); });
     await click(buttonNamed(dialog(), "Done"));
     await act(async () => { giveUp(); await Promise.resolve(); });
-    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    await vi.waitFor(() => expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-3" }]));
     expect(host.fake.entries.some((e) => e.instanceId === second)).toBe(true);
   });
 
@@ -302,7 +305,7 @@ describe("adding an account", () => {
     expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
   });
 
-  it("takes over an account whose create answer was lost instead of making a second one", async () => {
+  it("replays a lost create answer instead of making a second account", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     host.render(<Page id="codex" />);
     await click(buttonNamed(document, "Add another account"));
@@ -312,7 +315,77 @@ describe("adding an account", () => {
     await vi.waitFor(() => expect(dialog().textContent).toContain("Sign in to Side"));
     await click(buttonNamed(dialog(), "Don't add"));
     expect(exists()).toBe(false);
-    expect(host.sent("goat2.setProviderInstance")).toHaveLength(1);
+    expect(host.sent("goat2.setProviderInstance")).toHaveLength(2);
+    expect(host.sent("goat2.setProviderInstance")[0]).toEqual(host.sent("goat2.setProviderInstance")[1]);
+  });
+
+  it("keeps an unanswered request and retries the same id and key on the next click", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    host.loseRequest("goat2.setProviderInstance", Promise.resolve());
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(document, "Add another account"));
+    await type(dialog().querySelector("input"), "Side");
+    await submit();
+    await vi.waitFor(() => expect(dialog().textContent).toContain("The host did not answer."));
+    expect(host.sent("goat2.setProviderInstance")).toHaveLength(2);
+    host.reset("goat2.setProviderInstance");
+    await submit();
+    await vi.waitFor(() => expect(dialog().textContent).toContain("Sign in to Side"));
+    expect(host.sent("goat2.setProviderInstance")[2]).toEqual(host.sent("goat2.setProviderInstance")[0]);
+    await click(buttonNamed(dialog(), "Don't add"));
+  });
+
+  it("uses a different id and request when the name changes after an unknown outcome", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    host.loseRequest("goat2.setProviderInstance", Promise.resolve());
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(document, "Add another account"));
+    await type(dialog().querySelector("input"), "Side");
+    await submit();
+    await vi.waitFor(() => expect(dialog().textContent).toContain("The host did not answer."));
+    host.reset("goat2.setProviderInstance");
+    await type(dialog().querySelector("input"), "Work 2");
+    await submit();
+    await vi.waitFor(() => expect(dialog().textContent).toContain("Sign in to Work 2"));
+    const [first, , next] = host.sent("goat2.setProviderInstance");
+    expect(first?.instanceId).toBe("codex-3");
+    expect(next?.instanceId).toBe("codex-4");
+    expect(next?.clientRequestId).not.toBe(first?.clientRequestId);
+    await click(buttonNamed(dialog(), "Don't add"));
+    holdAccountId(null, "codex-3")(); // Release the deliberately unresolved test request.
+  });
+
+  it("skips an id created in another window without overwriting or adopting it", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    let answer = () => {};
+    host.gate("goat2.setProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(document, "Add another account"));
+    await type(dialog().querySelector("input"), "Side");
+    await submit();
+    host.loseAnswer("goat2.setProviderInstance");
+    await act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Other" }); answer(); });
+    await vi.waitFor(() => expect(host.sent("goat2.setProviderInstance")).toHaveLength(3));
+    expect(host.fake.entries.find((e) => e.instanceId === "codex-3")?.displayName).toBe("Other");
+    expect(host.fake.entries.find((e) => e.instanceId === "codex-4")?.displayName).toBe("Side");
+    expect(host.sent("goat2.setProviderInstance")[0]).toEqual(host.sent("goat2.setProviderInstance")[1]);
+    expect(host.sent("goat2.setProviderInstance")[0]?.clientRequestId).not.toBe(host.sent("goat2.setProviderInstance")[2]?.clientRequestId);
+  });
+
+  it("does not delete another window's account when closed before a create is refused", async () => {
+    let answer = () => {};
+    host.gate("goat2.setProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(document, "Add another account"));
+    await type(dialog().querySelector("input"), "Side");
+    await submit();
+    await click(buttonNamed(dialog(), "Cancel"));
+    host.loseAnswer("goat2.setProviderInstance");
+    await act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Other" }); answer(); });
+    await vi.waitFor(() => expect(host.sent("goat2.setProviderInstance")).toHaveLength(2));
+    expect(host.sent("goat2.setProviderInstance")[0]).toEqual(host.sent("goat2.setProviderInstance")[1]);
+    expect(host.fake.entries.find((e) => e.instanceId === "codex-3")?.displayName).toBe("Other");
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
   });
 
   it("lets the person leave after the host refuses to remove the unfinished account", async () => {

@@ -37,6 +37,7 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
   /** Commands that never reach the host: the caller gets an error once a promise is over. */
   const dropped = new Map<string, Promise<void>>();
   const calls: Array<{ readonly method: string; readonly payload: Record<string, unknown> }> = [];
+  const results = new Map<string, ReturnType<FakeProviders["run"]>>();
   const call = vi.fn(async (method: string, payload: Record<string, unknown>) => {
     calls.push({ method, payload });
     const why = refuse.get(method);
@@ -53,9 +54,11 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
       return {};
     }
     const type = COMMANDS[method];
-    const outcome = type ? fake.run({ type, ...payload }) : null;
-    if (outcome && !outcome.ok) throw new Error(outcome.error.message);
-    if (lost.has(method)) { await gates.get(method); throw new Error("The host did not answer."); }
+    const key = typeof payload.clientRequestId === "string" ? payload.clientRequestId : undefined;
+    const outcome = key && results.has(key) ? results.get(key) : type ? fake.run({ type, ...payload }) : null;
+    if (key && !results.has(key)) results.set(key, outcome ?? null);
+    if (lost.delete(method)) { await gates.get(method); throw new Error("The host did not answer."); }
+    if (outcome && !outcome.ok) throw new ProviderRefusedError(outcome.error.message, outcome.error.reason);
     const auth = outcome?.ok ? (outcome.value as { authState?: unknown }).authState : undefined;
     return auth ?? {};
   });

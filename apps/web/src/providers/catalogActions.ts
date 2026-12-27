@@ -99,7 +99,7 @@ async function performCatalogItemNow(
   const a = item.action;
   const stored = (id: string, driver: string) => {
     const e = entries.find((x) => x.instanceId === id);
-    return e ? enableBody(e) : { instanceId: id, driver, enabled: true };
+    return e ? enableBody(e) : { instanceId: id, driver, enabled: true, createOnly: true };
   };
   if (a.kind === "enable") {
     await call("goat2.setProviderInstance", stored(a.instanceId, a.driver));
@@ -120,6 +120,7 @@ async function performCatalogItemNow(
     await call("goat2.setProviderInstance", {
       instanceId,
       driver: "acpRegistry",
+      createOnly: true,
       acpAgentId: a.agentId,
       enabled: true,
       displayName: a.name,
@@ -133,6 +134,7 @@ async function performCatalogItemNow(
     await call("goat2.setProviderInstance", {
       instanceId,
       driver: "acpRegistry",
+      createOnly: true,
       acpAgentId: a.presetId,
       enabled: true,
       displayName: a.name,
@@ -191,6 +193,7 @@ export function addCustomAcpAgent(
     instanceId,
     driver: "acpRegistry",
     enabled: true,
+    createOnly: true,
     displayName: name,
     config: {
       source: "local",

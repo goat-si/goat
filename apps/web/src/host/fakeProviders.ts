@@ -16,7 +16,7 @@ import type {
 
 export type ProviderCommandOutcome =
   | { ok: true; value: ProviderCommandValue }
-  | { ok: false; error: { code: "not_found" | "invalid_request" | "failed_precondition" | "unavailable"; reason: string; message: string; retryable: false } };
+  | { ok: false; error: { code: "not_found" | "invalid_request" | "failed_precondition" | "unavailable" | "conflict"; reason: string; message: string; retryable: false } };
 
 const model = (slug: string, name: string, isDefault = false): ServerProviderModel =>
   ({ slug, name, isCustom: false, ...(isDefault ? { isDefault: true } : {}), capabilities: null });
@@ -366,6 +366,8 @@ export class FakeProviders {
         return { ok: true, value: { acpSessions: { ...page, canLoad: true, canResume: false, canDelete: false } } };
       }
       case "set_provider_instance": {
+        if (f.createOnly && this.entries.some((e) => e.instanceId.toLowerCase() === f.instanceId.toLowerCase()))
+          return { ok: false, error: { code: "conflict", reason: "instance_exists", message: `Provider instance ${f.instanceId} already exists.`, retryable: false } };
         // The real host's instance-id rule (crates/goat2-host/src/providers/mod.rs valid_instance_id) and its
         // refusal of a new id that differs from an existing one only in letter case.
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(f.instanceId))

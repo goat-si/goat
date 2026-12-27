@@ -10,7 +10,8 @@ import { useWebT } from "../i18n/index.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { AccountSection } from "./AccountSection.tsx";
 import { API_KEY_DRIVERS, API_KEY_METHOD, duplicateAccountOf } from "./accountChanges.ts";
-import { currentEntries, holdAccountId, isAccountIdHeld, madeByRequest, type AskedAccount } from "./accountRequests.ts";
+import { currentEntries, holdAccountId, isAccountIdHeld } from "./accountRequests.ts";
+import { newId } from "../host/client.ts";
 import { useAction, useProviderCall, useProviderEntries, useProviderPort, useProvidersMachine } from "./context.tsx";
 import { ProviderRefusedError } from "./hostProviderPort.ts";
 import { isProbeChecking, nextInstanceId, title, titleParts } from "./view.ts";
@@ -40,17 +41,15 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
   const [name, setName] = useState("");
   const [method, setMethod] = useState<Method>("browser");
   const [instanceId, setInstanceId] = useState<string | null>(null);
-  // A create request that got no answer may still have made the account: when it shows up it is taken over instead of
-  // staying in the list beside a second one. A refused request made nothing, so nothing is taken over then.
-  const [asked, setAsked] = useState<AskedAccount | null>(null);
+  const pending = useRef<{ id: string; name: string; clientRequestId: string; release: () => void } | null>(null);
+  const [pendingName, setPendingName] = useState<{ id: string; name: string } | null>(null);
   // A removal the host refused (or never answered) is shown once; closing again leaves, so nobody is held here.
   const [removeFailed, setRemoveFailed] = useState(false);
   // Closed while the host was still creating the account: it goes as soon as the answer comes.
   const abandoned = useRef(false);
   const provider = titleParts(source).name;
-  if (instanceId === null && asked !== null && act.busy === null && madeByRequest(entries, asked)) setInstanceId(asked.id);
   const trimmed = name.trim();
-  const taken = entries.some((e) => e.driver === source.driver && e.instanceId !== instanceId && (e.displayName ?? "").trim().toLowerCase() === trimmed.toLowerCase() && trimmed !== "");
+  const taken = entries.some((e) => e.driver === source.driver && e.instanceId !== instanceId && !(pendingName?.id === e.instanceId && pendingName.name === trimmed) && (e.displayName ?? "").trim().toLowerCase() === trimmed.toLowerCase() && trimmed !== "");
   const created = instanceId === null ? undefined : entries.find((e) => e.instanceId === instanceId);
   // The host checks the account before a sign-in counts and refuses one another entry already uses. "Use a different
   // account" then starts over in the same slot, so that refusal is answered and only a new one shows.
@@ -73,27 +72,48 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
   const [finished, setFinished] = useState<"no" | "yes" | "lost">("no");
   if (finished === "yes" && created?.probe.auth.status === "unauthenticated") setFinished("lost");
   // While the list itself is missing (a reconnect), nothing is known to be gone.
-  if (finished === "yes" && created === undefined && listed !== null) { setFinished("no"); setInstanceId(null); setAsked(null); }
+  if (finished === "yes" && created === undefined && listed !== null) { setFinished("no"); setInstanceId(null); }
   const step = instanceId === null ? "name" : refused || duplicate ? "duplicate" : signedIn || finished === "yes" ? "ready" : "sign-in";
   if (step === "ready" && created !== undefined && finished !== "yes") setFinished("yes");
 
-  const create = () => act.run("create", async () => {
-    const id = nextInstanceId(entries, source.driver, (x) => isAccountIdHeld(node, x));
-    const release = holdAccountId(node, id);
-    const request = { id, name: trimmed };
-    setAsked(request);
-    const failure = await call("goat2.setProviderInstance", { instanceId: id, driver: source.driver, enabled: true, ...(trimmed ? { displayName: trimmed } : {}) })
-      .then(() => null, (error: unknown) => (error instanceof Error ? error : new Error(String(error))));
-    const denied = failure instanceof ProviderRefusedError;
-    // Left while it ran: what the request made goes, and only that. The id stays held until then.
-    if (abandoned.current && (failure === null || (!denied && madeByRequest(currentEntries(port), request)))) {
-      await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: id }).catch(() => undefined);
+  const settle = async (request: NonNullable<typeof pending.current>) => {
+    const payload = { instanceId: request.id, driver: source.driver, enabled: true, createOnly: true, clientRequestId: request.clientRequestId,
+      ...(request.name ? { displayName: request.name } : {}) };
+    let failure: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { await call("goat2.setProviderInstance", payload); failure = null; break; }
+      catch (error) { failure = error instanceof Error ? error : new Error(String(error)); if (failure instanceof ProviderRefusedError) break; }
     }
-    release();
-    if (abandoned.current) return;
-    if (denied) setAsked(null);
-    if (failure !== null) throw failure;
-    setInstanceId(id);
+    if (abandoned.current && failure === null) {
+      await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: request.id }).catch(() => undefined);
+    }
+    if (failure === null || failure instanceof ProviderRefusedError) {
+      request.release();
+      if (pending.current === request) pending.current = null;
+      if (!abandoned.current) setPendingName((previous) => previous?.id === request.id ? null : previous);
+    }
+    return failure;
+  };
+  const create = () => act.run("create", async () => {
+    const skipped = new Set<string>();
+    for (let attempt = 0; attempt < 16; attempt++) {
+      let request = pending.current?.name === trimmed ? pending.current : null;
+      if (!request) {
+        const id = nextInstanceId(currentEntries(port), source.driver, (x) => isAccountIdHeld(node, x) || skipped.has(x.toLowerCase()));
+        request = { id, name: trimmed, clientRequestId: newId(), release: holdAccountId(node, id) };
+        pending.current = request;
+        setPendingName({ id, name: trimmed });
+      }
+      const failure = await settle(request);
+      if (abandoned.current) return;
+      if (failure instanceof ProviderRefusedError && failure.reason === "instance_exists") {
+        skipped.add(request.id.toLowerCase());
+        if (attempt < 15) continue;
+      }
+      if (failure !== null) throw failure;
+      setInstanceId(request.id);
+      return;
+    }
   });
   /** Deletes the account that was never finished; true when it is gone. */
   const discard = () => act.run("discard", async () => {
@@ -106,7 +126,13 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
   const leave = async () => {
     if (act.busy === "create") { abandoned.current = true; onClose(); return; }
     if (act.busy !== null) return;
-    if (instanceId === null || removeFailed) { onClose(); return; }
+    if (instanceId === null || removeFailed) {
+      abandoned.current = true;
+      const request = pending.current;
+      onClose();
+      if (request) void settle(request);
+      return;
+    }
     if (step === "ready") { onAdded(instanceId); onClose(); return; }
     if (await discard()) onClose();
     else setRemoveFailed(true);
@@ -115,7 +141,7 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
     setFinished("no");
     // The host signed the slot out again, so it takes another account as it is.
     if (refused && created?.probe.auth.status !== "authenticated") { setAnswered(flow?.flowId ?? ""); return; }
-    if (await discard()) { setAsked(null); setInstanceId(null); setRemoveFailed(false); }
+    if (await discard()) { setInstanceId(null); setRemoveFailed(false); }
     else setRemoveFailed(true);
   };
 
