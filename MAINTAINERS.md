@@ -29,7 +29,7 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
   | `ci:rust-test` | Run **only** `PR Rust tests (opt-in)`: one job per `lane=full` Rust test shard that holds a touched crate (`core`, `engines`, `host-crates`, `host-lib` for `goat2-host` sources, `host-it-<i>-of-3` for changed `goat2-host` integration tests; `smoke` for `Cargo.lock`/CI-only changes), each testing only its touched crates | Adds `PR Rust tests (opt-in)` |
   | `ci:rust-full` | Run `--workspace` `Fast Rust check` + `PR Rust clippy (opt-in)` | Widens `Fast Rust check` to `--workspace` + adds Clippy |
   | `ci:web` | Run **only** `PR Web & Desktop (opt-in)` (four parallel jobs: `build-desktop`, web unit Vitest shards `unit-1-of-3`..`unit-3-of-3`) | Adds `PR Web & Desktop (opt-in)` |
-  | `ci:mobile` | Runs the full `native-ios.yml` and `native-android.yml` jobs when the PR touches their paths; starts nothing in `ci.yml` | Same |
+  | `ci:mobile` | Runs the full `native-ios.yml` and `native-android.yml` jobs (Android on `lidge`, iOS on `mac-studio`; fork and Dependabot PRs on hosted runners) when the PR touches their paths; starts nothing in `ci.yml` | Same |
   | `ci:full` | Run all fast checks (`--workspace`) + all PR opt-in slices | Adds all PR opt-in slices (`rust-full`, `rust-test`, `web`) and the full native app jobs |
 
   All PR opt-in jobs use distinct names (`PR ... (opt-in)`) so they never satisfy release `REQUIRED_CI_JOBS` and are skipped on `lane=full`.

@@ -427,77 +427,146 @@ NodeTest.test("wire-budget.yml restricts rust-cache saves to refs/heads/goat2", 
   NodeAssert.match(yml, /uses: Swatinem\/rust-cache@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+key: wire-budget\n\s+save-if: \$\{\{ github\.ref == 'refs\/heads\/goat2' \}\}/);
 });
 
-// The Gradle entry once grew from 1.15 GB to 5.33 GB: every *.gradle.kts change made a new key, and every save started from
-// the restored older entry.
-NodeTest.test("native-android.yml: the Gradle key is the dependency versions, and a saving run starts from no older entry", () => {
-  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "native-android.yml"), "utf8");
-  const jobs = [...parseWorkflowJobs(yml).values()];
-  const keys = [...yml.matchAll(/\n          key: (native-android-gradle-.*)\n/g)].map((match) => match[1]);
-  NodeAssert.equal(keys.length, 2, "both jobs restore it");
-  for (const key of keys) {
-    NodeAssert.equal(key, "native-android-gradle-v2-${{ runner.os }}-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}");
+/** The runner a trusted run, or an untrusted pull request, gets from a runs-on expression. */
+function chosenRunner(runsOn: string, run: { on: boolean; event: string; fork?: boolean; author?: string }): string {
+  const expression = /^\$\{\{ (.+) \}\}$/.exec(runsOn)?.[1];
+  if (expression === undefined) return runsOn;
+  const values: Record<string, unknown> = {
+    "vars.LIDGE_RUNNERS": run.on ? "on" : "", "vars.MAC_STUDIO_RUNNERS": run.on ? "on" : "",
+    "github.event_name": run.event, "github.repository": "goat-si/goat",
+    "github.event.pull_request.head.repo.full_name": run.event !== "pull_request" ? "" : run.fork ? "someone/goat" : "goat-si/goat",
+    "github.event.pull_request.user.login": run.author ?? "someone",
+  };
+  const script = expression.replace(/'[^']*'|\b(?:vars|github)\.[a-zA-Z_.]+/g, (token) => {
+    if (token.startsWith("'")) return JSON.stringify(token.slice(1, -1));
+    NodeAssert.ok(token in values, "unknown value in runs-on: " + token);
+    return JSON.stringify(values[token]);
+  });
+  return String(new Function("fromJSON", "return " + script)(JSON.parse));
+}
+
+NodeTest.test("native app builds run on lidge and mac-studio, and never for a fork or Dependabot pull request", () => {
+  for (const [file, jobId, own, hosted] of [
+    ["native-android.yml", "android-fast-compile", "self-hosted,linux,x64,lidge", "ubuntu-latest"],
+    ["native-android.yml", "android", "self-hosted,linux,x64,lidge", "ubuntu-latest"],
+    ["native-ios.yml", "ios", "self-hosted,macOS,ARM64,goat,mac-studio", "xcode-27"],
+  ] as const) {
+    const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, file), "utf8");
+    NodeAssert.doesNotMatch(yml, /\n  pull_request_target:/, file);
+    const job = parseWorkflowJobs(yml).get(jobId) ?? "";
+    const runsOn = /\n    runs-on: (.+)\n/.exec(job)?.[1] ?? "";
+    const label = file + ":" + jobId;
+    NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request" }), own, label);
+    NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "workflow_dispatch" }), own, label);
+    NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request", fork: true }), hosted, label + " fork");
+    NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request", author: "dependabot[bot]" }), hosted, label + " Dependabot");
+    NodeAssert.equal(chosenRunner(runsOn, { on: false, event: "pull_request" }), hosted, label + " switch off");
+
+    const steps = parseStepBlocks(job);
+    NodeAssert.match(steps[0] ?? "", /\n        if: \$\{\{ runner\.environment == 'self-hosted' \}\}\n/, label);
+    NodeAssert.match(steps[0] ?? "", /find "\$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf/, label + " starts from an empty workspace");
+    NodeAssert.match(steps[1] ?? "", /uses: actions\/checkout@/, label);
   }
-  // Every fallback to an older entry is for pull requests, which never save.
-  const fallbacks = [...yml.matchAll(/\n          restore-keys: (.*)\n/g)].map((match) => match[1] ?? "");
-  NodeAssert.equal(fallbacks.length, 3);
-  for (const fallback of fallbacks) NodeAssert.match(fallback, /^\$\{\{ github\.event_name == 'pull_request' && .+ \|\| '' \}\}$/);
-  const saves = jobs.flatMap(parseStepBlocks).filter((step) => step.includes("uses: actions/cache/save@"));
-  NodeAssert.equal(saves.length, 2);
-  for (const step of saves) {
-    NodeAssert.match(step, /\n        if: \$\{\{ github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/goat2' && steps\.[a-z-]+\.outputs\.cache-hit != 'true'(?: && steps\.gradle-size\.outputs\.save == 'true')? \}\}\n/);
-  }
-  NodeAssert.doesNotMatch(yml, /uses: actions\/cache@/, "restore and save stay separate steps");
-  // goat2 pushes start this hour-long build for a new key only.
-  const push = /\n  push:\n([\s\S]*?)\n  workflow_dispatch:/.exec(yml)?.[1] ?? "";
-  NodeAssert.deepEqual([...push.matchAll(/- '(.+)'/g)].map((match) => match[1]), [
-    "apps/mobile-android/gradle/libs.versions.toml", "apps/mobile-android/gradle/wrapper/gradle-wrapper.properties", ".github/workflows/native-android.yml",
-  ]);
 });
 
-// actions/cache matches whole paths (implicitDescendants: false), so an exclusion inside a folder that is itself listed does
-// nothing: "~/.gradle/caches" saved build-cache-*, which grew with every run.
-NodeTest.test("native-android.yml: the Gradle entry leaves out the build cache and is saved only up to 1 GB", () => {
+// Android's Gradle entry once grew to 5.33 GB of the repository's 10 GB and evicted the Rust caches.
+NodeTest.test("native-android.yml never uses the Actions cache, and lidge prepares its SDK before Gradle runs", () => {
   const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "native-android.yml"), "utf8");
-  const lists = [...yml.matchAll(/\n          path: \|\n((?:            .+\n)+)/g)].map((match) => (match[1] ?? "").trim().split(/\n\s+/));
-  NodeAssert.equal(lists.length, 3, "two restores and one save");
-  for (const list of lists) NodeAssert.deepEqual(list, ["~/.gradle/caches/*", "~/.gradle/wrapper", "!~/.gradle/caches/build-cache-*"]);
-
-  const steps = parseStepBlocks(parseWorkflowJobs(yml).get("android") ?? "");
-  const size = steps.findIndex((step) => step.includes("\n        id: gradle-size\n"));
-  const save = steps.findIndex((step) => step.includes("name: Save Gradle cache\n"));
-  NodeAssert.ok(size > 0 && save === size + 1);
-  NodeAssert.match(steps[save] ?? "", /&& steps\.gradle-size\.outputs\.save == 'true' \}\}\n/);
-  NodeAssert.match(steps[size] ?? "", /-le 1000000000 \]/);
+  NodeAssert.doesNotMatch(yml, /uses: (?:actions\/cache|gradle\/)|\n          cache: /);
+  NodeAssert.doesNotMatch(yml, /\n  push:/, "the push run only saved the cache");
+  for (const [jobId, job] of parseWorkflowJobs(yml)) {
+    const steps = parseStepBlocks(job);
+    const java = steps.findIndex((step) => step.includes("uses: actions/setup-java@"));
+    const prepare = steps.findIndex((step) => step.includes("run: bash scripts/ci-lidge-android.sh"));
+    const gradle = steps.findIndex((step) => step.includes("./gradlew "));
+    NodeAssert.ok(java > 0 && java < prepare && prepare < gradle, jobId);
+    NodeAssert.match(steps[prepare] ?? "", /\n        if: \$\{\{ runner\.environment == 'self-hosted' \}\}\n/, jobId);
+  }
 });
 
-NodeTest.test("native-android.yml: the size check measures the entry without the build cache", { skip: NodeChild.spawnSync("zstd", ["--version"]).status === 0 ? false : "zstd is not installed" }, () => {
-  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "native-android.yml"), "utf8");
-  const step = parseStepBlocks(parseWorkflowJobs(yml).get("android") ?? "").find((text) => text.includes("\n        id: gradle-size\n")) ?? "";
-  const script = step.slice(step.indexOf("\n        run: |\n") + "\n        run: |\n".length).replace(/^ {10}/gm, "");
-  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-gradle-size-"));
+const ANDROID_SCRIPT = NodePath.join(REPO_ROOT, "scripts", "ci-lidge-android.sh");
+
+/** Runs ci-lidge-android.sh in a scratch HOME, with a curl that always fails: no test installs an SDK. */
+function runAndroidScript(prepare: (home: string) => Record<string, string>) {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-lidge-android-"));
   try {
-    for (const [folder, bytes] of [["caches/modules-2", 3], ["caches/build-cache-1", 40], ["wrapper", 1]] as const) {
-      NodeFS.mkdirSync(NodePath.join(home, ".gradle", folder), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(home, ".gradle", folder, "x"), NodeCrypto.randomBytes(bytes * 1024 * 1024));
-    }
-    const measure = (text: string) => {
-      const output = NodePath.join(home, "output");
-      NodeFS.writeFileSync(output, "");
-      const res = NodeChild.spawnSync("bash", ["-eo", "pipefail", "-c", text], {
-        env: { PATH: process.env["PATH"] ?? "", HOME: home, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: NodePath.join(home, "summary") }, encoding: "utf8",
-      });
-      NodeAssert.equal(res.status, 0, res.stderr);
-      return { log: res.stdout, output: NodeFS.readFileSync(output, "utf8") };
+    NodeFS.mkdirSync(NodePath.join(home, "bin"));
+    NodeFS.writeFileSync(NodePath.join(home, "bin", "curl"), "#!/bin/sh\necho curl-called >&2\nexit 22\n", { mode: 0o755 });
+    const envFile = NodePath.join(home, "github-env");
+    NodeFS.writeFileSync(envFile, "");
+    const res = NodeChild.spawnSync("bash", [ANDROID_SCRIPT], {
+      env: { PATH: NodePath.join(home, "bin") + ":" + (process.env["PATH"] ?? ""), HOME: home, GITHUB_ENV: envFile, GOAT_LIDGE_FREE_GB_OVERRIDE: "100", ...prepare(home) },
+      encoding: "utf8",
+    });
+    const caches = NodePath.join(home, ".cache/goat-ci/gradle/caches");
+    return {
+      status: res.status, output: res.stdout + res.stderr, env: NodeFS.readFileSync(envFile, "utf8").replaceAll(home, "~"),
+      caches: NodeFS.existsSync(caches) ? NodeFS.readdirSync(caches).sort() : null,
     };
-    const small = measure(script);
-    NodeAssert.match(small.log, /Gradle cache entry: 4 MiB/);
-    NodeAssert.equal(small.output, "save=true\n");
-    const large = measure(script.replace("1000000000", "1048576"));
-    NodeAssert.equal(large.output, "", "an entry over the limit is not saved");
-    NodeAssert.match(large.log, /::warning::/);
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });
   }
+}
+
+/** An SDK folder with a package.xml for each package the script asks for, less the ones in without. */
+function fakeSdk(folder: string, without: readonly string[] = []) {
+  const list = /\nPACKAGES=\((.+)\)\n/.exec(NodeFS.readFileSync(ANDROID_SCRIPT, "utf8"))?.[1] ?? "";
+  for (const name of [...list.matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "")) {
+    if (without.includes(name)) continue;
+    const dir = NodePath.join(folder, ...name.split(";"));
+    NodeFS.mkdirSync(dir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dir, "package.xml"), "");
+  }
+}
+
+function fakeGradle(home: string) {
+  for (const [name, megabytes] of [["build-cache-1", 3], ["modules-2", 2]] as const) {
+    const dir = NodePath.join(home, ".cache/goat-ci/gradle/caches", name);
+    NodeFS.mkdirSync(dir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dir, "x"), NodeCrypto.randomBytes(megabytes * 1024 * 1024));
+  }
+}
+
+NodeTest.test("ci-lidge-android.sh uses the SDK and Gradle home on the slot's disk", () => {
+  const slot = (home: string) => NodePath.join(home, ".cache/goat-ci/android-sdk");
+  const kept = runAndroidScript((home) => { fakeSdk(slot(home)); fakeGradle(home); return { CARGO_BUILD_JOBS: "4" }; });
+  NodeAssert.equal(kept.status, 0, kept.output);
+  NodeAssert.equal(kept.env, "ANDROID_HOME=~/.cache/goat-ci/android-sdk\nANDROID_SDK_ROOT=~/.cache/goat-ci/android-sdk\nGRADLE_USER_HOME=~/.cache/goat-ci/gradle\n");
+  NodeAssert.deepEqual(kept.caches, ["build-cache-1", "modules-2"]);
+
+  const runner = runAndroidScript((home) => { fakeSdk(NodePath.join(home, "sdk")); return { ANDROID_HOME: NodePath.join(home, "sdk") }; });
+  NodeAssert.match(runner.env, /^ANDROID_HOME=~\/sdk\n/, "a complete SDK on the runner is used");
+
+  // An incomplete SDK is installed again; here the download fails, so the job stops.
+  const partial = runAndroidScript((home) => { fakeSdk(slot(home), ["ndk;27.1.12297006"]); return {}; });
+  NodeAssert.notEqual(partial.status, 0);
+  NodeAssert.match(partial.output, /curl-called/);
+  NodeAssert.equal(partial.env, "");
+});
+
+NodeTest.test("ci-lidge-android.sh keeps the Gradle home small and refuses an install on a full disk", () => {
+  const sdk = (home: string) => fakeSdk(NodePath.join(home, ".cache/goat-ci/android-sdk"));
+  const over = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_GRADLE_MAX_MB: "4" }; });
+  NodeAssert.deepEqual(over.caches, ["modules-2"], "the build cache goes first");
+  const far = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_GRADLE_MAX_MB: "1" }; });
+  NodeAssert.equal(far.caches, null);
+  const low = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_FREE_GB_OVERRIDE: "39" }; });
+  NodeAssert.equal(low.status, 0, low.output);
+  NodeAssert.equal(low.caches, null);
+  const full = runAndroidScript(() => ({ GOAT_LIDGE_FREE_GB_OVERRIDE: "39" }));
+  NodeAssert.equal(full.status, 1);
+  NodeAssert.match(full.output, /less than 40 GB free/);
+  NodeAssert.doesNotMatch(full.output, /curl-called/);
+});
+
+NodeTest.test("ci-lidge-android.sh installs the SDK and NDK versions of the Android project", () => {
+  const script = NodeFS.readFileSync(ANDROID_SCRIPT, "utf8");
+  const gradle = NodeFS.readFileSync(NodePath.join(REPO_ROOT, "apps/mobile-android/build.gradle.kts"), "utf8");
+  const sdk = /goatCompileSdk = (\d+)/.exec(gradle)?.[1];
+  const ndk = /goatNdkVersion = "([^"]+)"/.exec(gradle)?.[1];
+  NodeAssert.ok(sdk && ndk);
+  NodeAssert.ok(script.includes('"platforms;android-' + sdk + '"'));
+  NodeAssert.ok(script.includes('"ndk;' + ndk + '"'));
 });
 
 NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub caches on hosted runners only", () => {
@@ -645,7 +714,7 @@ NodeTest.test("every job that can run on a lidge slot runs prepare-runner-env ri
       if (file === "goat2-release.yml") NodeAssert.match(block, /hashFiles\('\.github\/actions\/prepare-runner-env\/action\.yml'\) != ''/, label);
     }
   }
-  for (const label of ["ci.yml:rust-tests", "ci.yml:pr-web", "goat2-release.yml:host_xbuild", "goat2-release.yml:desktop_other"]) {
+  for (const label of ["ci.yml:rust-tests", "ci.yml:pr-web", "native-android.yml:android", "goat2-release.yml:host_xbuild", "goat2-release.yml:desktop_other"]) {
     NodeAssert.ok(audited.includes(label), label + " was not audited: " + audited.join(", "));
   }
 

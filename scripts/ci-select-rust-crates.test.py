@@ -261,34 +261,20 @@ class CiSelectRustCratesTests(unittest.TestCase):
             with self.subTest(paths=paths):
                 self.assertEqual(classify(*paths), expected)
 
-    def test_native_android_push_paths_match_cache_key_files(self) -> None:
+    def test_native_android_runs_for_its_own_paths(self) -> None:
         wf = (REPO_ROOT / ".github" / "workflows" / "native-android.yml").read_text(encoding="utf-8")
-        pr_section = wf.split("\n  pull_request:\n", 1)[1].split("\n  push:\n", 1)[0]
-        push_section = wf.split("\n  push:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
-        pr_paths = re.findall(r"^\s*-\s+'([^']+)'\s*$", pr_section, re.MULTILINE)
-        push_paths = re.findall(r"^\s*-\s+'([^']+)'\s*$", push_section, re.MULTILINE)
+        pr_section = wf.split("\n  pull_request:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
         self.assertEqual(
-            pr_paths,
+            re.findall(r"^\s*-\s+'([^']+)'\s*$", pr_section, re.MULTILINE),
             [
                 "apps/mobile-android/**",
                 "native/android/libs/**",
                 "scripts/check-native-mobile-ratchets.ts",
+                "scripts/ci-lidge-android.sh",
                 "scripts/lib/ratchet-native-mobile.ts",
                 ".github/workflows/native-android.yml",
             ],
         )
-        self.assertEqual(
-            push_paths,
-            [
-                "apps/mobile-android/gradle/libs.versions.toml",
-                "apps/mobile-android/gradle/wrapper/gradle-wrapper.properties",
-                ".github/workflows/native-android.yml",
-            ],
-        )
-        # Every cache-key hashFiles(...) argument in the workflow must appear in push_paths.
-        for call in re.findall(r"hashFiles\(([^)]+)\)", wf):
-            for arg in re.findall(r"'([^']+)'", call):
-                self.assertIn(arg, push_paths)
 
     def test_nested_crate_readme_is_not_treated_as_docs_only(self) -> None:
         # crates/goat2-parity/tests/compare.rs uses include_str!("../README.md")

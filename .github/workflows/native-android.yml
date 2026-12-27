@@ -8,16 +8,10 @@ name: Native Android
 # pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull request's
 # read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
 # ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
-# Hosted ubuntu-latest only, never lidge. Caches (the repository shares one 10 GB Actions cache budget): pull requests
-# only restore. A push to goat2 runs only when a cache-key file (or this workflow) changes, and saves one Gradle and one
-# Robolectric entry. The Gradle key is the dependency versions, not the *.gradle.kts files: those also list test classes
-# and FFI exports, and gave 13 new keys in four days without one version change. A saving run restores no older entry:
-# each of those 13 restored the last one and added 0.3 GB, from 1.15 GB to 5.33 GB of the 10 GB.
-# The cache paths need the "/*": actions/cache matches whole paths and does not look inside a folder it was given, so
-# "~/.gradle/caches" saved Gradle's build-cache-* folder although the next line excludes it. That folder was the 0.3 GB.
-# "Check the Gradle cache size" refuses to save more than 1 GB.
-# A version written in a *.gradle.kts file is not in the key: Gradle downloads what the cache lacks. If GitHub evicted an
-# entry, dispatch this workflow on goat2 to save it again. scripts/check-ci-cache-policy.test.ts checks these rules.
+# Runner (owner 2026-12-27): lidge while LIDGE_RUNNERS is on, with the SDK and Gradle home on the slot's own disk
+# (scripts/ci-lidge-android.sh). Fork and Dependabot pull requests, or LIDGE_RUNNERS off, run on ubuntu-latest.
+# Android never uses GitHub's Actions cache: its Gradle entry grew to 5.33 GB of the repository's 10 GB and evicted the Rust
+# caches. Hosted runs download their dependencies. scripts/check-ci-cache-policy.test.ts checks these rules.
 
 on:
   pull_request:
@@ -26,13 +20,8 @@ on:
       - 'apps/mobile-android/**'
       - 'native/android/libs/**'
       - 'scripts/check-native-mobile-ratchets.ts'
+      - 'scripts/ci-lidge-android.sh'
       - 'scripts/lib/ratchet-native-mobile.ts'
-      - '.github/workflows/native-android.yml'
-  push:
-    branches: [goat2]
-    paths:
-      - 'apps/mobile-android/gradle/libs.versions.toml'
-      - 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties'
       - '.github/workflows/native-android.yml'
   workflow_dispatch:
 
@@ -42,24 +31,40 @@ permissions:
 concurrency:
   # Dispatched runs and label events are groups of their own, so a label change never cancels a running build.
   group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || github.event.action == 'labeled') && github.run_id || github.ref }}
-  # A newer goat2 push must not abort a cache save; pull requests cancel superseded runs.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   android-fast-compile:
     name: Native Android fast compile
-    # Default fast PR check (~1-2m on ubuntu-latest): compiles previewDebug Kotlin only (skips APK packaging & 6,800+
+    # Default fast PR check: compiles previewDebug Kotlin only (skips APK packaging & 6,800+
     # multi-flavor Robolectric tests unless opted in via `ci:mobile` / `ci:full`).
     if: ${{ github.event_name == 'pull_request' && !(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && (github.event.action != 'labeled' || ((github.event.label.name == 'ci:run' || github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full') && (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]'))) && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !(contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/mobile-android
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" in ci.yml.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -74,16 +79,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Restore Gradle cache
-        id: gradle-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches/*
-            ~/.gradle/wrapper
-            !~/.gradle/caches/build-cache-*
-          key: native-android-gradle-v2-${{ runner.os }}-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: ${{ github.event_name == 'pull_request' && format('native-android-gradle-v2-{0}-', runner.os) || '' }}
+      - name: Prepare the SDK and Gradle home on the slot's disk
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: .
+        run: bash scripts/ci-lidge-android.sh
 
       - name: Compile previewDebug Kotlin
         run: >-
@@ -94,19 +93,36 @@ jobs:
   android:
     name: Native Android build and tests (opt-in)
     # Opt-in on pull requests (matches ci.yml PR Mobile / PR Web / PR Rust tests compression policy):
-    # runs on workflow_dispatch, a cache-key push to goat2, or when a maintainer opts in with `ci:mobile` or `ci:full`.
+    # runs on workflow_dispatch or when a maintainer opts in with `ci:mobile` or `ci:full`.
     # Dependabot PRs always skip while DEPENDABOT_PAUSED is 'true'.
     if: ${{ github.event_name != 'pull_request' || (!(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && ((github.event.action == 'labeled' && (github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     # A run needs more than 50 minutes: three test variants, and the terminal library is built here too.
     timeout-minutes: 100
     defaults:
       run:
         working-directory: apps/mobile-android
     steps:
+      # Self-hosted only: see "Prepare the lidge slot" in ci.yml.
+      - name: Prepare the lidge slot
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/prepare-runner-env
+        if: ${{ runner.environment == 'self-hosted' }}
+        with:
+          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
+          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
+          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
+          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
+          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -122,34 +138,20 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Restore Gradle cache
-        id: gradle-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches/*
-            ~/.gradle/wrapper
-            !~/.gradle/caches/build-cache-*
-          key: native-android-gradle-v2-${{ runner.os }}-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: ${{ github.event_name == 'pull_request' && format('native-android-gradle-v2-{0}-', runner.os) || '' }}
+      - name: Prepare the SDK and Gradle home on the slot's disk
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: .
+        run: bash scripts/ci-lidge-android.sh
 
       # libgoatterminal.so (native/android/libs/goat-terminal-core) is built from source with these exact versions.
       - name: Install the NDK and CMake
+        if: ${{ runner.environment == 'github-hosted' }}
         working-directory: .
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           (yes || true) | "$sdkmanager" --licenses > /dev/null
           "$sdkmanager" --install "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
           test -d "$ANDROID_HOME/ndk/27.1.12297006" && test -d "$ANDROID_HOME/cmake/3.22.1"
-
-      # Robolectric fetches its android-all jars into ~/.m2 on first use.
-      - name: Restore Robolectric cache
-        id: robolectric-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: native-android-robolectric-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml') }}
-          restore-keys: ${{ github.event_name == 'pull_request' && 'native-android-robolectric-' || '' }}
 
       # A debug compile of the default (preview) flavor and the unit and Robolectric tests of all three debug variants.
       # The heap is raised here, not in gradle.properties: with its 2 GB the Kotlin compiler ran out of memory on the
@@ -174,35 +176,3 @@ jobs:
               }
               END { printf "%s: %d tests, %d skipped, %d failures, %d errors\n", variant, sum["tests"], sum["skipped"], sum["failures"], sum["errors"] }' "$@" | tee -a "$GITHUB_STEP_SUMMARY"
           done
-
-      # Packed almost the way actions/cache packs it, so the limit stays 7% below 1 GiB. Without an entry the next runs only
-      # download the dependencies again.
-      - name: Check the Gradle cache size
-        id: gradle-size
-        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/goat2' && steps.gradle-cache.outputs.cache-hit != 'true' }}
-        working-directory: .
-        run: |
-          bytes="$(tar -C "$HOME" --exclude='.gradle/caches/build-cache-*' -cf - .gradle/caches .gradle/wrapper | zstd -T0 -q | wc -c)"
-          echo "Gradle cache entry: $((bytes / 1048576)) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$bytes" -le 1000000000 ]; then
-            echo "save=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::The Gradle cache entry is over 1 GB and is not saved: the repository shares 10 GB. Find what grew in ~/.gradle/caches."
-          fi
-
-      - name: Save Gradle cache
-        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/goat2' && steps.gradle-cache.outputs.cache-hit != 'true' && steps.gradle-size.outputs.save == 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches/*
-            ~/.gradle/wrapper
-            !~/.gradle/caches/build-cache-*
-          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
-
-      - name: Save Robolectric cache
-        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/goat2' && steps.robolectric-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
