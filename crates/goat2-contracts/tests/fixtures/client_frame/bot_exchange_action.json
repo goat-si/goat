@@ -1,0 +1,9 @@
+{
+  "type": "bot_exchange_action",
+  "reqId": "req-exchange-1",
+  "clientRequestId": "creq-exchange-1",
+  "threadId": "thr_goat",
+  "exchangeId": "root_in_1",
+  "action": "continue",
+  "revision": 7
+}

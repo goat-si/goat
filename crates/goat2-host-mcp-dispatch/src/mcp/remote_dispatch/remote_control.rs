@@ -1,7 +1,89 @@
 //! The caller side of send, wait, stop and interrupt for threads on another machine. Cancels that a launch still
 //! owes its peer stay in goat2-host-core (`remote_control.rs` there), which retries them.
 
+use goat2_host_bot::bot::board_collab;
+
 use super::*;
+
+/// What a message to another machine is when a bot takes part: its place in the bots' exchange, and what its card can send
+/// once more.
+struct ToBot {
+    from: ThreadId,
+    /// None for an outside client, which is no bot's.
+    run: Option<goat2_contracts::RunId>,
+    call: String,
+    about: board_collab::About,
+    mode: Option<InputMode>,
+    /// None with attachments: they are not kept.
+    text: Option<String>,
+}
+
+impl ToBot {
+    fn new(caller: &Caller, args: &ThreadSendArgs) -> Self {
+        let outside = goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some();
+        let files = args.attachments.as_ref().is_some_and(|a| !a.is_empty());
+        Self {
+            from: caller.thread_id.clone(),
+            run: (!outside).then(|| caller.run_id.clone()),
+            call: (args.client_request_id.clone()).unwrap_or_else(|| new_id("call")),
+            about: board_collab::about(&args.text, args.purpose, args.subject.as_deref()),
+            mode: args.mode.clone(),
+            text: (!files).then(|| args.text.clone()),
+        }
+    }
+
+    fn delivery(&self) -> String {
+        format!("mcp:{}:send:{}", self.from, self.call)
+    }
+
+    fn hand_off(
+        &self,
+        host: &Host,
+        to: &board_collab::RemoteTarget<'_>,
+    ) -> Result<
+        Option<(
+            board_collab::Prepared,
+            Option<goat2_host_peer::rpc::PeerExchange>,
+        )>,
+        board_collab::Refusal,
+    > {
+        let Some(run) = &self.run else {
+            return Ok(None);
+        };
+        board_collab::prepare_remote(host, &self.from, run, to, &self.delivery(), &self.about)
+    }
+
+    fn keep(&self, host: &Host) {
+        if let Some(text) = &self.text {
+            let delivery = self.delivery();
+            board_collab::keep_text(host, &self.from, &delivery, text, self.mode.as_ref());
+        }
+    }
+
+    /// The machine did not answer: the card of the exchange shows what did not go out.
+    fn not_reached(&self, host: &Host, peer_host: &str, thread: &ThreadId, why: &SurfaceResult) {
+        let SurfaceResult::Error { error } = why else {
+            return;
+        };
+        let machines = (crate::api::WsHost::remote_cards(host))
+            .map(|hub| hub.thread_machines(thread))
+            .unwrap_or_default();
+        let known = (machines.iter())
+            .map(|(machine, _)| machine)
+            .find(|m| m.node_id == peer_host || m.name == peer_host);
+        let to = board_collab::RemoteTarget {
+            node: known.map_or(peer_host, |m| m.node_id.as_str()),
+            machine: peer_host,
+            thread,
+            // Not known until it answers. It is asked before the message goes out again.
+            keeps_count: true,
+        };
+        if let Ok(Some((prepared, _))) = self.hand_off(host, &to) {
+            self.keep(host);
+            prepared.refused_there(error);
+        }
+    }
+}
 
 /// Remote `thread.send` routed over Pen 2.
 pub async fn thread_send_remote(
@@ -32,11 +114,15 @@ pub async fn thread_send_remote(
         Ok(mode) => mode,
         Err(e) => return e,
     };
-    let mut client =
-        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
-            Ok(client) => client,
-            Err(err) => return err,
-        };
+    let message = ToBot::new(caller, &args);
+    let opened = open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await;
+    let mut client = match opened {
+        Ok(client) => client,
+        Err(err) => {
+            message.not_reached(host, peer_host, &args.thread_id, &err);
+            return err;
+        }
+    };
     // A machine that cannot apply the caller's runtime mode takes no message from it, a thread the
     // caller launched there included: its launch binding may be broader than the caller is now
     // (GOAT 1 SshRemoteDispatch.ts:1807-1811 @9a305e95e5b refuses every write to such a host).
@@ -99,6 +185,20 @@ pub async fn thread_send_remote(
     } else {
         args.text
     };
+    // A hand-off between bots counts across machines, and is checked here before anything leaves. Dropped unsent, it goes.
+    let target = board_collab::RemoteTarget {
+        node: &client.peer_node_id,
+        machine: &client.peer_name,
+        thread: &args.thread_id,
+        keeps_count: client.supports(goat2_host_peer::peer::MESH_CAP_BOT_EXCHANGE),
+    };
+    let (mut prepared, exchange) = match message.hand_off(host, &target) {
+        Ok(place) => place.map_or((None, None), |(p, e)| (Some(p), e)),
+        Err(refusal) => return board_collab::surface(&refusal),
+    };
+    // Under its key a person can send it again from the card.
+    let client_request_id = (args.client_request_id.clone())
+        .or_else(|| prepared.as_ref().map(|_| message.call.clone()));
     // An agent's files (lane AT): carried on this stream right before the message.
     let files = match admitted {
         None => AgentFiles::default(),
@@ -154,14 +254,19 @@ pub async fn thread_send_remote(
         thread_id: args.thread_id.clone(),
         text: wire_text,
         mode: crate::core::actor::agent_send_mode(args.mode),
-        client_request_id: args.client_request_id,
+        client_request_id,
         reply_to: verified_reply_to.as_ref().map(|m| m.peer_id.clone()),
         inside_origin: may_vouch_inside
             && crate::cua::desk::is_full_access_app_thread(host, &caller.thread_id),
         grant: files.grant,
         attachments: files.attachments,
+        exchange: exchange.map(Box::new),
     };
+    let bots = prepared.is_some();
     let uncertain = || {
+        if bots {
+            message.keep(host);
+        }
         SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "outcome_unknown",
@@ -171,6 +276,10 @@ pub async fn thread_send_remote(
             false,
         )
     };
+    // From here on, a send that ends without an answer may have arrived.
+    if let Some(prepared) = &mut prepared {
+        prepared.leaves();
+    }
     let (resp, _, peer_name) = match send_peer_rpc_releasing(client, body, capability_fence).await {
         Ok(reply) => reply,
         Err(SurfaceResult::Error { error })
@@ -178,14 +287,24 @@ pub async fn thread_send_remote(
         {
             return uncertain();
         }
-        Err(error) => return error,
+        // Nothing was written.
+        Err(answer) => {
+            if let (Some(prepared), SurfaceResult::Error { error }) = (prepared, &answer) {
+                prepared.refused_there(error);
+            }
+            return answer;
+        }
     };
     if !resp.ok {
-        return if resp.error.is_some() {
-            resp.into_surface()
-        } else {
-            uncertain()
-        };
+        if resp.error.is_none() {
+            return uncertain();
+        }
+        let answer = resp.into_surface();
+        if let (Some(prepared), SurfaceResult::Error { error }) = (prepared, &answer) {
+            message.keep(host);
+            prepared.refused_there(error);
+        }
+        return answer;
     }
     let Some(Value::Object(mut receipt)) = resp.value else {
         return uncertain();
@@ -206,6 +325,9 @@ pub async fn thread_send_remote(
         return uncertain();
     }
     let input_id = goat2_contracts::InputId::new(id);
+    if let Some(prepared) = prepared {
+        prepared.sent(&input_id);
+    }
     receipt.insert("messageId".into(), json!(input_id));
     receipt.insert("host".into(), json!(peer_name));
     match preview {
@@ -290,6 +412,14 @@ pub async fn thread_wait_remote(
         .timeout_ms
         .map_or(max, |ms| Duration::from_millis(ms).min(max));
     let target = args.thread_id.clone();
+    // The result of a request to another bot comes by itself.
+    let returns = args.reply_mode()
+        && board_collab::returns_by_itself(
+            host,
+            &caller.thread_id,
+            &target,
+            args.input_id.as_ref(),
+        );
     args.host = None;
     args.timeout_ms = Some(wait.as_millis() as u64);
     let body = PeerRpcBody::WaitThread {
@@ -305,8 +435,8 @@ pub async fn thread_wait_remote(
     );
     // Give up the run slot while the peer waits, as a local wait does.
     let parked = host.park_caller(caller);
-    let covered =
-        host.completion_wake_covered(&caller.thread_id, &target, Some(&client.peer_node_id));
+    let covered = returns
+        || host.completion_wake_covered(&caller.thread_id, &target, Some(&client.peer_node_id));
     let req_id = new_id("rpc");
     let (answer, promoted) = {
         let rpc = rpc_round_trip_with_id(
@@ -364,7 +494,8 @@ pub async fn thread_wait_remote(
                 if let Some(obj) = result.as_object_mut() {
                     obj.insert("host".into(), json!(client.peer_name));
                 }
-                host.wake_wait_completion(&caller.thread_id, &target, result)
+                host.background_wait(&caller.thread_id, &caller.run_id)
+                    .wake(&target, result)
                     .await;
             }
         }

@@ -333,6 +333,18 @@ pub(super) async fn launch_on_remote_peer(
         .map(|card| card.engine.model_selection.without_persistence())
         .or_else(|| resolve_outside_client_model_selection(host, None));
     let outbound_workspace_strategy = normalize_outbound_workspace_strategy(workspace_strategy);
+    let place = (goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_none()
+        && client.supports(goat2_host_peer::peer::MESH_CAP_BOT_EXCHANGE))
+    .then(|| {
+        goat2_host_bot::bot::board_collab::launch_place(
+            host,
+            &caller.thread_id,
+            &caller.run_id,
+            &client.peer_node_id,
+            &correlation_id,
+        )
+    })
+    .flatten();
     let body = PeerRpcBody::LaunchThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode,
@@ -359,6 +371,7 @@ pub(super) async fn launch_on_remote_peer(
         inside_origin,
         grant: files.grant,
         attachments: files.attachments,
+        exchange: place.map(Box::new),
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
@@ -452,6 +465,10 @@ pub(super) async fn launch_on_remote_peer(
             .persisted
             .settle_unwatched_wait(&final_correlation_id, settled_seq);
         dispatch.persist_locked(&guard.persisted);
+    }
+    if let Some(launched) = &remote_thread_id {
+        let (launcher, run) = (&caller.thread_id, &caller.run_id);
+        goat2_host_bot::bot::board_collab::thread_launched(host, launcher, run, launched);
     }
     // Lane goat2_p7_host_events S1b (review R2 P1): the launcher's bot narrowed its tools while
     // this launch was in flight, so the stop it sent could not name the remote thread yet.

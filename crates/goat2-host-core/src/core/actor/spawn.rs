@@ -45,6 +45,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::Wake(..)
         | Msg::BoardWake(..)
         | Msg::CancelWatchWakes(..)
+        | Msg::Withdraw(..)
         | Msg::TuiReleased
         | Msg::OpenTui(..)
         | Msg::ResumeQueue(..)

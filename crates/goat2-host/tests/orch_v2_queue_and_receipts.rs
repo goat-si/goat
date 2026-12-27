@@ -249,6 +249,8 @@ async fn check_unsteerable_agent_followup(live_override: bool) {
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -453,6 +455,8 @@ async fn live_caps_steers_mcp_send() {
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;

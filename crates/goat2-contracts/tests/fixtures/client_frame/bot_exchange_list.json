@@ -1,0 +1,6 @@
+{
+  "type": "bot_exchange_list",
+  "reqId": "req-exchange-1",
+  "clientRequestId": "creq-exchange-1",
+  "threadId": "thr_goat"
+}

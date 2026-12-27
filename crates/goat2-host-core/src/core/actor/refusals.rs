@@ -75,6 +75,7 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         Msg::RewindBranch { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::SwitchBranch { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::CancelWatchWakes(_, reply)
+        | Msg::Withdraw(_, reply)
         | Msg::ResumeQueue(reply)
         | Msg::HoldQueue { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),

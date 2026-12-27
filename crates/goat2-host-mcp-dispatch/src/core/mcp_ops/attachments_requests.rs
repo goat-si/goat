@@ -787,6 +787,8 @@ impl McpSurface {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: Some(paths),
+                    purpose: None,
+                    subject: None,
                 },
                 Some(args.attachments.clone()),
             )

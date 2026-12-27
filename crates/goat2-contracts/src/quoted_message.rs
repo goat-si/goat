@@ -29,7 +29,7 @@ crate::open_enum! {
 }
 
 /// A quoted message. Text limits count Unicode scalar values.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotedMessage {
     /// Plain text for the quote block, at most [QUOTE_EXCERPT_MAX_CHARS].

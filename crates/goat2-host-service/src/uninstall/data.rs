@@ -42,6 +42,8 @@ const KNOWN: &[&str] = &[
     "bot-api-scratch",
     "bot-api.json",
     "bot-board-flows.json",
+    "bot-exchange-text",
+    "bot-exchanges.json",
     "bot-reply-obligations.json",
     "bot-reply-sinks.json",
     "bot-waits.json",

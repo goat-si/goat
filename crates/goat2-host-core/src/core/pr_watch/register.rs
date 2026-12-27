@@ -195,8 +195,11 @@ pub async fn register(
         .map(|_| chrono::Utc::now().timestamp_millis());
     let no_checks_reported = checks_waiting_since_ms.is_none();
     let checks_pending = compute_checks_pending(&detail, no_checks_reported);
+    let generation = crate::util::new_id("pr-watch");
+    // Before the watch is on disk, so it never wakes the thread without a known cause. The run is the caller's.
+    (host.bot_runtime()).work_started(host, &caller.thread_id, Some(&caller.run_id), &generation);
     watches.push(Watch {
-        generation: crate::util::new_id("pr-watch"),
+        generation,
         thread_id: thread.clone(),
         cwd: cwd.clone(),
         pr: pr.clone(),
@@ -310,8 +313,10 @@ pub async fn register_ui(
                 .map(|_| chrono::Utc::now().timestamp_millis());
             let no_checks_reported = checks_waiting_since_ms.is_none();
             let checks_pending = compute_checks_pending(&detail, no_checks_reported);
+            let generation = crate::util::new_id("pr-watch");
+            (host.bot_runtime()).work_started(host, &thread, None, &generation);
             watches.push(Watch {
-                generation: crate::util::new_id("pr-watch"),
+                generation,
                 thread_id: thread.clone(),
                 cwd: cwd.clone(),
                 pr: pr.clone(),

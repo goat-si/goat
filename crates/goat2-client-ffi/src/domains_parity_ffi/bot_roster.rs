@@ -19,7 +19,9 @@ struct VersionedRequest<T> {
     request: T,
 }
 
-fn decode_request<T: DeserializeOwned>(request_json: &str) -> Result<T, FfiBotSessionError> {
+pub(super) fn decode_request<T: DeserializeOwned>(
+    request_json: &str,
+) -> Result<T, FfiBotSessionError> {
     let decoded: VersionedRequest<T> =
         serde_json::from_str(request_json).map_err(|error| FfiBotSessionError::InvalidJson {
             reason: error.to_string(),

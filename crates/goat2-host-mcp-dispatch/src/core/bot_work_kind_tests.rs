@@ -621,6 +621,7 @@ fn peer_launch(
         brain_fence: None,
         req_id: format!("rpc-{n}"),
         body: PeerRpcBody::LaunchThread {
+            exchange: None,
             caller_thread_id: ThreadId::new("thr_origin_bot"),
             caller_runtime_mode: RuntimeMode::FullAccess,
             correlation_id: format!("corr-{n}"),

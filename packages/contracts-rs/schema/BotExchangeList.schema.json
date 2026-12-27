@@ -1,0 +1,458 @@
+{
+  "$defs": {
+    "BotExchangeAction": {
+      "anyOf": [
+        {
+          "enum": [
+            "stop",
+            "continue",
+            "resend"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BotExchangeLeg": {
+      "description": "One request of an exchange.",
+      "properties": {
+        "canResend": {
+          "description": "It can be sent once more.",
+          "type": "boolean"
+        },
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/BotExchangeParty"
+        },
+        "hop": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "legId": {
+          "type": "string"
+        },
+        "parentLegId": {
+          "description": "The request this one was made for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purpose": {
+          "$ref": "#/$defs/BotMessagePurpose"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotExchangeReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotedMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The answer as a quote, once there is one. The excerpt is one line of at most [BOT_EXCHANGE_PREVIEW_MAX_CHARS], with\nsecrets hidden before it was cut. Left out when the target holds private connector output."
+        },
+        "state": {
+          "$ref": "#/$defs/BotExchangeLegState"
+        },
+        "subject": {
+          "description": "One line. Secrets are hidden before it is cut.",
+          "type": "string"
+        },
+        "targetInputId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The input it became in the target's conversation."
+        },
+        "to": {
+          "$ref": "#/$defs/BotExchangeParty"
+        },
+        "updatedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "legId",
+        "hop",
+        "from",
+        "to",
+        "purpose",
+        "subject",
+        "state",
+        "createdAtMs",
+        "updatedAtMs"
+      ],
+      "type": "object"
+    },
+    "BotExchangeLegState": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "sent",
+            "working",
+            "waiting_person",
+            "answered",
+            "ended_without_answer",
+            "not_sent",
+            "delivery_unknown",
+            "stopping",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BotExchangeParty": {
+      "description": "One side of an exchange.",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "None: a conversation that is no bot's."
+        },
+        "machine": {
+          "description": "The machine it is on. None: the machine that keeps the exchange.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name of the bot, or the title of the conversation.",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "name",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "BotExchangeReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "hop_limit",
+            "request_limit",
+            "ring",
+            "crossed",
+            "external_boundary",
+            "permission",
+            "approval_needed",
+            "machine_offline",
+            "remote_outdated",
+            "delivery_unknown",
+            "bot_unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BotExchangeState": {
+      "anyOf": [
+        {
+          "enum": [
+            "active",
+            "waiting_person",
+            "completed",
+            "limit_reached",
+            "stopping",
+            "stopped",
+            "attention"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BotExchangeSummary": {
+      "description": "One exchange, small enough for a card. Its requests are read in pages (`bot_exchange_read`).",
+      "properties": {
+        "actions": {
+          "default": [],
+          "description": "What a person can do with it now.",
+          "items": {
+            "$ref": "#/$defs/BotExchangeAction"
+          },
+          "type": "array"
+        },
+        "exchangeId": {
+          "type": "string"
+        },
+        "hop": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latestLeg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotExchangeLeg"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "legCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxHops": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/BotExchangeParty",
+          "description": "The conversation where it started, which shows the card."
+        },
+        "originInputId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person's message that led to it."
+        },
+        "participantCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "participants": {
+          "description": "At most [BOT_EXCHANGE_PARTICIPANTS_MAX], in the order they joined.",
+          "items": {
+            "$ref": "#/$defs/BotExchangeParty"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotExchangeReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "description": "Grows with every change. `continue` names the one on screen.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/BotExchangeState"
+        },
+        "updatedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "exchangeId",
+        "revision",
+        "origin",
+        "participants",
+        "participantCount",
+        "state",
+        "hop",
+        "maxHops",
+        "legCount",
+        "updatedAtMs"
+      ],
+      "type": "object"
+    },
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "BotMessagePurpose": {
+      "anyOf": [
+        {
+          "enum": [
+            "question",
+            "handoff",
+            "status",
+            "answer"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "InputId": {
+      "description": "An input accepted into a thread's mailbox.",
+      "type": "string"
+    },
+    "QuoteAuthorKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "bot",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "QuotedMessage": {
+      "description": "A quoted message. Text limits count Unicode scalar values.",
+      "properties": {
+        "authorBotId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAuthorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authorLabel": {
+          "description": "The author's name when the message was quoted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "excerpt": {
+          "description": "Plain text for the quote block, at most [QUOTE_EXCERPT_MAX_CHARS].",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "The host's own id of the original: an `inputId`, an assistant `messageId` or item `id`, or\n`notify:<seq>` for a `user.notified` line. Absent when the original can no longer be named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectedText": {
+          "description": "The part the person selected, when they quoted a part. At most [QUOTE_SELECTION_MAX_CHARS].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMachineId": {
+          "description": "The machine [QuotedMessage::source_thread_id] is on, when it is not the receiving host. Thread\nids are unique per machine only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread the original is in, when it is not the thread this input goes to."
+        }
+      },
+      "required": [
+        "excerpt"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of `bot_exchange_list`: the exchanges that started in one conversation, the newest first.",
+  "properties": {
+    "exchanges": {
+      "items": {
+        "$ref": "#/$defs/BotExchangeSummary"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "exchanges"
+  ],
+  "title": "BotExchangeList",
+  "type": "object"
+}

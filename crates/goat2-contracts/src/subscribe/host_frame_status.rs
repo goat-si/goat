@@ -553,6 +553,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 thread_groups: bool,
+                /// This host serves the `bot_exchange_*` frames and writes `bot_exchange.changed` (capability
+                /// [crate::BOT_EXCHANGES_CAPABILITY]). Omitted when false, which is also what a host before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                bot_exchanges: bool,
                 /// This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames
                 /// (capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host
                 /// before it sends.

@@ -31,10 +31,25 @@ impl McpSurface {
             Ok(used) => used,
             Err(denied) => return denied.into(),
         };
+        // The result of a request to another bot goes to this wait and not to a wake.
+        let (asker, asked) = (&caller.thread_id, args.input_id.clone());
+        let awaited = (args.return_reply == Some(true))
+            .then(|| {
+                goat2_host_bot::bot::board_collab::expect_result_of(
+                    self,
+                    (asker, &caller.run_id),
+                    &args.thread_id,
+                    asked.as_ref(),
+                )
+            })
+            .flatten();
         if let Some(peer_host) = remote_host {
-            let res =
+            let mut res =
                 crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
                     .await;
+            if let (Some(awaited), SurfaceResult::Ok { value, .. }) = (awaited, &mut res) {
+                *value = awaited.hand_over_wait(value.take()).await;
+            }
             return crate::core::cross_thread_access::gate_wait_result_if_override(
                 self,
                 caller,
@@ -59,7 +74,13 @@ impl McpSurface {
             .parent
             .as_ref()
             .is_some_and(|parent| parent.thread_id == caller.thread_id);
-        let covered = self.completion_wake_covered(&caller.thread_id, &card.id, None);
+        let covered = self.completion_wake_covered(asker, &card.id, None)
+            || goat2_host_bot::bot::board_collab::returns_by_itself(
+                self,
+                asker,
+                &card.id,
+                asked.as_ref(),
+            );
         let wait_mode_child =
             is_child || self.wait_mode_children(&caller.run_id).contains(&card.id);
         // Give up the run slot before the wait: the watched thread may need it to start.
@@ -89,8 +110,7 @@ impl McpSurface {
             },
         };
         if promoted.is_some() && !covered {
-            let host = self.clone();
-            let caller_id = caller.thread_id.clone();
+            let waits = self.background_wait(&caller.thread_id, &caller.run_id);
             let target_id = card.id.clone();
             self.spawn_background_wait(async move {
                 if let SurfaceResult::Ok { value, .. } = wait.await {
@@ -99,8 +119,7 @@ impl McpSurface {
                         || (outcome == Some("failed")
                             && value.get("runOutcome").and_then(|v| v.as_str()) == Some("failed"))
                     {
-                        host.wake_wait_completion(&caller_id, &target_id, value)
-                            .await;
+                        waits.wake(&target_id, value).await;
                     }
                 }
             });
@@ -135,7 +154,10 @@ impl McpSurface {
             }
             return SurfaceResult::ok(value);
         }
-        let result = result.expect("promotion returned above");
+        let mut result = result.expect("promotion returned above");
+        if let (Some(awaited), SurfaceResult::Ok { value, .. }) = (awaited, &mut result) {
+            *value = awaited.hand_over_wait(value.take()).await;
+        }
         crate::core::cross_thread_access::gate_wait_result_if_override(
             self,
             caller,

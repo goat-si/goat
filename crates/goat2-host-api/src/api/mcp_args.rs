@@ -156,6 +156,13 @@ pub struct ThreadSendArgs {
     /// (lane AT, docs/design/agent-attachments.md). Absent or empty attaches nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
+    /// To another bot: what the message is for. Without it a message whose reply is waited for is a `question`, and any
+    /// other is a `handoff`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<goat2_contracts::BotMessagePurposeKnown>,
+    /// To another bot: one line that says what it is about, for the person who follows along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 /// `artifact.pull`: copy one file of a thread on a linked machine into this thread's `artifacts/`

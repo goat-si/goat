@@ -82,6 +82,7 @@ fn launch(
     files: AgentFiles,
 ) -> PeerRpcBody {
     PeerRpcBody::LaunchThread {
+        exchange: None,
         caller_thread_id: ThreadId::new(caller),
         caller_runtime_mode: RuntimeMode::FullAccess,
         correlation_id: corr.into(),

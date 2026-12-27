@@ -1,0 +1,100 @@
+{
+  "exchange": {
+    "exchangeId": "root_in_1",
+    "revision": 7,
+    "origin": {
+      "botId": "goat",
+      "name": "GOAT",
+      "threadId": "thr_goat"
+    },
+    "originInputId": "in_1",
+    "participants": [
+      {
+        "botId": "goat",
+        "name": "GOAT",
+        "threadId": "thr_goat"
+      },
+      {
+        "botId": "bot_scout",
+        "name": "Scout",
+        "threadId": "thr_scout"
+      }
+    ],
+    "participantCount": 2,
+    "state": "limit_reached",
+    "reason": "hop_limit",
+    "hop": 4,
+    "maxHops": 4,
+    "legCount": 2,
+    "latestLeg": {
+      "legId": "leg_2",
+      "parentLegId": "leg_1",
+      "hop": 5,
+      "from": {
+        "botId": "bot_scout",
+        "name": "Scout",
+        "threadId": "thr_scout"
+      },
+      "to": {
+        "botId": "goat",
+        "name": "GOAT",
+        "threadId": "thr_goat"
+      },
+      "purpose": "handoff",
+      "subject": "Please check",
+      "state": "not_sent",
+      "reason": "hop_limit",
+      "createdAtMs": 1766600070000,
+      "updatedAtMs": 1766600070000
+    },
+    "actions": [
+      "continue"
+    ],
+    "updatedAtMs": 1766600070000
+  },
+  "legs": [
+    {
+      "legId": "leg_1",
+      "hop": 1,
+      "from": {
+        "botId": "goat",
+        "name": "GOAT",
+        "threadId": "thr_goat"
+      },
+      "to": {
+        "botId": "bot_scout",
+        "name": "Scout",
+        "threadId": "thr_scout"
+      },
+      "purpose": "question",
+      "subject": "What does it cost?",
+      "preview": "What does it cost in the shop on the corner?",
+      "state": "answered",
+      "targetInputId": "in_2",
+      "createdAtMs": 1766600000000,
+      "updatedAtMs": 1766600060000
+    },
+    {
+      "legId": "leg_2",
+      "parentLegId": "leg_1",
+      "hop": 5,
+      "from": {
+        "botId": "bot_scout",
+        "name": "Scout",
+        "threadId": "thr_scout"
+      },
+      "to": {
+        "botId": "goat",
+        "name": "GOAT",
+        "threadId": "thr_goat"
+      },
+      "purpose": "handoff",
+      "subject": "Please check",
+      "state": "not_sent",
+      "reason": "hop_limit",
+      "createdAtMs": 1766600070000,
+      "updatedAtMs": 1766600070000
+    }
+  ],
+  "next": "leg_2"
+}

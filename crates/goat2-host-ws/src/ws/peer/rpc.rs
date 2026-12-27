@@ -436,6 +436,8 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         PeerRpcBody::BoardCall { call, .. } => call.writes(),
         PeerRpcBody::VaultPeer { call } => call.writes(),
         PeerRpcBody::BoardPushWake { .. } => true,
+        // Finished even when the asker is gone, so the bot is told and a stop is carried out.
+        PeerRpcBody::BotExchangeResult { .. } | PeerRpcBody::BotExchangeStop { .. } => true,
     }
 }
 

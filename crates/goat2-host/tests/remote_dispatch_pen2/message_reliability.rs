@@ -11,6 +11,8 @@ fn send(s: &Setup, key: &str, mode: InputMode) -> ThreadSendArgs {
         wait_timeout_ms: None,
         reply_to: None,
         attachments: None,
+        purpose: None,
+        subject: None,
     }
 }
 
@@ -49,6 +51,7 @@ async fn unknown_peer_mode_cannot_replay_an_accepted_key_or_fence_the_target() {
                         inside_origin: false,
                         grant: None,
                         attachments: Vec::new(),
+                        exchange: None,
                     },
                 },
             )

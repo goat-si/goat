@@ -118,7 +118,7 @@ async fn finish(
 ) -> SurfaceResult {
     match run(host, caller, &access, tool, args).await {
         Ok(value) if tool == BoardTool::Wait => {
-            refuse_unwakeable_park(host, &access.board, value).await
+            refuse_unwakeable_park(host, caller, &access.board, value).await
         }
         Ok(value) => SurfaceResult::ok(value),
         Err(error) => {
@@ -130,11 +130,22 @@ async fn finish(
 }
 
 /// A parked waiter nobody can wake is closed again and refused; any other wait answer passes.
-async fn refuse_unwakeable_park(host: &Host, board: &BoardId, value: Value) -> SurfaceResult {
+async fn refuse_unwakeable_park(
+    host: &Host,
+    caller: &Caller,
+    board: &BoardId,
+    value: Value,
+) -> SurfaceResult {
     let Ok(BoardWaitResult::Parked { waiter }) = serde_json::from_value(value.clone()) else {
         return SurfaceResult::ok(value);
     };
     if host.board().effects().has_wake_listener() {
+        goat2_host_bot::bot::board_collab::work_started(
+            host,
+            &caller.thread_id,
+            Some(&caller.run_id),
+            waiter.waiter_id.as_str(),
+        );
         return SurfaceResult::ok(value);
     }
     let (board, waiter_id) = (board.clone(), waiter.waiter_id.clone());

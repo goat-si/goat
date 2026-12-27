@@ -93,6 +93,8 @@ pub enum BrainFenceConfirmation {
 }
 
 mod board;
+mod bot_exchange;
+pub use bot_exchange::*;
 mod body;
 mod outdated;
 mod validation;
@@ -286,6 +288,8 @@ impl PeerRpcBody {
             // and a push wake is host-origin with its own Hub authority generation: neither is the
             // Pool main bot's dispatch, so neither carries the brain fence.
             Self::BoardCall { .. } | Self::BoardPushWake { .. } => false,
+            // The end of a request and a person's stop, told by the host itself.
+            Self::BotExchangeResult { .. } | Self::BotExchangeStop { .. } => false,
             // Input to the peer's phone or taking its control is a write. Reading, waiting, and
             // stopping or giving it back are not: a fenced-out bot can still stop a phone it drove.
             Self::PhoneCall { request, .. } => {

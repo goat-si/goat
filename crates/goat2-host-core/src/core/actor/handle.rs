@@ -615,7 +615,10 @@ impl Actor {
                     let automatic = input.client_request_id.starts_with("pr-watch:");
                     let is_progress_wake =
                         input.client_request_id.starts_with("pr-watch:progress:");
-                    let prior = if automatic {
+                    let once = automatic
+                        || (input.client_request_id)
+                            .starts_with(crate::bot::runtime::EXCHANGE_RETURN_KEY);
+                    let prior = if once {
                         self.prior_wake(&input.client_request_id).await
                     } else {
                         Ok(None)
@@ -679,6 +682,10 @@ impl Actor {
                 }
                 Msg::CancelWatchWakes(ids, reply) => {
                     let _ = reply.send(self.cancel_watch_wakes(Some(&ids)));
+                }
+                Msg::Withdraw(inputs, reply) => {
+                    let _ = reply.send(self.withdraw(&inputs));
+                    self.maybe_start();
                 }
                 Msg::TuiReleased => {
                     self.tui_wait_armed = false;

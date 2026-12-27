@@ -246,6 +246,12 @@ impl Host {
         self.inner.mcp.bg_processes()
     }
 
+    /// Stops one background process of `thread` for the host. It wakes nobody. One that has ended already is left alone.
+    pub async fn stop_bg_process(&self, thread: &ThreadId, process_id: &str) {
+        self.bg_processes().stop_quietly(thread, process_id).await;
+        self.refresh_overlay_card(thread);
+    }
+
     /// The host's thread boards: store, service and effect hub.
     pub fn board(&self) -> &Arc<goat2_host_ports::board::HostBoardRuntime> {
         self.inner.mcp.board()

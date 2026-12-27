@@ -260,6 +260,33 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub app_event_attempt: Option<Box<crate::AppEventAttemptView>>,
+            /// Result of `bot_exchange_list`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::BotExchangeList")]
+            pub bot_exchanges: Option<Box<crate::BotExchangeList>>,
+            /// Result of `bot_exchange_read`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::BotExchangePage")]
+            pub bot_exchange_page: Option<Box<crate::BotExchangePage>>,
+            /// Result of `bot_exchange_action`: the exchange after it.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::BotExchangeSummary")]
+            pub bot_exchange: Option<Box<crate::BotExchangeSummary>>,
             /// Result of `list_bot_waits`.
             #[serde(
                 default,

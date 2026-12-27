@@ -583,6 +583,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn soft_delete_receipts(&self) -> Option<bool> {
         None
     }
+    /// Whether this host shows bot-to-bot exchanges: sent as `host_status.botExchanges`.
+    fn shows_bot_exchanges(&self) -> bool {
+        false
+    }
     /// Whether this build can start at least one provider's cloud agents: sent as `host_status.cloudAgents`.
     fn cloud_agents(&self) -> bool {
         false

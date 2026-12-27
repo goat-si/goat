@@ -180,6 +180,8 @@ async fn interrupt_switch_effort_and_resume_preserves_conversation_and_worktree(
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;

@@ -46,7 +46,7 @@ describe("readHostStatusFlags", () => {
       remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteBoard: false, remoteMemory: false, remoteSecrets: false,
       remoteArtifacts: false, remoteBots: false, remoteFleetRouting: false, cloudAgents: false, remoteThreadContextSupported: null,
       botModelPolicySupported: null, quotedReplySupported: null, remoteMarkReadSupported: null, remoteThreadCommandsSupported: null,
-      remoteDeleteArchiveSupported: null, softDeleteReceipts: null, botChatTabs: false, remoteSecretAnswersSupported: null,
+      remoteDeleteArchiveSupported: null, softDeleteReceipts: null, botChatTabs: false, botExchanges: false, remoteSecretAnswersSupported: null,
       remoteAssetsSupported: null, remoteSkillsSupported: null, remoteSideChatForkSupported: null,
       remoteMoreThreadCommandsSupported: null, remoteThreadWorkspaceSupported: null, remoteMergeAndReceiptsSupported: null,
       remoteRemoveWorktreeSupported: null, remoteWorktreeScriptsSupported: null, storageCleanupBackgroundSupported: false,

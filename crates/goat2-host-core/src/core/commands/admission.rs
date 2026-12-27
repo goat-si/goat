@@ -820,6 +820,9 @@ pub(super) async fn locked_admission<'a>(
             | Command::LanLease { .. }
             // Queue snapshots must always read live queue items and monotonic queueRevision.
             | Command::ListQueued { .. }
+            // The state of an exchange is read again on every call.
+            | Command::BotExchangeList { .. }
+            | Command::BotExchangeRead { .. }
             );
             // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
             // thread's actor when it admits the input (see [send_with_attachments]).
