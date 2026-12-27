@@ -74,6 +74,13 @@ pub struct PersistedState {
     pub origin_bindings: HashMap<String, RemoteOriginBinding>,
     #[serde(default)]
     pub local_launches: HashMap<String, LocalLaunchBinding>,
+    /// Numeric creation depth survives an absent or detached launcher. It
+    /// confers no relationship, access, reporting or wake rights.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub local_launch_depths: HashMap<String, u8>,
+    /// A concurrent prune must not forget a reserved id before its card exists.
+    #[serde(skip)]
+    pub creating_local_launches: HashSet<String>,
     #[serde(default)]
     pub dispatched: HashMap<String, DispatchedThread>,
     /// Cancels of dispatched threads still to reach their machine, by correlation id (a bot whose
@@ -192,4 +199,20 @@ impl PersistedState {
 pub struct UiLaunchReceipt {
     pub fingerprint: String,
     pub reply: Option<CommandReply>,
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn old_dispatch_state_loads_and_depth_survives_a_restart() {
+        let mut state: PersistedState = serde_json::from_str("{}").unwrap();
+        assert!(state.local_launch_depths.is_empty());
+        state.local_launch_depths.insert("child".into(), 4);
+        let saved = serde_json::to_value(&state).unwrap();
+        assert_eq!(saved["localLaunchDepths"]["child"], 4);
+        let loaded: PersistedState = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.local_launch_depths["child"], 4);
+    }
 }

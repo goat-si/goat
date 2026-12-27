@@ -322,7 +322,7 @@ async fn local_nesting_allows_five_and_refuses_six_on_all_three_routes() {
 
 #[tokio::test]
 async fn local_nesting_stops_at_peer_boundaries_and_fails_closed_for_lost_ancestors() {
-    use crate::mcp::remote_dispatch::local_nesting_refusal;
+    use crate::mcp::remote_dispatch::local_depth::child_depth;
     let (host, dir, caller) = host_and_parent().await;
     let result = host
         .mcp()
@@ -331,8 +331,32 @@ async fn local_nesting_stops_at_peer_boundaries_and_fails_closed_for_lost_ancest
     let mut card = started_card(&host, &result);
     card.launched_by.as_mut().unwrap().thread_id =
         goat2_contracts::ProjectText::parse("missing").unwrap();
-    assert!(local_nesting_refusal(&host, &card).is_some());
+    assert!(child_depth(&host, &card).is_none());
     card.launched_by.as_mut().unwrap().environment_id =
         Some(goat2_contracts::ProjectText::parse("peer").unwrap());
-    assert!(local_nesting_refusal(&host, &card).is_none());
+    assert!(child_depth(&host, &card).is_some());
+}
+
+#[tokio::test]
+async fn unlinked_launches_stay_independent_without_resetting_depth() {
+    let (host, dir, mut caller) = host_and_parent().await;
+    let args = || {
+        let mut args = launch("independent", dir.path(), None);
+        args.message = None;
+        args.linked = Some(false);
+        args
+    };
+    for _ in 1..=5 {
+        let result = host.mcp().thread_launch(&caller, args()).await;
+        let card = started_card(&host, &result);
+        assert!(card.launched_by.is_none() && card.parent.is_none());
+        caller = active(&host, &card.id, ThreadKind::User);
+    }
+    let before = host.store().cards().len();
+    let result = host.mcp().thread_launch(&caller, args()).await;
+    assert_eq!(
+        result.error().map(|error| error.reason.as_str()),
+        Some("nesting_depth_exceeded")
+    );
+    assert_eq!(host.store().cards().len(), before);
 }

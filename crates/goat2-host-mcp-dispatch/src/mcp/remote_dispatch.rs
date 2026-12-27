@@ -42,38 +42,42 @@ use completion_gate::{
 };
 pub use goat2_host_core::mcp::remote_dispatch::*;
 
-/// The root is depth zero. A peer owns its own ancestry. Follow only local
-/// links, with a bounded walk so cycles and missing ancestors fail closed.
-pub(crate) fn local_nesting_refusal(host: &Host, caller: &ThreadCard) -> Option<SurfaceResult> {
-    const MAX_LOCAL_DEPTH: usize = 5;
-    let local_parent = |card: &ThreadCard| {
-        card.parent
-            .as_ref()
-            .map(|p| p.thread_id.clone())
-            .or_else(|| {
-                let launch = card
-                    .launched_by
-                    .as_ref()
-                    .filter(|link| link.environment_id.is_none())?;
-                Some(ThreadId::new(launch.thread_id.as_str()))
-            })
-    };
-    let mut parent = local_parent(caller);
-    for _ in 1..MAX_LOCAL_DEPTH {
-        let Some(card) = host.store().card(parent.as_ref()?) else {
-            break;
-        };
-        parent = local_parent(&card);
+pub(crate) mod local_depth;
+
+fn reserve_launch_key(host: &Host, key: Option<&str>, fingerprint: &str) -> Option<SurfaceResult> {
+    if let Some(key) = key {
+        let mut guard = host
+            .mesh_state()
+            .remote_dispatch()
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !guard.persisted.launch_receipts.contains_key(key) {
+            guard.persisted.launch_receipts.insert(
+                key.to_owned(),
+                LaunchReceipt {
+                    fingerprint: fingerprint.to_owned(),
+                    response: json!({ "pending": true }),
+                    attachments: None,
+                },
+            );
+            if let Err(error) = host
+                .mesh_state()
+                .remote_dispatch()
+                .persist_checked(&guard.persisted)
+            {
+                guard.persisted.launch_receipts.remove(key);
+                tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", %error, "keyed launch not recorded");
+                return Some(SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "This machine could not record the launch, so nothing was made; try again.",
+                    true,
+                ));
+            }
+        }
     }
-    parent?;
-    Some(SurfaceResult::err(
-        ErrorCode::PermissionDenied,
-        "nesting_depth_exceeded",
-        format!(
-            "Local thread ancestry is incomplete or exceeds the maximum depth of {MAX_LOCAL_DEPTH}."
-        ),
-        false,
-    ))
+    None
 }
 
 mod thread_launch;

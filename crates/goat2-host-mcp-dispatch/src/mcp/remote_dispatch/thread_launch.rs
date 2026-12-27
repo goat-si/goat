@@ -404,13 +404,13 @@ pub async fn thread_launch(
     let made = launch_id
         .as_ref()
         .is_some_and(|id| host.store().card(id).is_some());
-    if !made
-        && let Some(refusal) = caller_card
-            .as_ref()
-            .and_then(|c| local_nesting_refusal(host, c))
-    {
-        return refusal;
-    }
+    let depth = match caller_card.as_ref() {
+        Some(card) if !made => match local_depth::child_depth(host, card) {
+            Some(depth) => Some(depth),
+            None => return local_depth::refusal(),
+        },
+        _ => None,
+    };
     let job_plan = match crate::mcp::external_jobs::plan(host, caller, &args, false, made).await {
         Ok(plan) => plan,
         Err(refused) => return refused,
@@ -615,42 +615,31 @@ pub async fn thread_launch(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    if let Some(key) = &launch_key {
-        let mut guard = host
-            .mesh_state()
-            .remote_dispatch()
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if !guard.persisted.launch_receipts.contains_key(key) {
-            guard.persisted.launch_receipts.insert(
-                key.clone(),
-                LaunchReceipt {
-                    fingerprint: launch_fingerprint.clone(),
-                    response: json!({ "pending": true }),
-                    attachments: None,
-                },
-            );
-            if let Err(error) = host
-                .mesh_state()
-                .remote_dispatch()
-                .persist_checked(&guard.persisted)
-            {
-                guard.persisted.launch_receipts.remove(key);
-                tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch", %error, "keyed launch not recorded");
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "This machine could not record the launch, so nothing was made; try again.",
-                    true,
-                );
-            }
-        }
+    if let Some(refusal) = reserve_launch_key(host, launch_key.as_deref(), &launch_fingerprint) {
+        return refusal;
     }
     let recovered = launch_id.as_ref().and_then(|id| host.store().card(id));
     let is_recovered = recovered.is_some();
+    if made != is_recovered {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_available",
+            "The launch changed during admission. Retry the request.",
+            true,
+        );
+    }
     let workspace_root = std::path::PathBuf::from(&cwd);
     let capability_fence = host.secrets_state().memory().send_fence_read().await;
+    let mut launch_id = launch_id;
+    let reservation = if let Some(depth) = depth {
+        let id = launch_id.get_or_insert_with(|| ThreadId::new(new_id("thr")));
+        match local_depth::reserve(host, id, depth) {
+            Ok(guard) => Some(guard),
+            Err(error) => return *error,
+        }
+    } else {
+        None
+    };
     let created = match recovered {
         Some(card) => Ok(card),
         None => crate::core::commands::create_thread_with_workspace_and_capabilities(
@@ -679,6 +668,7 @@ pub async fn thread_launch(
             args.capabilities,
         ),
     };
+    drop(reservation);
     let card = match created {
         Ok(card) => card,
         Err(e) => {
