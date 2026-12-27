@@ -339,7 +339,7 @@ pub fn build_mcp_provider_list(
             } else if model_terms.is_empty() {
                 let full = matches!(
                     provider.driver.as_str(),
-                    "codex" | "claudeAgent" | "muse" | "grok" | "antigravity" | "cursor"
+                    "codex" | "claudeAgent" | "muse" | "grok" | "antigravity"
                 );
                 let mut current = 0usize;
                 for model in &provider.probe.models {

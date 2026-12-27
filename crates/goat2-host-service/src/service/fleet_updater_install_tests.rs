@@ -293,8 +293,6 @@ async fn feeds() -> String {
                     r#"{"version":"0.174.0"}"#
                 } else if path == "/npm/opencode-ai/latest" {
                     r#"{"version":"1.0.200"}"#
-                } else if path == "/cursor/install" {
-                    "DOWNLOAD_URL=\"https://downloads.cursor.com/lab/2026.12.05-aaaaaaa/${OS}/${ARCH}/agent-cli-package.tar.gz\"\n"
                 } else {
                     ""
                 };
@@ -322,7 +320,6 @@ async fn backend(m: &Machine) -> LiveFleetBackend {
         .with_npm_registry_base_url(format!("{base}/npm"))
         .with_opencodex_latest_url(format!("{base}/ocx/latest.json"))
         .with_agy_manifest_base_url(format!("{base}/agy"))
-        .with_cursor_install_url(format!("{base}/cursor/install"))
         .with_data_dir(Some(m.data.clone()))
         .with_runtime_home(m.home.clone())
         .with_runtime_app_dirs(vec![m.root.join("Applications")])
@@ -1488,73 +1485,6 @@ async fn a_claude_update_through_a_dead_loopback_proxy_is_retried_direct() {
     assert_eq!(m.changes(), "claude update\nclaude update\n");
 }
 
-/// #4749 through the live backend: Cursor's agent CLI gets its latest release from Cursor's
-/// installer script and updates with `agent update`.
-#[cfg(unix)]
-#[tokio::test]
-async fn the_cursor_agent_cli_is_checked_against_its_installer_and_updates_itself() {
-    let m = Machine::new();
-    let agent = m
-        .home
-        .join(".local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent");
-    m.runtime(
-        &agent,
-        "agent",
-        "2026.12.04-3564be9",
-        OnUpdate::Bump("2026.12.05-aaaaaaa"),
-    );
-    let local_bin = m.home.join(".local/bin");
-    link(&agent, &local_bin.join("agent"));
-    m.record(&[&local_bin]);
-    let live = backend(&m).await;
-    let rows = rows(&live).await;
-    let cursor = entry(&rows, "cursor");
-    assert!(cursor.selectable, "{cursor:?}");
-    assert_eq!(
-        cursor.available_version.as_deref(),
-        Some("2026.12.05-aaaaaaa")
-    );
-    let outcome = live.apply_runtime_update(&local(), cursor).await.unwrap();
-    assert_eq!(outcome.to_version.as_deref(), Some("2026.12.05-aaaaaaa"));
-    assert_eq!(m.changes(), "agent update\n");
-}
-
-/// macmini-cf 2026-12-16: `agent update` on a Cursor Agent nobody signed in to fails
-/// "[unauthenticated]"; the failure says to sign in, and keeps what the agent printed.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_signed_out_cursor_agent_update_says_to_sign_in() {
-    let m = Machine::new();
-    let agent = m
-        .home
-        .join(".local/share/cursor-agent/versions/2026.09.18-9a7762b/cursor-agent");
-    m.runtime(
-        &agent,
-        "agent",
-        "2026.09.18-9a7762b",
-        OnUpdate::Outcome(
-            1,
-            "Checking for updates...",
-            "Error: Update failed: [unauthenticated] Error",
-        ),
-    );
-    let local_bin = m.home.join(".local/bin");
-    link(&agent, &local_bin.join("agent"));
-    m.record(&[&local_bin]);
-    let live = backend(&m).await;
-    let rows = rows(&live).await;
-    let result = super::entries::execute_runtime_apply_with_timeout(
-        &live,
-        &local(),
-        entry(&rows, "cursor"),
-        Duration::from_secs(60),
-    )
-    .await;
-    let error = result.error.unwrap_or_default();
-    assert!(error.contains("[unauthenticated]"), "{error}");
-    assert!(error.contains("agent login"), "{error}");
-}
-
 /// An npm update can leave Codex without its platform package (`omit=optional` in a user npm
 /// config): the update exits 0 but `codex --version` fails. That is never an update, and the
 /// failure carries Codex's own message and what to do.
@@ -1943,31 +1873,6 @@ exit 0
     assert!(
         !log.contains("--force") && !log.contains("--purge") && !log.contains("not-a-link"),
         "{log}"
-    );
-}
-
-/// Grok-only machines (both `agent` and `cursor-agent` linked to `~/.grok/bin/agent-host`) emit
-/// no spurious Cursor row in the fleet updater.
-#[cfg(unix)]
-#[tokio::test]
-async fn grok_only_machine_emits_no_cursor_update_row() {
-    let m = Machine::new();
-    let local_bin = m.home.join(".local/bin");
-    let grok_host = m.home.join(".grok/bin/agent-host");
-    m.runtime(
-        &grok_host,
-        "grok-host",
-        "grok 2.0.21 [unified]",
-        OnUpdate::Nothing,
-    );
-    link(&grok_host, &local_bin.join("agent"));
-    link(&grok_host, &local_bin.join("cursor-agent"));
-    m.record(&[&local_bin]);
-    let live = backend(&m).await;
-    let rows = rows(&live).await;
-    assert!(
-        rows.iter().all(|r| r.runtime != "cursor"),
-        "Grok-only machine must not emit a cursor row: {rows:#?}"
     );
 }
 

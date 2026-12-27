@@ -132,8 +132,6 @@ export const KNOWN_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
   "claudeAgent",
   "claudeCloud",
   "codex",
-  "cursor",
-  "cursorCloud",
   "devinCloud",
   "fx",
   "grok",

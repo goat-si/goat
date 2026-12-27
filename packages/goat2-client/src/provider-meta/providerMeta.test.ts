@@ -14,7 +14,7 @@ describe("provider metadata", () => {
   });
 
   it("has a distinct driver for every provider", () => {
-    const clients = [meta.cursorClient, meta.cursorCloudClient, meta.claudeCloudClient,
+    const clients = [meta.claudeCloudClient,
       meta.grokClient, meta.fxClient, meta.museClient, meta.openCodeClient, meta.piClient,
       meta.omoClient, meta.mhcClient, meta.acpRegistryClient, meta.devinCloudClient];
     expect(new Set(clients.map((client) => client.driverKind)).size).toBe(clients.length);

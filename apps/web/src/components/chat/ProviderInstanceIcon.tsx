@@ -9,7 +9,6 @@ import { ProviderDriverKind } from "@goat2/contracts";
 import {
   ProviderGlyph,
   asideIcon,
-  cursorIcon,
   devinCloudIcon,
   fxIcon,
   grokIcon,
@@ -50,8 +49,6 @@ const PROVIDER_DEF_BY_DRIVER: Readonly<Record<string, ProviderIcon>> = {
   opencode: opencodeIcon,
   grok: grokIcon,
   muse: museIcon,
-  cursor: cursorIcon,
-  cursorCloud: cursorIcon,
   fx: fxIcon,
   omo: omoIcon,
   mhc: mhcIcon,
@@ -62,34 +59,6 @@ const KNOWN_PROVIDER_GLYPH_DRIVERS: ReadonlySet<string> = new Set([
   ...Object.keys(PROVIDER_ICON_BY_PROVIDER),
   ...Object.keys(PROVIDER_DEF_BY_DRIVER),
 ]);
-
-function isGeminiDriver(driverKind: string): boolean {
-  const lower = driverKind.toLowerCase();
-  return lower === "gemini" || lower === "geminicli" || lower === "geminiagent" || lower === "gemini-cli";
-}
-
-function GeminiGlyph(props: {
-  readonly x?: number;
-  readonly y?: number;
-  readonly width?: number;
-  readonly height?: number;
-  readonly className?: string;
-}) {
-  return (
-    <svg
-      x={props.x}
-      y={props.y}
-      width={props.width}
-      height={props.height}
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      className={props.className}
-      aria-hidden="true"
-    >
-      <path d="M12 2c.6 5.1 4.9 9.4 10 10-5.1.6-9.4 4.9-10 10-.6-5.1-4.9-9.4-10-10 5.1-.6 9.4-4.9 10-10Z" />
-    </svg>
-  );
-}
 
 function CpuSvgGlyph(props: { readonly x: number; readonly y: number; readonly size: number }) {
   return (
@@ -163,9 +132,6 @@ export function renderProviderGlyph(input: {
   if (Icon) return <Icon {...placement} className="text-foreground" aria-hidden />;
   const sharedDef = PROVIDER_DEF_BY_DRIVER[input.driverKind];
   if (sharedDef) return <ProviderPackageIcon icon={sharedDef} {...placement} aria-hidden />;
-  if (isGeminiDriver(input.driverKind)) {
-    return <GeminiGlyph {...placement} className="text-[#4285f4]" />;
-  }
   return <CpuSvgGlyph x={input.x} y={input.y} size={input.size} />;
 }
 
@@ -276,12 +242,6 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
           </span>
         ) : Icon ? (
           <Icon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
-        ) : isGeminiDriver(props.driverKind) ? (
-          <GeminiGlyph
-            width={glyphSize}
-            height={glyphSize}
-            className={cn("size-5 shrink-0 text-[#4285f4]", iconClassName)}
-          />
         ) : (
           <CpuIcon
             className={cn("size-4 shrink-0 text-muted-foreground", iconClassName)}

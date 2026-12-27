@@ -23,7 +23,7 @@ pub const GOOGLE_AI_TRANSFER_CONSENT_REQUIRED: &str = "google_ai_transfer_consen
 pub const GOOGLE_AI_TRANSFER_UNAVAILABLE: &str = "google_ai_transfer_unavailable";
 
 /// Values of [GoogleAiTransferPolicyState::reason]. Clients pick their text from these, never from
-/// the policy: a blocked Cursor account also carries free_gemini_blocked.
+/// the policy: a blocked Grok account also carries free_gemini_blocked.
 pub mod google_ai_transfer_reason {
     pub const GEMINI_API_KEY_UNVERIFIED_BILLING: &str = "gemini_api_key_unverified_billing";
     pub const ANTIGRAVITY_PERSONAL_TELEMETRY_UNVERIFIED: &str =

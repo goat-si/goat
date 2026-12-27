@@ -254,7 +254,15 @@ async fn host_commands_execute_ssh_prepare_and_fleet_updater_end_to_end() {
     assert_eq!(prep_res.status, SshHostPrepareStatus::Ready);
     assert_eq!(prep_res.stage, SshHostPrepareStage::Complete);
     assert!(prep_res.server_healthy);
-    assert_eq!(prep_res.providers_diagnosed.len(), 7);
+    let diagnosed: Vec<&str> = prep_res
+        .providers_diagnosed
+        .iter()
+        .map(|d| d.provider.as_str())
+        .collect();
+    assert_eq!(
+        diagnosed,
+        ["codex", "claude", "agy", "opencode", "pi", "ocx"]
+    );
 
     // Unsafe host alias is rejected fail-closed.
     let bad = host

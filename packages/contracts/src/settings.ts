@@ -1477,7 +1477,6 @@ export const resolveProviderInstanceEnabled = (
 
 /** The local provider whose login makes each cloud default usable. */
 export const CLOUD_SIBLING_DRIVERS = {
-  cursorCloud: "cursor",
   claudeCloud: "claudeAgent",
   devinCloud: "acpRegistry",
 } as const;

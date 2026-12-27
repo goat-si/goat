@@ -19,13 +19,13 @@ import {
   type SignableDesktopFeedManifest,
   type SignedDesktopFeedChannel,
 } from "./desktop-feed.ts";
+import { assertLiveHoldsClear, HOLD_NAMES, holdVariable, readRepositoryVariables, repositoryHold } from "./stable-hold.ts";
 import { checkMldsa65PublishContinuity, SHA256SUMS_MLDSA65_SIG_FILE } from "./mldsa65.ts";
 import {
   computeMonotonicFeedSerial,
   DEFAULT_RELEASES_REPO,
   DEFAULT_SOURCE_REPO,
   downloadReleaseFiles,
-  isStableHoldActive,
   PromotionGateError,
   REQUIRED_CI_JOBS,
   validateStageTransition,
@@ -40,12 +40,12 @@ import {
 import { compareSemverVersions, createGitHubReleasesClient } from "./publish-release.ts";
 import { normalizeEd25519PublicKeyPem, verifyEd25519Base64, type ReleaseChannel, type ReleaseManifest } from "./release-types.ts";
 
+export { isStableHoldActive } from "./stable-hold.ts";
 export {
   computeMonotonicFeedSerial,
   DEFAULT_RELEASES_REPO,
   DEFAULT_SOURCE_REPO,
   HOTFIX_REASON_MIN_LENGTH,
-  isStableHoldActive,
   parseElectronBuilderYamlFeed,
   PromotionGateError,
   REQUIRED_CI_JOBS,
@@ -200,10 +200,10 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
   let stableHoldChecked = false;
   let openReleaseBlockers = 0;
   if (input.toStage === "stable") {
-    const holdRaw = await ports.getRepoVariable("GOAT2_STABLE_HOLD");
+    const hold = await repositoryHold(ports);
     stableHoldChecked = true;
-    if (isStableHoldActive(holdRaw)) {
-      throw new PromotionGateError(`Stable promotion blocked: repository variable GOAT2_STABLE_HOLD is active (${JSON.stringify(holdRaw)}).`);
+    if (hold) {
+      throw new PromotionGateError(`Stable promotion blocked: repository variable ${hold.name} is active.`);
     }
     openReleaseBlockers = await ports.countOpenReleaseBlockers();
     if (openReleaseBlockers > 0) {
@@ -406,7 +406,7 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
             `Sync verbatim ${targetPaths.hostFeedPath} from signed ${targetTag} release.`,
           ]
         : [
-            `Re-verify GOAT2_STABLE_HOLD != active and open release-blocker issues == 0.`,
+            `Re-verify GOAT2_STABLE_HOLD and GOAT_STABLE_HOLD are inactive and open release-blocker issues == 0.`,
             `PATCH GitHub Release ${targetTag} on ${input.releasesRepo}: prerelease=false, make_latest="true" (immutable assets, 0 binary rebuilds).`,
             `Sync signed ${targetPaths.desktopFeedPath} (serial=${updaterSerial.nextSerial}) to ${input.releasesRepo} main.`,
             `Sync verbatim ${targetPaths.hostFeedPath}, latest (${targetTag}), install-goat2-server.sh, and install-goat2-server.ps1 to ${input.releasesRepo} main.`,
@@ -451,9 +451,9 @@ export async function executePromotion(input: PromotionInput, ports: PromotionGa
     throw new PromotionGateError("Ed25519 signing private key is required to sign the monotonic target desktop feed during --execute.");
   }
   if (input.toStage === "stable") {
-    const holdRaw = await ports.getRepoVariable("GOAT2_STABLE_HOLD");
-    if (isStableHoldActive(holdRaw)) {
-      throw new PromotionGateError(`Stable promotion blocked at execute time: GOAT2_STABLE_HOLD is active (${JSON.stringify(holdRaw)}).`);
+    const hold = await repositoryHold(ports);
+    if (hold) {
+      throw new PromotionGateError(`Stable promotion blocked at execute time: ${hold.name} is active.`);
     }
     const blockers = await ports.countOpenReleaseBlockers();
     if (blockers > 0) throw new PromotionGateError(`Stable promotion blocked at execute time: ${blockers} open release-blocker issue(s).`);
@@ -656,13 +656,11 @@ export function createLivePromotionPorts(input: {
       return jobs;
     },
     getRepoVariable: async (name) => {
-      if (NodeProcess.env.GITHUB_ACTIONS === "true" && name === "GOAT2_STABLE_HOLD") {
-        return NodeProcess.env.GOAT2_STABLE_HOLD ?? null;
+      if (NodeProcess.env.GITHUB_ACTIONS === "true" && HOLD_NAMES.includes(name)) {
+        return holdVariable(NodeProcess.env, name);
       }
-      const raw = ghJson(`repos/${input.repo}/actions/variables/${encodeURIComponent(name)}`, { allowNotFound: true });
-      if (raw === null) return null;
-      if (!isObj(raw) || typeof raw.value !== "string") throw new PromotionGateError(`Unexpected repo variable payload for ${name}.`);
-      return raw.value;
+      const variables = await readRepositoryVariables(input.repo, ghJson);
+      return variables.get(name.toUpperCase()) ?? null;
     },
     countOpenReleaseBlockers: async () => {
       const pages = ghJson(`repos/${input.repo}/issues?labels=release-blocker&state=open&per_page=100`, { paginate: true });
@@ -682,6 +680,7 @@ export function createLivePromotionPorts(input: {
     },
     patchRelease: async ({ tag, prerelease, makeLatest, body }) => {
       if (makeLatest === "false" && !prerelease) throw new PromotionGateError("Non-prerelease promotion must set make_latest=true.");
+      if (!prerelease && NodeProcess.env.GITHUB_ACTIONS === "true") await assertLiveHoldsClear(input.repo);
       if (!releasesClient) throw new PromotionGateError("GOAT_RELEASES_TOKEN is required to mutate GitHub releases.");
       const rel = mapRelease(ghJson(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`));
       await releasesClient.publishDraft({ id: rel.id, tag: rel.tagName, prerelease, makeLatest, name: rel.name, body: body ?? rel.body ?? "" });

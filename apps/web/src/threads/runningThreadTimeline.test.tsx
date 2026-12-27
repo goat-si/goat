@@ -15,7 +15,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { ProvidersProvider } from "../providers/context.tsx";
-import { ThreadMode } from "./ThreadMode.tsx";
+import { listCardsOf, ThreadMode } from "./ThreadMode.tsx";
 import { BotChat } from "../app/BotChat.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { dispatchDailyShortcut } from "../ui-state/v1ShortcutsDispatch.ts";
@@ -200,6 +200,16 @@ function openThread(cards: ReadonlyArray<ThreadCard>, lines: ReadonlyArray<LogLi
   });
   return { transport, client };
 }
+
+it.each(["cursor", "gemini-cli"])("opens a historical %s thread without a provider entry", (provider) => {
+  const base = makeCard("t-long");
+  const card = { ...base, engine: { ...base.engine, providerInstanceId: provider,
+    modelSelection: { instanceId: provider, model: "default" } } };
+  openThread([card], FINISHED_FIRST_TURN, "t-long", <ThreadMode ui={{ ...BASE_UI, sidebarOpen: true, threadsFoldOpen: true }} setUi={vi.fn()} rail={null} lights={null} stamp={null} toggleSidebar={vi.fn()} />);
+  expect(host.textContent).toContain("Long task");
+  expect(listCardsOf({ "t-long": card }, BASE_UI, new Set())["t-long"]?.engine.providerInstanceId).toBe(provider);
+  expect(host.querySelector('[data-chat-composer-surface="true"]')).not.toBeNull();
+});
 
 const workingRow = () => [...host.querySelectorAll("span")].find((s) => /^Working( for|\.\.\.)/.test(s.textContent ?? "")) ?? null;
 /** The live "Thinking" row (brain icon + Thinking) or an in-progress reasoning row. */

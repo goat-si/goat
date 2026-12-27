@@ -4,7 +4,7 @@ import Foundation
 /// built-in account, and its masked sign-in. Mirrors `providerInstanceDisplay.ts` and `apps/web/src/providers/view.ts`.
 public enum ProviderAccountIdentity {
     /// Drivers whose accounts keep separate sign-ins (`SEPARATE_ACCOUNT_DRIVERS`, view.ts).
-    public static let separateAccountDrivers = ["codex", "claudeAgent", "antigravity", "grok", "cursor"]
+    public static let separateAccountDrivers = ["codex", "claudeAgent", "antigravity", "grok"]
     /// Every registry agent shares this driver, so two of them are two agents and never two accounts.
     static let registryDriver = "acpRegistry"
 
@@ -41,8 +41,12 @@ public enum ProviderAccountIdentity {
     /// The brand mark: the driver decides, so a Codex account named "work" is always drawn as Codex. The id and then the label
     /// are read only when the driver is missing or unknown. A registry agent may use the brand its name says.
     public static func kind(driver: String?, instanceID: String?, label: String?) -> GoatProviderKind {
+        let compact = { (value: String?) in (value ?? "").lowercased().filter { $0.isLetter || $0.isNumber } }
+        if ["cursor", "cursorcloud", "cursoragent", "geminicli"].contains(compact(driver)) ||
+            (driver == registryDriver && (["gemini", "acpregistrygemini"].contains(compact(instanceID)) || compact(label) == "geminicli")) { return .generic }
         let byDriver = GoatProviderKind.resolve(driver)
         if byDriver != .generic, byDriver != .acp { return byDriver }
+        if ["cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini"].contains(compact(instanceID)) || compact(label) == "geminicli" { return .generic }
         for raw in [instanceID, label] {
             let kind = GoatProviderKind.resolve(raw)
             if kind != .generic, kind != .acp { return kind }

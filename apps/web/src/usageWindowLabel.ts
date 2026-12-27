@@ -1,6 +1,6 @@
 import { webT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
 
-/** The names the engines give a usage window (crates/goat2-engine-*, usage*.rs) and @goat2/shared CURSOR_USAGE_WINDOWS. */
+/** The names the engines give a usage window (crates/goat2-engine-*, usage*.rs). */
 const WINDOW_KEYS: ReadonlyMap<string, WebTranslationKey> = new Map([
   ["Session", "providers.usageWindow.session"],
   ["5-hour", "providers.usageWindow.fiveHour"],
@@ -10,7 +10,6 @@ const WINDOW_KEYS: ReadonlyMap<string, WebTranslationKey> = new Map([
   ["Monthly spend", "providers.usageWindow.monthlySpend"],
   ["Monthly credit limit", "providers.usageWindow.monthlyCredits"],
   ["Overall", "providers.usageWindow.overall"],
-  ["Cursor Models", "providers.usageWindow.cursorModels"],
   ["Other Models", "providers.usageWindow.otherModels"],
 ]);
 

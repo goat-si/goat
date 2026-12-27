@@ -379,15 +379,11 @@ async fn screen_capable_multi_engine_parity() {
     let dir = tempfile::tempdir().unwrap();
     let registry = crate::engine::acp::RegistrySource::new(dir.path()).unwrap();
     let sdk = crate::engine::sdk::host_sdk_factories(dir.path());
-    // Native Cursor checks its approvals against cursor-agent's recorded MCP call shapes
-    // (goat2-engine-cursor mcp_identity, docs/gaps/acp-screen-identity.md).
-    assert!(sdk["cursor"].screen_approval_identity());
     let factories: Vec<(&str, Arc<dyn EngineFactory>)> = vec![
         ("pi", sdk["pi"].clone()),
         ("omo", sdk["omo"].clone()),
         ("opencode", sdk["opencode"].clone()),
         ("muse", sdk["muse"].clone()),
-        ("cursor", sdk["cursor"].clone()),
         (
             "fx",
             Arc::new(crate::engine::acp::fx_factory(dir.path(), None)),

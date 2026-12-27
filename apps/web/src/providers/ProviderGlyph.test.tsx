@@ -9,7 +9,6 @@ import {
   ProviderChip,
   ProviderGlyph,
   asideIcon,
-  cursorIcon,
   devinCloudIcon,
   fxIcon,
   grokIcon,
@@ -50,8 +49,6 @@ function mount(node: React.ReactNode): HTMLDivElement {
 
 const DEF_DRIVERS: ReadonlyArray<readonly [string, ProviderIcon]> = [
   ["aside", asideIcon],
-  ["cursor", cursorIcon],
-  ["cursorCloud", cursorIcon],
   ["opencode", opencodeIcon],
   ["pi", piIcon],
   ["omo", omoIcon],
@@ -249,7 +246,7 @@ describe("ProviderGlyph automatic theme-aware fills & explicit dark overrides", 
   });
 
   it("uses a theme token default ringColor in ProviderChip / AvatarWithChip and forwards explicit dark override", () => {
-    const chipAuto = mount(<ProviderChip driver="cursor" />);
+    const chipAuto = mount(<ProviderChip driver="opencode" />);
     const outer = chipAuto.firstElementChild as HTMLElement | null;
     expect(outer?.style.background).toContain("var(--goat2-surface-subtle, #F7F7F8)");
     expect(chipAuto.querySelector("svg")?.hasAttribute("data-goat2-provider-icon")).toBe(true);

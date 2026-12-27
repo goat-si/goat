@@ -137,15 +137,18 @@ export function maskEmail(email: string): string {
  * Added = the person uses it: switched on, or configured (named, a registry agent), or switched off from its detail
  * page (kept in ui-state so it stays listed). Everything else lives in the catalog (principle 7).
  */
+const retired = (e: ServerProviderEntry) => ["cursor", "cursorCloud", "gemini", "gemini-cli", "geminiCli"].includes(e.driver)
+  || (e.driver === "acpRegistry" && e.acpAgentId === "gemini");
+
 export function isAdded(e: ServerProviderEntry, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): boolean {
-  if (isUnserved(e)) return false;
+  if (retired(e) || isUnserved(e)) return false;
   // Removed from the list here (no delete command on the wire): switched off and hidden until it is added again.
   if (!e.enabled && hidden.includes(e.instanceId)) return false;
   return e.enabled || e.acpAgentId !== undefined || e.displayName !== undefined || (e.driver !== "acpRegistry" && e.instanceId.toLowerCase() !== e.driver.toLowerCase()) || keptOff.includes(e.instanceId);
 }
 
 /** Sidebar order of board 1PBB-2. */
-const KIND_ORDER = ["codex", "claudeAgent", "cursor", "opencode", "antigravity", "aside", "pi", "omo", "mhc", "muse", "grok", "fx", "acpRegistry"];
+const KIND_ORDER = ["codex", "claudeAgent", "opencode", "antigravity", "aside", "pi", "omo", "mhc", "muse", "grok", "fx", "acpRegistry"];
 
 /** The mark of an entry: the driver's, or a registry agent's icon from the registry CDN (v1 acpRegistry.ts icon URL). */
 export const iconOf = (e: ServerProviderEntry): { driver: string } | { url: string } =>
@@ -202,7 +205,7 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
   const items: CatalogItem[] = [];
   const kinds = new Set<string>();
   for (const e of entries) {
-    if (e.driver === "acpRegistry" || CLOUD[e.driver] || kinds.has(e.driver)) continue;
+    if (retired(e) || e.driver === "acpRegistry" || CLOUD[e.driver] || kinds.has(e.driver)) continue;
     kinds.add(e.driver);
     const mine = added.filter((a) => a.driver === e.driver);
     const base = entries.find((x) => x.driver === e.driver && x.instanceId === e.driver) ?? e;
@@ -247,6 +250,7 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
       cloud: false, installed: have });
   }
   for (const a of registry) {
+    if (a.id === "cursor" || a.id === "gemini") continue;
     const have = entries.some((e) => e.acpAgentId === a.id && isAdded(e, keptOff, hidden));
     items.push({ key: `acp:${a.id}`, name: a.name, blurb: a.description, badge: have ? webT("providers.badge.added", undefined, locale) : webT("providers.badge.oneClick", undefined, locale), added: have,
       section: have ? "mac" : "more", icon: a.icon ? { url: a.icon } : { driver: "acpRegistry" },
@@ -266,12 +270,12 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
 
 /** Not added, switched off, not checked yet: GOAT learns whether they are installed once they are added. */
 export function unchecked(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): ServerProviderEntry[] {
-  return entries.filter((e) => e.driver !== "acpRegistry" && !CLOUD[e.driver] && !isAdded(e, keptOff, hidden) && !isUnserved(e) && !installKnown(e) && e.instanceId === e.driver);
+  return entries.filter((e) => !retired(e) && e.driver !== "acpRegistry" && !CLOUD[e.driver] && !isAdded(e, keptOff, hidden) && !isUnserved(e) && !installKnown(e) && e.instanceId === e.driver);
 }
 
 /** First run (board 2LEV-2): providers found on this Mac that are not added yet. */
 export function detected(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): ServerProviderEntry[] {
-  return entries.filter((e) => e.driver !== "acpRegistry" && !CLOUD[e.driver] && !isAdded(e, keptOff, hidden) && !isUnserved(e)
+  return entries.filter((e) => !retired(e) && e.driver !== "acpRegistry" && !CLOUD[e.driver] && !isAdded(e, keptOff, hidden) && !isUnserved(e)
     && installKnown(e) && e.probe.installed && e.probe.cli !== "missing" && e.instanceId === e.driver);
 }
 
@@ -289,7 +293,6 @@ export function detectedLine(e: ServerProviderEntry): string {
  * - `claudeAgent`: per-instance `CLAUDE_CONFIG_DIR` (`goat2-engine-claude/src/engine.rs`)
  * - `antigravity`: per-instance `AntigravityProfile` (`AcpFlavor::with_home`, `goat2-engine-acp/src/agents/antigravity.rs`)
  * - `grok`: per-instance xAI API key file (`GrokAuth::credential_path`, `goat2-engine-acp/src/agents/grok_auth.rs`)
- * - `cursor`: per-instance isolated home & credential storage (`goat2-engine-sdk/src/helper.rs`)
  * Until other drivers isolate credentials per home, "Add another account" stays disabled for them with the reason.
  */
 export const SEPARATE_ACCOUNT_DRIVERS: ReadonlySet<string> = new Set<string>([
@@ -297,7 +300,6 @@ export const SEPARATE_ACCOUNT_DRIVERS: ReadonlySet<string> = new Set<string>([
   "claudeAgent",
   "antigravity",
   "grok",
-  "cursor",
 ]);
 
 /** set_provider_instance turning an instance on with what the host already stores for it (it replaces the whole instance). */

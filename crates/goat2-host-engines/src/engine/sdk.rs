@@ -1,4 +1,4 @@
-//! Native SDK and RPC engine registrations for the host: Pi, OmO, and the native Cursor, Muse and
+//! Native SDK and RPC engine registrations for the host: Pi, OmO, and the native Muse and
 //! OpenCode drivers (Node Exit EH-2 deleted the engine helper). An engine whose retired
 //! `GOAT2_*_NATIVE` switch asks for the removed helper ([goat2_engine_api::retired_switch]) is
 //! registered behind a [RefusedEngine]: it stays listed with its own identity, offers no sign-in,
@@ -14,25 +14,6 @@ use goat2_engine_sdk::{MuseFactory, PiFactory};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-
-/// The Cursor program that this process's environment names, and the variable that does.
-pub const CURSOR_PROGRAM: &str = goat2_engine_cursor::BIN_ENV;
-pub fn cursor_program() -> Option<std::path::PathBuf> {
-    std::env::var_os(CURSOR_PROGRAM)
-        .filter(|value| !value.is_empty())
-        .map(Into::into)
-}
-
-/// The native Cursor driver with the host's folders.
-fn cursor_factory(
-    data_dir: &Path,
-    resolver: AttachmentResolver,
-) -> goat2_engine_cursor::factory::CursorFactory {
-    goat2_engine_cursor::factory::CursorFactory::new(cursor_program())
-        .with_data_dir(data_dir.to_path_buf())
-        .with_threads_dir(data_dir.join("threads"))
-        .with_attachment_resolver(resolver)
-}
 
 /// The SDK engines a host registers, keyed by driver kind, with the retired switches read from
 /// this process's environment.
@@ -67,13 +48,6 @@ pub fn sdk_factories_checked(
         }
     };
     factories.insert(
-        "cursor".into(),
-        guarded(
-            retired_switch::CURSOR,
-            Arc::new(cursor_factory(data_dir, resolver.clone())),
-        ),
-    );
-    factories.insert(
         "muse".into(),
         guarded(
             retired_switch::MUSE,
@@ -104,39 +78,11 @@ mod tests {
         let factories = host_sdk_factories(dir.path());
         assert_eq!(
             factories.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["cursor", "mhc", "muse", "omo", "opencode", "pi"]
+            ["mhc", "muse", "omo", "opencode", "pi"]
         );
-        for kind in ["cursor", "muse", "opencode"] {
+        for kind in ["muse", "opencode"] {
             assert!(factories[kind].screen_approval_identity(), "{kind}");
         }
-        let probe = serde_json::from_value(serde_json::json!({
-            "installed": true, "version": "test", "status": "ready",
-            "auth": {"status": "authenticated"}, "models": [],
-            "checkedAt": "2026-12-11T00:00:00Z"
-        }))
-        .unwrap();
-        assert!(factories["cursor"].supports_plan_mode(&probe));
-        assert!(factories["cursor"].setup().can_authenticate);
-    }
-
-    /// The SDK crate's Cursor flags are the ones the registered native driver reports.
-    #[test]
-    fn the_cursor_flag_file_equals_the_native_driver() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            goat2_engine_sdk::capabilities::for_driver(&EngineDriver::Cursor),
-            Some(host_sdk_factories(dir.path())["cursor"].capabilities())
-        );
-    }
-
-    #[test]
-    fn the_cursor_driver_gets_the_hosts_thread_folders() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolver: AttachmentResolver = Arc::new(|_: &ThreadId, _: &ChatAttachment| None);
-        assert_eq!(
-            cursor_factory(dir.path(), resolver).threads_dir(),
-            Some(dir.path().join("threads").as_path())
-        );
     }
 
     #[tokio::test]
@@ -179,16 +125,12 @@ mod tests {
         let err = factories["muse"].auth_methods(&target).await.unwrap_err();
         assert!(err.to_string().contains("GOAT2_MUSE_NATIVE"), "{err}");
         // The other engines are untouched.
-        for kind in ["cursor", "opencode"] {
-            assert!(
-                !factories[kind]
-                    .probe()
-                    .await
-                    .err()
-                    .is_some_and(|e| e.to_string().contains("engine helper")),
-                "{kind}"
-            );
-        }
+        let probe = factories["opencode"].probe().await;
+        assert!(
+            !probe
+                .err()
+                .is_some_and(|e| e.to_string().contains("engine helper"))
+        );
     }
 
     #[test]

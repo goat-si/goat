@@ -20,7 +20,7 @@ pub const DEFAULT_PROBE_WAIT: Duration = Duration::from_secs(2);
 /// - `Some(true)`: driver is known to provide native Code Mode (`opencode`, `opencode2`, `pi`) ->
 ///   static table wins and hides `goat_run` to avoid double-wrapping.
 /// - `Some(false)`: driver is known to NOT provide native Code Mode today (`claudeAgent`,
-///   `antigravity`, `grok`, `cursor`, `fx`) -> exposes `goat_run` unless Layer 1 or Layer 2
+///   `antigravity`, `grok`, `fx`) -> exposes `goat_run` unless Layer 1 or Layer 2
 ///   explicitly reports a future native Code Mode (`has_native == true`).
 /// - `None`: dynamic / unknown driver (`codex` checks Layer 1 `config/read` with native default
 ///   `true`; `acpRegistry` and other unknown drivers wait up to 2s for Layer 1 then fall back to
@@ -28,7 +28,7 @@ pub const DEFAULT_PROBE_WAIT: Duration = Duration::from_secs(2);
 pub fn static_native_code_mode(driver: &str) -> Option<bool> {
     match driver {
         "opencode" | "opencode2" | "pi" => Some(true),
-        "claudeAgent" | "antigravity" | "grok" | "cursor" | "fx" | "aside" => Some(false),
+        "claudeAgent" | "antigravity" | "grok" | "fx" | "aside" => Some(false),
         _ => None,
     }
 }
@@ -165,7 +165,7 @@ impl CodeModeProbeStore {
             return self.freeze(&key, exposed);
         }
 
-        // 5. Known non-native drivers (`claudeAgent`, `antigravity`, `grok`, `cursor`, `fx`):
+        // 5. Known non-native drivers (`claudeAgent`, `antigravity`, `grok`, `fx`):
         //    expose immediately unless Layer 1 or Layer 2 explicitly detected a future native
         //    Code Mode.
         if let Some(d) = driver
@@ -402,8 +402,8 @@ mod tests {
         let store = CodeModeProbeStore::new();
         let long_wait = Duration::from_secs(10);
 
-        // Claude / Antigravity / Grok / Cursor expose goat_run immediately under Auto.
-        for drv in ["claudeAgent", "antigravity", "grok", "cursor"] {
+        // Claude / Antigravity / Grok expose goat_run immediately under Auto.
+        for drv in ["claudeAgent", "antigravity", "grok"] {
             let g = grant(&format!("t_{drv}"), 1, Some(drv), ProviderCodeMode::Auto);
             assert!(
                 store.resolve_exposed(&g, long_wait).await,

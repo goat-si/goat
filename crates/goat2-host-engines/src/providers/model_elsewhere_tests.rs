@@ -5,7 +5,7 @@ fn plan_support_delegates_to_factory_across_drivers() {
     let engine = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
     engine.set_supports_plan_mode(true);
     let probe = entry("codex", "codex", None, &[]).probe;
-    for driver in ["codex", "cursor", "opencode", "claudeAgent", "acpRegistry"] {
+    for driver in ["codex", "opencode", "claudeAgent", "acpRegistry"] {
         assert!(
             plan_mode_support(driver, &engine, &probe, true).supported,
             "driver {driver} should inherit Plan support from its factory"

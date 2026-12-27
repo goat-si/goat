@@ -8,6 +8,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeReleaseTarGz } from "./release-tar.ts";
 import { checkPreparedCompileCache } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
 import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacyNodeStandIns, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
 import { findAppleDoubleEntries } from "./verify-mac-signing.ts";
@@ -447,12 +448,7 @@ export async function buildCliArchive(
 
     await mkdir(outputDir, { recursive: true });
     await rm(archivePath, { force: true });
-    await requireCommand(
-      runner,
-      "tar",
-      ["-czf", archivePath, "-C", tempParent, stem],
-      { env: { COPYFILE_DISABLE: "1" } },
-    );
+    await writeReleaseTarGz(runner, archivePath, tempParent, stem);
     return archivePath;
   } finally {
     await rm(tempParent, { recursive: true, force: true });

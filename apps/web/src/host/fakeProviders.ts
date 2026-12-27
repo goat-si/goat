@@ -32,13 +32,6 @@ const codexModel = (slug: string, name: string, isDefault = false, ultrafast = f
         ...(ultrafast ? [{ id: "ultrafast", label: "Ultrafast", description: "Even faster, more expensive" }] : [])] }] },
 });
 
-/** A Cursor model with a Fast switch and no reasoning steps (native Cursor catalog maps Cursor's "fast" to
- * fastMode); Cursor reports Fast on as its default, which v1 shows as off until chosen (withImplicitFastModeDefault). */
-const cursorFastModel = (slug: string, name: string): ServerProviderModel => ({
-  ...model(slug, name),
-  capabilities: { optionDescriptors: [{ type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: true }] },
-});
-
 /** An ACP agent's model with the session Mode select and an agent boolean config option (goat2-engine-acp probe_models.rs):
  * neither is reasoning or speed, so the picker shows them as option rows. */
 const acpOptionsModel = (slug: string, name: string): ServerProviderModel => ({
@@ -91,8 +84,6 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
       { setup: setup(true, true) }),
     e("opencode", "opencode", probe(at, { installed: true, version: "1.19.4", cli: "present", status: "ready", auth: { status: "authenticated", label: "3 providers" },
       models: [model("openai/gpt-5", "GPT-5 (OpenAI)", true), model("opencode/big-pickle", "Big Pickle")] }), { setup: setup(true, true) }),
-    e("cursor", "cursor", probe(at, { installed: true, version: null, status: "ready", auth: { status: "authenticated", label: "Cursor account", email: "you@example.com" },
-      models: [model("auto", "Auto", true), cursorFastModel("composer-2", "Composer 2")] }), { setup: setup(true, false) }),
     e("muse", "muse", probe(at, { installed: false, cli: "missing", status: "error", message: "Muse is not installed" }), { enabled: false, setup: setup(true, true) }),
     e("pi", "pi", probe(at, { installed: true, version: "0.42.0", cli: "present", status: "ready", auth: { status: "authenticated" },
       models: [model("default", "Pi settings model", true)] }), { setup: setup(false, true) }),
@@ -108,9 +99,9 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
 }
 
 
-/** Board 2LEV-2 (first run): nothing added yet; Codex, Claude and Cursor are on this Mac, the rest is not installed. */
+/** Board 2LEV-2 (first run): nothing added yet; Codex and Claude are on this Mac, the rest is not installed. */
 export function firstRunProviderEntries(at: string): ServerProviderEntry[] {
-  const found = new Set(["codex", "claudeAgent", "cursor"]);
+  const found = new Set(["codex", "claudeAgent"]);
   return demoProviderEntries(at).filter((e) => e.driver !== "acpRegistry" && e.instanceId === e.driver).map((e) => {
     const { displayName: _name, install: _install, ...rest } = e;
     return found.has(e.driver) ? { ...rest, enabled: false }
@@ -120,7 +111,7 @@ export function firstRunProviderEntries(at: string): ServerProviderEntry[] {
 
 /**
  * Issue 4258 (scene "new-machine"): a newly joined machine as its host lists it. Codex is ready; Claude is installed but
- * signed out; the person switched Cursor on though it is not installed and OpenCode off. GOAT switched the other
+ * signed out; the person switched OpenCode off. GOAT switched the other
  * built-ins off because they are not installed there (status "disabled", installed: false, cli: "missing").
  */
 export function newMachineProviderEntries(at: string): ServerProviderEntry[] {
@@ -129,7 +120,6 @@ export function newMachineProviderEntries(at: string): ServerProviderEntry[] {
   return demoProviderEntries(at).filter((e) => e.driver !== "acpRegistry" && e.instanceId === e.driver).map((e) => {
     const { displayName: _name, install: _install, ...rest } = e;
     if (e.driver === "codex" || e.driver === "claudeAgent") return { ...rest, enabled: true };
-    if (e.driver === "cursor") return { ...rest, enabled: true, setup: setup(false, false), probe: missing(rest.probe) };
     if (e.driver === "opencode") return { ...rest, enabled: false, probe: { ...rest.probe, status: "disabled", auth: { status: "unknown" }, models: [], message: "Turned off in settings." } };
     return { ...rest, enabled: false, probe: { ...missing(rest.probe), status: "disabled" } };
   });

@@ -16,7 +16,7 @@ const setup = (opts: { providers?: boolean; connect?: "open" | "never" } = {}) =
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   return { fake, client, providers, port: hostProviderPort(client) };
 };
-const LOCAL_KINDS = ["codex", "claudeAgent", "grok", "fx", "antigravity", "acpRegistry", "opencode", "cursor", "muse", "pi", "omo"];
+const LOCAL_KINDS = ["codex", "claudeAgent", "grok", "fx", "antigravity", "acpRegistry", "opencode", "muse", "pi", "omo"];
 
 describe("hostProviderPort + fake host", () => {
   it("creates only once per request and refuses another window without overwriting", async () => {

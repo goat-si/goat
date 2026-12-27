@@ -178,6 +178,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           GOAT2_RELEASES_PUBLISH: ${{ vars.GOAT2_RELEASES_PUBLISH }}
         run: bash scripts/release/release-input-preflight.sh
 
@@ -221,6 +222,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           EXPLICIT_PROMOTED_SHA: ${{ steps.promoted.outputs.sha }}
         run: |
           set -euo pipefail
@@ -497,11 +499,7 @@ jobs:
             fi
 
             if [ "$dry_run" = "false" ]; then
-              hold_norm="$(printf '%s' "${GOAT2_STABLE_HOLD:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-              if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
-                echo "::error::Stable release blocked: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
-                exit 1
-              fi
+              node scripts/release/stable-hold.ts
 
               blockers="$(gh api --paginate 'repos/goat-si/goat/issues?labels=release-blocker&state=open&per_page=100' \
                 --jq '[.[] | select(.pull_request | not)] | length' | awk '{s+=$1} END {print s+0}')"
@@ -2591,23 +2589,31 @@ jobs:
           name: goat2-release-bundle
           path: release
 
+      # R4-PQ-1: the ML-DSA-65 continuity gate runs from THIS workflow's commit, never the candidate's scripts, so a
+      # dispatch that builds an older commit (without the key or the gate) cannot strand hosts that require ML-DSA-65.
+      - name: Checkout this workflow's release policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: trusted-policy
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            crates/goat2-host-service/src/update
+
       - name: Recheck stable promotion gates
         if: needs.prepare.outputs.channel == 'stable'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD_READ_TOKEN: ${{ secrets.GOAT2_STABLE_HOLD_READ_TOKEN }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
           PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
         run: |
           set -euo pipefail
-          if [ -n "${GOAT2_STABLE_HOLD:-}" ]; then
-            hold_norm="$(printf '%s' "$GOAT2_STABLE_HOLD" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-            if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
-              echo "::error::Stable release blocked at publish: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
-              exit 1
-            fi
-          fi
+          node trusted-policy/scripts/release/stable-hold.ts --live
           nightly_tag_re='^goat2-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$'
           if [[ ! "${PROMOTED_NIGHTLY_TAG:-}" =~ $nightly_tag_re ]]; then
             echo "::error::Stable release blocked at publish: invalid promoted nightly tag '${PROMOTED_NIGHTLY_TAG:-}'"
@@ -2660,18 +2666,6 @@ jobs:
           owner: goat-si
           repositories: goat2-releases
 
-      # R4-PQ-1: the ML-DSA-65 continuity gate runs from THIS workflow's commit, never the candidate's scripts, so a
-      # dispatch that builds an older commit (without the key or the gate) cannot strand hosts that require ML-DSA-65.
-      - name: Checkout this workflow's release policy
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: trusted-policy
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/release
-            crates/goat2-host-service/src/update
-
       - name: ML-DSA-65 continuity gate
         shell: bash
         env:
@@ -2702,11 +2696,23 @@ jobs:
           fi
           node "${preflight_args[@]}"
 
+      - name: Recheck live Stable holds immediately before publication
+        if: needs.prepare.outputs.channel == 'stable'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD_READ_TOKEN: ${{ secrets.GOAT2_STABLE_HOLD_READ_TOKEN }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
+        run: node trusted-policy/scripts/release/stable-hold.ts --live
+
       - name: Publish release and sync feeds
         id: publish
         shell: bash
         env:
           GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           GOAT2_RELEASE_HIGHLIGHTS: ${{ github.event_name == 'push' && github.ref_name == 'goat2-v0.1.0-nightly.20261205.3' && 'Full CI waived by owner for Nightly .3. Last full-CI-green ancestor 7fd0eb2efe1 (run 47519942203). TestFlight (review pending) https://testflight.apple.com/join/zJ5YWq8h' || inputs.highlights }}
         run: |
           set -euo pipefail

@@ -375,12 +375,6 @@ fn resolves_like_v1_then_by_same_or_newer_family() {
         None,
         "no catalog: keep, shown unavailable"
     );
-    let cursor = vec![m("composer-2", false), m("claude-opus-4-6", true)];
-    assert_eq!(
-        resolve(&cursor, "cursor", "composer").as_deref(),
-        Some("composer-2"),
-        "v1 Cursor alias"
-    );
     let aliased = vec![m("gpt-5.4", false)];
     assert_eq!(
         resolve(&aliased, "codex", "gpt-5-codex").as_deref(),

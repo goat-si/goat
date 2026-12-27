@@ -26,8 +26,8 @@ fn picked(pool: &[AutoCandidate<'_>]) -> Option<(String, String, Option<usize>)>
 #[test]
 fn the_chain_ranks_luna_then_haiku_then_hydrogen_then_light_then_heavy() {
     let mut pool = vec![
-        cand("cursor", "composer-2"),
-        cand("cursor", "gpt-5.4-mini"),
+        cand("opencode", "big-pickle"),
+        cand("opencode", "gpt-5.4-mini"),
         cand("antigravity", "gemini-4-hydrogen"),
         cand("claudeAgent", "claude-haiku-5-5"),
         cand("codex", "gpt-6-luna"),
@@ -36,8 +36,8 @@ fn the_chain_ranks_luna_then_haiku_then_hydrogen_then_light_then_heavy() {
         ("codex", "gpt-6-luna", Some(0)),
         ("claudeAgent", "claude-haiku-5-5", Some(1)),
         ("antigravity", "gemini-4-hydrogen", Some(2)),
-        ("cursor", "gpt-5.4-mini", None),
-        ("cursor", "composer-2", None),
+        ("opencode", "gpt-5.4-mini", None),
+        ("opencode", "big-pickle", None),
     ];
     for (instance, model, step) in expected {
         assert_eq!(
@@ -67,9 +67,9 @@ fn ties_are_deterministic() {
     assert_eq!(picked(&[hydrogen, haiku]).unwrap().2, Some(1));
 
     // Lowest tier without prices: light before heavy, then by id, in either pool order.
-    let flash = cand("cursor", "gemini-3-flash");
+    let flash = cand("opencode", "gemini-3-flash");
     let mini = cand("grok", "gpt-5-mini");
-    let heavy = cand("cursor", "composer-2");
+    let heavy = cand("opencode", "big-pickle");
     for pool in [
         [heavy, mini, flash],
         [flash, mini, heavy],
@@ -79,17 +79,17 @@ fn ties_are_deterministic() {
     }
     // Equal keys keep the pool order.
     let same = AutoCandidate {
-        instance_id: "cursor-2",
+        instance_id: "opencode-2",
         ..flash
     };
-    assert_eq!(picked(&[same, flash]).unwrap().0, "cursor-2");
-    assert_eq!(picked(&[flash, same]).unwrap().0, "cursor");
+    assert_eq!(picked(&[same, flash]).unwrap().0, "opencode-2");
+    assert_eq!(picked(&[flash, same]).unwrap().0, "opencode");
 
     // A known price comes first (cheapest first), even for a heavy model; then the caller's mark
     // and cost rank.
     let priced = |model_id, micros| AutoCandidate {
         input_cost_micros_per_mtok: Some(micros),
-        ..cand("cursor", model_id)
+        ..cand("opencode", model_id)
     };
     assert_eq!(
         picked(&[flash, priced("big", 3_000_000), priced("bigger", 2_000_000)])
@@ -99,11 +99,11 @@ fn ties_are_deterministic() {
     );
     let marked = AutoCandidate {
         lightweight: true,
-        ..cand("cursor", "zeta")
+        ..cand("opencode", "zeta")
     };
     let ranked = AutoCandidate {
         cost_rank: Some(1),
-        ..cand("cursor", "zz-mini")
+        ..cand("opencode", "zz-mini")
     };
     assert_eq!(picked(&[heavy, marked]).unwrap().1, "zeta");
     assert_eq!(picked(&[mini, ranked]).unwrap().1, "zz-mini");
@@ -138,15 +138,15 @@ fn the_chain_matches_aliases_vendor_prefixes_and_case_for_its_driver_only() {
     );
     let alias_candidate = AutoCandidate {
         aliases: &aliases,
-        ..cand("cursor", "c-20261101")
+        ..cand("opencode", "c-20261101")
     };
     assert!(alias_candidate.is_lightweight(), "an alias marks it light");
     // Another driver's catalog listing the same id is not the chain step (it is still light).
     assert_eq!(
-        chain_step("cursor", "cursor", "gpt-6-luna", no_aliases),
+        chain_step("opencode", "opencode", "gpt-6-luna", no_aliases),
         None
     );
-    assert!(cand("cursor", "gpt-6-luna").is_lightweight());
+    assert!(cand("opencode", "gpt-6-luna").is_lightweight());
     // The default instance named after the driver matches too; a longer id does not.
     assert_eq!(
         chain_step("custom", "antigravity", "antigravity-hydrogen", no_aliases).map(|s| s.0),
@@ -410,7 +410,7 @@ fn drivers_that_keep_their_configured_model() {
         "codex",
         "claudeAgent",
         "antigravity",
-        "cursor",
+        "opencode",
         "opencode",
         "grok",
         "aside",

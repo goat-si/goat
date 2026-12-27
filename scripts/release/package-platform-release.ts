@@ -10,6 +10,7 @@ import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeReleaseTarGz } from "./release-tar.ts";
 import {
   asarDistChunks,
   describePreparedCompileCache,
@@ -545,9 +546,7 @@ async function buildPlatformHostArchive(
     await mkdir(options.outputDir, { recursive: true });
     await rm(archivePath, { force: true });
     if (options.platform === "linux") {
-      await rt.requireCommand(runner, "tar", ["-czf", archivePath, "-C", tempParent, stem, ...LINUX_TAR_OWNER_ARGS], {
-        env: { COPYFILE_DISABLE: "1" },
-      });
+      await writeReleaseTarGz(runner, archivePath, tempParent, stem, LINUX_TAR_OWNER_ARGS);
     } else {
       await rt.requireCommand(
         runner,
@@ -816,9 +815,7 @@ export async function packagePlatformRelease(
         buildLinuxDesktopEntry({ appName, exeName: linuxExe, channel: options.channel }),
         "utf8",
       );
-      await rt.requireCommand(runner, "tar", ["-czf", desktopPackagePath, "-C", join(workDir, "stage"), desktopStem, ...LINUX_TAR_OWNER_ARGS], {
-        env: { COPYFILE_DISABLE: "1" },
-      });
+      await writeReleaseTarGz(runner, desktopPackagePath, join(workDir, "stage"), desktopStem, LINUX_TAR_OWNER_ARGS);
     } else {
       const winExe = `${appName}.exe`;
       const electronExe = join(appDir, "electron.exe");

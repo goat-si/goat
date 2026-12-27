@@ -649,3 +649,120 @@ async fn a_move_with_a_model_only_another_driver_lists_is_refused() {
         "claudeAgent"
     );
 }
+/// Threads of a provider GOAT dropped, as an older GOAT saved them: `(instance, instance file row, engine ref driver, name)`.
+fn retired_providers() -> [(
+    &'static str,
+    serde_json::Value,
+    serde_json::Value,
+    &'static str,
+); 2] {
+    use serde_json::json;
+    [
+        (
+            "cursor",
+            json!({"instanceId": "cursor", "driver": "cursor", "enabled": true}),
+            json!("cursor"),
+            "Cursor",
+        ),
+        (
+            "gemini-cli",
+            json!({"instanceId": "gemini-cli", "driver": "acpRegistry", "acpAgentId": "gemini", "enabled": true}),
+            json!({"acpRegistry": {"agentId": "gemini"}}),
+            "Gemini CLI",
+        ),
+    ]
+}
+
+/// A saved thread of a retired provider loads after a restart and stays readable. A new message and a new thread are
+/// refused with a sentence that names the provider.
+#[tokio::test]
+async fn threads_of_retired_providers_stay_readable_and_refuse_new_runs() {
+    use goat2_contracts::LogEvent;
+    use goat2_host::store::ThreadStore as _;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let rows: Vec<_> = retired_providers().into_iter().map(|p| p.1).collect();
+    std::fs::write(
+        path.join("provider-instances.json"),
+        json!(rows).to_string(),
+    )
+    .unwrap();
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    for (instance, _, driver, _) in retired_providers() {
+        let created = json!({
+            "kind": "user", "title": format!("old {instance}"), "projectId": null, "botId": null, "parent": null,
+            "engineRef": {"driver": driver, "id": "native-1"}, "followUpMode": "steer",
+            "engine": {"providerInstanceId": instance, "runtimeMode": "full-access", "cwd": "/tmp",
+                       "modelSelection": {"instanceId": instance, "model": "auto"}},
+        });
+        let id = ThreadId::new(format!("old-{instance}"));
+        store
+            .create(&id, serde_json::from_value(created).unwrap())
+            .unwrap();
+    }
+    drop(store);
+
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let host = Host::open(
+        HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        },
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.set_acp_registry(goat2_host::engine::acp::RegistrySource::new(&path).unwrap());
+    host.start(&[]).await.unwrap();
+
+    let failure = async |id: &ThreadId| {
+        let mut cards = host.watch_cards();
+        let reason = async {
+            loop {
+                let lines = host.store().read_after(id, 0).unwrap();
+                let mut failed = lines.into_iter().filter_map(|line| match line.event {
+                    LogEvent::RunFinished(run) => run.reason,
+                    _ => None,
+                });
+                if let Some(reason) = failed.next_back() {
+                    return reason;
+                }
+                let _ = cards.recv().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), reason)
+            .await
+            .unwrap_or_else(|_| panic!("{id}: the run never ended"))
+    };
+    for (instance, _, _, name) in retired_providers() {
+        let id = ThreadId::new(format!("old-{instance}"));
+        let card = host.store().card(&id).expect("the old thread is listed");
+        assert_eq!(card.title, format!("old {instance}"));
+        assert_eq!(card.engine_ref.unwrap().id, "native-1");
+        assert_eq!(host.store().read_after(&id, 0).unwrap().len(), 1);
+        let gone = format!(
+            "GOAT no longer supports {name}. Its chats stay readable. Start a new chat with another provider."
+        );
+        let send: ClientFrame = serde_json::from_value(json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": format!("send-{instance}"),
+            "threadId": id, "text": "again", "mode": "followup",
+        }))
+        .unwrap();
+        host.command(send).await.unwrap();
+        let why = failure(&id).await;
+        assert!(why.contains(&gone), "{instance}: {why}");
+        let start: ClientFrame = serde_json::from_value(json!({
+            "type": "start_thread", "reqId": "r", "clientRequestId": format!("start-{instance}"), "kind": "user",
+            "modelSelection": {"instanceId": instance, "model": "auto"}, "cwd": "/tmp", "text": "hello",
+        }))
+        .unwrap();
+        let new = host.command(start).await.unwrap().thread_id.unwrap();
+        let why = failure(&new).await;
+        assert!(why.contains(&gone), "{instance}: {why}");
+        assert!(host.store().card(&id).is_some(), "still listed");
+    }
+}

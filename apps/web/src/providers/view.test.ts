@@ -4,15 +4,33 @@ import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, isNonReinstallableFailure, moveProvider, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, titleParts, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
+import { driverLabel } from "./catalogMeta.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
 const demo = () => demoProviderEntries(AT);
 const byId = (list: ServerProviderEntry[], id: string) => list.find((e) => e.instanceId === id)!;
 
+it("does not offer retired providers, but still names historical drivers", () => {
+  const registry = [{ ...DEMO_REGISTRY[0]!, id: "gemini", name: "Gemini CLI" }];
+  const retired = [
+    { ...byId(demo(), "codex"), driver: "cursor", instanceId: "cursor" },
+    { ...byId(demo(), "codex"), driver: "acpRegistry", instanceId: "acp-gemini", acpAgentId: "gemini" },
+  ];
+  const entries = [...demo(), ...retired];
+  const choices = catalog(entries, [], registry, "all", "").map((item) => item.key);
+  expect(choices).not.toContain("cursor");
+  expect(choices).not.toContain("cursorCloud");
+  expect(choices).not.toContain("acp:gemini");
+  expect(addedProviders(entries, []).map((entry) => entry.instanceId)).not.toContain("cursor");
+  expect(addedProviders(entries, []).map((entry) => entry.instanceId)).not.toContain("acp-gemini");
+  expect(driverLabel("cursor")).toBe("Cursor");
+  expect(driverLabel("gemini-cli")).toBe("Gemini CLI");
+});
+
 describe("added providers", () => {
   it("switched on or configured providers are added; off defaults are not, unless switched off from their page", () => {
     const ids = addedProviders(demo(), []).map((e) => e.instanceId);
-    expect(ids).toEqual(["codex", "codex-2", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
+    expect(ids).toEqual(["codex", "codex-2", "claudeAgent", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
     expect(addedProviders(demo(), ["grok"]).map((e) => e.instanceId)).toContain("grok");
     const kimiOff = demo().map((e) => (e.instanceId === "acp-kimi-code" ? { ...e, enabled: false } : e));
     expect(addedProviders(kimiOff, []).map((e) => e.instanceId)).toContain("acp-kimi-code"); // a registry agent stays configured
@@ -23,7 +41,7 @@ describe("added providers", () => {
 
   it("follows the person's provider order: listed ones first, new ones after in the built-in order, removed ones skipped (#4257)", () => {
     const ids = addedProviders(demo(), [], [], ["omo", "pi", "gone-instance", "claudeAgent"]).map((e) => e.instanceId);
-    expect(ids).toEqual(["omo", "pi", "claudeAgent", "codex", "codex-2", "cursor", "opencode", "antigravity", "acp-kimi-code", "acp-kilo"]);
+    expect(ids).toEqual(["omo", "pi", "claudeAgent", "codex", "codex-2", "opencode", "antigravity", "acp-kimi-code", "acp-kilo"]);
     // A listed provider that is not added stays out.
     expect(addedProviders(demo(), [], [], ["muse", "omo"]).map((e) => e.instanceId).slice(0, 2)).toEqual(["omo", "codex"]);
   });
@@ -95,7 +113,7 @@ describe("catalog", () => {
     expect(items.map((i) => i.key)).toContain("devinCloud");
     expect(items.map((i) => i.key)).not.toContain("claudeCloud");
     const cloud = catalog(demo(), [], DEMO_REGISTRY, "cloud", "");
-    expect(cloud.map((i) => i.key).sort()).toEqual(["claudeCloud", "cursorCloud", "devinCloud"]);
+    expect(cloud.map((i) => i.key).sort()).toEqual(["claudeCloud", "devinCloud"]);
     expect(cloud.every((i) => i.action.kind === "none")).toBe(true);
     expect(catalog(demo(), [], DEMO_REGISTRY, "ready", "").every((i) => i.installed)).toBe(true);
     expect(catalog(demo(), [], DEMO_REGISTRY, "all", "qwen").map((i) => i.key)).toEqual(["acp:qwen-code"]);
@@ -113,7 +131,7 @@ describe("catalog", () => {
     // A host that reports only Codex (lane E slice 1): every other local kind is still in the catalog, with the reason.
     const codexOnly = demo().filter((e) => e.instanceId === "codex");
     const items = catalog(codexOnly, [], [], "all", "");
-    const local = ["codex", "claudeAgent", "grok", "fx", "antigravity", "opencode", "cursor", "muse", "pi", "omo"];
+    const local = ["codex", "claudeAgent", "grok", "fx", "antigravity", "opencode", "muse", "pi", "omo"];
     expect(local.every((k) => items.some((i) => i.key === k))).toBe(true);
     expect(items.find((i) => i.key === "claudeAgent")).toMatchObject({ badge: "Not in this build", action: { kind: "none", reason: "This GOAT build does not include the Claude driver yet." } });
   });
@@ -145,7 +163,7 @@ describe("first run and accounts", () => {
     expect(titleParts({ ...account, displayName: "Work" }).account).toBe("Work");
   });
   it("lists installed, not added built-ins; the next account gets a free id", () => {
-    expect(detected(firstRunProviderEntries(AT), []).map((e) => e.instanceId)).toEqual(["codex", "claudeAgent", "cursor"]);
+    expect(detected(firstRunProviderEntries(AT), []).map((e) => e.instanceId)).toEqual(["codex", "claudeAgent"]);
     expect(detected(demo(), [])).toEqual(expect.arrayContaining([expect.objectContaining({ instanceId: "grok" }), expect.objectContaining({ instanceId: "fx" })]));
     expect(nextInstanceId(demo(), "codex")).toBe("codex-3");
     expect(nextInstanceId(demo(), "claudeAgent")).toBe("claudeAgent-2");
@@ -153,7 +171,7 @@ describe("first run and accounts", () => {
   });
 
   it("unlocks multi-account UI only for drivers with isolated per-instance credentials", () => {
-    for (const driver of ["codex", "claudeAgent", "antigravity", "grok", "cursor"]) {
+    for (const driver of ["codex", "claudeAgent", "antigravity", "grok"]) {
       expect(SEPARATE_ACCOUNT_DRIVERS.has(driver)).toBe(true);
     }
     for (const driver of ["fx", "opencode", "muse", "pi", "omo", "acpRegistry"]) {

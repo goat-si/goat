@@ -1046,7 +1046,7 @@ pub(super) fn signed_out(answer: &Result<ProviderAuthState, ProviderRefusal>) ->
 /// Puts a driver's sign-in state in place. A finished sign-in makes the old probe (signed out, or
 /// another account) and its limits stale in the same step: the list that carries the success shows
 /// the row as checking, never "signed out", for as long as the re-probe runs. For drivers that hold
-/// credentials in long-lived sessions (Antigravity, Cursor), also fence session admission before
+/// credentials in long-lived sessions (Antigravity), also fence session admission before
 /// publishing Succeeded whenever no flow barrier is already held, so no follow-up turn can sneak
 /// onto an old account's live process before recycle runs.
 pub(super) fn store_auth(s: &mut State, instance_id: &str, state: ProviderAuthState) {
@@ -1198,7 +1198,7 @@ pub(super) async fn watch_install(
 /// Whether a provider's long-lived engine sessions hold in-memory credentials that must be
 /// stopped and recycled across account switches and auth config changes.
 pub(super) fn recycles_sessions_on_auth_change(driver: &str) -> bool {
-    driver == crate::engine::acp::ANTIGRAVITY || driver == "cursor"
+    driver == crate::engine::acp::ANTIGRAVITY
 }
 
 pub(super) fn auth_running(phase: &ProviderAuthPhase) -> bool {

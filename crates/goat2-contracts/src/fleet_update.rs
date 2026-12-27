@@ -263,7 +263,7 @@ pub struct FleetAutoUpdateState {
     #[ts(optional)]
     pub next_attempt_at: Option<String>,
     /// Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,
-    /// a folder this user cannot write), with what to do (`Cursor: sign in there first`). They are
+    /// a folder this user cannot write), with what to do (`OpenCode: sign in there first`). They are
     /// not failures of the round: [Self::outcome] comes from the other updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

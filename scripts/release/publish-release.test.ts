@@ -874,3 +874,16 @@ NodeTest.test("publishRelease --stage rc publishes immutable goat2-vX.Y.Z as pre
   NodeAssert.equal(client.publishCalls[0]?.prerelease, true);
   NodeAssert.equal(client.putContentsCalls.length, 0, "RC staging must not touch feeds/latest.json or latest");
 });
+
+NodeTest.test("the publish CLI checks both Stable holds before a live publication", () => {
+  const args = [
+    "--repo", "goat-si/goat2-releases", "--dir", "release", "--version", STABLE_VERSION,
+    "--channel", "stable", "--name", formatReleaseName("stable", STABLE_VERSION, TEST_SHA),
+    "--sha", TEST_SHA, "--tag", `goat2-v${STABLE_VERSION}`,
+  ];
+  NodeAssert.throws(() => parsePublishCliArgs(args, { GITHUB_ACTIONS: "true", GOAT2_STABLE_HOLD: "" }), /Missing workflow binding for GOAT_STABLE_HOLD/);
+  for (const name of ["GOAT2_STABLE_HOLD", "GOAT_STABLE_HOLD"]) {
+    NodeAssert.throws(() => parsePublishCliArgs(args, { [name]: "yes" }), new RegExp(name));
+    NodeAssert.ok(parsePublishCliArgs([...args, "--dry-run"], { [name]: "yes" }).dryRun);
+  }
+});

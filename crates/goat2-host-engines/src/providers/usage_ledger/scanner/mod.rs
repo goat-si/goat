@@ -1,7 +1,7 @@
 //! Incremental JSONL, JSON, and SQLite scanner for the Usage Ledger.
 //!
-//! Discovers session logs under the configured Codex, Claude, Gemini CLI, Antigravity,
-//! OpenCode, and Cursor roots, tracks byte offsets / file identities in [`CursorStore`],
+//! Discovers session logs under the configured Codex, Claude, Antigravity,
+//! OpenCode, Grok, Pi, OmO and Muse roots, tracks byte offsets / file identities in [`CursorStore`],
 //! handles truncation/rotation and partial trailing lines cleanly, and normalizes events
 //! into non-overlapping [`TokenCounts`](super::types::TokenCounts).
 
@@ -16,10 +16,7 @@ use super::archive::{
 };
 use super::cursor::{CursorStore, FileCursor};
 use super::pricing_catalog::PricingCatalog;
-use super::provider_scanners::{
-    parse_gemini_chat_json, parse_opencode_message_file, scan_cursor_sqlite_db_with_cancel,
-    scan_opencode_sqlite_db_with_cancel,
-};
+use super::provider_scanners::{parse_opencode_message_file, scan_opencode_sqlite_db_with_cancel};
 use super::types::{ScanStats, UsageLedgerConfig, UsageProvider};
 
 /// Returned when a cooperative cancellation flag interrupted an in-progress usage-ledger scan.
@@ -40,8 +37,8 @@ mod read;
 
 pub(crate) use discover::DirScanCache;
 use discover::{
-    discover_antigravity_files, discover_cursor_files, discover_gemini_files, discover_grok_files,
-    discover_jsonl_files, discover_muse_files, discover_opencode_files,
+    discover_antigravity_files, discover_grok_files, discover_jsonl_files, discover_muse_files,
+    discover_opencode_files,
 };
 pub use parse::{extract_cost_usd, non_empty_str, parse_timestamp, read_optional_u64_field};
 use read::{ScanContext, scan_file, scan_sqlite_file, scan_whole_json_file};
@@ -57,11 +54,9 @@ const CODEX_FORK_BURST_WINDOW_MS: i64 = 1_000;
 enum FileFormat {
     Jsonl,
     MuseJsonl,
-    GeminiJson,
     OpenCodeJson,
     OpenCodeSqlite,
     AntigravitySqlite,
-    CursorSqlite,
 }
 
 struct DiscoveredFile {
@@ -185,15 +180,7 @@ pub(crate) fn scan_all_with_hooks_dir_cache_and_cancel(
     if is_cancelled(cancel) {
         return Err(ScanCancelled);
     }
-    let gemini_ok = discover_gemini_files(config, &mut seen_keys, &mut discovered, cancel);
-    if is_cancelled(cancel) {
-        return Err(ScanCancelled);
-    }
     let opencode_ok = discover_opencode_files(config, &mut seen_keys, &mut discovered, cancel);
-    if is_cancelled(cancel) {
-        return Err(ScanCancelled);
-    }
-    let cursor_ok = discover_cursor_files(config, &mut seen_keys, &mut discovered, cancel);
     if is_cancelled(cancel) {
         return Err(ScanCancelled);
     }
@@ -326,10 +313,8 @@ pub(crate) fn scan_all_with_hooks_dir_cache_and_cancel(
         let root_ok = match cursor.provider {
             Some(UsageProvider::Codex) => codex_ok,
             Some(UsageProvider::Claude) => claude_ok,
-            Some(UsageProvider::Gemini) => gemini_ok,
             Some(UsageProvider::Antigravity) => antigravity_ok,
             Some(UsageProvider::OpenCode) => opencode_ok,
-            Some(UsageProvider::Cursor) => cursor_ok,
             Some(UsageProvider::Grok) => grok_ok,
             Some(UsageProvider::Pi) => pi_ok,
             Some(UsageProvider::Omo) => omo_ok,
@@ -432,16 +417,6 @@ pub(crate) fn scan_all_with_hooks_dir_cache_and_cancel(
             FileFormat::Jsonl | FileFormat::MuseJsonl => {
                 scan_file(&item.key, &item.path, item.provider, config, &mut ctx)?
             }
-            FileFormat::GeminiJson => scan_whole_json_file(
-                &item.key,
-                &item.path,
-                JsonFormat {
-                    provider: UsageProvider::Gemini,
-                    parse: parse_gemini_chat_json,
-                },
-                config,
-                &mut ctx,
-            )?,
             FileFormat::OpenCodeJson => scan_whole_json_file(
                 &item.key,
                 &item.path,
@@ -465,13 +440,6 @@ pub(crate) fn scan_all_with_hooks_dir_cache_and_cancel(
                 UsageProvider::Antigravity,
                 &mut ctx,
                 scan_antigravity_sqlite_db_with_cancel,
-            )?,
-            FileFormat::CursorSqlite => scan_sqlite_file(
-                &item.key,
-                &item.path,
-                UsageProvider::Cursor,
-                &mut ctx,
-                scan_cursor_sqlite_db_with_cancel,
             )?,
         }
         if is_cancelled(cancel) {

@@ -72,10 +72,12 @@ pub mod rfc3339_opt {
 pub enum UsageProvider {
     Codex,
     Claude,
+    /// Google's model prices, and saved Gemini CLI history, which is no longer scanned.
     Gemini,
     Antigravity,
     #[serde(rename = "opencode", alias = "openCode")]
     OpenCode,
+    /// No longer scanned: only saved history has it.
     Cursor,
     Grok,
     /// Pi coding agent session history (v1 packages/provider-pi/src/server/usage.ts @ 916b5ccc1b2).
@@ -421,10 +423,6 @@ pub struct UsageLedgerConfig {
     /// Optional Claude config directories (from `CLAUDE_CONFIG_DIR`, comma-separated), each
     /// scanned under `<dir>/projects`.
     pub claude_config_dirs: Vec<PathBuf>,
-    /// Optional explicit Gemini CLI root (defaults to `<home_dir>/.gemini` and `GEMINI_CLI_HOME`).
-    pub gemini_logs_dir: Option<PathBuf>,
-    /// Optional Gemini CLI home directory (from `GEMINI_CLI_HOME`).
-    pub gemini_home_dir: Option<PathBuf>,
     /// Optional explicit Antigravity logs root (defaults to `<home_dir>/.antigravity`,
     /// `<home_dir>/.gemini/antigravity`, `<home_dir>/.gemini/antigravity-cli`, and
     /// `<data_dir>/providers/antigravity/**/conversations/*.db`).
@@ -433,8 +431,6 @@ pub struct UsageLedgerConfig {
     pub opencode_data_dir: Option<PathBuf>,
     /// Optional OpenCode data directories resolved from `OPENCODE_DATA_DIR` / `XDG_DATA_HOME`.
     pub opencode_data_dirs: Vec<PathBuf>,
-    /// Optional explicit Cursor logs root (defaults to `<home_dir>/.cursor` or `CURSOR_CONFIG_DIR`).
-    pub cursor_logs_dir: Option<PathBuf>,
     /// Optional explicit Grok logs root (defaults to `<home_dir>/.grok` or `GROK_HOME`).
     pub grok_logs_dir: Option<PathBuf>,
     /// Optional Muse home directory (defaults to `<home_dir>/.muse` or `MUSE_HOME`).
@@ -503,12 +499,9 @@ impl UsageLedgerConfig {
             codex_sessions_dir: None,
             claude_projects_dir: None,
             claude_config_dirs: Vec::new(),
-            gemini_logs_dir: None,
-            gemini_home_dir: None,
             antigravity_logs_dir: None,
             opencode_data_dir: None,
             opencode_data_dirs: Vec::new(),
-            cursor_logs_dir: None,
             grok_logs_dir: None,
             muse_home_dir: None,
             pi_sessions_dir: None,
@@ -629,28 +622,6 @@ impl UsageLedgerConfig {
         dirs
     }
 
-    /// All effective directories scanned for Gemini CLI session logs (respecting `GEMINI_CLI_HOME`).
-    pub fn effective_gemini_dirs(&self) -> Vec<PathBuf> {
-        if let Some(explicit) = &self.gemini_logs_dir {
-            return vec![explicit.clone()];
-        }
-        let mut dirs = Vec::new();
-        let mut push_unique = |p: PathBuf| {
-            if !dirs.contains(&p) {
-                dirs.push(p);
-            }
-        };
-        if let Some(ghome) = &self.gemini_home_dir {
-            if ghome.file_name().is_some_and(|name| name == ".gemini") {
-                push_unique(ghome.clone());
-            } else {
-                push_unique(ghome.join(".gemini"));
-            }
-        }
-        push_unique(self.home_dir.join(".gemini"));
-        dirs
-    }
-
     /// All effective data directories scanned for OpenCode usage logs and SQLite databases
     /// (respecting `OPENCODE_DATA_DIR`, `XDG_DATA_HOME`, and macOS Application Support).
     pub fn effective_opencode_dirs(&self) -> Vec<PathBuf> {
@@ -683,13 +654,6 @@ impl UsageLedgerConfig {
             .clone()
             .unwrap_or_else(|| self.home_dir.join(".muse"))
             .join("sessions")
-    }
-
-    /// Effective directory scanned for Cursor usage logs.
-    pub fn effective_cursor_dir(&self) -> PathBuf {
-        self.cursor_logs_dir
-            .clone()
-            .unwrap_or_else(|| self.home_dir.join(".cursor"))
     }
 
     /// Effective directory scanned for Grok CLI usage logs.
@@ -757,14 +721,6 @@ impl UsageLedgerConfig {
                 }
             }
         }
-        if self.gemini_logs_dir.is_none()
-            && self.gemini_home_dir.is_none()
-            && let Some(dir) = get("GEMINI_CLI_HOME")
-                .or_else(|| get("GEMINI_HOME"))
-                .and_then(|raw| path(&raw))
-        {
-            self.gemini_home_dir = Some(dir);
-        }
         if self.antigravity_logs_dir.is_none()
             && let Some(dir) = get("ANTIGRAVITY_HOME").and_then(|raw| path(&raw))
         {
@@ -782,13 +738,6 @@ impl UsageLedgerConfig {
             } else if let Some(xdg) = get("XDG_DATA_HOME").and_then(|raw| path(&raw)) {
                 self.opencode_data_dirs.push(xdg.join("opencode"));
             }
-        }
-        if self.cursor_logs_dir.is_none()
-            && let Some(dir) = get("CURSOR_CONFIG_DIR")
-                .or_else(|| get("CURSOR_DATA_DIR"))
-                .and_then(|raw| path(&raw))
-        {
-            self.cursor_logs_dir = Some(dir);
         }
         if self.grok_logs_dir.is_none()
             && let Some(dir) = get("GROK_HOME").and_then(|raw| path(&raw))

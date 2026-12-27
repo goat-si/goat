@@ -333,7 +333,7 @@ impl Providers {
                 &plan_mode,
             ));
             // When GOAT owns credentials stored in `sign_in_environment` (e.g. Claude setup-token
-            // or API key, Cursor API key), signing out removes them even if the underlying CLI
+            // or API key), signing out removes them even if the underlying CLI
             // reports `can_logout: false` for environment-sourced credentials.
             if !instance.sign_in_environment.is_empty()
                 && probe.auth.status == ServerProviderAuthStatus::Authenticated

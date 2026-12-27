@@ -6297,11 +6297,6 @@ export const cloud_agent_result__overview = {
         "vmPresets": []
       },
       "providerId": "grokCloud"
-    },
-    {
-      "accounts": [],
-      "available": false,
-      "providerId": "cursorCloud"
     }
   ]
 } satisfies CloudAgentResult;

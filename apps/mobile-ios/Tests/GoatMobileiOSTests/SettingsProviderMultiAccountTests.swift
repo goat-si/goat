@@ -54,7 +54,7 @@ private final class AccountSource: SettingsProviderConfigurationServing {
 @MainActor
 @Suite("Provider accounts in Settings")
 struct SettingsProviderMultiAccountTests {
-    nonisolated static let drivers = ["codex", "claudeAgent", "antigravity", "grok", "cursor"]
+    nonisolated static let drivers = ["codex", "claudeAgent", "antigravity", "grok"]
 
     private func account(_ id: String, _ driver: String, name: String? = nil, accountName: String? = nil, enabled: Bool = true, installed: Bool = true,
                          accent: String? = nil, keys: [String] = []) -> SettingsProviderAccount {
@@ -159,9 +159,10 @@ struct SettingsProviderMultiAccountTests {
 
     @Test func everyAccountInUseIsListedAlsoWhenThePhoneOnlyReads() {
         #expect(SettingsProviderAccountInclusion.showsAccount(account("grok", "grok")))
-        #expect(SettingsProviderAccountInclusion.showsAccount(account("cursor_work", "cursor", enabled: false)))
-        #expect(!SettingsProviderAccountInclusion.showsAccount(account("cursor", "cursor", enabled: false, installed: false)))
+        #expect(SettingsProviderAccountInclusion.showsAccount(account("grok_work", "grok", enabled: false)))
+        #expect(!SettingsProviderAccountInclusion.showsAccount(account("grok", "grok", enabled: false, installed: false)))
         #expect(!SettingsProviderAccountInclusion.showsAccount(account("fx", "fx")))
+        #expect(!SettingsProviderAccountInclusion.showsAccount(account("cursor_work", "cursor")), "a retired account that cannot sign in is not listed")
     }
 
     @Test func theRowNamesProviderAndMaskedSignIn() {

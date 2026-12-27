@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { packagePlatformRelease } from "./package-platform-release.ts";
-import { seedCrossPlatformRepo, TEST_BUILD_VERSION } from "./release-test-fixtures.ts";
+import { gzipHelp, releaseTarInputs, seedCrossPlatformRepo, TEST_BUILD_VERSION } from "./release-test-fixtures.ts";
 import { CUA_DRIVER_BUNDLE_PLATFORMS } from "./server-archive-layout.ts";
 import { GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, requiredServerArchiveEntries, serverCuaDriverEntries, type CommandRunner } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
@@ -40,8 +40,10 @@ describe("packagePlatformRelease cua-driver pieces", () => {
       // The seeded runtime dir still holds the Linux CUA files: the packager must leave them out.
       let staged: string[] = [];
       const runner: CommandRunner = async (program, args) => {
-        if (program !== "tar" || args[0] !== "-czf") throw new Error(`unexpected command ${program} ${args.join(" ")}`);
-        staged = await readdir(join(args[3] ?? "", args[4] ?? ""), { recursive: true });
+        if (program === "gzip") return gzipHelp;
+        if (program !== "tar" || args[0] !== "-cf") throw new Error(`unexpected command ${program} ${args.join(" ")}`);
+        const { parent, stem } = releaseTarInputs(args);
+        staged = await readdir(join(parent, stem), { recursive: true });
         await writeFile(args[1] ?? "", "fake-tar");
         return { exitCode: 0, stdout: "", stderr: "" };
       };
@@ -61,8 +63,10 @@ describe("packagePlatformRelease cua-driver pieces", () => {
       const { repoRoot, binDir, serverRuntimeDir, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
       let staged: string[] = [];
       const runner: CommandRunner = async (program, args) => {
-        if (program !== "tar" || args[0] !== "-czf") throw new Error(`unexpected command ${program} ${args.join(" ")}`);
-        staged = (await readdir(join(args[3] ?? "", args[4] ?? ""), { recursive: true })).map((p) => p.replaceAll("\\", "/"));
+        if (program === "gzip") return gzipHelp;
+        if (program !== "tar" || args[0] !== "-cf") throw new Error(`unexpected command ${program} ${args.join(" ")}`);
+        const { parent, stem } = releaseTarInputs(args);
+        staged = (await readdir(join(parent, stem), { recursive: true })).map((p) => p.replaceAll("\\", "/"));
         await writeFile(args[1] ?? "", "fake-tar");
         return { exitCode: 0, stdout: "", stderr: "" };
       };

@@ -26,6 +26,15 @@ pub trait GitTextGenerator: Send + Sync {
     }
 }
 
+/// What the person reads when a generator fails. A precondition is GOAT's own sentence about what to change.
+/// Any other failure can carry a provider's text, so only failed is shown.
+fn shown_failure(error: GitActionError, failed: &str) -> GitActionError {
+    match error {
+        GitActionError::Precondition(_) => error,
+        _ => GitActionError::Unavailable(failed.into()),
+    }
+}
+
 // v1 apps/server/src/git/promptContextLimits.ts:5-8 @ bd37d35b333b uses UTF-16.
 // One budget unit is an ASCII byte (a quarter of an estimated token). Charging
 // UTF-8 bytes also bounds UTF-16 units. Reserve at least one token per CJK scalar.
@@ -332,7 +341,7 @@ pub(super) async fn generate_commit(
     let result = generator
         .generate(cwd, &prompt, schema)
         .await
-        .map_err(|_| GitActionError::Unavailable("Commit message generation failed.".into()))?;
+        .map_err(|error| shown_failure(error, "Commit message generation failed."))?;
     let object = result
         .as_object()
         .filter(|object| object.len() == if include_branch { 3 } else { 2 })
@@ -419,7 +428,7 @@ pub(super) async fn generate_pr(
     let result = generator
         .generate(cwd, &prompt, schema)
         .await
-        .map_err(|_| GitActionError::Unavailable("Pull request generation failed.".into()))?;
+        .map_err(|error| shown_failure(error, "Pull request generation failed."))?;
     let invalid =
         || GitActionError::Unavailable("Pull request generation returned invalid output.".into());
     let object = result

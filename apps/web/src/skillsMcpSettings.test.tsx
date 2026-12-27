@@ -211,7 +211,6 @@ describe("skillsMcpLogic", () => {
     expect(stdioEn.map((b) => b.id)).toEqual([
       "codex",
       "claudeAgent",
-      "cursor",
       "opencode",
       "muse",
       "pi",
@@ -222,7 +221,6 @@ describe("skillsMcpLogic", () => {
     expect(stdioEn.map((b) => b.label)).toEqual([
       "Codex",
       "Agent SDK",
-      "Cursor",
       "OpenCode",
       "Muse",
       "Pi",
@@ -235,7 +233,6 @@ describe("skillsMcpLogic", () => {
     expect(httpEn.map((b) => b.id)).toEqual([
       "codex",
       "claudeAgent",
-      "cursor",
       "opencode",
       "muse",
       "pi",
@@ -245,7 +242,6 @@ describe("skillsMcpLogic", () => {
     expect(httpEn.map((b) => b.label)).toEqual([
       "Codex",
       "Agent SDK",
-      "Cursor",
       "OpenCode",
       "Muse",
       "Pi",
@@ -254,10 +250,10 @@ describe("skillsMcpLogic", () => {
     ]);
 
     expect(supportedProviders("stdio", "ko")).toBe(
-      "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO, mhc, ACP 에이전트",
+      "Codex, Agent SDK, OpenCode, Muse, Pi, OMO, mhc, ACP 에이전트",
     );
     expect(supportedProviders("http", "ko")).toBe(
-      "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO, mhc",
+      "Codex, Agent SDK, OpenCode, Muse, Pi, OMO, mhc",
     );
 
     expect(validateMcpServerName("goat", "ko")).toBe(
@@ -589,8 +585,7 @@ describe("SkillsMcpSettingsScreen", () => {
       expect(stdioBadges).toEqual([
         "Codex",
         "Agent SDK",
-        "Cursor",
-        "OpenCode",
+          "OpenCode",
         "Muse",
         "Pi",
         "OMO",
@@ -748,7 +743,7 @@ describe("SkillsMcpSettingsScreen", () => {
       const httpBadges = Array.from(
         container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]'),
       ).map((el) => el.textContent?.trim());
-      expect(httpBadges).toEqual(["Codex", "Agent SDK", "Cursor", "OpenCode", "Muse", "Pi", "OMO", "mhc"]);
+      expect(httpBadges).toEqual(["Codex", "Agent SDK", "OpenCode", "Muse", "Pi", "OMO", "mhc"]);
 
       // Switch locale to Korean and verify all sections & labels translate cleanly.
       await act(async () => {

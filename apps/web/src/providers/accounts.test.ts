@@ -70,7 +70,7 @@ describe("accounts of a provider", () => {
     expect(accountIndexOf(entries, "codex", BY_ORDER)).toBe(1);
     expect(accountIndexOf(entries, "codex-2", BY_ORDER)).toBe(2);
     expect(accountIndexOf(entries, "codex-2", { order: ["codex-2", "codex"] })).toBe(1);
-    expect(accountIndexOf(entries, "cursor", BY_ORDER)).toBeUndefined();
+    expect(accountIndexOf(entries, "opencode", BY_ORDER)).toBeUndefined();
   });
 
   it("never treats two registry agents as accounts of one provider", () => {
@@ -97,7 +97,7 @@ describe("accounts of a provider", () => {
     const next = orderWithDefault(entries, "codex-2", []);
     expect(next.slice(0, 3)).toEqual(["codex-2", "codex", "claudeAgent"]);
     expect(before).toEqual(next);
-    expect(orderWithDefault(entries, "codex-2", ["cursor", "codex", "codex-2"]).slice(0, 3)).toEqual(["cursor", "codex-2", "codex"]);
+    expect(orderWithDefault(entries, "codex-2", ["opencode", "codex", "codex-2"]).slice(0, 3)).toEqual(["opencode", "codex-2", "codex"]);
     expect(orderWithMove(entries, "codex", -1, [])).toBeNull();
     expect(orderWithMove(entries, "codex-2", 1, [])).toBeNull();
   });

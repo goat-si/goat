@@ -239,7 +239,7 @@ describe("account rules", () => {
     await act(async () => { host.fake.entries.splice(host.fake.entries.findIndex((e) => e.instanceId === "codex-2"), 1); host.fake.run({ type: "refresh_providers" }); });
     host.render(<Page id="codex" />);
     expect(rows()).toBe(1);
-    host.render(<Page id="cursor" />);
+    host.render(<Page id="opencode" />);
     expect(rows()).toBe(0);
     await act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "claudeAgent-2", driver: "claudeAgent", enabled: true, displayName: "Team" }); });
     host.render(<Page id="claudeAgent" />);

@@ -25,10 +25,19 @@ use super::handoff::redact_handoff_text;
 use super::instructions_framing::{MessageSender, with_message_sender_note};
 
 /// The readiness behind `HostStatus.gitTextGeneration` and `EngineGitTextGenerator::available`.
-/// Every status feed asks on every wake, so it prepares no provider's home folder.
+/// Every status feed asks on every wake, so it prepares no provider's home folder. A retired choice counts as
+/// ready: the request then reaches [generate_git_text], which tells the person to choose another.
 pub fn providers_ready(providers: &Providers, settings: &SettingsStore) -> bool {
     providers.with_current(|list| list.is_some())
-        && route_among(providers, settings, |id| providers.startable(id).is_ok()).is_some()
+        && (retired_choice(providers, settings).is_some()
+            || route_among(providers, settings, |id| providers.startable(id).is_ok()).is_some())
+}
+
+/// The retired provider the person chose for background text. Nothing else takes its place, because that would
+/// send their text to a provider they did not choose.
+fn retired_choice(providers: &Providers, settings: &SettingsStore) -> Option<&'static str> {
+    let saved = settings.get().text_generation_model_selection;
+    providers.retired_name(saved.instance_id.as_str())
 }
 
 /// The background model this host runs now for git/PR text generation.
@@ -46,6 +55,9 @@ fn route_among(
     settings: &SettingsStore,
     starts: impl Fn(&str) -> bool,
 ) -> Option<ModelSelection> {
+    if retired_choice(providers, settings).is_some() {
+        return None;
+    }
     let saved = settings.get().text_generation_model_selection;
     // Asking whether an instance can start prepares its home folder, so only those the route depends
     // on are asked. The resolver names them: every candidate for the default model, otherwise one
@@ -87,6 +99,11 @@ pub async fn generate_git_text(
     is_valid: impl FnOnce(&Value, &Value) -> bool,
 ) -> Result<Value, GitActionError> {
     let failure = || GitActionError::Unavailable("Text generation failed.".into());
+    if let Some(name) = retired_choice(providers, settings) {
+        return Err(GitActionError::Precondition(format!(
+            "GOAT no longer supports {name}. Choose another text generation model in Settings."
+        )));
+    }
     let selection = text_generation_route(providers, settings).ok_or_else(failure)?;
     let (factory, target, _) = providers
         .factory_for_start(selection.instance_id.as_str())

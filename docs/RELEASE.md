@@ -186,7 +186,7 @@ Nothing starts the keepalive again after the machine restarts or the VM is rebui
 
 ## Stable Promotion (Immutable-Commit Rebuild & No-Rebuild Promotion Ladder)
 
-For the full **No-Rebuild Promotion Ladder (`Nightly -> RC -> Canary -> Stable`)**, fail-closed `GOAT2_STABLE_HOLD` guard, 24-hour soak gate + audited `hotfix_override`, monotonic updater serial enforcement, and **T+75m Emergency Rollback** runbook, see [docs/operations/stable-promotion-and-rollback.md](./operations/stable-promotion-and-rollback.md) (`.github/workflows/goat2-promote.yml`, `.github/workflows/goat2-rollback.yml`, `scripts/release/promotion-ladder.ts`, `scripts/release/rollback-stable.ts`).
+For the full **No-Rebuild Promotion Ladder (`Nightly -> RC -> Canary -> Stable`)**, fail-closed `GOAT2_STABLE_HOLD` and legacy `GOAT_STABLE_HOLD` guard, 24-hour soak gate + audited `hotfix_override`, monotonic updater serial enforcement, and **T+75m Emergency Rollback** runbook, see [docs/operations/stable-promotion-and-rollback.md](./operations/stable-promotion-and-rollback.md) (`.github/workflows/goat2-promote.yml`, `.github/workflows/goat2-rollback.yml`, `scripts/release/promotion-ladder.ts`, `scripts/release/rollback-stable.ts`).
 
 Matching v1 `.github/workflows/goat-nightly.yml:9-15`, stable promotion builds from the exact promoted nightly's immutable git commit SHA rather than copying mutable GitHub Release assets:
 
@@ -243,7 +243,7 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
 4. **Stable promotion gates** (when `--channel stable`):
    - Annotated stable tag object binds directly to commit `<sha>` (`.object.type == "commit"` and `.object.sha == <sha>`).
    - A published non-draft prerelease nightly on `goat-si/goat2-releases` matching `(<shortSha>)` (explicitly referenced via `Promoted-From:` tag trailer or `nightly_tag` input, or uniquely matched), whose `goat2-release-manifest-nightly-*-<shortSha>.json` asset verifies `.commit == <full-40-char-sha>`.
-   - Repository variable `GOAT2_STABLE_HOLD` is not `'true'`.
+   - Both `GOAT2_STABLE_HOLD` and legacy `GOAT_STABLE_HOLD` are inactive.
    - Zero open issues labeled `release-blocker` on `goat-si/goat` (PRs excluded).
 5. **No tag collision**: The target tag does not exist locally, on `origin`, or as a published release on `goat-si/goat2-releases`.
 
@@ -278,7 +278,7 @@ Panics unwind: the host recovers from a panic in one task, and `panic = "abort"`
 | `GOAT2_RELEASES_PUBLISH` | Must be `'true'` to allow the `publish` job to run. Independent of v1's `GOAT_RELEASES_PUBLISH`. |
 | `DELTA_PRIOR_RELEASES` | How many earlier releases of the channel `assemble` makes delta patches from: 3 when unset, at most 10. `0` downloads no earlier release and publishes no patches. |
 | `GOAT2_DESKTOP_ROLLOUT_HOURS` | How many hours a stable desktop version takes to be offered to every machine: a whole number up to 720. Unset or `0` offers it to all at once. The signed feed then carries `rollout: { from, until }` and each desktop takes the update at its own fixed moment in between. The window starts when `assemble` runs (`goat2-release.yml`) or at the promotion (`goat2-promote.yml`). Nightly, rc and canary feeds and rollbacks never carry one. Desktops older than this field ignore it and update at once. |
-| `GOAT2_STABLE_HOLD` | When `'true'`, blocks stable promotion in both `scripts/goat2-release.ts` and `goat2-release.yml`. |
+| `GOAT2_STABLE_HOLD`, `GOAT_STABLE_HOLD` | Either blocks Stable unless absent, empty, `false`, `0` or `off` after trimming and case folding. Use the first name for new holds. |
 | `GOAT2_RELEASE_PUBLIC_KEY` | Ed25519 public key PEM bundled into packaged apps (`Contents/Resources/release-public-key.pem` on macOS, `resources/release-public-key.pem` on Linux/Windows) and verified via `--expect-public-key-file`. **Required for all production releases** (`dry_run == 'false'`) unless committed at `apps/desktop/resources/release-public-key.pem`; `desktop_mac` and `desktop_other` fail early before building if absent. The same public key is committed there (SHA-256 of its DER starts `34d5c0d985a1c0a0`; it verifies `SHA256SUMS.sig` of `goat2-v0.1.0-nightly.20261204.1`), so `scripts/build-dev-app.sh --channel nightly|stable` bundles it too and refuses to build without a key (`GOAT2_RELEASE_PUBLIC_KEY_FILE` overrides it). |
 | `LIDGE_RUNNERS` | When `'on'`, routes `desktop_other` (`linux/x64`) to `["self-hosted","linux","x64","lidge"]` and cross-builds the `win-x64`, `win-arm64` and `linux-arm64` Rust host binaries (`host_xbuild`): on lidge, except the Windows targets on hosted `ubuntu-24.04` while `GOAT2_SIGNPATH_ENABLED` is `'on'`; otherwise `linux/x64` falls back to hosted `ubuntu-24.04` and every leg builds its Rust host binaries natively. |
 
@@ -286,6 +286,7 @@ Panics unwind: the host recovers from a panic in one task, and `panic = "abort"`
 
 | Secret | Scope / Job (Environment) | Purpose |
 | --- | --- | --- |
+| `GOAT2_STABLE_HOLD_READ_TOKEN` | `goat2-release-publish` environment | Source repository Variables read access only. Configure when the workflow token lacks that access. Live Stable publication stops if the repository variable list cannot be verified. |
 | `GOAT_RELEASES_APP_ID` | Hosted `ubuntu-24.04` `publish` job only (`environment: goat2-release-publish`) | GitHub App ID for `actions/create-github-app-token@v3`, scoped strictly to `owner: goat-si`, `repositories: goat2-releases`. |
 | `GOAT_RELEASES_APP_PRIVATE_KEY` | Hosted `ubuntu-24.04` `publish` job only (`environment: goat2-release-publish`) | GitHub App private key paired with `GOAT_RELEASES_APP_ID`. |
 | `GOAT2_RELEASE_ED25519_PRIVATE_KEY` | Hosted `ubuntu-24.04` `assemble` job only (`environment: goat2-release-assemble`) | **Required for all production releases.** Ed25519 private key (PEM or base64 raw/PKCS8) used by `assemble` (`--signing-key-env GOAT2_RELEASE_ED25519_PRIVATE_KEY --require-feed-signature`) to sign desktop update feed entries and generate `SHA256SUMS.sig` (consumed by `crates/goat2-host/src/update.rs` and required by `publish-release.ts`). |
