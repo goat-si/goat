@@ -63,6 +63,12 @@ const BLOCKED_REFLECT_PROPS: &[&str] = &[
     "WebSocket",
     "EventSource",
     "Proxy",
+    "Worker",
+    "SharedWorker",
+    "serviceWorker",
+    "RTCPeerConnection",
+    "webkitRTCPeerConnection",
+    "WebTransport",
     "createElement",
     "createElementNS",
 ];

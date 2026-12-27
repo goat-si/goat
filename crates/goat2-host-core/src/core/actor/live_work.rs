@@ -8,7 +8,7 @@ use super::*;
 
 impl Actor {
     /// The run of `turn_id` in this session, also after it ended.
-    fn run_of_turn(&self, turn_id: &str) -> Option<RunId> {
+    pub(super) fn run_of_turn(&self, turn_id: &str) -> Option<RunId> {
         run_of(&self.turn_runs, turn_id)
     }
 

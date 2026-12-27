@@ -154,10 +154,12 @@ impl TabOwners {
         }
     }
 
+    /// The tab named `tab_id`, or the thread's newest one on a browser that is `reachable`.
     pub(super) fn resolve_for_thread(
         &self,
         thread_key: &str,
         tab_id: Option<&str>,
+        reachable: impl Fn(TabBackend) -> bool,
     ) -> Option<(String, TabOwnerRecord)> {
         if let Some(wanted) = tab_id {
             let key = (thread_key.to_owned(), wanted.to_owned());
@@ -165,7 +167,7 @@ impl TabOwners {
         }
         self.by_tab
             .iter()
-            .filter(|((tk, _), _)| tk == thread_key)
+            .filter(|((tk, _), rec)| tk == thread_key && reachable(rec.backend))
             .max_by_key(|(_, rec)| rec.seq)
             .map(|((_, tid), rec)| (tid.clone(), *rec))
     }
@@ -385,14 +387,19 @@ impl FallbackTabPort {
                 return Some(entry.tab_ref);
             }
         }
+        let desktop = self.desktop_ready();
+        let headless = self.headless.as_ref().is_some_and(|h| !h.is_closed());
         let found = self
             .tab_owners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .resolve_for_thread(thread_key.as_str(), tab_id);
+            .resolve_for_thread(thread_key.as_str(), tab_id, |backend| match backend {
+                TabBackend::Desktop => desktop,
+                TabBackend::Headless => headless,
+            });
         let Some((resolved_tab_id, record)) = found else {
             // A live view that lost the tab for a moment forgot its browser; the list still has it.
-            if self.headless.as_ref().is_none_or(|h| h.is_closed()) {
+            if !headless {
                 return None;
             }
             let open = self.desktop.headless_tabs(thread).into_iter();
@@ -402,10 +409,8 @@ impl FallbackTabPort {
                 .map(|entry| entry.tab_ref);
         };
         match record.backend {
-            TabBackend::Desktop if !self.desktop_ready() => return None,
-            TabBackend::Headless if self.headless.as_ref().is_none_or(|h| h.is_closed()) => {
-                return None;
-            }
+            TabBackend::Desktop if !desktop => return None,
+            TabBackend::Headless if !headless => return None,
             _ => {}
         }
         let parsed_tab_id = goat2_contracts::screen_relay::ScreenRelayTabId::new(resolved_tab_id)?;
@@ -843,16 +848,10 @@ impl TabPort for FallbackTabPort {
             return TabSend::Unavailable;
         };
 
-        // The headless browser has no credential fill ops and no named browser profiles; refuse before a secret value
-        // or a named-profile tab leaves the host (a profile tab never falls back to the headless default profile). An
+        // The headless browser has no named browser profiles: a profile tab never falls back to its default profile. An
         // incognito tab goes through: the headless browser opens it in its own throwaway context.
         if matches!(backend, TabBackend::Headless)
-            && (matches!(
-                request,
-                ScreenTabRequest::FillSecret { .. }
-                    | ScreenTabRequest::FillLogin { .. }
-                    | ScreenTabRequest::FillCard { .. }
-            ) || matches!(&request, ScreenTabRequest::OpenWithProfile { profile, .. } if profile.incognito != Some(true)))
+            && matches!(&request, ScreenTabRequest::OpenWithProfile { profile, .. } if profile.incognito != Some(true))
         {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::UnsupportedOp,
@@ -921,3 +920,7 @@ impl TabPort for FallbackTabPort {
         sent
     }
 }
+
+#[cfg(test)]
+#[path = "fallback_live_tab_tests.rs"]
+mod live_tab_tests;

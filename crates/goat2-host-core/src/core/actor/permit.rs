@@ -58,6 +58,24 @@ impl Actor {
         self.on_checked_permit(permit).await;
     }
 
+    /// A start that cannot happen: the goal request it was for is refused, or its inputs fail unsent.
+    async fn refuse_start(
+        &mut self,
+        permit: RunPermit,
+        code: Reason,
+        reason: &str,
+        unavailable: Option<Box<goat2_contracts::ModelUnavailable>>,
+    ) {
+        if self.pending_goal_control.is_none() {
+            let failed = self.fail_before_send_with(permit, reason, unavailable);
+            return failed.await;
+        }
+        drop(permit);
+        self.phase = Phase::Idle;
+        self.fail_pending_goal_control(code, reason);
+        self.maybe_start();
+    }
+
     #[inline(never)]
     pub(super) fn on_checked_permit(&mut self, permit: RunPermit) -> BoxFuture<'_, ()> {
         Box::pin(self.on_checked_permit_inner(permit))
@@ -112,14 +130,8 @@ impl Actor {
             return;
         };
         if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
-            if for_goal {
-                drop(permit);
-                self.phase = Phase::Idle;
-                self.fail_pending_goal_control(Reason::NotAvailable, reason);
-                self.maybe_start();
-                return;
-            }
-            self.fail_before_send(permit, &reason).await;
+            self.refuse_start(permit, Reason::NotAvailable, &reason, None)
+                .await;
             return;
         }
         // The worktree could not be restored: the start fails here, the engine never starts
@@ -127,41 +139,21 @@ impl Actor {
         // at that path now (a folder with other files, a symlink) is never worked in, and the
         // person's Retry or drop says why ([Actor::fail_before_send]).
         if self.restore_failure.is_some() {
-            if for_goal {
-                drop(permit);
-                self.phase = Phase::Idle;
-                self.fail_pending_goal_control(Reason::Internal, "the engine was not started");
-                self.maybe_start();
-                return;
-            }
-            self.fail_before_send(permit, "the engine was not started")
+            self.refuse_start(permit, Reason::Internal, "the engine was not started", None)
                 .await;
             return;
         }
         // v1 channelSessionProfileFence.ts:37-48: a bot whose tools are narrower than all does
         // not run, on its own thread or a worker's (crate::bot::tools).
         if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
-            if for_goal {
-                drop(permit);
-                self.phase = Phase::Idle;
-                self.fail_pending_goal_control(Reason::NotAllowed, reason);
-                self.maybe_start();
-                return;
-            }
-            self.fail_before_send(permit, &reason).await;
+            self.refuse_start(permit, Reason::NotAllowed, &reason, None)
+                .await;
             return;
         }
         // Bot model policy: a reply whose model cannot run fails before an engine starts for it
         // (begin_run checks again right before the send).
         if let Err((reason, unavailable)) = self.turn_model(&card).await {
-            if for_goal {
-                drop(permit);
-                self.phase = Phase::Idle;
-                self.fail_pending_goal_control(Reason::NotAvailable, reason);
-                self.maybe_start();
-                return;
-            }
-            self.fail_before_send_with(permit, &reason, unavailable)
+            self.refuse_start(permit, Reason::NotAvailable, &reason, unavailable)
                 .await;
             return;
         }
@@ -345,9 +337,11 @@ impl Actor {
                     &engine.runtime_mode,
                 )
                 .await;
+        let mode_changed = !next_input_is_continuation && self.modes_outdated();
         if (rotate.is_some()
             || pending_handoff_fresh
             || fence_changed
+            || mode_changed
             || session_cwd_changed
             || memory_withdrawn
             || memory_forced_withdrawn
@@ -365,6 +359,7 @@ impl Actor {
                 }
                 None if mcp_servers_changed => "MCP server settings changed".to_owned(),
                 None if fence_changed => "the Vault fence changed".to_owned(),
+                None if mode_changed => "the access mode changed".to_owned(),
                 None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
@@ -482,6 +477,8 @@ impl Actor {
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();
+        let plan = self.host.supplied_card_in_plan_mode(&card);
+        let modes = Some((card.engine.runtime_mode, plan));
         let task = tokio::spawn(async move {
             let _slot = match held_slot {
                 Some(slot) => slot,
@@ -549,6 +546,7 @@ impl Actor {
                 transfer_fingerprint: host.transfer_fingerprint(&instance),
                 provider_instance_id: instance.clone(),
                 mcp_servers_epoch,
+                modes,
                 ..Default::default()
             };
             // The thread's provider instance picks the driver (the factory registry).

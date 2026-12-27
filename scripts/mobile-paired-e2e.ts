@@ -15,6 +15,7 @@
 //   --serial <id>                 Android device (default: the only one adb lists)
 //   --open-thread <key|live>      open a seeded thread (including limit, board or persistence) or the live turn after pairing
 //   --open-bot | --open-settings | --route <path>   open another screen after pairing (one target)
+//   --bot-files <folder>          the bot attaches copies of the folder's files to a second reply (real attachment.deliver)
 //   --bot-artifact                the bot makes an artifact and names it far down in a long second reply
 //   --live-turn                   start one streaming turn after pairing (Replay (dev) unless --live-model)
 //   --live-model <instance:model> e.g. codex:gpt-6-luna (keeps that provider on; its own sign-in is used)
@@ -51,12 +52,12 @@ import {
   LIVE_TURN_PROMPT,
   mockScreenshotPng,
   replayScript,
-  SEED_BOT_PROMPT,
-  SEED_GALLERY,
+  SEED_BOT_PROMPT, SEED_GALLERY,
   SEED_PROJECT_TITLE,
   SEED_THREADS,
 } from "./lib/mobile-e2e/fixtures.ts";
 import { askForBotArtifact, makeBotArtifact } from "./lib/mobile-e2e/bot-artifact.ts";
+import { askForBotFiles, botFilesIn } from "./lib/mobile-e2e/bot-files.ts";
 import { HostCommandError, HostSocket } from "./lib/mobile-e2e/host-client.ts";
 import { isMain, REPLAY_MODEL_ID } from "./lib/mobile-e2e/replay-acp-agent.ts";
 import { controlStatus, penImplProblem, type PenImplName } from "./lib/mobile-e2e/pen-impl.ts";
@@ -92,6 +93,7 @@ export interface Options {
   readonly keep: boolean;
   readonly keepDevice: boolean;
   readonly hostBin?: string;
+  readonly botFiles: ReadonlyArray<string>;
   readonly botArtifact: boolean;
   /** The scratch host's Pen implementation (GOAT_PEN_IMPL); rust stages goat2-dev-pen-rust (coordinator item C-1). */
   readonly pen: PenImplName;
@@ -114,6 +116,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
   let keep = false;
   let keepDevice = false;
   let hostBin: string | undefined;
+  let botFiles: ReadonlyArray<string> = [];
   let botArtifact = false;
   let pen: PenImplName = "go";
   let penBin: string | undefined;
@@ -154,6 +157,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
       case "--keep-device": keepDevice = true; break;
       case "--bot-artifact": botArtifact = true; break;
       case "--host-bin": hostBin = value(); break;
+      case "--bot-files": botFiles = botFilesIn(value()); break;
       case "--pen": {
         const p = value();
         if (p !== "go" && p !== "rust") throw new Error("--pen must be go or rust");
@@ -199,6 +203,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
     keep,
     keepDevice,
     ...(hostBin === undefined ? {} : { hostBin }),
+    botFiles,
     botArtifact,
     pen,
     ...(penBin === undefined ? {} : { penBin }),
@@ -657,7 +662,7 @@ async function main(argv: ReadonlyArray<string>) {
     const cli = (...a: string[]) => JSON.parse(run([path.join(bin, "goat2"), "--json", "--data-dir", dataDir, ...a], { env: cliEnv }) || "{}");
 
     const replayFile = path.join(o.runDir, "replay.json");
-    fs.writeFileSync(replayFile, JSON.stringify(replayScript()));
+    fs.writeFileSync(replayFile, JSON.stringify(replayScript(undefined, undefined, o.botFiles)));
     const seedLimit = o.target?.kind === "thread" && o.target.key === "limit";
     const seedPersistence = o.target?.kind === "thread" && o.target.key === "persistence";
     const fixtureCodex = seedLimit || seedPersistence;
@@ -754,7 +759,7 @@ async function main(argv: ReadonlyArray<string>) {
       const repo = path.join(o.runDir, SEED_PROJECT_TITLE);
       makeRepo(repo);
       const project = await ws.command({ type: "create_project", title: SEED_PROJECT_TITLE, workspaceRoot: repo });
-      if (o.botArtifact) await makeBotArtifact(ws, replayFile);
+      if (o.botArtifact) await makeBotArtifact(ws, replayFile, o.botFiles);
       const projectId = (project.projectCreated as { id: string }).id;
       for (const t of SEED_THREADS) {
         const started = await ws.command({ type: "start_thread", kind: "user", title: t.title, modelSelection: replay, text: t.prompt, projectId });
@@ -772,6 +777,7 @@ async function main(argv: ReadonlyArray<string>) {
         return states.every((c) => c?.status === "idle") ? true : undefined;
       }, 500);
       if (o.botArtifact) await waitUntil("the bot's artifact reply", o.timeoutMs, await askForBotArtifact(ws, botThreadId, expectedPoolOwner, cards), 500);
+      if (o.botFiles.length > 0) await waitUntil("the bot to send its files", o.timeoutMs, await askForBotFiles(ws, botThreadId, expectedPoolOwner, cards), 500);
       if (o.target?.kind === "thread" && o.target.key === "board") boardProof = await seedBoard(ws, threads);
       log("seeded " + threads.length + " threads and a GOAT Bot conversation on Replay (dev)");
       if (fixtureCodex) {

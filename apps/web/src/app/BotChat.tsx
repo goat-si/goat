@@ -21,6 +21,7 @@ import { useRemoteThreadCommands, useRemoteThreadCommandsFlag } from "../host/re
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
+import { useStashMenuYieldsTo } from "../composer/useThreadComposerState.ts";
 import { insertDroppedThreadContext } from "../composer/insertDroppedThreadContext.ts";
 import { useComposerPromptSuggestion } from "../composer/useComposerPromptSuggestion.ts";
 import { signalFace } from "../face/faceStage.ts";
@@ -77,7 +78,7 @@ import { t as webTForLocale, useWebLocale, webT } from "../i18n/index.ts";
 import { useBotModelDock } from "../bot-home/BotModelDock.tsx";
 import { BotStallDock } from "../bot-home/BotStallDock.tsx";
 import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
-import { ProactiveBriefingCard } from "../bot-home/ProactiveBriefingCard.tsx";
+import { ProactiveBriefingCard } from "../bot-home/deferredProactiveBriefingCard.tsx";
 import { useDeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotHistoryPlaceholder, BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { btn } from "./rail.tsx";
@@ -358,9 +359,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     onClearSession: () => { void handleClearBotSession(); },
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
   });
-  useEffect(() => {
-    if (triggers.open) composer.setStashMenuOpen(false);
-  }, [triggers.open, composer.setStashMenuOpen]);
+  useStashMenuYieldsTo(triggers.open, composer.setStashMenuOpen);
   // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until its log is written again.
   // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up (cardActiveRun),
   // as in the bot's timeline, so Stop shows whenever the timeline says Working.

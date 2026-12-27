@@ -81,6 +81,96 @@ fn fallback_error_classifiers_gate_win32_raw_codes_by_os() {
     }
 }
 
+/// A network folder takes no junction, so without the right to make symbolic links nothing can link
+/// it. The message says so, names no path and does not send the person to reinstall Codex.
+#[cfg(windows)]
+#[test]
+fn a_shared_folder_windows_cannot_link_says_why() {
+    use super::overlay_ops::{WindowsOps, create_junction};
+    const PRIVILEGE_NOT_HELD: i32 = 1314;
+
+    struct NetworkHome;
+    impl OverlayOps for NetworkHome {
+        fn allow_fallback(&self) -> bool {
+            true
+        }
+        fn case_insensitive(&self) -> bool {
+            true
+        }
+        fn create_dir_link(&self, _target: &Path, link: &Path) -> io::Result<()> {
+            let refused = io::Error::from_raw_os_error(PRIVILEGE_NOT_HELD);
+            create_junction(Path::new(r"\\server\share\.codex\sessions"), link, refused)
+        }
+        fn create_file_symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+            WindowsOps.create_file_symlink(target, link)
+        }
+        fn create_hard_link(&self, target: &Path, link: &Path) -> io::Result<()> {
+            WindowsOps.create_hard_link(target, link)
+        }
+        fn link_state(&self, path: &Path) -> Result<LinkState, HomeLayoutError> {
+            WindowsOps.link_state(path)
+        }
+        fn remove_link(&self, link: &Path, state: &LinkState) -> io::Result<()> {
+            WindowsOps.remove_link(link, state)
+        }
+        fn paths_match(&self, a: &Path, b: &Path) -> bool {
+            WindowsOps.paths_match(a, b)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let (shared, second) = (root.path().join("shared"), root.path().join("second"));
+    let error = materialize_overlay_with_ops(&shared, &second, &NetworkHome).unwrap_err();
+    assert!(matches!(
+        &error,
+        HomeLayoutError::DirectoryLinkRefused { entry, source, .. }
+            if entry == "sessions" && source.raw_os_error() == Some(PRIVILEGE_NOT_HELD)
+    ));
+    let said = error.to_string();
+    for part in [
+        "'sessions'",
+        "os error 1314",
+        "local NTFS drive",
+        "Developer Mode",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("server") && !said.to_lowercase().contains("install"));
+    assert!(!said.contains(&*root.path().to_string_lossy()));
+    // No half-made link or temporary folder stays behind.
+    assert_eq!(std::fs::read_dir(&second).unwrap().count(), 0);
+}
+
+/// A person's own database folder wins. Without one, a second account on Windows opens the shared
+/// databases by their own names. Elsewhere SQLite follows the links, and nothing is set.
+#[test]
+fn a_second_account_opens_the_shared_databases_where_they_are() {
+    let root = std::env::temp_dir();
+    let (shared, second) = (root.join("shared"), root.join("second"));
+    let env_of = |layout: &super::HomeLayout, given: &[(&str, &str)]| {
+        let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+            given.iter().map(|(k, v)| (k.into(), v.into())).collect();
+        layout.push_env(&mut env);
+        let last = |name: &str| {
+            let found = env.iter().rev().find(|(key, _)| key == name);
+            found.map(|(_, value)| PathBuf::from(value))
+        };
+        (last("CODEX_HOME"), last("CODEX_SQLITE_HOME"))
+    };
+    let overlay = super::resolve(Some(&shared), Some(&second), &root);
+    let given = [("CODEX_SQLITE_HOME", "chosen")];
+    assert_eq!(
+        env_of(&overlay, &given),
+        (Some(second.clone()), Some("chosen".into()))
+    );
+    if std::env::var_os("CODEX_SQLITE_HOME").is_none() {
+        let expected = cfg!(windows).then(|| shared.clone());
+        assert_eq!(env_of(&overlay, &[]), (Some(second), expected));
+    }
+    let direct = super::resolve(Some(&shared), None, &root);
+    assert_eq!(env_of(&direct, &[]), (Some(shared), None));
+}
+
 #[test]
 fn junction_and_reparse_states_repoint_and_refuse_auth_reparse() {
     struct MockJunctionOps {

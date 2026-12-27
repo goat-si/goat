@@ -1,7 +1,7 @@
 import "../i18n/groups/providers.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useWebT, webT } from "../i18n/index.ts";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { CheckIcon, UserPlusIcon, UsersIcon } from "../components/solar";
 import { PullRequestCandidatePicker } from "../components/pullRequest/PullRequestCandidatePicker";
 import { Button } from "../components/ui/button";

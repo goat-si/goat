@@ -1,7 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
 mod board;
-pub mod client_compression;
 mod codec;
 mod codex_hooks;
 mod conn_support;
@@ -166,7 +165,8 @@ pub struct WsOptions {
     pub schema_binary: bool,
     /// Grant `client_ws.zstd/1` per-frame zstd compression on Browser/Phone <-> Host JSON frames
     /// (Part 14 P14-3). On by default; `GOAT2_CLIENT_WS_ZSTD=0` turns it off
-    /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text.
+    /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text, and so does this
+    /// computer's own window ([from_this_computer]).
     pub client_ws_zstd: bool,
     /// Size the S2 credit window to the path. On by default; `GOAT2_TERMINAL_ADAPTIVE_WINDOW=0` keeps it at
     /// 256 KiB. Only matters with [Self::schema_binary].
@@ -765,6 +765,12 @@ fn only_a_direct_request_to_loopback_is_from_this_computer() {
 // `Tagged` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the terminal and forge WebSocket handlers
 // moved there send it.
 pub(crate) use goat2_host_ports::ws::{Tagged, TerminalOutFrame};
+
+// Shared with the card links of other machines ([goat2_host_peer::cards_zstd]).
+pub use goat2_host_peer::client_compression;
+const _: () = assert!(
+    client_compression::ZSTD_WINDOW_LOG_MAX == goat2_mobile_transport::frame::ZSTD_WINDOW_LOG_MAX
+);
 
 // The per-host test-only overflow trigger lives in goat2-host-peer (PART_HOT Wave 0b).
 pub use goat2_host_peer::overflow::OverflowTrigger;

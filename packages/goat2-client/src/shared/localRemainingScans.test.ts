@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isCurrencyAmountQuery } from "./composerTrigger.ts";
-import { seededTextCases } from "./linearTextTestUtils.ts";
+import { seededTextCases } from "./__tests__/seededTextCases.ts";
 import { replaceParentheticals } from "./modelShortName.ts";
 
 const PARENTHETICAL = /\(.*?\)/g;

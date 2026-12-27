@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
-import type { BrowserOwnerEvent } from "../host/client.ts";
+import type { BrowserOwnerEvent } from "@goat2/client";
 
 type AgentTabListener = (
   request:

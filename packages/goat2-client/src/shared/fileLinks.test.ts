@@ -7,7 +7,7 @@ import {
   resolvePathLinkTarget,
 } from "./fileLinks.ts";
 import { trimEndChars, trimStartChars } from "./linearText.ts";
-import { seededTextCases } from "./linearTextTestUtils.ts";
+import { seededTextCases } from "./__tests__/seededTextCases.ts";
 
 const ORIGINAL_TRAILING_PATH_SEPARATORS = /[\\/]+$/;
 const ORIGINAL_TRAILING_SLASHES = /\/+$/;

@@ -11,7 +11,7 @@ import {
   type ThreadSearchScope,
 } from "~/threads/threadSearch.ts";
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
-import { messageSearchTokens } from "@goat2/shared/paletteSearch";
+import { messageSearchTokens } from "@goat2/client/runtime/shared/paletteSearch";
 import { useEnvironmentQuery } from "./query";
 import { turnItemDetailFamily, turnItemDetailKey } from "../timeline/hostItems";
 import type { AsyncResult, Atom } from "effect/reactivity";

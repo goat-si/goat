@@ -406,3 +406,17 @@ export function couldBeSuppressedBotAssistantReplyPrefix(raw: string): boolean {
   if (rest !== null && couldBeInternalTailPrefix(rest)) return true;
   return false;
 }
+
+/**
+ * A reply as the bot chat shows it, or null for no bubble. Its words are hidden when the run was `isAnswered` already, in a
+ * working note, in a whole-reply placeholder ("NO_REPLY", "No response.", or NO_REPLY + leaked prompt XML), and when `accepts`
+ * says the person has them. The files a run delivered are for the person, also when its closing words are not.
+ */
+export function shownBotReply<
+  T extends { readonly text: string; readonly streaming: boolean; readonly phase?: string | null; readonly attachments?: readonly unknown[] | null },
+>(item: T, isAnswered: boolean, accepts: (text: string) => boolean): T | null {
+  const text = sanitizeBotAssistantText(item.text, item.streaming);
+  const isHidden = isAnswered || isBotWorkingNote(item) || (!item.streaming && (isSuppressedBotAssistantReply(item.text) || !accepts(text)));
+  if (isHidden) return item.attachments?.length ? { ...item, text: "" } : null;
+  return text === item.text ? item : { ...item, text };
+}

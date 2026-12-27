@@ -3,7 +3,7 @@
 // does once it answers. Without it the client does not know its own node id, and such a launcher stays unplaced
 // (threadIdentity resolveLauncherOwnerNode: an unknown machine is never taken for this one).
 import type { FleetSnapshot } from "@goat2/contracts-rs";
-import type { FleetFeed } from "../host/client.ts";
+import type { FleetFeed } from "@goat2/client";
 
 export function knowLocalNode(client: { watchFleet: (cb: (feed: FleetFeed) => void) => () => void }, nodeId: string): void {
   const snapshot = { localNodeId: nodeId, machines: [{ status: { machine: { nodeId, name: "This machine" }, state: "online", version: "0.0.0+test" } }] } as unknown as FleetSnapshot;

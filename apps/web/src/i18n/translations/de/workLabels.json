@@ -79,6 +79,7 @@
   "workLabels.goat.device_open": "Gerät im Gerätebereich öffnen",
   "workLabels.goat.device_screenshot": "Screenshot des Geräts aufnehmen",
   "workLabels.goat.goat_acp_session_list": "ACP-Sitzungen auflisten",
+  "workLabels.goat.goat_attachment_deliver": "Dateien an die Antwort anhängen",
   "workLabels.goat.goat_attachment_discard": "Ausstehenden Anhang verwerfen",
   "workLabels.goat.goat_attachment_pending_list": "Ausstehende Anhang-Uploads auflisten",
   "workLabels.goat.goat_attachment_prepare_upload": "Hochladen eines Anhangs vorbereiten",

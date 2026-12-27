@@ -283,3 +283,31 @@ fn previews_of_plain_text_end_at_their_first_sensitive_key() {
     assert_eq!(long.text.len(), PREVIEW_CHARS + PREVIEW_LOOKAHEAD);
     assert!(!scrub_preview("short").cut);
 }
+
+/// What is not known about a frame counts as a navigation under way.
+#[test]
+fn a_frame_is_left_until_its_navigation_is_known_to_be_over() {
+    let mut recorder = NetworkRecorder::default();
+    recorder.frame_leaves("child", "a", false);
+    recorder.navigation_failed("a");
+    assert!(!recorder.is_leaving("child", None));
+
+    // The frames of a page go with it, and a navigation that began after the commit's stays.
+    recorder.frame_leaves("child", "b", false);
+    recorder.frame_leaves("main", "next", false);
+    recorder.frame_leaves("main", "later", false);
+    recorder.frame_shows("main", "next", false, true);
+    assert!(!recorder.is_leaving("child", None));
+    assert!(recorder.is_leaving("main", None));
+    assert!(!recorder.is_leaving("main", Some("later")));
+
+    // A navigation over the cap is not recorded, so it cannot be known to be over.
+    for n in 0..MAX_LEAVING_FRAMES {
+        recorder.frame_leaves(&format!("frame-{n}"), &format!("loader-{n}"), false);
+    }
+    for n in 0..MAX_LEAVING_FRAMES {
+        recorder.navigation_failed(&format!("loader-{n}"));
+    }
+    recorder.navigation_failed("later");
+    assert!(recorder.is_leaving("another", None));
+}

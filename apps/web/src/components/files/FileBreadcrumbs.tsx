@@ -18,7 +18,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
-import { isHostPath } from "@goat2/shared/path";
+import { isHostPath } from "@goat2/client/path";
 
 import {
   breadcrumbPathOf,

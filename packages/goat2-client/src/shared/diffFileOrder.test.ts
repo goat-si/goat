@@ -6,7 +6,7 @@ import {
   stripBundlerQuery,
   stripTestFileSuffix,
 } from "./diffFileOrder.ts";
-import { seededTextCases } from "./linearTextTestUtils.ts";
+import { seededTextCases } from "./__tests__/seededTextCases.ts";
 
 const ORIGINAL_IMPORT_SPECIFIER = /(?:\bfrom|\bimport|\brequire\s*\()\s*\(?\s*["']([^"']+)["']/g;
 const ORIGINAL_BUNDLER_QUERY = /\?.*$/;

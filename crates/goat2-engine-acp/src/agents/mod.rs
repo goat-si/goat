@@ -56,6 +56,7 @@ mod tests {
         let f = Fx::default().capabilities();
         assert!(
             f.sessions.supports_model_switch_in_session
+                && f.sessions.supports_runtime_mode_switch_in_session
                 && f.threads.can_read_thread_snapshot
                 && f.subagents.supports_subagents
                 && f.subagents.emits_subagent_lifecycle

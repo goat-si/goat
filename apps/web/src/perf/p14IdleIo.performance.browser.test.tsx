@@ -7,7 +7,7 @@
 // 3. A terminal drawer with ~200 KB of output: what suspending frees (the surface canvas) and what showing it again
 //    costs (replay from the client's buffer), with no new subscription.
 import { ThreadId } from "@goat2/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { createRoot } from "react-dom/client";

@@ -37,7 +37,7 @@ describe("startContentOf", () => {
   });
 
   it("loads the parser before the first render when a cached message has HTML", async () => {
-    const parser = await import("@goat2/shared/markdownHtmlParser");
+    const parser = await import("../lib/markdown/markdownHtmlParser.ts");
     parser.setMarkdownHtmlParserLoader(() => import("rehype-raw").then((module) => module.default));
     const client = { getSnapshot: () => ({ state: { threads: { t: thread(answer("<b>x</b>")) } } }) } as unknown as Parameters<typeof preloadStartContent>[0];
     const load = preloadStartContent(client, { mode: "threads", threadId: "t" });

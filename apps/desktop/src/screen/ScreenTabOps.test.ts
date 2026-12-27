@@ -662,10 +662,10 @@ test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after 
     } as unknown as Parameters<typeof serveExtendedTabOp>[0]["port"];
   };
 
-  // set_value: click (move+press+release=3) + selectAll (4) + Backspace (5) dispatched, insertText (6) refused -> unknown
+  // set_value: click (move+press+release=3) + selectAll (4, 5) + Backspace (6, 7) dispatched, insertText (8) refused -> unknown
   assert.deepEqual(
     await serveExtendedTabOp({
-      port: makeFakePort(6),
+      port: makeFakePort(8),
       op: "set_value",
       id: reqId(200),
       tabRef: ref,

@@ -32,7 +32,8 @@ pub(super) fn range_steps() -> usize {
     RANGE_STEPS.with(std::cell::Cell::get)
 }
 
-/// APIs that open a connection, and `Proxy`, whose traps hand out whatever they wrap under another name.
+/// APIs that open a connection or run code outside the guarded page (no rule here reads a worker's text), and
+/// `Proxy`, whose traps hand out whatever they wrap under another name.
 pub(super) const NETWORK_APIS: &[&str] = &[
     "fetch",
     "XMLHttpRequest",
@@ -40,6 +41,12 @@ pub(super) const NETWORK_APIS: &[&str] = &[
     "WebSocket",
     "EventSource",
     "Proxy",
+    "Worker",
+    "SharedWorker",
+    "serviceWorker",
+    "RTCPeerConnection",
+    "webkitRTCPeerConnection",
+    "WebTransport",
 ];
 const ELEMENT_FACTORIES: &[&str] = &["createElement", "createElementNS"];
 /// Methods that copy, list or inherit the properties of the object they are given.

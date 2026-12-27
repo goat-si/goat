@@ -1,13 +1,15 @@
 //! Per-tab state and the [TabHandle] ops use to talk to one tab.
 
-use super::browser::Browser;
+use super::browser::{Browser, State};
 use super::guard::LoopbackGrants;
 use super::socks::EgressProxy;
 use super::stability::{CallFence, ReattachError};
 use super::transport::{CdpError, CdpTarget};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -238,6 +240,155 @@ impl TabEntry {
     }
 }
 
+/// Runs a browser call only while `allowed` holds, and answers None once it does not. Every poll runs under the state
+/// lock, after the check: a transport queues its command during a poll and never takes that lock, so nothing that
+/// needs the lock, such as a person's takeover, fits between the check and the command.
+pub(crate) async fn call_while<F: Future>(
+    browser: &Browser,
+    call: F,
+    mut allowed: impl FnMut(&mut State) -> bool,
+) -> Option<F::Output> {
+    tokio::pin!(call);
+    std::future::poll_fn(|cx| {
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !allowed(&mut state) {
+            return Poll::Ready(None);
+        }
+        let polled = call.as_mut().poll(cx).map(Some);
+        drop(state);
+        polled
+    })
+    .await
+}
+
+/// A dialog that was answered without asking the agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AcceptedDialog {
+    pub(crate) seq: u64,
+    pub(crate) kind: String,
+    /// Normalized `http`/`https` origin of the page that opened it.
+    pub(crate) origin: Option<String>,
+    /// Unix milliseconds.
+    pub(crate) at: i64,
+}
+
+/// A drag whose HTML5 part is intercepted.
+struct WatchedDrag {
+    /// The sessions interception is on for.
+    targets: Vec<CdpTarget>,
+    /// What the browser said the page drags, until it was dropped.
+    data: Option<Value>,
+}
+
+/// What pages reported about themselves that an op looks up later, by tab id.
+#[derive(Default)]
+pub(crate) struct PageEvents {
+    /// The drag that runs on a tab (ops_input/drag.rs).
+    drags: HashMap<String, WatchedDrag>,
+    accepted: HashMap<String, VecDeque<AcceptedDialog>>,
+    /// The dialog of each tab that is about to be accepted, while it is still the open one.
+    accepting: HashMap<String, u64>,
+}
+
+impl PageEvents {
+    const MAX_ACCEPTED: usize = 32;
+
+    pub(crate) fn watch_drag(&mut self, tab: &str, targets: Vec<CdpTarget>) {
+        let watched = WatchedDrag {
+            targets,
+            data: None,
+        };
+        self.drags.insert(tab.to_owned(), watched);
+    }
+
+    /// Keeps the first drag reported while the tab is watched.
+    pub(crate) fn drag_reported(&mut self, tab: &str, data: &Value) {
+        if let Some(drag) = self.drags.get_mut(tab) {
+            drag.data.get_or_insert_with(|| data.clone());
+        }
+    }
+
+    /// Whether a drag that runs on the tab needs interception on this session.
+    pub(crate) fn is_watching_drag(&self, tab: &str, target: &CdpTarget) -> bool {
+        self.drags
+            .get(tab)
+            .is_some_and(|drag| drag.targets.contains(target))
+    }
+
+    pub(crate) fn drag(&self, tab: &str) -> Option<&Value> {
+        self.drags.get(tab)?.data.as_ref()
+    }
+
+    /// The reported drag reached its drop.
+    pub(crate) fn drag_dropped(&mut self, tab: &str) {
+        if let Some(drag) = self.drags.get_mut(tab) {
+            drag.data = None;
+        }
+    }
+
+    /// Stops watching; answers a reported drag that never reached its drop.
+    pub(crate) fn end_drag(&mut self, tab: &str) -> Option<Value> {
+        self.drags.remove(tab)?.data
+    }
+
+    /// Records a dialog as accepted. Records of tabs that are gone go with it.
+    pub(crate) fn dialog_accepted(
+        &mut self,
+        tab: &str,
+        dialog: AcceptedDialog,
+        is_open: impl Fn(&str) -> bool,
+    ) {
+        self.accepted.retain(|id, _| is_open(id));
+        self.accepting.retain(|id, _| is_open(id));
+        let kept = self.accepted.entry(tab.to_owned()).or_default();
+        if kept.len() >= Self::MAX_ACCEPTED {
+            kept.pop_front();
+        }
+        self.accepting.insert(tab.to_owned(), dialog.seq);
+        kept.push_back(dialog);
+    }
+
+    /// The tab's open dialog closed, accepted or not, or another one took its place.
+    pub(crate) fn dialog_ended(&mut self, tab: &str, accepted: bool) {
+        if let Some(seq) = self.accepting.remove(tab)
+            && !accepted
+        {
+            self.dialog_not_accepted(tab, seq);
+        }
+    }
+
+    /// Whether the dialog is still the open one its accepting answer is meant for.
+    pub(crate) fn is_accepting(&self, tab: &str, seq: u64) -> bool {
+        self.accepting.get(tab) == Some(&seq)
+    }
+
+    /// The answer was not sent or not taken: the dialog was never accepted.
+    pub(crate) fn dialog_not_accepted(&mut self, tab: &str, seq: u64) {
+        if self.is_accepting(tab, seq) {
+            self.accepting.remove(tab);
+        }
+        if let Some(kept) = self.accepted.get_mut(tab) {
+            kept.retain(|dialog| dialog.seq != seq);
+        }
+    }
+
+    /// Dialogs of the tab accepted after the dialog `seq`, oldest first.
+    pub(crate) fn accepted_since(&self, tab: &str, seq: u64) -> Vec<AcceptedDialog> {
+        let kept = self.accepted.get(tab).into_iter().flatten();
+        kept.filter(|dialog| dialog.seq > seq).cloned().collect()
+    }
+}
+
+/// How a wait for a page to load ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadWait {
+    Loaded,
+    /// A JavaScript dialog opened: the page loads no further until it is answered.
+    Dialog,
+    /// Time is up, or the tab closed.
+    Over,
+}
+
 /// Frame bookkeeping across every session (frame ids are browser-unique).
 #[derive(Default)]
 pub(crate) struct Frames {
@@ -247,6 +398,8 @@ pub(crate) struct Frames {
     pub(crate) loader: HashMap<String, (String, String)>,
     /// Addresses the frame's document had before it moved within itself, oldest first.
     moved: HashMap<String, Vec<String>>,
+    /// Drags and answered dialogs, kept beside the frames that reported them.
+    pub(crate) page: PageEvents,
 }
 
 impl Frames {
@@ -650,22 +803,23 @@ impl TabHandle {
         Err(OpError::Failed)
     }
 
-    /// Waits until the main frame fired load or `until` passed. False on timeout or close.
-    pub(crate) async fn wait_loaded_until(&self, until: Instant) -> bool {
+    /// Waits until the main frame fired load, a dialog holds the page, or `until` passed.
+    pub(crate) async fn wait_loaded_until(&self, until: Instant) -> LoadWait {
         loop {
-            let Some((loaded, changed)) = self.with_tab(|t| (t.load_fired, t.changed.clone()))
-            else {
-                return false;
+            let Some(changed) = self.with_tab(|t| t.changed.clone()) else {
+                return LoadWait::Over;
             };
-            if loaded {
-                return true;
-            }
             let notified = changed.notified();
-            if self.with_tab(|t| t.load_fired) == Some(true) {
-                return true;
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.with_tab(|t| (t.load_fired, t.dialog.is_some())) {
+                Some((true, _)) => return LoadWait::Loaded,
+                Some((false, true)) => return LoadWait::Dialog,
+                Some((false, false)) => {}
+                None => return LoadWait::Over,
             }
             if tokio::time::timeout_at(until, notified).await.is_err() {
-                return false;
+                return LoadWait::Over;
             }
         }
     }

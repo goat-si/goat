@@ -5,8 +5,9 @@ use goat2_contracts::{
     AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, AgentCursorSnapshot, ClientFrame,
     HostFrame, LiveViewControlState, LiveViewController, LiveViewHistoryDirection,
     LiveViewInputEvent, LiveViewInputText, LiveViewKeyAction, LiveViewMouseAction,
-    LiveViewMouseButton, PreviewFrameCursor, PreviewFrameCursorPhase, PreviewFrameEvent,
-    PreviewFrameMime, PreviewFrameNoPicture, PreviewFrameSurface, RunId, ThreadId, codegen, limits,
+    LiveViewMouseButton, PreviewFrameCap, PreviewFrameCursor, PreviewFrameCursorPhase,
+    PreviewFrameDpr, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture,
+    PreviewFrameSurface, RunId, ThreadId, codegen, limits,
 };
 use serde_json::json;
 
@@ -22,6 +23,7 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         target: Some("Notes".into()),
         max_width: Some(limits::PREVIEW_FRAME_MAX_WIDTH),
         frame_interval_ms: Some(limits::PREVIEW_FRAME_MIN_INTERVAL_MS),
+        frame_cap: None,
     };
     let wire = serde_json::to_value(&frame).expect("serialize");
     assert_eq!(
@@ -57,6 +59,7 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
             target: None,
             max_width: None,
             frame_interval_ms: None,
+            frame_cap: None,
         }
     );
 
@@ -72,6 +75,7 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         target: None,
         max_width: Some(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH),
         frame_interval_ms: Some(limits::PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS),
+        frame_cap: None,
     };
     let browser_wire = serde_json::to_value(&browser_sub).expect("serialize browser sub");
     assert_eq!(
@@ -125,6 +129,7 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         "target",
         "maxWidth",
         "frameIntervalMs",
+        "frameCap",
         "machine",
     ] {
         let mut bad = json!({
@@ -317,6 +322,7 @@ fn screen_tab_live_frame_round_trips_and_matches_schema() {
         max_width: Some(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH),
         quality: Some(72),
         allow_human_owner: Some(false),
+        frame_cap: None,
     };
     let wire = serde_json::to_value(&req).expect("serialize live_frame");
     assert_eq!(
@@ -602,4 +608,48 @@ fn live_view_control_and_input_round_trip_redact_debug_and_validate_bounds() {
             .expect("round-trip remote control changed"),
         remote_changed
     );
+}
+
+#[test]
+fn a_frame_cap_travels_on_subscriptions_and_live_frames_and_bounds_its_dpr() {
+    let cap = PreviewFrameCap {
+        max_width: Some(1920),
+        dpr: PreviewFrameDpr::new(2.0),
+        max_bytes: Some(262_144),
+        ..PreviewFrameCap::default()
+    };
+    let wire_cap = json!({"maxWidth": 1920, "dpr": 2.0, "maxBytes": 262144});
+    let subscribe = json!({
+        "type": "subscribe_preview_frames", "subId": "pf", "threadId": "t-1", "surface": "browser",
+        "maxWidth": 1920, "frameCap": wire_cap,
+    });
+    let frame: ClientFrame = serde_json::from_value(subscribe.clone()).expect("subscribe");
+    assert!(
+        matches!(&frame, ClientFrame::SubscribePreviewFrames { frame_cap: Some(sent), .. } if *sent == cap)
+    );
+    assert_eq!(serde_json::to_value(&frame).expect("serialize"), subscribe);
+    let live = json!({
+        "op": "live_frame",
+        "tabRef": {"threadId": "goat2-local:t-1", "tabId": "tab-7", "generation": 1},
+        "frameCap": wire_cap,
+    });
+    let request: ScreenTabRequest = serde_json::from_value(live.clone()).expect("live frame");
+    assert!(
+        matches!(&request, ScreenTabRequest::LiveFrame { frame_cap: Some(sent), max_width: None, .. } if *sent == cap)
+    );
+    assert_eq!(serde_json::to_value(&request).expect("serialize"), live);
+
+    let client =
+        jsonschema::validator_for(&codegen::schema_value::<ClientFrame>()).expect("client schema");
+    assert!(client.is_valid(&subscribe));
+    for dpr in [json!(0.5), json!(3.5), json!("2"), json!(null)] {
+        let mut bad = subscribe.clone();
+        bad["frameCap"]["dpr"] = dpr.clone();
+        assert!(!client.is_valid(&bad), "{dpr}");
+        assert!(serde_json::from_value::<ClientFrame>(bad).is_err(), "{dpr}");
+    }
+    // A field a newer viewer adds does not end the subscription.
+    let mut newer = subscribe;
+    newer["frameCap"]["codec"] = json!("av1");
+    assert!(serde_json::from_value::<ClientFrame>(newer).is_ok());
 }

@@ -22,12 +22,10 @@ export function useComposerIssueSource(port: ComposerPullRequestPort | null | un
   const cache = useRef<{ scope: string; port: typeof port; values: Map<string, ReturnType<typeof buildIssueItems>>; pending: Map<string, Pending>; batches: Map<string, SearchBatch>; exact: Map<string, Promise<IssueDetail | null>> }>({ scope: scopeKey, port, values: new Map(), pending: new Map(), batches: new Map(), exact: new Map() });
   // The result cache and the search-session epoch are reset during render on purpose (a closed picker drops late
   // replies); useRenderPhase keeps those reads and writes per render.
-  useRenderPhase(() => {
-    if (cache.current.scope !== scopeKey || cache.current.port !== port || query === null) cache.current = { scope: scopeKey, port, values: new Map(), pending: new Map(), batches: new Map(), exact: new Map() };
-  });
   const rawKey = JSON.stringify([cwd, nodeId, query, threadId]);
   const session = useRef({ key: rawKey, epoch: 0 });
   const sessionEpoch = useRenderPhase(() => {
+    if (cache.current.scope !== scopeKey || cache.current.port !== port || query === null) cache.current = { scope: scopeKey, port, values: new Map(), pending: new Map(), batches: new Map(), exact: new Map() };
     if (session.current.key !== rawKey) session.current = { key: rawKey, epoch: session.current.epoch + 1 };
     return session.current.epoch;
   });

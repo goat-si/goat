@@ -2,7 +2,7 @@
 // FLEET-WIRE-1 (#4495): the Web sidebar's status headers count a remote machine by its host's ThreadCounters, so
 // attaching or detaching its link (its loaded cards) never moves them, and Web shows the same per-machine counts as
 // Mobile at every (storeEpoch, counterSeq): both replay COUNTER_SCENARIO (apps/mobile useFleetMachines.test.ts).
-import { applyFleetSummaryFrame, createFleetSummaryState, type MachineThreadCounts } from "@goat2/client";
+import { applyFleetSummaryFrame, createFleetSummaryState, type MachineThreadCounts, type FleetFeed } from "@goat2/client";
 import { COUNTER_SCENARIO, COUNTER_SCENARIO_LOCAL, COUNTER_SCENARIO_PEER } from "@goat2/client/testing/fleetCounters";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
@@ -10,7 +10,6 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { setup, tick } from "../host/client.test-utils.ts";
-import type { FleetFeed } from "../host/client.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";

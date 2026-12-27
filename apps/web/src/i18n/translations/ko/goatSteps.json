@@ -15,6 +15,8 @@
   "goatSteps.ask-for-a-secret.done": "비밀 값 요청함",
   "goatSteps.attach-a-disposable-machine.active": "일회용 기기 연결 중",
   "goatSteps.attach-a-disposable-machine.done": "일회용 기기 연결함",
+  "goatSteps.attach-files-to-the-reply.active": "답장에 파일을 첨부하는 중",
+  "goatSteps.attach-files-to-the-reply.done": "답장에 파일을 첨부함",
   "goatSteps.browse-folders-over-ssh.active": "SSH로 폴더 탐색 중",
   "goatSteps.browse-folders-over-ssh.done": "SSH로 폴더 탐색함",
   "goatSteps.call-a-goat-capability.active": "GOAT 기능 호출 중",

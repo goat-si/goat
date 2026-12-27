@@ -5,7 +5,7 @@ import {
   splitPastedThreadLinks,
 } from "./threadLinkPaste.ts";
 import { trimEndChars } from "./linearText.ts";
-import { seededTextCases } from "./linearTextTestUtils.ts";
+import { seededTextCases } from "./__tests__/seededTextCases.ts";
 
 const ORIGINAL_PROTOCOL = String.raw`(?:goat-thread|t3-thread):\/\/v1\/`;
 const ORIGINAL_LABEL = String.raw`[^[\]\n]*`;

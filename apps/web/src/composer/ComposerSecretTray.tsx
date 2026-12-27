@@ -11,17 +11,19 @@ import { dismissSentSecretNotice, useAddSecretDialogOpen, useSentSecretNotice } 
 // Opens on a command, so the composer's first frame does not carry it.
 const ComposerAddSecretDialog = lazy(() => import("./ComposerAddSecretDialog.tsx").then((module) => ({ default: module.ComposerAddSecretDialog })));
 
+export interface ComposerSecretTrayProps {
+  readonly scopeKey: string;
+  readonly disabled: boolean;
+  readonly onReplacePlaceholder: PlaceholderReplacer;
+  readonly onInsertText: (text: string) => void;
+}
+
 export function ComposerSecretTray({
   scopeKey,
   disabled,
   onReplacePlaceholder,
   onInsertText,
-}: {
-  readonly scopeKey: string;
-  readonly disabled: boolean;
-  readonly onReplacePlaceholder: PlaceholderReplacer;
-  readonly onInsertText: (text: string) => void;
-}) {
+}: ComposerSecretTrayProps) {
   const t = useWebT();
   const notice = useSentSecretNotice(scopeKey);
   const adding = useAddSecretDialogOpen(scopeKey);
