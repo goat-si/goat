@@ -124,7 +124,9 @@ export interface AgentEmulationFields {
   emulation?: TabEmulationState | null;
   /** The emulation must be cleared; retried on every state event until the clear lands. */
   emulationMustClear?: boolean;
-  emulationClearing?: boolean;
+  /** The clear under way and the plan being sent: never both, or the later answer would undo the other's work. */
+  emulationClearing?: Promise<boolean> | undefined;
+  emulationApplying?: Promise<unknown> | undefined;
   /** Puts back the page zoom a viewport emulation set to 1.0. */
   restoreZoom?: (() => void) | undefined;
 }
@@ -151,17 +153,17 @@ export function createAgentEmulationKeeper(deps: {
     setAgentMedia(tab.webContentsId, null);
     tab.emulation = null;
     tab.emulationMustClear = false;
+    tab.emulationClearing = undefined;
+    tab.emulationApplying = undefined;
     tab.restoreZoom = undefined;
   };
-  /** True when nothing is left to clear. */
-  const tryClear = async (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
+  const clearNow = async (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
+    while (tab.emulationApplying) await tab.emulationApplying;
     const previous = tab.emulation;
     if (!previous) {
       tab.emulationMustClear = false;
       return true;
     }
-    if (!tab.emulationMustClear || tab.emulationClearing || tab.closed) return false;
-    tab.emulationClearing = true;
     try {
       const session = await deps.tabs.cdp(runtimeTabId);
       if (session === null || typeof session === "string") return false;
@@ -179,9 +181,21 @@ export function createAgentEmulationKeeper(deps: {
       return true;
     } catch {
       return false;
-    } finally {
-      tab.emulationClearing = false;
     }
+  };
+  /** True when nothing is left to clear. A clear under way is shared. */
+  const tryClear = (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
+    if (!tab.emulation) {
+      tab.emulationMustClear = false;
+      return Promise.resolve(true);
+    }
+    if (tab.emulationClearing) return tab.emulationClearing;
+    if (!tab.emulationMustClear || tab.closed) return Promise.resolve(false);
+    const clearing = clearNow(runtimeTabId, tab).finally(() => {
+      if (tab.emulationClearing === clearing) tab.emulationClearing = undefined;
+    });
+    tab.emulationClearing = clearing;
+    return clearing;
   };
   return {
     drop,
