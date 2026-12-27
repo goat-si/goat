@@ -68,7 +68,7 @@ function useWorkflowStop(client: HostClient | null, threadId: string | null, tas
 }
 
 const PROMPTS_KEPT = 20;
-/** Prompts read from the host, by thread and task: a row that scrolls away and back does not ask again. */
+/** Prompts read from the host, by thread and call: a row that scrolls away and back does not ask again. */
 const readPrompts = new Map<string, string>();
 
 /**
@@ -76,8 +76,11 @@ const readPrompts = new Map<string, string>();
  * the script, so it is read from the host when a person wants to see it.
  */
 function useWorkflowPrompt(client: HostClient | null, threadId: string | null, item: SubagentItem, live: LiveWorkItem | null) {
-  const key = JSON.stringify([threadId, item.subagentId]);
-  const [read, setRead] = useState(() => readPrompts.get(key) ?? null);
+  // An engine may use a task's id again for another script.
+  const key = JSON.stringify([threadId, item.id, item.runId]);
+  const [answered, setAnswered] = useState<{ readonly key: string; readonly prompt: string } | null>(null);
+  const setRead = (prompt: string) => setAnswered({ key, prompt });
+  const read = answered?.key === key ? answered.prompt : (readPrompts.get(key) ?? null);
   const itemId = live?.itemId;
   const onLoad = client && threadId !== null && itemId !== undefined
     ? () => {

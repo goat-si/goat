@@ -7,7 +7,7 @@ import {
   type TurnItem,
   type WorkflowRunSnapshot,
 } from "@goat2/contracts-rs";
-import { awaitsStoredEnd, ENDED, loggedNativeSubagents, millis, type SubagentItem, type ThreadWorkInput } from "@goat2/client/ending-work";
+import { ENDED, isItemOfWork, loggedNativeSubagents, millis, type SubagentItem, type ThreadWorkInput } from "@goat2/client/ending-work";
 
 export type { ThreadWorkInput } from "@goat2/client/ending-work";
 
@@ -22,7 +22,7 @@ export const liveWorkDriver = (work: Pick<LiveWorkItem, "driver">): string =>
 /** The stored end is newer than what the live list says: the list only has not caught up yet. */
 function endedInLog(work: LiveWorkItem, logged: ReadonlyMap<string, SubagentItem>): boolean {
   const item = logged.get(work.taskId);
-  return item !== undefined && ENDED.has(item.status) && millis(item.updatedAt) >= millis(work.updatedAt);
+  return item !== undefined && isItemOfWork(work, item) && ENDED.has(item.status) && millis(item.updatedAt) >= millis(work.updatedAt);
 }
 
 export interface CurrentWork {
@@ -38,7 +38,7 @@ export function currentWork(view: ThreadWorkInput): ReadonlyArray<CurrentWork> {
   if (live.length === 0 && left.length === 0) return [];
   const logged = loggedNativeSubagents(view.lines);
   return [
-    ...left.filter((work) => awaitsStoredEnd(work, logged, view.lines)).map((work) => ({ work, ending: true })),
+    ...left.map((work) => ({ work, ending: true })),
     ...live.filter((work) => !endedInLog(work, logged)).map((work) => ({ work, ending: false })),
   ];
 }
@@ -49,11 +49,8 @@ function withoutWorkflowAgents(current: ReadonlyArray<CurrentWork>): ReadonlyArr
   return workflows.size === 0 ? current : current.filter(({ work }) => work.parentTaskId === undefined || !workflows.has(work.parentTaskId));
 }
 
-/** The stored item of the same piece of work. An engine may use an agent's id again for a later call. */
-function sameWork(work: LiveWorkItem, item: SubagentItem | undefined): SubagentItem | undefined {
-  if (item === undefined) return undefined;
-  return (work.itemId === undefined ? item.runId === (work.runId ?? null) : item.id === work.itemId) ? item : undefined;
-}
+const sameWork = (work: LiveWorkItem, item: SubagentItem | undefined): SubagentItem | undefined =>
+  item !== undefined && (work.itemId === undefined ? isItemOfWork(work, item) : item.id === work.itemId) ? item : undefined;
 
 function liveItem(threadId: string, work: LiveWorkItem, base: SubagentItem | undefined, ordinal: number): SubagentItem {
   const title = work.workflow?.workflowName ?? work.title ?? base?.title ?? null;

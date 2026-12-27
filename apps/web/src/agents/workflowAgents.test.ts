@@ -74,6 +74,14 @@ describe('live work in the agents list', () => {
     expect(projection.entries.some(entry => entry.canStop)).toBe(false)
   })
 
+  it("shows a later call under the same id without the earlier call's task and times", () => {
+    const first = line(3, at(4), { type: 'item.completed', runId: 'r1', engineLocator: null, item: item('p', 'r1', 'call-1', at(4), {
+      type: 'subagent', subagentId: 'sub', origin: 'provider_native', driver: 'claudeAgent', providerInstanceId: 'claudeAgent', childThreadId: null, prompt: 'Read the old tests', result: 'Old answer', model: 'old-model' }) })
+    const again = (extra: Partial<LiveWorkItem>) => project({ lines: [first], liveWork: { revision: 1, total: 1, items: [work('sub', { startedAt: at(30), updatedAt: at(40), ...extra })] } }).entries[0]
+    expect(again({ itemId: 'call-2', runId: 'r2' })).toMatchObject({ itemId: 'call-2', lifecycle: 'running', task: null, model: null, summary: null, createdAt: Date.parse(at(30)) })
+    expect(again({ itemId: 'call-1' })).toMatchObject({ itemId: 'call-1', lifecycle: 'running', task: 'Read the old tests', model: 'old-model' })
+  })
+
   it('keeps an agent selected when the snapshot starts to list it', () => {
     const before = project({ liveWork }).entries.find(entry => entry.title === 'not in the cut list')!
     const listed = { ...workflow, agents: [...workflow.agents, { index: 9, label: 'e', state: 'running', agentId: 'a-9', phaseIndex: 0 }] }

@@ -1,7 +1,7 @@
 import type { LiveWorkItem, LogLine, ThreadLiveWork, TurnItem } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 
-import { endingWorkAfter } from "@goat2/client/ending-work";
+import { endingWorkAfter, endingWorkWithLine } from "@goat2/client/ending-work";
 import { currentWork, liveWorkTasks, runningWithLiveWork, threadWorkflows } from "./liveWork.ts";
 
 const at = (second: number) => `2026-12-27T10:00:${String(second).padStart(2, "0")}Z`;
@@ -78,14 +78,30 @@ describe("work whose stored item is still to come", () => {
     expect(Object.keys(runningWithLiveWork({ threadId: "t", running: {}, ...view }))).toEqual(["call-1"]);
     // The engine may date its item before the last live update.
     const stored = ended(row("call-1", "wf", { status: "completed", updatedAt: at(4), workflow }));
-    expect(currentWork({ ...view, lines: [...view.lines, stored] })).toEqual([]);
-    expect(endingWorkAfter({ ...view, lines: [...view.lines, stored] }, live())).toBeNull();
+    expect(endingWorkWithLine(endingWork, stored)).toBeNull();
+    expect(gone([stored])).toBeNull();
   });
 
-  it("does not wait for an end nobody stores: no item of its own, or a turn that was cut short", () => {
+  it("does not wait for an end nobody stores: no item of its own, or a turn cut short before the work reported anything", () => {
+    const silent = work("wf", { itemId: "call-1", runId: "r1", workflow, updatedAt: at(0) });
     expect(gone([], work("wf", { runId: "r1" }))).toBeNull();
-    expect(gone([finished("interrupted")])).toBeNull();
-    expect(currentWork({ endingWork: [wf], lines: [finished("failed")] })).toEqual([]);
+    expect(gone([finished("interrupted")], silent)).toBeNull();
+    expect(gone([], silent)).toEqual([silent]);
+    expect(endingWorkWithLine([silent], finished("failed"))).toBeNull();
+    expect(endingWorkWithLine([silent], finished("completed"))).toEqual([silent]);
+  });
+
+  it("waits for work that had reported and went on after its turn was cut short", () => {
+    expect(gone([finished("interrupted")])).toEqual([wf]);
+    expect(endingWorkWithLine([wf], finished("interrupted"))).toEqual([wf]);
+  });
+
+  it("is not ended by the item of an earlier call with the same id", () => {
+    const again = work("agent", { itemId: "call-2", runId: "r2" });
+    const late = ended(row("call-1", "agent", { status: "completed", updatedAt: at(9) }));
+    expect(endingWorkWithLine([again], late)).toEqual([again]);
+    expect(currentWork({ liveWork: live(again), lines: [late] })).toEqual([{ work: again, ending: false }]);
+    expect(endingWorkWithLine([again], ended(row("call-2", "agent", { runId: "r2", status: "completed", updatedAt: at(9) })))).toBeNull();
   });
 
   it("is live again when the host lists it again", () => {

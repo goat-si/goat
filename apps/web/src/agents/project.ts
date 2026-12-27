@@ -1,4 +1,5 @@
 import { isNewerSubagentRecord } from '@goat2/client'
+import { isItemOfWork } from '@goat2/client/ending-work'
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import { type HostState } from '../host/store.ts'
 import { deriveThreadCached } from '../host/HostProvider.tsx'
@@ -187,10 +188,12 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   for (const { work, ending: ended } of epoch && workflowAgents ? workflowAgents.current : []) {
     if (workflowAgents?.memberIds.has(work.taskId)) continue
     const driver = liveWorkDriver(work), nativeKey = keyOf(driver, work.taskId), at = time(work.updatedAt) ?? 0
-    const old = candidates.get(nativeKey)
+    const known = candidates.get(nativeKey)
+    // An engine may use an agent's id again: what the earlier call was asked and did is not this call's.
+    const old = known && isItemOfWork(work, { id: known.itemId, runId: known.runId }) ? known : undefined
     if (old && terminal(old.status) && old.lastAt >= at) continue
     if (ended) ending.add(work.taskId)
-    candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: old?.firstItemId || old?.itemId, ordinal: old?.ordinal ?? null,
+    candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: known?.firstItemId || known?.itemId, ordinal: old?.ordinal ?? null,
       runId: work.runId ?? old?.runId ?? null, driver, subagentId: work.taskId, childThreadId: old?.childThreadId ?? null, status: work.status,
       title: work.workflow?.workflowName ?? work.title ?? old?.title ?? null, task: old?.task ?? null,
       provider: old?.provider ?? state.cards[parentThreadId]?.engine.providerInstanceId ?? null, model: old?.model ?? null, summary: work.progress ?? work.lastToolSummary ?? old?.summary ?? null,

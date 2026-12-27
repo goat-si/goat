@@ -23,7 +23,14 @@ Baseline `b647ab1ddfa6c9874a49f7ed94cda13d7e3e19c9`, 2026-12-27. Read from code:
   its finished item will stand, so it does not jump when the work ends. A stored end that is newer than the live row wins.
 - An engine reports the end of its work before it writes the item, up to 45 s before (`REPORT_GRACE`,
   `crates/goat2-engine-claude/src/engine/workflows.rs:19`). The store keeps work that left the live list as
-  `ThreadView.endingWork` (`packages/goat2-client/src/endingWork.ts`) until its item is stored, so a card never vanishes in between. It shows "Finishing" and no Stop.
+  `ThreadView.endingWork` (`packages/goat2-client/src/endingWork.ts`) until its item is stored, so a card never vanishes
+  in between. It shows "Finishing" and no Stop. The stored item removes it from the store, so it cannot come back when that
+  line leaves the window of held lines.
+- A turn that is cut short takes only the work with it that had reported nothing (`end_turn`,
+  `crates/goat2-engine-api/src/native_work/state.rs`). Such a row still has `updatedAt` equal to `startedAt`. Other work
+  goes on and waits for its stored end like any other.
+- An engine may use an agent's id again. A stored item, a task text or a script is of a live row only when the item or the
+  run is the same.
 - A workflow's agents have no rows of their own in the timeline. The card shows them. In the agents list each has a key
   made of the workflow and its start position, so an open drawer stays on an agent that gets an id or is started again.
 - A running agent's time counts from the start in its live row. The snapshot says only how long it had run by then, and the
@@ -46,10 +53,14 @@ Baseline `b647ab1ddfa6c9874a49f7ed94cda13d7e3e19c9`, 2026-12-27. Read from code:
 ## Verification Proofs
 The pull request lists commands and results for its head commit.
 
-The first independent review (gpt-6.1-terra, xhigh) of `ac5243dc61` found one P1, the vanishing card above, and six P2. All
-are fixed on this branch: rows of a reused agent id, agents of a plain subagent, a selected agent that lost its place, a
-Resume that said Sent when the words only reached the composer, a script without a path, and full compares of the sidebar's
-cards while work runs.
+Independent reviews (gpt-6.1-terra, xhigh, read-only), all findings fixed on this branch:
+
+- Round 1, `ac5243dc61`: one P1, the vanishing card above, and six P2. Rows of a reused agent id, agents of a plain
+  subagent, a selected agent that lost its place, a Resume that said Sent when the words only reached the composer, a
+  script without a path, and full compares of the sidebar's cards while work runs.
+- Round 2, `4bcf3bdb26`: two P1, ended work that came back after its line left the window, and work that vanished when its
+  turn had been cut short. Three P2, all about a reused agent id: a late end of the earlier call, its task text, its script.
+  Each of these fixes has a test that fails without it, but for the script, which has none.
 
 ## Open Gaps
 - The host refuses `get_turn_item` for a workflow's agent until the fallback in `turn_item.rs` lands (separate Rust lane).

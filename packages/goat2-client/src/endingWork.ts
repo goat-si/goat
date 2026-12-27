@@ -27,17 +27,23 @@ export function loggedNativeSubagents(lines: ReadonlyArray<LogLine>): ReadonlyMa
 /** Tasks one thread keeps between the end of their live row and their stored item. */
 const ENDING_WORK_MAX = 64;
 
+/** Whether a stored item is of this very call. An engine may use an agent's id again for a later one. */
+export function isItemOfWork(work: Pick<LiveWorkItem, "itemId" | "runId">, item: { readonly id: string; readonly runId: string | null }): boolean {
+  if (work.itemId === undefined && work.runId === undefined) return true;
+  return item.id === work.itemId || (work.runId !== undefined && item.runId === work.runId);
+}
+
 /**
- * Work that left the live list and whose stored item is still to come. An engine reports an end first and may write the
- * item seconds later, and the work must not vanish in between. Only work with an item of its own waits, since the host
- * stores an end for that one in any case, but for a turn that was cut short, which drops its work.
+ * Whether `line` says that nothing more comes for work that left the live list. That is its stored item. It is also the
+ * end of a turn that was cut short, for work that had reported nothing by then: the host drops it with the turn. Other
+ * work goes on after such a turn, and the host stores an end for it.
  */
-export function awaitsStoredEnd(work: LiveWorkItem, logged: ReadonlyMap<string, SubagentItem>, lines: ReadonlyArray<LogLine>): boolean {
-  if (work.itemId === undefined) return false;
-  const item = logged.get(work.taskId);
-  if (item && ENDED.has(item.status) && millis(item.updatedAt) >= millis(work.startedAt)) return false;
-  const end = lines.findLast((line) => line.type === "run.finished" && line.runId === work.runId);
-  return end?.type !== "run.finished" || end.outcome === "completed";
+function settles(work: LiveWorkItem, line: LogLine): boolean {
+  if (line.type === "run.finished") return line.runId === work.runId && line.outcome !== "completed" && work.updatedAt === work.startedAt;
+  if (line.type !== "item.completed" || !isKnownTurnItem(line.item) || line.item.type !== "subagent") return false;
+  const item = line.item;
+  return item.origin === "provider_native" && item.subagentId === work.taskId && ENDED.has(item.status) && isItemOfWork(work, item) &&
+    millis(item.updatedAt) >= millis(work.startedAt);
 }
 
 export interface ThreadWorkInput {
@@ -47,11 +53,24 @@ export interface ThreadWorkInput {
   readonly lines: ReadonlyArray<LogLine>;
 }
 
-/** What waits for its stored end once `next` replaced the live list. Null when nothing does. */
+const some = (waiting: ReadonlyArray<LiveWorkItem>): ReadonlyArray<LiveWorkItem> | null => (waiting.length === 0 ? null : waiting);
+
+/**
+ * What waits for its stored end once `next` replaced the live list. Null when nothing does. An engine reports an end first
+ * and may write the item seconds later, and the work must not vanish in between. Work without an item of its own does not
+ * wait, since the host may store nothing for it.
+ */
 export function endingWorkAfter(view: ThreadWorkInput, next: ThreadLiveWork): ReadonlyArray<LiveWorkItem> | null {
   const listed = new Set(next.items.map((work) => work.taskId));
-  const left = new Map([...(view.endingWork ?? []), ...(view.liveWork?.items ?? [])].map((work) => [work.taskId, work]));
-  const logged = loggedNativeSubagents(view.lines);
-  const waiting = [...left.values()].filter((work) => !listed.has(work.taskId) && awaitsStoredEnd(work, logged, view.lines));
-  return waiting.length === 0 ? null : waiting.slice(-ENDING_WORK_MAX);
+  const left = (view.liveWork?.items ?? []).filter((work) => !listed.has(work.taskId) && work.itemId !== undefined && !view.lines.some((line) => settles(work, line)));
+  const gone = new Set(left.map((work) => work.taskId));
+  const waiting = (view.endingWork ?? []).filter((work) => !listed.has(work.taskId) && !gone.has(work.taskId));
+  return some([...waiting, ...left].slice(-ENDING_WORK_MAX));
+}
+
+/** What still waits after `line`. It goes for good here, since the line itself may leave the window later. */
+export function endingWorkWithLine(endingWork: ReadonlyArray<LiveWorkItem> | null | undefined, line: LogLine): ReadonlyArray<LiveWorkItem> | null | undefined {
+  if (!endingWork || (line.type !== "item.completed" && line.type !== "run.finished")) return endingWork;
+  const waiting = endingWork.filter((work) => !settles(work, line));
+  return waiting.length === endingWork.length ? endingWork : some(waiting);
 }

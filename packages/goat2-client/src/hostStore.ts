@@ -7,7 +7,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
   LiveWorkItem, PromptSuggestion, ThreadLiveWork,
 } from "@goat2/contracts-rs";
-import { endingWorkAfter } from "./endingWork.ts";
+import { endingWorkAfter, endingWorkWithLine } from "./endingWork.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, visibleBotCard, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
 import {
@@ -537,6 +537,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         const appended = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
         const reading = v.loadedOlder || v.pageReqId !== null || v.backfillReqId != null;
         const next: ThreadView = { ...v, ...(reading ? { lines: appended } : windowedLines(v, appended)) };
+        if (next.endingWork) next.endingWork = endingWorkWithLine(next.endingWork, line) ?? null;
         if (line.type === "checkpoint") {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) { next.hasOlder = line.seq > 1; next.childHasOlder = line.seq > 1; }
@@ -622,8 +623,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       let streamKinds = t.streamKinds;
       let streamKindsOwned = false;
       let toolState = state;
+      let endingWork = t.endingWork;
 
       for (const line of frame.lines) {
+        endingWork = endingWorkWithLine(endingWork, line);
         const linesLenBefore = lines.length;
         const lateFinish = line.type === "run.finished" && newestRunStartedOf(lines, line.runId) !== line.runId;
         const last = lines[lines.length - 1];
@@ -730,6 +733,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         ...(nativeAgentsFrom !== undefined || t.nativeAgentsFrom !== undefined ? { nativeAgentsFrom } : {}),
         ...(lastSettledTurnId !== undefined ? { lastSettledTurnId } : {}),
         ...(botResultSeed !== undefined ? { botResultSeed } : {}),
+        ...(endingWork !== undefined ? { endingWork } : {}),
         running,
         streaming,
         streamKinds,
