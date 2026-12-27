@@ -1446,8 +1446,13 @@ async fn a_selector_does_not_reach_into_a_frame_an_observation_withholds() {
         ("login.localhost", Some("field_mismatch")),
     ] {
         let tab = open(&port, &format!("http://{host}:{}/", servers[0].port)).await;
-        let framed = json!({"op": "wait_for_function", "expression": "document.querySelector('iframe').contentDocument.querySelector('[id=\"inside\"]') !== null", "timeoutMs": 5000});
-        ok_parts(run_op(&port, &tab, framed).await);
+        // Asked with evaluate: Chrome may count reading a frame's document as a side effect, which wait_for_function refuses.
+        let framed = json!({"op": "evaluate", "expression": "document.querySelector('iframe')?.contentDocument?.getElementById('inside') ? 'frame-loaded' : ''"});
+        let loaded = eventually(|| async {
+            let (_, value) = ok_parts(run_op(&port, &tab, framed.clone()).await);
+            value.is_some_and(|value| value.to_string().contains("frame-loaded"))
+        });
+        assert!(loaded.await, "{host}: the frame did not load");
         let clicked = run_op(&port, &tab, click_on("#inside")).await;
         match wanted {
             None => drop(ok_parts(clicked)),
