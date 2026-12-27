@@ -707,9 +707,13 @@ impl SshConnector {
                         stage = ?prepared.stage,
                         "the host is healthy and joined although an ssh command of its setup timed out"
                     );
-                    prepared.status = SshHostPrepareStatus::Ready;
-                    prepared.stage = SshHostPrepareStage::Complete;
-                    prepared.error = None;
+                    // Health and the join prove an install or a join that timed out. They say nothing about the
+                    // provider CLIs, so a diagnosis that timed out stays in the result as it ended.
+                    if prepared.stage == SshHostPrepareStage::Install {
+                        prepared.status = SshHostPrepareStatus::Ready;
+                        prepared.stage = SshHostPrepareStage::Complete;
+                        prepared.error = None;
+                    }
                 }
                 return SshConnectResult {
                     machine: Some(machine),

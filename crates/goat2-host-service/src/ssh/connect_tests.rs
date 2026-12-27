@@ -1223,6 +1223,38 @@ async fn an_install_timeout_is_checked_against_the_fleet_before_it_is_reported()
     }
 }
 
+/// The provider diagnosis runs last, on a host that is installed, healthy and joined: a CLI that hangs there does not
+/// undo the join. The machine is connected, and the result still says that its CLIs were not checked.
+#[tokio::test(start_paused = true)]
+async fn a_provider_diagnosis_timeout_connects_the_joined_host_and_stays_visible() {
+    let timeout = SshTransportError::TimedOut("ssh command on 'devbox' timed out after 30s".into())
+        .to_string();
+    for joins_fleet in [true, false] {
+        let (_home, ssh, connector, join) = setup();
+        *ssh.key_state.lock().unwrap() = "trusted";
+        let join = FakeJoin {
+            healthy_anyway: true,
+            joins_fleet,
+            fail_prepare: StdMutex::new(Some((
+                SshHostPrepareStage::ProviderDiagnosis,
+                timeout.clone(),
+            ))),
+            ..join
+        };
+        let r = connector.connect(&join, "devbox", None, None, None).await;
+        let outcome = if joins_fleet {
+            SshConnectOutcome::Connected
+        } else {
+            SshConnectOutcome::Failed
+        };
+        assert_eq!(r.outcome, outcome, "{r:?}");
+        let prepare = r.prepare.unwrap();
+        assert_eq!(prepare.status, SshHostPrepareStatus::Failed);
+        assert_eq!(prepare.stage, SshHostPrepareStage::ProviderDiagnosis);
+        assert_eq!(prepare.error.as_deref(), Some(timeout.as_str()));
+    }
+}
+
 /// The check never turns a real failure into success: a host that never joins, one that is not healthy, and an
 /// installer that failed by itself keep their own error.
 #[tokio::test(start_paused = true)]

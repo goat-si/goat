@@ -186,6 +186,11 @@ pub struct SshExecOutput {
     pub stderr: String,
 }
 
+/// What the host-key probe and the sign-in check run on the host: nothing, successfully. sh, cmd.exe and PowerShell (the
+/// default shells of OpenSSH hosts) all know `exit 0`. `true` is no command in cmd.exe or PowerShell, so a Windows host
+/// that accepted the key answered 1 and read as unreachable (goat2-releases#3).
+pub(super) const NOOP_COMMAND: &str = "exit 0";
+
 /// How every [SshTransportError::TimedOut] starts, and so the error of a run that one ended ([ended_in_timeout]).
 const SSH_TIMED_OUT: &str = "SSH operation timed out: ";
 
