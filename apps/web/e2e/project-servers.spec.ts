@@ -50,7 +50,7 @@ for (const scheme of ["light", "dark"] as const) {
       const card = page.locator('[data-project-servers="api-server"]');
       await expect(card.locator("[data-project-server]")).toHaveCount(5);
       // The row leads to the servers, not to the top of the page.
-      await expect(card.getByRole("heading", { name: "Local servers" })).toBeInViewport();
+      await expect.poll(async () => (await card.boundingBox())?.y ?? Infinity).toBeLessThan(120);
       // Nothing leaves the card at any width.
       expect(await card.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
       await shoot(page, name("2-servers"));

@@ -42,6 +42,9 @@ Baseline `df8e14e075c` on 2026-12-27. Read in the code:
   host. A temporary web session, which the host refuses with `permission_denied`, shows no card.
 - An action's answer is shown at once. When two actions overlap, their answers may arrive in another order than the host
   acted in, so the list is read again instead.
+- The navigation helper (`apps/web/src/npm-shims/tanstack-react-router.tsx`) waited about 1 s for the target of a hash. A
+  first visit to Settings took 1.2 s to load here, so the row in thread details ended at the top of the page. It now waits
+  up to about 5 s, for every hash link. The Playwright test measures where the page ends up, and failed before.
 
 ## Active Branches/SHAs
 
@@ -63,7 +66,9 @@ On Linux, on the tip of this branch:
 - Independent review (`gpt-6.1-terra`, xhigh), one round: no P0 or P1, five P2. Four are fixed with a test that failed
   before. The fifth, a sheet that stays open while the window changes to another host, cannot happen: `HostProvider`
   mounts everything again for another client.
-- NOT RUN: a real host with a real server, the packaged desktop app, macOS and Windows.
+- Fail on the base commit as well: `src/developerSettings.test.tsx` (4 tests, on Node 22) and `e2e/settings-projects.spec.ts` (5 tests, it
+  reads the demo hook before the page has set it).
+- NOT RUN: the whole web unit and browser suites, a real host with a real server, the packaged desktop app, macOS and Windows.
 
 ## Open Gaps
 
