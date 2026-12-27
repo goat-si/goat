@@ -828,12 +828,6 @@ impl Drop for PooledStdioLease {
     }
 }
 
-/// Process-wide shared [`SharedMcpStdioPool`] instance.
-pub fn global_stdio_pool() -> &'static SharedMcpStdioPool {
-    static GLOBAL: OnceLock<SharedMcpStdioPool> = OnceLock::new();
-    GLOBAL.get_or_init(SharedMcpStdioPool::with_default_config)
-}
-
 fn spawn_idle_reaper(
     pool: SharedMcpStdioPool,
     slot: Arc<PooledServerSlot>,

@@ -172,11 +172,6 @@ impl MediaGenService {
         self.circuit_breaker.snapshot(provider)
     }
 
-    /// Inspect all tracked BYOK provider circuits.
-    pub fn circuit_snapshots(&self) -> Vec<ByokCircuitSnapshot> {
-        self.circuit_breaker.snapshots()
-    }
-
     /// Immediately reset a BYOK provider's circuit breaker to clean `Closed`.
     pub fn reset_provider_circuit(&self, provider: &str) {
         self.circuit_breaker.reset(provider);

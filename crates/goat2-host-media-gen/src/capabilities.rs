@@ -61,12 +61,6 @@ pub struct OutputSizeSpec {
     pub height: u32,
 }
 
-impl OutputSizeSpec {
-    /// `WIDTHxHEIGHT` as the OpenAI Images API `size` parameter spells it.
-    pub fn pixel_string(&self) -> String {
-        format!("{}x{}", self.width, self.height)
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKindSpec {

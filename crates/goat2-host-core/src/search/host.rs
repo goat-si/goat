@@ -30,16 +30,4 @@ impl crate::core::Host {
         let peers = index.peer_search_client();
         Some(super::federated::search_with_peers(index, peers, req).await)
     }
-
-    /// Rebuild the index from the thread folders (maintenance, on demand); None when search is
-    /// off.
-    pub async fn rebuild_search(&self) -> Option<SearchResult<Progress>> {
-        let index = self.search_index()?.clone();
-        let store = self.store().clone();
-        Some(
-            tokio::task::spawn_blocking(move || index.rebuild(&*store))
-                .await
-                .unwrap_or_else(|e| Err(SearchError::Store(e.to_string()))),
-        )
-    }
 }

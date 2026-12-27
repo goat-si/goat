@@ -704,14 +704,6 @@ pub fn diagnose_local_host() -> DeviceHostDiagnostics {
     }
 }
 
-/// Environment overrides for child commands targeting local device tools.
-pub fn device_host_env_overrides() -> HashMap<String, String> {
-    device_host_env_overrides_os()
-        .into_iter()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

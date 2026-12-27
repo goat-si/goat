@@ -6,8 +6,6 @@
 use std::io::{self, Read};
 
 pub const BLAKE3_MAX_THREADS: usize = 4;
-/// Default cap for bounded hashing of untrusted or large inputs (64 MiB).
-pub const BLAKE3_MAX_HASH_BYTES: u64 = 64 * 1024 * 1024;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +24,6 @@ impl std::fmt::Display for HashCapError {
     }
 }
 
-impl std::error::Error for HashCapError {}
 
 #[derive(Debug)]
 pub enum HashReaderError {
@@ -43,7 +40,6 @@ impl std::fmt::Display for HashReaderError {
     }
 }
 
-impl std::error::Error for HashReaderError {}
 
 pub fn hash_workers() -> usize {
     let n = std::thread::available_parallelism()
