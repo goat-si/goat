@@ -1,0 +1,515 @@
+//! Bidirectional `/bayside/sessions/:id` WebSocket streaming and non-blocking suspension handling.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::cli::tool_kind_for_name;
+use crate::errors::{AsideError, sanitize_error_text};
+use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
+
+impl RemoteControlClient {
+    /// Stream one turn over `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
+    /// and non-blocking interactive suspension handling so `session/cancel` is observed immediately.
+    pub async fn run_streaming_turn(
+        &self,
+        req: RemoteTurnRequest<'_>,
+    ) -> Result<(String, String), AsideError> {
+        let RemoteTurnRequest {
+            host_id,
+            acp_session_id,
+            aside_session_id,
+            prompt,
+            mut cancel_rx,
+            updates_tx,
+            suspensions_tx,
+        } = req;
+        let ws_url = self.bayside_ws_url(host_id, aside_session_id)?;
+        let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url)
+            .await
+            .map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+        let (mut sink, mut stream) = ws_stream.split();
+
+        let send_json = |val: Value| Message::Text(val.to_string().into());
+        sink.send(send_json(json!({ "op": "open" })))
+            .await
+            .map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+
+        let submit_id = uuid::Uuid::new_v4().to_string();
+        let ts = crate::state::now_epoch_ms();
+        sink.send(send_json(json!({
+            "op": "submit",
+            "requestId": submit_id,
+            "mode": "prompt",
+            "message": {
+                "role": "user",
+                "content": [{ "type": "text", "text": prompt }],
+                "timestamp": ts
+            }
+        })))
+        .await
+        .map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+
+        let mut assistant_text = String::new();
+        let mut tool_calls: HashMap<String, (String, String)> = HashMap::new();
+        let active_suspension_key = Arc::new(tokio::sync::Mutex::new(None::<String>));
+        let mut suspension_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+
+        loop {
+            tokio::select! {
+                _ = wait_cancel(&mut cancel_rx) => {
+                    for task in suspension_tasks.drain(..) {
+                        task.abort();
+                    }
+                    let _ = sink.send(send_json(json!({
+                        "op": "stop",
+                        "requestId": uuid::Uuid::new_v4().to_string()
+                    }))).await;
+                    self.interrupt_session(host_id, aside_session_id).await?;
+                    return Ok((assistant_text, "cancelled".to_owned()));
+                }
+                next_msg = stream.next() => {
+                    let Some(frame_res) = next_msg else {
+                        for task in suspension_tasks.drain(..) {
+                            task.abort();
+                        }
+                        return Err(AsideError::offline(
+                            "Aside Remote Control stream closed before turn completed",
+                        ));
+                    };
+                    let msg = frame_res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?;
+                    let Message::Text(raw_text) = msg else {
+                        if matches!(msg, Message::Close(_)) {
+                            for task in suspension_tasks.drain(..) {
+                                task.abort();
+                            }
+                            return Err(AsideError::offline(
+                                "Aside Remote Control socket closed before turn completed",
+                            ));
+                        }
+                        continue;
+                    };
+                    let Ok(frame) = serde_json::from_str::<Value>(&raw_text) else {
+                        continue;
+                    };
+                    let frame_type = frame.get("t").and_then(Value::as_str).unwrap_or_default();
+                    match frame_type {
+                        "ack" => {
+                            if frame.get("requestId").and_then(Value::as_str) == Some(submit_id.as_str())
+                                && let Some(err) = frame.get("error").and_then(Value::as_str)
+                            {
+                                return Err(AsideError::classify(err));
+                            }
+                        }
+                        "draft" => {
+                            handle_draft_frame(&frame, &mut assistant_text, &mut tool_calls, &updates_tx);
+                        }
+                        "event" => {
+                            if let Some(ev) = frame.get("event") {
+                                let kind = ev.get("kind").and_then(Value::as_str).unwrap_or_default();
+                                match kind {
+                                    "message" => {
+                                        handle_committed_message(ev, &mut assistant_text, &updates_tx);
+                                    }
+                                    "park" => {
+                                        suspension_tasks.push(self.spawn_suspension_handler(
+                                            host_id.to_owned(),
+                                            acp_session_id.to_owned(),
+                                            aside_session_id.to_owned(),
+                                            Arc::clone(&active_suspension_key),
+                                            suspensions_tx.clone(),
+                                            cancel_rx.clone(),
+                                        ));
+                                    }
+                                    "wake" => {
+                                        *active_suspension_key.lock().await = None;
+                                    }
+                                    "turnEnd" => {
+                                        for task in suspension_tasks.drain(..) {
+                                            task.abort();
+                                        }
+                                        let status = ev.get("status").and_then(Value::as_str).unwrap_or("completed");
+                                        if status == "failed" {
+                                            let reason = ev
+                                                .get("reason")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("Aside turn failed");
+                                            return Err(AsideError::classify(reason));
+                                        }
+                                        let stop_reason = if status == "stopped" {
+                                            "cancelled"
+                                        } else {
+                                            "end_turn"
+                                        };
+                                        return Ok((assistant_text, stop_reason.to_owned()));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        "session"
+                            if frame.pointer("/session/status").and_then(Value::as_str)
+                                == Some("suspended") =>
+                        {
+                            suspension_tasks.push(self.spawn_suspension_handler(
+                                host_id.to_owned(),
+                                acp_session_id.to_owned(),
+                                aside_session_id.to_owned(),
+                                Arc::clone(&active_suspension_key),
+                                suspensions_tx.clone(),
+                                cancel_rx.clone(),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn spawn_suspension_handler(
+        &self,
+        host_id: String,
+        acp_session_id: String,
+        aside_session_id: String,
+        active_key: Arc<tokio::sync::Mutex<Option<String>>>,
+        suspensions_tx: mpsc::UnboundedSender<SuspensionRequest>,
+        cancel_rx: watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
+        let client = self.clone();
+        tokio::spawn(async move {
+            client
+                .handle_suspension_event(
+                    &host_id,
+                    &acp_session_id,
+                    &aside_session_id,
+                    &active_key,
+                    &suspensions_tx,
+                    cancel_rx,
+                )
+                .await;
+        })
+    }
+
+    async fn handle_suspension_event(
+        &self,
+        host_id: &str,
+        acp_session_id: &str,
+        aside_session_id: &str,
+        active_key: &Arc<tokio::sync::Mutex<Option<String>>>,
+        suspensions_tx: &mpsc::UnboundedSender<SuspensionRequest>,
+        mut cancel_rx: watch::Receiver<bool>,
+    ) {
+        let Ok(session) = self.get_session(host_id, aside_session_id).await else {
+            return;
+        };
+        let Some(susp) = session.get("suspension").filter(|v| v.is_object()) else {
+            return;
+        };
+        let tool_call_id = susp
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .unwrap_or("suspension")
+            .to_owned();
+        let suspension_id = susp
+            .get("suspensionId")
+            .or_else(|| susp.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let request_id = susp
+            .get("requestId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let dedup_key = format!(
+            "{}:{}",
+            tool_call_id,
+            suspension_id.as_deref().unwrap_or("")
+        );
+        {
+            let mut guard = active_key.lock().await;
+            if guard.as_deref() == Some(dedup_key.as_str()) {
+                return;
+            }
+            *guard = Some(dedup_key);
+        }
+
+        let kind = susp
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("approval");
+        match kind {
+            "ask-user-question" => {
+                let questions = susp
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let message = susp
+                    .get("message")
+                    .or_else(|| susp.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Aside needs your input")
+                    .to_owned();
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if suspensions_tx
+                    .send(SuspensionRequest::Question {
+                        session_id: acp_session_id.to_owned(),
+                        message,
+                        questions,
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                let answer = tokio::select! {
+                    _ = wait_cancel(&mut cancel_rx) => None,
+                    res = reply_rx => res.ok().flatten(),
+                };
+                if let Some(answers) = answer {
+                    let _ = self
+                        .resolve_suspension(
+                            host_id,
+                            aside_session_id,
+                            &tool_call_id,
+                            suspension_id.as_deref(),
+                            request_id.as_deref(),
+                            json!({ "answers": answers }),
+                        )
+                        .await;
+                } else {
+                    let _ = self
+                        .reject_suspension(
+                            host_id,
+                            aside_session_id,
+                            &tool_call_id,
+                            suspension_id.as_deref(),
+                            request_id.as_deref(),
+                            "User declined or cancelled input prompt",
+                        )
+                        .await;
+                }
+            }
+            "action-confirmation" => {
+                let title = susp
+                    .get("title")
+                    .or_else(|| susp.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Confirm Aside action")
+                    .to_owned();
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if suspensions_tx
+                    .send(SuspensionRequest::Permission {
+                        session_id: acp_session_id.to_owned(),
+                        tool_call_id: tool_call_id.clone(),
+                        title,
+                        raw_input: susp.clone(),
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                let decision = tokio::select! {
+                    _ = wait_cancel(&mut cancel_rx) => None,
+                    res = reply_rx => res.ok().flatten(),
+                };
+                let confirmed = decision
+                    .as_deref()
+                    .is_some_and(|id| id == "allow_once" || id == "allow_always");
+                let _ = self
+                    .resolve_suspension(
+                        host_id,
+                        aside_session_id,
+                        &tool_call_id,
+                        suspension_id.as_deref(),
+                        request_id.as_deref(),
+                        json!({ "verdict": if confirmed { "confirm" } else { "cancel" } }),
+                    )
+                    .await;
+            }
+            _ => {
+                let title = susp
+                    .get("title")
+                    .or_else(|| susp.get("toolName"))
+                    .or_else(|| susp.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Allow Aside tool action")
+                    .to_owned();
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if suspensions_tx
+                    .send(SuspensionRequest::Permission {
+                        session_id: acp_session_id.to_owned(),
+                        tool_call_id: tool_call_id.clone(),
+                        title,
+                        raw_input: susp.clone(),
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                let decision = tokio::select! {
+                    _ = wait_cancel(&mut cancel_rx) => None,
+                    res = reply_rx => res.ok().flatten(),
+                };
+                let (verdict, always) = match decision.as_deref() {
+                    Some("allow_always") => ("allow", true),
+                    Some("allow_once") => ("allow", false),
+                    _ => ("deny", false),
+                };
+                // Keep `account: false` so native suspensions remain permitted over Remote Control.
+                let _ = self
+                    .resolve_suspension(
+                        host_id,
+                        aside_session_id,
+                        &tool_call_id,
+                        suspension_id.as_deref(),
+                        request_id.as_deref(),
+                        json!({ "verdict": verdict, "always": always, "account": false }),
+                    )
+                    .await;
+            }
+        }
+    }
+}
+
+fn handle_draft_frame(
+    frame: &Value,
+    assistant_text: &mut String,
+    tool_calls: &mut HashMap<String, (String, String)>,
+    updates_tx: &mpsc::UnboundedSender<Value>,
+) {
+    let channel = frame
+        .get("channel")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let op = frame.get("op").and_then(Value::as_str).unwrap_or_default();
+    if channel.ends_with(":text") && op == "append" {
+        if let Some(chunk) = frame.get("chunk").and_then(Value::as_str) {
+            assistant_text.push_str(chunk);
+            let _ = updates_tx.send(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": chunk }
+            }));
+        }
+    } else if channel.ends_with(":thinking") && op == "append" {
+        if let Some(chunk) = frame.get("chunk").and_then(Value::as_str) {
+            let _ = updates_tx.send(json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": { "type": "text", "text": chunk }
+            }));
+        }
+    } else if channel.ends_with(":toolCall") && op == "replace" {
+        if let Some(val) = frame.get("value")
+            && let Some(id) = val.get("id").and_then(Value::as_str)
+        {
+            let name = val
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_owned();
+            tool_calls.insert(channel.to_owned(), (id.to_owned(), name.clone()));
+            let _ = updates_tx.send(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "title": name,
+                "kind": tool_kind_for_name(&name),
+                "status": "in_progress"
+            }));
+        }
+    } else if let Some(key) = frame.get("key").and_then(Value::as_str)
+        && let Some(tool_id) = key.strip_prefix("call:")
+        && let Some(val) = frame.get("value")
+    {
+        let text = extract_tool_content_text(val);
+        if !text.is_empty() {
+            let _ = updates_tx.send(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_id,
+                "status": "in_progress",
+                "content": [{
+                    "type": "content",
+                    "content": { "type": "text", "text": text }
+                }]
+            }));
+        }
+    }
+}
+
+fn handle_committed_message(
+    ev: &Value,
+    assistant_text: &mut String,
+    updates_tx: &mpsc::UnboundedSender<Value>,
+) {
+    let Some(msg) = ev.get("message") else {
+        return;
+    };
+    let role = msg.get("role").and_then(Value::as_str).unwrap_or_default();
+    if role == "toolResult" {
+        if let Some(id) = msg.get("toolCallId").and_then(Value::as_str) {
+            let is_err = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
+            let text = extract_tool_content_text(msg);
+            let _ = updates_tx.send(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": id,
+                "status": if is_err { "failed" } else { "completed" },
+                "content": [{
+                    "type": "content",
+                    "content": { "type": "text", "text": text }
+                }]
+            }));
+        }
+    } else if role == "assistant"
+        && assistant_text.is_empty()
+        && let Some(blocks) = msg.get("content").and_then(Value::as_array)
+    {
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(t) = block.get("text").and_then(Value::as_str)
+            {
+                assistant_text.push_str(t);
+                let _ = updates_tx.send(json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": t }
+                }));
+            }
+        }
+    }
+}
+
+fn extract_tool_content_text(value: &Value) -> String {
+    if let Some(s) = value.as_str() {
+        return s.to_owned();
+    }
+    if let Some(arr) = value.get("content").and_then(Value::as_array) {
+        let parts: Vec<&str> = arr
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect();
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    value
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+async fn wait_cancel(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}

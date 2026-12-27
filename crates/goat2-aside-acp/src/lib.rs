@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config;
 pub mod errors;
 pub mod remote;
+mod remote_stream;
 pub mod server;
 pub mod state;
 mod turn;

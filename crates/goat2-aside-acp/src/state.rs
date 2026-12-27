@@ -1,4 +1,4 @@
-//! Per-profile concurrency lock, persistent session registry, and crash-recovery zombie journal.
+//! Per-profile concurrency lock, interprocess-locked session registry, and crash-recovery journal.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -17,8 +17,12 @@ pub struct StoredSessionRecord {
     pub acp_session_id: String,
     pub aside_session_id: Option<String>,
     pub cwd: String,
+    #[serde(default)]
+    pub working_dirs: Vec<String>,
     pub project_id: Option<String>,
     pub transport: String,
+    #[serde(default)]
+    pub remote_host_id: Option<String>,
     pub model: String,
     pub effort: String,
     pub speed: String,
@@ -36,13 +40,6 @@ impl StoredSessionRecord {
             mode: self.mode.clone(),
         }
     }
-
-    pub fn apply_selection(&mut self, sel: &SessionSelection) {
-        self.model = sel.model.clone();
-        self.effort = sel.effort.clone();
-        self.speed = sel.speed.clone();
-        self.mode = sel.mode.clone();
-    }
 }
 
 /// Active-run entry recorded before a turn runs so orphaned sessions after `SIGKILL` can be stopped.
@@ -52,6 +49,8 @@ pub struct ActiveSessionJournalEntry {
     pub acp_session_id: String,
     pub aside_session_id: String,
     pub transport: String,
+    #[serde(default)]
+    pub remote_host_id: Option<String>,
     pub pid: u32,
     pub profile_key: String,
     pub started_at_ms: u64,
@@ -79,6 +78,15 @@ impl StateStore {
         self.root.join("active-sessions.json")
     }
 
+    fn meta_lock_path(&self) -> PathBuf {
+        self.locks_dir().join("__state_meta.lock")
+    }
+
+    fn with_meta_lock<T>(&self, op: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let _lock = ProfileFileLock::acquire(&self.meta_lock_path())?;
+        op()
+    }
+
     /// Acquire an exclusive advisory lock for `profile_key` without blocking the Tokio runtime.
     pub async fn lock_profile(&self, profile_key: &str) -> io::Result<ProfileFileLock> {
         let dir = self.locks_dir();
@@ -89,31 +97,45 @@ impl StateStore {
             .map_err(io::Error::other)?
     }
 
-    /// Load persisted ACP->Aside session mappings.
+    /// Load persisted ACP->Aside session mappings under the metadata lock.
     pub fn load_sessions(&self) -> BTreeMap<String, StoredSessionRecord> {
+        self.with_meta_lock(|| Ok(self.load_sessions_unlocked()))
+            .unwrap_or_default()
+    }
+
+    fn load_sessions_unlocked(&self) -> BTreeMap<String, StoredSessionRecord> {
         let Ok(raw) = std::fs::read_to_string(self.sessions_path()) else {
             return BTreeMap::new();
         };
         serde_json::from_str(&raw).unwrap_or_default()
     }
 
-    /// Save one ACP session record atomically.
+    /// Save one ACP session record atomically under an interprocess metadata lock.
     pub fn upsert_session(&self, record: &StoredSessionRecord) -> io::Result<()> {
-        let mut map = self.load_sessions();
-        map.insert(record.acp_session_id.clone(), record.clone());
-        write_json_atomic(&self.sessions_path(), &map)
+        self.with_meta_lock(|| {
+            let mut map = self.load_sessions_unlocked();
+            map.insert(record.acp_session_id.clone(), record.clone());
+            write_json_atomic_private(&self.sessions_path(), &map)
+        })
     }
 
-    /// Remove one ACP session record atomically.
+    /// Remove one ACP session record atomically under an interprocess metadata lock.
     pub fn remove_session(&self, acp_session_id: &str) -> io::Result<Option<StoredSessionRecord>> {
-        let mut map = self.load_sessions();
-        let removed = map.remove(acp_session_id);
-        write_json_atomic(&self.sessions_path(), &map)?;
-        Ok(removed)
+        self.with_meta_lock(|| {
+            let mut map = self.load_sessions_unlocked();
+            let removed = map.remove(acp_session_id);
+            write_json_atomic_private(&self.sessions_path(), &map)?;
+            Ok(removed)
+        })
     }
 
-    /// Load the active-session crash-recovery journal.
+    /// Load the active-session crash-recovery journal under the metadata lock.
     pub fn load_active_journal(&self) -> Vec<ActiveSessionJournalEntry> {
+        self.with_meta_lock(|| Ok(self.load_active_journal_unlocked()))
+            .unwrap_or_default()
+    }
+
+    fn load_active_journal_unlocked(&self) -> Vec<ActiveSessionJournalEntry> {
         let Ok(raw) = std::fs::read_to_string(self.active_journal_path()) else {
             return Vec::new();
         };
@@ -122,42 +144,37 @@ impl StateStore {
 
     /// Record an active Aside session immediately upon turn launch.
     pub fn record_active_session(&self, entry: ActiveSessionJournalEntry) -> io::Result<()> {
-        let mut entries = self.load_active_journal();
-        entries.retain(|e| e.aside_session_id != entry.aside_session_id);
-        entries.push(entry);
-        write_json_atomic(&self.active_journal_path(), &entries)
+        self.with_meta_lock(|| {
+            let mut entries = self.load_active_journal_unlocked();
+            entries.retain(|e| e.aside_session_id != entry.aside_session_id);
+            entries.push(entry);
+            write_json_atomic_private(&self.active_journal_path(), &entries)
+        })
     }
 
-    /// Remove an active Aside session once its turn finishes or is stopped.
+    /// Remove an active Aside session only after its turn completes or stop is confirmed.
     pub fn clear_active_session(&self, aside_session_id: &str) -> io::Result<()> {
-        let mut entries = self.load_active_journal();
-        let before = entries.len();
-        entries.retain(|e| e.aside_session_id != aside_session_id);
-        if entries.len() != before {
-            write_json_atomic(&self.active_journal_path(), &entries)?;
-        }
-        Ok(())
+        self.with_meta_lock(|| {
+            let mut entries = self.load_active_journal_unlocked();
+            let before = entries.len();
+            entries.retain(|e| e.aside_session_id != aside_session_id);
+            if entries.len() != before {
+                write_json_atomic_private(&self.active_journal_path(), &entries)?;
+            }
+            Ok(())
+        })
     }
 
-    /// Return and remove journal entries whose owning `aside-acp` PID is no longer alive.
-    pub fn take_orphaned_active_sessions(&self) -> io::Result<Vec<ActiveSessionJournalEntry>> {
-        let entries = self.load_active_journal();
-        if entries.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut alive = Vec::new();
-        let mut orphaned = Vec::new();
-        for entry in entries {
-            if is_pid_alive(entry.pid) {
-                alive.push(entry);
-            } else {
-                orphaned.push(entry);
-            }
-        }
-        if !orphaned.is_empty() {
-            write_json_atomic(&self.active_journal_path(), &alive)?;
-        }
-        Ok(orphaned)
+    /// Inspect journal entries whose owning `aside-acp` PID is no longer alive WITHOUT deleting
+    /// them first; callers must clear each entry only after backend stop succeeds.
+    pub fn list_orphaned_active_sessions(&self) -> io::Result<Vec<ActiveSessionJournalEntry>> {
+        self.with_meta_lock(|| {
+            let entries = self.load_active_journal_unlocked();
+            Ok(entries
+                .into_iter()
+                .filter(|entry| !is_pid_alive(entry.pid))
+                .collect())
+        })
     }
 }
 
@@ -272,13 +289,28 @@ fn sanitize_key(input: &str) -> String {
     }
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+fn write_json_atomic_private<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, bytes)?;
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -288,14 +320,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn journal_separates_dead_and_alive_pids() {
+    fn journal_lists_orphans_without_deleting_until_cleared() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = StateStore::new(dir.path().to_path_buf());
         store
             .record_active_session(ActiveSessionJournalEntry {
                 acp_session_id: "acp_live".to_owned(),
                 aside_session_id: "ses_live".to_owned(),
-                transport: "cli".to_owned(),
+                transport: "cli_fallback".to_owned(),
+                remote_host_id: None,
                 pid: std::process::id(),
                 profile_key: "u0".to_owned(),
                 started_at_ms: 1,
@@ -305,17 +338,23 @@ mod tests {
             .record_active_session(ActiveSessionJournalEntry {
                 acp_session_id: "acp_dead".to_owned(),
                 aside_session_id: "ses_dead".to_owned(),
-                transport: "cli".to_owned(),
+                transport: "cli_fallback".to_owned(),
+                remote_host_id: None,
                 pid: 999_999,
                 profile_key: "u0".to_owned(),
                 started_at_ms: 2,
             })
             .expect("record dead");
 
-        let orphaned = store.take_orphaned_active_sessions().expect("take orphans");
+        let orphaned = store.list_orphaned_active_sessions().expect("list orphans");
         assert_eq!(orphaned.len(), 1);
         assert_eq!(orphaned[0].aside_session_id, "ses_dead");
+        // Still persisted until explicitly cleared after successful stop.
+        assert_eq!(store.load_active_journal().len(), 2);
 
+        store
+            .clear_active_session("ses_dead")
+            .expect("clear after stop");
         let remaining = store.load_active_journal();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].aside_session_id, "ses_live");

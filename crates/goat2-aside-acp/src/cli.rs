@@ -4,6 +4,7 @@
 //! `NO_COLOR=1`, `NO_UPDATE_NOTIFIER=1`, and `goat2_engine_api::spawn_guard`.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -45,12 +46,19 @@ pub struct CliTurnResult {
     pub aside_session_id: Option<String>,
     pub assistant_text: String,
     pub stop_reason: String,
+    /// True when a cancelled turn successfully confirmed stop on the daemon (or had no session ID).
+    pub stop_confirmed: bool,
 }
 
-fn build_aside_command(cfg: &AsideAcpConfig) -> Command {
+fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Command {
     let mut cmd = Command::new(&cfg.aside_bin);
     scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty())
+        && Path::new(dir).is_dir()
+    {
+        cmd.current_dir(dir);
+    }
     cmd.env("NO_COLOR", "1");
     cmd.env("NO_UPDATE_NOTIFIER", "1");
     cmd.env("ASIDE_CLI_UPDATE_CHECK", "0");
@@ -104,7 +112,6 @@ pub fn build_turn_args(
     args.push("--agent".to_owned());
     args.push(cfg.caller_agent.clone());
 
-    // Always pass explicit `--permission` so we never depend on implicit daemon defaults.
     let perm = if selection.mode == MODE_GUARD {
         MODE_GUARD
     } else {
@@ -193,7 +200,7 @@ async fn run_short_command(
     args: &[String],
     timeout_secs: u64,
 ) -> Result<String, AsideError> {
-    let mut cmd = build_aside_command(cfg);
+    let mut cmd = build_aside_command(cfg, None);
     cmd.args(args);
     let child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to spawn aside CLI: {e}")))?;
@@ -220,17 +227,31 @@ async fn run_short_command(
     }
 }
 
+/// Parameters for executing a streaming CLI turn.
+pub struct CliTurnRequest<'a> {
+    pub selection: &'a SessionSelection,
+    pub cwd: Option<&'a str>,
+    pub resume_session_id: Option<&'a str>,
+    pub prompt: &'a str,
+    pub cancel_rx: watch::Receiver<bool>,
+    pub events_tx: mpsc::UnboundedSender<CliStreamEvent>,
+}
+
 /// Execute one streaming turn via the official `aside` CLI.
 pub async fn run_streaming_turn(
     cfg: &AsideAcpConfig,
-    selection: &SessionSelection,
-    resume_session_id: Option<&str>,
-    prompt: &str,
-    mut cancel_rx: watch::Receiver<bool>,
-    events_tx: mpsc::UnboundedSender<CliStreamEvent>,
+    req: CliTurnRequest<'_>,
 ) -> Result<CliTurnResult, AsideError> {
+    let CliTurnRequest {
+        selection,
+        cwd,
+        resume_session_id,
+        prompt,
+        mut cancel_rx,
+        events_tx,
+    } = req;
     let args = build_turn_args(cfg, selection, resume_session_id, prompt);
-    let mut cmd = build_aside_command(cfg);
+    let mut cmd = build_aside_command(cfg, cwd);
     cmd.args(&args);
 
     let mut child = spawn_locked(|| cmd.spawn())
@@ -311,10 +332,6 @@ pub async fn run_streaming_turn(
         _ = wait_for_cancel(&mut cancel_rx) => {
             cancelled = true;
             terminate_child(&mut child).await;
-            let sid = observed_session_id.lock().await.clone();
-            if let Some(id) = sid {
-                let _ = stop_session(cfg, &id).await;
-            }
             child
                 .wait()
                 .await
@@ -322,15 +339,27 @@ pub async fn run_streaming_turn(
         }
     };
 
+    // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
     let _ = stderr_task.await;
     let assistant_text = stdout_task.await.unwrap_or_default();
     let session_id = observed_session_id.lock().await.clone();
 
     if cancelled {
+        let stop_confirmed = if let Some(ref id) = session_id {
+            stop_session(cfg, id).await.is_ok()
+        } else {
+            true
+        };
+        if !stop_confirmed {
+            return Err(AsideError::internal(
+                "Cancelled locally, but `aside session stop` failed; session kept in recovery journal.",
+            ));
+        }
         return Ok(CliTurnResult {
             aside_session_id: session_id,
             assistant_text,
             stop_reason: "cancelled".to_owned(),
+            stop_confirmed: true,
         });
     }
 
@@ -348,6 +377,7 @@ pub async fn run_streaming_turn(
         aside_session_id: session_id,
         assistant_text,
         stop_reason: "end_turn".to_owned(),
+        stop_confirmed: true,
     })
 }
 

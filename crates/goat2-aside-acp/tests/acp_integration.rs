@@ -214,6 +214,7 @@ speeds = ["standard", "fast", "ultrafast"]
             acp_session_id: "acp_orphan".to_owned(),
             aside_session_id: "ses_orphan_999".to_owned(),
             transport: "cli_fallback".to_owned(),
+            remote_host_id: None,
             pid: 999_999,
             profile_key: "u0".to_owned(),
             started_at_ms: 1,
@@ -831,6 +832,242 @@ async fn remote_control_payment_required_falls_back_gracefully_to_cli() {
 
     // Verify no HashMap unused import warning by referencing it cleanly.
     let _: HashMap<String, String> = HashMap::new();
+
+    // Unknown session/load must error instead of silently creating an empty session.
+    let (unknown_load, _) = client
+        .call("session/load", json!({ "sessionId": "acp_nonexistent" }))
+        .await;
+    assert!(
+        unknown_load.get("error").is_some(),
+        "unknown session/load must return JSON-RPC error"
+    );
+
+    // Invalid modeId must error instead of silently mapping to full-access.
+    let (new_ok, _) = client.call("session/new", json!({ "cwd": "" })).await;
+    let valid_sid = new_ok["result"]["sessionId"]
+        .as_str()
+        .expect("valid sid")
+        .to_owned();
+    let (bad_mode, _) = client
+        .call(
+            "session/set_mode",
+            json!({ "sessionId": valid_sid, "modeId": "unknown-bogus-mode" }),
+        )
+        .await;
+    assert!(
+        bad_mode.get("error").is_some(),
+        "invalid modeId must return JSON-RPC error"
+    );
+
+    client.shutdown().await;
+    srv.abort();
+}
+
+#[tokio::test]
+async fn remote_control_cancel_during_suspension_and_premature_close_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj_dir = dir.path().join("repo-cancel");
+    std::fs::create_dir_all(&proj_dir).expect("mkdir");
+
+    let interrupted = Arc::new(Mutex::new(0u32));
+    let interrupted_clone = Arc::clone(&interrupted);
+    let close_prematurely = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let close_clone = Arc::clone(&close_prematurely);
+
+    let app = Router::new()
+        .route(
+            "/remote/hosts",
+            get(|| async {
+                Json(json!({
+                    "hosts": [{
+                        "id": "host-cancel-1",
+                        "deviceName": "Test-Mac",
+                        "online": true,
+                        "remoteControlEnabled": true
+                    }]
+                }))
+            }),
+        )
+        .route("/billing/v2/subscription", get(mock_subscription))
+        .route(
+            "/remote/hosts/{host_id}/trpc/{proc}",
+            post(
+                move |AxumPath((_, proc_name)): AxumPath<(String, String)>| {
+                    let interrupted = Arc::clone(&interrupted_clone);
+                    async move {
+                        match proc_name.as_str() {
+                            "models.listAvailable" => Json(json!({
+                                "result": [{
+                                    "id": "normal",
+                                    "name": "Normal",
+                                    "provider": "aside",
+                                    "reasoning": true,
+                                    "contextWindow": 200000,
+                                    "availableThinkingLevels": ["low", "medium", "high"],
+                                    "supportsFastMode": false
+                                }]
+                            })),
+                            "projects.list" => Json(json!({ "result": [] })),
+                            "sessions.create" => Json(
+                                json!({ "result": { "id": "ses_susp_cancel", "status": "idle" } }),
+                            ),
+                            "sessions.get" => Json(json!({
+                                "result": {
+                                    "id": "ses_susp_cancel",
+                                    "status": "suspended",
+                                    "suspension": {
+                                        "kind": "approval",
+                                        "toolCallId": "tc_hang_1",
+                                        "suspensionId": "susp_hang",
+                                        "title": "Waiting on human approval"
+                                    }
+                                }
+                            })),
+                            "sessions.interrupt" => {
+                                *interrupted.lock().await += 1;
+                                Json(json!({ "result": { "id": "ses_susp_cancel" } }))
+                            }
+                            _ => Json(json!({ "result": {} })),
+                        }
+                    }
+                },
+            ),
+        )
+        .route(
+            "/remote/hosts/{host_id}/bayside/sessions/{session_id}",
+            get(move |ws: WebSocketUpgrade| {
+                let premature = close_clone.load(std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        while let Some(Ok(AxumWsMessage::Text(raw))) = socket.recv().await {
+                            let Ok(frame) = serde_json::from_str::<Value>(&raw) else {
+                                continue;
+                            };
+                            if frame.get("op").and_then(Value::as_str) == Some("submit") {
+                                if premature {
+                                    // Drop socket immediately without turnEnd.
+                                    return;
+                                }
+                                let _ = socket
+                                    .send(AxumWsMessage::Text(
+                                        json!({ "t": "event", "event": { "kind": "park" } })
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await;
+                                // Keep socket open until cancelled.
+                                while socket.recv().await.is_some() {}
+                                return;
+                            }
+                        }
+                    })
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = AsideAcpConfig {
+        aside_bin: PathBuf::from("nonexistent-aside-cli"),
+        api_token: Some("test-rc-token".to_owned()),
+        api_url: format!("http://{addr}"),
+        account: None,
+        profile: None,
+        host: None,
+        caller_agent: "other".to_owned(),
+        state_dir: dir.path().join("state"),
+        models_config_path: dir.path().join("missing-models.toml"),
+    };
+
+    let mut client = TestClient::start(cfg);
+    let _ = client
+        .call("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let (new_resp, _) = client
+        .call("session/new", json!({ "cwd": proj_dir.to_string_lossy() }))
+        .await;
+    let sid = new_resp["result"]["sessionId"]
+        .as_str()
+        .expect("sid")
+        .to_owned();
+
+    // 1. Start a prompt that enters `park` suspension, do NOT reply to permission request,
+    //    verify duplicate prompt is rejected, then send `session/cancel` and verify immediate cancel!
+    let p1 = client
+        .send_request(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "park me" }] }),
+        )
+        .await;
+
+    // Wait until agent sends `session/request_permission`.
+    loop {
+        let msg = client.read_msg().await;
+        if msg.get("method").and_then(Value::as_str) == Some("session/request_permission") {
+            break;
+        }
+    }
+
+    // Duplicate concurrent prompt must be rejected without clobbering active turn.
+    let dup_id = client
+        .send_request(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "duplicate" }] }),
+        )
+        .await;
+    // Concurrent set_mode("guard") must succeed and stay preserved after turn completes.
+    let mode_id = client
+        .send_request(
+            "session/set_mode",
+            json!({ "sessionId": sid, "modeId": "guard" }),
+        )
+        .await;
+    let cancel_id = client
+        .send_request("session/cancel", json!({ "sessionId": sid }))
+        .await;
+
+    let (mut got_dup_err, mut got_mode_ok, mut got_cancel_ok, mut got_p1_cancelled) =
+        (false, false, false, false);
+    while !(got_dup_err && got_mode_ok && got_cancel_ok && got_p1_cancelled) {
+        let msg = client.read_msg().await;
+        if msg.get("id") == Some(&json!(dup_id)) {
+            assert!(msg.get("error").is_some(), "duplicate prompt must error");
+            got_dup_err = true;
+        } else if msg.get("id") == Some(&json!(mode_id)) {
+            assert!(msg.get("error").is_none());
+            got_mode_ok = true;
+        } else if msg.get("id") == Some(&json!(cancel_id)) {
+            assert!(msg.get("error").is_none());
+            got_cancel_ok = true;
+        } else if msg.get("id") == Some(&json!(p1)) {
+            assert_eq!(msg["result"]["stopReason"], "cancelled");
+            got_p1_cancelled = true;
+        }
+    }
+    assert!(*interrupted.lock().await >= 1);
+
+    // Confirm concurrent `guard` mode was NOT overwritten by turn completion.
+    let (reloaded, _) = client
+        .call("session/load", json!({ "sessionId": sid }))
+        .await;
+    assert_eq!(reloaded["result"]["modes"]["currentModeId"], "guard");
+
+    // 2. Premature WS close without `turnEnd` MUST return an error, never `end_turn`.
+    close_prematurely.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (premature_resp, _) = client
+        .call(
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "drop ws" }] }),
+        )
+        .await;
+    assert!(
+        premature_resp.get("error").is_some(),
+        "premature WS close must return JSON-RPC error"
+    );
 
     client.shutdown().await;
     srv.abort();
