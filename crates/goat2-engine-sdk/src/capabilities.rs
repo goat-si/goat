@@ -26,13 +26,23 @@ fn parse(json: &str) -> ProviderCapabilities {
     serde_json::from_str(json).expect("v1 capability literal matches ProviderCapabilities")
 }
 
+/// mhc is Pi's literal, and a child of its delegation tools asks through the session's own prompts.
+fn mhc() -> ProviderCapabilities {
+    let mut capabilities = parse(PI);
+    capabilities
+        .approvals
+        .approvals_can_originate_from_subagents = true;
+    capabilities
+}
+
 /// The v1 flags for a driver this crate serves; `None` for any other driver.
 pub fn for_driver(driver: &EngineDriver) -> Option<ProviderCapabilities> {
     let json = match driver {
         EngineDriver::Cursor => CURSOR,
         EngineDriver::Opencode => OPENCODE,
         EngineDriver::Muse => MUSE,
-        EngineDriver::Pi | EngineDriver::Mhc => PI,
+        EngineDriver::Pi => PI,
+        EngineDriver::Mhc => return Some(mhc()),
         EngineDriver::Omo => OMO,
         _ => return None,
     };
@@ -124,6 +134,15 @@ mod tests {
         assert!(!pi.approvals.supports_file_read_approval);
         omo.approvals.supports_file_read_approval = false;
         assert_eq!(omo, pi);
-        assert_eq!(for_driver(&EngineDriver::Mhc), Some(pi));
+    }
+
+    #[test]
+    fn mhc_differs_from_pi_only_in_approvals_from_subagents() {
+        let pi = for_driver(&EngineDriver::Pi).unwrap();
+        let mut mhc = for_driver(&EngineDriver::Mhc).unwrap();
+        assert!(mhc.approvals.approvals_can_originate_from_subagents);
+        assert!(!pi.approvals.approvals_can_originate_from_subagents);
+        mhc.approvals.approvals_can_originate_from_subagents = false;
+        assert_eq!(mhc, pi);
     }
 }

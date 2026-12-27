@@ -98,7 +98,7 @@ impl ImagePrompt {
         mut self,
         id: &str,
         refusal: &str,
-        shared: &Mutex<Shared>,
+        shared: &StateLock,
         client: &Client,
         tx: &mpsc::UnboundedSender<EngineEvent>,
     ) -> Result<Option<String>, RetryFailure> {

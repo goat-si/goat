@@ -76,8 +76,12 @@ impl Translator {
                 self.redact_opt_string(reason);
             }
             TurnItemBody::FileChange {
-                diff_str, patch, ..
+                file_name,
+                diff_str,
+                patch,
+                ..
             } => {
+                self.redact_string_in_place(file_name);
                 self.redact_opt_string(diff_str);
                 self.redact_opt_string(patch);
             }
@@ -251,6 +255,18 @@ impl Translator {
                     stream_kind,
                     text,
                 } => self.push_delta_event(turn_id, item_id, Some(stream_kind), text, &mut out),
+                EngineEvent::ProviderRetry {
+                    turn_id,
+                    mut failure,
+                    retry,
+                } => {
+                    self.redact_string_in_place(&mut failure.message);
+                    out.push(EngineEvent::ProviderRetry {
+                        turn_id,
+                        failure,
+                        retry,
+                    });
+                }
                 EngineEvent::ItemCompleted {
                     turn_id,
                     mut item,
