@@ -242,8 +242,13 @@ pub(super) fn handle_with_target(
                         origin,
                         url,
                     };
-                    // A tab the agent drives never waits on "leave this page?". A person's tab asks the person.
-                    if dialog.kind == "beforeunload" && t.controller == Controller::Agent {
+                    // A headless tab the agent drives never waits on "leave this page?". A person's tab asks the
+                    // person. An attached Chrome tab shows the question: the extension runs a tab's commands one
+                    // after the other, so an answer would wait behind the navigation the question holds.
+                    if dialog.kind == "beforeunload"
+                        && t.controller == Controller::Agent
+                        && t.external_tab_id.is_none()
+                    {
                         return Some(dialog);
                     }
                     t.dialog = Some(dialog);

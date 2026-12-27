@@ -15,7 +15,7 @@ controls in shadow roots and frames work.
 |---|---|---|
 | Click on a covered target | The click went to whatever was on top and answered ok | Refused as `occluded` before the scroll, or as `scrolled_occluded` / `scrolled_not_in_viewport` after it; `timeoutMs` waits for the layer to leave (`js/center_by_id.js`, `ops_input/landing.rs`) |
 | Targets in frames | Tested nowhere | Tested in the frame and in every document around it |
-| `beforeunload` | The navigation waited until its deadline and ended `lost_channel` | Accepted on a tab the agent drives, and listed in the navigation's `acceptedDialogs`; a person's tab still asks |
+| `beforeunload` | The navigation waited until its deadline and ended `lost_channel` | Accepted on a headless tab the agent drives, and listed in the navigation's `acceptedDialogs`; a person's tab and an attached Chrome tab still ask |
 | A dialog during a navigation | Waited until the deadline | Answers at once with `pendingDialog`; with a dialog already open nothing is sent (`dialog_open`) |
 | HTML5 drag | The source's links went to the drop target | Intercepted, and dropped without files and links (`ops_input/drag.rs`) |
 | `set_value` | Changed the value of buttons and checkboxes; wrote into the hidden textarea of code editors | Refused; typed as keys |
@@ -42,6 +42,10 @@ controls in shadow roots and frames work.
   tab's session as well, because the browser starts that drag from the page around the frame.
 - **Choosers stay in the trigger's document.** Files go to a chooser of the exact frame the trigger is in, not of a
   sibling, even one of the same origin, and only while that frame still shows the same document.
+- **Attached Chrome tabs show `beforeunload`.** The extension runs a tab's commands strictly one after the other
+  (`apps/chrome-extension/src/debugger.ts` `enqueueTabOp`). An answer would wait behind the `Page.navigate` the
+  question holds, could not be taken back, and might meet a later dialog. The navigation answers at once with
+  `pendingDialog` instead.
 - **One step for check and answer.** `call_while` (`tab.rs`) polls a call only while its condition holds, under the state
   lock: the transports queue a command during a poll and never take that lock. `beforeunload` is accepted that way,
   and the clean-up of a cancelled drag leaves the next drag's interception on that way.
@@ -68,6 +72,11 @@ waiting for room in the queue to Chrome was not checked again, a drag could go o
 armed, and a cancelled drag's late clean-up could switch off the next one's interception. The P2: a drag refused after its
 target was scrolled into view claimed that nothing was sent.
 
+Round 4 on `8b526a76b7` closed those and found 1 P1 and 2 P2. The P1, the extension's queue described above, is fixed for
+the host by not answering there. A cancelled drag's clean-up now still switches off sessions the next drag does not use.
+The third, a waiting call dropped in `chrome_bridge/broker.rs` leaving its entry behind, is older than this change and in
+a file of another lane (see Open).
+
 ## Proof
 
 - `cargo test -p goat2-host-screen direct_cdp` on the untouched base: 363 passed, 1 failed.
@@ -77,6 +86,11 @@ target was scrolled into view claimed that nothing was sent.
 
 ## Open
 
+- `apps/chrome-extension/src/debugger.ts`: `Page.handleJavaScriptDialog` should skip the tab queue and name the dialog it
+  answers (the extension already numbers them). Until then an attached Chrome tab cannot accept `beforeunload` by itself,
+  and `tab.dialog()` waits behind a command that its dialog blocks.
+- `chrome_bridge/broker.rs` `send_rpc` removes its pending entry on timeout and disconnect, but not when the call is
+  dropped.
 - `witness.rs` replaces `_verification` with `confirmed` when it saw any effect, so a checked click that did not take can
   read `confirmed: observed:focus_changed` next to `suspected_noop: true`. `attach_evidence` in `scripts.rs` should keep a
   `suspected_noop` verdict that is already there.

@@ -57,7 +57,7 @@ impl DragIntercept {
             tab_id: handle.tab_id.clone(),
             armed: true,
         };
-        guard.with_events(|events| events.watch_drag(&guard.tab_id));
+        guard.with_events(|events| events.watch_drag(&guard.tab_id, guard.targets.clone()));
         let mut refusal = None;
         for on in [Some(handle), (guard.targets.len() > 1).then_some(&tab)] {
             let Some(on) = on else { continue };
@@ -99,20 +99,21 @@ impl DragIntercept {
     }
 
     /// Switches interception off, and cancels a drag the browser reported and nothing dropped. A clean-up that comes
-    /// late leaves the next drag of the tab alone.
+    /// late leaves the sessions of the tab's next drag alone.
     async fn release(browser: &Browser, tab: &str, targets: &[CdpTarget], undropped: bool) {
         let until = Instant::now() + DISARM_BUDGET;
-        let is_last = |state: &mut State| !state.frames.page.is_watching_drag(tab);
+        let is_last =
+            |state: &mut State, on: &CdpTarget| !state.frames.page.is_watching_drag(tab, on);
         if undropped && let Some(target) = targets.first() {
             let nothing = json!({"items": [], "dragOperationsMask": 1});
             let cancel = json!({"type": "dragCancel", "x": 0, "y": 0, "data": nothing});
             let call = browser.call_target(target, "Input.dispatchDragEvent", cancel, until);
-            let _ = call_while(browser, call, is_last).await;
+            let _ = call_while(browser, call, |state| is_last(state, target)).await;
         }
         for target in targets {
             let off = json!({"enabled": false});
             let call = browser.call_target(target, "Input.setInterceptDrags", off, until);
-            let _ = call_while(browser, call, is_last).await;
+            let _ = call_while(browser, call, |state| is_last(state, target)).await;
         }
     }
 
@@ -394,13 +395,13 @@ mod tests {
     impl CdpTransport for Recorder {
         async fn call(
             &self,
-            _target: &CdpTarget,
+            target: &CdpTarget,
             method: &str,
             params: Value,
             _deadline: Instant,
         ) -> Result<Value, CdpError> {
             let what = match params["enabled"].as_bool() {
-                Some(on) => format!("intercept {on}"),
+                Some(on) => format!("{} {on}", target.session_id.as_deref().unwrap_or_default()),
                 None => params["type"].as_str().unwrap_or(method).to_owned(),
             };
             self.0.lock().unwrap().push(what);
@@ -441,15 +442,29 @@ mod tests {
             tokio::task::yield_now().await;
         }
         let sent = recorder.0.lock().unwrap().clone();
-        assert_eq!(sent, ["intercept true", "intercept true"]);
+        assert_eq!(sent, ["sess-1 true", "sess-1 true"]);
         drop(next);
         for _ in 0..16 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(
-            recorder.0.lock().unwrap().last().unwrap(),
-            "intercept false"
-        );
+        assert_eq!(recorder.0.lock().unwrap().last().unwrap(), "sess-1 false");
+    }
+
+    /// A session only the cancelled drag used, such as a frame's own, is still switched off.
+    #[tokio::test]
+    async fn a_cancelled_drags_cleanup_covers_sessions_the_next_drag_does_not_use() {
+        let (recorder, handle, _events) = tab().await;
+        let (mut cancelled, _) = DragIntercept::arm(&handle).await;
+        cancelled
+            .targets
+            .insert(0, CdpTarget::session("frame-1".to_owned()));
+        drop(cancelled);
+        let _next = DragIntercept::arm(&handle).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        let sent = recorder.0.lock().unwrap().clone();
+        assert_eq!(sent, ["sess-1 true", "sess-1 true", "frame-1 false"]);
     }
 
     /// An open dialog holds every input back, the switch for interception included: the drag is refused.

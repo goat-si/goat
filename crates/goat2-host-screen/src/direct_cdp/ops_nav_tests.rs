@@ -470,3 +470,25 @@ async fn a_takeover_stops_an_answer_that_was_not_queued_yet() {
     let state = browser.state.lock().unwrap();
     assert!(state.frames.page.accepted_since("tab-1", 0).is_empty());
 }
+
+/// Chrome's extension runs one command of a tab after the other, so an answer would wait behind the navigation the
+/// question holds, and could meet another dialog later. The question is shown at once instead.
+#[tokio::test]
+async fn an_attached_chrome_tab_shows_beforeunload_instead_of_answering_it() {
+    let (recorder, browser, _events) = recorded_tab(None).await;
+    browser.with_tab("tab-1", |t| t.external_tab_id = Some(7));
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(7, None),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({"type": "beforeunload", "url": "https://app.example/"}),
+        },
+    );
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(recorder.calls.lock().unwrap().is_empty());
+    let open = browser.with_tab("tab-1", |t| t.dialog.clone()).flatten();
+    assert_eq!(open.unwrap().kind, "beforeunload");
+}

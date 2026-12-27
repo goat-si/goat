@@ -272,11 +272,19 @@ pub(crate) struct AcceptedDialog {
     pub(crate) at: i64,
 }
 
+/// A drag whose HTML5 part is intercepted.
+struct WatchedDrag {
+    /// The sessions interception is on for.
+    targets: Vec<CdpTarget>,
+    /// What the browser said the page drags, until it was dropped.
+    data: Option<Value>,
+}
+
 /// What pages reported about themselves that an op looks up later, by tab id.
 #[derive(Default)]
 pub(crate) struct PageEvents {
-    /// Tabs whose drags are intercepted, and what the browser said the page drags (ops_input/drag.rs).
-    drags: HashMap<String, Option<Value>>,
+    /// The drag that runs on a tab (ops_input/drag.rs).
+    drags: HashMap<String, WatchedDrag>,
     accepted: HashMap<String, VecDeque<AcceptedDialog>>,
     /// The dialog of each tab that is about to be accepted, while it is still the open one.
     accepting: HashMap<String, u64>,
@@ -285,33 +293,42 @@ pub(crate) struct PageEvents {
 impl PageEvents {
     const MAX_ACCEPTED: usize = 32;
 
-    pub(crate) fn watch_drag(&mut self, tab: &str) {
-        self.drags.insert(tab.to_owned(), None);
+    pub(crate) fn watch_drag(&mut self, tab: &str, targets: Vec<CdpTarget>) {
+        let watched = WatchedDrag {
+            targets,
+            data: None,
+        };
+        self.drags.insert(tab.to_owned(), watched);
     }
 
     /// Keeps the first drag reported while the tab is watched.
     pub(crate) fn drag_reported(&mut self, tab: &str, data: &Value) {
-        if let Some(slot @ None) = self.drags.get_mut(tab) {
-            *slot = Some(data.clone());
+        if let Some(drag) = self.drags.get_mut(tab) {
+            drag.data.get_or_insert_with(|| data.clone());
         }
     }
 
-    pub(crate) fn is_watching_drag(&self, tab: &str) -> bool {
-        self.drags.contains_key(tab)
+    /// Whether a drag that runs on the tab needs interception on this session.
+    pub(crate) fn is_watching_drag(&self, tab: &str, target: &CdpTarget) -> bool {
+        self.drags
+            .get(tab)
+            .is_some_and(|drag| drag.targets.contains(target))
     }
 
     pub(crate) fn drag(&self, tab: &str) -> Option<&Value> {
-        self.drags.get(tab)?.as_ref()
+        self.drags.get(tab)?.data.as_ref()
     }
 
     /// The reported drag reached its drop.
     pub(crate) fn drag_dropped(&mut self, tab: &str) {
-        self.drags.insert(tab.to_owned(), None);
+        if let Some(drag) = self.drags.get_mut(tab) {
+            drag.data = None;
+        }
     }
 
     /// Stops watching; answers a reported drag that never reached its drop.
     pub(crate) fn end_drag(&mut self, tab: &str) -> Option<Value> {
-        self.drags.remove(tab)?
+        self.drags.remove(tab)?.data
     }
 
     /// Records a dialog as accepted. Records of tabs that are gone go with it.
