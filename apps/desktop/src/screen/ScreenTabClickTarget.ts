@@ -16,7 +16,7 @@ export async function clickTargetBlocked(
   probeOnly = false,
   /** A label passes on only a left click, so any other button counts it as covering its control. */
   button: "left" | "right" = "left",
-): Promise<"not_in_viewport" | "occluded" | null> {
+): Promise<"not_in_viewport" | "occluded" | "occluded_by_sticky" | null> {
   if (target.kind === "point" || point.backendNodeId === undefined) return null;
   // The click point is in the top-level viewport (frame quads are translated there, OopifRouting.ts). The probe tells
   // a main-frame target (whose ref may name the top frame) from a child-frame one, which it tests inside its frame.
@@ -27,7 +27,7 @@ export async function clickTargetBlocked(
       { point: { x: point.x, y: point.y }, deadlineAt: deadline },
     );
     if (!isRefusal(probed)) {
-      if (probed.state === "not_in_viewport" || probed.state === "occluded") return probed.state;
+      if (probed.state === "not_in_viewport" || probed.state === "occluded" || probed.state === "occluded_by_sticky") return probed.state;
       if (probed.state === "via_label") return button === "left" ? null : "occluded";
       if (probed.state === "visible") return null;
     }
@@ -42,5 +42,23 @@ export async function clickTargetBlocked(
   const height = viewport?.clientHeight;
   if (typeof width !== "number" || typeof height !== "number" || width <= 0 || height <= 0) return null;
   return point.x < 0 || point.y < 0 || point.x >= width || point.y >= height ? "not_in_viewport" : null;
+}
+
+interface StickyScrollPort {
+  scrollClearOfSticky?(
+    ref: AgentTabRef,
+    target: { readonly backendNodeId: number; readonly frameId?: string },
+  ): Promise<{ readonly scrolled: boolean } | { readonly kind: "refused"; readonly reason: string }>;
+}
+
+/** Scrolls a resolved target out from under the sticky bar that covers it. True once the page was scrolled. */
+export async function scrollClearOfSticky(
+  port: AutomationPort & StickyScrollPort,
+  tabRef: AgentTabRef,
+  target: { readonly backendNodeId?: number; readonly frameId?: string },
+): Promise<boolean> {
+  if (target.backendNodeId === undefined || typeof port.scrollClearOfSticky !== "function") return false;
+  const answer = await port.scrollClearOfSticky(tabRef, { backendNodeId: target.backendNodeId, ...(target.frameId !== undefined ? { frameId: target.frameId } : {}) });
+  return !("kind" in answer) && answer.scrolled;
 }
 

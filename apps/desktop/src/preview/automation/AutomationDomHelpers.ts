@@ -6,7 +6,7 @@ import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import { createCredentialFillHelpers } from "./AutomationCredentialFill.ts";
 import { tabFetchExpression } from "./AutomationTabFetchScript.ts";
 import { DRAGGABLE_AT_POINT_SCRIPT, probeDraggableInIsolatedWorld } from "./DragProbe.ts";
-import { probeClickTargetAcrossFrames, type ClickTargetState, type FrameSendLookup } from "./ClickTargetProbe.ts";
+import { probeClickTargetAcrossFrames, scrollClearOfStickyInIsolatedWorld, type ClickTargetState, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { evaluateProvenReadOnly } from "./ReadOnlyEvaluate.ts";
 import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
 import {
@@ -707,6 +707,17 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         return await probeClickTargetAcrossFrames(frameSendLookup(tabId), { backendNodeId, ...(opts.frameId !== undefined ? { frameId: opts.frameId } : {}) }, opts.point ?? null);
       } catch {
         return mapSessionError(top);
+      }
+    },
+
+    /** Scrolls a target out from under a sticky bar of its own document; false when no such bar covers it. */
+    async scrollClearOfSticky(tabId: string, backendNodeId: number, frameId?: string): Promise<boolean | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId, frameId);
+      if (found === null || typeof found === "string") return found;
+      try {
+        return await scrollClearOfStickyInIsolatedWorld(found.send, { backendNodeId, ...(frameId !== undefined ? { frameId } : {}) });
+      } catch {
+        return mapSessionError(found);
       }
     },
   };
