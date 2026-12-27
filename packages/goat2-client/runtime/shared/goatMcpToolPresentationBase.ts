@@ -712,6 +712,10 @@ const GOAT_MCP_TOOLS: Readonly<Record<string, GoatMcpToolDefinition>> = {
     ["List", "Listing", "Listed", "pending attachment uploads"],
     "attachment-list",
   ),
+  goat_attachment_deliver: tool(
+    ["Attach", "Attaching", "Attached", "files to the reply"],
+    "attachment-send",
+  ),
   goat_attachment_discard: tool(
     ["Discard", "Discarding", "Discarded", "a pending attachment"],
     "attachment-discard",

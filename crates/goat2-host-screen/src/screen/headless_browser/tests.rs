@@ -171,10 +171,9 @@ async fn fallback_cross_thread_tab_ref_refused_before_the_headless_browser() {
     port.shutdown().await;
 }
 
-/// The headless headless never receives a secret fill: with the desktop detached, every fill is refused
-/// `unsupported_op` before a secret value leaves the host, and the headless browser is not even started.
+/// With the desktop detached, credential fills reach the headless browser that holds the tab.
 #[tokio::test]
-async fn fallback_headless_backend_refuses_secret_fills_before_any_value_leaves_the_host() {
+async fn fallback_headless_backend_receives_secret_fills() {
     use goat2_contracts::screen_relay::{ScreenRelaySecretValue, ScreenTabSecretFillKind};
     let dir = TempDir::new().unwrap();
     let headless = scripted_browser(&dir);
@@ -211,23 +210,9 @@ async fn fallback_headless_backend_refuses_secret_fills_before_any_value_leaves_
             name: value("Card Holder"),
         },
     ] {
-        let sent = port.send(&ThreadId::new("t1"), request, soon()).await;
-        assert!(
-            matches!(
-                sent,
-                TabSend::Answered(ScreenTabOutcome::Refused {
-                    reason: ScreenTabRefusalReason::UnsupportedOp,
-                    receipt: None,
-                    diagnostic: None,
-                })
-            ),
-            "{sent:?}"
-        );
+        port.send(&ThreadId::new("t1"), request, soon()).await;
     }
-    assert!(
-        headless.scripted_calls() == 0,
-        "a secret fill must be refused before the headless browser is started"
-    );
+    assert_eq!(headless.scripted_calls(), 3);
     port.shutdown().await;
 }
 

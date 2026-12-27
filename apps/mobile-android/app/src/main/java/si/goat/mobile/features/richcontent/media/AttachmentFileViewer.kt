@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineDispatcher
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 /** Background dispatchers used by attachment screens; overridable in unit tests for determinism. */
@@ -58,6 +60,14 @@ object AttachmentFileViewer {
     /** Normalizes a MIME type for `Intent.setDataAndType`, falling back to `application/octet-stream`. */
     fun resolvedMimeType(mimeType: String?): String =
         normalizeMimeType(mimeType).ifEmpty { FALLBACK_MIME }
+
+    /** The type apps are asked to open: the file name's when the computer sent only a generic one, which no app takes. */
+    fun viewerMimeType(fileName: String, mimeType: String?): String {
+        val sent = resolvedMimeType(mimeType)
+        if (sent != FALLBACK_MIME) return sent
+        val extension = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: sent
+    }
 
     /** Builds the `ACTION_VIEW` intent with `FLAG_GRANT_READ_URI_PERMISSION`. */
     fun buildViewIntent(

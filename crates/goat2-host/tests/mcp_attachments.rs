@@ -16,8 +16,9 @@ use goat2_contracts::{
     ThreadCursor, ThreadId, ThreadKind,
 };
 use goat2_host::api::{
-    AttachmentDiscardArgs, AttachmentPendingListArgs, AttachmentPrepareUploadArgs, Caller, McpHost,
-    SurfaceResult, ThreadSendArgs, ThreadSendAttachmentsArgs, WsHost,
+    AttachmentDeliverArgs, AttachmentDiscardArgs, AttachmentPendingListArgs,
+    AttachmentPrepareUploadArgs, Caller, McpHost, SurfaceResult, ThreadSendArgs,
+    ThreadSendAttachmentsArgs, WsHost,
 };
 use goat2_host::assets::uploads::DiscardError;
 use goat2_host::core::{Host, HostOptions};
@@ -194,6 +195,10 @@ struct T {
 }
 
 async fn setup() -> T {
+    setup_with_home(None).await
+}
+
+async fn setup_with_home(home: Option<&std::path::Path>) -> T {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let (store, _) = LaneAStore::open(&path).unwrap();
@@ -202,8 +207,12 @@ async fn setup() -> T {
         auto_finish: false,
         ..FakeScript::default()
     });
+    let mut options = HostOptions::new(path.clone(), 1, "token".into(), "/tmp".into());
+    if let Some(home) = home {
+        options.skills_home_dir = Some(home.to_owned());
+    }
     let host = Host::open(
-        HostOptions::new(path.clone(), 1, "token".into(), "/tmp".into()),
+        options,
         Arc::new(FailingStore {
             inner: store,
             fail_decided: fail_decided.clone(),
@@ -231,6 +240,22 @@ async fn setup() -> T {
 impl T {
     /// A thread with a running turn and that run's MCP caller.
     async fn running(&self, key: &str) -> (ThreadId, Caller) {
+        self.start(key, None).await
+    }
+
+    async fn running_in(
+        &self,
+        key: &str,
+        mode: goat2_contracts::RuntimeMode,
+    ) -> (ThreadId, Caller) {
+        self.start(key, Some(mode)).await
+    }
+
+    async fn start(
+        &self,
+        key: &str,
+        runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    ) -> (ThreadId, Caller) {
         let id = self
             .host
             .command(ClientFrame::StartThread {
@@ -250,7 +275,7 @@ impl T {
                     model: "test-model".into(),
                     options: None,
                 }),
-                runtime_mode: None,
+                runtime_mode,
                 cwd: Some("/tmp".into()),
                 text: Some("go".into()),
                 mode: None,
@@ -1102,5 +1127,237 @@ async fn video_upload_exposes_duration_and_resolution_on_pending_list_and_thread
     assert_eq!(inc_webm["width"], json!(32));
     assert_eq!(inc_webm["height"], json!(24));
 
+    t.host.shutdown().await;
+}
+
+impl T {
+    /// The thread's own folder, one of the places a file may be delivered from.
+    fn folder(&self, thread: &ThreadId) -> std::path::PathBuf {
+        let folder = self._dir.path().join("threads").join(thread.as_str());
+        std::fs::canonicalize(folder).unwrap()
+    }
+
+    async fn deliver(
+        &self,
+        caller: &Caller,
+        paths: &[&std::path::Path],
+        key: &str,
+    ) -> SurfaceResult {
+        let paths = paths.iter().map(|p| p.to_str().unwrap().to_owned());
+        self.host
+            .mcp()
+            .attachment_deliver(
+                caller,
+                AttachmentDeliverArgs {
+                    paths: paths.collect(),
+                    client_request_id: key.into(),
+                },
+            )
+            .await
+    }
+
+    /// Every assistant message of the thread: its text and the names of its files.
+    fn replies(&self, thread: &ThreadId) -> Vec<(String, Vec<String>)> {
+        let lines = self.host.store().read_after(thread, 0).unwrap();
+        lines
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::ItemCompleted(done) => match done.item.body {
+                    goat2_contracts::TurnItemBody::AssistantMessage {
+                        text, attachments, ..
+                    } => {
+                        let files = attachments.unwrap_or_default();
+                        Some((text, files.into_iter().map(|f| f.name).collect()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The owner's report of 2026-12-26: the bot made a .hwp and a .pdf and could only name the folder.
+/// Any file type goes with the run's one final message, under its own name, and its bytes stay
+/// readable from the thread after the original is gone.
+#[tokio::test]
+async fn delivered_files_go_with_the_final_message() {
+    let t = setup().await;
+    let (thread, caller) = t.running("deliver").await;
+    let folder = t.folder(&thread);
+    let hwp = folder.join("3. 팀 서약서_작성본.hwp");
+    let odd = folder.join("data.zzz");
+    std::fs::write(&hwp, b"hwp bytes").unwrap();
+    std::fs::write(&odd, b"odd bytes").unwrap();
+    let sent = ok(t.deliver(&caller, &[&hwp, &odd], "d1").await);
+    assert_eq!(sent["files"][0]["name"], "3. 팀 서약서_작성본.hwp");
+    std::fs::remove_file(&hwp).unwrap();
+    t.finish_run(&thread).await;
+    assert_eq!(
+        t.replies(&thread),
+        vec![(
+            "done".to_owned(),
+            vec!["3. 팀 서약서_작성본.hwp".to_owned(), "data.zzz".to_owned()]
+        )]
+    );
+    let id = sent["files"][0]["attachmentId"].as_str().unwrap();
+    let (stored, _) = t
+        .host
+        .attachment_uploads()
+        .stored_upload(&thread, id)
+        .unwrap();
+    assert_eq!(stored.mime_type, "application/x-hwp");
+    let blob = stored.blob.unwrap();
+    assert_eq!(
+        t.host.store().read_blob(&thread, &blob).unwrap(),
+        b"hwp bytes"
+    );
+    // Sent, so the sweep of forgotten uploads never takes it.
+    assert!(t.pending_ids(&thread).is_empty());
+    t.host.shutdown().await;
+}
+
+/// Only files the agent may hand over: no link, no secret, no record of GOAT's, nothing from
+/// another thread, nothing outside. One refusal attaches nothing.
+#[tokio::test]
+async fn delivery_refuses_links_secrets_and_files_of_others() {
+    let t = setup().await;
+    let (thread, caller) = t.running("deliver").await;
+    let (other, _) = t.running("other").await;
+    let folder = t.folder(&thread);
+    let good = folder.join("good.docx");
+    std::fs::write(&good, b"docx").unwrap();
+    let secret = folder.join(".env");
+    std::fs::write(&secret, b"KEY=1").unwrap();
+    // A harmless name. This call skips the check of the path, as a file swapped in after that check does.
+    let key = folder.join("notes.txt");
+    let words = [
+        "-----BEGIN RSA PRIVATE",
+        " KEY-----\nMIIE\n-----END RSA PRIVATE",
+        " KEY-----",
+    ];
+    std::fs::write(&key, words.concat()).unwrap();
+    let foreign = t.folder(&other).join("theirs.pdf");
+    std::fs::write(&foreign, b"pdf").unwrap();
+    #[cfg(unix)]
+    let link = folder.join("link.pdf");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&foreign, &link).unwrap();
+    let cases = [
+        (secret, "attachment_secret_path"),
+        (key, "outbound_upload_secret_blocked"),
+        (folder.join("card.json"), "attachment_host_file"),
+        (foreign.clone(), "attachment_outside_boundary"),
+        (folder.join("gone.pdf"), "attachment_not_found"),
+        (folder.join("../x.pdf"), "invalid_params"),
+        (folder.clone(), "not_a_file"),
+        #[cfg(unix)]
+        (link, "attachment_symlink"),
+    ];
+    for (i, (bad, why)) in cases.iter().enumerate() {
+        let result = t.deliver(&caller, &[&good, bad], &format!("bad{i}")).await;
+        assert_eq!(reason(result), *why, "{}", bad.display());
+    }
+    t.finish_run(&thread).await;
+    assert_eq!(t.replies(&thread), vec![("done".to_owned(), vec![])]);
+    // The run is over: nothing can join its reply any more.
+    assert_eq!(
+        reason(t.deliver(&caller, &[&good], "late").await),
+        "no_active_run"
+    );
+    t.host.shutdown().await;
+}
+
+/// The home folder is open to a run only while both it and its thread have full access. The person may change the
+/// thread while a run is active, and that run keeps the engine it started with.
+#[tokio::test]
+async fn the_home_folder_needs_full_access_of_the_run_and_of_its_thread() {
+    use goat2_contracts::RuntimeMode;
+    let home_dir = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(home_dir.path()).unwrap();
+    std::fs::create_dir(home.join("Downloads")).unwrap();
+    let report = home.join("Downloads/report.docx");
+    std::fs::write(&report, b"docx").unwrap();
+    let t = setup_with_home(Some(&home)).await;
+    let set_mode = async |thread: &ThreadId, mode: RuntimeMode, key: &str| {
+        t.host
+            .command(ClientFrame::ChangeThread {
+                machine: None,
+                req_id: key.into(),
+                client_request_id: key.into(),
+                thread_id: thread.clone(),
+                model_selection: None,
+                runtime_mode: Some(mode),
+                interaction_mode: None,
+                follow_up_mode: None,
+            })
+            .await
+            .unwrap();
+    };
+
+    let (full, full_caller) = t.running("full").await;
+    ok(t.deliver(&full_caller, &[&report], "d1").await);
+    set_mode(&full, RuntimeMode::ApprovalRequired, "lower").await;
+    assert_eq!(
+        reason(t.deliver(&full_caller, &[&report], "d2").await),
+        "attachment_outside_boundary"
+    );
+
+    let (limited, limited_caller) = t.running_in("limited", RuntimeMode::ApprovalRequired).await;
+    assert_eq!(
+        reason(t.deliver(&limited_caller, &[&report], "d3").await),
+        "attachment_outside_boundary"
+    );
+    set_mode(&limited, RuntimeMode::FullAccess, "raise").await;
+    assert_eq!(
+        reason(t.deliver(&limited_caller, &[&report], "d4").await),
+        "attachment_outside_boundary",
+        "the run still has the engine it started with"
+    );
+
+    // The person lowers the thread while the files of a call are read. The lock of the run stops the call just before
+    // they join the reply. A file of the thread itself needs no full access, so it still goes.
+    for (key, from_home) in [("reading", true), ("own", false)] {
+        let (reading, caller) = t.running(key).await;
+        let own = t.folder(&reading).join("own.docx");
+        std::fs::write(&own, b"own").unwrap();
+        let lock = t.host.fence(&caller).await.map_err(|_| ()).unwrap();
+        let copies = t.folder(&reading).join("blobs");
+        let lower = async {
+            // The copy is in the thread, so the files were admitted.
+            while std::fs::read_dir(&copies).map_or(0, Iterator::count) == 0 {
+                // discipline-allow: test-fixed-sleep bounded poll for the copy, within the 20 s limit below
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            set_mode(
+                &reading,
+                RuntimeMode::ApprovalRequired,
+                &format!("lower-{key}"),
+            )
+            .await;
+            drop(lock);
+        };
+        let paths = [if from_home {
+            report.as_path()
+        } else {
+            own.as_path()
+        }];
+        let both = async { tokio::join!(t.deliver(&caller, &paths, "late"), lower) };
+        let (late, ()) = tokio::time::timeout(Duration::from_secs(20), both)
+            .await
+            .unwrap();
+        if from_home {
+            assert_eq!(reason(late), "runtime_mode_changed");
+        } else {
+            ok(late);
+        }
+        t.finish_run(&reading).await;
+        let files = if from_home {
+            vec![]
+        } else {
+            vec!["own.docx".to_owned()]
+        };
+        assert_eq!(t.replies(&reading), vec![("done".to_owned(), files)]);
+    }
     t.host.shutdown().await;
 }

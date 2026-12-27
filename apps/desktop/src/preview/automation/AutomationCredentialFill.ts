@@ -47,6 +47,18 @@ const FIELD_LOOKUP_SOURCE = `
     }
     return (el && el.ownerDocument) || document;
   };
+  // Whether a person can see the field. A page that asks for the password on its next step often keeps that field here.
+  const goatShown = (el) => {
+    if (typeof el.getBoundingClientRect !== "function") return true;
+    if (typeof el.closest === "function" && el.closest("[aria-hidden='true'],[inert]")) return false;
+    if (typeof el.checkVisibility === "function" && !el.checkVisibility({ opacityProperty: true })) return false;
+    const view = el.ownerDocument && el.ownerDocument.defaultView;
+    const style = view && typeof view.getComputedStyle === "function" ? view.getComputedStyle(el) : null;
+    if (style && (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse")) return false;
+    const box = el.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) return false;
+    return !view || (box.right + (view.scrollX || 0) > 0 && box.bottom + (view.scrollY || 0) > 0);
+  };
   const goatOriginOf = (el) => {
     const view = el && el.ownerDocument && el.ownerDocument.defaultView;
     return view && view.location ? view.location.origin : window.location.origin;
@@ -98,7 +110,7 @@ const FILL_LOGIN_SCRIPT = `function(username, password, boundOrigin, hasTarget) 
     if (password !== null && username === null && !isPass(self) && !holdsFields) return "field_mismatch";
   }
   const inputs = goatInputsUnder(holdsFields ? self : goatFieldScope(self)).filter(goatIsInput);
-  const passEl = isPass(self) ? self : (inputs.find(isPass) || null);
+  let passEl = isPass(self) ? self : (inputs.find(isPass) || null);
   if (password !== null && !passEl && username === null) return "field_mismatch";
   const userMeta = (i) => ((i.getAttribute("autocomplete") || "") + " " + (i.name || "") + " " + (i.id || "") + " " + (i.placeholder || "")).toLowerCase();
   let userEl = isUser(self) ? self : null;
@@ -112,6 +124,10 @@ const FILL_LOGIN_SCRIPT = `function(username, password, boundOrigin, hasTarget) 
     for (let idx = inputs.indexOf(passEl) - 1; idx >= 0; idx -= 1) {
       if (isUser(inputs[idx])) { userEl = inputs[idx]; break; }
     }
+  }
+  // Next to a username field in view, only a password field in view is this step's.
+  if (username !== null && userEl && passEl && passEl !== self && !goatShown(passEl) && goatShown(userEl)) {
+    passEl = inputs.find((i) => isPass(i) && goatShown(i)) || null;
   }
   const filled = [];
   const wantedCount = (username !== null ? 1 : 0) + (password !== null ? 1 : 0);

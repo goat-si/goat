@@ -221,6 +221,8 @@ pub struct Runtime {
     /// How the live session was started, while the Vault fence is turned on.
     pub vault_fence: Option<Box<session_fence::StartedFence>>,
     pub active_run: Option<RunId>,
+    /// The latest run that started, and the runtime mode its engine was given.
+    pub run_mode: Option<(RunId, goat2_contracts::RuntimeMode)>,
     /// The provider sign-in the live session's latest turn went to (Google Workspace AI transfer).
     pub transfer_receiver: Option<google_ai_transfer::TransferReceiver>,
     /// A Workspace call was refused because the live session's sign-in is no longer the current one.
@@ -248,6 +250,9 @@ pub struct Runtime {
     pub notified: HashSet<NotifyKind>,
     /// Final answer text of the active run so far.
     pub last_answer: String,
+    /// Files the active run attached to its reply ([goat2_host_kit::reply_files]), already in the
+    /// thread's blobs. Written under the run's fence, taken when the run ends.
+    pub reply_files: goat2_host_kit::reply_files::ReplyFiles,
     /// The active run's scheduler slot, parked while the run waits on a child.
     pub run_slot: Option<Arc<sched::RunSlot>>,
     /// A write to the thread's log failed: no further write or run until the host restarts.

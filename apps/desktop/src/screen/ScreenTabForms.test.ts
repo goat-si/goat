@@ -76,8 +76,8 @@ describe("form actions through the port", () => {
     assert.equal((await h.serve({ op: "fill_login", target, origin: ORIGIN, password: "pw" })).kind, "ok");
     assert.equal((await h.serve({ op: "fill_card", target, origin: ORIGIN, number: "4242" })).kind, "ok");
     assert.deepEqual(seen, [["secret", 7, ORIGIN, "secret", "frame-a"], ["login", 7, ORIGIN, "frame-a"], ["card", 7, ORIGIN, "frame-a"]]);
-    // The tab's own origin still has to match, and a frame alone names no field.
-    assert.deepEqual(await h.serve({ op: "fill_secret", target, origin: "https://pay.example.test", value: "pw" }), { kind: "refused", reason: "origin_mismatch" });
+    // Without a frame the tab's own origin has to match, and a frame alone names no field.
+    assert.deepEqual(await h.serve({ op: "fill_secret", target: { kind: "ref", elementRef: { backendNodeId: 7 } }, origin: "https://pay.example.test", value: "pw" }), { kind: "refused", reason: "origin_mismatch" });
     const frameOnly = await h.port.fillSecret(h.id(), h.ref, { origin: ORIGIN, frameId: "frame-a" }, "pw");
     assert.equal("reason" in frameOnly && frameOnly.reason, "params_not_allowed");
     assert.equal(seen.length, 3);

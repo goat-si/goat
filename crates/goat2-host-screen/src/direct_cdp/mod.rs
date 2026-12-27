@@ -44,6 +44,9 @@ pub(crate) mod ops_fetch;
 mod ops_fetch_pdf_tests;
 #[cfg(test)]
 mod ops_fetch_tests;
+pub(crate) mod ops_fill;
+#[cfg(test)]
+mod ops_fill_tests;
 pub(crate) mod ops_input;
 pub(crate) mod ops_keys;
 pub(crate) mod ops_live;

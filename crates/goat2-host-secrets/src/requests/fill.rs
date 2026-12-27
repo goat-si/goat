@@ -150,7 +150,10 @@ impl SecretRequests {
         if !for_code && stored.login_in_flight == Some(true) {
             return Err(Reason::RefUnavailable.into());
         }
-        if !for_code && (self.now)() - stored.saved_at > SECRET_REF_TTL_MS {
+        let now = (self.now)();
+        let expired = now - stored.saved_at > SECRET_REF_TTL_MS
+            || stored.password_expires_at.is_some_and(|until| now >= until);
+        if !for_code && expired {
             self.remove_logged(&name);
             return Err(Reason::RefExpired.into());
         }
@@ -574,10 +577,25 @@ impl SecretRequests {
             self.write_back(name, stored)?;
             return Ok(delivery);
         }
+        // The page asks for the password on its next step: keep it, without the typed username, for
+        // one more fill. That fill spends the ref whatever it reports, unless nothing was typed.
+        if kind == Reserved::Login
+            && delivery == LoginDelivery::UsernameOnly
+            && stored.password_expires_at.is_none()
+            && let Ok(mut login) = serde_json::from_str::<LoginItem>(&stored.value)
+        {
+            zeroize::Zeroize::zeroize(&mut login.username);
+            let mut kept = stored.clone();
+            kept.value = serde_json::to_string(&login).map_err(|_| Reason::StoreFailed)?;
+            kept.password_expires_at = Some((self.now)() + PASSWORD_AFTER_USERNAME_MS);
+            self.write_back(name, &kept)?;
+            return Ok(delivery);
+        }
         if matches!(kind, Reserved::Login | Reserved::AppLogin) && stored.code_setup.is_some() {
             let mut spent = stored.clone();
             spent.value = String::new();
             spent.login_consumed = Some(true);
+            spent.password_expires_at = None;
             spent.code_expires_at = Some((self.now)() + CODE_AFTER_LOGIN_MS);
             self.write_back(name, &spent)?;
             return Ok(delivery);
@@ -761,7 +779,12 @@ impl SecretRequests {
                         && stored.is_some_and(|stored| {
                             match (stored.login_consumed, stored.code_expires_at) {
                                 (Some(true), Some(expires_at)) => now < expires_at,
-                                _ => now - stored.saved_at <= SECRET_REF_TTL_MS,
+                                _ => {
+                                    now - stored.saved_at <= SECRET_REF_TTL_MS
+                                        && stored
+                                            .password_expires_at
+                                            .is_none_or(|until| now < until)
+                                }
                             }
                         });
                     if !live && self.remove_logged(&name) {

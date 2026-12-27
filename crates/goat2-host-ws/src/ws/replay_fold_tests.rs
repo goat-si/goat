@@ -478,6 +478,43 @@ fn explicit_commentary_stays_only_as_the_turns_last_message() {
 }
 
 #[test]
+fn a_last_message_of_files_alone_keeps_the_words_before_it() {
+    let mut seq = 0;
+    let mut files = phased("", "final_answer");
+    files["attachments"] = json!([{
+        "type": "file", "id": "att_1", "name": "report.docx",
+        "mimeType": "application/octet-stream", "sizeBytes": 3,
+    }]);
+    let mut lines: Vec<(LogLine, usize)> = [
+        started("run_1"),
+        item("run_1", "look", phased("Looking.", "commentary")),
+        item(
+            "run_1",
+            "words",
+            phased("The report is ready.", "commentary"),
+        ),
+        item("run_1", "files", files),
+        finished("run_1"),
+        checkpoint(),
+    ]
+    .into_iter()
+    .map(|event| {
+        seq += 1;
+        line(seq, T0, event)
+    })
+    .collect();
+    lines.extend(settled_turn(&mut seq, "run_2", "ok"));
+    let kept = types(&fold_settled_turns(lines).0);
+    for (id, stays) in [("look", false), ("words", true), ("files", true)] {
+        assert_eq!(
+            kept.contains(&format!("item:{id}")),
+            stays,
+            "{id}: {kept:?}"
+        );
+    }
+}
+
+#[test]
 fn a_trailing_commentary_folds_when_the_turn_already_kept_an_answer() {
     let mut seq = 0;
     let mut lines: Vec<(LogLine, usize)> = [

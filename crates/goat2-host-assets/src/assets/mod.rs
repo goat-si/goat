@@ -22,6 +22,7 @@ pub(crate) mod dimensions;
 mod host_media;
 mod host_media_referenced;
 mod html_list;
+mod link_count;
 pub mod surface_icons;
 mod thread_media;
 mod thread_referenced;

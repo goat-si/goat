@@ -97,6 +97,8 @@ export interface Observation {
   /** An open JavaScript dialog: its type, sequence number and masked message (v1 status.dialog). */
   readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
+  /** The page's scroll offset, which the document-relative element bounds include; absent when it is not known. */
+  readonly scroll?: ScrollOffset;
   /** DOM order (frames in tree order, each frame's elements in document order). */
   readonly elements: ReadonlyArray<ObservedElement>;
   readonly truncated: boolean;
@@ -139,6 +141,7 @@ export interface ObservationDraft {
   readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
   readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
+  readonly scroll?: ScrollOffset;
   readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
   /** Elements the producer did not emit (its own budget): counted as cap, and the observation is truncated. */
   readonly omittedCap?: number;
@@ -394,6 +397,7 @@ export function finalizeObservation(
     ...(draft.contentType === "application/pdf" ? { contentType: "application/pdf" as const } : {}),
     ...(out.dialog ? { dialog: out.dialog } : {}), ...(out.recentAlerts && out.recentAlerts.length > 0 ? { recentAlerts: out.recentAlerts } : {}),
     frames,
+    ...(draft.scroll && Number.isFinite(draft.scroll.x) && Number.isFinite(draft.scroll.y) ? { scroll: { x: draft.scroll.x, y: draft.scroll.y } } : {}),
     elements: kept,
     truncated,
     omitted: { total, byReason },
