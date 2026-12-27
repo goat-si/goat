@@ -61,6 +61,21 @@ The coordinator settled the open items after #7582 landed (`27d6b18c795`).
 | `consume_install_receipt_atomic` | an install receipt only lets an untrusted turn ask again; activating a connector always needs its own approval | deleted, and the comment that called receipts single-use is corrected |
 | CI labels in `AGENTS.md`, `MAINTAINERS.md`, `landing-speed.md` | they still asked for `ci:*` labels on every PR | PRs merge on the hosted fast checks |
 
+### Round 2 checks
+
+At `87ea7beb04c`, which includes `goat2` `00f9891604`. Every remaining failure also fails on that base.
+
+- Pass: typecheck, ratchets, parity, discipline, unwired seams (494 / 494), package tests, workspace Clippy, and the library and
+  integration tests of `goat2-board`, `goat2-client-cache`, `goat2-host-channels` (523) and `goat2-host-connectors`.
+- Fail, same on the base: desktop 4 of 2920, scripts 4 of 1013, Chrome extension 1 of 133, `goat2-host-kit` 1 of 532,
+  `goat2-host-cua` 218 and one that hangs (167 because macOS secure input was on). Web 12 of 13597 in the full run: the two files
+  pass alone, and one of them also failed on the base.
+- The dedup tests failed before the fix and pass after it.
+- Independent review of `4c3a3aabd6f`: no P0 or P1. One P2, the unbounded clean-up, is fixed. The other, batch landing described
+  differently in `MAINTAINERS.md` and `AGENTS.md`, is older than this change and still open.
+- NOT RUN: CI, end-to-end tests, iOS and Android builds, the packaged app, Linux and Windows, and tests of crates that only depend on
+  the changed ones.
+
 ## Left for a decision or a later change
 
 - Native screen recording (`start_native_recording`, `stop_native_recording`): the macOS helper has the other half. Ship it or remove both.
