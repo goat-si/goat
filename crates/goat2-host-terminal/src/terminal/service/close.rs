@@ -395,11 +395,65 @@ impl TerminalService {
     }
 }
 
+/// Opening a WSL share (even to check existence or follow a link) can boot
+/// its distro. Match the two UNC aliases by component and keep link names
+/// opaque. Even a malformed share must stay off the filesystem.
+fn wsl_match_path(path: &Path) -> Option<PathBuf> {
+    wsl_unc(path).or_else(|| {
+        if cfg!(windows) {
+            linked_wsl_path(path)
+        } else {
+            None
+        }
+    })
+}
+
+// Inspect local components from the root down. Once a link points to WSL,
+// append the rest lexically, before any operation can follow the link.
+fn linked_wsl_path(path: &Path) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    let mut parts = path.components();
+    while let Some(part) = parts.next() {
+        prefix.push(part);
+        if matches!(part, std::path::Component::Normal(_))
+            && let Ok(target) = std::fs::read_link(&prefix)
+            && let Some(share) = wsl_unc(&target)
+        {
+            return Some(share.join(parts.as_path()));
+        }
+    }
+    None
+}
+
+fn wsl_unc(path: &Path) -> Option<PathBuf> {
+    use goat2_host_kit::wsl::{
+        DEFAULT_WSL_MOUNT_ROOT, PathHost, WslPathLocality, classify_path_locality_on,
+    };
+
+    let raw = path.to_str()?;
+    if !raw.starts_with(r"\\") && !raw.starts_with("//") {
+        return None;
+    }
+    match classify_path_locality_on(PathHost::Windows, raw, DEFAULT_WSL_MOUNT_ROOT) {
+        Ok(WslPathLocality::WindowsWslUnc { distro, linux_path }) => {
+            let mut result =
+                PathBuf::from(format!(r"\\wsl.localhost\{}", distro.to_ascii_lowercase()));
+            result.extend(linux_path.split('/').filter(|s| !s.is_empty()));
+            Some(result)
+        }
+        Err(_) => Some(path.to_owned()),
+        _ => None,
+    }
+}
+
 /// Normalize `path` for directory-boundary matching: canonicalizes `path` (or its deepest existing
 /// ancestor when the folder or a child directory was already deleted) and resolves `.` / `..`
 /// components on any non-existent suffix so component-wise `Path::starts_with` works across
 /// symlinked roots without ever matching sibling prefixes like `/foo/bar-baz` against `/foo/bar`.
 pub fn normalize_path_for_match(path: &Path) -> PathBuf {
+    if let Some(unc) = wsl_match_path(path) {
+        return unc;
+    }
     if let Ok(canon) = std::fs::canonicalize(path) {
         return canon;
     }
@@ -453,9 +507,20 @@ pub(super) fn is_missing_managed_worktree(cwd: &str, managed_worktrees_root: &Pa
         return false;
     }
     let path = Path::new(cwd);
-    if path.exists() {
+    if wsl_match_path(path).is_some() || path.exists() {
         return false;
     }
     let norm = normalize_path_for_match(path);
     norm != managed_worktrees_root && norm.starts_with(managed_worktrees_root)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn wsl_link_target_is_recognized_before_following_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let alias = dir.path().join("project link");
+    // Unix can store a Windows UNC target verbatim without opening that share.
+    std::os::unix::fs::symlink(r"\\wsl$\Ubuntu\my project", &alias).unwrap();
+    let expected = wsl_match_path(Path::new(r"\\wsl.localhost\Ubuntu\my project\src")).unwrap();
+    assert_eq!(linked_wsl_path(&alias.join("src")), Some(expected));
 }

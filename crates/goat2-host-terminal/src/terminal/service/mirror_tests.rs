@@ -148,3 +148,28 @@ async fn agents_never_read_or_write_a_mirror_terminal() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn relay_discards_inherited_vte_and_keeps_an_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = FakeCore::start(vec![]).await;
+    let mut terminals = service(&core, dir.path());
+    terminals.set_launcher("/opt/goat2-host".into());
+    let inherited = std::env::var_os("VTE_VERSION");
+    let key = std::ffi::OsStr::new("VTE_VERSION");
+    let mut configured = inherited.clone().unwrap_or_default();
+    configured.push("-configured");
+    for value in [inherited, Some(configured.clone())] {
+        let mut cli = launch();
+        if let Some(value) = value {
+            cli.env.insert(key.into(), value);
+        }
+        terminals
+            .open_mirror(THREAD, dir.path().to_str().unwrap(), (80, 24), cli)
+            .await
+            .unwrap();
+    }
+    let runs = core.tui_runs();
+    assert!(!runs[0].env.contains_key(key));
+    assert_eq!(runs[1].env[key], configured);
+}

@@ -64,7 +64,7 @@ impl WslPathLocality {
 
 /// `\\?\UNC\host\share` written as `\\host\share` (canonical paths on Windows are verbatim), with
 /// forward slashes as backslashes.
-fn plain_unc(path: &str) -> String {
+pub(super) fn plain_unc(path: &str) -> String {
     let path = path.replace('/', r"\");
     match path.get(..8) {
         Some(prefix) if prefix.eq_ignore_ascii_case(r"\\?\UNC\") => format!(r"\\{}", &path[8..]),
