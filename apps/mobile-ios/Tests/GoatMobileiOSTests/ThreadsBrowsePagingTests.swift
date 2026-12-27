@@ -1,6 +1,9 @@
 import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// The Threads list of a host that first sends only its active threads, a few recent ones and counts for the rest.
 @MainActor

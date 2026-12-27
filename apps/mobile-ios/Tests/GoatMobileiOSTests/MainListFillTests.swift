@@ -1,6 +1,9 @@
 import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// The background fill of the main list, with a scripted host. Which page comes next is the core's part and scripted here.
 @MainActor

@@ -1,6 +1,9 @@
 import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Which threads stand in the Threads shelf (web placeRoot, sidebarPartitionCache.ts), and its last row.
 @MainActor

@@ -10,6 +10,7 @@ final class MainListFillCoreTests: XCTestCase {
     private typealias Host = LaunchedHost
 
     /// Answers group pages as the host does: newest first, at most what the phone asks for.
+    @MainActor
     private final class Store {
         var groups: [(row: [String: Any], cards: [[String: Any]])] = []
         /// Groups whose next page fails, once.
