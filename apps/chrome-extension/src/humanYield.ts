@@ -197,20 +197,81 @@ export function buildOverlayRemoveScript(): string {
   })()`;
 }
 
-export function buildAgentInputWindowScript(active: boolean): string {
+/** How long after an agent command its own presses may still arrive. */
+export const AGENT_INPUT_GRACE_MS = 200;
+/** How long a press that matches exactly what was sent is still taken for the agent's own. */
+export const AGENT_INPUT_ECHO_MS = 1_000;
+const MAX_EXPECTED_ECHOES = 32;
+
+/** A trusted event the page should see because the agent sent it. */
+export type ExpectedInputEcho =
+  | { readonly type: "pointerdown"; readonly x: number; readonly y: number }
+  | { readonly type: "keydown"; readonly key: string; readonly code: string };
+
+/** The presses an Input.* command causes. null: they cannot be told from the command (a synthesized gesture). */
+export function expectedInputEchoes(
+  method: string,
+  params: Record<string, unknown> = {},
+): readonly ExpectedInputEcho[] | null {
+  const type = params["type"];
+  const pointer = (at: Record<string, unknown>): ExpectedInputEcho => ({
+    type: "pointerdown",
+    x: Number(at["x"]) || 0,
+    y: Number(at["y"]) || 0,
+  });
+  switch (method) {
+    case "Input.dispatchMouseEvent":
+    case "Input.emulateTouchFromMouseEvent":
+      return type === "mousePressed" ? [pointer(params)] : [];
+    case "Input.dispatchTouchEvent":
+      return type === "touchStart" && Array.isArray(params["touchPoints"])
+        ? params["touchPoints"].filter(isRecord).slice(0, MAX_EXPECTED_ECHOES).map(pointer)
+        : [];
+    case "Input.dispatchKeyEvent":
+      return type === "keyDown" || type === "rawKeyDown"
+        ? [{ type: "keydown", key: String(params["key"] ?? ""), code: String(params["code"] ?? "") }]
+        : [];
+    case "Input.dispatchDragEvent":
+    case "Input.insertText":
+    case "Input.imeSetComposition":
+      return [];
+    default:
+      return null;
+  }
+}
+
+/** Opens (with the presses the command will cause) or closes the window in which the agent's own input arrives. */
+export function buildAgentInputWindowScript(
+  active: boolean,
+  echoes: readonly ExpectedInputEcho[] | null = null,
+): string {
+  const opened =
+    echoes === null
+      ? "globalThis.__goat2AgentInputUnknown = true;"
+      : `globalThis.__goat2AgentInputEchoes = [...echoes, ...${JSON.stringify(echoes)}].slice(-${MAX_EXPECTED_ECHOES});`;
+  const closed = `if (next === 0) {
+      const now = performance.now();
+      globalThis.__goat2AgentInputGraceUntil = now + ${AGENT_INPUT_GRACE_MS};
+      if (globalThis.__goat2AgentInputUnknown === true) globalThis.__goat2AgentInputUnknownUntil = now + ${AGENT_INPUT_GRACE_MS};
+      globalThis.__goat2AgentInputUnknown = false;
+      for (const echo of echoes) echo.until ??= now + ${AGENT_INPUT_ECHO_MS};
+    }`;
   return `(() => {
     const cur = typeof globalThis.__goat2AgentInputCount === "number" ? globalThis.__goat2AgentInputCount : 0;
     const next = ${active ? "cur + 1" : "Math.max(0, cur - 1)"};
+    const echoes = globalThis.__goat2AgentInputEchoes ?? [];
     globalThis.__goat2AgentInputCount = next;
     globalThis.__goat2AgentInputActive = next > 0;
+    ${active ? opened : closed}
     return next;
   })()`;
 }
 
 /**
  * Isolated-world Promise script evaluated with `Runtime.evaluate({ awaitPromise: true })`.
- * Resolves immediately on trusted user input (`event.isTrusted === true` outside agent input
- * windows) or overlay "Take over" / "Stop" button click.
+ * Resolves on a trusted press or key that is not the agent's own, or on the overlay "Take over" button. Scrolling
+ * never resolves it. During a command and its grace time one press of the kind that was sent counts as the agent's,
+ * wherever it lands (zoom moves coordinates); after that only the exact press does, until it expires.
  */
 export function buildTrustedInputWatcherScript(): string {
   return `new Promise((resolve) => {
@@ -220,19 +281,35 @@ export function buildTrustedInputWatcherScript(): string {
       settled = true;
       window.removeEventListener("pointerdown", onTrusted, true);
       window.removeEventListener("keydown", onTrusted, true);
-      window.removeEventListener("wheel", onTrusted, true);
       globalThis.__goat2ResolveYield = null;
       resolve({ reason });
     };
+    const isExact = (echo, event) => echo.type === "pointerdown"
+      ? Math.abs(echo.x - event.clientX) <= 2 && Math.abs(echo.y - event.clientY) <= 2
+      : (echo.key !== "" || echo.code !== "") && (echo.key === "" || echo.key === event.key) && (echo.code === "" || echo.code === event.code);
+    const isAgentInput = (event) => {
+      const now = performance.now();
+      const active = globalThis.__goat2AgentInputActive === true;
+      const echoes = (globalThis.__goat2AgentInputEchoes ?? []).filter((echo) => echo.until === undefined || now < echo.until);
+      globalThis.__goat2AgentInputEchoes = echoes;
+      let index = echoes.findIndex((echo) => echo.type === event.type && isExact(echo, event));
+      if (index < 0 && (active || now < (globalThis.__goat2AgentInputGraceUntil ?? 0))) {
+        index = echoes.findIndex((echo) => echo.type === event.type);
+      }
+      if (index >= 0) {
+        echoes.splice(index, 1);
+        return true;
+      }
+      return (active && globalThis.__goat2AgentInputUnknown === true) || now < (globalThis.__goat2AgentInputUnknownUntil ?? 0);
+    };
     const onTrusted = (event) => {
       if (!event || event.isTrusted !== true) return;
-      if (globalThis.__goat2AgentInputActive === true) return;
+      if (isAgentInput(event)) return;
       finish("trusted_click");
     };
     globalThis.__goat2ResolveYield = finish;
     window.addEventListener("pointerdown", onTrusted, true);
     window.addEventListener("keydown", onTrusted, true);
-    window.addEventListener("wheel", onTrusted, true);
   })`;
 }
 
@@ -445,12 +522,16 @@ export class HumanYieldManager {
     await this.callbacks.sendIsolatedEval(tabId, buildOverlayRemoveScript(), false).catch(() => {});
   }
 
-  async setAgentInputWindow(tabId: number, active: boolean): Promise<void> {
+  async setAgentInputWindow(
+    tabId: number,
+    active: boolean,
+    echoes: readonly ExpectedInputEcho[] | null = null,
+  ): Promise<void> {
     if (!this.callbacks.sendIsolatedEval || !this.activeWatcherTabs.has(tabId)) {
       return;
     }
     await this.callbacks
-      .sendIsolatedEval(tabId, buildAgentInputWindowScript(active), false)
+      .sendIsolatedEval(tabId, buildAgentInputWindowScript(active, echoes), false)
       .catch(() => {});
   }
 
