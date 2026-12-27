@@ -579,6 +579,14 @@ mod tests {
             code("oauth2: invalid_grant", ""),
             Some(Some(C::CredentialsRevoked))
         );
+        // A required sign-in comes before any other reading of the error.
+        let signed_out = PromptError {
+            code: AUTH_REQUIRED_CODE,
+            message: "Authentication required".into(),
+            data: Some(json!({"error": {"details": [{"reason": "MODEL_CAPACITY_EXHAUSTED"}]}})),
+        };
+        let signal = prompt_account_signal("antigravity", &signed_out, true, None, 0);
+        assert_eq!(signal.and_then(|signal| signal.http_status), Some(401));
     }
 
     /// A prompt error can carry a tool's own refusal. Grok and Cursor also look for such words anywhere in the

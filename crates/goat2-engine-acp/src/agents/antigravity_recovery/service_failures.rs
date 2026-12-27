@@ -7,6 +7,7 @@ use super::{
     AntigravityMidTurnFailure, AntigravityRecoveryPlan, MAX_SCAN_BYTES, answer, bounded_slice,
     history, is_credits_depleted, quotes_a_tool, truncate_chars,
 };
+use crate::agents::antigravity_auth;
 use crate::flavor::PromptError;
 use crate::stderr::sanitize_error_text;
 use serde_json::Value;
@@ -201,8 +202,11 @@ pub(super) fn classify(
 }
 
 /// When the error is one of these: what it says itself, words and codes, which is all that can still say
-/// something about the account.
+/// something about the account. A required sign-in is none of these.
 pub(crate) fn own_text(error: &PromptError) -> Option<String> {
+    if antigravity_auth::is_sign_in_required(error.code, &error.message) {
+        return None;
+    }
     let own = Own::of(error);
     class_of(&own)?;
     Some(format!("{}\n{}", own.words, own.codes.join("\n")))
