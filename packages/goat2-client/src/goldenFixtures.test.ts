@@ -1,5 +1,5 @@
 // Golden wire and policy fixtures (packages/goat2-client/fixtures/golden/): the same JSON vectors the Rust contracts
-// (crates/goat2-contracts/tests/golden_fixtures.rs) and Go Pen (pen/internal/ident/golden_test.go) read, run here through
+// (crates/goat2-contracts/tests/golden_fixtures.rs) and Pen (crates/goat2-pen-proto) read, run here through
 // the phone's production decoder. A vector that passes in one runtime and fails here is drift between the surfaces.
 import { describe, expect, it } from "vitest";
 import penNodeIdGolden from "../fixtures/golden/pen-node-id.json" with { type: "json" };

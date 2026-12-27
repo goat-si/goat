@@ -6,7 +6,7 @@
 //! to [HD_BROWSER_MAX_WIDTH] (1920 px), strictly bounded by per-frame byte budget, FPS cap, and
 //! sustained bandwidth budget.
 
-use goat2_contracts::{ThreadId, limits};
+use goat2_contracts::{PreviewFrameCap, PreviewFrameDpr, ThreadId, limits};
 
 /// Default browser live frame width (px) when caller omits `maxWidth`.
 pub const DEFAULT_BROWSER_MAX_WIDTH: u32 = 720;
@@ -64,9 +64,31 @@ pub struct BrowserViewerAsk {
     pub max_width: u32,
     pub frame_interval_ms: u32,
     pub max_bytes: usize,
+    /// Set for a viewer that sent a `frameCap`: the page may be captured at this many device pixels per
+    /// CSS pixel.
+    pub dpr: Option<PreviewFrameDpr>,
 }
 
 impl BrowserViewerAsk {
+    /// The ask of a viewer as its subscription or media ticket names it.
+    pub fn negotiated(
+        max_width: Option<u32>,
+        frame_interval_ms: Option<u32>,
+        frame_cap: Option<PreviewFrameCap>,
+    ) -> Self {
+        let ceiling = |cap: PreviewFrameCap| max_width.into_iter().chain(cap.max_width).min();
+        Self::clamped_with_frame_cap(
+            frame_cap.map_or(max_width, ceiling),
+            frame_interval_ms,
+            frame_cap.map(|cap| BrowserFrameCap {
+                css_width: cap.css_width,
+                dpr: cap.dpr.map_or(MIN_BROWSER_DPR, |dpr| dpr.get() as f32),
+                max_bytes: cap.max_bytes.and_then(|bytes| usize::try_from(bytes).ok()),
+                max_fps: cap.max_fps,
+            }),
+        )
+    }
+
     /// Backward-compatible viewer clamping when caller omits `frameCap` (960 px ceiling).
     pub fn clamped(max_width: Option<u32>, frame_interval_ms: Option<u32>) -> Self {
         Self {
@@ -77,6 +99,7 @@ impl BrowserViewerAsk {
                 .unwrap_or(DEFAULT_BROWSER_INTERVAL_MS)
                 .clamp(MIN_BROWSER_INTERVAL_MS, MAX_BROWSER_INTERVAL_MS),
             max_bytes: limits::PREVIEW_FRAME_MAX_BYTES,
+            dpr: None,
         }
     }
 
@@ -131,6 +154,7 @@ impl BrowserViewerAsk {
             max_width: negotiated_width,
             frame_interval_ms: interval_ms,
             max_bytes,
+            dpr: PreviewFrameDpr::new(f64::from(dpr)),
         }
     }
 }

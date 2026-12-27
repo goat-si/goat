@@ -447,35 +447,112 @@ pub fn memory_inventory(
         .collect()
 }
 
+/// True while an enabled, installed, non-unauthenticated Antigravity provider is still waiting
+/// for its disposable live catalog check (`Warning` or `Ready` with `Cached` freshness, never
+/// `Error` or `Disabled`, and not yet `fresh_memory_probe`).
+pub(crate) fn provider_catalog_pending(r: &goat2_contracts::ServerProviderEntry) -> bool {
+    r.driver == "antigravity"
+        && r.enabled
+        && r.probe.installed
+        && r.probe.auth.status != goat2_contracts::ServerProviderAuthStatus::Unauthenticated
+        && !fresh_memory_probe(r)
+        && matches!(
+            r.probe.status,
+            goat2_contracts::ServerProviderState::Warning
+                | goat2_contracts::ServerProviderState::Ready
+        )
+        && (r.probe.status == goat2_contracts::ServerProviderState::Warning
+            || r.probe.catalog_freshness == Some(goat2_contracts::CatalogFreshness::Cached))
+}
+
 /// Antigravity returns before its disposable catalog check ends. Wait on the
-/// existing publications, without polling or blocking when another route is live.
+/// existing publications without dropping pending Antigravity catalogs when another fast
+/// provider (e.g. `codex`) is already fresh.
 pub async fn await_memory_inventory(
-    mut rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
+    rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
 ) {
+    await_memory_inventory_for(rx, None).await;
+}
+
+/// Waits for provider catalog publications relevant to `pinned_instance_id` (or all pending
+/// providers when `None`):
+/// - When `pinned_instance_id` is `Some(pid)`: waits up to 20s until `pid` is `fresh_memory_probe`
+///   or no longer `provider_catalog_pending` (e.g. failed/unauthenticated/disabled), never
+///   short-circuiting early because another provider is already fresh.
+/// - When `pinned_instance_id` is `None`: waits until no enabled provider is
+///   `provider_catalog_pending`, dynamically capping remaining wait to 5s as soon as any other
+///   provider publishes `fresh_memory_probe` so a broken `Warning` provider never stalls Auto
+///   mode for 20s.
+pub async fn await_memory_inventory_for(
+    mut rx: watch::Receiver<Option<Vec<goat2_contracts::ServerProviderEntry>>>,
+    pinned_instance_id: Option<&str>,
+) {
+    let pinned = pinned_instance_id.map(str::trim).filter(|s| !s.is_empty());
     let settled = |snapshot: &Option<Vec<goat2_contracts::ServerProviderEntry>>| {
         let rows = snapshot.as_deref().unwrap_or_default();
-        rows.iter().any(fresh_memory_probe)
-            || !rows.iter().any(|r| {
-                r.driver == "antigravity"
-                    && r.enabled
-                    && r.probe.installed
-                    && r.probe.auth.status
-                        != goat2_contracts::ServerProviderAuthStatus::Unauthenticated
-                    && (r.probe.status == goat2_contracts::ServerProviderState::Warning
-                        || r.probe.catalog_freshness
-                            == Some(goat2_contracts::CatalogFreshness::Cached))
-            })
+        if let Some(pid) = pinned {
+            rows.iter()
+                .any(|r| r.instance_id.as_str() == pid && fresh_memory_probe(r))
+                || !rows
+                    .iter()
+                    .any(|r| r.instance_id.as_str() == pid && provider_catalog_pending(r))
+        } else {
+            !rows.iter().any(provider_catalog_pending)
+        }
     };
-    if tokio::time::timeout(Duration::from_secs(20), rx.wait_for(settled))
-        .await
-        .is_err()
-    {
-        tracing::warn!("Antigravity catalog still unavailable for Memory");
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut auto_capped = false;
+    loop {
+        {
+            let snapshot = rx.borrow_and_update();
+            if settled(&snapshot) {
+                return;
+            }
+            if pinned.is_none()
+                && !auto_capped
+                && snapshot
+                    .as_deref()
+                    .is_some_and(|rows| rows.iter().any(fresh_memory_probe))
+            {
+                auto_capped = true;
+                deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+            }
+        }
+        match tokio::time::timeout_at(deadline, rx.changed()).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => return,
+            Err(_) => {
+                tracing::warn!(
+                    pinned_provider = ?pinned,
+                    "Provider catalog still unavailable for Memory"
+                );
+                return;
+            }
+        }
     }
 }
 
 pub fn memory_probes_current(rows: &[goat2_contracts::ServerProviderEntry]) -> bool {
+    memory_probes_current_for(rows, None)
+}
+
+/// Checks whether the current provider snapshot is fresh enough to skip a memory probe refresh.
+/// Returns `false` if any enabled Antigravity catalog is still settling (`Warning`/`Cached`), or
+/// if `pinned_instance_id` is enabled/installed/non-unauthenticated and not yet `fresh_memory_probe`.
+pub fn memory_probes_current_for(
+    rows: &[goat2_contracts::ServerProviderEntry],
+    pinned_instance_id: Option<&str>,
+) -> bool {
+    if let Some(pid) = pinned_instance_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(row) = rows.iter().find(|r| r.instance_id.as_str() == pid)
+        && row.enabled
+        && row.probe.installed
+        && row.probe.auth.status != goat2_contracts::ServerProviderAuthStatus::Unauthenticated
+    {
+        return fresh_memory_probe(row);
+    }
     rows.iter().any(fresh_memory_probe)
+        && !rows.iter().any(provider_catalog_pending)
         && rows
             .iter()
             .filter(|p| {

@@ -272,8 +272,8 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         collapsedInput.now = t0.addingTimeInterval(60)
         let collapsed = ThreadListPartition.build(collapsedInput)
 
-        // Collapsed by default: none of the 4 folded children render as rows!
-        XCTAssertEqual(collapsed.rows.map(\.id), [parent.id, pinnedChild.id, forkThread.id])
+        // Collapsed by default: none of the 4 folded children render as rows! The pinned child leads in Pinned.
+        XCTAssertEqual(collapsed.rows.map(\.id), [pinnedChild.id, parent.id, forkThread.id])
         // Parent is lifted into Priority rank 0 because its folded remote child needs approval!
         XCTAssertEqual(collapsed.priorityThreadIDs, [parent.id])
 
@@ -375,6 +375,7 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         await workspace.refresh()
         let socket = try XCTUnwrap(bridge.openedSockets.first?.socketID)
         bridge.emitInboundFrame(environmentID: "env-live", socketID: socket, rawJSON: #"{"type":"phone_hello","environmentId":"env-live","label":"Mac Studio"}"#)
+        await client.waitForDrainIdle() // Another thread takes the socket over and may send the first requests.
         bridge.emitInboundFrame(environmentID: "env-live", socketID: socket, rawJSON: #"{"type":"cards_caught_up"}"#)
 
         // Forensic handoff #1: `subscribe_cards` MUST request `includeRemote: true` so remote machine cards stream live.

@@ -2,7 +2,7 @@
 //! one line on stdin (never an argument, a variable or a file); every later stdin line is an op forwarded to the node,
 //! and every line the node answers is printed on stdout. Exit codes (contract "Registration"): 0 released (stdin
 //! ended and every op was answered), 1 daemon gone, 2 setup or input, 3 replaced. The OS service install of
-//! `service.go` and `service_task.go` is in `os_service` (Phase 4a-1), behind the `GOAT_PEN_IMPL=rust` opt-in.
+//! `service.go` and `service_task.go` is in `os_service` (Phase 4a-1).
 //!
 //! It also holds the client connection the P2-E verbs share: the implementation check of the switch contract (only a
 //! Rust daemon passes; a Go daemon is refused before it gets anything but the check line), with the socket kept
@@ -163,10 +163,9 @@ pub(super) fn dial_rust(home: &Home) -> Result<Option<RustConn>, String> {
     let status: serde_json::Value =
         serde_json::from_slice(&line).map_err(|_| bad(&"invalid response"))?;
     if status.get("impl").and_then(|v| v.as_str()) != Some("rust") {
-        return Err(format!(
-            "the daemon at {} is Go {} (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon",
-            path.display(),
-            goat2_pen_store::dirs::binary(home.channel())
+        return Err(crate::control_client::go_daemon(
+            &path,
+            goat2_pen_store::dirs::binary(home.channel()),
         ));
     }
     if !c.buf.is_empty() || more_waiting(&c.stream).map_err(|e| bad(&e))? {

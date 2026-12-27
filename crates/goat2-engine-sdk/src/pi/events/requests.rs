@@ -70,21 +70,13 @@ impl Translator {
         retryable: bool,
     ) -> EngineEvent {
         let id = format!("terminal-failure:{turn}");
-        let code = super::super::failure::code_of(&message);
         self.emit(
             turn,
             &id,
             status,
             None,
             TurnItemBody::Error {
-                failure: ProviderFailure {
-                    class: super::super::failure::class_of(&message).0,
-                    message,
-                    code: code.map(str::to_owned),
-                    retryable: Some(retryable || code.is_some()),
-                    reset_at: None,
-                    log: None,
-                },
+                failure: super::tool_items::retry_failure(message, retryable),
                 retry: Some(retry),
             },
             None,
@@ -283,6 +275,58 @@ impl Translator {
             .filter(|tool| tool.active && tool.name == "ask_user_question")
             .find_map(|tool| super::super::dialog::recognize(id, event, &tool.args))
     }
+    /// The runs of a status snapshot. The extension lists a run before the call that starts it ends
+    /// and forgets it some time after the run's end, so a run whose call ended is over once a whole
+    /// snapshot leaves it out.
+    pub(super) fn async_status(
+        &mut self,
+        out: &mut Vec<EngineEvent>,
+        turn: &str,
+        runs: Vec<Value>,
+        whole: bool,
+    ) {
+        const MAX_LISTED: usize = 1024;
+        self.async_latest = runs;
+        self.async_whole = whole;
+        if self.async_listed.len() >= MAX_LISTED {
+            self.async_listed.clear();
+        }
+        let ids = self.async_latest.iter().filter_map(|run| s(run, "id"));
+        self.async_listed.extend(ids.map(str::to_owned));
+        self.async_snapshot(out, turn);
+        let gone: Vec<String> = self.async_tools.keys().cloned().collect();
+        let gone = gone.into_iter().filter(|id| self.async_run_gone(id));
+        let gone: Vec<String> = gone.collect();
+        for run in gone {
+            self.end_async_run(out, &run, "interrupted");
+        }
+    }
+    fn async_run_gone(&self, run_id: &str) -> bool {
+        self.async_whole
+            && !self
+                .async_latest
+                .iter()
+                .any(|run| s(run, "id") == Some(run_id))
+    }
+    /// Settle the children of a run whose own end was not reported, and forget the run.
+    fn end_async_run(&mut self, out: &mut Vec<EngineEvent>, run_id: &str, status: &str) {
+        let Some((tool, turn)) = self.async_tools.remove(run_id) else {
+            return;
+        };
+        let missing: Vec<_> = self
+            .async_emitted
+            .iter()
+            .filter(|((id, _), (_, status, _))| {
+                id == run_id && matches!(status.as_str(), "pending" | "running" | "waiting")
+            })
+            .map(|((_, id), (agent, _, _))| (id.clone(), agent.clone()))
+            .collect();
+        for (id, agent) in missing {
+            let result = serde_json::json!({"details":{"results":[{"agent":agent,"task":"","asyncMemberId":id,"asyncStatus":status}]}});
+            self.subagents(out, &turn, &tool, &result, false);
+        }
+        self.async_emitted.retain(|(id, _), _| id != run_id);
+    }
     pub(super) fn async_snapshot(&mut self, out: &mut Vec<EngineEvent>, _turn: &str) {
         for run in self.async_latest.clone() {
             let Some(run_id) = s(&run, "id") else {
@@ -312,6 +356,8 @@ impl Translator {
                         _ => continue,
                     };
                     unsettled |= matches!(status, "pending" | "running" | "waiting");
+                    let item = Self::item_id(&turn, &format!("{tool}:subagent:{id}"));
+                    self.details.listed(&item.0, child, &self.redaction);
                     let key = (run_id.to_owned(), id.to_owned());
                     let model = s(child, "model").unwrap_or("");
                     if self
@@ -340,20 +386,7 @@ impl Translator {
                 } else {
                     "interrupted"
                 };
-                let missing: Vec<_> = self
-                    .async_emitted
-                    .iter()
-                    .filter(|((id, _), (_, status, _))| {
-                        id == run_id && matches!(status.as_str(), "pending" | "running" | "waiting")
-                    })
-                    .map(|((_, id), (agent, _, _))| (id.clone(), agent.clone()))
-                    .collect();
-                for (id, agent) in missing {
-                    let result = serde_json::json!({"details":{"results":[{"agent":agent,"task":"","asyncMemberId":id,"asyncStatus":final_status}]}});
-                    self.subagents(out, &turn, &tool, &result, false);
-                }
-                self.async_emitted.retain(|(id, _), _| id != run_id);
-                self.async_tools.remove(run_id);
+                self.end_async_run(out, run_id, final_status);
             }
         }
     }
@@ -371,6 +404,8 @@ impl Translator {
         if results.is_empty()
             && let Some(id) = result.pointer("/details/asyncId").and_then(Value::as_str)
             && self.async_tools.len() < 128
+            // Not one that came and went while its call still ran.
+            && !(self.async_listed.contains(id) && self.async_run_gone(id))
         {
             self.async_tools
                 .entry(id.to_owned())
@@ -439,23 +474,19 @@ impl Translator {
             } else {
                 text
             };
+            let item = Self::item_id(turn, &id);
+            self.details
+                .result(&item.0, entry, finished, &text, &self.redaction);
             out.push(EngineEvent::SubagentUpdate {
                 turn_id: Some(turn.into()),
                 subagent_id: id.clone(),
                 status: status.clone(),
                 title: Some(agent.into()),
                 progress: (!finished && !text.is_empty()).then(|| text.chars().take(200).collect()),
+                detail: None,
             });
             if finished {
-                let model = s(entry, "model").and_then(|m| {
-                    let trimmed = m.trim();
-                    (!trimmed.is_empty()
-                        && trimmed.encode_utf16().count() <= 200
-                        && !trimmed
-                            .chars()
-                            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')))
-                    .then(|| trimmed.to_owned())
-                });
+                let model = s(entry, "model").and_then(super::subagent_detail::one_line_name);
                 let duration_ms = entry
                     .get("durationMs")
                     .or_else(|| entry.get("duration_ms"))
@@ -472,6 +503,7 @@ impl Translator {
                     prompt: task.into(),
                     progress: None,
                     result: (!text.is_empty()).then(|| text.chars().take(10_000).collect()),
+                    workflow: None,
                 };
                 out.push(self.emit(turn, &id, status, Some(agent.into()), body, Some(tool)));
             }

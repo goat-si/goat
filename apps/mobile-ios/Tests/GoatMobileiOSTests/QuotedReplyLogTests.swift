@@ -101,16 +101,17 @@ final class QuotedReplyLogTests: XCTestCase {
 
     // MARK: Messages from before quotes
 
-    func testAnOldMessageReadsAsAQuoteAndItsOwnWords() {
+    func testAnOldMessageReadsAsAQuoteAndItsOwnWords() throws {
         let text = "> **Fixed** the [login](https://example.invalid).\n\nWhy?"
+        let row = GoatBotChatRow(id: "u", kind: .user, text: text, createdAt: Date())
+        XCTAssertEqual(row.text, text, "the stored text stays, because Retry sends it")
+        try requireSharedCore()
         let message = ThreadMessageItem(id: "m", role: .user, authorLabel: "You", body: text, timestampLabel: "", isStreaming: false)
         XCTAssertEqual(message.quotedText.quote?.excerpt, "Fixed the login.")
         XCTAssertEqual(message.quotedText.body, "Why?")
         XCTAssertEqual(message.withoutLegacyQuote.body, "Why?")
-        let row = GoatBotChatRow(id: "u", kind: .user, text: text, createdAt: Date())
         XCTAssertEqual(row.plainText, "Why?", "Copy, Select text, Share, Find and VoiceOver")
         XCTAssertEqual(row.quotedText.quote?.excerpt, "Fixed the login.")
-        XCTAssertEqual(row.text, text, "the stored text stays, because Retry sends it")
     }
 
     func testAQuoteWithoutAnAnswerIsAnOrdinaryMessage() {
@@ -122,7 +123,8 @@ final class QuotedReplyLogTests: XCTestCase {
         XCTAssertEqual(answer.plainText, "> Said\n\nYes", "a bot's words are not changed")
     }
 
-    func testFindReadsOnlyTheWords() {
+    func testFindReadsOnlyTheWords() throws {
+        try requireSharedCore()
         let message = ThreadMessageItem(id: "m", role: .user, authorLabel: "You", body: "> Fixed the login.\n\nWhy?", timestampLabel: "", isStreaming: false)
         XCTAssertEqual(ConversationFindEntry(message: message).text, "Why?")
     }

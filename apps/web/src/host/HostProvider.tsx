@@ -8,8 +8,15 @@ import { askAccountAgain } from "../auth/askAccountAgain.ts";
 import { useInitialAccountPending } from "../auth/cloudAccountClient.ts";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
-import { HostClient, localStorageCache, newId, type HostSnapshot } from "./client.ts";
-import type { HostClientActions, MachineOpenState } from "@goat2/client";
+import { HostClient } from "./client.ts";
+import { localStorageCache } from "./client/cache.ts";
+import {
+  newId,
+  type HostSnapshot,
+  type HostClientActions,
+  type MachineOpenState,
+  IDLE_MACHINE_OPEN_STATE,
+} from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
@@ -145,14 +152,18 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
  * loadHostFromLocation loads on demand: the hosted origin's session, or the fake host (`?fake=<scene>`, or the browser
  * prototype's demo). */
 export function createHostFromLocation(loc: Location = window.location): HostContextValue | null {
-  const params = new URLSearchParams(loc.search);
   const injected = window.goat2Host;
+  if (!injected && isHostedBrowserOrigin(loc)) {
+    // Hosted browser origins never honor `?host=` or `?token=`/`#token=` overrides; scrub stray tokens and defer to loadHostedHost.
+    captureLocationAuthToken(loc);
+    return null;
+  }
+  const params = new URLSearchParams(loc.search);
   const urlToken = captureLocationAuthToken(loc);
   const hostParam = params.get("host");
   if (injected || hostParam) {
     return createLocalSession(injected, hostParam, urlToken, loc);
   }
-  if (isHostedBrowserOrigin(loc)) return null;
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
     // No host configured (e.g. a desktop build whose preload failed): show the real disconnected
@@ -279,7 +290,6 @@ export function useMachineInterest(
   }, [client, nodeId, name, level, open]);
 }
 
-const IDLE_MACHINE_OPEN: MachineOpenState = Object.freeze({ status: "idle" });
 const NOOP_SUBSCRIBE = () => () => {};
 
 /**
@@ -293,8 +303,8 @@ export function useMachineOpenState(nodeId: string | null): MachineOpenState {
     client && nodeId !== null
       ? (cb: () => void) => client.watchMachineOpenState(nodeId, cb)
       : NOOP_SUBSCRIBE;
-  const read = () => (client && nodeId !== null ? client.getMachineOpenState(nodeId) : IDLE_MACHINE_OPEN);
-  return useSyncExternalStore(subscribe, read, () => IDLE_MACHINE_OPEN);
+  const read = () => (client && nodeId !== null ? client.getMachineOpenState(nodeId) : IDLE_MACHINE_OPEN_STATE);
+  return useSyncExternalStore(subscribe, read, () => IDLE_MACHINE_OPEN_STATE);
 }
 
 /** The host client when a HostProvider is mounted, else null (v1 surfaces rendered alone, as in their browser tests). */

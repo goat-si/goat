@@ -335,7 +335,11 @@ pub(super) fn store_screenshot_image(
             "height": round(map.image.1 * per_pixel.1),
         });
     }
-    for key in ["cssWidth", "cssHeight", "dpr", "pageScaleFactor"] {
+    // The browser counts the pixels of its capture. The picture may be smaller by now.
+    if let Some(dpr) = value["dpr"].as_f64().filter(|v| v.is_finite() && *v > 0.0) {
+        meta["dpr"] = json!(round(dpr * map.image.0 / map.source.0));
+    }
+    for key in ["cssWidth", "cssHeight", "pageScaleFactor"] {
         if let Some(v) = value
             .get(key)
             .and_then(Value::as_f64)
@@ -374,3 +378,7 @@ pub(super) fn store_screenshot_image(
     meta["imageRef"] = json!(image_ref);
     Ok(StoredShot { meta, map })
 }
+
+#[cfg(test)]
+#[path = "images_tests.rs"]
+mod tests;

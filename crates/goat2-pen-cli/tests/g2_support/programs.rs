@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use goat2_pen_proto::tokens::service::{parse_answer, service_challenge_line, service_mac};
 use goat2_pen_proto::wire::ChannelTag;
 
-use super::{Impl, Node, WAIT, line_reader};
+use super::{Node, WAIT, line_reader};
 
 /// Ends an accept loop when dropped: it marks the loop stopped and connects once to wake its accept.
 pub struct Stopper {
@@ -211,9 +211,9 @@ pub struct Holder {
 }
 
 impl Holder {
-    pub fn start(node: &Node, imp: Impl, prog: &ServiceProgram) -> Holder {
+    pub fn start(node: &Node, prog: &ServiceProgram) -> Holder {
         let child = node
-            .cmd(imp)
+            .cmd()
             .args([
                 "service",
                 "register",
@@ -258,11 +258,37 @@ impl Drop for Holder {
 
 impl Holder {
     /// Forwards one op line to the node on the registration (contract "Ops on the registration") and returns the
-    /// next line the holder prints (bounded by [`WAIT`]; empty when none came).
+    /// reply the holder prints (bounded by [`WAIT`]).
     pub fn send(&mut self, op: &serde_json::Value) -> String {
         let s = self.stdin.as_mut().expect("the holder's stdin is open");
         s.write_all(format!("{op}\n").as_bytes()).unwrap();
-        self.lines.recv_timeout(WAIT).unwrap_or_default()
+        let (reply_type, correlation) = match op["op"].as_str().unwrap() {
+            "service.clients" => ("clients", "gen"),
+            "service.clients.vouch" => ("vouched", "gen"),
+            "service.invite" => ("invite", "id"),
+            "service.invite.cancel" => ("invite-cancelled", "id"),
+            name => panic!("unknown holder request {name}"),
+        };
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("holder reply");
+            let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+            match reply["t"].as_str() {
+                Some("invite-burned" | "invite-exhausted") => {}
+                Some("refused") => {
+                    assert_eq!(reply["op"], op["op"], "{line}");
+                    return line;
+                }
+                _ => {
+                    assert_eq!(reply["t"], reply_type, "{line}");
+                    assert_eq!(reply[correlation], op[correlation], "{line}");
+                    return line;
+                }
+            }
+        }
     }
 }
 
@@ -275,9 +301,9 @@ pub struct Pipe {
 }
 
 impl Pipe {
-    pub fn start(node: &Node, imp: Impl, args: &[&str]) -> Pipe {
+    pub fn start(node: &Node, args: &[&str]) -> Pipe {
         let mut child = node
-            .cmd(imp)
+            .cmd()
             .arg("pipe")
             .args(args)
             .stdin(Stdio::piped())
@@ -403,9 +429,9 @@ pub struct Forward {
 }
 
 impl Forward {
-    pub fn start(node: &Node, imp: Impl, args: &[&str]) -> Forward {
+    pub fn start(node: &Node, args: &[&str]) -> Forward {
         let child = node
-            .cmd(imp)
+            .cmd()
             .arg("forward")
             .args(args)
             .stdin(Stdio::piped())

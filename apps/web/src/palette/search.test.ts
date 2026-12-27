@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { threadKey } from "../host/threadIdentity.ts";
 import {
-  fuzzyScore,
   resolveHostThreadSearcher,
   usePaletteRemoteThreadSearch,
   type HostThreadSearcher,

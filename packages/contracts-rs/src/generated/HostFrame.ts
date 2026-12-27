@@ -56,7 +56,6 @@ import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { MeshHello } from "./MeshHello.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { NotificationDismissReason } from "./NotificationDismissReason.ts";
-import type { PenImplStatus } from "./PenImplStatus.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneAlertDetail } from "./PhoneAlertDetail.ts";
@@ -102,6 +101,7 @@ import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadFindMatchCoord } from "./ThreadFindMatchCoord.ts";
 import type { ThreadGroup } from "./ThreadGroup.ts";
 import type { ThreadId } from "./ThreadId.ts";
+import type { ThreadLiveWork } from "./ThreadLiveWork.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
@@ -300,6 +300,10 @@ machineCheck?: boolean,
  * This host takes `secret_providers`, also with `machine`.
  */
 secretProviders?: boolean,
+/**
+ * This host keeps local servers for projects and takes the `project_server_*` commands.
+ */
+projectServers?: boolean,
 /**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
@@ -574,11 +578,6 @@ remoteBoard?: boolean,
  * switch, as a host before this field sends; the UI shows the switch only when present.
  */
 lanConnections?: LanConnectionsStatus,
-/**
- * The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a
- * local UI only. Omitted by a host before this field and to phones.
- */
-penImpl?: PenImplStatus,
 /**
  * True when this host runs the real computer-use engine.
  */
@@ -959,7 +958,11 @@ machine?: MachineRef, subId: string, threadId: ThreadId, usage: ThreadTokenUsage
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, threadId: ThreadId, suggestion: PromptSuggestion | null, } | { "type": "thread_caught_up",
+machine?: MachineRef, subId: string, threadId: ThreadId, suggestion: PromptSuggestion | null, } | { "type": "thread_live_work",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, subId: string, threadId: ThreadId, work: ThreadLiveWork, } | { "type": "thread_caught_up",
 /**
  * Forwarded origin; absent for this host.
  */

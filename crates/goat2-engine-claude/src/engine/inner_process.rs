@@ -128,8 +128,7 @@ impl Inner {
     }
 
     pub(super) fn write(&self, frame: &Value) -> bool {
-        let writer = self.writer.lock().map(|w| w.clone()).ok().flatten();
-        match writer {
+        match self.input() {
             Some(tx) => tx.send(Outgoing::new(frame, None, None)).is_ok(),
             None => false,
         }
@@ -140,6 +139,11 @@ impl Inner {
         self.deliver_gated(frame, None).await
     }
 
+    /// The input of the process that runs now.
+    pub(super) fn input(&self) -> Option<mpsc::UnboundedSender<Outgoing>> {
+        self.writer.lock().map(|w| w.clone()).ok().flatten()
+    }
+
     /// [Self::deliver]; with a gate (P0-01.8) the writer writes the frame only under a permit of
     /// it, and a refusal writes nothing ([Delivery::Refused]).
     pub(super) async fn deliver_gated(
@@ -147,8 +151,16 @@ impl Inner {
         frame: &Value,
         gate: Option<Arc<dyn SendGate>>,
     ) -> Delivery {
-        let writer = self.writer.lock().map(|w| w.clone()).ok().flatten();
-        let Some(tx) = writer else {
+        Self::deliver_to(self.input(), frame, gate).await
+    }
+
+    /// [Self::deliver_gated] to the process that `input` belongs to, even when another one runs by now.
+    pub(super) async fn deliver_to(
+        input: Option<mpsc::UnboundedSender<Outgoing>>,
+        frame: &Value,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Delivery {
+        let Some(tx) = input else {
             return Delivery::NotRunning;
         };
         let (ack, written) = oneshot::channel();
@@ -175,8 +187,8 @@ impl Inner {
         format!("req_{n}_{tag}")
     }
 
-    /// Send a control request and wait for its answer (R9-R11). A timed-out request is withdrawn
-    /// with `control_cancel_request` (R13).
+    /// Send a control request and wait for its answer (R9-R11). A request that timed out or whose
+    /// caller stopped waiting is withdrawn with `control_cancel_request` (R13).
     pub(super) async fn control(&self, request: Value, timeout: Duration) -> Result<Value, String> {
         let id = self.request_id();
         self.control_with_id(id, request, timeout).await
@@ -219,6 +231,11 @@ impl Inner {
         if let Ok(mut controls) = self.controls.lock() {
             controls.insert(id.clone(), tx);
         }
+        let mut withdrawn = WithdrawnControl {
+            inner: self,
+            id: &id,
+            sent: false,
+        };
         let frame = protocol::control_request(&id, request);
         let sent = match gate {
             None if self.write(&frame) => Ok(()),
@@ -232,22 +249,12 @@ impl Inner {
                 Delivery::Failed(reason) => Err(reason),
             },
         };
-        if let Err(error) = sent {
-            if let Ok(mut controls) = self.controls.lock() {
-                controls.remove(&id);
-            }
-            return Err(error);
-        }
+        sent?;
+        withdrawn.sent = true;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result.map_err(|error| self.redact_secrets(&error)),
             Ok(Err(_)) => Err("Claude exited before answering".to_string()),
-            Err(_) => {
-                if let Ok(mut controls) = self.controls.lock() {
-                    controls.remove(&id);
-                }
-                self.write(&json!({"type": "control_cancel_request", "request_id": id}));
-                Err(format!("Control request timeout: {subtype}"))
-            }
+            Err(_) => Err(format!("Control request timeout: {subtype}")),
         }
     }
 
@@ -448,10 +455,10 @@ impl Inner {
                     state.launch_settings = folds.settings.clone();
                     state.model = model.clone();
                     state.exited = false;
-                    state.background_commands.clear();
-                    state.scheduled_tasks.clear();
-                    state.live_subagent_tasks.clear();
-                    state.finished_subagent_tasks.clear();
+                    state.forget_process_work();
+                    state.cli_facts = ClaudeCliFacts::default();
+                    state.controls_unconfirmed = false;
+                    state.flags_unconfirmed = false;
                     state.stopping = false;
                     state.exit_hint = None;
                     true
@@ -689,7 +696,7 @@ impl Inner {
                 let removed = self
                     .state
                     .lock()
-                    .map(|mut state| state.pending.remove(&request_id).is_some())
+                    .map(|mut state| state.take_pending(&request_id).is_some())
                     .unwrap_or(false);
                 if removed {
                     self.emit(EngineEvent::RequestClosed { key: request_id });
@@ -699,6 +706,7 @@ impl Inner {
             Inbound::Message(message) => {
                 if let Ok(mut state) = self.state.lock() {
                     self.on_message(&mut state, &message);
+                    self.watch_workflow_reports(&mut state);
                 }
             }
         }
@@ -789,11 +797,6 @@ impl Inner {
             return None;
         }
         state.exited = true;
-        // Background commands and subagents die with the process.
-        state.background_commands.clear();
-        state.scheduled_tasks.clear();
-        state.live_subagent_tasks.clear();
-        state.finished_subagent_tasks.clear();
         let reason = if state.shutting_down {
             "shutdown".to_string()
         } else {
@@ -802,6 +805,7 @@ impl Inner {
                 .clone()
                 .unwrap_or_else(|| observed.to_string())
         };
+        state.session_requests.clear();
         for (key, _) in state.pending.drain() {
             self.emit(EngineEvent::RequestClosed { key });
         }
@@ -856,9 +860,10 @@ impl Inner {
                 status: status.clone(),
                 title: None,
                 progress: None,
+                detail: None,
             });
             let body = self.subagent_body(&mut state, &tool_use_id, &subagent.call, None);
-            let item = self.item(
+            let mut item = self.item(
                 &mut state,
                 &subagent.turn_id,
                 &tool_use_id,
@@ -866,25 +871,16 @@ impl Inner {
                 status.clone(),
                 body,
             );
+            subagent.call.keep_start(&mut item);
             self.complete(&mut state, &subagent.turn_id, item, Some(&tool_use_id));
         }
+        self.interrupt_workflows(&mut state, stopping, &reason);
+        // Background commands and subagents die with the process.
+        state.forget_process_work();
         drop(state);
         self.settled.notify_waiters();
         self.lifecycle_known.notify_waiters();
         Some(reason)
-    }
-
-    /// A control request Claude never answered may or may not have taken effect, so the process
-    /// state is unknown: end it (the host resumes the session in a known state).
-    pub(super) async fn abandon_if_unconfirmed(&self, error: &str) {
-        if error.starts_with("Control request timeout") {
-            let generation = self.generation.load(Ordering::SeqCst);
-            self.close_process(
-                generation,
-                "Claude did not confirm a settings change, so the session was restarted".into(),
-            )
-            .await;
-        }
     }
 
     /// Whether this CLI reports `command_lifecycle`, waiting (up to the steer deadline) for the
@@ -915,38 +911,37 @@ impl Inner {
 
     /// Whether this live session still has process-bound background work running (`#49438` parity).
     pub(super) fn has_pending_background_work(&self) -> bool {
-        let Ok(state) = self.state.lock() else {
+        let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        !state.exited
-            && (!state.async_subagents.is_empty()
-                || !state.background_commands.is_empty()
-                || !state.scheduled_tasks.is_empty()
-                || !state.live_subagent_tasks.is_empty()
-                || state.wake.is_some())
+        if state.exited {
+            return false;
+        }
+        self.settle_overdue_workflows(&mut state);
+        state.holds_background_work()
     }
 
     /// [Self::bump_generation], unless background work runs (then None, nothing changes).
     pub(super) fn bump_generation_unless_background(&self) -> Option<u64> {
         let _gate = self.frame_gate.lock();
-        let state = self.state.lock().ok()?;
-        // A held wake is Claude's own turn after background work: a new process would lose it.
-        if !state.async_subagents.is_empty()
-            || !state.background_commands.is_empty()
-            || !state.scheduled_tasks.is_empty()
-            || !state.live_subagent_tasks.is_empty()
-            || state.wake.is_some()
-        {
+        let mut state = self.state.lock().ok()?;
+        self.settle_overdue_workflows(&mut state);
+        if state.holds_background_work() {
             return None;
         }
+        self.settle_replaced(&mut state);
         Some(self.generation.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
     /// The next process generation, taken under the state lock so an exit settlement sees either
-    /// the old generation with the old session or the new one.
+    /// the old generation with the old session or the new one. The replaced process settles nothing
+    /// when it exits, so what it leaves is settled here.
     pub(super) fn bump_generation(&self) -> u64 {
         let _gate = self.frame_gate.lock();
-        let _state = self.state.lock();
+        let mut state = self.state.lock();
+        if let Ok(state) = state.as_mut() {
+            self.settle_replaced(state);
+        }
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
@@ -971,13 +966,22 @@ impl Inner {
             if generation != self.generation.load(Ordering::SeqCst) {
                 return;
             }
-            if state.exit_hint.is_none() {
-                state.exit_hint = Some(reason);
-            }
-            if let Ok(mut writer) = self.writer.lock() {
-                writer.take();
-            }
+            self.begin_close(&mut state, reason);
         }
+        self.end_process(generation).await;
+    }
+
+    /// Settles that this process ends, and why: from here nothing is written to it.
+    pub(super) fn begin_close(&self, state: &mut State, reason: String) {
+        if state.exit_hint.is_none() {
+            state.exit_hint = Some(reason);
+        }
+        if let Ok(mut writer) = self.writer.lock() {
+            writer.take();
+        }
+    }
+
+    pub(super) async fn end_process(&self, generation: u64) {
         let mut process = self.process.lock().await;
         if process.as_ref().is_some_and(|p| p.generation == generation)
             && let Some(mut process) = process.take()

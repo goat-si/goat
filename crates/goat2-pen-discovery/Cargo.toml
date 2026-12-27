@@ -38,6 +38,4 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [dev-dependencies]
-# Live multicast against a Go advertiser child: scrub_host_runtime_env for the child.
-goat2-engine-api.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

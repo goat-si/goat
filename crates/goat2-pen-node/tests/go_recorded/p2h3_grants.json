@@ -1,0 +1,86 @@
+{
+  "lines": [
+    "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-0\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-0\",\"nonce\":\"n-0\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"dsL_yR4lb79pgUyFVGNen1Y96_aiNFgpT8gBy7mXkqk\",\"webNoisePub\":\"93_0sQeIv9ymLKC7Fg1CfPV2LYXytcrWgH7Jw_673gk\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"IIqrC3-mjblPLunahDP0wF7o_BL2Op6GtDme_BsPWKi23BdkXvK0X-AzPRsXT0KGtxIWvXPQGyzYfpRzk9eZBw\"}}\n",
+    "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"idleTimeoutMs\":1,\"v\":1,\"grantId\":\"g-1\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-1\",\"nonce\":\"n-1\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"hDUd0OLN-jmRImCeR2UoUwWwygitThNbNIj2KkN86K8\",\"webNoisePub\":\"c7LYt2qptTZgAyvI9di-46OuTjs6f9Sa3oH3NHo0qmg\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"CqJ96SqLSlJAn21zewRw0tvzjlhlYIUQ1fLoy2m_7C-gEVWB_EU9XVsCD4KQjaal-mf4qJInSam-cYSP9z88Bw\"}}\n",
+    "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-2\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-2\",\"nonce\":\"n-2\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"o2D94ImpYWEXkG_C8yEdDnL0oMh0LZsFfXP0UZIE-xs\",\"webNoisePub\":\"l8OxC01sEzp46l3MHPZCHT-Brjex9ijOFMpvzncw8zM\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"zaKY9YvzRH6unKyN90c8whxwL9m9q0P0cnOtXdZ23urUXul9p1PAbn_bADSQiHL3V447Np2RuJTdEYFRd0-8Dw\",\"idleTimeoutMs\":600000}}\n",
+    "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"grantId\":\"g-3\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-3\",\"nonce\":\"n-3\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"01DEFrijmm3ltdXGZIhzg2LT6TDL_VNjOiuivme88UE\",\"webNoisePub\":\"sweuhmDvrtTWpl9mQIlokupKHwB1VVxInRMSouFnfCg\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"KahOynO2-n-mPhV8NLKcugS8Y7Bx0o-d0Z1mNwANAOZIMTVHnC-OxejKROql5aQFgu5aZrtXS_k7MOJ7Oh3BCA\"},\"V\":2}\n",
+    "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-4\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-4\",\"nonce\":\"n-4\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"NuvAfThMzOobrY9EH4uIwEAoKYAPA8WKT5Fbu8P2n74\",\"webNoisePub\":\"WFV4TLPIx5bYSsk-j0pT2rC7MegJYAQs-ofwOkKTswg\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"--JL2L1JMNmnOxPziOxwgg7i5nNWfyDBah3EAofFEk2-BxSgmFdLPB4Galy4X-oTMO8txAp3VYpXhI77VebSBQ\",\"Nonce\":5}}\n",
+    "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-5\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-5\",\"nonce\":\"n-5\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"VGy76J7KrRAfYLKOpuK0KrimJ9pN12kvRHuW9KCNi-k\",\"webNoisePub\":\"foHpFuOvzbMe902NuSPyuhW4KhqmWU6iKNzfJ9e1T2w\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"5VRQpH8slgTCmIrEYlcVB9nk2VjHe39XZgE-Vg5dTBgyW4exbJaZPbsqAY1Q7gupfoVzUHsrD8v9Tdj8hCndCw\",\"GrantId\":\"zz\"}}\n",
+    "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"TempWebGrant\":{\"nonce\":5},\"TEMPWEBGRANT\":null,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-6\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-6\",\"nonce\":\"n-6\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"uT0UA-gTopKe9Q7bgUN1Q7ENXj_Jmz3zuQuzlMDJf-c\",\"webNoisePub\":\"eB-quQhDAVDazN1vnWxQhuNPc6k-u6onF2XlA27fxRk\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"2_GM3De4TugdL4ew-ShZsWcyY_G1FdyjMHOubRJY9jEhMTzoA5QEXxVVZd0QJkTRU9hVtpPYa19LuKKxvfsbAg\"}}\n",
+    "{\"v\":1,\"stream\":\"x\",\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-7\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-7\",\"nonce\":\"n-7\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"zlCUNg0vmyLfdCmgZkR_2VgLGehopjuKYomES6XFeDk\",\"webNoisePub\":\"e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"jQJD8r3YIA1YBjyHU4qEU65n5D5Bl9_vmm4ZwYBTK5tyQx8ClhgXMxSgUYHyk_SgRYzUQI2exhjHra_7mOmRCA\"}}\n"
+  ],
+  "verdicts": [
+    {
+      "ok": true,
+      "out": "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-0\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-0\",\"nonce\":\"n-0\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"dsL_yR4lb79pgUyFVGNen1Y96_aiNFgpT8gBy7mXkqk\",\"webNoisePub\":\"93_0sQeIv9ymLKC7Fg1CfPV2LYXytcrWgH7Jw_673gk\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"IIqrC3-mjblPLunahDP0wF7o_BL2Op6GtDme_BsPWKi23BdkXvK0X-AzPRsXT0KGtxIWvXPQGyzYfpRzk9eZBw\"}}\n"
+    },
+    {
+      "ok": true,
+      "out": "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-1\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-1\",\"nonce\":\"n-1\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"hDUd0OLN-jmRImCeR2UoUwWwygitThNbNIj2KkN86K8\",\"webNoisePub\":\"c7LYt2qptTZgAyvI9di-46OuTjs6f9Sa3oH3NHo0qmg\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"CqJ96SqLSlJAn21zewRw0tvzjlhlYIUQ1fLoy2m_7C-gEVWB_EU9XVsCD4KQjaal-mf4qJInSam-cYSP9z88Bw\"}}\n"
+    },
+    {
+      "ok": true,
+      "out": "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-2\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-2\",\"nonce\":\"n-2\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"o2D94ImpYWEXkG_C8yEdDnL0oMh0LZsFfXP0UZIE-xs\",\"webNoisePub\":\"l8OxC01sEzp46l3MHPZCHT-Brjex9ijOFMpvzncw8zM\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":600000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"zaKY9YvzRH6unKyN90c8whxwL9m9q0P0cnOtXdZ23urUXul9p1PAbn_bADSQiHL3V447Np2RuJTdEYFRd0-8Dw\"}}\n"
+    },
+    {
+      "error": "v 2",
+      "ok": false
+    },
+    {
+      "error": "session: payload: json: cannot unmarshal number into Go struct field TempWebGrantV1.tempWebGrant.nonce of type string",
+      "ok": false
+    },
+    {
+      "ok": true,
+      "out": "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"zz\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-5\",\"nonce\":\"n-5\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"VGy76J7KrRAfYLKOpuK0KrimJ9pN12kvRHuW9KCNi-k\",\"webNoisePub\":\"foHpFuOvzbMe902NuSPyuhW4KhqmWU6iKNzfJ9e1T2w\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"5VRQpH8slgTCmIrEYlcVB9nk2VjHe39XZgE-Vg5dTBgyW4exbJaZPbsqAY1Q7gupfoVzUHsrD8v9Tdj8hCndCw\"}}\n"
+    },
+    {
+      "error": "session: payload: json: cannot unmarshal number into Go struct field TempWebGrantV1.tempWebGrant.nonce of type string",
+      "ok": false
+    },
+    {
+      "ok": true,
+      "out": "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"tempWebGrant\":{\"v\":1,\"grantId\":\"g-7\",\"accountId\":\"acc1\",\"meshId\":\"je4ee4cadmcg6fn7jq5l6fi2km\",\"targetNodeId\":\"2de3thh55zevwjvn3wf7c34fge\",\"sessionId\":\"s-7\",\"nonce\":\"n-7\",\"origin\":\"https://app.trygoat.ai\",\"webSignPub\":\"zlCUNg0vmyLfdCmgZkR_2VgLGehopjuKYomES6XFeDk\",\"webNoisePub\":\"e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM\",\"scope\":\"temporary_web_session\",\"issuedAtMs\":1782000000000,\"expiresAtMs\":1782003600000,\"idleTimeoutMs\":300000,\"approverPhoneId\":\"cucy6m6ll2a2miqwoa6kk4ay5e\",\"approverSignPub\":\"1iFuHRYpKzD-s8fXMt89GESNVO8baT82LATjBJuYlz4\",\"browserLabel\":\"Firefox\",\"sig\":\"jQJD8r3YIA1YBjyHU4qEU65n5D5Bl9_vmm4ZwYBTK5tyQx8ClhgXMxSgUYHyk_SgRYzUQI2exhjHra_7mOmRCA\"}}\n"
+    }
+  ],
+  "results": [
+    {
+      "handshakeHash": "<handshake hash>",
+      "ok": true
+    },
+    {
+      "handshakeHash": "<handshake hash>",
+      "ok": true
+    },
+    {
+      "code": 4401,
+      "error": "closed 4401",
+      "ok": false
+    },
+    {
+      "code": 4400,
+      "error": "closed 4400",
+      "ok": false
+    },
+    {
+      "code": 4400,
+      "error": "closed 4400",
+      "ok": false
+    },
+    {
+      "code": 4400,
+      "error": "closed 4400",
+      "ok": false
+    },
+    {
+      "code": 4400,
+      "error": "closed 4400",
+      "ok": false
+    },
+    {
+      "code": 4400,
+      "error": "closed 4400",
+      "ok": false
+    }
+  ]
+}

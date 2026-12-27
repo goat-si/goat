@@ -202,7 +202,7 @@ enum GoatBotPageProjection {
         )
 
         // Pass 3: emit ordered GoatBotChatRow list and open approvals (guaranteeing unique row IDs).
-        var rows: [GoatBotChatRow] = []
+        var rows: [GoatBotChatRow] = [], artifacts = GoatBotReplyArtifacts()
         rows.reserveCapacity(rawEntries.count)
         var seenRowIDs: Set<String> = []
         func uniqueRowID(_ base: String, seq: UInt64?, index: Int) -> String {
@@ -437,10 +437,12 @@ enum GoatBotPageProjection {
                         text: displayText, createdAt: itemDate, isStreaming: false, delivery: delivery, attachments: attachments
                     ))
                 case "assistant_message", "proposed_plan":
-                    guard !hiddenCompletedIndices.contains(index) else { continue }
                     let rawText = (nested["text"] as? String) ?? (nested["markdown"] as? String) ?? ""
                     let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, !isPlaceholder(trimmed) else { continue }
+                    let files = LiveGoatCoreClientProjections.decodeMessageAttachments(nested["attachments"])
+                    let hidesWords = hiddenCompletedIndices.contains(index) || trimmed.isEmpty || isPlaceholder(trimmed)
+                    // The files a run delivered are for the person, also when its closing words are not.
+                    guard !hidesWords || !files.isEmpty else { continue }
                     let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? pass3RunID
                     let isFinished = rid.map { finishedRunIDs.contains($0) } ?? false
                     let isStreaming = isFinished ? false : ((nested["streaming"] as? Bool) ?? false)
@@ -455,8 +457,8 @@ enum GoatBotPageProjection {
                     let inlineOptions = GoatBotQuestionProjection.parseInlineOptions(from: nested)
                     rows.append(GoatBotChatRow(
                         id: rowID, kind: .bot,
-                        text: rawText, createdAt: itemDate, isStreaming: isStreaming, isFailure: isFailure,
-                        options: inlineOptions
+                        text: hidesWords ? files.map(\.name).joined(separator: ", ") : rawText, createdAt: itemDate, isStreaming: isStreaming, isFailure: isFailure,
+                        options: inlineOptions, attachments: files
                     ))
                 case "user_input_request":
                     if let parsed = GoatBotQuestionProjection.parseCompletedUserInputItem(
@@ -489,6 +491,7 @@ enum GoatBotPageProjection {
                         nested: nested, entry: entry, itemID: itemID, at: itemDate, runID: rid, isStartedOnly: false
                     ) { stepsBuilder.recordStep(step) }
                     activePhaseHint = .working
+                    artifacts.note(nested, id: itemID, runID: rid, at: itemDate, after: rows)
                     if let page = GoatBotHtmlRenderRef(completedItem: nested), seenRowIDs.insert("html-render:\(itemID)").inserted {
                         rows.append(GoatBotChatRow(id: "html-render:\(itemID)", kind: .htmlRender(page), text: page.title, createdAt: itemDate))
                     }
@@ -550,6 +553,7 @@ enum GoatBotPageProjection {
             }
         }
 
+        artifacts.place(in: &rows, machineID: botMachineID)
         if recordRunning(runningItems, entries: rawEntries, activeRunID: activeRunID, steps: &stepsBuilder) { activePhaseHint = .working }
         let hasOpenRun = activeRunID != nil
         if let activeMarkdownOverride, let trimmed = trimmedStreamingOverride, !trimmed.isEmpty,

@@ -4,7 +4,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, releaseServerArchiveEntries, serverSandboxRelPaths,
+  GOAT2_ASIDE_ACP_BINARY, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, releaseServerArchiveEntries, serverAsideAcpRelPath, serverSandboxRelPaths,
   type CrossArch, type ReleasePlatform,
 } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
@@ -67,12 +67,10 @@ export async function seedCrossPlatformRepo(
     await writeFile(join(binDir, name), bytes, { mode: 0o755 });
   }
   for (const rel of serverSandboxRelPaths(platform)) await writeFile(join(binDir, rel), binBytes, { mode: 0o755 });
-  // What scripts/release/fetch-server-runtime.ts lays out: the pinned Node, and hc where the target ships it.
+  await writeFile(join(binDir, serverAsideAcpRelPath(platform)), binBytes, { mode: 0o755 });
+  // What scripts/release/fetch-server-runtime.ts lays out: hc and ONNX Runtime.
   const serverRuntimeDir = join(baseDir, "server-runtime");
-  const nodeRel = platform === "windows" ? join("node", "node.exe") : join("node", "bin", "node");
-  await mkdir(join(serverRuntimeDir, nodeRel, ".."), { recursive: true });
-  await writeFile(join(serverRuntimeDir, nodeRel), binBytes, { mode: 0o755 });
-  await writeFile(join(serverRuntimeDir, "node", "LICENSE"), "Node license\n");
+  await mkdir(serverRuntimeDir, { recursive: true });
   if (platform === "linux") {
     await writeFile(join(serverRuntimeDir, "hc"), binBytes, { mode: 0o755 });
     await writeFile(join(serverRuntimeDir, "libonnxruntime.so"), binBytes, { mode: 0o755 });
@@ -104,7 +102,7 @@ export async function seedCrossPlatformRepo(
   return { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir };
 }
 
-// Seeds the server pieces (helpers, Node, hc) an extracted server archive must hold, except `omit`.
+// Seeds the server pieces (hc, Pen 2 nodes, stand-ins) an extracted server archive must hold, except `omit`.
 export async function seedServerPieces(
   rootDir: string,
   platform: ReleasePlatform,
@@ -132,6 +130,8 @@ export async function seedServerPieces(
         rel === "goat2-pen-rust" ||
         rel === "goat2-pen-rust.exe" ||
         rel === "goat2-sandbox-exec" ||
+        rel === GOAT2_ASIDE_ACP_BINARY ||
+        rel === `${GOAT2_ASIDE_ACP_BINARY}.exe` ||
         rel === "cua-driver" ||
         rel === "cua-cursor-theme" ||
         rel === "cua-driver.exe" ||

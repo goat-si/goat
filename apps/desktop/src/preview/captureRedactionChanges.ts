@@ -2,7 +2,7 @@
 // (#7091). The helper runs from its own source text in the page, so this is passed to it as source too and uses nothing
 // but its argument. It decides nothing about secrets: main judges the notes with the rules of the first pass
 // (captureRedactionDecide.ts changesAreHarmless). A note is taken in the mutation callback, before the change is painted.
-import type { CollectedField, CollectedText } from "./captureRedactionTypes.ts";
+import type { CollectedField, CollectedText, PinchZoom } from "./captureRedactionTypes.ts";
 
 /** What the notes need from the helper. */
 export interface CaptureChangePage {
@@ -84,6 +84,10 @@ export interface CaptureChanges {
   readonly takenOut: Set<Element>;
   /** A field whose new value needs no second look: it holds no text, or it is an attribute, which was noted. */
   readonly valueIsNoted: (el: Element) => boolean;
+  /** A field's selection moved, as it does when a script sets a value. */
+  readonly onSelection: (event: Event) => void;
+  /** Where the visual viewport is, while the page is pinch zoomed. */
+  readonly pinchZoom: () => { readonly pinch: PinchZoom } | undefined;
   /** Whether anything in this frame is masked, rendered or not: only then does it matter that the page moved. */
   readonly masksAnything: () => boolean;
 }
@@ -214,7 +218,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     return true;
   };
   const noteAttribute = (element: Element, name: string, blocks: Set<Node>): boolean => {
-    if (name === "contenteditable") return false;
+    if (name === "contenteditable" || (name === "value" && empties.has(element))) return false;
     const restyled = name === "style" || name === "class";
     // A stylesheet can show an attribute.
     if (!restyled) noteRun([{ text: element.getAttribute(name) ?? "" }]);
@@ -349,7 +353,27 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     } catch { hidden = true; }
     reading = false;
   };
-  const hides = (): boolean => (hidden ||=
+  /**
+   * Fields main shows only because they are empty, such as the password of a closed dialog, and whether a value had been
+   * set in each before. One can be set, copied to text and cleared within one step, which no mutation tells. It leaves
+   * two traces: the field no longer follows its value attribute, and its selection moved.
+   */
+  const empties = new Map<Element, boolean>();
+  /** Not from the document, whose own names a form in the page can hide. */
+  const blank = typeof DOMParser === "function" ? new DOMParser().parseFromString("", "text/html") : undefined;
+  /** Read from a copy in a document without scripts: the page sees nothing of it. */
+  const hadValueSet = (el: Element): boolean => {
+    if (!blank) return false;
+    const copy = blank.importNode(el, false) as HTMLInputElement;
+    // A number or date field would refuse the word.
+    copy.setAttribute("type", "text");
+    copy.defaultValue = "goat";
+    return copy.value !== "goat";
+  };
+  const tookValue = (): boolean => {
+    try { return [...empties].some(([el, before]) => !before && hadValueSet(el)); } catch { return true; }
+  };
+  const hides = (): boolean => (hidden ||= tookValue() ||
     page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 || page.allFields().some((el) => !shownElements.has(el) && !drawsNothing(el) && !holdsNoText(el)));
   const mattersEarly = (record: MutationRecord): boolean =>
     !page.isNodeInsideSkipped(record.target) &&
@@ -448,12 +472,25 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     },
     checkSeenFields: (holdsValue) => {
       for (const el of filled) if (!el.isConnected || !holdsValue(el)) hidden = true;
-      for (const el of page.allFields()) described.set(el, describe(el));
+      for (const el of page.allFields()) {
+        described.set(el, describe(el));
+        if (isField(el) && (page.hiddenEmptyShown.has(el) || page.shownWhileEmpty.has(el))) empties.set(el, hadValueSet(el));
+      }
     },
     noteRoot: (root) => {
       judged = true;
       try { noted.add(root); noteRuns(root, null); } catch { return false; }
       return judged;
+    },
+    onSelection: (event) => {
+      // For a field in a shadow root the browser names only the document.
+      const unnamed = event.target === document && [...empties.keys()].some((el) => el.getRootNode() !== document);
+      if (unnamed || event.composedPath().some((node) => empties.has(node as Element))) hidden = true;
+    },
+    pinchZoom: () => {
+      const view = typeof visualViewport === "undefined" ? null : visualViewport;
+      if (!view || (Math.abs(view.scale - 1) < 1e-4 && view.offsetLeft === 0 && view.offsetTop === 0)) return undefined;
+      return { pinch: { x: view.offsetLeft, y: view.offsetTop, scale: view.scale } };
     },
     masksAnything: () =>
       page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 ||

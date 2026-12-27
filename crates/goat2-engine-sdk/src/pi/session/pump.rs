@@ -5,7 +5,7 @@ use crate::pi::events::{Unattended, asked_questions, gate_signal, take_call_id, 
 pub(super) async fn pump(
     mut inbound: mpsc::UnboundedReceiver<Inbound>,
     mut startup: VecDeque<Inbound>,
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     tx: mpsc::UnboundedSender<EngineEvent>,
     client: Arc<Client>,
 ) {
@@ -54,21 +54,10 @@ pub(super) async fn pump(
                         return;
                     }
                     if let Some(barrier) = state.barriers.remove(id) {
-                        let idle = record.get("success").and_then(Value::as_bool) == Some(true)
-                            && (state.wake.is_some()
-                                || (record.pointer("/data/isStreaming").and_then(Value::as_bool)
-                                    == Some(false)
-                                    && record
-                                        .pointer("/data/isCompacting")
-                                        .and_then(Value::as_bool)
-                                        != Some(true)
-                                    && record
-                                        .pointer("/data/pendingMessageCount")
-                                        .and_then(Value::as_u64)
-                                        .unwrap_or(0)
-                                        == 0
-                                    && !state.unowned));
-                        let _ = barrier.send(idle);
+                        let reply = state.read_state(&record);
+                        // Whoever asked reads the flags this guard writes.
+                        drop(state);
+                        let _ = barrier.send(reply);
                         continue;
                     }
                     let mut size_failure = None;
@@ -82,7 +71,12 @@ pub(super) async fn pump(
                             {
                                 Ok(next) => {
                                     if let Some(next) = next {
-                                        watch_start_ack(shared.clone(), tx.clone(), next);
+                                        watch_start_ack(
+                                            shared.clone(),
+                                            client.clone(),
+                                            tx.clone(),
+                                            next,
+                                        );
                                     }
                                     continue;
                                 }
@@ -233,18 +227,8 @@ pub(super) async fn pump(
                             continue;
                         }
                         state.idle_probe = None;
-                        if record.get("success").and_then(Value::as_bool) == Some(true)
-                            && record.pointer("/data/isStreaming").and_then(Value::as_bool)
-                                == Some(false)
-                            && record
-                                .pointer("/data/isCompacting")
-                                .and_then(Value::as_bool)
-                                != Some(true)
-                            && record
-                                .pointer("/data/pendingMessageCount")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0)
-                                == 0
+                        state.read_state(&record);
+                        if EngineState(&record["data"]).between_runs()
                             && state.pending_prompts.is_empty()
                             && !state.abort_pending
                             && !state.compacting
@@ -305,7 +289,23 @@ pub(super) async fn pump(
                 let record_type = record.get("type").and_then(Value::as_str).unwrap_or("");
                 match record_type {
                     // Nothing here reads them, and a background wake must not buffer them.
-                    "extension_event" | "background_set" | "question_updated" => continue,
+                    "extension_event" | "question_updated" => continue,
+                    // The whole set each time, empty once nothing runs past its turn any more.
+                    "background_set" => {
+                        let listed = record["items"].as_array().map_or(0, |i| i.len() as u64);
+                        state.background_items =
+                            listed.saturating_add(record["omittedItems"].as_u64().unwrap_or(0));
+                        continue;
+                    }
+                    // A turn never waits for this: agent_settled comes before the state follows.
+                    "session_lifecycle" => {
+                        state.record_owed(OwedWork::from_lifecycle(&record["lifecycle"]));
+                        continue;
+                    }
+                    // Activity GOAT never took over ended by itself.
+                    "agent_settled" if state.turn.is_none() && state.wake.is_none() => {
+                        state.unowned = false;
+                    }
                     "question_resolved" => {
                         if let Some(id) = record.get("id").and_then(Value::as_str)
                             && state.requests.remove(id).is_some()
@@ -339,6 +339,7 @@ pub(super) async fn pump(
                     let _ = tx.send(EngineEvent::ContinuationRequested {
                         key,
                         text: format!("{} background activity", state.translator.name()),
+                        trigger: None,
                     });
                     continue;
                 }
@@ -437,6 +438,7 @@ pub(super) async fn pump(
                     }
                     if record_type == "agent_start" {
                         state.saw_activity = true;
+                        state.agent_running = true;
                         state.idle_probe = None;
                     }
                     // An output record can precede agent_start. Invalidate
@@ -471,6 +473,7 @@ pub(super) async fn pump(
                     }
                     if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                         state.settled = Some(record);
+                        state.agent_running = false;
                         if state.pending_prompts.is_empty() && !state.abort_pending {
                             start_probe(&mut state, shared.clone(), client.clone(), tx.clone())
                                 .await;

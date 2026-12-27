@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import type { BrowserOwnerEvent } from "../host/client.ts";
+import type { BrowserOwnerEvent } from "@goat2/client";
 
 const { emptyState } = await import("../host/store.ts");
 const { threadKey } = await import("../host/threadIdentity.ts");

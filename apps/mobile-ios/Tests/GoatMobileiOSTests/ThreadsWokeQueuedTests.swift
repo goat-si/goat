@@ -91,7 +91,10 @@ final class ThreadsWokeQueuedTests: XCTestCase {
         let threads = vm.listedThreads(snapshot: nil)
         await vm.loadLifecycle(threads: threads, client: client)
         let plan = vm.priorityMarkAllPlan(threads: threads)
-        XCTAssertEqual(Set(plan.markReadIDs), ["thr-keychain", "thr-ios-scaffold", "thr-ci-nightly"])
+        // Beta feedback 2026-12-26: the pinned, working, unread thr-ios-scaffold sits in Pinned above Priority, so
+        // Priority's Mark all read only takes the rows shown under Priority.
+        XCTAssertEqual(Set(plan.markReadIDs), ["thr-keychain", "thr-ci-nightly"])
+        XCTAssertFalse(plan.markReadIDs.contains("thr-ios-scaffold"), "a pinned row is not under Priority")
         XCTAssertEqual(Set(plan.releaseIDs), Set(plan.markReadIDs))
         XCTAssertFalse(plan.markReadIDs.contains("thr-pen-route"), "an input request with nothing unseen stays")
         XCTAssertTrue(vm.canMarkAllRead(threads: threads))

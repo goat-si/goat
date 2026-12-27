@@ -75,7 +75,7 @@ Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*
    - Work-log timeline rows use the dedicated `14px` / `1.5px` stroke 6-kind micro-glyph set with `3px` mid-dot deduplication on consecutive same-kind rows (zero `⌘`, zero `11.5px` horned mark, zero anatomical brain).
 4. **3D Bot Face (`docs/MOTION.md` §1–§2, `INV-10`).**
    - Still faces are plain SVG with a single union contour (`GOAT_BOT_UNIFIED_CONTOUR`, `0px` outer stroke, zero medallion circle backing, zero CSS `filter`): matte obsidian velvet in Light (`#0B0C0E` solid `<= 20px`; `#2B2D32 -> #121316 -> #08090B` radial + `6%` sheen `>= 28px`, `#FFFFFF` eyes) and clean porcelain in Dark (`#F2F3F6` solid; `#FFFFFF -> #F1F2F5 -> #D3D7E0` radial + `45%` sheen, `#0E1014` eyes).
-   - **2D Brand Boundary:** App Icon (`assets/goat2/app-icon-macos.svg`) and Brand Mark (`packages/shared/src/goatMark.ts`) stay strictly **2D** — never 3D-fy them.
+   - **2D Brand Boundary:** App Icon (`assets/goat2/app-icon-macos.svg`) and Brand Mark (`packages/goat2-client/src/shared/goatMark.ts`) stay strictly **2D** — never 3D-fy them.
    - **Moving face:** the engine in `packages/bot-face/src/engine/` draws GOAT and all 16 member shapes on a canvas in a worker (`apps/web/src/face/face.worker.ts`). The head may turn all the way and the eyes lie on a ball. Never move a face with CSS or WAAPI, and never import `@goat2/bot-face/engine` on the page: still faces use `@goat2/bot-face/engine/still`.
    - **One moving face per screen:** state before place, then recency (`faceStage.ts`). A touched face goes first until 3 s after the last input. A run that has just failed shakes its head once. Picker and new-bot previews (`alwaysAnimate`) are the only exception.
    - **Never:** a z mark, a circle behind a face, a spinner beside one, a CSS `filter`, a React render per frame, or a frame while the engine rests, off screen, in a hidden tab or with reduced motion.
@@ -91,7 +91,7 @@ Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*
 7. **Snappy motion, streaming stability, and content rendering.**
    - Pure CSS `:hover` (`0ms` enter / `90ms` leave), no `onMouseMove` React hover state; `55ms` intent delay on the sidebar seam only (`top: 54px; bottom: 14px` in Threads, `top: 14px; bottom: 14px` in frame sidebars); split dividers (`split/SplitDivider.tsx`) and pane rails answer at `0ms`.
    - `RENDER-STABILITY-01/02`: stable markdown block keys across stream end, no `opacity: 0` replay on code or finished blocks, `min-h-[28px]` Thinking slot, 2-frame pin-to-end with `300ms` load-older guard on bot send.
-   - Unified `--surface-code-well` (`#F5F6F8` / `#101114`), WCAG AA Light/Dark syntax palettes on by default, `11–13%` AA diff washes, synced Web/Rust Inline Visualize bootstrap (`packages/shared/src/htmlRender.ts` <-> `crates/goat2-host-assets/src/assets/html_bootstrap.html`, `12px` floor, Korean sans stack, zero side-accent stripes).
+   - Unified `--surface-code-well` (`#F5F6F8` / `#101114`), WCAG AA Light/Dark syntax palettes on by default, `11–13%` AA diff washes, synced Web/Rust Inline Visualize bootstrap (`packages/goat2-client/runtime/shared/htmlRender.ts` <-> `crates/goat2-host-assets/src/assets/html_bootstrap.html`, `12px` floor, Korean sans stack, zero side-accent stripes).
    - Zero unwired `Planned` stubs on shipped surfaces; keep `pnpm check:ratchets` and `pnpm check:i18n` green.
 
 ## Mobile (`DESIGN.md` §10.2, Phase 15 Parity & Wave 3F Navigation)

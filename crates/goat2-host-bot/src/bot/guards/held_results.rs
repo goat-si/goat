@@ -115,8 +115,6 @@ pub fn watch_child_report(
     if crate::bot::board_collab::is_internal_worker(host, &outcome.child_thread_id) {
         return;
     }
-    let said = goat2_host_kit::push::silence::strip_leaked_turn_echo(outcome.summary.trim());
-    let said = said.trim();
     let after_seq = host.store().last_seq(thread).unwrap_or(0);
     let result = HeldResult {
         input_id: input.clone(),
@@ -125,7 +123,8 @@ pub fn watch_child_report(
         worker_run: outcome.child_run_id.clone(),
         title: line_title(title),
         status: outcome.status.clone(),
-        silent: said.is_empty() || super::is_no_reply_placeholder(said),
+        silent: super::visible_bot_reply(&outcome.summary)
+            .is_none_or(|said| said.trim().is_empty()),
         reported_at_ms: now_ms(),
         reader: run.map(|run_id| Reader { run_id, after_seq }),
         wake: None,
@@ -313,6 +312,7 @@ fn reconcile(book: &mut HeldResults, thread: &ThreadId, lines: &[LogLine]) -> bo
                             || at < h.reported_at_ms
                     });
                 } else if n.source == Some(NotificationSource::Session)
+                    && super::visible_bot_reply(&n.text).is_some()
                     && let Some(run) = &n.run_id
                 {
                     let answers = |r: &Reader| &r.run_id == run && line.seq > r.after_seq;

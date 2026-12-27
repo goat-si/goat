@@ -307,6 +307,11 @@ impl EngineFactory for PiFactory {
             })?)
             .join(".goat2/cache/pi"),
         };
+        let instance_env = spec.launch().map(|l| l.env.clone()).unwrap_or_default();
+        // Where the engine expands "~".
+        let home = instance_env.get("HOME").map(PathBuf::from);
+        let home = home.or_else(goat2_engine_api::home::home_dir);
+        let lookup = SpawnedProgram::lookup(&launch);
         // mhc gets GOAT's MCP server and the external ones in its own `--mcp-config` file and
         // enforces GOAT's modes with its permission flags; Pi and OmO load GOAT's extension.
         let mut goat_args: Vec<std::ffi::OsString> = Vec::new();
@@ -348,7 +353,14 @@ impl EngineFactory for PiFactory {
             goat_args.extend(["--extension".into(), ext.as_os_str().into()]);
             (Some(ext), Some(subagent_gate), external_mcp_config)
         };
-        let redaction_secrets = collect_pi_redaction_secrets(&spec);
+        let private_config = mcp_config_file
+            .as_ref()
+            .filter(|_| self.profile == PiProfile::Mhc);
+        let redaction_secrets =
+            collect_pi_redaction_secrets(&spec, private_config.map(|file| file.path()));
+        // With the private home of the instance and the shared rules.
+        let redaction =
+            crate::event_redaction::EngineRedaction::from_spec_with(&spec, &redaction_secrets);
         launch
             .env_remove
             .push("GOAT_EXTERNAL_MCP_SERVERS_FILE".into());
@@ -365,8 +377,9 @@ impl EngineFactory for PiFactory {
                 .args
                 .extend(["--session".into(), reference.id.clone().into()]);
         }
-        crate::pi::probe::preflight(&mut launch, self.profile, spec.launch(), gate.as_deref())
-            .await?;
+        let version =
+            crate::pi::probe::preflight(&mut launch, self.profile, spec.launch(), gate.as_deref())
+                .await?;
         let skill_args = collect_pi_skill_args(&spec.skills, &args);
         launch.args.extend(args.into_iter().map(Into::into));
         let host_instructions = spec
@@ -441,9 +454,11 @@ impl EngineFactory for PiFactory {
         // PERF-P1-07: a Pi session gets its own memory-limited scope (probes and text generation
         // share spawn() and stay where the host is).
         launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+        let program = SpawnedProgram::new(lookup, launch.program.clone(), version);
         let spawned = spawn(&launch);
         drop(permit);
         let (mut process, client, mut inbound) = spawned?;
+        let version_read = program.read_version(instance_env);
         let mut host_capabilities = HashSet::new();
         if self.profile == PiProfile::Omo {
             let plan = is_plan_engine_config(&spec.engine);
@@ -511,10 +526,19 @@ impl EngineFactory for PiFactory {
             .get("thinkingLevel")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        version_read.wait().await;
+        let cwd = if std::path::Path::new(&spec.engine.cwd).is_absolute() {
+            PathBuf::from(&spec.engine.cwd)
+        } else {
+            std::env::current_dir()
+                .map_err(|e| EngineError::StartFailed(e.to_string()))?
+                .join(&spec.engine.cwd)
+        };
+        let flags = SessionFlags::default();
         let pgid = process.pid();
         let process = Arc::new(Mutex::new(process));
         let (tx, rx) = mpsc::unbounded_channel();
-        let shared = Arc::new(Mutex::new(Shared {
+        let shared = Arc::new(StateLock::new(Shared {
             session_file: engine_ref.clone(),
             turn: None,
             last_turn: None,
@@ -532,6 +556,7 @@ impl EngineFactory for PiFactory {
             process: process.clone(),
             settled: None,
             saw_activity: false,
+            agent_running: false,
             command_candidate: false,
             start_user_pending: false,
             compacting: false,
@@ -542,13 +567,18 @@ impl EngineFactory for PiFactory {
             goat_gate: false,
             approved_calls: HashSet::new(),
             denied: HashSet::new(),
+            background_items: 0,
+            owed: EngineState(&state).owed().unwrap_or_default(),
+            flags: flags.clone(),
             translator: Translator::new(
                 spec.thread_id.clone(),
                 engine_ref.clone(),
                 self.profile.binary(),
                 spec.engine.provider_instance_id.to_string(),
             )
-            .with_secrets(redaction_secrets),
+            .with_secrets(redaction_secrets)
+            .with_redaction(redaction.clone())
+            .with_folders(cwd.clone(), home),
         }));
         tokio::spawn(pump(
             inbound,
@@ -563,10 +593,20 @@ impl EngineFactory for PiFactory {
             process,
             pgid,
             shared,
+            flags,
+            forced: Default::default(),
+            unanswered_reads: AtomicU64::new(0),
+            told_dropped_work: Default::default(),
+            program,
+            redaction,
             events: tx,
             next_turn: AtomicU64::new(1),
             turn_prefix: format!("pi-{}-{}", spec.host_generation, spec.process_generation),
             runtime_mode: spec.engine.runtime_mode,
+            interaction_mode: spec
+                .engine
+                .interaction_mode
+                .unwrap_or(goat2_contracts::ProviderInteractionMode::Default),
             preamble: Mutex::new(if spec.resume.is_none() {
                 spec.instructions.and_then(|i| i.first_message_preamble)
             } else {
@@ -583,13 +623,7 @@ impl EngineFactory for PiFactory {
             provider_instance_id,
             pre_compaction: Arc::clone(&self.pre_compaction),
             pre_compaction_policy,
-            cwd: if std::path::Path::new(&spec.engine.cwd).is_absolute() {
-                PathBuf::from(&spec.engine.cwd)
-            } else {
-                std::env::current_dir()
-                    .map_err(|e| EngineError::StartFailed(e.to_string()))?
-                    .join(&spec.engine.cwd)
-            },
+            cwd,
             attachments: self.attachments.clone(),
             _subagent_gate: subagent_gate,
             _external_mcp_config: mcp_config_file,

@@ -79,7 +79,8 @@ pub trait WsRemoteSurface: Send + Sync + 'static {
 
 impl Host {
     #[allow(clippy::result_large_err)] // reason: returns CommandError directly to peer frame callers
-    pub(crate) fn ws_remote(&self) -> Result<&Arc<dyn WsRemoteSurface>, CommandError> {
+    /// The installed peer frame executors, or the refusal of a host opened without them.
+    pub fn ws_remote(&self) -> Result<&Arc<dyn WsRemoteSurface>, CommandError> {
         self.inner
             .opts
             .ws_remote
@@ -97,113 +98,13 @@ impl HostOptions {
 }
 
 pub mod remote_panel {
-    use goat2_contracts::{ClientFrame, CommandError, ThreadId};
-    use serde_json::Value;
-
-    use crate::core::Host;
-
     pub(crate) use goat2_host_ports::ws::remote_panel::validate::{
         WorkspaceAccess, validate_peer_git_repo_boundary, validate_peer_thread_cwd,
     };
-
-    pub(crate) async fn execute_peer_panel_frame(
-        host: &Host,
-        frame: Box<ClientFrame>,
-        allow: Option<crate::terminal::client::FrameGuard>,
-        peer_node_id: &str,
-    ) -> Result<Value, CommandError> {
-        host.ws_remote()?
-            .execute_peer_panel_frame(host, frame, allow, peer_node_id)
-            .await
-    }
-
-    pub(crate) async fn mint_peer_workspace_asset(
-        host: &Host,
-        thread_id: &ThreadId,
-        cwd: &str,
-        relative_path: String,
-    ) -> Result<goat2_contracts::mcp_app::AssetUrl, CommandError> {
-        host.ws_remote()?
-            .mint_peer_workspace_asset(host, thread_id, cwd, relative_path)
-            .await
-    }
 }
 
 pub mod remote_projects {
-    use goat2_contracts::{ClientFrame, CommandError};
-    use serde_json::Value;
-
-    use crate::core::Host;
-
     pub(crate) use goat2_host_peer::remote_projects::{
         clear_projects_machine, is_mutating_projects_frame,
     };
-
-    pub(crate) async fn execute_peer_projects_frame(
-        host: &Host,
-        frame: Box<ClientFrame>,
-        peer_node_id: &str,
-    ) -> Result<Value, CommandError> {
-        host.ws_remote()?
-            .execute_peer_projects_frame(host, frame, peer_node_id)
-            .await
-    }
-}
-
-pub mod remote_settings {
-    use goat2_contracts::{
-        ClientFrame, CommandError, ProviderAccountEdit, ProviderCodeMode, ProviderInstanceId,
-    };
-    use serde_json::Value;
-
-    use crate::core::Host;
-
-    pub(crate) async fn execute_peer_settings_frame(
-        host: &Host,
-        frame: Box<ClientFrame>,
-        peer_node_id: &str,
-    ) -> Result<Value, CommandError> {
-        host.ws_remote()?
-            .execute_peer_settings_frame(host, frame, peer_node_id)
-            .await
-    }
-
-    pub(crate) async fn execute_peer_provider_flow_frame(
-        host: &Host,
-        frame: Box<ClientFrame>,
-        peer_node_id: &str,
-    ) -> Result<Value, CommandError> {
-        host.ws_remote()?
-            .execute_peer_provider_flow_frame(host, frame, peer_node_id)
-            .await
-    }
-
-    pub(crate) async fn execute_peer_patch_provider_instance(
-        host: &Host,
-        client_request_id: String,
-        instance_id: ProviderInstanceId,
-        enabled: Option<bool>,
-        code_mode: Option<ProviderCodeMode>,
-    ) -> Result<Value, CommandError> {
-        host.ws_remote()?
-            .execute_peer_patch_provider_instance(
-                host,
-                client_request_id,
-                instance_id,
-                enabled,
-                code_mode,
-            )
-            .await
-    }
-
-    pub(crate) async fn execute_peer_patch_provider_accounts(
-        host: &Host,
-        client_request_id: String,
-        driver: String,
-        edit: ProviderAccountEdit,
-    ) -> Result<Value, CommandError> {
-        host.ws_remote()?
-            .execute_peer_patch_provider_accounts(host, client_request_id, driver, edit)
-            .await
-    }
 }

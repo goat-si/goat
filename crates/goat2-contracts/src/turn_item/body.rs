@@ -332,6 +332,11 @@ pub enum TurnItemBody {
         #[ts(optional)]
         progress: Option<String>,
         result: Option<String>,
+        /// The workflow this task ran, with its phases and agents. Absent for a plain subagent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, as = "Option<crate::WorkflowRunSnapshot>")]
+        #[schemars(with = "Option<crate::WorkflowRunSnapshot>")]
+        workflow: Option<Box<crate::WorkflowRunSnapshot>>,
     },
     /// One finished `screen_run` cell (Part 3, P3-S): outcome, a fixed action kind, the browser
     /// engine it used and up to 4 thumbnails by attachment id. No source, typed values, evidence,

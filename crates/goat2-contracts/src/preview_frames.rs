@@ -3,7 +3,8 @@
 //!
 //! Ported from GOAT 1 `packages/contracts/src/previewSession.ts:116-186` @ `916b5ccc1b2` and
 //! `packages/v1/client-runtime/src/preview/serverBrowserStream.ts:30-130` @ `98ff572b9c2`:
-//! desktop CUA frames capped at 480 px wide, browser live view capped at 960 px wide,
+//! desktop CUA frames capped at 480 px wide, browser live view capped at 960 px wide (1920 px for a
+//! viewer that sends a [PreviewFrameCap]),
 //! 100 ms min browser / 500 ms min desktop interval, and 256 KiB per JPEG frame. Never carries
 //! page title or URL.
 
@@ -28,6 +29,87 @@ pub enum PreviewFrameSurface {
     #[default]
     Desktop,
     Browser,
+}
+
+/// The widest browser live frame (px) of a viewer that sent a [PreviewFrameCap].
+pub const PREVIEW_FRAME_CAP_MAX_WIDTH: u32 = 1_920;
+
+/// Device pixels per CSS pixel a viewer's display shows: finite and in 1..=3 (so equality is total).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(transparent)]
+#[ts(type = "number")]
+pub struct PreviewFrameDpr(#[schemars(range(min = 1.0, max = 3.0))] f64);
+
+impl Eq for PreviewFrameDpr {}
+
+impl PreviewFrameDpr {
+    pub fn new(value: f64) -> Option<Self> {
+        (value.is_finite() && (1.0..=3.0).contains(&value)).then_some(Self(value))
+    }
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for PreviewFrameDpr {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let fail = || serde::de::Error::custom("dpr must be between 1 and 3");
+        let value = f64::deserialize(d).map_err(|_| fail())?;
+        Self::new(value).ok_or_else(fail)
+    }
+}
+
+/// What a viewer of a browser live view can show and take. Sending it lets frames be wider than 960 px, up to
+/// [PREVIEW_FRAME_CAP_MAX_WIDTH], within its byte and frame-rate limits (the host clamps every number). An older
+/// host ignores it and stays at 960 px.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFrameCap {
+    /// Width (CSS px) the viewer draws the page at; multiplied by the dpr.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32", range(min = 16, max = 1920))]
+    pub css_width: Option<u32>,
+    /// Widest frame (px) wanted.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32", range(min = 16, max = 1920))]
+    pub max_width: Option<u32>,
+    /// Absent means 1.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "PreviewFrameDpr")]
+    pub dpr: Option<PreviewFrameDpr>,
+    /// Largest JPEG (bytes) per frame.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32", range(min = 1024, max = 262144))]
+    pub max_bytes: Option<u32>,
+    /// Most frames per second.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32", range(min = 1, max = 10))]
+    pub max_fps: Option<u32>,
 }
 
 /// Why a live preview card currently shows no live picture.
@@ -86,7 +168,8 @@ pub enum PreviewFrameEvent {
         #[ts(as = "u64")]
         #[schemars(with = "u64", range(max = 9007199254740991u64))]
         seq: u64,
-        #[schemars(range(min = 1, max = 960))]
+        /// More than 960 only for a viewer that sent a [PreviewFrameCap].
+        #[schemars(range(min = 1, max = 1920))]
         width: u32,
         #[schemars(range(min = 1, max = 4096))]
         height: u32,

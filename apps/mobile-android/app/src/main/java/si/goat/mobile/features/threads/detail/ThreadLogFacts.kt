@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.ThreadItemIds
+import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LoggedQuotes
@@ -218,7 +219,6 @@ internal object ThreadLogFactsStore {
                 inputIds.filter(String::isNotEmpty).forEach { readAt.merge(it, at, ::minOf) }
             }
             when (id(line, "type").lowercase()) {
-                "request.opened" -> CodeCellApprovals.record(id(line, "requestId"), line)
                 "request.resolved" -> id(line, "requestId").takeIf(String::isNotEmpty)?.let { resolutions[it] = line }
                 "input.cancelled", "input.dropped" -> withdrawn.add(inputId)
                 "input.changed" -> if (line.optBoolean("cancelled", false)) withdrawn.add(inputId)
@@ -321,6 +321,7 @@ internal object ThreadLogFactsStore {
 
     fun clearAllForTests() {
         ThreadItemIds.clearAllForTests()
+        ThreadLogNotes.clearForTests()
         entries.clear()
         threadByRunId.clear()
     }

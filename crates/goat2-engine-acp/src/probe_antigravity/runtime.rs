@@ -1,15 +1,223 @@
 //! Finding the Antigravity runtime: a custom executable, the managed release, or one on PATH
 //! (v1 AntigravityInstallation.ts:154-308).
 
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
 use super::*;
+use crate::agents::antigravity::{AntigravityInstallation, parse_version};
+use crate::probe::support::{
+    CliError, CommandResult, cli_candidates, parse_generic_cli_version, spawn_and_collect,
+    version_environment,
+};
 
 /// The runtime a probe or session uses (v1 `AntigravityExecutable` without the harness).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRuntime {
     pub executable: PathBuf,
-    /// Known without starting it only for a managed release (its install record).
+    /// Known without starting it for a managed release (its install record), and for an `agy` that
+    /// already said it ([Self::with_cli_version]).
     pub version: Option<String>,
     pub managed: bool,
+}
+
+/// How long `agy --version` may take.
+const CLI_VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+/// After a read without an answer (a busy machine), when the program is asked again.
+const CLI_VERSION_RETRY: Duration = Duration::from_secs(5 * 60);
+/// The programs whose version is remembered, the newest last.
+const MAX_CLI_VERSIONS: usize = 16;
+
+static CLI_VERSIONS: Mutex<VecDeque<KnownCli>> = Mutex::new(VecDeque::new());
+
+/// What `agy --version` said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliVersion {
+    Known(String),
+    /// It said no version (in time). It may still run otherwise, also when this ended with an error.
+    Unknown,
+    /// It cannot run: it did not start.
+    Broken,
+}
+
+/// The file a version was read from. An update in place changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CliFile {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+    /// npm gives every file it installs the same modification time.
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl CliFile {
+    fn of(executable: &Path) -> Option<Self> {
+        let path = std::fs::canonicalize(executable).ok()?;
+        let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+        Some(Self {
+            path,
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            #[cfg(unix)]
+            changed: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.ctime(), meta.ctime_nsec())
+            },
+        })
+    }
+}
+
+struct KnownCli {
+    file: CliFile,
+    version: CliVersion,
+    /// None: for as long as the file stays the same.
+    until: Option<Instant>,
+}
+
+fn known_cli_version(file: &CliFile) -> Option<CliVersion> {
+    CLI_VERSIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|known| known.file == *file && known.until.is_none_or(|t| Instant::now() < t))
+        .map(|known| known.version.clone())
+}
+
+/// Whether `executable` is the `agy` CLI. The standalone ACP server is never started to ask for its
+/// version: it unpacks about 1 GB for each launch.
+fn is_cli(executable: &Path) -> bool {
+    AntigravityInstallation::external(executable.to_owned())
+        .harness_path
+        .is_none()
+}
+
+/// The version of the `agy` CLI at `executable`, asked once for each version of its file. Blocks
+/// for up to [CLI_VERSION_TIMEOUT] the first time.
+fn cli_version(executable: &Path, env: &BTreeMap<String, String>) -> CliVersion {
+    let Some(file) = CliFile::of(executable) else {
+        return CliVersion::Broken;
+    };
+    if let Some(known) = known_cli_version(&file) {
+        return known;
+    }
+    let (version, until) = match ask_version(executable, env) {
+        Some(Ok(Some(output))) if output.code == 0 => (
+            parse_generic_cli_version(&output.stdout)
+                .map_or(CliVersion::Unknown, CliVersion::Known),
+            None,
+        ),
+        Some(Ok(Some(_))) => (CliVersion::Unknown, None),
+        // Whether it starts can change without its file (a missing interpreter): ask again.
+        Some(Err(CliError::Spawn(_) | CliError::CommandNotFound)) => return CliVersion::Broken,
+        _ => (
+            CliVersion::Unknown,
+            Some(Instant::now() + CLI_VERSION_RETRY),
+        ),
+    };
+    let mut known = CLI_VERSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    known.retain(|known| known.file.path != file.path);
+    if known.len() >= MAX_CLI_VERSIONS {
+        known.pop_front();
+    }
+    known.push_back(KnownCli {
+        file,
+        version: version.clone(),
+        until,
+    });
+    version
+}
+
+type VersionAnswer = Result<Option<CommandResult>, CliError>;
+
+/// Run `executable --version` as the provider probes do (no credentials, bounded, killed on
+/// timeout), from a caller that may or may not be on a tokio runtime. None: it could not be run.
+fn ask_version(executable: &Path, env: &BTreeMap<String, String>) -> Option<VersionAnswer> {
+    let env = version_environment(env, &[]);
+    let cwd = safe_process_cwd();
+    let run = || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let args = ["--version".to_owned()];
+        Some(runtime.block_on(spawn_and_collect(
+            executable,
+            &args,
+            &env,
+            cwd.as_deref(),
+            CLI_VERSION_TIMEOUT,
+        )))
+    };
+    let ask = || std::thread::scope(|scope| scope.spawn(run).join().ok().flatten());
+    // The other tasks of this worker go on elsewhere meanwhile.
+    match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(ask),
+        _ => ask(),
+    }
+}
+
+impl ResolvedRuntime {
+    /// A runtime the person installed. Its version is known here only when it was asked before.
+    fn external(executable: PathBuf) -> Self {
+        let version = CliFile::of(&executable)
+            .filter(|_| is_cli(&executable))
+            .and_then(|file| known_cli_version(&file))
+            .and_then(|version| match version {
+                CliVersion::Known(version) => Some(version),
+                _ => None,
+            });
+        Self {
+            executable,
+            version,
+            managed: false,
+        }
+    }
+
+    /// This runtime with the version of a person's own `agy`, asked and remembered when it is not
+    /// known yet. Blocks: call it off the runtime.
+    pub fn with_cli_version(mut self, env: &BTreeMap<String, String>) -> Self {
+        if self.version.is_none()
+            && !self.managed
+            && is_cli(&self.executable)
+            && let CliVersion::Known(version) = cli_version(&self.executable, env)
+        {
+            self.version = Some(version);
+        }
+        self
+    }
+
+    /// Whether every `agy` that starting `program` can end up running is `release` or newer. A bare
+    /// name is looked up on `env`'s PATH, and a start goes on to the next one there with the same
+    /// arguments, so an older or unknown one among them counts; one that cannot run does not.
+    pub fn every_cli_is_at_least(
+        program: &Path,
+        env: &BTreeMap<String, String>,
+        release: (u64, u64, u64),
+    ) -> bool {
+        let candidates: Vec<PathBuf> = if program.is_absolute() {
+            vec![program.to_owned()]
+        } else {
+            cli_candidates(program, env).collect()
+        };
+        let mut known = false;
+        for candidate in candidates {
+            if !is_cli(&candidate) {
+                return false;
+            }
+            match cli_version(&candidate, env) {
+                CliVersion::Known(version)
+                    if parse_version(Some(&version)).is_some_and(|v| v >= release) =>
+                {
+                    known = true;
+                }
+                CliVersion::Broken => {}
+                _ => return false,
+            }
+        }
+        known
+    }
 }
 
 /// v1 `managedDirectory` (AntigravityInstallation.ts:154-159): `<baseDir>/tools/antigravity-acp/<platform>-<arch>`,
@@ -124,14 +332,9 @@ pub fn resolve_antigravity_runtime(
     env: &std::collections::BTreeMap<String, String>,
     managed: Option<&Path>,
 ) -> Result<ResolvedRuntime, &'static str> {
-    let external = |executable| ResolvedRuntime {
-        executable,
-        version: None,
-        managed: false,
-    };
     if let Some(custom) = custom.filter(|c| !c.as_os_str().is_empty()) {
         return resolve_executable(custom, None, env)
-            .map(external)
+            .map(ResolvedRuntime::external)
             .ok_or(CUSTOM_MISSING);
     }
     if let Some(release) = managed.and_then(managed_release) {
@@ -141,7 +344,7 @@ pub fn resolve_antigravity_runtime(
         .into_iter()
         .find_map(|candidate| resolve_executable(candidate, None, env))
     {
-        return Ok(external(found));
+        return Ok(ResolvedRuntime::external(found));
     }
     // Installed by hand where the PATH of an app started outside a terminal does not reach:
     // Google's installer (`~/.local/bin`), a Node manager, or Homebrew.
@@ -162,7 +365,7 @@ pub fn resolve_antigravity_runtime(
             );
         for dir in dirs {
             if let Some(found) = resolve_executable(&dir.join("agy"), None, env) {
-                return Ok(external(found));
+                return Ok(ResolvedRuntime::external(found));
             }
         }
     }

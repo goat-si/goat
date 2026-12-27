@@ -101,6 +101,11 @@ pub(super) async fn thread(
     if local_ui && let Some(suggestion) = host.prompt_suggestion(&id) {
         send_suggestion(&full, &sub, &id, Some(suggestion));
     }
+    // The revision this subscription showed last, once it showed any running work.
+    let mut shown_work = None;
+    if local_ui {
+        replay_live_work(host.as_ref(), &full, &sub, &id, &mut shown_work);
+    }
     let owner_relay = local_ui.then(|| host.screen_relay()).flatten();
     let owner_key = owner_relay
         .as_ref()
@@ -282,6 +287,13 @@ pub(super) async fn thread(
                             send_suggestion(&tx, &sub, &id, suggestion.map(|s| *s));
                         }
                     }
+                    // A change the last snapshot already held is not sent again.
+                    Ok(ThreadLive::LiveWork(work)) => {
+                        if local_ui && shown_work.is_none_or(|shown| work.revision > shown) {
+                            shown_work = Some(work.revision);
+                            send_live_work(&tx, &sub, &id, &work);
+                        }
+                    }
                     Ok(ThreadLive::TextDone { item_id }) => {
                         streams.finish(host.as_ref(), &tx, &full, &sub, &id, &item_id);
                     }
@@ -355,6 +367,9 @@ pub(super) async fn thread(
             if local_ui && let Some(suggestion) = host.prompt_suggestion(&id) {
                 send_suggestion(&full, &sub, &id, Some(suggestion));
             }
+            if local_ui {
+                replay_live_work(host.as_ref(), &full, &sub, &id, &mut shown_work);
+            }
             if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
                 owner_rx = Some(send_tab_list(
                     &full,
@@ -383,6 +398,43 @@ pub(super) fn send_suggestion(
             sub_id: sub.to_owned(),
             thread_id: thread.clone(),
             suggestion,
+        },
+    );
+}
+
+/// The running native work of the thread as it is now, after a replay. Nothing is sent when none runs
+/// and the client was not told of any.
+fn replay_live_work(
+    host: &dyn WsHost,
+    tx: &Tx,
+    sub: &str,
+    thread: &ThreadId,
+    shown: &mut Option<u64>,
+) {
+    match (host.live_work(thread), *shown) {
+        (Some(work), _) => {
+            *shown = Some(work.revision);
+            send_live_work(tx, sub, thread, &work);
+        }
+        (None, Some(revision)) => {
+            let none = goat2_contracts::ThreadLiveWork {
+                revision,
+                ..Default::default()
+            };
+            send_live_work(tx, sub, thread, &none);
+        }
+        (None, None) => {}
+    }
+}
+
+fn send_live_work(tx: &Tx, sub: &str, thread: &ThreadId, work: &goat2_contracts::ThreadLiveWork) {
+    send(
+        tx,
+        HostFrame::ThreadLiveWork {
+            machine: None,
+            sub_id: sub.to_owned(),
+            thread_id: thread.clone(),
+            work: work.clone(),
         },
     );
 }

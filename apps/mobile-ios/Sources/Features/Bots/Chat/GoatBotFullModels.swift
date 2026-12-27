@@ -41,13 +41,21 @@ public struct GoatBotArtifactRef: Sendable, Equatable, Hashable {
     public let machineLabel: String
     /// The machine the artifact lives on (RN `environmentId`); nil when the host did not say.
     public let machineID: String?
+    /// html, markdown and so on; nil when nobody said.
+    public let kind: String?
+    /// The mesh id of the computer a link names, when it may be another one than the bot's.
+    public let host: String?
 
-    public init(artifactID: String, title: String, version: Int? = nil, machineLabel: String, machineID: String? = nil) {
+    public init(
+        artifactID: String, title: String, version: Int? = nil, machineLabel: String, machineID: String? = nil, kind: String? = nil, host: String? = nil
+    ) {
         self.artifactID = artifactID
         self.title = title
         self.version = version
         self.machineLabel = machineLabel
         self.machineID = machineID
+        self.kind = kind
+        self.host = host
     }
 
     /// RN accessibilityLabel "Open {title}" (TurnArtifactChip.tsx:22).
@@ -144,7 +152,7 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public let options: [String]
     /// The raw words of the error this row says in a sentence.
     public let failureDetail: String?
-    /// Photos, videos and files the person sent with this message (GoatBotUserAttachments.tsx).
+    /// Photos, videos and files that came with this message, from the person (GoatBotUserAttachments.tsx) or the bot.
     public var attachments: [ThreadMessageAttachment]
     /// The host wrote this line for work whose report is not known yet.
     let isHostLine: Bool

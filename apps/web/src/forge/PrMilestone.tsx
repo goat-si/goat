@@ -2,7 +2,7 @@ import "../i18n/groups/providers.ts";
 import { useLatestRef } from "../lib/useLatest";
 import { raise } from "../lib/raise.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
 import { CalendarIcon, CheckIcon } from "../components/solar";
 import { PullRequestCandidatePicker } from "../components/pullRequest/PullRequestCandidatePicker";

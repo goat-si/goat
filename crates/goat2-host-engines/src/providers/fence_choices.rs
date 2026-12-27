@@ -161,12 +161,13 @@ const TOO_MANY_SETTINGS: &str =
     "its home folder and those of the other accounts hold too many files with settings";
 
 /// The drivers this host is built with, which all have a default account.
-fn built_in_drivers() -> [&'static str; 11] {
+fn built_in_drivers() -> [&'static str; 12] {
     [
         EngineDriver::Codex,
         EngineDriver::ClaudeAgent,
         EngineDriver::Grok,
         EngineDriver::Fx,
+        EngineDriver::Aside,
         EngineDriver::Antigravity,
         EngineDriver::Opencode,
         EngineDriver::Cursor,
@@ -188,6 +189,7 @@ fn program_names() -> Vec<String> {
             RUNTIME_PROGRAM,
             PiProfile::Mhc.binary(),
             "aside",
+            "aside-acp",
             "ego",
             "ocx",
         ])
@@ -212,6 +214,8 @@ fn files_of(
         codex::codex_factory(data_dir, None).account_files(target)
     } else if driver == EngineDriver::ClaudeAgent.driver_kind() {
         claude::claude_factory(data_dir, None).account_files(target)
+    } else if driver == EngineDriver::Opencode.driver_kind() {
+        goat2_engine_opencode::OpencodeFactory::new().account_files(target)
     } else {
         Err(FILES_UNKNOWN.into())
     }

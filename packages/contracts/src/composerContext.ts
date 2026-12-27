@@ -18,7 +18,7 @@ import { GUEST_MESSAGE_MAX_LENGTH, GUEST_NAME_MAX_LENGTH } from "./guestShare.ts
 
 /**
  * Inline context records behind composer chips. Message text carries position through
- * `[label](goat-context://v1/<kind>/<contextId>)` links (`@goat2/shared/composerContextReferences`);
+ * `[label](goat-context://v1/<kind>/<contextId>)` links (`apps/web/src/lib/composerContext/composerContextReferences.ts`);
  * these records carry the payload by `contextId`. Image and file records reference
  * `ChatAttachment` ids, never bytes.
  */

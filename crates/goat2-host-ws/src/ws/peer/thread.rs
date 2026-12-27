@@ -1,5 +1,7 @@
 //! `/mesh/thread` (one thread's live stream and child-machine asks) and `/mesh/cards`.
 
+use goat2_host_peer::cards_zstd;
+
 use super::*;
 
 /// Most (subId, threadId) child_machines asks one thread stream is answered for; more are refused.
@@ -363,6 +365,15 @@ pub(super) async fn thread_peer_connection(
     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
 }
 
+/// The card stream's `mesh_hello`: the host's plus [cards_zstd::PEER_CARDS_ZSTD], which only it honours.
+fn cards_hello() -> goat2_contracts::MeshHello {
+    let mut hello = this_hello();
+    hello
+        .capabilities
+        .push(cards_zstd::PEER_CARDS_ZSTD.to_owned());
+    hello
+}
+
 pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<crate::ws::Outgoing>();
@@ -377,10 +388,12 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
     send(
         &tx,
         HostFrame::MeshHello {
-            hello: this_hello(),
+            hello: cards_hello(),
             machine,
         },
     );
+    // Set by the viewer's opt-in ([cards_zstd]).
+    let mut compress = false;
     let mut subs: HashMap<String, crate::ws::Sub> = HashMap::new();
     let mut members = app.access.subscribe_members();
     let mut last_seen = Instant::now();
@@ -394,6 +407,7 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
                 let Some(Ok(msg)) = incoming else { break };
                 last_seen = Instant::now();
                 match msg {
+                    Message::Text(text) if cards_zstd::is_opt_in(&text) => compress = true,
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
                         Ok(ClientFrame::SubscribeCards { sub_id, .. })
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS =>
@@ -444,7 +458,10 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
                     tx.release(len);
                     continue;
                 }
-                let sent = sink.send(Message::Text(out.into_text().into())).await;
+                let text = out.into_text();
+                let packed = if compress { cards_zstd::encode(&text) } else { None };
+                let message = packed.map_or_else(|| Message::Text(text.into()), |p| Message::Binary(p.into()));
+                let sent = sink.send(message).await;
                 tx.release(len);
                 if sent.is_err() {
                     break;

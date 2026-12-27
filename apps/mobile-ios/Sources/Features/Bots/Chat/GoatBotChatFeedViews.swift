@@ -57,7 +57,7 @@ struct GoatBotChatFeedItem: View {
                 if row.kind == .bot { stepsMark(before: row.id) }
                 rowView(row, position).modifier(GoatQuoteTintModifier(reveal: viewModel.quoteReveal, rowID: row.id))
             }
-            .padding(.top, position.rowGap)
+            .padding(.top, row.gap(at: position))
             .id(item.id)
         }
     }
@@ -92,18 +92,14 @@ struct GoatBotChatFeedItem: View {
                 viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock,
-                showsMenu: viewModel.lastBubbleIDs.contains(row.id),
+                showsMenu: viewModel.replyFooters.bubbles.contains(row.id),
                 onReplyToggle: onReplyToggle
             )
         case .user:
             GoatBotUserBubbleView(row: row, position: position, maxWidth: width * GoatBotFullMetrics.userBubbleMaxFraction, viewModel: viewModel)
         case .artifact(let artifact):
-            VStack(alignment: .leading, spacing: 6) {
-                GoatBotArtifactRowView(artifact: artifact) { viewModel.openArtifact(artifact) }
-                if position.showsTime {
-                    GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock)
-                }
-            }
+            GoatBotArtifactCard(artifact: artifact, viewModel: viewModel)
+                .modifier(GoatBotCardFooterModifier(row: row, position: position, viewModel: viewModel))
         case .htmlRender(let page):
             VStack(alignment: .leading, spacing: 6) {
                 GoatBotHtmlRenderRowView(viewModel: viewModel, rowID: row.id, page: page)
@@ -224,6 +220,11 @@ struct GoatBotBotReplyView: View {
         rowText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The words the actions of a reply work on.
+    static func actionText(of row: GoatBotChatRow, in viewModel: GoatBotFullViewModel) -> String {
+        viewModel.cardReplies[row.id] == nil ? row.text : visualReplyActionText(rowText: row.text)
+    }
+
     @ViewBuilder
     private var content: some View {
         if let parts = viewModel.cardReplies[row.id] {
@@ -233,7 +234,7 @@ struct GoatBotBotReplyView: View {
                 isStreaming: row.isStreaming,
                 canQuote: viewModel.canQuoteReply
             )
-            GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
+            withFiles(GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
                 GoatBotCardReply(
                     parts: parts,
                     host: viewModel.genUiActions,
@@ -241,7 +242,7 @@ struct GoatBotBotReplyView: View {
                     onOpenThreadReference: { viewModel.navigation.openThread($0) }
                 )
                 .id(viewModel.generation)
-            }
+            })
             .goatBotMessageActions(actionText, of: row.id, actions: botActions, alignment: .leading, in: viewModel, showsMenu: showsMenu) { time }
         } else {
             let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
@@ -250,7 +251,7 @@ struct GoatBotBotReplyView: View {
                 isStreaming: row.isStreaming,
                 canQuote: viewModel.canQuoteReply
             )
-            GoatBotAssistantBubbleCard(
+            withFiles(GoatBotAssistantBubbleCard(
                 position: position,
                 isFailure: row.isFailure,
                 isWide: prefersFullWidth,
@@ -285,8 +286,22 @@ struct GoatBotBotReplyView: View {
                         )
                     }
                 }
-            }
+            })
             .goatBotMessageActions(row.text, of: row.id, actions: botActions, alignment: .leading, in: viewModel, showsMenu: showsMenu) { time }
+        }
+    }
+
+    /// The files of this reply stand under its words, above the time.
+    @ViewBuilder
+    private func withFiles(_ bubble: some View) -> some View {
+        if row.attachments.isEmpty {
+            bubble
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                if row.showsText { bubble }
+                GoatBotSentAttachmentsView(viewModel: viewModel, attachments: row.attachments)
+                    .frame(maxWidth: max(maxWidth, 80), alignment: .leading)
+            }
         }
     }
 

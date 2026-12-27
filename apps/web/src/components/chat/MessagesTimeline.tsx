@@ -48,7 +48,7 @@ import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
-import { resolveChatListAnchoredEndSpace } from "@goat2/shared/chatList";
+import { resolveChatListAnchoredEndSpace } from "@goat2/client/chat-list";
 import {
   memo,
   use,
@@ -67,7 +67,7 @@ import {
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
 import { type TimelineEntry } from "../../session-logic";
-import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import type { OpenTurnDiff } from "../../diffPanelStore";
 import { BotIcon, ChevronDownIcon, ChevronRightIcon } from "~/components/solar";

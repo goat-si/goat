@@ -4806,6 +4806,7 @@ async fn remote_plan_is_enforced_on_capable_peer() {
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models: vec![],
         catalog_freshness: None,
         catalog_fetched_at: None,
@@ -5790,6 +5791,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                         context_records: Vec::new(),
                         model_override: None,
                         quoted_message: None,
+                        trigger: None,
                     }),
                     LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                         run_id: RunId::new("run-seed-1"),

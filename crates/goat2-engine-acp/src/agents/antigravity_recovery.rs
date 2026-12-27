@@ -13,6 +13,7 @@
 //! - [`AntigravityMidTurnFailure::AbandonedToolTurn`] and
 //!   [`AntigravityMidTurnFailure::ContextOverflow`]: a history the model refuses for good ([history]).
 
+pub(crate) mod answer;
 pub(crate) mod history;
 
 use std::collections::{HashSet, VecDeque};
@@ -449,7 +450,11 @@ fn is_quota_exhausted(lower: &str) -> bool {
         "quotaresettimestamp",
         "quota_reset_timestamp",
     ];
-    if MARKERS.iter().any(|m| lower.contains(m)) {
+    if MARKERS
+        .iter()
+        .chain(answer::LIMITS)
+        .any(|m| lower.contains(m))
+    {
         return true;
     }
     has_http_429_marker(lower)
@@ -1026,6 +1031,7 @@ mod tests {
     fn quota_reached_without_429_or_resource_exhausted_classifies_as_quota_without_restart() {
         for message in [
             "third-party quota reached",
+            "5-hour usage limit reached",
             "Internal error: Individual quota reached, resets in about 128 h",
         ] {
             let err = prompt_err(-32603, message, None);
@@ -1066,6 +1072,7 @@ mod tests {
             "Internal error: unexpected nil pointer in tool dispatcher",
             "Internal error: failed to read quota settings file",
             "Internal error: target reached end of input",
+            "Internal error: disk usage limit reached",
         ] {
             let err = prompt_err(-32603, message, None);
             assert!(

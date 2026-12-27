@@ -1,6 +1,6 @@
 import type { CommandOutputView } from "../../timeline/commandOutput";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
-import { TERMINAL_PALETTES, terminalOutputSpans } from "@goat2/shared/terminalOutput";
+import { TERMINAL_PALETTES, terminalOutputSpans } from "../../lib/terminalOutput.ts";
 import { useLayoutEffect, useRef } from "react";
 
 import { useWebT } from "../../i18n/index";

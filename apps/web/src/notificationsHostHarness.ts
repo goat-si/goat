@@ -6,7 +6,8 @@
 // cards_caught_up with {epoch, cardSeq} = the newest cardSeq covered. Used by the reconnect test (unit suite) and the
 // 10,000-card perf gate (perf project, PRD perf.md #14).
 import { blankCard } from "./host/fakeHost.ts";
-import { HostClient, type CardChanges } from "./host/client.ts";
+import { HostClient } from "./host/client.ts";
+import type { CardChanges } from "@goat2/client";
 import { watchNeedsYouCount } from "./notifications/needsYouBadge.ts";
 import { memoryStorage } from "./host/outbox.ts";
 import type { ConnectionState, Transport } from "./host/transport.ts";

@@ -77,6 +77,23 @@ describe("Issue #6817: bot chat markdown link open, context menu, and drag-selec
     vi.restoreAllMocks();
   });
 
+  it("shows a reversed GitHub PR as a short link and opens the matching PR on desktop", async () => {
+    const openExternal = vi.fn(async (_url: string) => true);
+    installDesktopBridge({ openExternal });
+    const url = "https://github.com/goat-si/goat/pull/7600";
+    const mounted = await mountBotMarkdown(`**[${url}](#7600)** 머지 완료했습니다.`);
+    try {
+      const link = mounted.host.querySelector<HTMLAnchorElement>("strong a");
+      expect(link?.textContent).toBe("#7600");
+      expect(link?.href).toBe(url);
+      expect(mounted.host.textContent).toContain("#7600 머지 완료했습니다.");
+      await act(async () => link?.click());
+      expect(openExternal).toHaveBeenCalledWith(url);
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
   it("opens desktop bot chat links via goat2Desktop.openExternal on plain click, Cmd+click, Ctrl+click, and middle-click", async () => {
     const openExternal = vi.fn(async (_url: string) => true);
     const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);

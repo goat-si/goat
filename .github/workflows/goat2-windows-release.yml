@@ -260,12 +260,6 @@ jobs:
         with:
           node-version: "26.12.1"
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
-
       - name: Generate the notices
         id: generate
         env:
@@ -496,11 +490,11 @@ jobs:
           # XBUILD_PART all builds every host binary in one job. A split target builds them in two parallel jobs, host
           # (goat2-host) and aux (goat2, goat2-acp-mcp-bridge, goat2-screen-cell), with the same features.
           case "${XBUILD_PART:-}" in
-            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell) ;;
+            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell) ;;
             host) packages=(-p goat2-host --bin goat2-host --features goat2-host/semantic-onnx-dynamic) ;;
             aux)
               packages=(-p goat2-host --bin goat2 --features goat2-host/semantic-onnx-dynamic
-                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
+                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-aside-acp --bin aside-acp -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
@@ -553,9 +547,9 @@ jobs:
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
           case "${XBUILD_PART:-}" in
-            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
+            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust) ;;
             host) bins=(goat2-host) ;;
-            aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
+            aux) bins=(goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           case "$PLATFORM-$XBUILD_PART" in linux-all | linux-aux) bins+=(goat2-sandbox-exec) ;; esac
@@ -609,6 +603,107 @@ jobs:
 
   # Lifted from v1 .github/workflows/goat-nightly.yml:683-913 and goat-ci.yml:117.
 
+  # goat2-pen-rust.exe, built beside the host binaries instead of after them: in the leg it added 22 to 37 minutes to the
+  # longest job of a release (docs/design/devlog/2026-12-27-ci-speed-research.md, R1). Only while the legs build natively:
+  # a cross-build makes it in part aux. Same runner, toolchain, flags and script as the leg's own step, which
+  # vars.GOAT2_WINDOWS_PARALLEL_PEN 'off' brings back. No cache on any channel: a warm one saved no time here, and what
+  # SignPath signs on stable starts cold. desktop_windows checks BUILD-INFO and SHA256SUMS before it takes the binary.
+  pen_windows:
+    name: Build Rust Pen ${{ matrix.key }}
+    needs: [prepare]
+    if: needs.prepare.result == 'success' && vars.GOAT2_WINDOWS_HOSTED_XBUILD == 'off' && vars.GOAT2_WINDOWS_PARALLEL_PEN != 'off'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: win-x64
+            rust_target: x86_64-pc-windows-msvc
+            runner: windows-2025
+          - key: win-arm64
+            rust_target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      RUST_TARGET: ${{ matrix.rust_target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ }
+          foreach ($p in $paths) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+            } catch {
+              Write-Host "::notice::Windows Defender exclusion skipped for $p ($($_.Exception.Message))"
+            }
+          }
+
+      - name: Checkout tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+          clean: true
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+
+      - name: Keep build paths out of Rust binaries
+        run: bash scripts/release/rust-path-remap.sh
+
+      - name: Choose the release LTO for this channel
+        run: |
+          set -euo pipefail
+          if [ "$CHANNEL" = "nightly" ]; then
+            echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
+            echo "nightly: CARGO_PROFILE_RELEASE_LTO=false (per-crate thin-local LTO)"
+          else
+            echo "${CHANNEL:-unknown channel}: Cargo.toml [profile.release] lto = \"thin\""
+          fi
+
+      - name: Build Rust Pen 2 node (goat2-pen-rust)
+        run: |
+          set -euo pipefail
+          bash scripts/release/build-pen-rust.sh --builder cargo --target "$RUST_TARGET" --version "$VERSION" \
+            --out "target/${RUST_TARGET}/release/goat2-pen-rust.exe"
+
+      # What this binary is: the commit that was really checked out, and the release it was stamped for. No run attempt: when
+      # only the leg is rerun, it takes the binary this job built in an earlier attempt of the same run.
+      - name: Record and bundle goat2-pen-rust
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          [ "$head" = "$SHA" ] || { echo "::error::checked out $head, expected $SHA"; exit 1; }
+          out="$RUNNER_TEMP/pen-bin"
+          if command -v cygpath >/dev/null 2>&1; then out="$(cygpath -u "$out")"; fi
+          rm -rf "$out"
+          mkdir -p "$out"
+          cp "target/${RUST_TARGET}/release/goat2-pen-rust.exe" "$out/"
+          (cd "$out" && sha256sum goat2-pen-rust.exe > SHA256SUMS)
+          printf 'commit=%s\ntag=%s\nversion=%s\ntarget=%s\nrun=%s\n' "$head" "$TAG" "$VERSION" "$RUST_TARGET" "$GITHUB_RUN_ID" > "$out/BUILD-INFO"
+          cat "$out/BUILD-INFO" "$out/SHA256SUMS"
+
+      - name: Upload goat2-pen-rust
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.key }}-pen-rust-bin
+          path: ${{ runner.temp }}/pen-bin/*
+          retention-days: 1
+          if-no-files-found: error
+
   # The Windows legs of goat2-release.yml desktop_other, with the SignPath steps (docs/operations/windows-signpath.md):
   # first-party binaries before packaging, the fused desktop exe and a second makensis, then the installer; verify,
   # count, write the handoff manifest, upload, and fail an enforced leg that is not fully signed.
@@ -622,7 +717,7 @@ jobs:
     timeout-minutes: 210
     permissions:
       contents: read
-      # Reads this run's job list while waiting for host_xbuild; the SignPath action downloads the artifact it signs.
+      # Reads this run's job list while waiting for host_xbuild or pen_windows; the SignPath action downloads the artifact it signs.
       actions: read
     strategy:
       fail-fast: false
@@ -662,6 +757,9 @@ jobs:
       # The cross-build parts of this leg (host_xbuild matrix part): one job each, all waited for and unpacked.
       XBUILD_PARTS: ${{ matrix.xbuild_parts }}
       XBUILD_NATIVE_HINT: set GOAT2_WINDOWS_HOSTED_XBUILD=off to build the Windows legs natively
+      # 'true' while pen_windows builds goat2-pen-rust.exe for this leg (the condition of that job, same test).
+      PEN_PREBUILT: ${{ vars.GOAT2_WINDOWS_HOSTED_XBUILD == 'off' && vars.GOAT2_WINDOWS_PARALLEL_PEN != 'off' && 'true' || 'false' }}
+      PEN_WAIT_MINUTES: 100
       REUSE_WEB_DIST: ${{ needs.prepare.outputs.promoted_web_dist }}
       WEB_DIST_ASSET: ${{ needs.prepare.outputs.promoted_web_dist_asset }}
       WEB_DIST_SHA256: ${{ needs.prepare.outputs.promoted_web_dist_sha256 }}
@@ -736,14 +834,6 @@ jobs:
           # Hosted goat2 runs only: a tag's cache cannot be reused by later releases, a persistent runner has its own store.
           cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' && 'pnpm' || '' }}
 
-      # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
-      - name: Setup Go (Pen 2)
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
-          cache-dependency-path: pen/go.sum
-
       - name: Ensure NSIS makensis on Windows
         if: matrix.platform == 'windows'
         run: |
@@ -811,6 +901,7 @@ jobs:
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
+              -p goat2-aside-acp \
               -p goat2-screen-cell \
               -p goat2-sandbox
           else
@@ -819,23 +910,15 @@ jobs:
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
+              -p goat2-aside-acp \
               -p goat2-screen-cell
           fi
 
-      # Release channel, static; beside the Rust binaries so the packager puts it next to goat2-host
-      # (scripts/release/build-pen.sh, release-types.ts GOAT2_PEN_BINARY).
-      - name: Build Pen 2 node (goat2-pen)
-        run: |
-          set -euo pipefail
-          case "$ARCH" in x64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "::error::unknown ARCH $ARCH" >&2; exit 1 ;; esac
-          pen_out="target/${RUST_TARGET}/release/goat2-pen"
-          [ "$PLATFORM" != "windows" ] || pen_out="${pen_out}.exe"
-          bash scripts/release/build-pen.sh --goos "$PLATFORM" --goarch "$goarch" --version "$VERSION" --out "$pen_out"
-
-      # The Rust Pen 2 node (Phase 4a-2, scripts/release/build-pen-rust.sh), stamped with the release version, beside
-      # goat2-pen; host_xbuild builds it for a prebuilt leg.
+      # The Pen 2 node (scripts/release/build-pen-rust.sh), stamped with the release version; the packager also writes it as
+      # goat2-pen. host_xbuild builds it for a prebuilt leg, and pen_windows beside a native one. This serial step is the way
+      # back (vars.GOAT2_WINDOWS_PARALLEL_PEN 'off').
       - name: Build Rust Pen 2 node (goat2-pen-rust)
-        if: env.HOST_PREBUILT != 'true'
+        if: env.HOST_PREBUILT != 'true' && env.PEN_PREBUILT != 'true'
         run: |
           set -euo pipefail
           pen_out="target/${RUST_TARGET}/release/goat2-pen-rust"
@@ -963,12 +1046,75 @@ jobs:
           # Together the parts hold the packaged set (GOAT2_CLI_BINARIES and goat2-pen-rust, scripts/release/release-types.ts).
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
-          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust; do
+          for b in goat2-host goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust; do
             [ -f "$bin_dir/$b$suffix" ] || { echo "::error::no cross-built $b$suffix for $MATRIX_KEY"; exit 1; }
           done
           if [ "$PLATFORM" = "linux" ] && [ ! -f "$bin_dir/goat2-sandbox-exec" ]; then
             echo "::error::no cross-built goat2-sandbox-exec for $MATRIX_KEY"; exit 1
           fi
+
+      # pen_windows runs beside this leg (no job-level needs, which would put it in front of the host build again).
+      - name: Wait for goat2-pen-rust from its own job
+        if: env.PEN_PREBUILT == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PEN_JOB: Build Rust Pen ${{ matrix.key }}
+        run: |
+          set -euo pipefail
+          hint="set GOAT2_WINDOWS_PARALLEL_PEN=off to build it in this leg"
+          deadline=$((SECONDS + PEN_WAIT_MINUTES * 60))
+          while :; do
+            # A failed poll is retried; tr drops the CR a Windows jq may print.
+            jobs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100")" \
+              || jobs_json=""
+            state="$(printf '%s' "$jobs_json" | jq -r '.jobs[] | select(.name == env.PEN_JOB) | "\(.status)/\(.conclusion // "")"' \
+              | tr -d '\r' | head -n1)" || state=""
+            case "$state" in
+              completed/success) echo "$PEN_JOB finished"; break ;;
+              completed/*) echo "::error::$PEN_JOB ended as $state; rerun it, or $hint"; exit 1 ;;
+            esac
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::$PEN_JOB not finished after $PEN_WAIT_MINUTES min (${state:-not started}); $hint"
+              exit 1
+            fi
+            sleep 30
+          done
+
+      - name: Download goat2-pen-rust from its own job
+        if: env.PEN_PREBUILT == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.key }}-pen-rust-bin
+          path: ${{ runner.temp }}/pen-bin
+
+      # Before anything is signed: the binary must be the one this run built for this commit, tag, version and target.
+      - name: Check and take over goat2-pen-rust
+        if: env.PEN_PREBUILT == 'true'
+        run: |
+          set -euo pipefail
+          pen="$RUNNER_TEMP/pen-bin"
+          if command -v cygpath >/dev/null 2>&1; then pen="$(cygpath -u "$pen")"; fi
+          found="$(cd "$pen" && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')"
+          [ "$found" = "./BUILD-INFO ./SHA256SUMS ./goat2-pen-rust.exe " ] || { echo "::error::unexpected goat2-pen-rust artifact for $MATRIX_KEY: $found"; exit 1; }
+          expected="$(printf 'commit=%s\ntag=%s\nversion=%s\ntarget=%s\nrun=%s' "$SHA" "$TAG" "$VERSION" "$RUST_TARGET" "$GITHUB_RUN_ID")"
+          actual="$(tr -d '\r' < "$pen/BUILD-INFO")"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::goat2-pen-rust.exe was built for [${actual//$'\n'/ }], expected [${expected//$'\n'/ }]"
+            exit 1
+          fi
+          sum="$(sha256sum < "$pen/goat2-pen-rust.exe" | cut -d' ' -f1)"
+          recorded="$(tr -d '\r' < "$pen/SHA256SUMS")"
+          if [[ ! "$recorded" =~ ^([0-9a-f]{64})\ [\ *]goat2-pen-rust\.exe$ ]] || [ "${BASH_REMATCH[1]}" != "$sum" ]; then
+            echo "::error::goat2-pen-rust.exe does not match its recorded SHA-256"
+            exit 1
+          fi
+          bin_dir="target/$RUST_TARGET/release"
+          mkdir -p "$bin_dir"
+          cp "$pen/goat2-pen-rust.exe" "$bin_dir/goat2-pen-rust.exe"
+          chmod 755 "$bin_dir/goat2-pen-rust.exe"
+          got="$("$bin_dir/goat2-pen-rust.exe" version | tr -d '\r')"
+          [ "$got" = "pen $VERSION" ] || { echo "::error::goat2-pen-rust.exe version printed '$got', expected 'pen $VERSION'"; exit 1; }
+          echo "goat2-pen-rust.exe $sum: $got, $SHA, $RUST_TARGET"
 
       # A ceiling per target (scripts/release/host-size-budget.json, docs/RELEASE.md "Host binary size"). Nightly fails over
       # it. Stable only reports: it rebuilds a commit a nightly passed, with another LTO mode. An older commit has no script.
@@ -1304,7 +1450,7 @@ jobs:
               echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
               exit 1
             fi
-            # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
+            # The Pen 2 node of the installed app runs under both its names and carries this release's version.
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
               if [ "$pen_ver" != "pen $VERSION" ]; then

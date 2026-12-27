@@ -324,6 +324,7 @@ impl McpSurface {
                     client_request_id: start_key,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 };
                 if let Some(lane) = lane.as_mut() {
                     lane.sending();
@@ -647,6 +648,7 @@ impl McpSurface {
             client_request_id: format!("mcp:{}:start", child.id),
             model_override: None,
             quoted_message: None,
+            trigger: None,
         };
         // Never fires for a child made above: bot_of_thread matches a bot's session thread
         // (bot/registry.rs), and a new Worker child is none. Kept as is (coordinator).

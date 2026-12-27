@@ -566,3 +566,31 @@ fn every_memory_turn_off_and_ceiling_path_withdraws_live_memory() {
         "set memory ceilings through Host::set_thread_ceiling (it withdraws live memory)"
     );
 }
+
+/// Turning Dreaming approval on takes the memory send fence: while an automatic L1 write holds it
+/// the change is refused, so no unreviewed write lands after the person was told approval is on.
+#[tokio::test]
+async fn dream_approval_turns_on_only_after_a_running_memory_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _fake) = open_host(dir.path(), None).await;
+    let approval = |id: &str| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "r",
+            "clientRequestId": id,
+            "memoryDreamRequireL1Approval": true
+        }))
+        .unwrap()
+    };
+    let memory = host.inner.secrets.memory().clone();
+    let writing = memory.send_fence_read().await;
+    let refused = tokio::time::timeout(Duration::from_secs(10), host.command(approval("on-1")))
+        .await
+        .expect("the approval command answers");
+    assert!(refused.is_err());
+    assert!(!memory.dream_require_l1_approval());
+    assert!(!host.inner.settings.get().memory_dream_require_l1_approval);
+    drop(writing);
+    host.command(approval("on-2")).await.unwrap();
+    assert!(memory.dream_require_l1_approval());
+}

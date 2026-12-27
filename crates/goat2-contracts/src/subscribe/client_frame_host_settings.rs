@@ -94,6 +94,47 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "u32", range(min = 1, max = 1024))]
                 artifact_storage_limit_gib: Option<u32>,
+                /// Sets [crate::HostSettings::project_server_idle_minutes] (1 to 1440). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::project_server_limits::present_idle_minutes"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 1, max = 1440))]
+                project_server_idle_minutes: Option<u32>,
+                /// Sets [crate::HostSettings::project_server_max_per_project] (1 to 6). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::project_server_limits::present_max_per_project"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 1, max = 6))]
+                project_server_max_per_project: Option<u32>,
+                /// Sets [crate::HostSettings::project_server_max_global] (1 to 16). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::project_server_limits::present_max_global"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 1, max = 16))]
+                project_server_max_global: Option<u32>,
+                /// Sets [crate::HostSettings::project_server_memory_cap_mib] (256 to 6144). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    rename = "projectServerMemoryCapMiB",
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::project_server_limits::present_memory_cap_mib"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 256, max = 6144))]
+                project_server_memory_cap_mib: Option<u32>,
                 /// Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
                 /// A person's setting: this frame is the only way to change it.
                 #[serde(
@@ -135,17 +176,6 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "crate::DirectMode")]
                 direct_mode: Option<crate::DirectMode>,
-                /// Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;
-                /// null is invalid. A person's setting: this frame from the local UI is the only way to change it, and
-                /// it takes effect at the host's next start.
-                #[serde(
-                    default,
-                    skip_serializing_if = "Option::is_none",
-                    deserialize_with = "crate::serde_util::present_nonnull"
-                )]
-                #[ts(optional)]
-                #[schemars(with = "crate::PenImplChoice")]
-                pen_impl: Option<crate::PenImplChoice>,
                 /// Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null
                 /// and an address that is not canonical are invalid. A person's setting: this frame is the only way to
                 /// change it.
@@ -721,6 +751,34 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+            },
+            /// Redeem one earned reset of a provider account's plan limits (usage.resetCredits). It spends the
+            /// reset and cannot be undone, so it is sent only after the person confirmed. For this host's own
+            /// accounts only. Answered with resetCreditOutcome; the refreshed limits follow on the providers feed.
+            ProviderConsumeResetCredit {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                /// Also names the attempt for the provider. While the host has no answer to an attempt, the next one on
+                /// the same account repeats it, whatever its id, so a lost answer never spends a second reset.
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                instance_id: ProviderInstanceId,
+                /// usage.accountKey of the reading the person confirmed on. The host redeems nothing when the instance
+                /// is on another account by now.
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                account_key: String,
+                /// The reset to redeem (usage.resetCredits.nextCreditId). Absent: the provider picks the next one.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                credit_id: Option<String>,
             },
             /// Fire-and-forget client surface presence heartbeat used by the host presence registry
             /// and held-event escalation policy. Paired phone sockets are forced to `Mobile` on the host.

@@ -229,7 +229,7 @@ fun botRosterExcerpt(answer: String?): String? {
 private fun isSilentAnswer(text: String): Boolean {
     val words = text.trim { it.isWhitespace() || it in SILENT_WRAPPING }
     return words.isEmpty() || words.uppercase(Locale.US) in SILENT_WORDS || text.startsWith(SILENT_MARKER, ignoreCase = true) ||
-        GoatBotReplyText.shown(text) == null || GoatBotReplyText.shown(words) == null
+        GoatBotReplyText.shown(text) == null || (!words.equals("NO_REPORT", ignoreCase = true) && GoatBotReplyText.shown(words) == null)
 }
 
 private val BOT_PLAIN_FENCE_REGEX = Regex("```[^\\n]*\\n?")

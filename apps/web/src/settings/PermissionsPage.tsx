@@ -17,7 +17,6 @@ import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
 import { CARD_SURFACE } from "../cardSurface.ts";
 
-export const SETTINGS_PERMISSIONS_PATH = "/settings/permissions";
 type Pane = Parameters<NonNullable<Goat2DesktopBridge["openSystemSettings"]>>[0];
 export type GuidePane = "accessibility" | "screen-recording";
 const GUIDE_UNFOCUSED_POLL_MS = 5 * 60_000;

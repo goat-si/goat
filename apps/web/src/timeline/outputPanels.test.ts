@@ -37,10 +37,17 @@ const FILES = [
     adapted: "    <OutputLoadError error={props.error} />", original: "    <div className=\"text-destructive\">Couldn&apos;t load output: {props.error}</div>" },
 ];
 
-// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/);
-// map them back before comparing with the GOAT 1 bytes.
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/). The modules the web alone used left
+// @goat2/shared (devlog 2026-12-27-web-v1-debt-shared-modules); map them back before
+// comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
-  source.replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
+  source
+    .replaceAll('"../../lib/terminalOutput.ts"', '"@goat2/shared/terminalOutput"')
+    .replaceAll(
+      'import { dynamicToolTitle } from "@goat2/client/runtime/shared/toolActivity";\nimport { isJavaScriptReplTool } from "@goat2/client/runtime/shared/toolSurface";',
+      'import { dynamicToolTitle, isJavaScriptReplTool } from "@goat2/shared/toolActivity";',
+    )
+    .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 
 describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
   for (const f of FILES) {
@@ -76,6 +83,23 @@ describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
           '    ) : display?.truncated ? (\n      // Only the tail renders, so the whole output stays reachable through Copy.\n      <CopyRegion text={props.output} label="Copy output">\n        {notice}\n        <div className="max-h-80 overflow-auto pe-7 text-muted-foreground">{display.text}</div>\n      </CopyRegion>\n',
           "",
         );
+        // Memory sweep wave 3: a tool's input and a failed edit's error are capped as its output is, with a notice and Copy.
+        undo("  copyable = true,\n", "");
+        undo("  /** False inside a CopyRegion, which already copies the whole value. */\n  readonly copyable?: boolean;\n", "");
+        undo(
+          '  const t = useWebT();\n  const whole = typeof value === "string" ? value : JSON.stringify(value, null, 2);\n  if (!whole) return null;\n  const { text, totalBytes, truncated } = capToolOutput(whole);\n  const isJson = highlightJson && !truncated && isJsonText(text);\n  const shown = (\n',
+          '  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);\n  const isJson = highlightJson && isJsonText(text);\n  if (!text) return null;\n  return (\n',
+        );
+        const cappedFrom = source.indexOf("  if (!truncated) return shown;\n");
+        const cappedTo = source.indexOf("function useFetchedTurnItem(");
+        expect(cappedFrom).toBeGreaterThan(0);
+        source = source.slice(0, cappedFrom) + "}\n\n" + source.slice(cappedTo);
+        undo(' language="typescript" copyable={false} />', ' language="typescript" />');
+        undo(" highlightJson copyable={false} />", " highlightJson />");
+        undo("<InputValue value={value} />", "value");
+        undo("  const shownCommand = command === null ? null : capToolOutput(command);\n", "");
+        undo("            {shownCommand?.truncated ? <TruncatedNotice size={shownCommand.totalBytes} /> : null}\n", "");
+        undo("command={shownCommand?.truncated ? shownCommand.text : command}", "command={command}");
       }
       if (f.file === "V2ItemInspector.tsx") {
         expect(source.split(ROLLBACK_IMPORT).length - 1).toBe(1);

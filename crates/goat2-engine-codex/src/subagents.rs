@@ -30,6 +30,9 @@ use crate::items::rfc3339_ms;
 use crate::protocol::client::TurnStatusWire;
 use crate::protocol::server::CollabAgentState;
 
+mod stop;
+pub use stop::StopOne;
+
 /// GOAT 2 bound: a subagent's prompt and result are cut to this many characters ("…" last), so
 /// its item stays well under the thread log's 64 KiB line limit. v1 kept them whole in its DB.
 pub const TEXT_MAX_CHARS: usize = 6_000;
@@ -745,20 +748,6 @@ impl Subagents {
         self.archived.contains(thread)
     }
 
-    /// GOAT stops `origin_turn`: its working subagents are stopped, and their running child
-    /// turns (thread, turn) are to be interrupted too (v1 Stop interrupts descendants).
-    pub fn stop(&mut self, origin_turn: &str) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for (thread, agent) in &mut self.agents {
-            if agent.origin_turn == origin_turn && !is_terminal(&agent.status) {
-                agent.stopped = true;
-                out.extend(agent.turns.iter().map(|t| (thread.clone(), t.clone())));
-            }
-        }
-        out.sort();
-        out
-    }
-
     /// The stopped turn ended: its stopped subagents with no turn running end interrupted (v1
     /// `endSweptSubagent`); the others end when their interrupted turns report.
     pub fn sweep(&mut self, origin_turn: &str) -> Vec<Emit> {
@@ -876,6 +865,7 @@ impl Subagents {
                     prompt: agent.prompt.clone(),
                     progress: agent.progress.clone(),
                     result: agent.result.clone(),
+                    workflow: None,
                 },
             },
         })

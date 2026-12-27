@@ -397,10 +397,10 @@ NodeTest.test("monotonic updater feed serial verification bumps past live serial
 });
 
 NodeTest.test("ci:full gate rejects fast-only or incomplete CI runs on exact SHA", async () => {
-  const missingPen = makeCanaryToStableFixture({
-    ciJobs: REQUIRED_CI_JOBS.filter((j) => j !== "Pen (Go)"),
+  const missingWeb = makeCanaryToStableFixture({
+    ciJobs: REQUIRED_CI_JOBS.filter((j) => j !== "Web & Desktop"),
   });
-  await NodeAssert.rejects(() => planPromotion(missingPen.input, missingPen.ports), /missing passing required job.*Pen \(Go\)/i);
+  await NodeAssert.rejects(() => planPromotion(missingWeb.input, missingWeb.ports), /missing passing required job.*Web & Desktop/i);
 });
 
 NodeTest.test("parsePromotionCliArgs defaults to dry-run and parses explicit hotfix override", () => {

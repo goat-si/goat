@@ -111,7 +111,11 @@ impl_fake_host! {
         Ok(api::Caller {
             process_generation: 1,
             thread_id: g.thread_id.clone(),
-            run_id: RunId::from("run"),
+            run_id: RunId::from(if self.later_run.load(Ordering::SeqCst) {
+                "run-2"
+            } else {
+                "run"
+            }),
             kind: if (g.thread_id.as_str() == "parent"
                 && !self.parent_is_worker.load(Ordering::SeqCst))
                 || g.thread_id.as_str() == "antigravity-parent"
@@ -746,6 +750,14 @@ impl_fake_host! {
             .push("attachment.prepare_upload");
         SurfaceResult::ok(json!({}))
     }
+    async fn attachment_deliver(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentDeliverArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("attachment.deliver");
+        SurfaceResult::ok(json!({}))
+    }
     async fn attachment_pending_list(
         &self,
         _: &api::Caller,
@@ -948,6 +960,13 @@ impl_fake_host! {
             "process.read" => "process.read",
             "process.list" => "process.list",
             "process.stop" => "process.stop",
+            "server.start" => "server.start",
+            "server.list" => "server.list",
+            "server.open" => "server.open",
+            "server.logs" => "server.logs",
+            "server.restart" => "server.restart",
+            "server.stop" => "server.stop",
+            "server.stop_all" => "server.stop_all",
             "provider.add" => "provider.add",
             "provider.remove" => "provider.remove",
             "provider.install" => "provider.install",

@@ -584,6 +584,7 @@ pub(in crate::ws) fn handle_ui_frame(
             target,
             max_width,
             frame_interval_ms,
+            frame_cap,
             ..
         } => {
             conn.unsubscribe(&sub_id);
@@ -603,6 +604,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 target,
                 max_width,
                 frame_interval_ms,
+                frame_cap,
             };
             let (commands_rx, cleanup_key) = if matches!(
                 stream_kind,

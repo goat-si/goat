@@ -388,11 +388,17 @@ export function useComposerPullRequestSource({
   const [prResult, setPrResult] = useState<PrSearchState>(INITIAL_PR_STATE);
   const prKey = JSON.stringify([scopeKey, prQuery]);
   const queryEpochRef = useRef<{ key: string; epoch: number }>({ key: prKey, epoch: 0 });
-  const queryEpoch = useRenderPhase(() => {
+  // Track whether the previous render had an active PR session so reopening `#` with the
+  // exact same query never flashes stale error/empty/searching state for 1 frame before useEffect runs.
+  const activeLocal = prQuery !== null && scopeKey !== null && activePrPort !== null;
+  const wasActiveLocalRef = useRef(false);
+  const { queryEpoch, justReopened } = useRenderPhase(() => {
     if (queryEpochRef.current.key !== prKey) {
       queryEpochRef.current = { key: prKey, epoch: queryEpochRef.current.epoch + 1 };
     }
-    return queryEpochRef.current.epoch;
+    const reopened = activeLocal && !wasActiveLocalRef.current;
+    wasActiveLocalRef.current = activeLocal;
+    return { queryEpoch: queryEpochRef.current.epoch, justReopened: reopened };
   });
   const [retryRequest, setRetryRequest] = useState<{ readonly nonce: number; readonly epoch: number }>({
     nonce: 0,
@@ -402,17 +408,6 @@ export function useComposerPullRequestSource({
   const [retry] = useState(() => () => {
     setRetryRequest((prev) => ({ nonce: prev.nonce + 1, epoch: queryEpochRef.current.epoch }));
   });
-
-  // Track whether the previous render had an active PR session so reopening `#` with the
-  // exact same query never flashes stale error/empty/searching state for 1 frame before useEffect runs.
-  const activeLocal = prQuery !== null && scopeKey !== null && activePrPort !== null;
-  const wasActiveLocalRef = useRef(false);
-  const justReopened = useRenderPhase(() => {
-    const reopened = activeLocal && !wasActiveLocalRef.current;
-    wasActiveLocalRef.current = activeLocal;
-    return reopened;
-  });
-
 
   // ratchet-allow react-effect-hooks -- debounces host PR searches, runs 1 silent network retry, delays loading indicator past 300ms, and cancels stale responses
   useEffect(() => {

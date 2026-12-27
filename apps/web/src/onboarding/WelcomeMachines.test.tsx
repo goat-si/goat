@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { WelcomeMachines } from "./WelcomeMachines.tsx";
-import { CODE_JOIN_DISMISSED_KEY } from "./CodeJoinGate.tsx";
+import { CODE_JOIN_DISMISSED_KEY } from "./codeJoinEligibility.ts";
 
 const add = vi.hoisted(() => ({ available: false, open: vi.fn(), dialog: null, lastOnJoined: undefined as (() => void) | undefined }));
 vi.mock("../fleet/useAddMachine.tsx", () => ({

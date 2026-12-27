@@ -106,12 +106,14 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             }
         }
 
+        let requested = Set(threadIDs)
         return ThreadListLifecycleSnapshot(
             lifecycles: batch.lifecycles,
             capabilities: capabilities,
             snoozePresets: snoozePresets,
             calls: Self.supportedLiveCalls,
-            softDeleteReceipts: softDeleteReceipts
+            softDeleteReceipts: softDeleteReceipts,
+            pinOrderKeys: frames.allPinOrderKeysByScopedID().filter { requested.contains($0.key) }
         )
     }
 

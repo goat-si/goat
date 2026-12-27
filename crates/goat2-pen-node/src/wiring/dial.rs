@@ -18,14 +18,16 @@ use goat2_pen_net::pathrace::runtime::{NetDialer, Pending as _, Race, RaceError,
 use goat2_pen_net::socket::{DialOptions, NetEnv, Racer};
 use goat2_pen_proto::identity::{PenIdentity, node_id};
 use goat2_pen_proto::mesh::b64;
+use goat2_pen_proto::mesh::set::RecordSet;
 use goat2_pen_proto::mesh::view::Member;
 use goat2_pen_proto::noise::{KIND_JOIN, PqMode, SessionPayload, invite_id, join_psk};
 use goat2_pen_proto::tokens::invite::InviteToken;
 use goat2_pen_proto::wire::ChannelTag;
 
 use super::Shared;
+use crate::account::check_joined;
 use crate::links::Links;
-use crate::membership::{MemberDialer, MeshLink, RelayHooks};
+use crate::membership::{JoinError, MemberDialer, MeshLink, RelayHooks, join_error, join_session};
 use crate::runtime::{Core, Live, LiveKey};
 use crate::services::opener::{
     OpenFailure, OpenFuture, OpenRequest, Opened, SessionOpener, Target,
@@ -246,6 +248,36 @@ pub async fn open_join(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// `daemon.Join` (`push.go:276-307`): joins the mesh `tok` invites to from a process without a daemon and returns its verified
+/// records, saving nothing. `within` bounds the whole join, its session included.
+pub async fn join_by_token(
+    channel: ChannelTag,
+    env: &NetEnv,
+    id: Arc<PenIdentity>,
+    pq: PqMode,
+    tok: &InviteToken,
+    name: &str,
+    within: Duration,
+) -> Result<RecordSet, String> {
+    let session = |e: LinkError| join_error(&JoinError::Session(e.into()));
+    let deadline = tokio::time::Instant::now() + within;
+    // dropping the join on the deadline closes nothing by itself: the cancel ends a dial or a handshake under way
+    let owner = Cancel::new();
+    let _cancel = CancelOnDrop(owner.clone());
+    let join = async {
+        let link = open_join(channel, env, Arc::clone(&id), pq, tok, name, &owner)
+            .await
+            .map_err(session)?;
+        let joined = join_session(&link, &id, channel, name, deadline, &|| None).await;
+        link.close(close_code::NORMAL).await;
+        joined.map_err(|e| join_error(&e))
+    };
+    let (mesh_id, records) = tokio::time::timeout_at(deadline, join)
+        .await
+        .map_err(|_| "the join did not finish in time: context deadline exceeded".to_owned())??;
+    check_joined(channel, &id.sign_pub_b64(), &mesh_id, &records)
 }
 
 /// `OpenAny`: reaches `node` through the first of `relays` to answer and runs `handshake` on it; a relay whose

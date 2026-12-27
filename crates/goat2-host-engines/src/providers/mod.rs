@@ -74,6 +74,23 @@ fn sanitize_probe(mut probe: ProviderProbeResult) -> ProviderProbeResult {
     probe.auth.endpoint = trim_non_empty_opt(probe.auth.endpoint);
     probe.auth.plan_tier = trim_non_empty_opt(probe.auth.plan_tier);
     probe.catalog_fetched_at = trim_non_empty_opt(probe.catalog_fetched_at);
+    if let Some(sources) = probe.provider_sources.take() {
+        let cleaned: Vec<goat2_contracts::ProviderModelSource> = sources
+            .into_iter()
+            .filter_map(|mut source| {
+                let id = source.id.trim().to_owned();
+                if id.is_empty() {
+                    return None;
+                }
+                let label = source.label.trim().to_owned();
+                source.id = id.clone();
+                source.label = if label.is_empty() { id } else { label };
+                source.status = trim_non_empty_opt(source.status.take());
+                Some(source)
+            })
+            .collect();
+        probe.provider_sources = (!cleaned.is_empty()).then_some(cleaned);
+    }
     for model in &mut probe.models {
         model.short_name = trim_non_empty_opt(model.short_name.take());
         model.sub_provider = trim_non_empty_opt(model.sub_provider.take());
@@ -534,6 +551,8 @@ pub struct Providers {
     /// outlives its caller still finishes before the next change ([Providers::auth_gate]).
     auth_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     removing: Mutex<std::collections::HashSet<String>>,
+    /// Held while the file of reset redemptions without an answer is read and saved ([usage]).
+    open_resets: Mutex<()>,
     /// Host settings store attached on startup for live `allowedModelProviders` enforcement.
     settings: OnceLock<Arc<goat2_host_kit::settings::SettingsStore>>,
     /// The revision of [State::health] on disk; held across its save.
@@ -647,6 +666,7 @@ impl Providers {
             lifecycle_gates: Mutex::default(),
             auth_gates: Mutex::default(),
             removing: Mutex::default(),
+            open_resets: Mutex::default(),
             settings: OnceLock::new(),
             health_saved: Mutex::new(0),
             walk_cuts: Mutex::default(),

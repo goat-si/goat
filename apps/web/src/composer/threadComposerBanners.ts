@@ -33,7 +33,7 @@ import type {
   ComposerTasksProgress,
 } from "../components/chat/ComposerTasksBadge";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { backgroundWorkHoldsCompletion } from "./backgroundWorkHold.ts";
+import { backgroundWorkHoldsCompletion } from "@goat2/client/runtime/shared/orchestrationV2PendingBackgroundWork";
 import { isRecord } from "~/lib/records.ts";
 
 export interface DerivedComposerTasks {
@@ -343,13 +343,15 @@ export function derivePendingBackgroundWorkTasks(input: {
     const parentNodeId = resolveParentScope(input.parentThreadId, input.cards, input.parentCard).nodeId;
     for (const agent of input.agents) {
       if (agent.lifecycle !== "running" && agent.lifecycle !== "queued") continue;
+      // A workflow counts once, without its agents.
+      if (agent.workflowKey !== undefined) continue;
       const agentChildId = agentThreadKey(agent, input.cards, parentNodeId);
       if (agentChildId && seenChildIds.has(agentChildId)) continue;
       if (agent.childThreadId && seenChildIds.has(agent.childThreadId)) continue;
       const label = agent.title?.trim() || agent.task?.trim() || webT("chat.subagent");
       tasks.push({
         taskId: agent.key,
-        kind: "subagent",
+        kind: agent.isWorkflow ? "workflow" : "subagent",
         description: label,
         ...(agentChildId ? { childThreadId: ThreadId.make(agentChildId) } : {}),
         ...(agent.createdAt !== null ? { startedAt: new Date(agent.createdAt).toISOString() } : {}),

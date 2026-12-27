@@ -706,6 +706,7 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     crate::core::commands::ask(host, &bot.session_thread_id, |tx| Msg::Input(input, tx))
         .await

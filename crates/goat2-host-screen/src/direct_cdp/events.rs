@@ -9,11 +9,14 @@ mod transport;
 pub(crate) use transport::handle_transport_event;
 pub(crate) use transport::run_transport_events;
 
-use super::browser::{Browser, SessionRole};
+use super::browser::{Browser, SessionRole, State};
 use super::guard::{self, PausedRequest};
 use super::oopif::LogSource;
-use super::tab::{FileChooserEvent, PendingDialog, sanitize_dialog_location};
-use super::transport::{CdpEvent, CdpEvents, CdpTarget};
+use super::tab::{
+    AcceptedDialog, Controller, FileChooserEvent, PendingDialog, call_while,
+    sanitize_dialog_location,
+};
+use super::transport::{CdpError, CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -194,12 +197,23 @@ pub(super) fn handle_with_target(
             if let Some(frame) = str_at(params, "/frameId")
                 && str_at(params, "/reason") != Some("swap")
             {
-                let tab = tab_of_session(browser, session);
+                let tab = tab_of_session_or_child(browser, session);
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
                 super::stability::cleanup_detached_oopif(&mut state, None, Some(frame), None);
                 if let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) {
                     entry.network.frame_left(frame);
+                    entry.network.frame_gone(frame);
                 }
+            }
+        }
+        "Page.frameStartedNavigating" => {
+            let kind = str_at(params, "/navigationType").unwrap_or_default();
+            if let (Some(frame), Some(loader)) =
+                (str_at(params, "/frameId"), str_at(params, "/loaderId"))
+                && !matches!(kind, "sameDocument" | "historySameDocument")
+            {
+                let history = kind == "historyDifferentDocument";
+                on_frame_leaves(browser, session, frame, loader, history);
             }
         }
         "Page.frameNavigated" => on_frame_navigated(browser, session, params),
@@ -227,9 +241,10 @@ pub(super) fn handle_with_target(
                 let kind = str_at(params, "/type").unwrap_or("alert").to_owned();
                 let message = crate::secrets::redact::replacement().to_owned();
                 let (origin, url) = sanitize_dialog_location(str_at(params, "/url"));
-                browser.with_tab(&tab, |t| {
+                dialog_ended(browser, &tab, false);
+                let accept = browser.with_tab(&tab, |t| {
                     t.dialog_seq = t.dialog_seq.saturating_add(1);
-                    t.dialog = Some(PendingDialog {
+                    let dialog = PendingDialog {
                         seq: t.dialog_seq,
                         kind,
                         // The dialog blocks the page's scripts, so the field values it might quote cannot
@@ -237,13 +252,41 @@ pub(super) fn handle_with_target(
                         message,
                         origin,
                         url,
-                    });
+                    };
+                    // A headless tab the agent drives never waits on "leave this page?". A person's tab asks the
+                    // person. An attached Chrome tab shows the question: the extension runs a tab's commands one
+                    // after the other, so an answer would wait behind the navigation the question holds.
+                    if dialog.kind == "beforeunload"
+                        && t.controller == Controller::Agent
+                        && t.external_tab_id.is_none()
+                    {
+                        return Some(dialog);
+                    }
+                    t.dialog = Some(dialog);
                     t.changed.notify_waiters();
+                    None
                 });
+                if let Some(dialog) = accept.flatten() {
+                    accept_beforeunload(browser, tab, reply_target(session, raw_target), dialog);
+                }
+            }
+        }
+        "Input.dragIntercepted" => {
+            if let (Some(tab), Some(data)) = (
+                tab_of_session_or_child(browser, session),
+                params.get("data"),
+            ) {
+                {
+                    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.frames.page.drag_reported(&tab, data);
+                }
+                browser.with_tab(&tab, |t| t.changed.notify_waiters());
             }
         }
         "Page.javascriptDialogClosed" => {
             if let Some(tab) = tab_of_session_or_child(browser, session) {
+                let accepted = params.get("result").and_then(Value::as_bool) == Some(true);
+                dialog_ended(browser, &tab, accepted);
                 browser.with_tab(&tab, |t| t.dialog = None);
             }
         }
@@ -319,6 +362,11 @@ pub(super) fn handle_with_target(
                     _ => None,
                 };
                 browser.with_tab(&tab, |t| {
+                    if method == "Network.loadingFailed"
+                        && let Some(id) = str_at(params, "/requestId")
+                    {
+                        t.network.navigation_failed(id);
+                    }
                     let child = Some(session).filter(|s| *s != t.session_id);
                     if source.is_some() {
                         let from = super::ops_logs::LogOrigin {
@@ -366,7 +414,7 @@ pub(super) fn handle_with_target(
 /// Lets the proxy pass a WebSocket a loopback page of a tab opens to another port of this computer.
 /// Only the tab's own session counts: a frame of another process is never taken for the page. A data:
 /// frame shares the page's process and Chromium leaves the URL of its scripts out, so a socket no named
-/// script opened stays refused.
+/// script opened stays refused, and so does one opened while the tab leaves its page: the next page may have.
 fn on_socket_created(browser: &Browser, session: Option<&str>, params: &Value) {
     let Some(url) = str_at(params, "/url") else {
         return;
@@ -387,10 +435,101 @@ fn on_socket_created(browser: &Browser, session: Option<&str>, params: &Value) {
     let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(SessionRole::Tab(tab)) = session.and_then(|s| state.sessions.get(s))
         && let Some(entry) = state.tabs.get(tab)
+        && !entry.network.is_leaving(&entry.main_frame_id, None)
     {
         let grants = &entry.context.grants;
         guard::note_socket(&entry.url, url, &policy, browser.egress, grants);
     }
+}
+
+/// The target that answers an event: the one it came from.
+fn reply_target(session: Option<&str>, raw_target: Option<&CdpTarget>) -> CdpTarget {
+    match (raw_target, session) {
+        (Some(target), _) => target.clone(),
+        (None, Some(session)) => CdpTarget::session(session.to_owned()),
+        (None, None) => CdpTarget::browser(),
+    }
+}
+
+fn dialog_ended(browser: &Browser, tab: &str, accepted: bool) {
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.frames.page.dialog_ended(tab, accepted);
+}
+
+/// Whether the question may still be answered for the agent. One that waits on a tab the person took meanwhile is
+/// shown to them; one that ended needs no answer.
+fn may_still_accept(state: &mut State, tab: &str, dialog: &PendingDialog) -> bool {
+    let events = &mut state.frames.page;
+    if !events.is_accepting(tab, dialog.seq) {
+        return false;
+    }
+    let Some(entry) = state.tabs.get_mut(tab) else {
+        return false;
+    };
+    if entry.controller == Controller::Agent {
+        return true;
+    }
+    events.dialog_not_accepted(tab, dialog.seq);
+    entry.dialog = Some(dialog.clone());
+    entry.changed.notify_waiters();
+    false
+}
+
+/// Lets an agent's tab leave a page that asks to stay, and keeps a record that its unsaved work was left. The
+/// record comes first, so the navigation the answer sets free finds it. A dialog the browser would not close is
+/// shown like any other.
+fn accept_beforeunload(
+    browser: &Arc<Browser>,
+    tab: String,
+    target: CdpTarget,
+    dialog: PendingDialog,
+) {
+    {
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        let record = AcceptedDialog {
+            seq: dialog.seq,
+            kind: dialog.kind.clone(),
+            origin: dialog.origin.clone(),
+            at: chrono::Utc::now().timestamp_millis(),
+        };
+        let tabs = &state.tabs;
+        let is_open = |id: &str| tabs.contains_key(id);
+        state.frames.page.dialog_accepted(&tab, record, is_open);
+    }
+    let browser = browser.clone();
+    tokio::spawn(async move {
+        let call = browser.call_target(
+            &target,
+            "Page.handleJavaScriptDialog",
+            json!({"accept": true}),
+            Instant::now() + CALL_BUDGET,
+        );
+        let allowed = |state: &mut State| may_still_accept(state, &tab, &dialog);
+        let Some(answer) = call_while(&browser, call, allowed).await else {
+            return;
+        };
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        let events = &mut state.frames.page;
+        let Err(error) = answer else {
+            // Another question may have opened since: only this one is settled here.
+            if events.is_accepting(&tab, dialog.seq) {
+                events.dialog_ended(&tab, true);
+            }
+            tracing::info!("direct CDP: a page that asked to stay was left for the agent");
+            return;
+        };
+        let gone = matches!(&error, CdpError::Protocol { message, .. } if message.contains("No dialog is showing"));
+        let is_open = !gone && events.is_accepting(&tab, dialog.seq);
+        events.dialog_not_accepted(&tab, dialog.seq);
+        if let Some(entry) = state.tabs.get_mut(&tab)
+            && is_open
+        {
+            entry.dialog = Some(dialog);
+            entry.changed.notify_waiters();
+        }
+    });
 }
 
 fn on_request_paused(
@@ -399,19 +538,44 @@ fn on_request_paused(
     raw_target: Option<&CdpTarget>,
     params: &Value,
 ) {
-    let Some(request_id) = str_at(params, "/requestId") else {
-        return;
-    };
-    let reply_target = match raw_target {
-        Some(target) => target.clone(),
-        None => match session {
-            Some(s) => CdpTarget::session(s.to_owned()),
-            None => CdpTarget::browser(),
-        },
-    };
+    let reply_target = reply_target(session, raw_target);
+    // An older Chrome does not announce navigations; their paused requests do.
+    if str_at(params, "/resourceType") == Some("Document")
+        && let (Some(frame), Some(loader)) =
+            (str_at(params, "/frameId"), str_at(params, "/networkId"))
+    {
+        on_frame_leaves(browser, session, frame, loader, false);
+    }
     let is_browser_level = session.is_none()
         && raw_target.is_none_or(|t| t.external_tab_id.is_none() && t.session_id.is_none());
     let allowed = guard_allows(browser, session, is_browser_level, params);
+    if !allowed && let Some(sender) = super::fetch_fence::unknown_sender(browser, params) {
+        let (browser, session) = (browser.clone(), session.map(str::to_owned));
+        let params = params.clone();
+        tokio::spawn(async move {
+            let session = session.as_deref();
+            let allows = |state: &mut State| {
+                guard_judges(&browser, state, session, is_browser_level, &params)
+            };
+            let allowed = sender.judge(&browser, allows).await;
+            answer_paused(&browser, session, reply_target, &params, allowed);
+        });
+        return;
+    }
+    answer_paused(browser, session, reply_target, params, allowed);
+}
+
+/// Sends the guard's decision for one paused request, or the answer of the route that claims it.
+fn answer_paused(
+    browser: &Arc<Browser>,
+    session: Option<&str>,
+    reply_target: CdpTarget,
+    params: &Value,
+    allowed: bool,
+) {
+    let Some(request_id) = str_at(params, "/requestId") else {
+        return;
+    };
     // A route only changes the answer to a request the guard allowed (ops_routes.rs).
     if allowed
         && let Some(session) = session
@@ -451,6 +615,17 @@ fn guard_allows(
     is_browser_level: bool,
     params: &Value,
 ) -> bool {
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    guard_judges(browser, &mut state, session, is_browser_level, params)
+}
+
+fn guard_judges(
+    browser: &Browser,
+    state: &mut State,
+    session: Option<&str>,
+    is_browser_level: bool,
+    params: &Value,
+) -> bool {
     let request_id = str_at(params, "/requestId").unwrap_or_default();
     let frame_id = str_at(params, "/frameId");
     let is_document = str_at(params, "/resourceType") == Some("Document");
@@ -458,11 +633,10 @@ fn guard_allows(
         None => false,
         Some(_) if is_browser_level => {
             // Browser-level Fetch fence event (catches sandboxed `srcdoc` and early OOPIFs).
-            super::fetch_fence::evaluate_browser_paused(browser, params)
+            super::fetch_fence::evaluate_browser_paused(browser, state, params)
         }
         Some(url) if session.is_some() => {
             let session = session.unwrap_or_default();
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
             let role = state.sessions.get(session).cloned();
             let (tab, worker_url, context_id) = match &role {
                 Some(SessionRole::Tab(tab)) => (Some(tab.clone()), None, None),
@@ -516,12 +690,14 @@ fn guard_allows(
                         frame_url.as_deref(),
                         parent_url.as_deref(),
                     );
+                    let asks =
+                        super::fetch_fence::shown_document_asks(state, tab.as_deref(), params);
                     let paused = PausedRequest {
                         url,
                         is_document,
                         is_main_frame,
-                        frame_url: frame_url.as_deref(),
-                        parent_frame_url: effective_parent,
+                        frame_url: frame_url.as_deref().filter(|_| asks),
+                        parent_frame_url: effective_parent.filter(|_| asks),
                         previous_hop: previous.as_deref(),
                     };
                     guard::allow_paused(&paused, &(browser.policy)(), egress, &context.grants)
@@ -702,6 +878,22 @@ fn on_attached(
     });
 }
 
+/// A navigation of the frame began: until it ends, a request of the frame may be its next document's.
+fn on_frame_leaves(
+    browser: &Browser,
+    session: Option<&str>,
+    frame: &str,
+    loader: &str,
+    history: bool,
+) {
+    let tab = tab_of_session_or_child(browser, session);
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    let tab = tab.or_else(|| super::fetch_fence::resolve_browser_frame(&state, Some(frame)).0);
+    if let Some(entry) = tab.and_then(|tab| state.tabs.get_mut(&tab)) {
+        entry.network.frame_leaves(frame, loader, history);
+    }
+}
+
 fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Value) {
     let (Some(frame), Some(url)) = (str_at(params, "/frame/id"), str_at(params, "/frame/url"))
     else {
@@ -710,7 +902,14 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
     let parent = str_at(params, "/frame/parentId");
     let loader = str_at(params, "/frame/loaderId").map(str::to_owned);
     let tab = tab_of_session(browser, session);
+    let owner = tab_of_session_or_child(browser, session);
     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = owner.and_then(|t| state.tabs.get_mut(&t)) {
+        let restored = str_at(params, "/type") == Some("BackForwardCacheRestore");
+        let loader = loader.as_deref().unwrap_or_default();
+        let page = parent.is_none() && tab.is_some();
+        entry.network.frame_shows(frame, loader, restored, page);
+    }
     state.frames.new_document(frame);
     state.frames.navigated(frame, url, parent);
     if let (Some(session), Some(loader)) = (session, &loader) {

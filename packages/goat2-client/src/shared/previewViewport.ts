@@ -1,5 +1,5 @@
 // v1's PREVIEW_VIEWPORT_PRESET_IDS (@goat/contracts preview.ts), in the same order;
-// packages/shared/src/previewViewport.test.ts pins this copy to the contract list.
+// runtime/shared/previewViewport.contract.test.ts pins this copy to the contract list.
 export const PREVIEW_VIEWPORT_PRESET_IDS = [
   "iphone-se",
   "iphone-xr",

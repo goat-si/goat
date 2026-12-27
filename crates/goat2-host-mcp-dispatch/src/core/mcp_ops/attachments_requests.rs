@@ -465,6 +465,126 @@ impl McpSurface {
         }
     }
 
+    /// The [McpHost::attachment_deliver] effect: the bytes are copied into the thread first, so the
+    /// person can open them later whatever happens to the original, and only files stored here ever
+    /// reach a client.
+    pub(super) async fn mcp_attachment_deliver(
+        &self,
+        caller: &Caller,
+        args: crate::api::AttachmentDeliverArgs,
+    ) -> SurfaceResult {
+        use crate::mcp::agent_attachments::{admit_for_reply, reply_reaches_home};
+        use goat2_host_kit::reply_files::REPLY_FILES_MAX;
+        // A scan holds a whole file in memory.
+        static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let thread = caller.thread_id.clone();
+        let mut admitted = match admit_for_reply(self, caller, &args.paths).await {
+            Ok(admitted) => admitted,
+            Err(refusal) => return refusal,
+        };
+        let from_home = admitted.iter().any(|file| file.from_home);
+        // A file a worker or another machine sent here is stored under its upload's id. Its card
+        // shows the name it was sent under.
+        let blobs = self
+            .options()
+            .data_dir
+            .join("threads")
+            .join(thread.as_str())
+            .join("blobs");
+        for (path, file) in args.paths.iter().zip(&mut admitted) {
+            let path = std::path::Path::new(path);
+            if path.parent() == Some(blobs.as_path())
+                && let Some(blob) = path.file_name().and_then(|name| name.to_str())
+                && let Some(name) = self.files_state().uploads().name_of_blob(&thread, blob)
+            {
+                file.name = name;
+            }
+        }
+        let turn = SCANS.acquire().await;
+        let scanned = tokio::task::spawn_blocking(move || {
+            let checked =
+                goat2_host_mcp::outbound_upload_guard::check_admitted_files(&mut admitted);
+            (admitted, checked.err())
+        })
+        .await;
+        drop(turn);
+        let admitted = match scanned {
+            Ok((admitted, None)) => admitted,
+            Ok((_, Some(refusal))) => return refusal,
+            Err(error) => return internal(error),
+        };
+        let request = format!("{}:{}", caller.run_id, args.client_request_id);
+        let key = mcp_command_key(caller, "attachment.deliver", &request);
+        let _guard = match crate::mcp::agent_attachments::guard(self, &format!("deliver:{key}")) {
+            Ok(guard) => guard,
+            Err(refusal) => return refusal,
+        };
+        let stored = match crate::mcp::agent_attachments::upload_into(
+            self,
+            Some(&thread),
+            admitted,
+            &format!("reply:{key}"),
+        )
+        .await
+        {
+            Ok(stored) => stored,
+            Err(refusal) => return refusal,
+        };
+        // Held to the end: the run cannot finish between this check and the files joining it. A run
+        // that ended leaves its copies unsent, and the upload sweep removes them.
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let waiting = self
+            .runtime_of(&thread)
+            .map_or(0, |rt| rt.reply_files.count(&caller.run_id));
+        if waiting + stored.len() > REPLY_FILES_MAX {
+            return err(
+                ErrorCode::InvalidRequest,
+                "too_many_files",
+                format!("One reply carries at most {REPLY_FILES_MAX} files; zip them into one."),
+            );
+        }
+        let marked = {
+            let uploads = self.files_state().uploads().clone();
+            let (thread, stored, key) = (thread.clone(), stored.clone(), key.clone());
+            tokio::task::spawn_blocking(move || {
+                uploads.resolve_for_send(Some(&thread), &stored, true, Some(&key))
+            })
+            .await
+        };
+        let resolved = match marked {
+            Ok(Ok(resolved)) => resolved,
+            Ok(Err(error)) => return upload_resolve_refusal(error),
+            Err(error) => return internal(error),
+        };
+        // The person may have lowered the thread while the files were read. Nothing waits between this
+        // question and the files joining the reply, so a change is either before both or after both.
+        if from_home && !reply_reaches_home(&self.0, caller) {
+            let uploads = self.files_state().uploads().clone();
+            let undone = tokio::task::spawn_blocking(move || {
+                uploads.undo_sent(&thread, &resolved.marked, &key, resolved.marked_at);
+            });
+            return match undone.await {
+                Ok(()) => SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_changed",
+                    "the access of this thread changed while the files were read; nothing was attached",
+                    true,
+                ),
+                Err(error) => internal(error),
+            };
+        }
+        let files = resolved.attachments;
+        let delivered: Vec<Value> = files
+            .iter()
+            .map(|file| json!({"attachmentId": file.id, "name": file.name, "sizeBytes": file.size_bytes}))
+            .collect();
+        self.runtime_update(&thread, |rt| rt.reply_files.add(&caller.run_id, files));
+        SurfaceResult::ok(json!({ "files": delivered }))
+    }
+
     /// The [McpHost::attachment_discard] effect.
     pub(super) async fn mcp_attachment_discard(
         &self,

@@ -7,9 +7,11 @@ import { describe, it } from "node:test";
 import {
   ALL_TARGET_KEYS,
   GOAT2_APPLE_TEAM_ID,
+  GOAT2_ASIDE_ACP_BINARY,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
   GOAT2_PEN_BINARIES,
+  GOAT2_PEN_RUST_BINARY,
   GOAT2_SANDBOX_BINARY,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
@@ -63,13 +65,13 @@ const TEST_SHORT_SHA = "a1b2c3d4e5f6";
 const TEST_IDENTITY = `Developer ID Application: GOAT Inc. (${GOAT2_APPLE_TEAM_ID})`;
 const NIGHTLY_VERSION = "0.2.0-nightly.20261203.1";
 
-async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string; repoRoot: string; serverRuntimeDir: string }> {
+async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string; repoRoot: string }> {
   const appPath = join(baseDir, "GOAT 2 (Nightly).app");
   const resDir = join(appPath, "Contents", "Resources");
   const binDir = join(resDir, "bin");
   await mkdir(binDir, { recursive: true });
   await writeFile(join(appPath, "Contents", "Info.plist"), "<plist version=\"1.0\"><dict/></plist>");
-  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "hc"]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY, "hc"]) {
     await writeFile(join(binDir, bin), `#!/bin/sh\necho ${bin}\n`, { mode: 0o755 });
   }
   for (const pen of GOAT2_PEN_BINARIES) await writeFile(join(binDir, pen), "#!/bin/sh\necho pen\n", { mode: 0o755 });
@@ -94,11 +96,7 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   await writeFile(join(repoRoot, "LICENSE"), "MIT License\n");
   await writeFile(join(repoRoot, "NOTICE"), "GOAT 2 Notice\n");
   await writeFile(join(repoRoot, "apps", "desktop", "resources", "entitlements.mac.renderer.plist"), "<plist><dict/></plist>\n");
-  const serverRuntimeDir = join(baseDir, "mac-server-runtime");
-  await mkdir(join(serverRuntimeDir, "node", "bin"), { recursive: true });
-  await writeFile(join(serverRuntimeDir, "node", "bin", "node"), "#!/bin/sh\necho v26.12.1\n", { mode: 0o755 });
-  await writeFile(join(serverRuntimeDir, "node", "LICENSE"), "Node license\n");
-  return { appPath, repoRoot, serverRuntimeDir };
+  return { appPath, repoRoot };
 }
 
 /** What the updater of a host from before the speech worker requires of an update archive, checked by that host before it
@@ -292,13 +290,14 @@ describe("packageMacRelease", () => {
   it("notarizes, staples, builds signed DMG/ZIP/CLI archive, and cleans up temp dirs", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-test-"));
     try {
-      const { appPath, repoRoot, serverRuntimeDir } = await createFakeAppAndRepo(work);
+      const { appPath, repoRoot } = await createFakeAppAndRepo(work);
       const outputDir = join(work, "out");
       const calls: Array<{ program: string; args: readonly string[]; env?: CommandOptions["env"] }> = [];
       let sawApplicationsSymlink = false;
       let capturedRuntimeManifest: Record<string, unknown> | null = null;
       let capturedStageParent = "";
       let capturedMacServerFiles: string[] = [];
+      let nodeStandInIsScreenCell = false;
 
       const runner: CommandRunner = async (program, args, options): Promise<CommandResult> => {
         calls.push({ program, args, env: options?.env });
@@ -332,6 +331,7 @@ describe("packageMacRelease", () => {
           const stem = args[4] ?? "";
           capturedStageParent = parentDir;
           capturedMacServerFiles = await listTree(join(parentDir, stem));
+          nodeStandInIsScreenCell = (await readFile(join(parentDir, stem, "node", "bin", "node"))).equals(await readFile(join(parentDir, stem, "goat2-screen-cell")));
           const manifestRaw = await readFile(join(parentDir, stem, "runtime-manifest.json"), "utf8");
           capturedRuntimeManifest = JSON.parse(manifestRaw) as Record<string, unknown>;
           await writeFile(outTar, "fake-targz-bytes");
@@ -351,7 +351,6 @@ describe("packageMacRelease", () => {
           notaryProfile: "goat-notary",
           keychain: "/Users/test/Library/Keychains/login.keychain-db",
           repoRoot,
-          serverRuntimeDir,
           requireNotarization: true,
         },
         runner,
@@ -369,15 +368,15 @@ describe("packageMacRelease", () => {
       for (const rel of requiredServerArchiveEntries("darwin", "arm64")) {
         assert.ok(capturedMacServerFiles.includes(rel), `macOS server archive lacks ${rel}`);
       }
-      assert.ok(capturedMacServerFiles.includes(GOAT2_SANDBOX_BINARY), "macOS server archive lacks the sandbox launcher");
+      for (const rel of [GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY]) assert.ok(capturedMacServerFiles.includes(rel), `macOS server archive lacks ${rel}`);
       for (const rel of PRE_SPEECH_WORKER_UPDATER_DARWIN) {
         assert.ok(capturedMacServerFiles.includes(rel), `a host from before the speech worker refuses this update: it lacks ${rel}`);
       }
       assert.deepEqual(capturedMacServerFiles.filter((e) => e.endsWith("@")), [], "macOS server archive holds no symlinks");
-      assert.ok(
-        calls.some((c) => c.program === "codesign" && c.args.includes("--entitlements") && c.args.some((a) => a.endsWith("node/bin/node"))),
-        "macOS server archive must Developer ID sign bundled node/bin/node with JIT entitlement",
-      );
+      assert.ok(nodeStandInIsScreenCell, "node/bin/node is a copy of the signed goat2-screen-cell");
+      const standInCodesign = calls.filter((c) => c.program === "codesign" && c.args.some((a) => a.endsWith("node/bin/node")));
+      assert.ok(!standInCodesign.some((c) => c.args.includes("--sign")), "the stand-in keeps goat2-screen-cell's signature");
+      assert.ok(standInCodesign.some((c) => c.args.includes("--verify")), "the stand-in's signature is checked");
 
       assert.deepEqual(capturedRuntimeManifest, {
         schemaVersion: 1,
@@ -386,7 +385,7 @@ describe("packageMacRelease", () => {
         commit: TEST_SHA,
         platform: "darwin",
         arch: "arm64",
-        binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY],
+        binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY],
       });
 
       // Verify notarytool was called 3 times (app zip, dmg, cli zip) and stapler stapled app + dmg.
@@ -425,7 +424,7 @@ describe("packageMacRelease", () => {
   it("rejects ad-hoc signing identity, rejected notarization, and missing hardened runtime", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-fail-"));
     try {
-      const { appPath, repoRoot, serverRuntimeDir } = await createFakeAppAndRepo(work);
+      const { appPath, repoRoot } = await createFakeAppAndRepo(work);
       const outputDir = join(work, "out");
       const okRunner: CommandRunner = async () => ({ exitCode: 0, stdout: "", stderr: "" });
 
@@ -478,7 +477,6 @@ describe("packageMacRelease", () => {
               version: NIGHTLY_VERSION,
               channel: "nightly",
               sha: TEST_SHA,
-              serverRuntimeDir,
               requireNotarization: false,
             },
             noRuntimeRunner,
@@ -493,11 +491,11 @@ describe("packageMacRelease", () => {
   for (const penName of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY]) it(`refuses an app without a signed, hardened ${penName} beside goat2-host before notarizing anything`, async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-pen-"));
     try {
-      const { appPath, repoRoot, serverRuntimeDir } = await createFakeAppAndRepo(work);
+      const { appPath, repoRoot } = await createFakeAppAndRepo(work);
       const penPath = join(appPath, "Contents", "Resources", "bin", penName);
       const options = {
         appPath, channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA, outputDir: join(work, "out"),
-        identity: TEST_IDENTITY, notaryProfile: "goat-notary", repoRoot, serverRuntimeDir, requireNotarization: true,
+        identity: TEST_IDENTITY, notaryProfile: "goat-notary", repoRoot, requireNotarization: true,
       } as const;
       const calls: Array<{ program: string; args: readonly string[] }> = [];
       const runnerWith = (penRuntime: boolean): CommandRunner => async (program, args) => {
@@ -565,7 +563,7 @@ async function listTree(root: string, rel = ""): Promise<string[]> {
 }
 
 describe("packagePlatformRelease", () => {
-  it("packages a Linux server archive (host only) with every helper, Node and hc, and refuses a missing or linked piece", async () => {
+  it("packages a Linux server archive (host only) with every piece and hc, and refuses a missing or linked piece", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-server-"));
     try {
       const { repoRoot, binDir, serverRuntimeDir, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
@@ -607,16 +605,18 @@ describe("packagePlatformRelease", () => {
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
       await writeFile(join(serverRuntimeDir, "hc"), buildMinimalElfBuffer("x64"), { mode: 0o755 });
 
-      // The Pen 2 node ships beside goat2-host: no goat2-pen in --bin-dir (scripts/release/build-pen.sh) builds no archive,
-      // and neither does one built for the wrong architecture.
-      await rm(join(binDir, GOAT2_PEN_BINARY));
-      await assert.rejects(() => packagePlatformRelease(options, runner), /Pen 2 node goat2-pen/u);
-      await writeFile(join(binDir, GOAT2_PEN_BINARY), buildMinimalElfBuffer("arm64"), { mode: 0o755 });
-      await assert.rejects(() => packagePlatformRelease(options, runner), /ELF architecture mismatch for Pen 2 node goat2-pen/u);
-      await writeFile(join(binDir, GOAT2_PEN_BINARY), buildMinimalElfBuffer("x64"), { mode: 0o755 });
+      // The Pen 2 node ships beside goat2-host: no goat2-pen-rust in --bin-dir builds no archive, and neither does one built
+      // for the wrong architecture. A goat2-pen there is never packaged: that name is a copy of goat2-pen-rust.
+      await writeFile(join(binDir, GOAT2_PEN_BINARY), "another program", { mode: 0o755 });
+      await packagePlatformRelease(options, runner);
+      await rm(join(binDir, GOAT2_PEN_RUST_BINARY));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /Pen 2 node goat2-pen-rust/u);
+      await writeFile(join(binDir, GOAT2_PEN_RUST_BINARY), buildMinimalElfBuffer("arm64"), { mode: 0o755 });
+      await assert.rejects(() => packagePlatformRelease(options, runner), /ELF architecture mismatch for Pen 2 node goat2-pen-rust/u);
+      await writeFile(join(binDir, GOAT2_PEN_RUST_BINARY), buildMinimalElfBuffer("x64"), { mode: 0o755 });
 
       // An isolated pnpm layout (package symlinks) cannot be installed by install-goat2-server.sh, which refuses links.
-      const nm = join(serverRuntimeDir, "node", "node_modules");
+      const nm = join(serverRuntimeDir, "herdr-core", "node_modules");
       await mkdir(join(nm, "real-dep"), { recursive: true });
       await symlink("real-dep", join(nm, "linked-dep"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /helper deploy must be link-free/u);
@@ -827,7 +827,7 @@ describe("packagePlatformRelease", () => {
       // R5-P1-1: Hoisted helper packages appear as exact Delete/RMDir targets.
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\herdr-core\\node_modules\\@bufbuild\\protobuf\\index\.js"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\herdr-core\\node_modules\\@cursor\\sdk\\index\.js"/u);
-      // The desktop app ships no Node runtime (the server zip keeps its own).
+      // The desktop app ships no Node runtime (nor does the server zip).
       assert.doesNotMatch(nsiScript, /resources\\node\\/u);
       assert.match(nsiScript, /RMDir "\$INSTDIR\\resources\\bin"/u);
       assert.match(nsiScript, /RMDir "\$INSTDIR\\resources"/u);
@@ -965,12 +965,12 @@ describe("packagePlatformRelease", () => {
     }
   });
 
-  it("refuses a Linux or Windows desktop bundle without goat2-pen beside goat2-host, or with a goat2-pen for another arch", async () => {
+  it("refuses a Linux or Windows desktop bundle without goat2-pen-rust beside goat2-host, or with one for another arch", async () => {
     for (const platform of ["linux", "windows"] as const) {
       const work = await mkdtemp(join(tmpdir(), `goat2-pkg-pen-${platform}-`));
       try {
         const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, platform, "x64");
-        const penName = platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY;
+        const penName = platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY;
         const ok: CommandResult = { exitCode: 0, stdout: "", stderr: "" };
         const runner: CommandRunner = async (program, args, options) => {
           if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
@@ -989,11 +989,11 @@ describe("packagePlatformRelease", () => {
         assert.ok((await packagePlatformRelease(options, runner)).desktopPackagePath !== null);
 
         await rm(join(binDir, penName));
-        await assert.rejects(() => packagePlatformRelease(options, runner), /goat2-pen/u, `${platform}: missing goat2-pen is refused`);
+        await assert.rejects(() => packagePlatformRelease(options, runner), /goat2-pen-rust/u, `${platform}: missing goat2-pen-rust is refused`);
 
         const wrongArch = platform === "windows" ? buildMinimalPeBuffer("arm64") : buildMinimalElfBuffer("arm64");
         await writeFile(join(binDir, penName), wrongArch, { mode: 0o755 });
-        await assert.rejects(() => packagePlatformRelease(options, runner), /architecture mismatch for [^\n]*goat2-pen/u, `${platform}: an arm64 goat2-pen in an x64 bundle is refused`);
+        await assert.rejects(() => packagePlatformRelease(options, runner), /architecture mismatch for [^\n]*goat2-pen-rust/u, `${platform}: an arm64 goat2-pen in an x64 bundle is refused`);
       } finally { rm(work, { recursive: true, force: true }); }
     }
   });

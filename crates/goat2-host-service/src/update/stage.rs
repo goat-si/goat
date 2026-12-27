@@ -356,7 +356,7 @@ pub(super) fn stage_archive_verified(
     }
     let version_dir = stage.root.join("version");
     fs::create_dir(&version_dir).map_err(|e| e.to_string())?;
-    // The archive folder becomes the version: goat2-host finds the helpers, Node, hc and the
+    // The archive folder becomes the version: goat2-host finds hc, the Pen 2 nodes and the
     // sidecars beside itself (install-goat2-server.sh copies the archive root the same way).
     server_archive::copy_tree(&archive_root, &version_dir)?;
     for name in [wanted, cli_name].iter().chain(sidecar_names) {
@@ -386,23 +386,10 @@ pub(super) fn stage_archive_verified(
             symlink("goat2-host", version_dir.join("goat2")).map_err(|e| e.to_string())?;
         }
     }
-    // The helpers run on the bundled Node: it must run on this machine (install-goat2-server.sh
-    // runs `node/bin/node --version` the same way).
-    if required_entries_here().is_some() {
-        let node = if cfg!(windows) {
-            "node/node.exe"
-        } else {
-            "node/bin/node"
-        };
-        let program = version_dir.join(node);
-        let program = program.to_str().ok_or("non-UTF-8 staged Node path")?;
-        run_fresh_program(program, &["--version"], STAGED_PROGRAM_TIMEOUT)
-            .map_err(|e| format!("the bundled Node ({node}) does not run on this machine: {e}"))?;
-    }
     Ok(stage)
 }
 
-/// How long a staged program (the bundled Node's `--version`, the host's `version`) may take to
+/// How long a staged program (the host's `version`) may take to
 /// answer. A program that cannot run here fails at once (exec format, missing loader); the wait
 /// only covers a busy machine, where 10 s refused updates on a loaded macOS CI runner
 /// (ci:full 48662363407). The update stays refused if the program never answers.

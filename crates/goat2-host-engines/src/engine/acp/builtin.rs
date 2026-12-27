@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// The three ACP drivers GOAT 2 registers beside Codex and Claude, keyed by driver kind.
+/// The built-in ACP drivers GOAT 2 registers beside Codex and Claude, keyed by driver kind.
 pub fn acp_factories(
     data_dir: &Path,
     grok_bin: Option<&Path>,
@@ -14,6 +14,7 @@ pub fn acp_factories(
         grok_factory(data_dir, grok_bin),
         fx_factory(data_dir, fx_bin),
         antigravity_factory(data_dir, antigravity_bin),
+        aside_factory(data_dir, None),
     ]
     .into_iter()
     .map(|factory| (factory.flavor().driver().to_owned(), factory))
@@ -100,6 +101,17 @@ pub fn fx_factory(data_dir: &Path, fx_bin: Option<&Path>) -> AcpEngineFactory {
     let flavor = Fx {
         binary_path: fx_bin.map(|bin| bin.to_string_lossy().into_owned()),
         ..Fx::default()
+    };
+    host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())
+}
+
+/// Aside: `aside-acp` beside `goat2-host`, via `GOAT2_ASIDE_ACP_BIN`, instance `binaryPath`, or
+/// `PATH`. Per-instance Remote Control token (`apiToken`) and optional `apiUrl`/account/profile
+/// overrides flow through `ProviderTarget` via `Aside::with_target`.
+pub fn aside_factory(data_dir: &Path, aside_acp_bin: Option<&Path>) -> AcpEngineFactory {
+    let flavor = Aside {
+        binary_path: aside_acp_bin.map(Path::to_path_buf),
+        ..Aside::default()
     };
     host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())
 }
@@ -458,11 +470,20 @@ fn antigravity_factory_inner(
         &env,
         Some(&managed),
     ) {
-        Ok(runtime) => AntigravityInstallation {
-            version: runtime.version,
-            managed: runtime.managed,
-            ..AntigravityInstallation::external(runtime.executable)
-        },
+        Ok(runtime) => {
+            // A person's own `agy` says its version only when asked. That is done now, beside the
+            // host's start (its first run on a machine can take seconds), and remembered for the
+            // sessions and probes that need it.
+            if runtime.version.is_none() && !runtime.managed {
+                let (runtime, env) = (runtime.clone(), env.clone());
+                std::thread::spawn(move || runtime.with_cli_version(&env));
+            }
+            AntigravityInstallation {
+                version: runtime.version,
+                managed: runtime.managed,
+                ..AntigravityInstallation::external(runtime.executable)
+            }
+        }
         Err(detail) => {
             // The detail is one of the driver's fixed messages: no path.
             tracing::info!(detail, "Antigravity runtime not resolved at host start");

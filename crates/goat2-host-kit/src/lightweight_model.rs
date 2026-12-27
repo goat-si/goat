@@ -47,6 +47,8 @@ pub const DEFAULT_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     ("pi", CONFIGURED_MODEL),
     ("opencode", "openai/gpt-5"),
     ("antigravity", "antigravity-default"),
+    // goat2-aside-acp `ASIDE_NORMAL_MODEL_ID`: Aside's own default, sent to ACP as is.
+    ("aside", "aside/normal"),
 ];
 
 fn lookup(table: &'static [(&'static str, &'static str)], driver: &str) -> Option<&'static str> {

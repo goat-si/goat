@@ -113,6 +113,7 @@ impl TerminalService {
             Arc::clone(&self.finished),
         ));
         *connection = Some(client.clone());
+        self.connected.send_replace(());
         Ok(client)
     }
 

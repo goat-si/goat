@@ -2,7 +2,7 @@
 // Waits for `host_status` via `HostCapabilityFeed` (every goat2 host serves the read) and falls back
 // gracefully if an RPC fails, times out, or an older host rejects the scoped fields.
 import { useSyncExternalStore } from "react";
-import type { ComposerSkillCatalog, ComposerSkillEntry } from "./composer/composerCatalogTypes.ts";
+import type { ComposerSkillCatalog, ComposerSkillEntry } from "@goat2/client";
 import type { HostClient } from "./host/client.ts";
 import type { ConnectionState } from "./host/transport.ts";
 

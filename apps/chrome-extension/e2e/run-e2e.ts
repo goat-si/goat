@@ -23,6 +23,7 @@ import {
   runSuite5SecurityNegativesAndLargeChunking,
   runSuite6SensitiveSurfaceRefusals,
 } from "./suites-security.ts";
+import { runSuite7PersonInputAndHiddenSecrets } from "./suites-person.ts";
 
 // ---------------------------------------------------------------------------
 // Suite 1: Lifecycle & Redaction
@@ -556,6 +557,10 @@ async function main(): Promise<void> {
       {
         name: "Suite 6: Sensitive Surface Refusals",
         run: () => runSuite6SensitiveSurfaceRefusals(activeHarness, fixtures),
+      },
+      {
+        name: "Suite 7: Person's Input & Hidden Secret Fields",
+        run: () => runSuite7PersonInputAndHiddenSecrets(activeHarness, fixtures),
       },
     ];
 

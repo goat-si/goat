@@ -1,14 +1,15 @@
 // Section grouping, type-prefix parser, deduplication, and app-window nesting for unified `@` mentions.
 // Pure module — zero React/DOM dependencies.
 import {
-  extractBundleIdAlias,
   type ComposerSkillEntry,
   type ComputerUseTargets,
   type CuApp,
   type CuWindow,
   type MentionUsageMetadata,
   type SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+  mergeSkillAliases,
+  mergeSkillSources,
+} from "@goat2/client";
 import {
   compareRankedMentions,
   foldSearchText,
@@ -169,11 +170,6 @@ export interface MentionUnavailableNoticeRow {
   readonly settingsAction?: string | undefined;
 }
 
-export interface MentionAppEntry {
-  readonly app: CuApp;
-  readonly nestedWindows: ReadonlyArray<CuWindow>;
-}
-
 /** Deduplicates apps by `bundleId`, merging running state, windows, and aliases. */
 export function dedupeCuApps(apps: ReadonlyArray<CuApp>): CuApp[] {
   const byBundle = new Map<string, CuApp>();
@@ -215,43 +211,6 @@ export function dedupeCuApps(apps: ReadonlyArray<CuApp>): CuApp[] {
   return [...byBundle.values()];
 }
 
-function mergeSkillAliasLists(
-  first: ReadonlyArray<string> | undefined,
-  second: ReadonlyArray<string> | undefined,
-): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const list of [first, second]) {
-    if (!list) continue;
-    for (const raw of list) {
-      const trimmed = raw.trim();
-      if (!trimmed) continue;
-      const key = trimmed.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(trimmed);
-    }
-  }
-  return out;
-}
-
-function mergeSkillSourceLists(
-  exclude: SkillSourceKind,
-  ...lists: ReadonlyArray<ReadonlyArray<SkillSourceKind> | undefined>
-): SkillSourceKind[] {
-  const seen = new Set<SkillSourceKind>();
-  const out: SkillSourceKind[] = [];
-  for (const list of lists) {
-    if (!list) continue;
-    for (const src of list) {
-      if (src === exclude || seen.has(src)) continue;
-      seen.add(src);
-      out.push(src);
-    }
-  }
-  return out;
-}
-
 /**
  * Deduplicates skills WITHOUT collapsing distinct same-named skills across different harnesses.
  * Collapses only:
@@ -291,9 +250,9 @@ export function dedupeComposerSkills(
     const prev = result[existingIdx];
     if (!prev) continue;
     const extraSource = skill.source !== prev.source ? [skill.source] : undefined;
-    const aliases = mergeSkillAliasLists(prev.aliases, skill.aliases);
-    const alsoIn = mergeSkillSourceLists(prev.source, prev.alsoIn, skill.alsoIn, extraSource);
-    const shadowed = mergeSkillSourceLists(
+    const aliases = mergeSkillAliases(prev.aliases, skill.aliases);
+    const alsoIn = mergeSkillSources(prev.source, prev.alsoIn, skill.alsoIn, extraSource);
+    const shadowed = mergeSkillSources(
       prev.source,
       prev.shadowed,
       skill.shadowed,
@@ -412,6 +371,14 @@ function buildSkillCandidate(
     usage: toUsage(skill.usage),
     data: skill,
   };
+}
+
+function extractBundleIdAlias(bundleId: string): string | null {
+  const trimmed = bundleId.trim();
+  if (!trimmed) return null;
+  const lastDot = trimmed.lastIndexOf(".");
+  const segment = lastDot >= 0 ? trimmed.slice(lastDot + 1) : trimmed;
+  return segment.length > 0 ? segment : null;
 }
 
 export function cuAppToCandidate(app: CuApp): RankingCandidate<CuApp> {

@@ -215,6 +215,7 @@ fn input(from: InputSource, created_by: Option<goat2_contracts::Actor>) -> NewIn
         client_request_id: "non-person".into(),
         model_override: None,
         quoted_message: None,
+        trigger: None,
     }
 }
 

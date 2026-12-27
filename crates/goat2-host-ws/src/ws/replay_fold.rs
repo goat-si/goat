@@ -181,10 +181,12 @@ fn fold_turn(
     let finished = span.iter().position(|(line, _)| {
         matches!(&line.event, LogEvent::RunFinished(finished) if &finished.run_id == run)
     })?;
-    span[finished + 1..]
+    let bot = span[finished + 1..]
         .iter()
-        .any(|(line, _)| matches!(line.event, LogEvent::Checkpoint(_)))
-        .then_some(())?;
+        .find_map(|(line, _)| match &line.event {
+            LogEvent::Checkpoint(cp) => Some(cp.card.kind == goat2_contracts::ThreadKind::Bot),
+            _ => None,
+        })?;
     // The turn's own items, by index into `lines`.
     let items: Vec<(usize, &TurnItemBody)> = span
         .iter()
@@ -227,6 +229,17 @@ fn fold_turn(
         && (!commentary(*phase) || keep.is_empty())
     {
         keep.push(*terminal);
+        // The client hides a bot's closing control. Its previous visible reply can be
+        // short and unphased, so keep it even when it falls below the usual threshold.
+        if bot
+            && goat2_thread_store::fold::silence::is_no_reply_placeholder(text)
+            && let Some((index, _, _)) = answers.iter().rev().skip(1).find(|(_, phase, text)| {
+                matches!(phase, None | Some(AssistantMessagePhase::FinalAnswer))
+                    && goat2_thread_store::fold::silence::visible_bot_reply(text).is_some()
+            })
+        {
+            keep.push(*index);
+        }
         if is_thin(text) {
             let before = &answers[..answers.len() - 1];
             if let Some((index, _, _)) = before
@@ -237,6 +250,17 @@ fn fold_turn(
                 keep.push(*index);
             }
         }
+    }
+    // A last message of files alone does not replace the words before it (turnFolds.ts).
+    if let Some((_, _, text)) = answers.last()
+        && text.trim().is_empty()
+        && let Some((index, _, _)) = answers.iter().rev().find(|(_, _, t)| !t.trim().is_empty())
+        && items.iter().any(|(at, body)| {
+            Some(*at) == answers.last().map(|(last, _, _)| *last)
+                && matches!(body, TurnItemBody::AssistantMessage { attachments: Some(files), .. } if !files.is_empty())
+        })
+    {
+        keep.push(*index);
     }
     keep.extend(question_context(lines, start, end, run, questions));
     let mut digest = FoldedTurnDigest {

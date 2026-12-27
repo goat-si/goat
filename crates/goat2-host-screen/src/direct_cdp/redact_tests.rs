@@ -21,6 +21,7 @@ fn short_secret_in_text_and_screenshot() {
                 index: 1,
                 text,
                 at: Some((0.0, 0.0, 10.0)),
+                masked_by_css: false,
             }],
             ..Default::default()
         };
@@ -61,6 +62,7 @@ fn encoded_filled_secret_is_masked() {
             index: 1,
             text: "hello%20world".into(),
             at: Some((0.0, 0.0, 10.0)),
+            masked_by_css: false,
         }],
         ..Default::default()
     };
@@ -80,6 +82,7 @@ fn an_instruction_not_to_write_a_secret_does_not_make_an_empty_field_one() {
     for hint in [
         "현관 비밀번호는 여기 적지 마세요",
         "비밀번호를 입력하지 마세요",
+        "패스코드는 여기 적지 마세요",
         "카드번호는 메모에 남기지 말아 주세요",
         "Do not write passwords here",
         "Please don’t enter your card number in the notes",
@@ -156,6 +159,11 @@ fn a_word_that_holds_a_hint_is_not_one_and_a_real_one_stays() {
         "카드번호",
         "계좌",
         "인증번호",
+        "패스코드",
+        "패스워드",
+        "기기 패스코드 입력",
+        "Passcode",
+        "One-time code",
         "CVC",
         "otp",
     ] {
@@ -177,6 +185,19 @@ fn sensitive_fields_and_cards() {
         autocomplete: Some("one-time-code".into()),
         ..Default::default()
     }));
+    for name in ["oneTimeCode", "one_time_code", "loginOneTimeCode"] {
+        let named = |name: Option<String>, id: Option<String>| {
+            is_sensitive_field(&FieldDescriptor {
+                type_: Some("text".into()),
+                name,
+                id,
+                value: Some("482913".into()),
+                ..Default::default()
+            })
+        };
+        assert!(named(Some(name.into()), None), "{name}");
+        assert!(named(None, Some(name.into())), "{name}");
+    }
     assert!(contains_luhn_card_number("4111 1111 1111 1111"));
     assert!(!redact_url("https://example.org/?token=abcdef").contains("abcdef"));
 }
@@ -200,6 +221,7 @@ fn screenshot_masks_secrets_and_overflow() {
             index: 3,
             text: "my secret value".into(),
             at: Some((0.0, 0.0, 10.0)),
+            masked_by_css: false,
         }],
         overflow: true,
     };
@@ -230,6 +252,7 @@ fn fragments_side_by_side_on_screen_mask_all_text() {
         index,
         text: text.into(),
         at: Some((x, y, 20.0)),
+        masked_by_css: false,
     };
     // DOM order: "Visu", an unrelated label far below, "alSecret77" placed right after "Visu".
     let frame = CollectedFrame {
@@ -460,4 +483,64 @@ fn a_known_value_in_a_parameter_name_keeps_its_value_hidden() {
         DynamicSecretRedactor::new(&inner).as_ref(),
     );
     assert!(!shown.contains("AbCdEf"), "{shown}");
+}
+
+/// What the page draws as dots says itself that it is a secret, whatever its words are.
+#[test]
+fn text_drawn_as_dots_is_masked_without_any_rule() {
+    let text = |index: usize, masked_by_css: bool| CollectedText {
+        index,
+        text: "plain words".to_owned(),
+        at: Some((0.0, 30.0 * index as f64, 20.0)),
+        masked_by_css,
+    };
+    let frame = CollectedFrame {
+        texts: vec![text(0, false), text(1, true)],
+        ..Default::default()
+    };
+    let decision = decide_screenshot_frame(&frame, &DynamicSecrets::default());
+    assert_eq!((decision.mask, decision.mask_all_text), (vec![1], false));
+}
+
+/// Cutting afterwards says the same as reading with the lower limits from the start.
+#[test]
+fn cutting_an_observation_equals_finalizing_it_with_those_limits() {
+    let element = |id: u64, extra: Value| {
+        let mut e = json!({"frameId": "main", "backendNodeId": id, "role": "link", "name": "long name here", "text": "some words", "href": "https://a.example/page"});
+        e.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().cloned().unwrap());
+        e
+    };
+    let raw = json!({
+        "url": "https://a.example/", "title": "A title", "omittedCap": 2,
+        "frames": [{"frameId": "main", "parentFrameId": null, "url": "https://a.example/"}],
+        "elements": [
+            element(1, json!({})),
+            element(2, json!({"sensitive": true, "field": {"kind": "password", "filled": true}})),
+            element(3, json!({"field": {"kind": "select", "filled": true, "selected": ["One", "Two"]}})),
+            element(4, json!({"field": {"kind": "number", "filled": true, "value": "12345"}})),
+            element(5, json!({"omitted": "closed_shadow"})),
+        ],
+    });
+    let none = DynamicSecrets::default();
+    for (max_elements, max_text_chars) in [
+        (4096, 100_000),
+        (1, 100_000),
+        (2, 60),
+        (4, 150),
+        (5, 0),
+        (0, 10),
+    ] {
+        let limits = ObserveLimits {
+            max_elements,
+            max_text_chars,
+            ..Default::default()
+        };
+        let (expected, expected_cut) = finalize_observation(&raw, &limits, &none);
+        let (mut cut, _) = finalize_observation(&raw, &ObserveLimits::default(), &none);
+        let was_cut = limits.cut(&mut cut);
+        assert_eq!(cut, expected, "{max_elements} {max_text_chars}");
+        assert_eq!(was_cut, expected_cut);
+    }
 }

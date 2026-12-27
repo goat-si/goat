@@ -87,7 +87,7 @@ fn up_no_service_starts_a_detached_daemon_that_answers_and_down_stops_it() {
 
 #[test]
 fn a_scratch_home_never_gets_a_service_even_without_no_service() {
-    // GOAT2_PEN_HOME opts out of every service (Go's serviceOptedOut): the same detached start, no opt-in needed
+    // GOAT2_PEN_HOME opts out of every service (Go's serviceOptedOut): the same detached start
     let home = Home::new();
     let _down = Down(&home);
     let out = home.cli(&["up"]);
@@ -145,12 +145,12 @@ fn up_refuses_a_go_daemon_before_it_writes_anything() {
     }
 }
 
-/// A Go service installed for the default folder (its plist or unit under HOME): goat2-pen-rust up without the
-/// opt-in and down both refuse and write nothing, also when GOAT2_PEN_HOME names that folder (review r1 findings 1, 9).
-/// Only files under a scratch HOME are read; no service manager runs.
+/// A Go service installed for the default folder (its plist or unit under HOME): up without a service refuses and writes
+/// nothing, also when GOAT2_PEN_HOME names that folder (review r1 findings 1, 9), and down stops it through its manager.
+/// A fake manager records the calls; the definition stays as it is.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn a_go_service_is_never_stopped_or_run_beside() {
+fn a_go_service_is_never_run_beside_and_down_stops_it() {
     let user = tempfile::Builder::new()
         .prefix("up4a-go-")
         .tempdir_in("/tmp")
@@ -172,10 +172,20 @@ fn a_go_service_is_never_stopped_or_run_beside() {
         )
         .unwrap();
     }
+    let bin = user.path().join("bin");
+    let calls = user.path().join("calls");
+    std::fs::create_dir_all(&bin).unwrap();
+    for manager in ["systemctl", "launchctl"] {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fake = bin.join(manager);
+        let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display());
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let run = |args: &[&str]| {
         Command::new(rust())
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .env("HOME", user.path())
             .env("GOAT2_PEN_HOME", &node)
             .env("GOAT2_PEN_RELAY_RECOVERY", "off")
@@ -187,14 +197,48 @@ fn a_go_service_is_never_stopped_or_run_beside() {
     let up = run(&["up", "--no-service"]);
     assert_eq!(up.status.code(), Some(1), "{}", text(&up.stderr));
     assert!(text(&up.stderr).contains(go), "{}", text(&up.stderr));
-    let down = run(&["down"]);
-    assert_eq!(down.status.code(), Some(1), "{}", text(&down.stderr));
-    assert!(
-        text(&down.stderr).contains("stop it with goat2-pen down"),
-        "{}",
-        text(&down.stderr)
-    );
     for file in ["identity.json", "down", "daemon.log", "control.sock"] {
         assert!(!node.join(file).exists(), "{file} was written");
     }
+    // the service is installed but idle, and a Go daemon runs beside it: down stops both
+    std::fs::create_dir_all(&node).unwrap();
+    let listener = UnixListener::bind(node.join("control.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let go = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // discipline-allow: test-wall-clock bounds the wait for the down under test
+        while seen.len() < 2 && std::time::Instant::now() < deadline {
+            let Ok((mut socket, _)) = listener.accept() else {
+                // discipline-allow: test-fixed-sleep bounded poll of a non-blocking listener
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            };
+            socket.set_nonblocking(false).unwrap();
+            let mut line = String::new();
+            BufReader::new(socket.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            socket.write_all(b"{\"ok\":true}\n").unwrap();
+            seen.push(line);
+        }
+        seen
+    });
+    let down = run(&["down"]);
+    assert_eq!(down.status.code(), Some(0), "{}", text(&down.stderr));
+    assert_eq!(
+        go.join().unwrap(),
+        [
+            "{\"op\":\"status\",\"continue\":true}\n",
+            "{\"op\":\"stop\"}\n"
+        ]
+    );
+    assert!(node.join("down").exists(), "a supervisor leaves it stopped");
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    let stop = if cfg!(target_os = "macos") {
+        "bootout"
+    } else {
+        "stop goat2-pen.service"
+    };
+    assert!(calls.contains(stop), "{calls}");
 }

@@ -10,8 +10,6 @@ import type { UsageContractMismatch } from "./usageMerge.ts";
 
 import { sourceIdentity } from "./usageMerge.ts";
 
-export { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
-
 const CURRENCY = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",

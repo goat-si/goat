@@ -368,7 +368,7 @@ mod tests {
                         creation_source: None,
                         sender_thread_id: None,
                         model_override: None,
-                        quoted_message: None,
+                        quoted_message: None, trigger: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: run.clone(),

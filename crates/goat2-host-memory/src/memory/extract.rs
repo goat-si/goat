@@ -370,11 +370,6 @@ impl EpisodicExtractor {
         self.memory_enabled.store(enabled, Ordering::Relaxed);
     }
 
-    /// Returns whether memory extraction is currently enabled.
-    pub fn is_memory_enabled(&self) -> bool {
-        self.memory_enabled.load(Ordering::Relaxed)
-    }
-
     /// Enqueues a [`TurnDigest`] without ever blocking the caller (e.g. `finish_run`).
     ///
     /// Returns `true` if queued, or `false` if the bounded queue is full or closed.

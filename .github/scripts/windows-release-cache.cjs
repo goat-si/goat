@@ -2,7 +2,8 @@
 
 /**
  * Decides when goat2 needs a new native Windows release cache and starts ci.yml's warm job for it.
- * Called from .github/workflows/windows-release-cache-refresh.yml.
+ * Called from .github/workflows/windows-release-cache-refresh.yml. fast-check-cache.cjs uses the same rules for the caches
+ * of the Fast Rust checks.
  *
  * rust-cache falls back to the newest entry with the same toolchain and environment when only the lockfile differs, so
  * a Cargo.lock change costs a partial rebuild and waits up to three days. A missing entry or a new toolchain costs a
@@ -21,14 +22,15 @@ const LEG_KEY_PREFIXES = {
 };
 // ci.yml's run-name for the two lanes that run that job.
 const WARM_RUN_TITLES = new Set(["CI lane=warm-windows-native-cache goat2", "CI lane=warm-hosted-cache goat2"]);
+const WINDOWS_RELEASE = { lane: WARM_LANE, prefixes: LEG_KEY_PREFIXES, titles: WARM_RUN_TITLES };
 const COOLDOWN = 6 * HOUR;
 const FAILED_COOLDOWN = 24 * HOUR;
 const LOCKFILE_MAX_AGE = 72 * HOUR;
 
 /** Returns { warm, reason }. Times are epoch milliseconds; runs and caches are GitHub API objects. */
-function decideRefresh({ now, caches, runs, lockfileChangedAt, toolchainChangedAt }) {
+function decideRefresh({ now, caches, runs, lockfileChangedAt, toolchainChangedAt, target = WINDOWS_RELEASE }) {
   const warmRuns = runs
-    .filter((run) => WARM_RUN_TITLES.has(run.display_title))
+    .filter((run) => target.titles.has(run.display_title))
     .map((run) => ({ ...run, createdAt: Date.parse(run.created_at) }))
     .sort((a, b) => b.createdAt - a.createdAt);
   const active = warmRuns.find((run) => run.status !== "completed");
@@ -42,7 +44,7 @@ function decideRefresh({ now, caches, runs, lockfileChangedAt, toolchainChangedA
     }
   }
 
-  const missing = Object.entries(LEG_KEY_PREFIXES)
+  const missing = Object.entries(target.prefixes)
     .filter(([, prefix]) => !caches.some((cache) => cache.ref === CACHE_REF && cache.key.startsWith(prefix)))
     .map(([leg]) => leg);
   if (missing.length > 0) return { warm: true, reason: `no cache on ${BRANCH} for ${missing.join(" and ")}` };
@@ -63,7 +65,7 @@ async function lastChange(github, repo, path) {
   return at;
 }
 
-async function refreshWindowsReleaseCache({ github, context, core, now = Date.now() }) {
+async function refreshWindowsReleaseCache({ github, context, core, now = Date.now(), target = WINDOWS_RELEASE }) {
   const repo = { owner: context.repo.owner, repo: context.repo.repo };
   const caches = await github.paginate(github.rest.actions.getActionsCacheList, { ...repo, ref: CACHE_REF, per_page: 100 });
   // The newest 100 dispatched runs reach back more than a week, further than any rule above looks.
@@ -72,13 +74,14 @@ async function refreshWindowsReleaseCache({ github, context, core, now = Date.no
   });
   const decision = decideRefresh({
     now,
+    target,
     caches,
     runs: data.workflow_runs,
     lockfileChangedAt: await lastChange(github, repo, "Cargo.lock"),
     toolchainChangedAt: await lastChange(github, repo, "rust-toolchain.toml"),
   });
   if (decision.warm) {
-    await github.rest.actions.createWorkflowDispatch({ ...repo, workflow_id: WARM_WORKFLOW, ref: BRANCH, inputs: { lane: WARM_LANE } });
+    await github.rest.actions.createWorkflowDispatch({ ...repo, workflow_id: WARM_WORKFLOW, ref: BRANCH, inputs: { lane: target.lane } });
   }
   core.notice(`${decision.warm ? "Started a warm run" : "No warm run"}: ${decision.reason}`);
   return decision;

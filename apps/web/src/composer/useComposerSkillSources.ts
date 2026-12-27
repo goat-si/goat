@@ -4,7 +4,7 @@
 // so a bubble draws a chip for exactly the skills the composer offers.
 import { useEffect } from "react";
 import type { GlobalSkillEntry, MachineRef } from "@goat2/contracts-rs";
-import type { ComposerSkillEntry } from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import {
   COMPOSER_SKILL_CATALOG_TTL_MS,

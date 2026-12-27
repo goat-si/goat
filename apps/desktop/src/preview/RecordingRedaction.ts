@@ -34,7 +34,8 @@ import {
   matchesFilledSecret,
   type RedactionDebuggee,
 } from "./CaptureRedaction.ts";
-import { showFrame, showLive, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
+import { captureRedactionGenerated } from "./captureRedactionGenerated.ts";
+import { mayHideFilled, showFrame, showLive, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { markSplitSecretNodes } from "./captureRedactionDecide.ts";
 import type { CollectedText } from "./captureRedactionTypes.ts";
 import {
@@ -198,7 +199,7 @@ export const prepareRecordingRedaction = async (input: {
   const key = `goat2CaptureRedaction${token}`;
   const bindingName = `goat2RecordingShadow${token}`;
   const json = JSON.stringify;
-  const isolatedSource = `(${captureRedactionPage.toString()})(${json(showAttribute)}, ${json(maskAttribute)}, ${json(key)}, true)`;
+  const isolatedSource = `(${captureRedactionPage.toString()})(${json(showAttribute)}, ${json(maskAttribute)}, ${json(key)}, true, undefined, undefined, ${captureRedactionGenerated.toString()})`;
   const refuse = (reason: PreviewCaptureRedactionError["reason"], cause?: unknown) =>
     new PreviewCaptureRedactionError({ tabId, webContentsId, reason }, { cause });
   const commandTimeoutMs = input.timeouts?.commandMs ?? CAPTURE_REDACTION_COMMAND_TIMEOUT_MS;
@@ -441,7 +442,7 @@ export const prepareRecordingRedaction = async (input: {
   const decide = (frame: FrameRecord, collected: CollectedFrame) => {
     frame.origin = collected.origin;
     frame.exempt = isExempt(frame);
-    return frame.exempt && !input.exemption?.holdsFilled(textsOf(collected)) ? showFrame(collected) : decideFrame(collected, currentFilledSecretsOption());
+    return frame.exempt && !input.exemption?.holdsFilled(textsOf(collected)) && !mayHideFilled(input.exemption, collected.overflow) ? showFrame(collected) : decideFrame(collected, currentFilledSecretsOption());
   };
 
   const reapplyFilledSecretsIfChanged = async (): Promise<void> => {

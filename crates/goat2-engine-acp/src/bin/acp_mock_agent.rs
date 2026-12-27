@@ -128,6 +128,7 @@
 //!   current at start (default `ask`, `architect`, `code`).
 //! - `GOAT_ACP_MODE_OPTION=1` (GOAT 2): the modes are also a `category: "mode"` select option
 //!   `permission_mode`; `session/set_config_option` on it changes the mode.
+//! - `GOAT_ACP_MODE_OPTION_MODEL=<model>` (GOAT 2): that option is offered only on this model.
 //! - `GOAT_ACP_MOCK_CLI=1`: behave as a provider CLI for `--version` (`GOAT_ACP_MOCK_CLI_VERSION`,
 //!   default `mock-cli 1.2.3`; exit `GOAT_ACP_MOCK_CLI_VERSION_EXIT`), `models`
 //!   (`GOAT_ACP_MOCK_CLI_MODELS`; `GOAT_ACP_MOCK_CLI_MODELS_2` from the second call, counted in
@@ -311,7 +312,9 @@ impl Agent {
     fn model_options(&self) -> Value {
         let model = self.model.lock().unwrap().clone();
         let mut options = Vec::new();
-        if flag("GOAT_ACP_MODE_OPTION") {
+        if flag("GOAT_ACP_MODE_OPTION")
+            || env("GOAT_ACP_MODE_OPTION_MODEL").is_some_and(|only| only == model)
+        {
             options.push(json!({
                 "id": "permission_mode", "name": "Mode", "category": "mode", "type": "select",
                 "currentValue": *self.mode.lock().unwrap(),

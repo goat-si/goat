@@ -40,6 +40,15 @@ async fn steer_declines_when_model_effort_or_service_tier_changed_via_set_config
     let template = basic_turn_start_template(&thread);
     let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
     entries.extend(later_turn(&template, 60, &thread, "turn-60"));
+    // This Codex cannot change a running turn: it is asked once.
+    entries.push(expect(
+        json!({"id": 59, "method": "turn/settings/update", "params": {
+        "threadId": thread, "turnId": "turn-60", "model": "gpt-6.1-terra", "effort": "low",
+        "serviceTier": null, "approvalsReviewer": "user"}}),
+    ));
+    entries.push(emit(
+        json!({"id": 59, "error": {"code": -32601, "message": "method not found"}}),
+    ));
     // Only the matching steer after restoring (model, effort, service_tier) should hit the wire.
     entries.push(adopting_steer(61, &thread, "turn-60", "goat-input-ok"));
     entries.push(steer_taken(61, "turn-60"));

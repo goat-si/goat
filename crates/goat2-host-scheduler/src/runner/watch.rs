@@ -364,19 +364,26 @@ async fn finish_watched_run(
         None
     };
     let (reply_text, already_notified) = read_run_reply_and_notified(host, thread_id, run_id).await;
-    let nothing_to_do = succeeded && reply_text.as_deref().is_some_and(quiet::is_silent_reply);
+    let visible = reply_text.as_deref().and_then(|text| {
+        if bot {
+            goat2_host_kit::push::silence::visible_bot_reply(text)
+        } else {
+            Some(std::borrow::Cow::Borrowed(text))
+        }
+    });
+    let nothing_to_do = succeeded
+        && (reply_text.as_deref().is_some_and(|t| !t.trim().is_empty()) && visible.is_none()
+            || visible.as_deref().is_some_and(quiet::is_silent_reply));
     let withheld =
         bot && run_id.is_some_and(|id| host.scheduled_tasks().bot_result_withheld(firing_id, id));
     let notify = !cancelled
+        && !nothing_to_do
         && !withheld
-        && should_notify_for_run(firing.notification_policy, succeeded, reply_text.as_deref());
+        && should_notify_for_run(firing.notification_policy, succeeded, visible.as_deref());
     let notification_suppressed = Some(!notify);
 
     if notify && !already_notified && host.store().card(thread_id).is_some() {
-        let reply = reply_text
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let reply = visible.as_deref().map(str::trim).filter(|s| !s.is_empty());
         // The run's own answer is a message. Only the lines written here name the task.
         let work = (!succeeded || reply.is_none()).then(|| NotifiedWork {
             kind: NotifiedWorkKind::Schedule,
@@ -429,7 +436,7 @@ async fn finish_watched_run(
     if notify && !stopped {
         let result = match &error {
             Some(reason) => Err(reason.as_str()),
-            None => Ok(reply_text.as_deref()),
+            None => Ok(visible.as_deref()),
         };
         let end = RoutineEnd {
             title: &firing.task_title,
@@ -563,6 +570,7 @@ mod tests {
                         starts_run: false,
                         model_override: None,
                         quoted_message: None,
+                        trigger: None,
                     }),
                     LogEvent::InputChanged(goat2_contracts::InputChanged {
                         input_id: queued.clone(),

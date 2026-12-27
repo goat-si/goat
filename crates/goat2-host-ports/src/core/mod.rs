@@ -49,6 +49,8 @@ pub mod inbox_feed;
 pub mod instructions;
 /// Attribution of channel inputs and quoting of peer reports.
 pub mod instructions_framing;
+/// Live thread entries and their idle budget (moved from goat2-host-core, host free).
+pub mod live_threads;
 /// Stdio MCP servers that start on first use (moved from goat2-host-core, host free).
 pub mod mcp_ops;
 /// Pending and failed memory withdrawals of live sessions (moved from goat2-host-core, host free).

@@ -96,6 +96,23 @@ pub(super) fn paused(host: &Host, v: &View) -> bool {
     v.hub.ready() && v.hub.grant.is_none() && (!enabled(host) || nobody_chosen(host, v))
 }
 
+/// Returns once the person turns copies off, so a copy under way ends with its locks instead of
+/// holding every roster edit and timer until its receivers answer (#7510). Never for a move or an
+/// adoption, which copy with the setting off too. One that starts after `v` was read reserves a
+/// revision for its own target, so the copy that ends here was not its copy.
+pub(super) async fn turned_off(host: &Host, v: &View) {
+    let mut settings = host.watch_settings();
+    if !v.hub.ready()
+        || v.hub.grant.is_some()
+        || settings
+            .wait_for(|s| !s.hub_standby_replication)
+            .await
+            .is_err()
+    {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Whether the person lets this machine hold a copy. An empty list lets GOAT choose.
 pub(super) fn receives(host: &Host, v: &View, peer: &str) -> bool {
     let settings = host.watch_settings();
@@ -120,8 +137,7 @@ pub(super) fn standby_count(v: &View) -> usize {
 /// leader knows who is online; elsewhere this starts with the leader and the other voters.
 pub(super) fn ranked<'a>(v: &View, from: &'a BTreeSet<String>) -> Vec<&'a String> {
     let holds = |m: &String| {
-        let clean = v.hub.clean.as_ref();
-        clean.is_some_and(|c| c.receipts.iter().any(|r| &r.replica == m))
+        v.hub.copies().iter().any(|r| &r.replica == m)
             || v.hub.dirty.as_ref().is_some_and(|d| d.replicas.contains(m))
     };
     let mut ranked: Vec<_> = from.iter().filter(|m| **m != v.hub.owner).collect();
@@ -170,21 +186,72 @@ pub(super) async fn withdraw(v: &View) -> Outcome<()> {
     .await
 }
 
+/// Let go of a revision that still waits for a copy while copies are off (#7510): nothing will
+/// make that copy, and until the revision ends no roster edit can be published. Returns the record
+/// as it is then, unchanged where this owner may not end the revision. The caller holds admission.
+pub(super) async fn release(host: &Host, v: View) -> Outcome<View> {
+    if enabled(host)
+        || !v.hub.ready()
+        || v.hub.grant.is_some()
+        || v.hub.dirty.is_none()
+        || v.me != v.hub.owner
+        || v.me != v.leader
+    {
+        return Ok(v);
+    }
+    if let Err(reason) = end_uncopied(host, &v).await {
+        tracing::debug!(%reason, revision = v.hub.revision, "waiting Hub revision not released");
+    }
+    View::read(host).await
+}
+
+async fn end_uncopied(host: &Host, v: &View) -> Outcome<()> {
+    // The receipts must name current members under the live lease.
+    let dirty = local_reservation(host, v, false)?;
+    require(!dirty.replicas.is_empty(), "no member can be named")?;
+    let renewed;
+    let v = if v.hub.dirty.as_ref() == Some(&dirty) {
+        v
+    } else {
+        v.apply(HubCommand::Dirty { dirty }).await?;
+        renewed = View::read(host).await?;
+        &renewed
+    };
+    let waiting = v.hub.dirty.as_ref().ok_or("Hub revision changed")?;
+    let none = |replica| expected(v, replica, HUB_NO_COPY_DIGEST);
+    let receipts = waiting.replicas.iter().map(|r| none(r));
+    let receipts = receipts.collect::<Outcome<_>>()?;
+    v.apply(HubCommand::Clean {
+        clean: HubClean { receipts },
+    })
+    .await?;
+    // An unfinished roster edit is bound to this roster revision. Its own publication clears them.
+    if active_roster(host, &v.hub).is_ok() {
+        withdraw(&View::read(host).await?).await?;
+    }
+    Ok(())
+}
+
 /// The coordinator's pass while no copy may start.
 pub(super) async fn idle(host: &Host, v: &View) -> Outcome<()> {
     // A chosen machine that only went offline keeps its copy until the next write outdates it.
     if enabled(host)
         || v.me != v.hub.owner
         || v.me != v.leader
-        || v.hub.clean.is_none()
+        || (v.hub.clean.is_none() && v.hub.dirty.is_none())
         || v.fence.is_none()
-        || active_roster(host, &v.hub).is_err()
     {
         return Ok(());
     }
     let _producer = host.roster_writer()?;
     let g = gates(host)?;
     let _admission = g.admission.lock().await;
+    if v.hub.dirty.is_some() {
+        return release(host, View::read(host).await?).await.map(drop);
+    }
+    if active_roster(host, &v.hub).is_err() {
+        return Ok(());
+    }
     let _drained = g.drain()?;
     let now = View::read(host).await?;
     if now.hub != v.hub || !paused(host, &now) {
@@ -198,7 +265,7 @@ pub(super) async fn idle(host: &Host, v: &View) -> Outcome<()> {
 pub(super) async fn request(host: &Host, v: &View) -> Outcome<()> {
     let stale = match &v.hub.dirty {
         Some(dirty) => Some(dirty.fence) != v.fence,
-        None => v.hub.clean.is_none(),
+        None => v.hub.copies().is_empty(),
     };
     if enabled(host) && v.me == v.hub.owner && v.me != v.leader && v.hub.ready() && stale {
         call(host, v, &v.leader, Request::Reserve {}).await?;

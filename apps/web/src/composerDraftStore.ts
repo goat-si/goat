@@ -38,7 +38,7 @@ import type { DraftSshDestination } from "./lib/draftSshDestination";
 export { useWebT as useDraftWebT } from "./i18n/index.ts";
 // Lane F (new-thread brief, BranchToolbar): v1 re-exports these from lib/draftSshDestination (composerDraftStore.ts:109).
 export { DraftId, type DraftThreadEnvMode } from "./lib/draftIdentity";
-export { draftSshDestinationsEqual, type DraftSshDestination } from "./lib/draftSshDestination";
+export { type DraftSshDestination } from "./lib/draftSshDestination";
 
 interface Goat2DraftSession {
   readonly environmentId: EnvironmentId;

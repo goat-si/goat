@@ -12,7 +12,7 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   /** The client restores `*Omitted` bodies from records it already holds. */
   acceptDedupedBodies: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
-  /** The client decodes `text-append` items with `@goat2/shared/threadTextAppend`. */
+  /** The client decodes `text-append` items. */
   acceptCompactVisits: Schema.optionalKey(Schema.Boolean),
   acceptTextAppends: Schema.optionalKey(Schema.Boolean),
 });

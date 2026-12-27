@@ -674,3 +674,100 @@ async fn agy_background_notice_preserves_the_unsteered_final_answer() {
         vec![("The report is ready.".into(), FINAL)]
     );
 }
+
+/// #7517: a prompt that ends on agy's quota notice did not do its steer's work, and the notice
+/// also counts when the transcript, not the prompt's answer, ends the turn.
+#[tokio::test]
+async fn a_quota_notice_completes_neither_a_superseded_steer_nor_a_transcript_ended_turn() {
+    const NOTICE: &str = "\n⚠ Individual quota reached. Resets in 2h.\n";
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 3;
+        let mut turn = antigravity_turn(&shared);
+        turn.active_prompts.insert(1);
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.add_pending_steer(3, vec![InputId::new("in-3")]);
+        state.turn = Some(turn);
+    }
+    session_update(&shared, text_chunk(NOTICE));
+    assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let statuses = steer_statuses(&drain(&mut rx));
+    assert!(
+        matches!(statuses.as_slice(), [(ids, SteerStatus::Cancelled { .. })] if *ids == [InputId::new("in-2")]),
+        "{statuses:?}"
+    );
+
+    let (mut shared, mut rx) = antigravity_steering_shared();
+    Arc::get_mut(&mut shared).unwrap().transcript_settlement =
+        Some(crate::flavor::TranscriptSettlementPolicy {
+            settle_delay: Duration::from_secs(3),
+            poll_interval: Duration::from_secs(10),
+            ceiling: Duration::from_secs(60),
+        });
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, text_chunk(NOTICE));
+    let generation = {
+        let mut state = shared.state.lock().expect("state");
+        let turn = state.turn.as_mut().expect("turn");
+        turn.transcript_baseline = Some(Default::default());
+        turn.transcript_settle_armed = true;
+        turn.transcript_generation
+    };
+    assert!(shared.finalize_transcript_done("turn-1", 1, generation, None));
+    let events = drain(&mut rx);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EngineEvent::UsageLimited {
+            reset_at: Some(_),
+            ..
+        }
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Failed { .. },
+            ..
+        }
+    )));
+}
+
+/// The notice can belong to the newer prompt: it arrived after the older one had answered.
+#[tokio::test]
+async fn a_quota_notice_after_a_superseded_prompts_answer_leaves_its_steer_completed() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 3;
+        let mut turn = antigravity_turn(&shared);
+        turn.active_prompts.insert(1);
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.register_prompt_rpc_id("7".into(), 2);
+        turn.mark_steer_sent(2);
+        turn.add_pending_steer(3, vec![InputId::new("in-3")]);
+        turn.mark_steer_sent(3);
+        state.turn = Some(turn);
+    }
+    let message = |id: &str, text: &str| json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": {"type": "text", "text": text}});
+    session_update(&shared, message("step-1", "Answer to the second message."));
+    shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_mut()
+        .expect("turn")
+        .note_prompt_response_by_rpc_id("7", true);
+    session_update(
+        &shared,
+        message("step-2", "\n⚠ Individual quota reached. Resets in 2h.\n"),
+    );
+    assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let statuses = steer_statuses(&drain(&mut rx));
+    assert!(
+        statuses.contains(&(vec![InputId::new("in-2")], SteerStatus::Completed)),
+        "{statuses:?}"
+    );
+}

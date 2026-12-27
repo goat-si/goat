@@ -5,7 +5,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { isMacPlatform } from "../ui-state/shortcuts.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { translateTrait } from "./ModelCatalogBadges.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { ULTRACODE_STEP, type EffortStep } from "./effortModel.ts";
@@ -127,6 +127,7 @@ export function shortEffortLabel(step: EffortStep | undefined, t: ReturnType<typ
     case "medium": return t("modelChip.short.medium");
     case "minimal": return t("modelChip.short.minimal");
     case "ultracode": return t("modelChip.short.ultracode");
+    case "ultrabrowse": return t("modelChip.short.ultrabrowse");
     default: return translateTrait(step.label, t);
   }
 }

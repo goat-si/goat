@@ -30,6 +30,7 @@ describe("narrow entries", () => {
     expect(UiHelpersEntry.observeVisibleAnimation).toBe(VisibleAnimation.observeVisibleAnimation);
     expect(UiHelpersEntry.dispatchPreviewAction).toBe(PreviewActionBus.dispatchPreviewAction);
     expect(UiHelpersEntry.isBrowserSurfaceFocused).toBe(PreviewFocus.isBrowserSurfaceFocused);
-    expect(Object.keys(UiHelpersEntry).sort()).toEqual(["dispatchPreviewAction", "isBrowserSurfaceFocused", "observeResize", "observeVisibleAnimation"]);
+    expect(UiHelpersEntry.browserTabOf).toBe(PreviewFocus.browserTabOf);
+    expect(Object.keys(UiHelpersEntry).sort()).toEqual(["browserTabOf", "dispatchPreviewAction", "isBrowserSurfaceFocused", "observeResize", "observeVisibleAnimation"]);
   });
 });

@@ -7,12 +7,12 @@ import {
   evaluateWebHubCandidate,
   summarizeFleetHub,
   type VoterPlanDisabledReason,
+  fleetMachineState,
 } from "@goat2/client";
 import type {
   FleetVoterMutationOptions,
   FleetVoterMutationResult,
 } from "../../fleet/fleetControlClient.ts";
-import { fleetMachineState } from "../../fleet/machineState.ts";
 import { localizeHostError } from "../../i18n/hostErrors";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import {

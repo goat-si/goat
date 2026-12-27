@@ -582,7 +582,7 @@ impl SidecarBridge {
 }
 
 /// Collects replies of sidecar threads as the host wakes them, and on every tick collects the
-/// threads a failed read left behind and retries held sends.
+/// threads a failed read left behind and retries held sends. Without a slot or such a thread it rests.
 pub(super) async fn run_outbound_loop(
     bridge: Arc<SidecarBridge>,
     sink: Arc<dyn UnifiedChannelInboundSink>,
@@ -611,7 +611,10 @@ pub(super) async fn run_outbound_loop(
                 Some(_) => {}
                 None => updates = None,
             },
-            _ = retry.tick() => {
+            () = bridge.slot_registered.notified() => {}
+            _ = retry.tick(), if bridge.may_retry_outbound() => {
+                #[cfg(test)]
+                bridge.retry_passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 for tid in bridge.dirty_threads() {
                     bridge.collect_replies(sink.as_ref(), &ThreadId::new(tid)).await;
                 }

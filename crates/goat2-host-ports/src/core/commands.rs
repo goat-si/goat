@@ -270,6 +270,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RemoveMcpServer { .. }
         | Command::PatchMcpServer { .. }
         | Command::PatchProviderAccounts { .. }
+        | Command::ProviderConsumeResetCredit { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,
@@ -325,6 +326,11 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RemoteVault { .. }
         | Command::MachineCheck { .. }
         | Command::SecretProviders { .. }
+        | Command::ProjectServerList { .. }
+        | Command::ProjectServerLogs { .. }
+        | Command::ProjectServerAction { .. }
+        | Command::ProjectServerSetKeepRunning { .. }
+        | Command::ProjectServerStopAll { .. }
         | Command::ListSecrets { .. }
         | Command::CreateSecret { .. }
         | Command::RotateSecret { .. }

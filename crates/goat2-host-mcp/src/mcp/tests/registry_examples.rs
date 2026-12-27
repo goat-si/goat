@@ -48,6 +48,9 @@ fn registry_examples_decode() {
                 "attachment.prepare_upload" => {
                     serde_json::from_value::<api::AttachmentPrepareUploadArgs>(a).map(|_| ())
                 }
+                "attachment.deliver" => {
+                    serde_json::from_value::<api::AttachmentDeliverArgs>(a).map(|_| ())
+                }
                 "attachment.pending_list" => {
                     serde_json::from_value::<api::AttachmentPendingListArgs>(a).map(|_| ())
                 }
@@ -545,6 +548,24 @@ fn registry_examples_decode() {
                 }
                 "process.stop" => {
                     serde_json::from_value::<extra_dispatch::ProcessStopArgs>(a).map(|_| ())
+                }
+                "server.start" => {
+                    serde_json::from_value::<extra_dispatch::ServerStartArgs>(a).map(|_| ())
+                }
+                "server.list" => {
+                    serde_json::from_value::<extra_dispatch::ServerListArgs>(a).map(|_| ())
+                }
+                "server.open" => {
+                    serde_json::from_value::<extra_dispatch::ServerOpenArgs>(a).map(|_| ())
+                }
+                "server.logs" => {
+                    serde_json::from_value::<extra_dispatch::ServerLogsArgs>(a).map(|_| ())
+                }
+                "server.restart" | "server.stop" => {
+                    serde_json::from_value::<extra_dispatch::ServerWriteArgs>(a).map(|_| ())
+                }
+                "server.stop_all" => {
+                    serde_json::from_value::<extra_dispatch::ServerStopAllArgs>(a).map(|_| ())
                 }
                 // Thread groups and force stop (P15-6, #5674): goat2-contracts owns the inputs.
                 "thread_group.create" => {

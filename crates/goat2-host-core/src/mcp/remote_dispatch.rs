@@ -18,14 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::StreamExt;
-use goat2_contracts::limits::{BLOB_THRESHOLD_BYTES, CARD_TITLE_MAX_CHARS};
+use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    EngineConfig, InputMode, InputSource, ItemCompleted, ItemId, LaunchLineage, LaunchLineageKind,
-    LaunchLineageVia, LogEvent, MachineRef, ModelSelection, ProjectId, ProjectText, RunId,
-    RunOutcome, RuntimeMode, ThreadCard, ThreadId, ThreadKind, ThreadStatus, TurnItem,
-    TurnItemBody, TurnItemStatus, WorkspaceStrategy,
+    InputSource, ItemCompleted, ItemId, LaunchLineage, LaunchLineageKind, LaunchLineageVia,
+    LogEvent, MachineRef, ModelSelection, ProjectId, ProjectText, RunId, RunOutcome, RuntimeMode,
+    ThreadCard, ThreadId, ThreadKind, ThreadStatus, TurnItem, TurnItemBody, TurnItemStatus,
+    WorkspaceStrategy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,16 +34,13 @@ use tokio::task::AbortHandle;
 
 use crate::api::{
     Caller, ErrorCode, OriginReportStatus, ReportDeliveryMode, SurfaceResult, ThreadListArgs,
-    ThreadLive, ThreadReadArgs, ThreadStatusArgs, ThreadWaitArgs, WsHost,
+    ThreadLive, ThreadReadArgs, ThreadStatusArgs, WsHost,
 };
-use crate::bot::models::unoffered_model;
 use crate::core::Host;
-use crate::core::actor::{InputAck, Msg, NewInput};
-use crate::core::commands::{NewThread, create_thread_with_workspace, start_runtime_mode};
+use crate::core::actor::{Msg, NewInput};
 use crate::pen_links::PenLinks;
-use crate::util::{new_id, now_rfc3339};
-use crate::ws::peer::{Peer, PeerAccess, PeerCapability};
-use goat2_contracts::BotWorkKindKnown;
+use crate::util::now_rfc3339;
+use crate::ws::peer::{Peer, PeerAccess};
 
 // `MAX_ORIGIN_REPORT_SUMMARY_UTF16`, `valid_id_token` and the four `precheck_*` run in the MCP router before it reserves
 // a key; they live in goat2-host-ports (PART_HOT Wave 2 W2-ports) and this path keeps resolving them.
@@ -193,7 +189,7 @@ mod ui_start;
 pub(crate) use ui_start::*;
 
 mod placement;
-pub use placement::check_target_placement_admission;
+pub use placement::{check_target_placement_admission, projects_unavailable};
 
 #[cfg(test)]
 #[test]
@@ -226,25 +222,11 @@ fn task_create_v1_shape_preserves_started_and_wait_results() {
 mod remote_control;
 pub use remote_control::*;
 
-mod remote_diagnostics;
-use remote_diagnostics::handle_remote_diagnostics;
-pub use remote_diagnostics::host_diagnostics_remote;
 mod remote_phone;
 pub(crate) use remote_phone::PeerPhoneTransport;
 
-#[cfg(test)]
-mod remote_diagnostics_tests;
-
 mod remote_read;
 pub use remote_read::*;
-
-pub mod remote_queue;
-use remote_queue::{handle_remote_projects, handle_remote_queue};
-pub use remote_queue::{project_remote, queue_remote};
-
-mod remote_surface;
-pub use remote_surface::handle_remote_surface;
-pub use remote_surface::surface_with_host;
 
 mod remote_list;
 pub use remote_list::*;
@@ -252,14 +234,8 @@ pub use remote_list::*;
 mod decisions;
 pub use decisions::*;
 
-mod peer_entry;
-pub use peer_entry::*;
-
-mod peer_dispatch;
-
-mod fleet_hub;
+pub mod fleet_hub;
 pub use fleet_hub::{FleetHubGrant, FleetHubSession, fleet_hub_rpc};
-mod board_rpc;
 
 mod peer_ui;
 pub(crate) use peer_ui::*;
@@ -272,12 +248,14 @@ mod pool_replica;
 pub(crate) use pool_replica::pool_replica_push_rpc;
 
 tokio::task_local! {
-    static PEER_WORKSPACE_BINDING: Box<PeerWorkspaceBinding>;
+    /// The workspace a peer's frame was checked against, while that frame runs. Set by the owner side of peer RPC
+    /// (goat2-host-mcp-dispatch); read by [check_peer_workspace_binding] and [check_peer_restore_project].
+    pub static PEER_WORKSPACE_BINDING: Box<PeerWorkspaceBinding>;
 }
 
-struct PeerWorkspaceBinding {
-    card: goat2_contracts::ThreadCard,
-    restore_project: Option<std::path::PathBuf>,
+pub struct PeerWorkspaceBinding {
+    pub card: goat2_contracts::ThreadCard,
+    pub restore_project: Option<std::path::PathBuf>,
 }
 
 mod ui_control;
@@ -289,26 +267,11 @@ pub use ui_panel::{
     ui_remote_patch_provider_accounts, ui_remote_patch_provider_instance, ui_remote_settings,
 };
 
-mod peer_launch;
-pub use peer_launch::*;
-
-mod peer_auth;
-pub(crate) use peer_auth::*;
-
-mod peer_send;
-use peer_send::*;
-
-mod peer_thread_ops;
-use peer_thread_ops::*;
-
-mod deliver_report;
-
 // ------------------------------------------------------------------ Durable artifacts (P1-C)
 
 #[path = "remote_dispatch_artifacts.rs"]
 mod artifacts_peer;
 pub(crate) use artifacts_peer::artifact_render_remote;
-use artifacts_peer::ui_artifact_read;
 
 // ------------------------------------------------------------------ Completion watchers
 
@@ -318,30 +281,22 @@ pub mod artifact_transfer;
 #[path = "completion_gate.rs"]
 pub mod completion_gate;
 use completion_gate::{
-    RunEndDecision, completion_delivered, due_held_completion, gate_run_end, is_terminal_report,
-    recheck_after, wakes_without_delivery,
+    RunEndDecision, completion_delivered, due_held_completion, gate_run_end, recheck_after,
 };
 
 mod completion;
 use completion::*;
 
-// What the caller side of remote dispatch in goat2-host-mcp-dispatch names.
+// What the caller and owner sides of remote dispatch in goat2-host-mcp-dispatch name.
 pub use self::completion::{
-    fence_caller, remote_send_ceiling, spawn_local_completion_watcher, verify_caller_active,
+    active_project_roots, fence_caller, remote_send_ceiling, spawn_local_completion_watcher,
+    spawn_remote_completion_watcher, status_json, verify_caller_active,
 };
-pub use self::peer_auth::{AgentFiles, carry_agent_files};
 pub use self::ui_start::{
     emit_thread_created_item, normalized_launcher_title, requires_remote_session_capabilities,
     resolve_outside_client_model_selection,
 };
 
-// What the remote dispatch tests in goat2-host-mcp-dispatch name (they moved up with the MCP effects).
-pub use self::deliver_report::handle_deliver_origin_report;
-pub use self::peer_dispatch::handle_peer_rpc_body;
-#[cfg(any(test, feature = "test-support"))]
-pub use self::peer_thread_ops::{
-    handle_remote_cancel, handle_remote_interrupt, handle_remote_stop,
-};
 #[cfg(any(test, feature = "test-support"))]
 pub use self::state::{LaunchReceipt, receipt_pending};
 
@@ -349,15 +304,9 @@ pub use self::state::{LaunchReceipt, receipt_pending};
 mod unit_tests;
 
 #[cfg(test)]
-#[path = "remote_dispatch_options_tests.rs"]
-mod options_tests;
-#[cfg(test)]
-#[path = "remote_dispatch_security_tests.rs"]
-mod security_tests;
-
-#[cfg(test)]
 #[test]
 fn a_remote_launch_refuses_a_model_this_machines_provider_does_not_offer() {
+    use crate::bot::models::unoffered_model;
     let entry: goat2_contracts::ServerProviderEntry = serde_json::from_str(include_str!(
         "../../../goat2-contracts/tests/fixtures/server_provider_entry/codex.json"
     ))
@@ -409,7 +358,8 @@ fn a_remote_launch_refuses_a_model_this_machines_provider_does_not_offer() {
 
 #[cfg(test)]
 mod review_hunk_peer_compat_tests {
-    use super::{accepted_rerun_count, strip_peer_review_hunks};
+    use super::accepted_rerun_count;
+    use goat2_host_peer::machine_surface::strip_peer_review_hunks;
     use serde_json::json;
 
     #[test]

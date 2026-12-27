@@ -146,6 +146,18 @@ internal class Beta33TouchScreen(onOpenWebLink: (String) -> Boolean = { true }, 
         settle()
     }
 
+    /** The actions TalkBack offers on the node that holds the words [text]: its own or those of the nearest node above it that has some. */
+    fun spokenActions(text: String): List<String> = spokenActionsOf(text).map { it.label }
+
+    fun speakAction(text: String, label: String) {
+        checkNotNull(spokenActionsOf(text).firstOrNull { it.label == label }) { "no $label on $text" }.action()
+        settle()
+    }
+
+    private fun spokenActionsOf(text: String) = nodes().first { node -> node.words().any { text in it } }.let { node ->
+        generateSequence(node) { it.parent }.firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.CustomActions) }.orEmpty()
+    }
+
     /** What a finger can hit around the control [label], in dp. */
     fun touchSizeOf(label: String): Pair<Float, Float> = control(label).touchBoundsInRoot.let { it.width / density to it.height / density }
 

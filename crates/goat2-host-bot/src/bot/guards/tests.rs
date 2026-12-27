@@ -116,6 +116,7 @@ async fn worker_wake_without_human_anchor_nudges_then_notices_once() {
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: run.clone(),
@@ -291,6 +292,7 @@ fn nudge_is_stale_after_a_new_human_was_already_consumed() {
         starts_run: true,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     });
     let lines = vec![
         goat2_contracts::LogLine::new(1, "2026-01-01T00:00:00Z", finished),
@@ -490,6 +492,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: fast_run.clone(),
@@ -546,6 +549,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: work_run.clone(),
@@ -804,6 +808,7 @@ fn queued(input: &InputId) -> LogEvent {
         starts_run: false,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     })
 }
 
@@ -1076,6 +1081,7 @@ async fn only_an_answer_to_a_workers_report_settles_what_else_is_held() {
                     starts_run: true,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 }),
                 LogEvent::RunStarted(goat2_contracts::RunStarted {
                     run_id: run.clone(),
@@ -1104,4 +1110,31 @@ async fn only_an_answer_to_a_workers_report_settles_what_else_is_held() {
         assert_eq!(held_results::held(&host, &thread).len(), left, "{name}");
     }
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn silent_bot_item_cannot_become_the_first_ack() {
+    let (_dir, host) = test_host();
+    let run = RunId::new("run");
+    host.bot_services()
+        .guards
+        .lock()
+        .unwrap()
+        .runs
+        .insert(run.clone(), RunState::default());
+    for text in ["`NO_REPLY`", "HEARTBEAT_OK", "Checking the build"] {
+        observe(
+            &host,
+            Seen::Message {
+                run: run.clone(),
+                text: text.into(),
+            },
+        )
+        .await;
+    }
+    let guards = host.bot_services().guards.lock().unwrap();
+    assert_eq!(
+        guards.runs[&run].first_message.as_deref(),
+        Some("Checking the build")
+    );
 }

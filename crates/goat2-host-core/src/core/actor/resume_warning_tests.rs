@@ -100,6 +100,7 @@ async fn check_resume(
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(RunStarted {
                 run_id: attempt.clone(),

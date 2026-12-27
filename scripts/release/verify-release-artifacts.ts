@@ -19,7 +19,7 @@ import {
   validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
   verifyBundledKeysMatchSigningPolicy,
 } from "./verify-binary-format.ts";
-import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
+import { auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { collectExpectedArtifacts, verifyAppBundle, writeReportAndThrowIfFailed } from "./verify-release-artifacts-common.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
@@ -240,7 +240,7 @@ export async function verifyMacArtifacts(
         } else {
           const rootDir = join(tempExtract, cliStem);
           const beforeBins = problems.length;
-          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), "hc", "node/bin/node"]) {
+          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), rt.serverAsideAcpRelPath("darwin"), "hc", rt.legacyNodeStandInRelPath("darwin")]) {
             const binPath = join(rootDir, binaryName);
             if (await checkRegularFile(binPath, cliName, binaryName, problems)) {
               await verifyTeamCodeSign(ctx, binPath, false, `${cliName}: ${binaryName}`);
@@ -251,19 +251,18 @@ export async function verifyMacArtifacts(
           }
           await auditMacTreeMachOFloors({
             rootDir, label: cliName,
-            perPathMaxMinos: { [rt.serverNodeRelPath("darwin")]: MACOS_SERVER_NODE_MAX_MINOS_VERSION },
             problems, checks,
           });
           const cliSigFailed = problems.length > beforeBins;
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform: "darwin", arch: "arm64", version, channel: options.channel,
-            sha, binaries: [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin")], runSmoke: !cliSigFailed,
+            sha, binaries: [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), rt.serverAsideAcpRelPath("darwin")], runSmoke: !cliSigFailed,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
             ...(cliSigFailed ? { skipSmokeReason: "skipped CLI smoke execution due to failed signature/arch check" } : {}),
             runner, problems, checks,
           });
           await checkServerPieces({
-            rootDir, cliName, platform: "darwin", arch: "arm64", runNode: !cliSigFailed, runner, problems, checks, version,
+            rootDir, cliName, platform: "darwin", arch: "arm64", runPrograms: !cliSigFailed, runner, problems, checks, version,
             expectedKeys: [
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),
@@ -331,7 +330,7 @@ export async function verifyPlatformArtifacts(
   const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, cliName];
   const authenticodeScopes = options.authenticode?.scopes ?? [];
   if (authenticodeScopes.length > 0 && platform !== "windows") throw new Error("Authenticode checks apply to Windows artifacts only");
-  const firstPartyExes = [...expectedBins, ...rt.serverPenRelPaths(platform)];
+  const firstPartyExes = [...expectedBins, ...rt.serverPenRelPaths(platform), rt.serverAsideAcpRelPath(platform)];
   const { inputs, present } = await collectExpectedArtifacts(dir, expectedNames, problems, checks);
 
   if (present.has(desktopName)) {
@@ -463,11 +462,11 @@ export async function verifyPlatformArtifacts(
           });
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
-            sha, binaries: [...expectedBins, ...rt.serverPenRelPaths(platform), ...rt.serverSandboxRelPaths(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
+            sha, binaries: [...expectedBins, ...rt.serverPenRelPaths(platform), ...rt.serverSandboxRelPaths(platform), rt.serverAsideAcpRelPath(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
           });
           await checkServerPieces({
-            rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks, version,
+            rootDir, cliName, platform, arch, runPrograms: escapes.length === 0, runner, problems, checks, version,
             expectedKeys: [
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),

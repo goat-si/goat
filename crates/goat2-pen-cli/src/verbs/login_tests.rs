@@ -1,18 +1,16 @@
-//! In-process tests of `login`: the verb's core over writers and stdin, against the Go login service (`logintest`, a
-//! child on loopback, awaited ready before any deadline, killed and reaped on drop), a scripted login service that
-//! denies, and fake daemons on the control socket of a scratch home. No production service is reached.
+//! In-process tests of `login`: the verb's core over writers and stdin, against the Rust testkit login service,
+//! a scripted login service that denies, and fake daemons on the control socket of a scratch home. No production service is reached.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::Mutex;
 #[cfg(unix)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use goat2_pen_net::clock::Cancel;
@@ -29,99 +27,13 @@ use super::*;
 const SUB: &str = "p2g-cli";
 const EMAIL: &str = "cli@example.test";
 
-/// A Go program built once per test process into one fixed folder under this target (never a mktemp build dir, never a
-/// name per process): parallel test processes build one at a time under an exclusive lock, into a staging name renamed
-/// over the binary.
-fn go_build(pkg: &'static str, name: &'static str) -> PathBuf {
-    static BUILT: OnceLock<Mutex<Vec<(&'static str, PathBuf)>>> = OnceLock::new();
-    let built = BUILT.get_or_init(|| Mutex::new(Vec::new()));
-    let mut built = built.lock().unwrap();
-    if let Some((_, p)) = built.iter().find(|(n, _)| *n == name) {
-        return p.clone();
-    }
-    // target/debug/deps/<test> -> target/tmp, the folder CARGO_TARGET_TMPDIR names for integration tests
-    let exe = std::env::current_exe().unwrap();
-    let dir = exe.ancestors().nth(3).unwrap().join("tmp/p2g-cli-oracles");
-    std::fs::create_dir_all(&dir).unwrap();
-    let lock = std::fs::File::create(dir.join("build.lock")).unwrap();
-    lock.lock().unwrap(); // released when `lock` closes
-    let out = dir.join(name);
-    let staging = dir.join(format!(".{name}.building"));
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut cmd = Command::new("go");
-    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-    cmd.env("GOTOOLCHAIN", "local");
-    let status = cmd
-        .current_dir(root.join("pen"))
-        .args(["build", "-o"])
-        .arg(&staging)
-        .arg(pkg)
-        .status()
-        .expect("go is required for the login oracle");
-    assert!(status.success(), "building {pkg} failed");
-    std::fs::rename(&staging, &out).unwrap();
-    drop(lock);
-    built.push((name, out.clone()));
-    out
-}
+/// In-process port of Go's auto-approving login service.
+type LoginTest = goat2_pen_testkit::LoginService;
 
-/// The Go login service, auto-approving every sign-in as `SUB`.
-struct LoginTest {
-    child: Child,
-    url: String,
-    _home: tempfile::TempDir,
-}
-
-impl LoginTest {
-    fn start() -> Self {
-        let bin = go_build("./internal/logintest/cmd/logintest", "logintest");
-        let home = tempfile::Builder::new()
-            .prefix("p2g-lt-")
-            .tempdir()
-            .unwrap();
-        let mut cmd = Command::new(bin);
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        cmd.env_clear().env("HOME", home.path());
-        // Go's Windows runtime cannot load Winsock without SystemRoot ("socket: The requested service provider could
-        // not be loaded or initialized"), so the cleared environment keeps it.
-        #[cfg(windows)]
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", root);
-        }
-        let child = cmd
-            .args(["--listen", "127.0.0.1:0", "--approve"])
-            .arg(format!("{SUB},{EMAIL}"))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        // The guard first: a failed readiness wait below still kills and reaps the child.
-        let mut svc = LoginTest {
-            child,
-            url: String::new(),
-            _home: home,
-        };
-        let stdout = svc.child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(stdout).read_line(&mut line);
-            let _ = tx.send(line);
-        });
-        // ready first: no deadline below runs before the service listens
-        let line = rx
-            .recv_timeout(Duration::from_secs(120))
-            .expect("logintest became ready");
-        svc.url = line.trim().strip_prefix("url ").unwrap().to_owned();
-        svc
-    }
-}
-
-impl Drop for LoginTest {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+fn login_service() -> LoginTest {
+    LoginTest::start(goat2_pen_testkit::LoginOptions::approving(&format!(
+        "{SUB},{EMAIL}"
+    )))
 }
 
 /// /tmp on Unix (a control socket's path must stay short); the system's temporary folder elsewhere.
@@ -157,11 +69,12 @@ fn parsed(args: &[&str]) -> Flags {
     f
 }
 
-fn setup(dialer: Arc<dyn AccountDialer>) -> Setup {
+/// A login whose start drives the fake daemon of its test through the real `up` path. No test may start a real node (this
+/// process is the test binary, and its home is no reason for an OS service), so a start with nothing on the socket panics.
+fn setup(dialer: Arc<dyn AccountDialer>) -> Setup<'static> {
     Setup {
         channel: Channel::Release,
         pq: PqMode::Prefer,
-        require_pq: false,
         ctx: Ctx::background(),
         cancel: Cancel::new(),
         dialer,
@@ -170,7 +83,20 @@ fn setup(dialer: Arc<dyn AccountDialer>) -> Setup {
             patience: Duration::from_secs(2),
             member_sync_wait: Duration::from_secs(2),
         },
-        default_relays: false,
+        settings: Box::new(|_, no_service| up::Start {
+            no_service,
+            zero_relay: true,
+            ..up::Start::default()
+        }),
+        may_start: Box::new(|_, _| Ok(())),
+        start: Box::new(|home, s, err| {
+            let answers = super::super::common::dial_answer(home);
+            assert!(
+                !matches!(answers, super::super::common::DialAnswer::None),
+                "a login test would start a real node"
+            );
+            up::start(home, s, &mut io::sink(), err)
+        }),
     }
 }
 
@@ -180,7 +106,7 @@ struct Ran {
     err: String,
 }
 
-async fn login(s: &Setup, home: &Home, args: &[&str], input: &str) -> Ran {
+async fn login(s: &Setup<'_>, home: &Home, args: &[&str], input: &str) -> Ran {
     let f = parsed(args);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let h = home.clone();
@@ -297,7 +223,8 @@ impl FakeDaemon {
         }
     }
 
-    fn ops(&self) -> Vec<String> {
+    /// The op of every connection, "" for one that ended after the implementation check.
+    fn connections(&self) -> Vec<String> {
         self.reqs
             .lock()
             .unwrap()
@@ -306,15 +233,22 @@ impl FakeDaemon {
             .collect()
     }
 
-    /// [`FakeDaemon::ops`] once at least `n` connections were recorded (bounded): a connection the client closed after
+    /// The ops it was asked, without the connections that only checked the implementation.
+    fn ops(&self) -> Vec<String> {
+        let mut ops = self.connections();
+        ops.retain(|op| !op.is_empty());
+        ops
+    }
+
+    /// [`FakeDaemon::connections`] once at least `n` connections were recorded (bounded): a connection the client closed after
     /// the check line is recorded only when the fake reads its end, which can come after the client returned.
-    fn ops_after(&self, n: usize) -> Vec<String> {
+    fn connections_after(&self, n: usize) -> Vec<String> {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while self.reqs.lock().unwrap().len() < n && std::time::Instant::now() < deadline {
             // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.ops()
+        self.connections()
     }
 }
 
@@ -402,8 +336,8 @@ fn texts_as_go() {
         "this machine is in mesh m1 with 3 members, and a@b is registered with mesh m2 (an account holds one mesh); to join that mesh, goat2-pen leave first. To keep this mesh instead, email GOAT support from the account's address (contact: https://trygoat.ai/privacy-policy/#operator) and ask for the account's fleet registration (mesh m2) to be reset rather than the account deleted; after the reset, run goat2-pen login again here to bind this mesh"
     );
     let ws = serde_json::json!([{"url": "https://a"}, {"url": "https://t", "source": "tailscale"}]);
-    assert!(same_relays(&ws, &["https://a".into()]));
-    assert!(!same_relays(&ws, &["https://b".into()]));
+    assert!(up::same_relays(&ws, &["https://a".into()]));
+    assert!(!up::same_relays(&ws, &["https://b".into()]));
     let mut confirm_out = Vec::new();
     assert!(confirm(&mut confirm_out, &mut &b" Yes\n"[..], false, "Q?"));
     assert!(!confirm(&mut confirm_out, &mut &b"no\n"[..], false, "Q?"));
@@ -439,9 +373,18 @@ async fn flag_refusals_change_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn found_without_a_daemon_founds_the_mesh_then_says_how_to_start_one() {
-    let svc = LoginTest::start();
-    let s = setup(Arc::new(Offline::default()));
+async fn found_without_a_daemon_founds_the_mesh_then_a_failed_start_ends_the_login() {
+    let svc = login_service();
+    let mut s = setup(Arc::new(Offline::default()));
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&starts);
+    s.start = Box::new(move |home, start, err| {
+        // the mesh is founded before the start, so the daemon finds it
+        let founded = MeshFile::load(home).unwrap().is_some();
+        seen.lock().unwrap().push((founded, start.no_service));
+        let _ = writeln!(err, "pen: could not start the daemon");
+        1
+    });
     let (_d, home) = scratch();
     let r = login(
         &s,
@@ -468,7 +411,12 @@ async fn found_without_a_daemon_founds_the_mesh_then_says_how_to_start_one() {
     assert_eq!(lines.len(), 5);
     assert_eq!(
         r.err,
-        "pen: the pen daemon is not running; start it with goat2-pen-rust up --foreground and run this login again (goat2-pen-rust does not start its daemon in the background)\npen: goat2-pen up failed\n"
+        "pen: could not start the daemon\npen: goat2-pen up failed\n"
+    );
+    assert_eq!(
+        *starts.lock().unwrap(),
+        [(true, true)],
+        "one start, with --no-service"
     );
     let m = MeshFile::load(&home)
         .unwrap()
@@ -482,7 +430,7 @@ async fn found_without_a_daemon_founds_the_mesh_then_says_how_to_start_one() {
 #[cfg(unix)] // a Unix-socket fake daemon
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn found_and_bind_through_a_rust_daemon_registers_and_saves_login_json() {
-    let svc = LoginTest::start();
+    let svc = login_service();
     let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let h = home.clone();
@@ -517,7 +465,14 @@ async fn found_and_bind_through_a_rust_daemon_registers_and_saves_login_json() {
         !home.path("down").exists(),
         "a running daemon's start ends goat2-pen down"
     );
-    let bind = fake.reqs.lock().unwrap()[1].clone();
+    let bind = fake
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|v| v["op"] == "login-bind")
+        .unwrap()
+        .clone();
     assert_eq!(bind["account"]["loginUrl"], svc.url.as_str());
     assert_eq!(bind["account"]["sub"], SUB);
     assert!(bind["account"].get("accountId").is_none());
@@ -568,9 +523,14 @@ async fn the_up_pass_honours_default_relays() {
         (true, true, &["status", "login-bind"][..], Vec::new()),
     ] {
         // A fresh service per case: the account's mesh founded by one case would make the next one join it.
-        let svc = LoginTest::start();
+        let svc = login_service();
         let mut s = setup(Arc::new(Offline::default()));
-        s.default_relays = default_relays;
+        s.settings = Box::new(move |_, no_service| up::Start {
+            no_service,
+            default_relays,
+            zero_relay: true,
+            ..up::Start::default()
+        });
         let (_d, home) = scratch();
         if relays_off {
             let mut c = home.load_config().unwrap_or_default();
@@ -609,7 +569,7 @@ async fn the_up_pass_honours_default_relays() {
 #[cfg(unix)] // a Unix-socket fake daemon
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_go_daemon_is_refused_before_it_gets_a_request() {
-    let svc = LoginTest::start();
+    let svc = login_service();
     let s = setup(Arc::new(Offline::default()));
     let (_d, home) = scratch();
     let fake = FakeDaemon::start(&home, false, |_| "{}".into());
@@ -631,9 +591,9 @@ async fn a_go_daemon_is_refused_before_it_gets_a_request() {
     );
     assert_eq!(lines[1], "pen: goat2-pen up failed");
     assert_eq!(
-        fake.ops_after(1),
-        [""],
-        "the Go daemon got nothing after the check line"
+        fake.connections_after(2),
+        ["", ""],
+        "the Go daemon got nothing after the check lines (this test's look at the socket and the start's)"
     );
 }
 
@@ -712,7 +672,7 @@ async fn register_other(svc: &LoginTest, seed: u8, mesh: &str) -> PenIdentity {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mesh_with_no_machines_listed_explains_the_ways_on() {
-    let svc = LoginTest::start();
+    let svc = login_service();
     let a = register_other(&svc, 3, "mesh-gone").await;
     let ctx = Ctx::background().with_timeout(Duration::from_secs(30));
     Client::new(&svc.url)
@@ -745,7 +705,7 @@ async fn a_mesh_with_no_machines_listed_explains_the_ways_on() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_offline_mesh_is_retried_until_the_login_is_ended() {
-    let svc = LoginTest::start();
+    let svc = login_service();
     let a = register_other(&svc, 4, "mesh-off").await;
     let end = Cancel::new();
     let dialer = Arc::new(Offline {
@@ -778,4 +738,61 @@ async fn an_offline_mesh_is_retried_until_the_login_is_ended() {
         !home.path("mesh.json").exists(),
         "nothing joined, nothing founded"
     );
+}
+
+/// A start that is not allowed ends the login before the sign-in, and before anything of the node is written: a node that
+/// left its mesh stays left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_whose_daemon_may_not_start_changes_nothing() {
+    let mut s = setup(Arc::new(Offline::default()));
+    s.may_start = Box::new(|_, no_service| {
+        assert!(no_service);
+        Err("another service runs this node".into())
+    });
+    let (_d, home) = scratch();
+    home.write_atomic(LEFT_MARKER, b"", 0o600).unwrap();
+    // nothing listens there: a sign-in would fail with another text
+    let args = [
+        "--login-url",
+        "http://127.0.0.1:1",
+        "--name",
+        "node-t",
+        "--yes",
+        "--no-service",
+    ];
+    let r = login(&s, &home, &args, "").await;
+    assert_eq!(
+        (r.code, r.out.as_str(), r.err.as_str()),
+        (1, "", "pen: another service runs this node\n")
+    );
+    assert!(home.has(LEFT_MARKER).unwrap());
+    for name in ["identity.json", "config.json", "mesh.json"] {
+        assert!(!home.path(name).exists(), "{name} was written");
+    }
+}
+
+/// The start is asked for again after the sign-in: one that stopped being allowed meanwhile ends the login before the join
+/// asks a member for anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_refused_after_the_sign_in_dials_no_member() {
+    let svc = login_service();
+    register_other(&svc, 5, "mesh-on").await;
+    let dialer = Arc::new(Offline::default());
+    let mut s = setup(Arc::clone(&dialer) as Arc<dyn AccountDialer>);
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    s.may_start = Box::new(move |_, _| match asked.fetch_add(1, Ordering::SeqCst) {
+        0 => Ok(()),
+        _ => Err("another service runs this node".into()),
+    });
+    let (_d, home) = scratch();
+    let args = ["--login-url", &svc.url, "--name", "node-t", "--yes"];
+    let r = login(&s, &home, &args, "").await;
+    assert_eq!(
+        (r.code, r.err.as_str()),
+        (1, "pen: another service runs this node\n"),
+        "{}",
+        r.out
+    );
+    assert_eq!(dialer.dials.load(Ordering::SeqCst), 0);
+    assert!(!home.path("mesh.json").exists());
 }

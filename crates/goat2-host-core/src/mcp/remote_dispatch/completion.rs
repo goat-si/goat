@@ -6,7 +6,7 @@ use super::*;
 use crate::core::actor::board_wake;
 use goat2_host_ports::thread_rules::ChildResult;
 
-pub(super) fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
+pub fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
     let thread_id = binding.thread_id.clone();
     let wakes_on_completion =
         completion_delivered(binding.notify_on_completion, binding.report_delivery);
@@ -928,7 +928,7 @@ pub(super) async fn deliver_local_wake(
     }
 }
 
-pub(super) fn active_project_roots(host: &Host) -> Vec<String> {
+pub fn active_project_roots(host: &Host) -> Vec<String> {
     host.watch_projects()
         .map(|rx| {
             goat2_host_ports::mcp::remote_dispatch::collect_active_project_roots(&rx.borrow())
@@ -1011,7 +1011,7 @@ pub fn remote_send_ceiling(host: &Host, caller: &Caller) -> Result<RuntimeMode, 
         })
 }
 
-pub(super) fn status_json(host: &Host, card: ThreadCard) -> Value {
+pub fn status_json(host: &Host, card: ThreadCard) -> Value {
     let card = host.inner.with_fence(card);
     let rt = host.runtime_of(&card.id);
     let phase = match card.status {

@@ -86,8 +86,40 @@ pub(super) fn take_compact(
     }
 }
 
+/// Where a start prompt stands when its acknowledgement is due.
+enum StartAck {
+    /// Answered, or its turn is over.
+    Settled,
+    /// The engine waits for a person first.
+    Asking,
+    Missing,
+}
+impl Shared {
+    fn start_ack(&self, id: &str) -> StartAck {
+        if !matches!(
+            self.pending_prompts.get(id),
+            Some(PendingPrompt::Start(_) | PendingPrompt::CompactStart)
+        ) {
+            return StartAck::Settled;
+        }
+        // A question the agent does not wait for holds nothing back.
+        let asking = self
+            .requests
+            .values()
+            .any(|request| !(request.runless && matches!(request.form, Some(Form::Questions(_)))));
+        if asking {
+            StartAck::Asking
+        } else {
+            StartAck::Missing
+        }
+    }
+}
+
+/// Ends an engine that never answers a start prompt. One that runs a turn it started by itself can
+/// answer late, so it is asked first and gets another round while it says that it is at work.
 pub(super) fn watch_start_ack(
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
+    client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
     id: String,
 ) {
@@ -96,19 +128,24 @@ pub(super) fn watch_start_ack(
         let mut deadline = deadline;
         loop {
             tokio::time::sleep_until(deadline).await;
-            let mut state = shared.lock().await;
-            if !matches!(
-                state.pending_prompts.get(&id),
-                Some(PendingPrompt::Start(_) | PendingPrompt::CompactStart)
-            ) {
-                return;
+            deadline = tokio::time::Instant::now() + TIMEOUT;
+            let ack = shared.lock().await.start_ack(&id);
+            match ack {
+                StartAck::Settled => return,
+                StartAck::Asking => continue,
+                StartAck::Missing => {}
             }
-            // A question the agent does not wait for holds nothing back.
-            if state.requests.values().any(|request| {
-                !(request.runless && matches!(request.form, Some(Form::Questions(_))))
-            }) {
+            let reply = read_within(&shared, &client, ACK_READ).await;
+            if reply.is_some_and(|reply| reply.busy) {
                 deadline = tokio::time::Instant::now() + TIMEOUT;
                 continue;
+            }
+            let mut state = shared.lock().await;
+            // The answer, or a question, can have come while the engine was asked.
+            match state.start_ack(&id) {
+                StartAck::Settled => return,
+                StartAck::Asking => continue,
+                StartAck::Missing => {}
             }
             let process =
                 state.exit_saying("did not acknowledge the prompt; delivery is unknown", &tx);
@@ -188,7 +225,7 @@ pub(super) async fn prompt_payload(
 }
 
 pub(super) fn retry_probe(
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
     marker: String,
@@ -230,7 +267,7 @@ pub(super) fn retry_probe(
 }
 
 pub(super) fn watch_probe(
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
     id: String,
@@ -258,7 +295,7 @@ pub(super) fn watch_probe(
 
 pub(super) async fn start_probe(
     state: &mut Shared,
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
 ) {

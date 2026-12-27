@@ -2537,6 +2537,7 @@ async fn an_end_of_turn_settle_waits_for_an_engine_continuation_and_not_after_it
             EngineEvent::ContinuationRequested {
                 key: format!("{key}-c"),
                 text: "background work finished".into(),
+                trigger: None,
             },
         );
         eventually("continuation queued", || {

@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  MAX_DIRECT_ROUTES,
-  MAX_MANUAL_DIRECT_ROUTES,
-  classifyDirectCandidate,
-  isTailnetCandidate,
-  mergeDirectRoutes,
-  parseManualDirectRoute,
-} from "./directRoutes.ts";
+import { classifyDirectCandidate, isTailnetCandidate, parseManualDirectRoute } from "./directRoutes.ts";
 
 describe("classifyDirectCandidate", () => {
   it("names Tailscale's CGNAT range, its ULA prefix and MagicDNS names tailnet", () => {
@@ -88,16 +81,5 @@ describe("parseManualDirectRoute", () => {
     expect(reason("256.1.1.1")).toBe("format");
     expect(reason("01.2.3.4")).toBe("format");
     expect(reason("fd7a::1::2")).toBe("format");
-  });
-});
-
-describe("mergeDirectRoutes", () => {
-  it("puts the routes added on this phone first, drops repeats and caps the list", () => {
-    expect(mergeDirectRoutes(["100.64.0.2:47021"], ["100.64.0.2:47021", "192.168.1.2:47021"])).toEqual([
-      "100.64.0.2:47021",
-      "192.168.1.2:47021",
-    ]);
-    const many = Array.from({ length: 12 }, (_, i) => `10.0.0.${i + 1}:47021`);
-    expect(mergeDirectRoutes(many.slice(0, MAX_MANUAL_DIRECT_ROUTES), many.slice(4))).toHaveLength(MAX_DIRECT_ROUTES);
   });
 });

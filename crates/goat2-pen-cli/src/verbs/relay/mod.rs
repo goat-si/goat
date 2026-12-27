@@ -1,6 +1,5 @@
 //! `relay add|rm <url>`, `relay ls` and `relay download [url]`: change or list this node's relays. `relay serve`
-//! (`serve.rs`, lane P3-D) and `relay check` (`check.rs`, lane P3-E) have their own files here since P3-0; each
-//! answers unsupported until its lane lands.
+//! (`serve.rs`, lane P3-D) and `relay check` (`check.rs`) have their own files, and share Go's flag package (`goflag.rs`).
 //!
 //! Each verb writes to the given streams and opens the home only after its arguments passed, as Go's, so the tests
 //! drive them on scratch homes. A running daemon is reached over a checked connection: a Go daemon is refused
@@ -22,6 +21,7 @@ use super::common::{open_state, tag};
 mod check;
 mod download;
 mod edit;
+mod goflag;
 mod ls;
 mod serve;
 #[cfg(all(test, unix))]

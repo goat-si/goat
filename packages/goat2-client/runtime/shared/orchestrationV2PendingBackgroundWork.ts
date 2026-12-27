@@ -55,6 +55,7 @@ function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind
       return false;
     case "subagent":
     case "background_task":
+    case "workflow":
       return true;
   }
 }

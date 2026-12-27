@@ -287,6 +287,7 @@ pub(crate) fn error_probe(
             uses_gemini_api: None,
             uses_stored_gemini_key: None,
         },
+        provider_sources: None,
         models: Vec::new(),
         slash_commands: None,
         skills: None,
@@ -389,6 +390,9 @@ impl OpencodeFactory {
             skills: spec.skills.clone(),
             instance_id: instance_of(spec).as_str().to_owned(),
             external: instance.and_then(external),
+            additional_workspace_roots: (spec.engine.additional_workspace_roots.iter().flatten())
+                .map(PathBuf::from)
+                .collect(),
         }
     }
 

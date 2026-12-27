@@ -3,33 +3,28 @@ import {
   type KeybindingShortcut,
   type KeybindingWhenNode,
   type ResolvedKeybindingRule,
-  MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   type ResolvedKeybindingsConfig,
   THREAD_JUMP_KEYBINDING_COMMANDS,
-  type ModelPickerJumpKeybindingCommand,
   type ThreadJumpKeybindingCommand,
 } from "@goat2/contracts";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
   isMacPlatform,
   matchesKeybindingShortcut,
-  matchesKeybindingShortcutModifiers,
   normalizeEventKey,
-  resolveEventKeys,
   type ShortcutEventLike as SharedShortcutEventLike,
   type ShortcutModifierStateLike,
   type ShortcutKeyboardLayoutMap,
   shortcutKeyFromEvent as sharedShortcutKeyFromEvent,
-} from "@goat2/shared/keybindings";
+} from "@goat2/client/runtime/shared/keybindings";
 import { isElectron } from "./electronEnv";
 import { isFileTreeFocused, isFileViewFocused } from "./lib/fileViewFocus";
 import { isBotChatFocused } from "./lib/botChatFocus";
-import { isNotesPageOpen } from "./notes/notesPageVisibility";
 import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
 import { getKeyboardLayoutMap } from "./keyboardLayout";
 
-export type { ShortcutModifierStateLike } from "@goat2/shared/keybindings";
+export type { ShortcutModifierStateLike } from "@goat2/client/runtime/shared/keybindings";
 export function shortcutKeyFromEvent(
   event: Pick<ShortcutEventLike, "key" | "code" | "shiftKey" | "altKey">,
   platform: string,
@@ -83,7 +78,6 @@ function resolveContext(options: ShortcutMatchOptions | undefined): ShortcutMatc
     isWeb: !isElectron,
     isDesktop: isElectron,
     editableFocus: false,
-    notesPageOpen: isNotesPageOpen(),
     // Every listener resolves this the same way, so a copy-path rule rebound onto
     // another command's keys wins in the file view instead of in the first listener.
     fileViewFocus: isFileViewFocused(),
@@ -368,10 +362,6 @@ export function shortcutLabelForCommand(
   return shortcut ? formatShortcutLabel(shortcut, platform) : null;
 }
 
-export function threadJumpCommandForIndex(index: number): ThreadJumpKeybindingCommand | null {
-  return THREAD_JUMP_KEYBINDING_COMMANDS[index] ?? null;
-}
-
 export function threadJumpIndexFromCommand(command: string): number | null {
   const index = THREAD_JUMP_KEYBINDING_COMMANDS.indexOf(command as ThreadJumpKeybindingCommand);
   return index === -1 ? null : index;
@@ -395,42 +385,6 @@ export function isThreadNavigationShortcut(
     threadTraversalDirectionFromCommand(command) !== null ||
     threadJumpIndexFromCommand(command ?? "") !== null
   );
-}
-
-export function shouldShowThreadJumpHintsForModifiers(
-  modifiers: ShortcutModifierStateLike,
-  keybindings: ResolvedKeybindingsConfig,
-  options?: ShortcutMatchOptions,
-): boolean {
-  // Holding a modifier is routine in a shell (Ctrl+C, Ctrl+R), so don't flash hints over it.
-  if (resolveContext(options).terminalFocus) {
-    return false;
-  }
-
-  const platform = resolvePlatform(options);
-
-  for (const command of THREAD_JUMP_KEYBINDING_COMMANDS) {
-    const shortcut = findEffectiveShortcutForCommand(keybindings, command, options);
-    if (!shortcut) continue;
-    if (matchesKeybindingShortcutModifiers(modifiers, shortcut, platform)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-export function modelPickerJumpCommandForIndex(
-  index: number,
-): ModelPickerJumpKeybindingCommand | null {
-  return MODEL_PICKER_JUMP_KEYBINDING_COMMANDS[index] ?? null;
-}
-
-export function modelPickerJumpIndexFromCommand(command: string): number | null {
-  const index = MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.indexOf(
-    command as ModelPickerJumpKeybindingCommand,
-  );
-  return index === -1 ? null : index;
 }
 
 export function isTerminalToggleShortcut(
@@ -481,16 +435,6 @@ export function isDiffToggleShortcut(
   return matchesCommandShortcut(event, keybindings, "diff.toggle", options);
 }
 
-export function isSidebarToggleShortcut(
-  event: ShortcutEventLike,
-  keybindings: ResolvedKeybindingsConfig,
-  options?: ShortcutMatchOptions,
-): boolean {
-  // A focused terminal owns Ctrl chords, such as tmux's Ctrl+B prefix; Cmd never reaches it.
-  if (event.ctrlKey && options?.context?.terminalFocus) return false;
-  return matchesCommandShortcut(event, keybindings, "sidebar.toggle", options);
-}
-
 export function isOpenFavoriteEditorShortcut(
   event: ShortcutEventLike,
   keybindings: ResolvedKeybindingsConfig,
@@ -500,36 +444,6 @@ export function isOpenFavoriteEditorShortcut(
     event.repeat !== true &&
     matchesCommandShortcut(event, keybindings, "editor.openFavorite", options)
   );
-}
-
-/**
- * Whether the keypress should bold text in the rich-text composer: Mod+B
- * without extra modifiers, with text selected. Tiptap binds the same chord, so
- * app shortcuts captured ahead of the editor yield only in that case. With no
- * selection an app binding on the chord wins (the sidebar toggle by default).
- */
-export function isRichTextBoldShortcut(
-  event: ShortcutEventLike,
-  selection: Pick<Selection, "isCollapsed"> | null,
-): boolean {
-  if (event.type !== undefined && event.type !== "keydown") {
-    return false;
-  }
-  return (
-    selection !== null &&
-    !selection.isCollapsed &&
-    resolveEventKeys(event).has("b") &&
-    (event.metaKey || event.ctrlKey) &&
-    !event.altKey &&
-    !event.shiftKey
-  );
-}
-
-/** Mod+B, Mod+I and Mod+E, the mark chords the rich-text composer binds. */
-export function isRichTextFormattingShortcut(event: ShortcutEventLike): boolean {
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false;
-  const keys = resolveEventKeys(event);
-  return keys.has("b") || keys.has("i") || keys.has("e");
 }
 
 export function isTerminalClearShortcut(

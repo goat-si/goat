@@ -342,7 +342,7 @@ internal fun GoatBotTranscript(
                                         else anchor.openKeepingTop(grownPx) { longReplies.setOpen(row.entry.id, true) }
                                     }
                                 }
-                                Column(modifier = Modifier.fillMaxWidth().padding(top = row.position.gapAbove).quoteHighlight(row.entry.id)) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(top = row.gapAbove).quoteHighlight(row.entry.id)) {
                                     if (stepsMark != null) {
                                         GoatBotStepsAbove(
                                             mark = stepsMark,
@@ -351,7 +351,7 @@ internal fun GoatBotTranscript(
                                         )
                                     }
                                     GoatBotEntryBody(
-                                        entry = row.entry, position = row.position, showReceipt = row.showReceipt, hasFooter = row.hasFooter,
+                                        entry = row.entry, position = row.position, showReceipt = row.showReceipt, hasFooter = row.hasFooter, footerReply = row.footerReply,
                                         botName = botName, canAnswer = transcript.canAnswer, state = bodyState,
                                         loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
                                         onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform, onAnswerForm = wrappedAnswerForm,

@@ -119,8 +119,6 @@ export interface AgentScreenLayout {
   readonly large: (AgentCardsPlacement & { readonly width: number }) | null;
 }
 
-const OBSTACLES = ["[data-thread-details-card]", "[data-preview-mini-player]"] as const;
-
 /** Lays out cards and the large view for a pane, a viewport, and what already floats there. */
 export function layoutAgentScreen(input: {
   readonly pane: Box;

@@ -8,6 +8,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.bots.work.BotChatApprovalCodec
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.PendingApproval
+import si.goat.mobile.features.threads.codeCellApproval
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 
 /** What became of a "yes" or "no" typed over an open approval. */
@@ -34,7 +35,7 @@ internal object ThreadTypedApproval {
         val actions = coreClient as? ThreadExtendedActionsClient ?: return TypedApprovalAnswer.NeedsTap
         val environment = HostScopedThreadId.parse(threadKey).environmentId.ifBlank { null }
         val isRelayed = ThreadRequestWireParser.resolveFleetTransportAndMachine(coreClient, environment).second != null
-        if (isRelayed || shown.computerUseApp != null) return TypedApprovalAnswer.NeedsTap
+        if (isRelayed || shown.computerUseApp != null || shown.isTextCut) return TypedApprovalAnswer.NeedsTap
         val read = callThreadHost(coreClient, threadKey, "read_page", JSONObject().put("before", NEWEST).put("limit", PAGE_LINES))
         val page = when (read) {
             is CoreValueResult.Failure -> return TypedApprovalAnswer.Refused(read.message)
@@ -57,6 +58,7 @@ internal object ThreadTypedApproval {
 
     /** The card draws the request's own text or, for an engine's request, the one of its item. */
     private fun isWhatIsShown(shown: PendingApproval, opened: JSONObject, page: String): Boolean {
+        if (opened.codeCellApproval() != shown.codeCell) return false
         val item = opened.optJSONObject("item")
         val parsed = LiveGoatCoreClientProjections.parseThreadPage(page).items.firstOrNull { it.approval?.approvalId == shown.requestId }?.approval
         val texts = listOf(opened.optString("context"), opened.optString("summary"), item?.optString("prompt"), item?.optString("detail"), parsed?.request?.detail, parsed?.command)

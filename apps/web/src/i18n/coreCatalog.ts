@@ -116,6 +116,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/codexImport.json",
     // groups/projectMove.ts
     "!./translations/en/projectMove.json",
+    // groups/projectServers.ts
+    "!./translations/en/projectServers.json",
     // groups/externalJobs.ts
     "!./translations/en/externalJobs.json",
     // groups/prWatch.ts
@@ -142,6 +144,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/providerSetup.json",
     // groups/usageView.ts
     "!./translations/en/usageView.json",
+    // groups/workflow.ts
+    "!./translations/en/workflow.json",
     // groups/workLabels.ts
     "!./translations/en/workLabels.json",
     // groups/goatSteps.ts

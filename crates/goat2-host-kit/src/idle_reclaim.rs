@@ -75,6 +75,24 @@ pub fn idle_verdict(engine: IdleEngine, idle_for: Duration, ttl: IdleTtl) -> Idl
     }
 }
 
+/// The thread line for work that ends with session before it could wake the thread
+/// ([goat2_engine_api::EngineSession::take_dropped_work_notice]); None when nothing is lost.
+pub fn dropped_work_line(
+    session: &dyn goat2_engine_api::EngineSession,
+) -> Option<goat2_contracts::LogEvent> {
+    let text = session.take_dropped_work_notice()?;
+    Some(goat2_contracts::LogEvent::UserNotified(
+        goat2_contracts::UserNotified {
+            work: None,
+            run_id: None,
+            kind: goat2_contracts::NotifyKind::Notice,
+            text,
+            source: Some(goat2_contracts::NotificationSource::Fixed),
+            stall: None,
+        },
+    ))
+}
+
 /// K = 1 warm slot: of the threads someone watches (with their last use), the one used last.
 pub fn warm_slot<'a, K: 'a>(watched: impl IntoIterator<Item = (&'a K, u64)>) -> Option<&'a K> {
     watched

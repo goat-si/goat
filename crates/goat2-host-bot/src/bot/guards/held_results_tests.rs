@@ -53,6 +53,7 @@ fn accepted(key: &str, input: &str) -> LogEvent {
         starts_run: true,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     })
 }
 
@@ -75,6 +76,20 @@ fn a_restart_settles_only_what_the_log_says_was_told() {
     ));
     assert_eq!(book.held.len(), 1);
     assert_eq!(book.held[0].input_id, InputId::new("unread"));
+}
+
+/// A stored silent marker is no answer: what its run read stays held.
+#[test]
+fn a_silent_line_in_the_log_settles_nothing_after_a_restart() {
+    let thread = ThreadId::new("bot");
+    let mut book = HeldResults::default();
+    book.hold(result("a", Some(("run-1", 1))));
+    let mut silent = said("run-1", NotifyKind::Result);
+    if let LogEvent::UserNotified(n) = &mut silent {
+        n.text = "`NO_REPLY`".into();
+    }
+    assert!(!reconcile(&mut book, &thread, &[line(2, silent)]));
+    assert_eq!(book.held.len(), 1);
 }
 
 #[test]

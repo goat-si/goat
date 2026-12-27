@@ -192,6 +192,20 @@ pub fn unavailable() -> CommandError {
     )
 }
 
+fn copy_pending() -> CommandError {
+    command_error(
+        Reason::BrainFenced,
+        "The Hub is still waiting for a standby copy of its bots. Try again when a standby computer is online.",
+    )
+}
+
+fn busy() -> CommandError {
+    command_error(
+        Reason::BrainFenced,
+        "The Hub is still busy with other bot work or a standby copy. Try again in a moment.",
+    )
+}
+
 /// Wait briefly for a transient in-flight Hub copy or seal a pending dirty revision before
 /// opening a roster edit (#6828). Fails fast on non-Hub hosts, non-leaders, solo/unprotected
 /// dirty revisions, or non-transient errors.
@@ -208,6 +222,7 @@ where
 {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
+        let mut held = "Hub roster in use".to_owned();
         let Some(view) = read_view().map_err(|e| *e)? else {
             return Ok((None, None));
         };
@@ -225,17 +240,31 @@ where
             match tokio::time::timeout_at(deadline, flush()).await {
                 Ok(Ok(())) => {
                     let after = read_view().map_err(|e| *e)?.ok_or_else(unavailable)?;
+                    if after.hub.dirty.is_some() {
+                        tracing::warn!("Hub roster edit refused, no machine can take its copy");
+                        return Err(copy_pending());
+                    }
                     after.clean()?;
                     return Ok((Some(guard), Some(after)));
                 }
-                Ok(Err(e)) if e == "Hub copy in progress" || e == "Hub writes still active" => {}
-                _ => return Err(unavailable()),
+                Ok(Err(e)) if e == "Hub copy in progress" || e == "Hub writes still active" => {
+                    held = e;
+                }
+                Ok(Err(reason)) => {
+                    tracing::warn!(%reason, "Hub roster edit refused, its pending copy failed");
+                    return Err(copy_pending());
+                }
+                Err(_) => {
+                    tracing::warn!("Hub roster edit refused, its pending copy took too long");
+                    return Err(copy_pending());
+                }
             }
         } else if !retryable {
             return Err(unavailable());
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(unavailable());
+            tracing::warn!(reason = %held, "Hub roster edit refused, it waited too long");
+            return Err(busy());
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }

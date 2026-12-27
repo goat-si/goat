@@ -297,7 +297,7 @@ class Worker:
         self.verify_head()
         env = scrubbed_env()
         # A non-interactive ssh login shell often lacks what the desks' GOAT shells have on PATH (cargo on macmini,
-        # Homebrew's go on macbookpro2: goat2-host's seam_contracts needs go). Append the usual tool folders.
+        # Homebrew's go on macbookpro2: the goat2-pen-* harnesses run Go goat2-pen). Append the usual tool folders.
         path = env.get("PATH", "").split(os.pathsep)
         for d in (os.path.join(home, ".cargo", "bin"), "/opt/homebrew/bin", "/usr/local/bin", os.path.join(home, "go", "bin")):
             if os.path.isdir(d) and d not in path:

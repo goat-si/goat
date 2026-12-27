@@ -5,7 +5,8 @@
 // removed then.
 import { useRightPanelStore } from "../rightPanelStore";
 import { extractRuntimeTabId } from "../host/agentCursor.ts";
-import type { BrowserOwnerEvent, HostClient } from "../host/client.ts";
+import type { BrowserOwnerEvent } from "@goat2/client";
+import type { HostClient } from "../host/client.ts";
 import { dropUnlistedHostTabs } from "./hostBrowserTabClose.ts";
 
 type Panels = ReturnType<typeof useRightPanelStore.getState>["byThreadKey"];

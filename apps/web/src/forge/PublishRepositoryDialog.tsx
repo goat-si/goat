@@ -1,7 +1,7 @@
 // Adapted from GOAT 1 PublishRepositoryDialog.tsx @ 916b5ccc1b2.
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronRightIcon } from "../components/solar";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import type { ForgeProviderStatus, MachineRef, PendingRepositoryPublish, PublishRepositoryResult } from "@goat2/contracts-rs";
 import type { ForgePort } from "./forgePort.ts";
 import { Button } from "../components/ui/button";

@@ -10,13 +10,11 @@ import {
   GOAT_LIGHT_THEME_COLORS as SHARED_LIGHT_COLORS,
   THEME_COLOR_ROLES,
   getThemeColorsForAppearance,
-} from "@goat2/client/theme-palettes";
-import { DEFAULT_SANS_FONT_STACK } from "../appearanceFonts.ts";
-import {
   BUILT_IN_THEMES as WEB_BUILT_IN_THEMES,
   GOAT_DARK_THEME_COLORS as WEB_DARK_COLORS,
   GOAT_LIGHT_THEME_COLORS as WEB_LIGHT_COLORS,
-} from "../lib/themePaletteColors.ts";
+} from "@goat2/client/theme-palettes";
+import { DEFAULT_SANS_FONT_STACK } from "../appearanceFonts.ts";
 import {
   isRecessedPrecisionWebSource,
   measureRecessedPrecisionRatchet,

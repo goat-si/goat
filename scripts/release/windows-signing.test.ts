@@ -269,16 +269,15 @@ describe("windows-signing CLI", () => {
       const out = join(work, "unsigned");
       await mkdir(binDir, { recursive: true });
       const names = firstPartyWindowsBinaries();
-      assert.deepEqual(names, ["goat2-host.exe", "goat2.exe", "goat2-acp-mcp-bridge.exe", "goat2-screen-cell.exe", "goat2-pen.exe", "goat2-pen-rust.exe"]);
+      assert.deepEqual(names, ["goat2-host.exe", "goat2.exe", "goat2-acp-mcp-bridge.exe", "goat2-screen-cell.exe", "aside-acp.exe", "goat2-pen.exe", "goat2-pen-rust.exe"]);
       for (const name of [...names, "hc.exe", "goat2-host.pdb"]) await writeFile(join(binDir, name), name);
       await mkdir(out, { recursive: true });
       await writeFile(join(out, "stale.exe"), "left from an earlier attempt");
       const io = { env: {}, write: () => undefined, runner: authenticodeRunner({}) };
       assert.equal(await runCli(["stage", "--bin-dir", binDir, "--out", out], io), 0);
       assert.deepEqual((await readdir(out)).sort(), [...names].sort());
-      await rm(join(binDir, "goat2-pen.exe"));
-      await assert.rejects(() => runCli(["stage", "--bin-dir", binDir, "--out", out], io), /missing first-party binary .*goat2-pen\.exe/u);
-      await writeFile(join(binDir, "goat2-pen.exe"), "goat2-pen.exe");
+      // goat2-pen.exe is a copy of goat2-pen-rust.exe, whatever lies in the folder under that name.
+      assert.equal(await readFile(join(out, "goat2-pen.exe"), "utf8"), await readFile(join(out, "goat2-pen-rust.exe"), "utf8"));
       await rm(join(binDir, "goat2-pen-rust.exe"));
       await assert.rejects(() => runCli(["stage", "--bin-dir", binDir, "--out", out], io), /missing first-party binary .*goat2-pen-rust\.exe/u);
     } finally {

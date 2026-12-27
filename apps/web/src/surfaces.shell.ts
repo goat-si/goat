@@ -27,6 +27,11 @@ import { DeferredLinkPullRequestDialog } from "./forge/deferredLinkPullRequestDi
 import { ModelPicker as DeferredModelPicker } from "./providers/deferredModelPicker.ts";
 import { ThreadRateLimitRecovery as DeferredRateLimitBar } from "./providers/deferredRateLimitRecovery.ts";
 import { SecretRequestCard } from "./secrets/deferredSecretRequestCard.tsx";
+import { ProactiveBriefingCard } from "./bot-home/deferredProactiveBriefingCard.tsx";
+import { DeferredComposerSecretTray } from "./composer/deferredComposerSecretTray.ts";
+import { DeferredAccountJoinDock } from "./onboarding/deferredAccountJoinDock.tsx";
+import { DeferredCodeJoinDock } from "./onboarding/deferredCodeJoinDock.tsx";
+import { imageCompression } from "./deferredImageCompression.ts";
 import { DeferredPreviewSessionStack } from "./preview-sessions/deferredPreviewSessionStack.ts";
 import { composerDraftKeyForThread, setComposerDraftText } from "./composer/composerDraftStore.ts";
 import { toastManager } from "./components/ui/toast";
@@ -151,6 +156,7 @@ const ShortcutsDialog = deferredDialog<KeyboardShortcutsDialogProps>(
 // P15-10: and the feature slot host. P14-5: and the project script editor a thread's details card mounts closed.
 // Entry headroom (devlog 2026-12-19-bot-sprint-web-entry-bundle-headroom): and the model chip's picker panel,
 // the bar of a thread at its limit, the card of a secret request, and the panel of the sidebar's organize popover.
+// Entry headroom (devlog 2026-12-27-mem-sweep-w3-web-desktop): and what only the host, a paste or an attachment brings up.
 // Workspace mounts the rail menu only while open. Preload after the first
 // frame, with the same retry and dismiss behavior as other shell dialogs.
 const MorePopover = deferredDialog<RailMorePopoverProps>(
@@ -158,7 +164,7 @@ const MorePopover = deferredDialog<RailMorePopoverProps>(
   () => true,
   props => props.onClose(),
 );
-const DEFERRED_SURFACES = [MorePopover, HostPressureAgents, ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost, DeferredProjectScriptEditorDialog, DeferredLinkPullRequestDialog, DeferredModelPicker, DeferredPreviewSessionStack, DeferredRateLimitBar, SecretRequestCard, SidebarOrganizePanel];
+const DEFERRED_SURFACES = [MorePopover, HostPressureAgents, ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost, DeferredProjectScriptEditorDialog, DeferredLinkPullRequestDialog, DeferredModelPicker, DeferredPreviewSessionStack, DeferredRateLimitBar, SecretRequestCard, SidebarOrganizePanel, ProactiveBriefingCard, DeferredComposerSecretTray, DeferredAccountJoinDock, DeferredCodeJoinDock, imageCompression];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
 export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };

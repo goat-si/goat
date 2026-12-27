@@ -326,6 +326,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 secret_providers: bool,
+                /// This host keeps local servers for projects and takes the `project_server_*` commands.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                project_servers: bool,
                 /// This host also routes machine-targeted `subscribe_storage_cleanup` and
                 /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
                 /// Clients send those frames with `machine` only when this is true: an older host drops
@@ -600,11 +604,6 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 lan_connections: Option<crate::LanConnectionsStatus>,
-                /// The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a
-                /// local UI only. Omitted by a host before this field and to phones.
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                pen_impl: Option<crate::PenImplStatus>,
                 /// True when this host runs the real computer-use engine.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]

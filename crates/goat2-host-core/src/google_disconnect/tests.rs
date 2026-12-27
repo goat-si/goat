@@ -287,6 +287,7 @@ fn message(text: &str, agent: Option<&str>) -> NewInput {
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     }
 }
 

@@ -426,8 +426,8 @@
           "description": "Model selection policy for Agentic Memory Dreaming (default `Auto`)."
         },
         "memoryDreamRequireL1Approval": {
-          "default": true,
-          "description": "Whether memory dreaming proposals affecting L1 require user approval (default true).",
+          "default": false,
+          "description": "Whether memory dreaming proposals affecting L1 require user approval (default false;\ndreaming auto-applies L1 changes unless the person explicitly opts in to manual review).",
           "type": "boolean"
         },
         "memoryEnabled": {
@@ -485,10 +485,6 @@
           "description": "Per driver, the accounts a person paused: never chosen for a session that names no account.",
           "type": "object"
         },
-        "penImpl": {
-          "$ref": "#/$defs/PenImplChoice",
-          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not\nwritten) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
-        },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "default": {
@@ -520,6 +516,34 @@
             }
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
+        },
+        "projectServerIdleMinutes": {
+          "description": "Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxGlobal": {
+          "description": "How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxPerProject": {
+          "description": "How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMemoryCapMiB": {
+          "description": "Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6144,
+          "minimum": 256,
+          "type": "integer"
         },
         "promptSuggestions": {
           "default": true,
@@ -923,14 +947,6 @@
         "model"
       ],
       "type": "object"
-    },
-    "PenImplChoice": {
-      "description": "Which Pen 2 implementation a host runs: Rust `goat2-pen-rust` (the default) or, opted out, Go `goat2-pen` (kept only\nuntil Phase 4c removes it).",
-      "enum": [
-        "go",
-        "rust"
-      ],
-      "type": "string"
     },
     "PhoneDelivery": {
       "description": "When this computer's alerts go to the person's phone ([HostNotificationSettings::phone_delivery]).",

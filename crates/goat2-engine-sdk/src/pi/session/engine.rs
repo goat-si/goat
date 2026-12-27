@@ -139,6 +139,7 @@ impl EngineSession for PiSession {
             state.idle_probe = None;
             state.settled = None;
             state.saw_activity = false;
+            state.agent_running = false;
             state.command_candidate = command_candidate;
             state.start_user_pending = compact.is_none() && !command_candidate;
             state.compacting = false;
@@ -172,9 +173,11 @@ impl EngineSession for PiSession {
                 for record in records {
                     if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                         state.settled = Some(record);
+                        state.agent_running = false;
                     } else {
                         if record.get("type").and_then(Value::as_str) == Some("agent_start") {
                             state.saw_activity = true;
+                            state.agent_running = true;
                         }
                         for event in state.translator.translate(&record, &turn) {
                             let _ = self.events.send(event);
@@ -184,7 +187,12 @@ impl EngineSession for PiSession {
             }
         }
         drop(state);
-        watch_start_ack(self.shared.clone(), self.events.clone(), id);
+        watch_start_ack(
+            self.shared.clone(),
+            self.client.clone(),
+            self.events.clone(),
+            id,
+        );
         if compact.is_none() {
             *preamble = None;
         }
@@ -217,6 +225,7 @@ impl EngineSession for PiSession {
         state.turn = Some(turn.clone());
         state.last_turn = Some(turn.clone());
         state.saw_activity = true;
+        state.agent_running = true;
         state.settled = None;
         state.idle_probe = None;
         state.command_candidate = false;
@@ -227,6 +236,7 @@ impl EngineSession for PiSession {
         for record in records {
             if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                 state.settled = Some(record);
+                state.agent_running = false;
             } else {
                 for event in state.translator.translate(&record, &turn) {
                     let _ = self.events.send(event);
@@ -380,7 +390,7 @@ impl EngineSession for PiSession {
             state.abort_generation
         };
         struct AbortPendingGuard {
-            shared: Arc<Mutex<Shared>>,
+            shared: Arc<StateLock>,
             client: Arc<Client>,
             events: mpsc::UnboundedSender<EngineEvent>,
             turn_id: String,
@@ -591,26 +601,49 @@ impl EngineSession for PiSession {
         true
     }
     async fn shutdown(&self) {
-        let mut state = self.shared.lock().await;
-        // After Exited nothing more is emitted (its steers were settled before it).
-        if !state.exited {
-            if let Some((key, _)) = state.wake.take() {
-                let _ = self.events.send(EngineEvent::ContinuationWithdrawn { key });
+        self.stop().await;
+    }
+    async fn force_shutdown(&self, reason: &str) {
+        self.force_stop(reason).await;
+    }
+    /// True from the start of a stop, and before the Exited event of an engine that ended itself.
+    fn is_exited(&self) -> bool {
+        self.flags.exited.load(Ordering::SeqCst)
+    }
+    fn has_pending_background_work(&self) -> bool {
+        self.flags.holds_work()
+    }
+    async fn background_work_now(&self) -> bool {
+        self.needed_now().await
+    }
+    fn take_dropped_work_notice(&self) -> Option<String> {
+        self.dropped_work()
+    }
+    fn running_program(&self) -> Option<goat2_engine_api::RunningProgram> {
+        let path = self.program.path();
+        Some(goat2_engine_api::RunningProgram {
+            path: self.redaction.scrub_text(&path.to_string_lossy()),
+            version: self.program.version(),
+        })
+    }
+    /// A replaced program waits while this process still has work: a restart for it would end that.
+    fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+        match self.program.status() {
+            goat2_engine_api::ProgramStatus::Stale if self.flags.needs_process() => {
+                goat2_engine_api::ProgramStatus::Unknown
             }
-            // Settle accepted steers first: nothing will run them after shutdown.
-            state.cancel_unread(&self.events);
+            status => status,
         }
-        state.idle_probe = None;
-        state.pending_prompts.clear();
-        state.requests.clear();
-        state.custom.clear();
-        drop(state);
-        self.client.conn.close_input().await;
-        self.process.lock().await.shutdown().await;
+    }
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        Ok(self.shared.lock().await.translator.subagent_detail(item_id))
     }
 }
 pub(super) async fn finish_uncertain_steer(
-    shared: &Arc<Mutex<Shared>>,
+    shared: &Arc<StateLock>,
     client: &Arc<Client>,
     tx: &mpsc::UnboundedSender<EngineEvent>,
     id: &str,
@@ -629,7 +662,7 @@ pub(super) async fn finish_uncertain_steer(
     }
 }
 pub(super) async fn wait_steer(
-    shared: &Arc<Mutex<Shared>>,
+    shared: &Arc<StateLock>,
     client: &Arc<Client>,
     tx: &mpsc::UnboundedSender<EngineEvent>,
     id: &str,

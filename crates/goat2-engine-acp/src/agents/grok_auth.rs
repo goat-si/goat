@@ -253,12 +253,6 @@ pub fn resolve_for_spec(
     resolve_key(set, inherited_key(), stored)
 }
 
-/// Whether the session's merged launch environment carries a non-blank `XAI_API_KEY`: the
-/// session's launch variable when it sets one (even blank), otherwise the host's.
-pub fn launch_environment_has_key(spec: &SessionSpec) -> bool {
-    resolve_for_spec(spec, None).0
-}
-
 /// v1 `applyStoredGrokApiKey`: the variable to add for this launch, if any.
 pub fn stored_key_variable(spec: &SessionSpec, stored: Option<&StoredApiKey>) -> Option<String> {
     resolve_for_spec(spec, stored).1

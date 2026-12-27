@@ -10,11 +10,11 @@ publish = false
 [lints]
 workspace = true
 
-# Layer 0: a pure transport crate (docs/structure/41_host_crates.md, scripts/check-layers.py). Its one workspace
+# Layer 0: a pure transport crate (docs/structure/41_host_crates.md, scripts/check-layers.py). Its workspace
 # dependency is goat2-pen-proto (layer 0), which holds the shared Pen protocol modules since gate X-1.
 [package.metadata.goat2]
 layer = 0
-same_layer_deps = ["goat2-pen-proto"]
+same_layer_deps = ["goat2-pen-proto", "goat2-pen-testkit"]
 
 [features]
 default = ["quic"]
@@ -70,6 +70,8 @@ tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 webpki-roots = "0.26"
 
 [dev-dependencies]
+# The live Pen peers of the interop tests: goat2-pen-rust, the reference responder and the fake login service.
+goat2-pen-testkit.workspace = true
 # tests/svc_l2a_interop.rs: the TRACE log capture that proves no credential is logged, and the shared harness's temp roots.
 log = "0.4"
 tempfile.workspace = true

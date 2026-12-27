@@ -129,3 +129,37 @@ fn stop_interrupts_running_child_turns_and_sweeps_the_idle_ones() {
         TurnStart::Nothing | TurnStart::Show(_)
     ));
 }
+
+#[test]
+fn stopping_one_subagent_leaves_the_others_working() {
+    let mut s = Subagents::default();
+    for thread in ["a", "b", "quiet"] {
+        s.register(spawn(thread, "task"));
+    }
+    s.turn_started("a", "ta");
+    s.turn_started("b", "tb");
+    // Its running turn is interrupted; it ends when that turn reports.
+    let stop = s.stop_one("a").unwrap();
+    assert_eq!(stop.interrupts, [("a".to_string(), "ta".to_string())]);
+    assert_eq!(stop.ended, None);
+    assert_eq!(s.turn_started("a", "late"), TurnStart::Interrupt);
+    assert_eq!(
+        s.turn_completed("a", "late", TurnItemStatus::Interrupted),
+        None
+    );
+    let end = s
+        .turn_completed("a", "ta", TurnItemStatus::Interrupted)
+        .unwrap();
+    assert_eq!(body(&s, &end).0, TurnItemStatus::Interrupted);
+    // One with no turn running ends at once.
+    let stop = s.stop_one("quiet").unwrap();
+    assert!(stop.interrupts.is_empty());
+    assert_eq!(
+        body(&s, &stop.ended.unwrap()).0,
+        TurnItemStatus::Interrupted
+    );
+    assert!(s.any_active(), "b still works");
+    // Ended or unknown: nothing to stop.
+    assert_eq!(s.stop_one("a"), None);
+    assert_eq!(s.stop_one("nobody"), None);
+}

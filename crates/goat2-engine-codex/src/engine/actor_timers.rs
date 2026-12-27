@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Below [CodexSession::force_shutdown]'s own limit, so that call sees the end.
+const FORCED_END_LIMIT: Duration = Duration::from_millis(1500);
+
 impl Actor {
     pub(super) async fn on_turn_start_answer(
         &mut self,
@@ -42,7 +45,8 @@ impl Actor {
                             ActiveTurnSettings::from_selection(&d.settings.model_selection)
                         });
                     if let Some(active) = active_settings.clone() {
-                        self.last_turn_settings = Some(active);
+                        self.last_turn_settings = Some(active.clone());
+                        self.thread_settings = Some(active);
                     }
                     self.owned = Some(Owned {
                         model: self
@@ -51,6 +55,7 @@ impl Actor {
                             .filter(|d| !d.compact)
                             .map(|d| d.settings.model_selection.model.clone()),
                         active_settings,
+                        settings_unknown: false,
                         turn_id: turn.to_string(),
                         host_turn: turn.to_string(),
                         hold: None,
@@ -78,6 +83,7 @@ impl Actor {
                         saw_user_message: false,
                         hook_block_reason: None,
                         reported_hooks: HashSet::new(),
+                        reviews: Default::default(),
                     });
                     if started {
                         self.announce();
@@ -316,6 +322,7 @@ impl Actor {
         if self.exited {
             return;
         }
+        self.ended.store(true, std::sync::atomic::Ordering::Release);
         self.clear_start_hold();
         self.exited = true;
         let keys: Vec<String> = self.pending.drain().map(|(key, _)| key).collect();
@@ -362,15 +369,52 @@ impl Actor {
             self.emit_subagent(emit);
         }
         self.conn.close_input();
-        if let Some(mut child) = self.child.take() {
-            if orderly {
-                child.shutdown().await;
-            } else {
-                child.terminate_group().await;
-            }
+        if let Some(mut child) = self.take_child().await {
+            self.end_child(&mut child, orderly).await;
         }
+        let forced = self.force_stop.borrow().clone();
         self.emit(EngineEvent::Exited {
-            reason: reason.to_string(),
+            reason: forced.unwrap_or_else(|| reason.to_string()),
         });
     }
+
+    /// The process, unless a forced stop took it; then it is gone once this returns.
+    pub(super) async fn take_child(&mut self) -> Option<ChildProcess> {
+        self.child.lock().await.take()
+    }
+
+    /// Ends the process group. A forced stop also cuts short an ordinary one that is waiting out
+    /// its grace, and then waits only [FORCED_END_LIMIT] for the group to be gone.
+    pub(super) async fn end_child(
+        &mut self,
+        child: &mut ChildProcess,
+        orderly: bool,
+    ) -> crate::process::ExitSummary {
+        let ended = tokio::select! {
+            biased;
+            Ok(_) = self.force_stop.wait_for(Option::is_some) => None,
+            summary = async {
+                if orderly {
+                    child.shutdown().await
+                } else {
+                    child.terminate_group().await
+                }
+            } => Some(summary),
+        };
+        if let Some(summary) = ended {
+            return summary;
+        }
+        end_child_now(child).await
+    }
+}
+
+/// Kills the process group and waits [FORCED_END_LIMIT] for it to be gone.
+pub(super) async fn end_child_now(child: &mut ChildProcess) -> crate::process::ExitSummary {
+    child.kill_group();
+    tokio::time::timeout(FORCED_END_LIMIT, child.terminate_group())
+        .await
+        .unwrap_or(crate::process::ExitSummary {
+            status: None,
+            signalled: true,
+        })
 }

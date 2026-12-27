@@ -85,6 +85,11 @@ pub fn is_subagent_tool(tool_name: &str) -> bool {
     tool_name == "Agent" || tool_name == "Task"
 }
 
+/// True for the tool that launches a workflow run (`Workflow`), which goes on after its answer.
+pub fn is_workflow_tool(tool_name: &str) -> bool {
+    tool_name == "Workflow"
+}
+
 fn first_string(input: &Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| {
         input
@@ -460,6 +465,9 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_scheduler_status",
     "goat_secret_list",
     "goat_secret_locate_peer_vault",
+    "goat_server_list",
+    "goat_server_logs",
+    "goat_server_open",
     "goat_skill_list",
     "goat_slack_channels_list",
     "goat_slack_history",
@@ -613,6 +621,9 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "scheduler.status",
     "secret.list",
     "secret.locate_peer_vault",
+    "server.list",
+    "server.logs",
+    "server.open",
     "skill.list",
     "slack.channels_list",
     "slack.history",

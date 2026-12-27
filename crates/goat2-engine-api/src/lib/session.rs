@@ -390,6 +390,23 @@ pub trait EngineSession: Send + Sync {
         let _ = item_id;
         Ok(None)
     }
+    /// Stop one native subagent or workflow of this session, named by its `subagent_id`, and
+    /// nothing else: its turn, when one still runs, goes on. Ok means the engine took the request.
+    /// The end arrives as a terminal [EngineEvent::SubagentUpdate]. Unavailable means that it does not
+    /// run. Default: Unsupported.
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        let _ = target_id;
+        Err(EngineError::Unsupported(
+            "stopping one native subagent".into(),
+        ))
+    }
+    /// The final output of background task `task_id` (a `subagent_id`) from the engine's own
+    /// record, for get_turn_item when [Self::read_subagent_detail] has nothing. Bounded and redacted
+    /// by the driver. Default Ok(None): nothing to read, as for [Self::read_subagent_detail].
+    async fn read_task_output(&self, task_id: &str) -> Result<Option<String>, EngineError> {
+        let _ = task_id;
+        Ok(None)
+    }
     /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
     /// carried a `run_id` (the host always fills it) and that ran, before that turn's first
     /// item, request, delta or subagent update, so the host can bind the agent's GOAT calls to
@@ -466,6 +483,20 @@ pub trait EngineSession: Send + Sync {
     /// stops an idle process while this is true, however long the work runs. Default false.
     fn has_pending_background_work(&self) -> bool {
         false
+    }
+    /// [Self::has_pending_background_work] as the engine says at this moment, asked right before the
+    /// host stops an idle process. A driver whose engine can hold work without announcing every change
+    /// asks it here, within a short bound, and answers true when it cannot tell. Default: what the
+    /// driver has tracked.
+    async fn background_work_now(&self) -> bool {
+        self.has_pending_background_work()
+    }
+    /// What to tell the person when this process ends, or has ended, before background work that would
+    /// have woken the thread did: one or more full sentences. The host asks when it lets go of the
+    /// session and writes the answer to the thread. Answered once, because a host that shuts down can
+    /// see the same end twice. None (default): nothing was lost, or it was told already.
+    fn take_dropped_work_notice(&self) -> Option<String> {
+        None
     }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);

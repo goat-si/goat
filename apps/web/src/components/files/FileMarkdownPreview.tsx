@@ -3,8 +3,8 @@ import { useState } from "react";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import type { ComposerThreadTarget } from "~/composerDraftStore";
-import { resolvePathLinkTarget } from "@goat2/shared/fileLinks";
-import { maskMarkdownFrontmatter } from "@goat2/shared/markdownFrontmatter";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
+import { maskMarkdownFrontmatter } from "@goat2/client/markdown-frontmatter";
 import { FileMarkdownSelectionToolbar } from "./FileMarkdownSelectionToolbar";
 
 export function FileMarkdownPreview(props: {

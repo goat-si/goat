@@ -10106,6 +10106,17 @@
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
+        "projectServers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectServersReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of every `project_server_*` command."
+        },
         "providerAccounts": {
           "$ref": "#/$defs/ProviderAccounts",
           "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
@@ -10267,6 +10278,10 @@
               "type": "null"
             }
           ]
+        },
+        "resetCreditOutcome": {
+          "$ref": "#/$defs/ProviderResetCreditOutcome",
+          "description": "Result of provider_consume_reset_credit."
         },
         "revokedSecretId": {
           "description": "Result of `revoke_secret`: id of the revoked host-managed secret.",
@@ -11539,6 +11554,56 @@
       "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
       "type": "string"
     },
+    "ContinuationTrigger": {
+      "description": "What started a turn the engine began on its own (`input.accepted` of a continuation).",
+      "properties": {
+        "completedAgents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failedAgents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/WorkflowRunStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "workflowName": {
+          "description": "Absent when the work was no workflow.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "status"
+      ],
+      "type": "object"
+    },
     "CornerRadius": {
       "description": "`layout.cornerRadius`: the shared corner radius scale.",
       "enum": [
@@ -12757,7 +12822,8 @@
             "muse",
             "pi",
             "omo",
-            "mhc"
+            "mhc",
+            "aside"
           ],
           "type": "string"
         },
@@ -17529,8 +17595,8 @@
           "description": "Model selection policy for Agentic Memory Dreaming (default `Auto`)."
         },
         "memoryDreamRequireL1Approval": {
-          "default": true,
-          "description": "Whether memory dreaming proposals affecting L1 require user approval (default true).",
+          "default": false,
+          "description": "Whether memory dreaming proposals affecting L1 require user approval (default false;\ndreaming auto-applies L1 changes unless the person explicitly opts in to manual review).",
           "type": "boolean"
         },
         "memoryEnabled": {
@@ -17588,10 +17654,6 @@
           "description": "Per driver, the accounts a person paused: never chosen for a session that names no account.",
           "type": "object"
         },
-        "penImpl": {
-          "$ref": "#/$defs/PenImplChoice",
-          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not\nwritten) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
-        },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "default": {
@@ -17623,6 +17685,34 @@
             }
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
+        },
+        "projectServerIdleMinutes": {
+          "description": "Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxGlobal": {
+          "description": "How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxPerProject": {
+          "description": "How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMemoryCapMiB": {
+          "description": "Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6144,
+          "minimum": 256,
+          "type": "integer"
         },
         "promptSuggestions": {
           "default": true,
@@ -18370,6 +18460,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContinuationTrigger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The background work whose end started this continuation. Absent on every other input."
         }
       },
       "required": [
@@ -19876,6 +19977,151 @@
         {
           "const": "machine",
           "description": "Another machine in the mesh.",
+          "type": "string"
+        }
+      ]
+    },
+    "LiveWorkItem": {
+      "description": "One native subagent or workflow that runs now.",
+      "properties": {
+        "driver": {
+          "$ref": "#/$defs/EngineDriver",
+          "description": "`driver` of a native `stop_agents` target."
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn item of this work, once the engine named one."
+        },
+        "kind": {
+          "$ref": "#/$defs/LiveWorkKind"
+        },
+        "lastToolName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentTaskId": {
+          "description": "The task that started this one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that started it, which may have ended. `expectedRunId` of a native stop."
+        },
+        "startedAt": {
+          "description": "When the host first heard of it, RFC 3339.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/TurnItemStatus"
+        },
+        "taskId": {
+          "description": "The engine's id: `subagentId` of the finished item and of a native `stop_agents` target.",
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transcriptPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "workflow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowRunSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "kind",
+        "driver",
+        "status",
+        "startedAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "LiveWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "subagent",
+            "workflow"
+          ],
+          "type": "string"
+        },
+        {
           "type": "string"
         }
       ]
@@ -24117,114 +24363,6 @@
         }
       ]
     },
-    "PenImplBlocked": {
-      "description": "Why the selected Rust implementation is not running (`host_status.penImpl.blocked`, Phase 4a-2). The host's\ndiagnostics name the precise reason.",
-      "oneOf": [
-        {
-          "const": "binaryMissing",
-          "description": "This machine has no `goat2-pen-rust` (beside the host, on PATH or in `~/.local/bin`): Pen stays off.",
-          "type": "string"
-        },
-        {
-          "const": "notRunning",
-          "description": "No Rust daemon has passed the health check yet: it is starting, it failed, or the host waits because another\nPen node holds this machine (a Go daemon or service, or a stopped node).",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplChoice": {
-      "description": "Which Pen 2 implementation a host runs: Rust `goat2-pen-rust` (the default) or, opted out, Go `goat2-pen` (kept only\nuntil Phase 4c removes it).",
-      "enum": [
-        "go",
-        "rust"
-      ],
-      "type": "string"
-    },
-    "PenImplFallbackReason": {
-      "description": "Why a host that selected Rust by default runs Go instead (`host_status.penImpl.fallbackReason`, Phase 4b). The host's\ndiagnostics and log carry the full text.",
-      "oneOf": [
-        {
-          "const": "binaryMissing",
-          "description": "This machine has no `goat2-pen-rust` the host can run.",
-          "type": "string"
-        },
-        {
-          "const": "startFailed",
-          "description": "`goat2-pen-rust` did not start, kept exiting or did not pass its health check within the bounded attempts.",
-          "type": "string"
-        },
-        {
-          "const": "swapFailed",
-          "description": "The Go daemon or Pen service already on this machine could not be moved to Rust: the move failed and was undone,\nor the service is not the host's to change.",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplSource": {
-      "description": "What decided the implementation a host runs.",
-      "oneOf": [
-        {
-          "const": "env",
-          "description": "`GOAT_PEN_IMPL` in the host's environment (it wins over the setting).",
-          "type": "string"
-        },
-        {
-          "const": "setting",
-          "description": "The Labs setting chose Go.",
-          "type": "string"
-        },
-        {
-          "const": "default",
-          "description": "Neither: Rust, the default.",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplStatus": {
-      "description": "The implementation this host process runs and why (`host_status.penImpl`). It changes at most once in the life of the\nprocess: from Rust to Go, when the default Rust cannot run (`fallback_reason`).",
-      "properties": {
-        "active": {
-          "$ref": "#/$defs/PenImplChoice"
-        },
-        "blocked": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplBlocked"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;\nomitted otherwise (Go selected, or a healthy Rust daemon)."
-        },
-        "fallbackDetail": {
-          "description": "The host's own words for `fallback_reason` (as in its diagnostics), for the person who looks into it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "fallbackReason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplFallbackReason"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set only when the host fell back to Go because the Rust it selected could not run; `active` is then Go and\n`source` still says what selected Rust. The next start tries Rust again."
-        },
-        "source": {
-          "$ref": "#/$defs/PenImplSource"
-        }
-      },
-      "required": [
-        "active",
-        "source"
-      ],
-      "type": "object"
-    },
     "PendingBranchCarryover": {
       "description": "Durable Track B carryover intent stored inside [BranchFoldState].\n\nCleared only when an ordinary turn delivery confirms the carryover reached the engine, or when\nsuperseded by `session.cleared`, `provider.switched`, or a newer `branch.switched`.",
       "properties": {
@@ -24922,6 +25060,44 @@
         }
       ]
     },
+    "PreviewFrameCap": {
+      "description": "What a viewer of a browser live view can show and take. Sending it lets frames be wider than 960 px, up to\n[PREVIEW_FRAME_CAP_MAX_WIDTH], within its byte and frame-rate limits (the host clamps every number). An older\nhost ignores it and stays at 960 px.",
+      "properties": {
+        "cssWidth": {
+          "description": "Width (CSS px) the viewer draws the page at; multiplied by the dpr.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "dpr": {
+          "$ref": "#/$defs/PreviewFrameDpr",
+          "description": "Absent means 1."
+        },
+        "maxBytes": {
+          "description": "Largest JPEG (bytes) per frame.",
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "maxFps": {
+          "description": "Most frames per second.",
+          "format": "uint32",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "description": "Widest frame (px) wanted.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "PreviewFrameCursor": {
       "description": "Legacy cursor position paired with a live preview frame at `captured_at`\n(v1 `PreviewSessionLegacyCursor`, `packages/contracts/src/previewSession.ts:20-24`).",
       "properties": {
@@ -24952,6 +25128,13 @@
         "resting"
       ],
       "type": "string"
+    },
+    "PreviewFrameDpr": {
+      "description": "Device pixels per CSS pixel a viewer's display shows: finite and in 1..=3 (so equality is total).",
+      "format": "double",
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "type": "number"
     },
     "PreviewFrameEvent": {
       "description": "One live preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
@@ -25020,8 +25203,9 @@
               "type": "integer"
             },
             "width": {
+              "description": "More than 960 only for a viewer that sent a [PreviewFrameCap].",
               "format": "uint32",
-              "maximum": 960,
+              "maximum": 1920,
               "minimum": 1,
               "type": "integer"
             },
@@ -27015,6 +27199,148 @@
       },
       "type": "object"
     },
+    "ProjectServer": {
+      "description": "What a link to a server needs.",
+      "properties": {
+        "command": {
+          "description": "Redacted.",
+          "type": "string"
+        },
+        "creatorThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitReason": {
+          "description": "Why it ended, as a code such as idle_timeout, loopback_violation or memory_limit_exceeded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exitSignal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "keepRunning": {
+          "description": "Only a person sets it. The idle limit and an agent's stop of all servers then leave the server alone.",
+          "type": "boolean"
+        },
+        "lastUsedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "rssBytes": {
+          "description": "The memory of all its processes at the last look.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectServerStatus"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "serverId",
+        "projectId",
+        "name",
+        "url",
+        "status",
+        "command",
+        "cwd",
+        "port",
+        "keepRunning",
+        "lastUsedAtMs"
+      ],
+      "type": "object"
+    },
+    "ProjectServerStatus": {
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Started, and nothing listens yet.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Ended on purpose: a stop, the idle limit, or its own successful exit.",
+          "type": "string"
+        },
+        {
+          "const": "crashed",
+          "description": "Ended by itself or for breaking a rule. It stays listed until it is removed or started again.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectServersReply": {
+      "description": "Answer of every project_server_* command.",
+      "properties": {
+        "logs": {
+          "description": "Redacted output of the server, its end. Only for project_server_logs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "servers": {
+          "description": "The servers the command names, as they are now. Empty after a remove.",
+          "items": {
+            "$ref": "#/$defs/ProjectServer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "type": "object"
+    },
     "PromptSuggestion": {
       "description": "The predicted next prompt for a thread whose last run completed.",
       "properties": {
@@ -28146,6 +28472,41 @@
         }
       ]
     },
+    "ProviderModelSource": {
+      "description": "Connected upstream provider/account source advertised by a multi-provider runtime (e.g. Aside).",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "remainingPercent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "available"
+      ],
+      "type": "object"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -28388,6 +28749,16 @@
           },
           "type": "array"
         },
+        "providerSources": {
+          "description": "Connected upstream model sources grouping `models` within a single instance (e.g. Aside).",
+          "items": {
+            "$ref": "#/$defs/ProviderModelSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "skills": {
           "items": {
             "$ref": "#/$defs/ServerProviderSkill"
@@ -28439,6 +28810,31 @@
           "type": "string"
         },
         {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderResetCreditOutcome": {
+      "description": "What redeeming one of [ProviderResetCredits] did (provider_consume_reset_credit).",
+      "oneOf": [
+        {
+          "const": "reset",
+          "description": "A reset was spent and the account's limits started over.",
+          "type": "string"
+        },
+        {
+          "const": "nothingToReset",
+          "description": "No limit can be reset now; nothing was spent.",
+          "type": "string"
+        },
+        {
+          "const": "noCredit",
+          "description": "The account has no reset to spend.",
+          "type": "string"
+        },
+        {
+          "const": "alreadyRedeemed",
+          "description": "The same attempt already spent its reset earlier.",
           "type": "string"
         }
       ]
@@ -35215,6 +35611,10 @@
               "description": "When true, permits capturing a redacted frame while `controller == \"human\"` because a\npaired operator holds an active live-view takeover lease on this tab.",
               "type": "boolean"
             },
+            "frameCap": {
+              "$ref": "#/$defs/PreviewFrameCap",
+              "description": "Lets the frame be wider than 960 px, up to its own `maxWidth`. The host then leaves out a `maxWidth`\nabove 960, which a desktop before this field refuses."
+            },
             "maxWidth": {
               "format": "uint32",
               "maximum": 960,
@@ -41794,6 +42194,39 @@
         }
       ]
     },
+    "ThreadLiveWork": {
+      "description": "All running native work of one thread. Each one replaces the one before it.",
+      "properties": {
+        "items": {
+          "description": "In start order. Empty: nothing runs.",
+          "items": {
+            "$ref": "#/$defs/LiveWorkItem"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "revision": {
+          "description": "Grows with every change while the host runs.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Running tasks, also the ones left out of `items`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "items",
+        "total"
+      ],
+      "type": "object"
+    },
     "ThreadLocation": {
       "description": "Location of a thread, including peers that could not answer.",
       "properties": {
@@ -43647,6 +44080,17 @@
             "type": {
               "const": "subagent",
               "type": "string"
+            },
+            "workflow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkflowRunSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workflow this task ran, with its phases and agents. Absent for a plain subagent."
             }
           },
           "required": [
@@ -45005,6 +45449,156 @@
       ],
       "type": "object"
     },
+    "WorkflowAgentCounts": {
+      "description": "Agents by state. `total` also counts agents that were stopped and ones in a state this build does not\nknow.",
+      "properties": {
+        "completed": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "WorkflowAgentSnapshot": {
+      "description": "One agent of a workflow.",
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why it failed, redacted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Position in start order. Unique in one run.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "lastToolName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phaseIndex": {
+          "description": "The phase it belongs to. Absent when the workflow names none.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/WorkflowAgentState"
+        },
+        "tokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "label",
+        "state"
+      ],
+      "type": "object"
+    },
+    "WorkflowAgentState": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "WorkflowDispatchInput": {
       "additionalProperties": false,
       "properties": {
@@ -45089,6 +45683,43 @@
       ],
       "type": "object"
     },
+    "WorkflowPhaseSnapshot": {
+      "description": "One phase of a workflow, in the order the workflow runs them.",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/WorkflowAgentCounts",
+          "default": {
+            "completed": 0,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 0
+          },
+          "description": "Every agent of the phase, also the ones left out of `agents`."
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "The id agents name in `phaseIndex`. Unique in one run.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "title"
+      ],
+      "type": "object"
+    },
     "WorkflowRun": {
       "additionalProperties": false,
       "properties": {
@@ -45152,6 +45783,175 @@
         "status",
         "event"
       ],
+      "type": "object"
+    },
+    "WorkflowRunSnapshot": {
+      "description": "One workflow run, whole: a newer snapshot replaces an older one.",
+      "properties": {
+        "agents": {
+          "default": [],
+          "description": "At most [WORKFLOW_AGENTS_MAX], in display order (failed, running, queued, completed).",
+          "items": {
+            "$ref": "#/$defs/WorkflowAgentSnapshot"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "interruptionReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phases": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorkflowPhaseSnapshot"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "resumableRunId": {
+          "description": "Set when the engine can continue this run, with the id to continue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "description": "The engine's id of the run. Absent until the engine names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scriptPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/WorkflowRunStatus"
+        },
+        "taskId": {
+          "description": "The engine task that runs the workflow.",
+          "type": "string"
+        },
+        "transcriptDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unphasedCounts": {
+          "$ref": "#/$defs/WorkflowAgentCounts",
+          "default": {
+            "completed": 0,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 0
+          },
+          "description": "Agents outside the listed phases."
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usageLimitResetsAt": {
+          "description": "When the usage limit that stopped the run ends, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workflowName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorkflowRunStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "interrupted",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkflowUsage": {
+      "description": "What a workflow used so far, over all its agents.",
+      "properties": {
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "totalTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "WorkspaceDirectoryCreated": {
@@ -47025,17 +47825,6 @@
           "description": "Local chats can include additional workspace folders for Codex and Claude.",
           "type": "boolean"
         },
-        "penImpl": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a\nlocal UI only. Omitted by a host before this field and to phones."
-        },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
@@ -47054,6 +47843,10 @@
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
+        },
+        "projectServers": {
+          "description": "This host keeps local servers for projects and takes the `project_server_*` commands.",
+          "type": "boolean"
         },
         "providerRoutes": {
           "description": "Route health of this host's provider instances: whether each reaches the model endpoint it routes\nthrough (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has\nnothing to say, which is also what a host before this field sends.",
@@ -48477,6 +49270,35 @@
         "type",
         "subId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The native subagents and workflows of the thread that run now, also after the turn\nthat started them ended. Live and non-stored: each frame replaces the one before\nit, and changes in quick succession arrive as one frame. The host sends it to the\nperson's own UI sockets (never to a peer) when something changes, and after\n`thread_caught_up` when work runs. A new subscription starts with none. A client\nthat does not know this frame type ignores it.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "thread_live_work",
+          "type": "string"
+        },
+        "work": {
+          "$ref": "#/$defs/ThreadLiveWork"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "work"
       ],
       "type": "object"
     },

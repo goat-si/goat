@@ -715,7 +715,7 @@ export async function generateThirdPartyLicenseManifest(input: {
 const NOTICES_INTRO = [
   "THIRD-PARTY NOTICES",
   "GOAT 2 includes the third-party software listed here, each under its own license. A license text that several packages share is printed once, below their names.",
-  "Some parts bring their own notices beside them: Node.js (node/LICENSE), herdr-core (herdr-core/), the speech engine (speech-engine/licenses/) and Electron (LICENSES.chromium.html).",
+  "Some parts bring their own notices beside them: herdr-core (herdr-core/), the speech engine (speech-engine/licenses/) and Electron (LICENSES.chromium.html).",
 ].join("\n\n");
 const NOTICES_RULE = "=".repeat(80);
 

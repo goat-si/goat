@@ -39,6 +39,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case cardsCaughtUp = "cards_caught_up", meshHello = "mesh_hello", phoneHello = "phone_hello"
     case threadReset = "thread_reset", threadEvent = "thread_event", threadEventBatch = "thread_event_batch"
     case threadUsage = "thread_usage", promptSuggestion = "prompt_suggestion", threadCaughtUp = "thread_caught_up"
+    case threadLiveWork = "thread_live_work"
     case browserTabOwner = "browser_tab_owner", browserTabOwnersCaughtUp = "browser_tab_owners_caught_up"
     case agentCursor = "agent_cursor", itemStarted = "item_started", textAppend = "text_append", page = "page"
     case threadFindMatches = "thread_find_matches", historyBackfill = "history_backfill"
@@ -79,7 +80,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         case .cardsReset, .cardChanged, .cardPage, .cardsChanged, .cardRemoved, .cardsCaughtUp, .groupRollups: .cards
         case .meshHello, .phoneHello: .handshake; case .itemStarted, .textAppend: .threadStream
         case .threadReset, .threadEvent, .threadEventBatch, .threadCaughtUp: .threadLifecycle
-        case .threadUsage, .promptSuggestion, .threadFindMatches: .threadMeta
+        case .threadUsage, .promptSuggestion, .threadLiveWork, .threadFindMatches: .threadMeta
         case .browserTabOwner, .browserTabOwnersCaughtUp, .agentCursor: .browserOverlay
         case .page, .historyBackfill: .history; case .projectClones: .projectClones
         case .storageCleanupReport, .storageCleanupRun: .storageCleanup; case .artifactUpdated: .artifacts
@@ -269,6 +270,8 @@ public enum HostFrameRouter {
             count = 1
         } else if kind == .externalJobs {
             count = UInt32(clamping: (root["active"] as? [Any])?.count ?? 0)
+        } else if kind == .threadLiveWork {
+            count = u64((root["work"] as? [String: Any])?["total"]).map { UInt32(clamping: $0) }
         } else if kind == .notificationDismissed {
             count = (u64(root["badgeCount"]) ?? u64(root["threadOpenAsks"])).map { UInt32(clamping: $0) }
         } else {
@@ -360,6 +363,7 @@ public enum HostFrameRouter {
         case .cardsCaughtUp: .cardsCaughtUp; case .meshHello: .meshHello; case .phoneHello: .phoneHello
         case .threadReset: .threadReset; case .threadEvent: .threadEvent; case .threadEventBatch: .threadEventBatch
         case .threadUsage: .threadUsage; case .promptSuggestion: .promptSuggestion; case .threadCaughtUp: .threadCaughtUp
+        case .threadLiveWork: .threadLiveWork
         case .browserTabOwner: .browserTabOwner; case .browserTabOwnersCaughtUp: .browserTabOwnersCaughtUp
         case .agentCursor: .agentCursor; case .itemStarted: .itemStarted; case .textAppend: .textAppend; case .page: .page
         case .threadFindMatches: .threadFindMatches; case .historyBackfill: .historyBackfill

@@ -1,11 +1,11 @@
-// An artifact named in a message (`[title](goat-artifact://v1/<id>)`, @goat2/shared/artifactLinks): a chip with the
+// An artifact named in a message (`[title](goat-artifact://v1/<id>)`, @goat2/client/runtime/shared/artifactLinks): a chip with the
 // artifact's own title and kind once this app knows them, the link's words until then. A click opens it in the right
 // panel around the message, or where this window has none in that thread elsewhere (rightPanel/openPanelTab.ts). The link only names the artifact: what it shows
 // comes from the host's artifact reads, so an id that is gone stays a plain chip whose viewer says so.
 import { use } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { ScopedThreadRef } from "@goat2/contracts";
-import { formatArtifactLink, type ArtifactLink } from "@goat2/shared/artifactLinks";
+import { formatArtifactLink, type ArtifactLink } from "@goat2/client/runtime/shared/artifactLinks";
 import { ArtifactKindIcon } from "./ArtifactIcons.tsx";
 import { useArtifactsFeed } from "./api.ts";
 import { findArtifact } from "./artifactGroups.ts";

@@ -1,27 +1,25 @@
-// Server archive layout: where the pinned Node, hc, ONNX Runtime and the pinned cua-driver files sit inside a server
+// Server archive layout: where hc, ONNX Runtime and the pinned cua-driver files sit inside a server
 // archive. Pure path data with no runtime imports, so release-types.ts re-exports it without an import cycle.
 import type { CrossArch, ReleasePlatform } from "./release-types.ts";
 
-export function serverNodeRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "node/node.exe" : "node/bin/node"; }
 export function serverHcRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "hc.exe" : "hc"; }
 export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
 
 /** Every third-party license in one file (scripts/release/third-party-notices.ts). New archives must hold it; the installers and the updater do not ask for it. */
 export const THIRD_PARTY_NOTICES_FILE = "THIRD-PARTY-NOTICES.txt";
 
-/** The Pen 2 node (Go, the default) beside goat2-host in a server archive and a desktop bundle (goat2-host finds it there before PATH). */
-export const GOAT2_PEN_BINARY = "goat2-pen";
 /**
- * The Rust Pen 2 node (Phase 4a-2, docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md): built by
- * scripts/release/build-pen-rust.sh with the release version stamped and shipped beside goat2-pen in every bundle.
- * goat2-host runs it by default (Phase 4b); Go goat2-pen is the opt-out and the automatic fallback.
+ * A copy of [GOAT2_PEN_RUST_BINARY]: the command people and scripts run, and the file every updater and installer up to
+ * 0.1.0 requires as a regular file in a server archive. The packagers write it from goat2-pen-rust.
  */
+export const GOAT2_PEN_BINARY = "goat2-pen";
+/** The Pen 2 node goat2-host runs, beside it in every bundle; built by scripts/release/build-pen-rust.sh with the version stamped. */
 export const GOAT2_PEN_RUST_BINARY = "goat2-pen-rust";
-/** Both Pen 2 nodes a release bundle ships beside goat2-host, Go first. */
+/** The Pen 2 node's two names in a release bundle. */
 export const GOAT2_PEN_BINARIES = [GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY] as const;
 export function serverPenRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY; }
 export function serverPenRustRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY; }
-/** Both Pen 2 nodes as file names for `platform` ([GOAT2_PEN_BINARIES]). */
+/** The Pen 2 node's two file names for `platform` ([GOAT2_PEN_BINARIES]). */
 export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] { return [serverPenRelPath(platform), serverPenRustRelPath(platform)]; }
 
 /**
@@ -30,6 +28,10 @@ export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] 
  */
 export const GOAT2_SANDBOX_BINARY = "goat2-sandbox-exec";
 export function serverSandboxRelPaths(platform: ReleasePlatform): readonly string[] { return platform === "windows" ? [] : [GOAT2_SANDBOX_BINARY]; }
+
+/** The Aside ACP bridge sidecar (crates/goat2-aside-acp) shipped beside goat2-host in every new release bundle. */
+export const GOAT2_ASIDE_ACP_BINARY = "aside-acp";
+export function serverAsideAcpRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_ASIDE_ACP_BINARY}.exe` : GOAT2_ASIDE_ACP_BINARY; }
 
 /**
  * Platforms whose desktop and server archives bundle the pinned cua-driver files beside goat2-host.
@@ -154,9 +156,24 @@ export const LEGACY_ENGINE_HELPER_ENTRIES = ["engine-helper/package.json", "engi
  * which require these entries. Remove once no supported host predates Step 6B. */
 export const LEGACY_FORGE_HELPER_ENTRIES = ["forge-helper/package.json", "forge-helper/dist/main.js", "forge-helper/node_modules/"] as const;
 
+/** Where server archives carried a full Node runtime up to 0.1.0-nightly.20261226.4; now the path of its stand-in. */
+export function legacyNodeStandInRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "node/node.exe" : "node/bin/node"; }
+/** The server archive binary the stand-in is a byte-for-byte copy of ([legacyNodeEntries]). */
+export function legacyNodeStandInSource(platform: ReleasePlatform): string { return platform === "windows" ? "goat2-screen-cell.exe" : "goat2-screen-cell"; }
+/**
+ * Stand-ins for the retired server Node runtime, on every target. Updaters and installers up to
+ * 0.1.0-nightly.20261226.4 require both entries as regular files and refuse the update unless the first one exits 0 for
+ * "--version" (they never compare the version it prints). So the stand-in is a real program: a copy of
+ * goat2-screen-cell, which every target already builds and signs, is about 2 MB and answers "--version". A script would
+ * carry no code signature on macOS and cannot be an .exe on Windows. Nothing in GOAT runs it. New hosts and installers do
+ * not require these entries; the release verifier does, and it refuses a program that differs from goat2-screen-cell
+ * (such as a full Node runtime). Remove once no supported host predates v0.1.0, the first release without Node.
+ */
+export function legacyNodeEntries(platform: ReleasePlatform): readonly string[] { return [legacyNodeStandInRelPath(platform), "node/LICENSE"]; }
+
 /** The legacy stand-ins a target's server archive carries (the same targets that once required the helper). */
 export function legacyUpdateCompatEntries(platform: ReleasePlatform, arch: CrossArch): readonly string[] {
   return speechEngineForTarget(platform, arch)
-    ? [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
-    : [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES];
+    ? [...legacyNodeEntries(platform), ...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
+    : [...legacyNodeEntries(platform), ...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES];
 }

@@ -402,12 +402,12 @@ jobs:
           fi
 
           verified_ci_run_id=""
-          last_missing_jobs="Rust, Cross-platform, Pen (Go), Web & Desktop, Web browser, Repo Hygiene"
+          last_missing_jobs="Rust, Cross-platform, Web & Desktop, Web browser, Repo Hygiene"
           for run_id in "${green_run_ids[@]}"; do
             missing_jobs="$(
               gh api --paginate --slurp "repos/goat-si/goat/actions/runs/${run_id}/jobs?per_page=100" | jq -r '
                 ([.[].jobs[]] | map(select(.status == "completed" and .conclusion == "success") | .name)) as $passed
-                | ["Rust", "Cross-platform", "Pen (Go)", "Web & Desktop", "Web browser", "Repo Hygiene"]
+                | ["Rust", "Cross-platform", "Web & Desktop", "Web browser", "Repo Hygiene"]
                 | map(select(. as $req | ($passed | index($req)) | not))
                 | join(", ")
               '
@@ -641,6 +641,7 @@ jobs:
         shell: bash
         env:
           GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
+          GOAT2_WINDOWS_HOSTED_XBUILD: ${{ vars.GOAT2_WINDOWS_HOSTED_XBUILD }}
           DESKTOP_OTHER_LEGS: >-
             [
             {"platform": "linux", "arch": "x64", "key": "linux-x64", "rust_target": "x86_64-unknown-linux-gnu", "runner_default": "ubuntu-24.04", "xbuild": false},
@@ -664,10 +665,17 @@ jobs:
             route=windows-run
             keep='map(select(.platform != "windows"))'
           fi
+          desktop_keep="$keep"
+          xbuild_keep="$keep"
+          # Off: Windows hosts compile on their own runner, here as in goat2-windows-release.yml.
+          if [ "${GOAT2_WINDOWS_HOSTED_XBUILD:-}" = "off" ]; then
+            desktop_keep="$keep | map(if .platform == \"windows\" then .xbuild = false | del(.xbuild_parts) else . end)"
+            xbuild_keep="$keep | map(select(.platform != \"windows\"))"
+          fi
           {
             echo "windows_route=$route"
-            echo "desktop_other_legs=$(jq -c "$keep" <<< "$DESKTOP_OTHER_LEGS")"
-            echo "host_xbuild_legs=$(jq -c "$keep" <<< "$HOST_XBUILD_LEGS")"
+            echo "desktop_other_legs=$(jq -c "$desktop_keep" <<< "$DESKTOP_OTHER_LEGS")"
+            echo "host_xbuild_legs=$(jq -c "$xbuild_keep" <<< "$HOST_XBUILD_LEGS")"
           } >> "$GITHUB_OUTPUT"
           echo "Windows legs built by: $route"
 
@@ -703,12 +711,6 @@ jobs:
         with:
           node-version: "26.12.1"
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
-
       - name: Generate the notices
         id: generate
         env:
@@ -738,7 +740,7 @@ jobs:
     if: needs.prepare.result == 'success'
     runs-on: [self-hosted, macOS, ARM64, goat, mac-studio]
     environment: goat2-release-mac
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
     concurrency:
@@ -817,26 +819,9 @@ jobs:
           flags="$flags --remap-path-prefix=${GITHUB_WORKSPACE}=/goat2-build"
           echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
 
-      # Pen 2: the Release Pen node goat2-pen ships in Contents/Resources/bin beside goat2-host, where goat2-host
-      # looks for it first. build-dev-app.sh copies GOAT2_PEN_BIN there before the app is signed and notarized.
-      - name: Set up Go for the Pen 2 node
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
-
-      - name: Build Pen 2 node (goat2-pen darwin arm64)
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p target/release
-          bash scripts/release/build-pen.sh --goos darwin --goarch arm64 --version "$VERSION" --out target/release/goat2-pen
-          echo "GOAT2_PEN_BIN=$GITHUB_WORKSPACE/target/release/goat2-pen" >> "$GITHUB_ENV"
-
-      # Pen 2, Rust (Phase 4a-2): goat2-pen-rust ships beside goat2-pen in Contents/Resources/bin, signed with the app's
-      # Developer ID and hardened runtime, sealed and notarized with it. goat2-host runs it by default (Phase 4b); Go is the
-      # opt-out and the automatic fallback. build-dev-app.sh installs GOAT2_PEN_RUST_BIN and checks its
-      # signature and `pen <version>`.
+      # The Pen 2 node goat2-pen-rust ships beside goat2-host in Contents/Resources/bin, signed with the app's Developer ID and
+      # hardened runtime, sealed and notarized with it. build-dev-app.sh installs GOAT2_PEN_RUST_BIN there, also as goat2-pen,
+      # and checks its signature and `pen <version>`.
       - name: Build Rust Pen 2 node (goat2-pen-rust darwin arm64)
         shell: bash
         env:
@@ -1038,7 +1023,7 @@ jobs:
     if: needs.prepare.result == 'success' && vars.LIDGE_RUNNERS == 'on'
     runs-on: [self-hosted, linux, x64, lidge]
     # desktop_other's wait (XBUILD_WAIT_MINUTES) is as long.
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     strategy:
@@ -1213,11 +1198,11 @@ jobs:
           # XBUILD_PART all builds every host binary in one job. A split target builds them in two parallel jobs, host
           # (goat2-host) and aux (goat2, goat2-acp-mcp-bridge, goat2-screen-cell), with the same features.
           case "${XBUILD_PART:-}" in
-            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell) ;;
+            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell) ;;
             host) packages=(-p goat2-host --bin goat2-host --features goat2-host/semantic-onnx-dynamic) ;;
             aux)
               packages=(-p goat2-host --bin goat2 --features goat2-host/semantic-onnx-dynamic
-                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
+                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-aside-acp --bin aside-acp -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
@@ -1270,9 +1255,9 @@ jobs:
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
           case "${XBUILD_PART:-}" in
-            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
+            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust) ;;
             host) bins=(goat2-host) ;;
-            aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
+            aux) bins=(goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           case "$PLATFORM-$XBUILD_PART" in linux-all | linux-aux) bins+=(goat2-sandbox-exec) ;; esac
@@ -1331,7 +1316,9 @@ jobs:
     if: needs.prepare.result == 'success'
     # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
     runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
-    timeout-minutes: 120
+    # A leg that waits for a cross-build (up to XBUILD_WAIT_MINUTES) still has to package it afterwards.
+    # A Windows leg that compiles the host itself takes over two hours.
+    timeout-minutes: ${{ matrix.xbuild && 150 || matrix.platform == 'windows' && 240 || 120 }}
     permissions:
       contents: read
       # Reads this run's job list while waiting for host_xbuild (step "Wait for the cross-built host binaries").
@@ -1360,7 +1347,7 @@ jobs:
       # packages those binaries instead. Kept in step with host_xbuild's legs and its LIDGE_RUNNERS condition
       # (scripts/release/signpath-workflows.test.ts checks both).
       HOST_PREBUILT: ${{ matrix.xbuild && vars.LIDGE_RUNNERS == 'on' && 'true' || 'false' }}
-      XBUILD_WAIT_MINUTES: 60
+      XBUILD_WAIT_MINUTES: 120
       # The cross-build parts of this leg (host_xbuild matrix part): one job each, all waited for and unpacked.
       XBUILD_PARTS: ${{ matrix.xbuild_parts }}
       XBUILD_NATIVE_HINT: set LIDGE_RUNNERS=off to build this leg natively
@@ -1462,14 +1449,6 @@ jobs:
           # Hosted goat2 runs only: a tag's cache cannot be reused by later releases, a persistent runner has its own store.
           cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' && 'pnpm' || '' }}
 
-      # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
-      - name: Setup Go (Pen 2)
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
-          cache-dependency-path: pen/go.sum
-
       - name: Ensure NSIS makensis on Windows
         if: matrix.platform == 'windows'
         run: |
@@ -1550,6 +1529,7 @@ jobs:
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
+              -p goat2-aside-acp \
               -p goat2-screen-cell \
               -p goat2-sandbox
           else
@@ -1558,6 +1538,7 @@ jobs:
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
+              -p goat2-aside-acp \
               -p goat2-screen-cell
           fi
 
@@ -1565,18 +1546,8 @@ jobs:
         if: matrix.key == 'linux-x64'
         run: node apps/web/scripts/check-release-upgrade.mjs "target/$RUST_TARGET/release/goat2-host" "$TAG"
 
-      # Release channel, static; beside the Rust binaries so the packager puts it next to goat2-host
-      # (scripts/release/build-pen.sh, release-types.ts GOAT2_PEN_BINARY).
-      - name: Build Pen 2 node (goat2-pen)
-        run: |
-          set -euo pipefail
-          case "$ARCH" in x64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "::error::unknown ARCH $ARCH" >&2; exit 1 ;; esac
-          pen_out="target/${RUST_TARGET}/release/goat2-pen"
-          [ "$PLATFORM" != "windows" ] || pen_out="${pen_out}.exe"
-          bash scripts/release/build-pen.sh --goos "$PLATFORM" --goarch "$goarch" --version "$VERSION" --out "$pen_out"
-
-      # The Rust Pen 2 node (Phase 4a-2, scripts/release/build-pen-rust.sh), stamped with the release version, beside
-      # goat2-pen; host_xbuild builds it for a prebuilt leg. Linux builds against glibc 2.28 like the host binaries.
+      # The Pen 2 node (scripts/release/build-pen-rust.sh), stamped with the release version; the packager also writes it as
+      # goat2-pen. host_xbuild builds it for a prebuilt leg. Linux builds against glibc 2.28 like the host binaries.
       - name: Build Rust Pen 2 node (goat2-pen-rust)
         if: env.HOST_PREBUILT != 'true'
         run: |
@@ -1706,7 +1677,7 @@ jobs:
           # Together the parts hold the packaged set (GOAT2_CLI_BINARIES and goat2-pen-rust, scripts/release/release-types.ts).
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
-          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust; do
+          for b in goat2-host goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust; do
             [ -f "$bin_dir/$b$suffix" ] || { echo "::error::no cross-built $b$suffix for $MATRIX_KEY"; exit 1; }
           done
           if [ "$PLATFORM" = "linux" ] && [ ! -f "$bin_dir/goat2-sandbox-exec" ]; then
@@ -1736,6 +1707,28 @@ jobs:
             echo "::error::the staged speech engine did not load through goat2-host --speech-worker"
             exit 1
           fi
+
+      # A dispatch may build an older commit (a Stable from its Nightly's commit). The check of goat2-host's version then
+      # comes from THIS workflow's commit, so that a fault in the check does not need a new product commit.
+      - name: Checkout this workflow's host version check
+        if: github.workflow_sha != needs.prepare.outputs.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-check
+          persist-credentials: false
+          sparse-checkout: apps/desktop/scripts
+
+      - name: Use this workflow's host version check
+        if: github.workflow_sha != needs.prepare.outputs.sha
+        run: |
+          set -euo pipefail
+          check=apps/desktop/scripts/write-build-info.ts
+          # Commits before the check existed, or before it wrote desktopHostCompatibility, keep their own packager.
+          if [ -f "$check" ] && grep -q desktopHostCompatibility "$check"; then
+            cp "release-check/$check" "$check"
+          fi
+          rm -rf release-check
 
       - name: Package platform desktop and server release
         run: |
@@ -1836,7 +1829,7 @@ jobs:
               echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
               exit 1
             fi
-            # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
+            # The Pen 2 node of the installed app runs under both its names and carries this release's version.
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
               if [ "$pen_ver" != "pen $VERSION" ]; then
@@ -2308,9 +2301,8 @@ jobs:
               "${desk_bin}/goat2" --version
               "${desk_bin}/hc" --version
 
-              # Both Pen 2 nodes run here and print this release, in the server archive and the desktop bundle; the Rust
-              # one (Phase 4a-2) is dynamically linked, so the newest GLIBC_ version it references must be at most 2.28,
-              # the release floor (Go goat2-pen is static and references none).
+              # The Pen 2 node runs here under both its names and prints this release, in the server archive and the desktop
+              # bundle; the newest GLIBC_ version it references must be at most 2.28, the release floor.
               glibc_floor() {
                 need="$({ grep -aoE "GLIBC_2\.[0-9]+(\.[0-9]+)?" "$1" || true; } | sort -uV | tail -n 1)"
                 echo "$1 needs ${need:-no versioned glibc symbol}"

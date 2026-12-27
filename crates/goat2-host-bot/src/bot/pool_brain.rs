@@ -111,7 +111,7 @@ pub fn permit_of(answer: &BrainFence, sent: Instant, sent_wall_ms: u64) -> Optio
 pub const BRAIN_TTL_MS: u64 = 15_000;
 /// Cover the observed 100s renewal gap with room for a fresh confirmation.
 /// Explicit moves still wait out this lease and the takeover interval.
-pub(crate) const AUTO_BRAIN_TTL_MS: u64 = 120_000;
+pub const AUTO_BRAIN_TTL_MS: u64 = 120_000;
 /// How often the keeper renews.
 pub const BRAIN_RENEW_EVERY: Duration = Duration::from_secs(5);
 /// Lease time a reply needs left when its fence is checked: a stand-in can be granted the brain

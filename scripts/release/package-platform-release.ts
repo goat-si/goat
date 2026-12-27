@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Packages GOAT 2 Linux (x64/arm64) and Windows (x64/arm64) release artifacts:
 //   - Server core archive: goat2-host-linux-<arch>.tar.gz | goat2-host-windows-<arch>.zip: the four binaries plus
-//     everything a headless host needs beside them (rt.requiredServerArchiveEntries): the engine
-//     helper deploy tree (link-free), the pinned Node it runs on and herdr-core hc, from --server-runtime-dir
-//     (scripts/release/fetch-server-runtime.ts). --host-only builds just this archive (fleet and dev builds).
+//     everything a headless host needs beside them (rt.requiredServerArchiveEntries): herdr-core hc and ONNX Runtime
+//     come from --server-runtime-dir (scripts/release/fetch-server-runtime.ts).
+//     --host-only builds just this archive (fleet and dev builds).
 //   - Desktop package:     GOAT-2-<channel>-<ver>-<sha12>-linux-<arch>.tar.gz
 //                        | GOAT-2-<channel>-<ver>-<sha12>-win-<arch>-setup.exe
 import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -44,7 +44,7 @@ export interface PackagePlatformReleaseOptions {
   readonly sha: string;
   readonly binDir: string;
   readonly outputDir: string;
-  /** fetch-server-runtime.ts output: node/ and, where the target ships it, hc and herdr-core/. */
+  /** fetch-server-runtime.ts output: hc, herdr-core/ and, where the target ships them, conpty/ and ONNX Runtime. */
   readonly serverRuntimeDir: string;
   /** Verified pinned cua-driver directory (defaults to serverRuntimeDir when omitted). */
   readonly cuaDriverDir?: string;
@@ -262,6 +262,25 @@ export async function writeLegacySpeechHelperStandIns(stageDir: string): Promise
   );
 }
 
+/**
+ * Writes the retired server Node stand-ins (legacyNodeEntries in server-archive-layout.ts): a copy of the stage's own
+ * goat2-screen-cell, so on macOS and Windows it carries the signature that binary already has. Call it once the stage
+ * holds the final (signed) binaries.
+ */
+export async function writeLegacyNodeStandIns(stageDir: string, platform: rt.ReleasePlatform): Promise<void> {
+  const source = join(stageDir, rt.legacyNodeStandInSource(platform));
+  await assertRegularFile(source, "the retired Node stand-in's source");
+  const standIn = join(stageDir, rt.legacyNodeStandInRelPath(platform));
+  await mkdir(dirname(standIn), { recursive: true });
+  await copyFile(source, standIn);
+  if (platform !== "windows") await chmod(standIn, 0o755);
+  await writeFile(
+    join(stageDir, "node", "LICENSE"),
+    "GOAT no longer ships Node.js. The program in this folder is a copy of goat2-screen-cell that only lets older GOAT hosts\n" +
+      "accept this update. It is covered by LICENSE and THIRD-PARTY-NOTICES.txt in the folder above.\n",
+  );
+}
+
 /** Writes inert entries required by updaters from before Step 6B. */
 export async function writeLegacyForgeHelperStandIns(stageDir: string): Promise<void> {
   const root = join(stageDir, "forge-helper");
@@ -371,15 +390,12 @@ async function stageServerPieces(
     await copySpeechEngineDeploy(join(options.repoRoot, "build", "speech-engine-deploy"), join(stageDir, rt.SPEECH_ENGINE_DIR), options.platform);
   }
   if (rt.speechEngineForTarget(options.platform, options.arch)) await writeLegacySpeechHelperStandIns(stageDir);
+  await writeLegacyNodeStandIns(stageDir, options.platform);
   await writeLegacyBrowserHelperStandIns(stageDir);
   await writeLegacyEngineHelperStandIns(stageDir);
   await writeLegacyForgeHelperStandIns(stageDir);
   const runtimeDir = resolve(options.serverRuntimeDir);
   if (!(await pathExists(runtimeDir))) throw new Error(`Missing --server-runtime-dir: ${runtimeDir}`);
-  await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");
-  const nodeRel = rt.serverNodeRelPath(options.platform);
-  await assertPlatformBinaryArch(join(stageDir, nodeRel), options.platform, options.arch, `server runtime ${nodeRel}`);
-  if (options.platform === "linux") await chmod(join(stageDir, nodeRel), 0o755);
 
   const ortRel = rt.serverOrtRelPath(options.platform);
   if (ortRel !== null) {
@@ -464,15 +480,14 @@ async function buildPlatformHostArchive(
         await chmod(destPath, 0o755);
       }
     }
-    // The Pen 2 nodes (scripts/release/build-pen.sh and build-pen-rust.sh write them into --bin-dir beside the Rust
-    // binaries); goat2-host finds the selected one beside itself before PATH, so a server install runs the nodes this
-    // release was built with.
+    // The Pen 2 node (scripts/release/build-pen-rust.sh writes it into --bin-dir) under both its names; goat2-host finds
+    // goat2-pen-rust beside itself before PATH, so a server install runs the node this release was built with.
+    const penRustRel = rt.serverPenRustRelPath(options.platform);
+    const penSrc = join(options.binDir, penRustRel);
+    await assertRegularFile(penSrc, `Pen 2 node ${penRustRel} (build it with scripts/release/build-pen-rust.sh)`);
+    await assertPlatformBinaryArch(penSrc, options.platform, options.arch, `Pen 2 node ${penRustRel}`);
     const penRels = rt.serverPenRelPaths(options.platform);
     for (const penRel of penRels) {
-      const penSrc = join(options.binDir, penRel);
-      const builder = penRel === rt.serverPenRelPath(options.platform) ? "build-pen.sh" : "build-pen-rust.sh";
-      await assertRegularFile(penSrc, `Pen 2 node ${penRel} (build it with scripts/release/${builder})`);
-      await assertPlatformBinaryArch(penSrc, options.platform, options.arch, `Pen 2 node ${penRel}`);
       await copyFile(penSrc, join(stageDir, penRel));
       if (options.platform === "linux") await chmod(join(stageDir, penRel), 0o755);
     }
@@ -484,6 +499,12 @@ async function buildPlatformHostArchive(
       await copyFile(src, join(stageDir, rel));
       await chmod(join(stageDir, rel), 0o755);
     }
+    const asideAcpRel = rt.serverAsideAcpRelPath(options.platform);
+    const asideAcpSrc = join(options.binDir, asideAcpRel);
+    await assertRegularFile(asideAcpSrc, `Aside ACP bridge ${asideAcpRel} (build it with cargo build --release -p goat2-aside-acp)`);
+    await assertPlatformBinaryArch(asideAcpSrc, options.platform, options.arch, `Aside ACP bridge ${asideAcpRel}`);
+    await copyFile(asideAcpSrc, join(stageDir, asideAcpRel));
+    if (options.platform === "linux") await chmod(join(stageDir, asideAcpRel), 0o755);
 
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
       const srcLegal = join(options.repoRoot, legalFile);
@@ -499,7 +520,7 @@ async function buildPlatformHostArchive(
       commit: options.sha,
       platform: options.platform,
       arch: options.arch,
-      binaries: [...expectedBins, ...penRels, ...sandboxRels],
+      binaries: [...expectedBins, ...penRels, ...sandboxRels, asideAcpRel],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -674,8 +695,7 @@ export async function packagePlatformRelease(
 
     const runtimeDir = resolve(options.serverRuntimeDir);
     // No Node runtime in the desktop app: no Node helper ships since forge Step 6B and Node Exit EH-2
-    // (scripts/verify-electron-fuses.ts BUNDLED_NODE_HELPERS), and nothing in the app or its host starts one. The
-    // server archive above keeps its own Node.
+    // (scripts/verify-electron-fuses.ts BUNDLED_NODE_HELPERS), and nothing in the app or its host starts one.
     const ortRel = rt.serverOrtRelPath(platform);
     if (ortRel !== null) {
       const ortSrc = join(runtimeDir, ortRel);
@@ -692,13 +712,12 @@ export async function packagePlatformRelease(
     await copyFile(hcSrc, hcDest);
     await assertPlatformBinaryArch(hcDest, platform, platform === "windows" ? "x64" : arch, `desktop resource ${hcRel}`);
     if (platform === "linux") await chmod(hcDest, 0o755);
-    // The Pen 2 nodes (Go goat2-pen and Rust goat2-pen-rust), in the folder of the goat2-host the app launches
-    // (apps/desktop/src/main.ts resolves <resources>/bin/goat2-host), where goat2-host looks for the selected one first.
-    // scripts/release/build-pen.sh and build-pen-rust.sh write them into --bin-dir beside the Rust binaries. The NSIS
-    // uninstall list is built from this staged tree, so they are removed too.
+    // The Pen 2 node under both its names, in the folder of the goat2-host the app launches (apps/desktop/src/main.ts
+    // resolves <resources>/bin/goat2-host), where goat2-host looks for goat2-pen-rust first. The NSIS uninstall list is
+    // built from this staged tree, so both are removed too.
+    const penSrc = join(binDir, rt.serverPenRustRelPath(platform));
+    await assertRegularFile(penSrc, `desktop resource ${rt.serverPenRustRelPath(platform)}`);
     for (const penName of rt.serverPenRelPaths(platform)) {
-      const penSrc = join(binDir, penName);
-      await assertRegularFile(penSrc, `desktop resource ${penName}`);
       const penDest = join(resBinDir, penName);
       await copyFile(penSrc, penDest);
       await assertPlatformBinaryArch(penDest, platform, arch, `desktop resource ${penName}`);
@@ -712,6 +731,13 @@ export async function packagePlatformRelease(
       await assertPlatformBinaryArch(dest, platform, arch, `desktop resource ${rel}`);
       await chmod(dest, 0o755);
     }
+    const desktopAsideAcpRel = rt.serverAsideAcpRelPath(platform);
+    const desktopAsideAcpSrc = join(binDir, desktopAsideAcpRel);
+    await assertRegularFile(desktopAsideAcpSrc, `desktop resource ${desktopAsideAcpRel}`);
+    const desktopAsideAcpDest = join(resBinDir, desktopAsideAcpRel);
+    await copyFile(desktopAsideAcpSrc, desktopAsideAcpDest);
+    await assertPlatformBinaryArch(desktopAsideAcpDest, platform, arch, `desktop resource ${desktopAsideAcpRel}`);
+    if (platform === "linux") await chmod(desktopAsideAcpDest, 0o755);
     await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(resourcesDir, "herdr-core"), runtimeDir, "desktop herdr-core");
     if (platform === "windows") {
       await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");

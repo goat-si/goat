@@ -3,8 +3,10 @@ name: Native iOS
 # Native iOS CI (owner CI policy 2026-12-20):
 # - Default pull requests run a ~10s Linux static check (project.yml, Localizable.xcstrings, Swift/project hygiene)
 #   to avoid 10x macOS runner billing on every push.
-# - Full SwiftPM build + tests + iOS Simulator compile (`xcode-27`) is strictly opt-in via `ci:mobile` / `ci:full`
+# - Full SwiftPM build + tests + iOS Simulator compile is strictly opt-in via `ci:mobile` / `ci:full`
 #   labels or manual `workflow_dispatch` (matching ci.yml's PR Mobile / PR Web / PR Rust tests policy).
+# - That job runs on mac-studio while MAC_STUDIO_RUNNERS is on (owner 2026-12-27). Fork and Dependabot pull requests, or
+#   MAC_STUDIO_RUNNERS off, run on GitHub's xcode-27 image.
 # pull_request, never pull_request_target: read-only token, no secrets, no untrusted PR text in shell.
 
 on:
@@ -77,21 +79,35 @@ jobs:
     # runs only on workflow_dispatch or when a maintainer opts in with `ci:mobile` or `ci:full`.
     # Dependabot PRs always skip while DEPENDABOT_PAUSED is 'true'.
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && ((github.event.action == 'labeled' && (github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
-    runs-on: xcode-27
+    runs-on: ${{ vars.MAC_STUDIO_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","macOS","ARM64","goat","mac-studio"]') || 'xcode-27' }}
     timeout-minutes: 35
-    env:
-      # Lanes build with Xcode 27.x; 27.2 is the newest release on the image (27.3 is a release candidate there).
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     defaults:
       run:
         working-directory: apps/mobile-ios
     steps:
+      # The mac-studio runner keeps its workspace between jobs (see goat2-release.yml desktop_mac): start empty.
+      - name: Empty the runner workspace
+        if: ${{ runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # Lanes build with Xcode 27.x. On the hosted image 27.2 is the newest release (27.3 is a release candidate there);
+      # mac-studio has one Xcode.
       - name: Toolchain
+        env:
+          XCODE_APP: ${{ runner.environment == 'self-hosted' && '/Applications/Xcode.app' || '/Applications/Xcode_27.2.app' }}
         run: |
+          export DEVELOPER_DIR="$XCODE_APP/Contents/Developer"
+          version="$(xcodebuild -version | head -n 1)"
+          case "$version" in
+            "Xcode 27."*) ;;
+            *) echo "::error::$XCODE_APP is '$version', expected Xcode 27.x"; exit 1 ;;
+          esac
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           swift --version
 
@@ -108,3 +124,9 @@ jobs:
         run: >-
           xcodebuild build -quiet -scheme GoatMobileiOS -destination 'generic/platform=iOS Simulator'
           -derivedDataPath "$RUNNER_TEMP/derived" SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO
+
+      # Several GB that would stay on mac-studio's disk until the next job.
+      - name: Remove the build output
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        working-directory: ${{ github.workspace }}
+        run: rm -rf apps/mobile-ios/.build "$RUNNER_TEMP/derived"

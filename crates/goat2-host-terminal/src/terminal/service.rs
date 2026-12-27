@@ -51,6 +51,7 @@ use record::Owner;
 pub use record::{TerminalActivity, TerminalForeground, TerminalInfo};
 use resize::queue_resize_frame;
 mod screen;
+mod server_ops;
 mod sessions;
 mod suspend;
 
@@ -60,6 +61,10 @@ pub use close::path_within;
 pub use guarded::{CheckedPaste, CheckedWrite, MAX_ENTER_DELAY, PendingEnter, StaleInput};
 use hc_process::{ADOPTION_RECHECK, HOLDER_RESTART_WINDOW};
 pub use screen::{ScreenRead, ScreenRevision, StableScreen};
+pub use server_ops::{
+    LABEL_CREATOR_THREAD, LABEL_PROJECT, LABEL_SERVER_ID, Programs, ROLE_PROJECT_SERVER,
+    SERVER_ID_ENV, SeenProcess, ServerEnd, ServerLaunch, ServerTerminal,
+};
 use suspend::{SuspendPolicy, SuspendState};
 
 pub const LABEL_THREAD: &str = "goat2.thread";
@@ -608,6 +613,7 @@ pub struct TerminalService {
     /// Bumped when one of this host's terminals may have finished (a `finished` event, a
     /// `missed` snapshot or a lost core connection). Threads held by a terminal UI re-check then.
     finished: Arc<tokio::sync::watch::Sender<u64>>,
+    connected: tokio::sync::watch::Sender<()>,
     /// The `--terminal-tui` launcher; None = this goat2-host executable.
     launcher: Option<PathBuf>,
     /// Start a stopped core from the data dir's copy of `hc_program` (paths::stable_hc on macOS
@@ -720,6 +726,7 @@ impl TerminalService {
             generations: Mutex::default(),
             sessions_file_lock: Mutex::new(()),
             finished: Arc::new(tokio::sync::watch::channel(0).0),
+            connected: tokio::sync::watch::channel(()).0,
             launcher: None,
             stable_hc,
             open_guard: std::sync::OnceLock::new(),
@@ -855,6 +862,11 @@ impl TerminalService {
         self.launcher = Some(launcher);
     }
 
+    /// Changes with each new connection to herdr-core, so also when it is back.
+    pub fn watch_connected(&self) -> tokio::sync::watch::Receiver<()> {
+        self.connected.subscribe()
+    }
+
     /// Changes after this call whenever one of this host's terminals may have finished.
     pub fn watch_finished(&self) -> tokio::sync::watch::Receiver<u64> {
         self.finished.subscribe()
@@ -895,6 +907,9 @@ mod guarded_tests;
 
 #[cfg(all(test, unix))]
 mod mirror_tests;
+
+#[cfg(all(test, unix))]
+mod server_ops_tests;
 
 #[cfg(all(test, unix))]
 mod real_hc_mirror_tests;

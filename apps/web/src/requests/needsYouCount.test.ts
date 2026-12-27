@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { InboxFeed } from "@goat2/client";
+import type { InboxFeed, CardChanges } from "@goat2/client";
 import type { DecisionItem } from "@goat2/contracts-rs";
-import type { CardChanges } from "../host/client.ts";
 import { blankCard } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";

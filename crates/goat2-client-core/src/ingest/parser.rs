@@ -295,6 +295,19 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             out.ok = Some(suggestion.is_some());
             out
         }
+        HostFrame::ThreadLiveWork {
+            machine,
+            sub_id,
+            thread_id,
+            work,
+        } => {
+            let mut out = NormalizedHostFrame::base(HostFrameRouteKind::ThreadLiveWork, raw_json)
+                .with_sub_id(sub_id)
+                .with_machine(machine.as_ref());
+            out.thread_id = Some(thread_id.as_str().to_owned());
+            out.count = Some(work.total);
+            out
+        }
         HostFrame::ThreadCaughtUp {
             machine,
             sub_id,

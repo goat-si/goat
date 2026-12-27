@@ -1,12 +1,9 @@
 //! Shared helpers of the P2-I live tests (included with `#[path]`): a raw HTTP/1.1 client for the dashboard (every
-//! request on its own connection unless the test holds one), the `dashboard` op and the token exchange, and the Go
-//! `goat2-pen` oracle built from this checkout. Nothing here touches a live data home or the user's `~/.ssh`.
+//! request on its own connection unless the test holds one), the `dashboard` op and the token exchange, plus scratch home restoration.
 #![allow(dead_code)]
 #![cfg(unix)]
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::path::Path;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -249,122 +246,16 @@ pub async fn login(port: u16, tok: &str) -> (String, String) {
     )
 }
 
-/// Builds `goat2-pen` from this checkout once per test binary (a scratch folder under `CARGO_TARGET_TMPDIR`).
-pub fn go_pen() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pen-oracle-p2i/goat2-pen");
-        let mut cmd = Command::new("go");
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let ok = cmd
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen"))
-            .args(["build", "-o"])
-            .arg(&out)
-            .arg(".")
-            .status()
-            .expect("go is required")
-            .success();
-        assert!(ok, "Go release build failed");
-        std::fs::canonicalize(&out).unwrap()
-    })
-    .clone()
-}
+pub const HOME_FILES: &[&str] = &["channel", "identity.json", "config.json", "mesh.json"];
 
-/// How long a Go child may take to report ready (a first build may be slow; no test deadline runs before it).
-pub const READY_WAIT: Duration = Duration::from_secs(60);
-
-/// A Go daemon child with a scratch `HOME` and a cleared environment, started with a ready pipe (fd 3) whose
-/// `ready` line is awaited before any deadline (AGENTS.md fake-child rule); killed by its guard unless it ended.
-pub struct GoDaemon {
-    pub pid: i32,
-    pub exit: std::sync::mpsc::Receiver<Option<i32>>,
-    pub ended: bool,
-}
-
-impl Drop for GoDaemon {
-    fn drop(&mut self) {
-        if !self.ended {
-            // SAFETY: a signal to this test's own child, which the reaper thread has not reported reaped.
-            unsafe { libc::kill(self.pid, libc::SIGKILL) };
-            let _ = self.exit.recv_timeout(READY_WAIT);
-        }
+pub fn restore_home(home: &Path, files: &serde_json::Value) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(home).unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, contents) in files.as_object().unwrap() {
+        assert!(HOME_FILES.contains(&name.as_str()));
+        let path = home.join(name);
+        std::fs::write(&path, contents.as_str().unwrap()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-}
-
-impl GoDaemon {
-    /// `goat2-pen up --foreground <args>` on `<root>/pen` with `env` added to the base settings.
-    pub fn start(root: &Path, args: &[&str], env: &[(&str, String)]) -> GoDaemon {
-        use std::io::BufRead as _;
-        use std::os::unix::process::CommandExt as _;
-        let mut fds = [0i32; 2];
-        // SAFETY: fds holds two descriptors for pipe to fill.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        let (r, w) = (fds[0], fds[1]);
-        for fd in fds {
-            // SAFETY: fd is a descriptor this function owns.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        }
-        let mut cmd = Command::new(go_pen());
-        cmd.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", root)
-            .env("GOAT2_PEN_HOME", root.join("pen"))
-            .env("GOAT2_PEN_HOSTKEYS", "none")
-            .env("GOAT2_PEN_SSH_USER", "none")
-            .env("GOAT2_PEN_SSH_DIR", root.join("ssh"))
-            .env("GOAT2_PEN_RELAY_RECOVERY", "off")
-            .env("GOAT2_PEN_DIRECT", "off")
-            .env("GOAT2_PEN_READY_FD", "3");
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        cmd.args(["up", "--foreground"])
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // SAFETY: only async-signal-safe calls between fork and exec: the write end becomes fd 3.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::dup2(w, 3) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = cmd.spawn().unwrap();
-        // SAFETY: the parent's copies: w closed so EOF comes when the child is gone; r owned by the File.
-        unsafe { libc::close(w) };
-        let ready = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(r) };
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = std::io::BufReader::new(ready).read_line(&mut s);
-            let _ = tx.send(s);
-        });
-        let pid = i32::try_from(child.id()).unwrap();
-        let (etx, exit) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = etx.send(child.wait().ok().and_then(|s| s.code()));
-        });
-        let d = GoDaemon {
-            pid,
-            exit,
-            ended: false,
-        };
-        assert_eq!(rx.recv_timeout(READY_WAIT).unwrap(), "ready\n");
-        d
-    }
-}
-
-/// One request line on a fresh connection to a Go daemon; its answer line.
-pub fn ask_go(sock: &Path, line: &[u8]) -> Vec<u8> {
-    use std::io::{BufRead as _, Write as _};
-    let mut s = std::os::unix::net::UnixStream::connect(sock).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    s.write_all(line).unwrap();
-    let mut out = Vec::new();
-    std::io::BufReader::new(s)
-        .read_until(b'\n', &mut out)
-        .unwrap();
-    out
 }

@@ -48,7 +48,7 @@ impl SshEnv {
     /// The settings `goat2-pen ssh-config` and the daemon read from the environment, this binary included.
     pub fn from_env(ch: ChannelTag) -> Result<SshEnv, String> {
         Ok(SshEnv {
-            exe: exe_path()?,
+            exe: exe_path()?.to_string_lossy().into_owned(),
             ..SshEnv::paths(ch)?
         })
     }
@@ -197,11 +197,22 @@ fn own_ssh_dir(ch: ChannelTag, home_env: &str, home: &str) -> Result<Option<Stri
     ))
 }
 
-/// `exePath`: this binary, symlinks resolved.
-pub fn exe_path() -> Result<String, String> {
+/// `exePath`: this binary, symlinks resolved. Releases also ship these bytes as `goat2-pen`, the name installed commands
+/// use; a service, a daemon or an ssh config started from that copy names the `goat2-pen-rust` beside it, because the host
+/// and the CLI tell a Go service from ours by that name.
+pub fn exe_path() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let exe = fs::canonicalize(&exe).unwrap_or(exe);
-    Ok(exe.to_string_lossy().into_owned())
+    Ok(own_program(fs::canonicalize(&exe).unwrap_or(exe)))
+}
+
+fn own_program(exe: PathBuf) -> PathBuf {
+    let own = exe
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| matches!(*s, "goat2-pen" | "goat2-dev-pen"))
+        .map(|s| exe.with_file_name(format!("{s}-rust{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file());
+    own.unwrap_or(exe)
 }
 
 /// `sshHost`: one member's concrete Host block; `user` is empty when the member published none.
@@ -518,4 +529,24 @@ pub fn refresh(env: &SshEnv, v: &View) -> Result<(), String> {
         Ok(_) => {}
     }
     write_config(env, &env.text(Some(v))).map(|_| ())
+}
+
+#[cfg(test)]
+mod own_program_tests {
+    use super::*;
+
+    #[test]
+    fn the_copy_named_goat2_pen_names_the_rust_program_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            dir.path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        };
+        let copy = file("goat2-pen");
+        assert_eq!(own_program(copy.clone()), copy, "nothing beside it");
+        fs::write(file("goat2-pen-rust"), b"").unwrap();
+        assert_eq!(own_program(copy), file("goat2-pen-rust"));
+        assert_eq!(own_program(file("goat2-pen-rust")), file("goat2-pen-rust"));
+        assert_eq!(own_program(file("other")), file("other"));
+    }
 }

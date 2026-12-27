@@ -377,12 +377,3 @@ export function searchGeneralPageAndOtherSettings(
   }
   return { onThisPage, otherPages };
 }
-
-/** Returns every Settings page path that has at least one matching keyword entry (reusable by SettingsNav). */
-export function matchSettingsSectionPaths(
-  query: string,
-  options?: SettingsSearchVisibility,
-): ReadonlySet<SettingsPagePath> {
-  const matches = searchSettingsEntries(query, options);
-  return new Set(matches.map((entry) => entry.path));
-}

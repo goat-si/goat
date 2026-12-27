@@ -37,8 +37,6 @@ import { Spinner } from "../components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 
-export type PullRequestMergeMethod = "merge" | "squash" | "rebase" | "fast-forward";
-
 export function resolvePrStatePresentation(input: {
   readonly state: PullRequestState;
   readonly isDraft: boolean;

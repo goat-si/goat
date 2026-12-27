@@ -151,7 +151,10 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
     // key is reserved or the caller is resolved.
     if matches!(
         path,
-        "attachment.prepare_upload" | "attachment.discard" | "thread.send_attachments"
+        "attachment.deliver"
+            | "attachment.prepare_upload"
+            | "attachment.discard"
+            | "thread.send_attachments"
     ) {
         let valid_id = |v: &Value| {
             v.as_str()
@@ -165,6 +168,19 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
                 e,
                 "attachmentId must be 1 to 256 characters".into(),
             ));
+        }
+        if path == "attachment.deliver" {
+            let a: api::AttachmentDeliverArgs = decode_or_invalid!(args.clone(), e, Some);
+            if !(1..=8).contains(&a.paths.len())
+                || a.paths
+                    .iter()
+                    .any(|p| p.trim().is_empty() || p.encode_utf16().count() > 4096)
+            {
+                return Some(invalid(
+                    e,
+                    "paths must hold 1 to 8 absolute file paths".into(),
+                ));
+            }
         }
         if path == "thread.send_attachments" {
             let a: api::ThreadSendAttachmentsArgs = decode_or_invalid!(args.clone(), e, Some);

@@ -78,6 +78,8 @@ impl Actor {
         // taken the steer, the store holds it for resend or drop when the run settles, so it is
         // never delivered a second time by itself.
         self.host.note_run_inputs(std::slice::from_ref(q));
+        // An answer from before the steer is stored before it.
+        self.release_held_reply(&turn_id).await;
         self.write_durable_async(vec![LogEvent::InputSteering(InputSteering {
             input_id: q.input_id.clone(),
             run_id: run_id.clone(),
@@ -242,7 +244,8 @@ impl Actor {
     /// Interrupt the running turn; if the engine cannot, stop its process so the old turn
     /// cannot keep running, and end the run.
     pub(super) async fn interrupt_or_fence(&mut self, turn_id: &str) {
-        self.host.running_items_clear(&self.id);
+        self.host
+            .running_items_end(&self.id, &self.outlived_items());
         let ok = match &self.session {
             Some(s) => s.session.interrupt(turn_id).await.is_ok(),
             None => false,
@@ -624,13 +627,22 @@ impl Actor {
     /// `ContinuationRequested`: recorded like a child wake, as a quiet system input that runs
     /// through the normal queue and starts with start_continuation. A later offer replaces a
     /// pending one (cancelled while still queued).
-    pub(super) async fn on_continuation(&mut self, key: String, text: String) {
+    pub(super) async fn on_continuation(
+        &mut self,
+        key: String,
+        text: String,
+        mut trigger: Option<Box<goat2_contracts::ContinuationTrigger>>,
+    ) {
+        if let Some(trigger) = &mut trigger {
+            trigger.clean(|text| self.host.clean_live_text(text));
+        }
         let replaced: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&replaced);
         match self
             .accept_with(
                 NewInput {
                     mode: Some(InputMode::Followup),
+                    trigger,
                     ..NewInput::system(text, format!("{CONTINUATION_PREFIX}{key}"))
                 },
                 Vec::new(),

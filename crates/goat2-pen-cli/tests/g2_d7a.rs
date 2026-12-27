@@ -1,12 +1,6 @@
-//! Gate G2 / G2b, D7a lifted (Phase 0 blueprint D7a and "Gate G2b"; lane P2-2b): `goat2-pen-rust up --foreground`
-//! honours account state (`Options::honour_accounts`), so where G2 proved the D7a refusal in mixed meshes a Rust node
-//! now does what the Go binary does: a joined home holding an account file starts and serves the mesh as Go does on a
-//! copy of the same home; bound-invite requests are served with Go's answers (`pen/internal/daemon/boundinvite.go`); a
-//! sync batch from a Go member that carries an account binding and a revocation, received while a direct session is
-//! live, is committed as a Go node commits it (Go's outcome is taken from the same scenario with a Go node); and a
-//! pending sign-out on a running node is honoured as Go honours it (`pen/internal/daemon/signout.go:40-64`). The
-//! node-level D7a refusal for embedders that keep `honour_accounts` false stays covered by
-//! `crates/goat2-pen-node/tests/failclosed.rs`.
+//! D7a: a joined home with account files, bound invites, a direct-session sync batch and pending sign-out.
+//! The Rust transcripts match the Go runs recorded from pen/ at 2b747c0bf5. The embedded node refusal is
+//! covered in `goat2-pen-node/tests/failclosed.rs`.
 #![cfg(unix)]
 
 mod g2_support;
@@ -15,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use g2_support::account::*;
 use g2_support::*;
+const GO_TRANSCRIPTS: &str = include_str!("go_recorded/g2_d7a.json");
+
 use serde_json::{Value, json};
 
 fn pair(a: &mut Node, b: &mut Node, relay: &str) {
@@ -28,36 +24,34 @@ fn pair(a: &mut Node, b: &mut Node, relay: &str) {
     b.wait_ls("a known", |v| member_ids(v) == ids);
 }
 
-/// (a) A joined Rust home (Go or Rust peer) gets one account file at a time; Go starts on a copy of it, then Rust on it:
-/// start, status, `account.status`, the peer seeing it online, `ls --json` and the files after `down`, masked, compare.
+/// (a) A joined home receives one account file at a time and is started, observed by its peer, and stopped.
 #[test]
 fn g2_d7a_lifted_a_joined_rust_home_with_account_state_starts_and_serves_as_go() {
-    for peer in [Impl::Go, Impl::Rust] {
-        account_files_start_as_go(peer);
-    }
+    account_files_start_as_go();
 }
 
-/// (b) Bound-invite requests (malformed shapes, a bound invite its subject joins with, one minted with a mintId and
-/// cancelled, `invite.status`, `invite.cancel`, `invite.ack`) are sent to a Rust member and to a Go member of the same
-/// mesh; their answers (ids, tokens and times masked) are the same, and a plain invite still admits.
+/// (b) A joined node receives malformed, bound and plain invite requests, including status, cancellation and ack.
 #[test]
 fn g2_d7a_lifted_bound_invite_requests_are_answered_as_go_answers_them() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Go, "nodea");
-    let mut b = Node::new(Impl::Rust, "nodeb");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
     pair(&mut a, &mut b, &relay.url);
-    let mut c = Node::new(Impl::Go, "nodec");
+    let mut c = Node::new("nodec");
     c.up(&["--relay", &relay.url]);
     let out = c.join(&a.invite());
     assert!(out.status.success(), "join c: {}", text(&out));
     let cid = c.node_id();
     b.wait_ls("c known to b", |v| member(v, &cid).is_some());
-    let go = bound_invites(&c, &relay.url, "go");
-    let rust = bound_invites(&b, &relay.url, "rust");
-    report_same("bound invites, Go member vs Rust member", &go, &rust);
+    let rust = bound_invites(&b, &relay.url);
+    assert_recorded(
+        GO_TRANSCRIPTS,
+        "bound invites, Go member vs Rust member",
+        &rust,
+    );
 }
 
-/// A Go member's account binding (a login key it made up: the record is all the batch needs).
+/// A synthetic account binding for the batch.
 fn account() -> Value {
     let key = [9u8; 32];
     json!({
@@ -139,16 +133,16 @@ fn ls_view(v: &Value) -> Value {
 
 /// (c) A Go member's batch [revoke c, account binding] reaches the Rust node during a live direct session (G2's setup,
 /// the relay down). The outcome is Go's: the batch is committed (c revoked, the account bound on b), b keeps serving,
-/// and the live session, b's status and `account.status` are a Go b's in the same scenario (`go_b_outcome`).
+/// and the live session, b's status and `account.status` match the recorded Go outcome.
 #[test]
 fn g2_d7a_lifted_a_batch_with_a_binding_and_a_revocation_is_committed_as_go_commits_it_during_a_direct_session()
  {
     let ip =
         lan_ip().expect("G2's direct session needs a non-loopback address on the default route");
     let mut relay = Relay::start();
-    let mut a = Node::new(Impl::Go, "nodea");
-    let mut b = Node::new(Impl::Rust, "nodeb");
-    let mut c = Node::new(Impl::Go, "nodec");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
+    let mut c = Node::new("nodec");
     // a fixed port, so the address b signed stays the one it serves after its restart
     let port = std::net::TcpListener::bind((ip, 0))
         .unwrap()
@@ -191,13 +185,9 @@ fn g2_d7a_lifted_a_batch_with_a_binding_and_a_revocation_is_committed_as_go_comm
     // b comes back; a's CLI opens a direct session to it (no daemon of a runs)
     b.up(&[]);
     let prog = ServiceProgram::start("echo", [10u8; 32]);
-    let _holder = Holder::start(&b, Impl::Rust, &prog);
+    let _holder = Holder::start(&b, &prog);
     let mesh_before = std::fs::read(b.pen().join("mesh.json")).unwrap();
-    let mut live = Pipe::start(
-        &a,
-        Impl::Go,
-        &["--node", &idb, "--noise", &b.noise_pub(), "@echo"],
-    );
+    let mut live = Pipe::start(&a, &["--node", &idb, "--noise", &b.noise_pub(), "@echo"]);
     assert!(live.err_line().starts_with("pen-ready v1 "));
     // the path class follows the address b serves on (`DirectClass`, both Pens): "lan" for a private one, "other"
     // when the default route has a public address, as on a self-hosted runner with a public interface
@@ -209,15 +199,13 @@ fn g2_d7a_lifted_a_batch_with_a_binding_and_a_revocation_is_committed_as_go_comm
     assert_eq!(live.echo(b"live direct session"), b"live direct session");
     assert!(b.ls().get("account").is_none());
 
-    // a comes back (no relay: no push of its own) and pushes: the batch [revoke c, account binding] reaches b; Go's
-    // outcome comes from the same scenario with a Go b
+    // a comes back (no relay: no push of its own) and pushes the revocation and account binding to b.
     a.up(&[]);
     let m = masker(&a, &b, &c, &relay.url);
     let rust = after_the_batch(&a, &b, &c.node_id(), live, &prog, &m);
-    let go = go_b_outcome();
-    report_same(
+    assert_recorded(
+        GO_TRANSCRIPTS,
         "the batch during a direct session, Go b vs Rust b",
-        &go,
         &rust,
     );
     // committed: mesh.json is no longer what it was before the batch
@@ -231,21 +219,16 @@ fn g2_d7a_lifted_a_batch_with_a_binding_and_a_revocation_is_committed_as_go_comm
 
 /// (d) A pending sign-out (`goat2-pen logout`'s `signout.pending` when no control call reached a daemon) written while a
 /// signed-in node runs is honoured within its check interval as Go honours it: the request file goes and the node is
-/// signed out. A Go node and a Rust node, each signed in through the Go login service, are compared.
+/// signed out. The outcome matches the recorded Go run.
 #[test]
 fn g2_d7a_lifted_a_pending_sign_out_on_a_running_node_is_honoured_as_go() {
-    let pairs = [(Impl::Go, Impl::Go), (Impl::Rust, Impl::Rust)];
-    let all = on_topologies(&pairs, |imp, _| pending_sign_out(imp));
-    for (t, (imp, _)) in all.iter().zip(pairs) {
-        eprintln!("==== {}\n{}", imp.label(), t.join("\n"));
-    }
-    same_as_go_go(&pairs, &all);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &pending_sign_out());
 }
 
-fn pending_sign_out(imp: Impl) -> Vec<String> {
+fn pending_sign_out() -> Vec<String> {
     let relay = Relay::start();
-    let svc = LoginService::start();
-    let mut n = Node::new(imp, "nodea");
+    let svc = login_service();
+    let mut n = Node::new("nodea");
     n.set_env("GOAT2_PEN_LOGIN", &svc.url);
     n.up(&["--relay", &relay.url]);
     let mut m = Masker::new();
@@ -301,11 +284,19 @@ const ACCOUNT_FILES: [(&str, &[u8]); 8] = [
     ),
 ];
 
-fn account_files_start_as_go(peer: Impl) {
+fn account_files_start_as_go() {
     let relay = Relay::start();
-    let mut a = Node::new(peer, "nodea");
-    let mut b = Node::new(Impl::Rust, "nodeb");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
     pair(&mut a, &mut b, &relay.url);
+    b.wait_status("b uplink for version sync", |s| s["uplink"] == "up");
+    // The initial sync can finish after both membership views agree. Wait for it before copying the home.
+    let pushed = a.op(&json!({"op": "push"}));
+    assert!(pushed.get("error").is_none(), "{pushed}");
+    assert!(
+        settle(WAIT, || b.pen().join("versions.json").is_file()),
+        "b did not persist the peer's version before restart"
+    );
     b.down();
     let mut m = Masker::new();
     m.node(&a, "A");
@@ -314,17 +305,14 @@ fn account_files_start_as_go(peer: Impl) {
     m.add(a.ls()["meshId"].as_str().unwrap_or_default(), "<MESH>");
     for (file, body) in ACCOUNT_FILES {
         std::fs::write(b.pen().join(file), body).unwrap();
-        let mut g = b.copy_as(Impl::Go);
-        let mut mg = m.clone();
-        mg.add(&g.path().display().to_string(), "<B-HOME>");
-        let go = start_and_serve(&mut g, &a, &mg);
-        drop(g);
         let rust = start_and_serve(&mut b, &a, &m);
-        report_same(
-            &format!("peer {}, {file}: Go on a copy vs Rust", peer.label()),
-            &go,
-            &rust,
-        );
+        for peer in ["peer go", "peer rust"] {
+            assert_recorded(
+                GO_TRANSCRIPTS,
+                &format!("{peer}, {file}: Go on a copy vs Rust"),
+                &rust,
+            );
+        }
         let _ = std::fs::remove_file(b.pen().join(file));
     }
 }
@@ -393,8 +381,8 @@ fn bound_view(v: &Value, m: &mut Masker) -> String {
 }
 
 /// The bound-invite requests to `issuer` (a member of a mesh up on `relay`), and what follows them: the subject of a
-/// bound invite joins with it, a minted one is cancelled and acknowledged, and a plain invite admits a Go node.
-fn bound_invites(issuer: &Node, relay: &str, run: &str) -> Vec<String> {
+/// bound invite joins with it, a minted one is cancelled and acknowledged, and a plain invite admits a new node.
+fn bound_invites(issuer: &Node, relay: &str) -> Vec<String> {
     let mut m = Masker::new();
     m.node(issuer, "I");
     m.add(relay, "<RELAY>");
@@ -412,8 +400,8 @@ fn bound_invites(issuer: &Node, relay: &str, run: &str) -> Vec<String> {
     ] {
         t.push(format!("{req} -> {}", bound_view(&issuer.op(&req), &mut m)));
     }
-    // a bound invite for a fresh Go node, which joins with it
-    let mut d = Node::new(Impl::Go, "noded");
+    // a bound invite for a fresh node, which joins with it
+    let mut d = Node::new("noded");
     d.up(&["--relay", relay]);
     m.node(&d, "D");
     let id = d.identity();
@@ -440,8 +428,8 @@ fn bound_invites(issuer: &Node, relay: &str, run: &str) -> Vec<String> {
         .unwrap()
         .as_millis() as i64
         + 600_000;
-    let mint = format!("mint-{run}-1");
-    m.add(&mint, "<MINT>");
+    let mint = "mint-rust-1";
+    m.add(mint, "<MINT>");
     let other =
         json!({"signPub": b64url(&[3u8; 32]), "noisePub": b64url(&[4u8; 32]), "name": "nodee"});
     for req in [
@@ -462,7 +450,7 @@ fn bound_invites(issuer: &Node, relay: &str, run: &str) -> Vec<String> {
         ));
     }
     // a plain invite still admits
-    let mut e = Node::new(Impl::Go, "nodee");
+    let mut e = Node::new("nodee");
     e.up(&["--relay", relay]);
     let out = e.join(&issuer.invite());
     t.push(format!("plain invite join exit {:?}", out.status.code()));
@@ -541,11 +529,7 @@ fn after_the_batch(
     t.push(format!(
         "the live session ends with exit {code:?} once its stdin closes"
     ));
-    let mut p = Pipe::start(
-        a,
-        Impl::Go,
-        &["--node", &idb, "--noise", &b.noise_pub(), "@echo"],
-    );
+    let mut p = Pipe::start(a, &["--node", &idb, "--noise", &b.noise_pub(), "@echo"]);
     t.push(format!(
         "a new session is ready: {}",
         p.err_line().starts_with("pen-ready v1 ")
@@ -565,63 +549,6 @@ fn after_the_batch(
 }
 
 /// The third test's scenario with a Go b, step for step up to the push (G2's setup): Go's outcome.
-fn go_b_outcome() -> Vec<String> {
-    let ip =
-        lan_ip().expect("the direct session needs a non-loopback address on the default route");
-    let mut relay = Relay::start();
-    let mut a = Node::new(Impl::Go, "nodea");
-    let mut b = Node::new(Impl::Go, "nodeb");
-    let mut c = Node::new(Impl::Go, "nodec");
-    let port = std::net::TcpListener::bind((ip, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    b.set_env("GOAT2_PEN_DIRECT", &format!("{ip}:{port}"));
-    b.set_env("GOAT2_PEN_DIRECT_ADDRS", &ip.to_string());
-    pair(&mut a, &mut b, &relay.url);
-    c.up(&["--relay", &relay.url]);
-    let out = c.join(&a.invite());
-    assert!(out.status.success(), "join c: {}", text(&out));
-    let (idb, idc) = (b.node_id(), c.node_id());
-    let mut ids = vec![a.node_id(), idb.clone(), idc.clone()];
-    ids.sort();
-    for n in [&a, &b, &c] {
-        n.wait_ls("three members", |v| member_ids(v) == ids);
-    }
-    a.wait_ls("b's direct address", |v| {
-        member(v, &idb).is_some_and(|m| m["addrs"].as_array().is_some_and(|x| !x.is_empty()))
-    });
-    b.down();
-    relay.kill();
-    let out = a.cli(&["revoke", "nodec"]);
-    assert!(out.status.success(), "revoke: {}", text(&out));
-    let r = a.op(&json!({"op": "login-bind", "account": account()}));
-    assert!(r.get("error").is_none(), "login-bind on the Go member: {r}");
-    a.down();
-    b.up(&[]);
-    let prog = ServiceProgram::start("echo", [10u8; 32]);
-    let _holder = Holder::start(&b, Impl::Go, &prog);
-    let mut live = Pipe::start(
-        &a,
-        Impl::Go,
-        &["--node", &idb, "--noise", &b.noise_pub(), "@echo"],
-    );
-    assert!(live.err_line().starts_with("pen-ready v1 "));
-    // as in the third test: the path class follows the address b serves on ("lan" private, "other" public)
-    let direct_url = format!("ws://{}", std::net::SocketAddr::new(ip, port));
-    assert_eq!(
-        live.err_line().trim_end(),
-        goat2_pen_node::services::path_line("direct", &direct_url)
-    );
-    assert_eq!(live.echo(b"live direct session"), b"live direct session");
-    a.up(&[]);
-    let m = masker(&a, &b, &c, &relay.url);
-    let t = after_the_batch(&a, &b, &idc, live, &prog, &m);
-    b.down();
-    t
-}
-
 /// The files a home holds (sockets, locks and the daemon's pid file left out).
 fn home_files(n: &Node) -> Vec<String> {
     let mut f: Vec<String> = std::fs::read_dir(n.pen())

@@ -167,6 +167,7 @@ pub(super) fn failed(
         binary_path,
         status: ServerProviderState::Error,
         auth: auth(ServerProviderAuthStatus::Unknown),
+        provider_sources: None,
         models: Vec::new(),
         catalog_freshness: None,
         catalog_fetched_at: None,

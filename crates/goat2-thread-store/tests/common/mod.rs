@@ -81,6 +81,7 @@ pub fn input_mode(id: &str, text: &str, mode: InputMode) -> LogEvent {
         starts_run: false,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     })
 }
 

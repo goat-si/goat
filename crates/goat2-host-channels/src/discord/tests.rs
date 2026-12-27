@@ -702,3 +702,76 @@ fn a_shared_folder_gets_a_rollback_journal() {
         },
     );
 }
+
+/// Every message stores its dedup key; without the periodic clean-up expired ones stayed until the connection was deleted.
+#[test]
+fn expired_dedup_keys_are_removed_while_new_ones_arrive() {
+    use super::config_store::{DiscordDedupKeyKind, DiscordStateStore};
+    let store = DiscordStateStore::open_in_memory().unwrap();
+    let record = |value: &str, at: u64| {
+        store
+            .record_dedup_key("conn", DiscordDedupKeyKind::MessageId, value, at)
+            .unwrap();
+    };
+    let kept = |value: &str| -> bool {
+        store
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM discord_dedup_keys WHERE key_value = ?1",
+                [value],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 1
+    };
+    record("expired", 1_000);
+    record("live", 2_000);
+    let now = 1_000 + DISCORD_DEDUP_TTL_MS;
+    for i in 0..128 {
+        record(&format!("new-{i}"), now);
+        // Other writes to the store must not use up the turn of the dedup clean-up.
+        store.maybe_maintain_locked(&store.lock());
+    }
+    assert!(!kept("expired"), "an expired key is removed");
+    assert!(kept("live"), "a key inside its 24 hours stays");
+    assert!(kept("new-0"));
+}
+
+/// The first clean-up of an old store may find years of keys: it deletes a bounded part and the next ones go on.
+#[test]
+fn a_large_backlog_of_expired_dedup_keys_is_removed_in_parts() {
+    let store = super::config_store::DiscordStateStore::open_in_memory().unwrap();
+    store
+        .lock()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+             INSERT INTO discord_dedup_keys SELECT 'conn', 'old', 'old-' || i, 0, 1 FROM n;",
+        )
+        .unwrap();
+    let expired = || -> i64 {
+        store
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM discord_dedup_keys WHERE key_kind = 'old'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let write = |from: i64| {
+        for i in from..from + 128 {
+            store
+                .record_dedup_key(
+                    "conn",
+                    super::config_store::DiscordDedupKeyKind::MessageId,
+                    &format!("new-{i}"),
+                    10_000,
+                )
+                .unwrap();
+        }
+    };
+    write(0);
+    assert_eq!(expired(), 500, "one clean-up deletes at most its limit");
+    write(1_000);
+    assert_eq!(expired(), 0, "the next one finishes the backlog");
+}

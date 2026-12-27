@@ -312,9 +312,9 @@ export async function inspectLinuxDesktopTree(params: {
   let cliOk = false;
   let penOk = false;
   let penRustOk = false;
-  // goat2-pen and goat2-pen-rust: the Pen 2 nodes, beside goat2-host where the host looks for the selected one first.
+  // The Pen 2 node under both its names, beside goat2-host where the host looks for goat2-pen-rust first.
   const penBins: readonly string[] = rt.GOAT2_PEN_BINARIES;
-  for (const bin of [...rt.GOAT2_CLI_BINARIES, "hc", ...penBins, rt.GOAT2_SANDBOX_BINARY, "libonnxruntime.so"]) {
+  for (const bin of [...rt.GOAT2_CLI_BINARIES, "hc", ...penBins, rt.GOAT2_SANDBOX_BINARY, rt.GOAT2_ASIDE_ACP_BINARY, "libonnxruntime.so"]) {
     const binPath = join(appRoot, "resources", "bin", bin);
     const elf = await inspectElfArch(binPath);
     if (!elf.ok) problems.push(`${label}: resources/bin/${bin}: ${elf.error}`);
@@ -322,7 +322,7 @@ export async function inspectLinuxDesktopTree(params: {
       problems.push(`${label}: resources/bin/${bin}: ELF arch mismatch (expected ${arch}, got ${elf.arch})`);
     } else {
       let executable = true;
-      if (bin === "hc" || bin === rt.GOAT2_SANDBOX_BINARY || penBins.includes(bin)) {
+      if (bin === "hc" || bin === rt.GOAT2_SANDBOX_BINARY || bin === rt.GOAT2_ASIDE_ACP_BINARY || penBins.includes(bin)) {
         const st = await lstat(binPath);
         executable = (st.mode & 0o111) !== 0;
         if (!executable) problems.push(`${label}: resources/bin/${bin} is not executable`);
@@ -334,6 +334,7 @@ export async function inspectLinuxDesktopTree(params: {
       if (bin === rt.GOAT2_PEN_RUST_BINARY && executable) penRustOk = true;
     }
   }
+  if (penOk && penRustOk) await checkPenCopy(join(appRoot, "resources", "bin"), "linux", label, problems, checks);
   for (const rel of [`resources/${rt.THIRD_PARTY_NOTICES_FILE}`, "resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES", ...rt.serverHelpersForTarget("linux", arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`]), ...rt.speechEngineEntries("linux", arch).map((e) => `resources/bin/${e}`)]) {
     const wantDir = rel.endsWith("/");
     const info = await lstat(join(appRoot, rel)).catch(() => null);
@@ -359,9 +360,16 @@ export async function inspectLinuxDesktopTree(params: {
   return { bundledPublicKeySha256, smokeReady: escapes.length === 0 && hostOk && cliOk, penOk, penRustOk };
 }
 
+/** goat2-pen in a desktop bundle's bin folder must be the bytes of goat2-pen-rust (GOAT2_PEN_BINARY). */
+async function checkPenCopy(binDir: string, platform: ReleasePlatform, label: string, problems: string[], checks: string[]): Promise<void> {
+  const [copy, node] = [rt.serverPenRelPath(platform), rt.serverPenRustRelPath(platform)];
+  if ((await readFile(join(binDir, copy))).equals(await readFile(join(binDir, node)))) checks.push(`${label}: resources/bin/${copy} is a copy of ${node}`);
+  else problems.push(`${label}: resources/bin/${copy} is not a copy of ${node}`);
+}
+
 /**
  * Runs a desktop bundle's Pen 2 node (resources/bin/goat2-pen, or `binary`: goat2-pen-rust) with `version`.
- * build-pen.sh stamps main.version and build-pen-rust.sh GOAT2_PEN_VERSION with the release version, so anything but
+ * build-pen-rust.sh stamps GOAT2_PEN_VERSION with the release version, so anything but
  * `pen <version>` (`pen dev` is an unstamped build) is refused.
  */
 export async function checkBundledPenVersion(params: {
@@ -415,7 +423,7 @@ export async function inspectWindowsStagedAppDir(params: {
   if (!asarSt.ok || asarSt.size === 0) params.problems.push(`${label}: missing or empty resources/app.asar`);
   else params.checks.push(`${label}: resources/app.asar`);
 
-  for (const bin of rt.GOAT2_CLI_BINARIES) {
+  for (const bin of [...rt.GOAT2_CLI_BINARIES, rt.GOAT2_ASIDE_ACP_BINARY]) {
     const exe = `${bin}.exe`;
     const exePath = join(params.stagedAppDir, "resources", "bin", exe);
     const pe = await inspectPeMachine(exePath);
@@ -439,14 +447,16 @@ export async function inspectWindowsStagedAppDir(params: {
   if (!hcPe.ok) params.problems.push(`${label}: resources/bin/hc.exe: ${hcPe.error}`);
   else if (hcPe.machine !== "x64") params.problems.push(`${label}: resources/bin/hc.exe: PE arch mismatch (expected x64, got ${hcPe.machine})`);
   else params.checks.push(`${label}: resources/bin/hc.exe PE arch (${hcPe.machine})`);
-  // goat2-pen.exe and goat2-pen-rust.exe: the Pen 2 nodes, beside goat2-host.exe where the host looks for the selected
-  // one first; built for the app's arch. goat2-pen-rust.exe is a Rust binary: static CRT, like goat2-host.exe.
+  // The Pen 2 node under both its names, beside goat2-host.exe where the host looks for goat2-pen-rust.exe first; built for
+  // the app's arch, static CRT like goat2-host.exe.
+  let pens = 0;
   for (const penExe of rt.serverPenRelPaths("windows")) {
     const penPath = join(params.stagedAppDir, "resources", "bin", penExe);
     const penPe = await inspectPeMachine(penPath);
     if (!penPe.ok) params.problems.push(`${label}: resources/bin/${penExe}: ${penPe.error}`);
     else if (penPe.machine !== params.arch) params.problems.push(`${label}: resources/bin/${penExe}: PE arch mismatch (expected ${params.arch}, got ${penPe.machine})`);
     else {
+      pens += 1;
       params.checks.push(`${label}: resources/bin/${penExe} PE arch (${penPe.machine})`);
       if (penExe === rt.serverPenRustRelPath("windows")) {
         await auditWindowsPeForbiddenImports({
@@ -456,6 +466,7 @@ export async function inspectWindowsStagedAppDir(params: {
       }
     }
   }
+  if (pens === 2) await checkPenCopy(join(params.stagedAppDir, "resources", "bin"), "windows", label, params.problems, params.checks);
   for (const rel of [
     // What setup puts on the user PATH.
     ...windowsCliLaunchers().map((launcher) => launcher.rel.replaceAll("\\", "/")),

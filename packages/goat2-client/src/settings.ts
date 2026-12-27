@@ -27,6 +27,10 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "enableComputerScreenCapture",
   "keepAwakeDisplay",
   "artifactStorageLimitGiB",
+  "projectServerIdleMinutes",
+  "projectServerMaxPerProject",
+  "projectServerMaxGlobal",
+  "projectServerMemoryCapMiB",
   "hubStandbyReplication",
   "hubStandbyMachines",
   // Account settings: left out while at their defaults (automaticAccountSwitching and
@@ -45,8 +49,6 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "modelFavorites",
   // Left out while automatic updates always wait for running threads (#7237).
   "automaticUpdateWindow",
-  // Labs: left out while rust, the host's default since Pen Rust Phase 4b; absent reads as rust.
-  "penImpl",
 ] as const;
 
 type HostSettingsAbsentByDefault = (typeof HOST_SETTINGS_ABSENT_BY_DEFAULT)[number];
@@ -110,7 +112,7 @@ const defaults = {
   memorySyncEnabled: true,
   memoryEpisodicRetention: "90d",
   memoryDreamEnabled: true,
-  memoryDreamRequireL1Approval: true,
+  memoryDreamRequireL1Approval: false,
   memoryDreamModel: { mode: "auto" },
   memorySemanticEnabled: true,
   automaticGitFetchInterval: 30_000,

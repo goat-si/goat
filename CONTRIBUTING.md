@@ -26,7 +26,7 @@ in this guide, open a pull request, and we will take it from there.
 - **Open WIP work as a Draft PR:** Draft PRs skip expensive TS/Rust compiles (running only `Repo Hygiene`, `Detect changed areas`, and `PR Fast Gate`) so iterative pushes stay fast and avoid wasting runner minutes. When you mark the PR **Ready for review**, scoped fast checks start automatically.
 - **Fork PR runners & warm cache:** contributor fork PRs run on GitHub-hosted `ubuntu-latest` (never on self-hosted `lidge` runners) and restore the warm `shared-key: fast-check` Rust dependency cache maintained from `goat2`, while scoping `cargo check` to only the affected crates instead of all 48 crates.
 - **Docs/Rust-free skipping & v1 packages:** docs/governance-only PRs skip both fast code checks; Rust-free web/mobile/desktop-src PRs skip `Fast Rust check`. [`.github/workflows/client-packages.yml`](./.github/workflows/client-packages.yml) runs on Ready PRs (and pushes) touching `packages/{contracts,shared,pen-protocol}/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, or root pnpm/TS manifests.
-- **Selective PR slices & batched squash integration:** maintainers can opt any Draft or Ready PR into a targeted slice via labels (`ci:run`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`). Approved PRs are squash-merged into `goat2` in batches (preserving contributor authorship / `Co-authored-by:`), and the full matrix (`Rust` lint + 6 test shards, `Cross-platform` Windows and macOS, `Pen (Go)`, `Web & Desktop`, `Web browser`, `Mobile`) runs via manual `workflow_dispatch` on the `goat2` batch tip (`scripts/ci-full.sh <sha>`).
+- **Selective PR slices & batched squash integration:** maintainers can opt any Draft or Ready PR into a targeted slice via labels (`ci:run`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:full`). Approved PRs are squash-merged into `goat2` in batches (preserving contributor authorship / `Co-authored-by:`), and the full matrix (`Rust` lint + 6 test shards, `Cross-platform` Windows and macOS, `Web & Desktop`, `Web browser`, `Mobile`) runs via manual `workflow_dispatch` on the `goat2` batch tip (`scripts/ci-full.sh <sha>`).
 - **Never** add macOS/Windows `pull_request` jobs or full-suite `push` triggers to CI workflows. PRs that reverse this policy will be closed.
 
 ## Pull request contract
@@ -51,7 +51,7 @@ GOAT 2 preserves contributor authorship and commit credit:
 
 ## Local validation
 
-Tooling requirements are pinned in [`package.json`](./package.json) (Node `26.12.1`, pnpm `12.14.0`), [`rust-toolchain.toml`](./rust-toolchain.toml) (Rust `1.95`), and [`pen/go.mod`](./pen/go.mod) (Go `1.26.0`).
+Tooling requirements are pinned in [`package.json`](./package.json) (Node `26.12.1`, pnpm `12.14.0`) and [`rust-toolchain.toml`](./rust-toolchain.toml) (Rust `1.95`).
 
 Run the checks relevant to your change before marking a PR ready for review:
 
@@ -70,7 +70,6 @@ pnpm -r typecheck
 pnpm --filter @goat2/web test
 ```
 
-When touching `pen/`, also run `(cd pen && go vet ./... && go test -count=1 ./...)`.
 
 - **File size guidance:** Do not create new god files (multi-thousand-line monoliths); keep new modules cohesive within `pnpm check:ratchets`. Existing files around ~1,000 lines are readable as-is—avoid mechanical file-splitting churn unless a file is genuinely growing into a monolith.
 - **Client parity pairs:** a file that starts with `// Parity-Pair: <path>` has a counterpart in the other client core (TypeScript or Rust). Review and update that counterpart and their shared golden vector in the same PR.

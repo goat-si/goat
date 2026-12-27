@@ -466,6 +466,8 @@ export interface Goat2DesktopBridge {
   onTrayAction?(listener: (action: DesktopTrayAction) => void): () => void;
   /** A menu action, or a chord the desktop forwarded out of a focused web page (preload.cts onMenuAction). */
   onMenuAction?(listener: (action: string) => void): () => void;
+  /** View > Zoom In, Zoom Out or Actual Size: true when the page zoomed its own panel tab, else the window zooms. */
+  onZoomRequest?(listener: (direction: "in" | "out" | "reset") => boolean): () => void;
   readonly preview?: import("../../desktop/src/preview/previewContracts.ts").DesktopPreviewBridge;
   /** Unified point-to-point MessagePort RPC bridge exposed only to trusted desktop windows. */
   readonly rpc?: {
@@ -476,6 +478,8 @@ export interface Goat2DesktopBridge {
   getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
   openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
   revealInFinder?(path: string): Promise<void>;
+  /** Called when the app wrote a download the person saved; returns the unsubscribe. */
+  onDownloadSaved?(listener: (saved: { readonly url: string; readonly path: string }) => void): () => void;
   pickFolder?(options?: { readonly initialPath?: string }): Promise<string | null>;
   pickFolders?(options?: { readonly initialPath?: string }): Promise<string[]>;
   cloneRepository?(input: {

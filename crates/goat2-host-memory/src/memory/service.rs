@@ -393,6 +393,8 @@ pub struct MemoryService {
     status_tx: watch::Sender<MemoryStatusSnapshot>,
     status_dirty: Arc<Notify>,
     vector_sync_dirty: Arc<Notify>,
+    /// Counts outside edits and the shutdown; see [background::retry_while_index_locked].
+    outside_edits: std::sync::atomic::AtomicU64,
     vector_sync_debounce_ms: std::sync::atomic::AtomicU64,
     sync_triggers: broadcast::Sender<SyncTrigger>,
     background_started: AtomicBool,
@@ -410,6 +412,9 @@ pub struct MemoryService {
     pressure_pending: AtomicBool,
     /// A Pressure Dream worker task owns the pending flag.
     pressure_worker: AtomicBool,
+    /// Tracks whether any chunk in the current multi-chunk snapshot wrote a non-pruned shared
+    /// episodic shard so `request_auto_check()` fires cleanly on `is_final` without dreaming mid-snapshot.
+    snapshot_episodic_received: AtomicBool,
 }
 
 struct AtomicFlagResetGuard(Arc<AtomicBool>);
@@ -483,7 +488,7 @@ impl MemoryService {
 
         let semantic_enabled = model_manager.is_enabled();
         let dream_enabled = true;
-        let dream_require_l1_approval = true;
+        let dream_require_l1_approval = false;
         let episodic_retention = MemoryEpisodicRetention::Days90;
 
         let mut initial_status = store.status_snapshot(memory_enabled, memory_sync_enabled)?;
@@ -546,6 +551,7 @@ impl MemoryService {
             status_tx,
             status_dirty: Arc::new(Notify::new()),
             vector_sync_dirty: Arc::new(Notify::new()),
+            outside_edits: std::sync::atomic::AtomicU64::new(0),
             vector_sync_debounce_ms: std::sync::atomic::AtomicU64::new(2_000),
             sync_triggers,
             background_started: AtomicBool::new(false),
@@ -559,6 +565,7 @@ impl MemoryService {
             self_weak: self_weak.clone(),
             pressure_pending: AtomicBool::new(false),
             pressure_worker: AtomicBool::new(false),
+            snapshot_episodic_received: AtomicBool::new(false),
         }))
     }
 

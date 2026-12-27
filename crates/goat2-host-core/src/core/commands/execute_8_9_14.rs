@@ -322,12 +322,15 @@ pub(super) async fn execute_9(
             keep_awake_while_agents_work,
             keep_awake_display,
             artifact_storage_limit_gib,
+            project_server_idle_minutes,
+            project_server_max_per_project,
+            project_server_max_global,
+            project_server_memory_cap_mib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
             public_webhook_base_url,
             direct_mode,
-            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             automatic_update_window,
@@ -392,37 +395,13 @@ pub(super) async fn execute_9(
             let mut next_dream_model = None;
             let mut favorites_refusal = None;
             let mut prev_auto_settle_on_merge = false;
-            // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
-            // carry memory to finish and holds new ones until the change is stored and the
-            // memory policy generation moved, so none gathered before it is written after it.
-            // A write admitted before that does not finish in time refuses the change: going on
-            // unfenced could let it deliver memory after memory was reported off.
-            let memory_fence = if memory_enabled == Some(false) {
-                match host.inner.secrets.memory().send_fence_pause().await {
-                    Some(fence) => {
-                        // Every frozen session block built so far is revoked durably before the
-                        // setting is stored (never reused for a resumed session, also after a
-                        // restart); when that cannot be recorded the change is refused.
-                        if let Err(why) = host.inner.secrets.memory().revoke_frozen_memory() {
-                            return Err(command_error(
-                                Reason::NotAllowed,
-                                format!("Memory was not turned off: {why}. Try again."),
-                            )
-                            .into());
-                        }
-                        Some(fence)
-                    }
-                    None => {
-                        return Err(command_error(
-                            Reason::NotAllowed,
-                            "Memory was not turned off: a provider write that carries memory is still in progress. Try again.",
-                        )
-                        .into());
-                    }
-                }
-            } else {
-                None
-            };
+            let memory_fence = host
+                .inner
+                .secrets
+                .memory()
+                .settings_change_fence(memory_enabled, memory_dream_require_l1_approval)
+                .await
+                .map_err(|why| command_error(Reason::NotAllowed, why))?;
             host.inner
                 .settings
                 .update(|s| {
@@ -535,7 +514,6 @@ pub(super) async fn execute_9(
                         hub_standby_replication,
                         hub_standby_machines,
                         // Labs (Phase 4a-1): a person's setting, read by the host at its next start.
-                        pen_impl,
                         automatic_runtime_updates,
                         automatic_server_updates,
                         automatic_update_window,
@@ -564,6 +542,8 @@ pub(super) async fn execute_9(
                         codex_allow_extra_credits,
                         claude_oauth_usage_checks,
                     );
+                    assign_opt!(project_server_idle_minutes, project_server_max_per_project);
+                    assign_opt!(project_server_max_global, project_server_memory_cap_mib);
                     if let Some(next_dream_model_cfg) = memory_dream_model {
                         s.memory_dream_model = *next_dream_model_cfg;
                         next_dream_model = Some(s.memory_dream_model.clone());
@@ -713,6 +693,22 @@ pub(super) async fn execute_9(
             edit,
             ..
         } => provider_accounts::box_local_edit(host, client_request_id, driver, edit).await,
+        Command::ProviderConsumeResetCredit {
+            client_request_id,
+            instance_id,
+            account_key,
+            credit_id,
+            ..
+        } => {
+            providers::box_consume_reset_credit(
+                host,
+                client_request_id,
+                instance_id,
+                account_key,
+                credit_id,
+            )
+            .await
+        }
         // On, off and dropped keys only (no command, argument, URL or secret text): read and written
         // under the MCP store's lock, deduped by request key like every command.
         Command::PatchMcpServer {

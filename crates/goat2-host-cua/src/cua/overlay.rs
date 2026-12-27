@@ -328,18 +328,6 @@ pub fn phase_str(phase: &AgentCursorPhase) -> &'static str {
     }
 }
 
-pub fn hide_reason_str(reason: CursorHideReason) -> &'static str {
-    match reason {
-        CursorHideReason::Idle => "idle",
-        CursorHideReason::Capture => "capture",
-        CursorHideReason::HumanInput => "human_input",
-        CursorHideReason::Takeover => "takeover",
-        CursorHideReason::Private => "private",
-        CursorHideReason::ScreenLocked => "screen_locked",
-        CursorHideReason::Ended => "ended",
-    }
-}
-
 /// Human-readable short app name for the native overlay status pill (e.g. `com.apple.calculator`
 /// -> `Calculator`, `com.apple.TextEdit` -> `TextEdit`, `Notes` -> `Notes`).
 pub fn overlay_app_label(app: &str) -> String {
