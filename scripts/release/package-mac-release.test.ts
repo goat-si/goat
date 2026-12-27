@@ -58,7 +58,7 @@ import {
 } from "./verify-binary-format.ts";
 import { verifyDesktopFuses } from "./desktop-fuses.ts";
 import { packDirectoryToAsar } from "../../apps/desktop/scripts/pack-app-asar.ts";
-import { seedCrossPlatformRepo, TEST_BUILD_VERSION } from "./release-test-fixtures.ts";
+import { gzipHelp, releaseTarInputs, seedCrossPlatformRepo, TEST_BUILD_VERSION } from "./release-test-fixtures.ts";
 
 const TEST_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const TEST_SHORT_SHA = "a1b2c3d4e5f6";
@@ -325,10 +325,9 @@ describe("packageMacRelease", () => {
           await writeFile(dmgDest, "fake-dmg-bytes");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
-        if (program === "tar" && args[0] === "-czf") {
-          const outTar = args[1] ?? "";
-          const parentDir = args[3] ?? "";
-          const stem = args[4] ?? "";
+        if (program === "gzip") return gzipHelp;
+        if (program === "tar") {
+          const { archive: outTar, parent: parentDir, stem } = releaseTarInputs(args);
           capturedStageParent = parentDir;
           capturedMacServerFiles = await listTree(join(parentDir, stem));
           nodeStandInIsScreenCell = (await readFile(join(parentDir, stem, "node", "bin", "node"))).equals(await readFile(join(parentDir, stem, "goat2-screen-cell")));
@@ -360,10 +359,7 @@ describe("packageMacRelease", () => {
       assert.equal(result.notarized, true);
       assert.equal(result.dmgPath, join(outputDir, macDmgFileName("nightly", NIGHTLY_VERSION, TEST_SHORT_SHA)));
       assert.equal(result.zipPath, join(outputDir, macZipFileName("nightly", NIGHTLY_VERSION, TEST_SHORT_SHA)));
-      assert.equal(
-        result.cliArchivePath,
-        join(outputDir, cliArchiveFileName("darwin", "arm64")),
-      );
+      assert.equal(result.cliArchivePath, join(outputDir, cliArchiveFileName("darwin", "arm64")));
       assert.equal(sawApplicationsSymlink, true);
       for (const rel of requiredServerArchiveEntries("darwin", "arm64")) {
         assert.ok(capturedMacServerFiles.includes(rel), `macOS server archive lacks ${rel}`);
@@ -409,10 +405,7 @@ describe("packageMacRelease", () => {
       // Verify COPYFILE_DISABLE=1 was passed to tar.
       const tarCall = calls.find((c) => c.program === "tar");
       assert.equal(tarCall?.env?.["COPYFILE_DISABLE"], "1");
-      assert.equal(
-        tarCall?.args[4],
-        cliArchiveStem("darwin", "arm64"),
-      );
+      assert.equal(tarCall?.args.at(-1), cliArchiveStem("darwin", "arm64"));
 
       // Verify temp CLI staging directory was removed in finally.
       await assert.rejects(() => lstat(capturedStageParent));
@@ -570,8 +563,10 @@ describe("packagePlatformRelease", () => {
       const outputDir = join(work, "out");
       let staged: string[] = [];
       const runner: CommandRunner = async (program, args) => {
-        if (program === "tar" && args[0] === "-czf") {
-          staged = await listTree(join(args[3] ?? "", args[4] ?? ""));
+        if (program === "gzip") return gzipHelp;
+        if (program === "tar" && args[0] === "-cf") {
+          const { parent, stem } = releaseTarInputs(args);
+          staged = await listTree(join(parent, stem));
           await writeFile(args[1] ?? "", "fake-tar");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -628,7 +623,9 @@ describe("packagePlatformRelease", () => {
   it("packages Linux host tar.gz and desktop tar.gz with goat2-desktop-nightly, wrapper script, .desktop entry, and public key", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-linux-"));
     try {
-      const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "linux", "x64");
+      // Exercise cross-build verification. A native host would be executed, and this fixture is only an ELF header.
+      const arch = process.platform === "linux" && process.arch === "x64" ? "arm64" : "x64";
+      const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "linux", arch);
       const outputDir = join(work, "out");
       let sawDesktopEntry = false;
       let sawWrapper = false;
@@ -645,10 +642,9 @@ describe("packagePlatformRelease", () => {
           packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
           return { exitCode: 0, stdout: "packed", stderr: "" };
         }
-        if (program === "tar" && args[0] === "-czf") {
-          const outTar = args[1] ?? "";
-          const parent = args[3] ?? "";
-          const stem = args[4] ?? "";
+        if (program === "gzip") return gzipHelp;
+        if (program === "tar") {
+          const { archive: outTar, parent, stem } = releaseTarInputs(args);
           if (stem.startsWith("GOAT-2-")) {
             const root = join(parent, stem);
             sawRenamedExe = (await lstat(join(root, "goat2-desktop-nightly"))).isFile();
@@ -685,7 +681,7 @@ describe("packagePlatformRelease", () => {
       const res = await packagePlatformRelease(
         {
           platform: "linux",
-          arch: "x64",
+          arch,
           channel: "nightly",
           version: NIGHTLY_VERSION,
           sha: TEST_SHA,
@@ -700,8 +696,8 @@ describe("packagePlatformRelease", () => {
         runner,
       );
 
-      assert.equal(res.hostArchivePath, join(outputDir, "goat2-host-linux-x64.tar.gz"));
-      assert.equal(res.desktopPackagePath, join(outputDir, `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-linux-x64.tar.gz`));
+      assert.equal(res.hostArchivePath, join(outputDir, `goat2-host-linux-${arch}.tar.gz`));
+      assert.equal(res.desktopPackagePath, join(outputDir, `GOAT-2-nightly-${NIGHTLY_VERSION}-${TEST_SHORT_SHA}-linux-${arch}.tar.gz`));
       assert.equal(sawRenamedExe, true);
       assert.equal(sawWrapper, true);
       assert.equal(sawDesktopEntry, true);
@@ -718,7 +714,7 @@ describe("packagePlatformRelease", () => {
 
       // No build version, or one the bundled goat2-host was not built with: no desktop package.
       const base = {
-        platform: "linux", arch: "x64", channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA, binDir, outputDir,
+        platform: "linux", arch, channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA, binDir, outputDir,
         publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir,
       } as const;
       await assert.rejects(() => packagePlatformRelease(base, runner), /needs --build-version/u);
@@ -969,12 +965,15 @@ describe("packagePlatformRelease", () => {
     for (const platform of ["linux", "windows"] as const) {
       const work = await mkdtemp(join(tmpdir(), `goat2-pkg-pen-${platform}-`));
       try {
-        const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, platform, "x64");
+        const arch = process.arch === "x64" ? "arm64" : "x64";
+        const otherArch = arch === "arm64" ? "x64" : "arm64";
+        const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, platform, arch);
         const penName = platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY;
         const ok: CommandResult = { exitCode: 0, stdout: "", stderr: "" };
         const runner: CommandRunner = async (program, args, options) => {
           if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
-          else if (program === "tar" && args[0] === "-czf") await writeFile(args[1] ?? "", "fake-tar");
+          else if (program === "gzip") return gzipHelp;
+          else if (program === "tar") await writeFile(releaseTarInputs(args).archive, "fake-tar");
           else if (program === "pwsh") await writeFile(options?.env?.["GOAT2_ZIP_DST"] ?? "", "PK-zip");
           else if (program === "makensis") {
             const outMatch = /OutFile "([^"]+)"/u.exec(await readFile(args[0] ?? "", "utf8"));
@@ -983,7 +982,7 @@ describe("packagePlatformRelease", () => {
           return ok;
         };
         const options = {
-          platform, arch: "x64", channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA, binDir,
+          platform, arch, channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA, binDir,
           outputDir: join(work, "out"), publicKeyFile: pubKeyFile, repoRoot, electronDist, serverRuntimeDir, buildVersion: TEST_BUILD_VERSION,
         } as const;
         assert.ok((await packagePlatformRelease(options, runner)).desktopPackagePath !== null);
@@ -991,10 +990,10 @@ describe("packagePlatformRelease", () => {
         await rm(join(binDir, penName));
         await assert.rejects(() => packagePlatformRelease(options, runner), /goat2-pen-rust/u, `${platform}: missing goat2-pen-rust is refused`);
 
-        const wrongArch = platform === "windows" ? buildMinimalPeBuffer("arm64") : buildMinimalElfBuffer("arm64");
+        const wrongArch = platform === "windows" ? buildMinimalPeBuffer(otherArch) : buildMinimalElfBuffer(otherArch);
         await writeFile(join(binDir, penName), wrongArch, { mode: 0o755 });
-        await assert.rejects(() => packagePlatformRelease(options, runner), /architecture mismatch for [^\n]*goat2-pen-rust/u, `${platform}: an arm64 goat2-pen in an x64 bundle is refused`);
-      } finally { rm(work, { recursive: true, force: true }); }
+        await assert.rejects(() => packagePlatformRelease(options, runner), /architecture mismatch for [^\n]*goat2-pen-rust/u, `${platform}: a ${otherArch} goat2-pen in a ${arch} bundle is refused`);
+      } finally { await rm(work, { recursive: true, force: true }); }
     }
   });
 });

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { packagePlatformRelease, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacyNodeStandIns } from "./package-platform-release.ts";
 import { releaseServerArchiveEntries, requiredServerArchiveEntries } from "./release-types.ts";
-import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
+import { gzipHelp, releaseTarInputs, seedCrossPlatformRepo } from "./release-test-fixtures.ts";
 import { buildMinimalElfBuffer } from "./verify-binary-format.ts";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -165,8 +165,10 @@ describe("sandbox launcher goat2-sandbox-exec", () => {
         platform: "linux", arch: "x64", channel: "stable", version: "1.0.0", sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
         binDir, outputDir: join(work, "out"), repoRoot, serverRuntimeDir, hostOnly: true, publicKeyFile: pubKeyFile,
       }, async (program, args) => {
+        if (program === "gzip") return gzipHelp;
         assert.equal(program, "tar");
-        assert.equal((await lstat(join(args[3] ?? "", args[4] ?? "", GOAT2_SANDBOX_BINARY))).mode & 0o777, 0o755);
+        const { parent, stem } = releaseTarInputs(args);
+        assert.equal((await lstat(join(parent, stem, GOAT2_SANDBOX_BINARY))).mode & 0o777, 0o755);
         archives += 1;
         return { exitCode: 0, stdout: "", stderr: "" };
       });
