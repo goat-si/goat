@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::engine::CodexEngineOptions;
@@ -43,6 +44,8 @@ pub(crate) fn state_dirs(
 pub(crate) struct NewLogFiles {
     state_dirs: Vec<PathBuf>,
     since: SystemTime,
+    /// Held while the folders are read, also past [WAIT]: a stalled volume keeps one thread, never more.
+    scan: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl NewLogFiles {
@@ -52,6 +55,7 @@ impl NewLogFiles {
         Self {
             state_dirs: state_dirs.to_vec(),
             since: now.checked_sub(CLOCK_STEP).unwrap_or(now),
+            scan: Arc::default(),
         }
     }
 
@@ -76,12 +80,18 @@ impl NewLogFiles {
             return;
         }
         let (dirs, since) = (self.state_dirs.clone(), self.since);
-        let work = tokio::task::spawn_blocking(move || {
-            for dir in &dirs {
-                close_in(dir, since, is_log_database);
-                close_in(&dir.join("log"), since, |name| name.ends_with(".log"));
-            }
-        });
+        let scan = Arc::clone(&self.scan).lock_owned();
+        let work = async move {
+            let alone = scan.await;
+            let read = tokio::task::spawn_blocking(move || {
+                let _alone = alone;
+                for dir in &dirs {
+                    close_in(dir, since, is_log_database);
+                    close_in(&dir.join("log"), since, |name| name.ends_with(".log"));
+                }
+            });
+            let _ = read.await;
+        };
         let _ = tokio::time::timeout(WAIT, work).await;
     }
 }
@@ -127,6 +137,28 @@ fn close_in(_dir: &Path, _since: SystemTime, _is_log: impl Fn(&str) -> bool) {}
 #[cfg(test)]
 mod tests {
     use super::is_log_database;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_scan_that_hangs_is_never_joined_by_a_second_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("goat2-codex-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let logs = super::NewLogFiles::from_now(std::slice::from_ref(&dir));
+        let log = dir.join("logs_2.sqlite");
+        std::fs::write(&log, b"entry").unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mode = || std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+
+        let hanging = std::sync::Arc::clone(&logs.scan).lock_owned().await;
+        logs.close_to_others().await;
+        assert_eq!(mode(), 0o644, "no second scan started");
+        drop(hanging);
+        logs.close_to_others().await;
+        assert_eq!(mode(), 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_codex_log_databases_are_named() {

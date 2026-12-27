@@ -45,13 +45,16 @@ Linux x64.
 - Independent review (`gpt-6.1-terra`, xhigh), round 1 on `c4d31afe2d`: 2 P1 (an unconfirmed OpenCode stop, log files made while a
   session runs) and 3 P2. Fixed, except one P2 that does not occur: OmO sends a whole set right after each session start, so the first
   set is the state before the session's work. Round 2 on `6fbe3a0357`: 1 P1 (a log made during a turn stayed open until the turn ended) and
-  2 P2 about OmO sets that the engine cut. Fixed.
+  2 P2 about OmO sets that the engine cut. Fixed. The reviewer then confirmed those fixes on `19b7832d5f` with 0 P0 and 0 P1, and named 3 P2:
+  the log check could pile up threads on a stalled volume (fixed, one scan at a time), and the two OmO gaps below.
 - Real Codex CLI 0.180.0 in an empty home: `live_codex_logs_are_for_the_owner_only` passed. No prompt was sent.
 - Real OpenCode 2.6.7 server with a scripted local model: goal read, change, pause and resume.
 - `goat2-host-assets` `real_browser_capture_when_configured` fails on this machine with and without the change (its browser draws no WebGL).
 
 ## Open Gaps
 
+- While OmO cuts its sets (more than 256 tasks), a task that starts and ends between two sets gets no row. Past 1024 known tasks, the running
+  one not listed for longest is shown as interrupted although it may go on.
 - A log database is readable by others for the moment between its creation and Codex's first answer, and any log Codex
   starts later for up to 5 seconds.
 - NOT RUN: a real Muse or OmO engine, macOS, Windows, CI.
