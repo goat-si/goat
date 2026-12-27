@@ -36,6 +36,7 @@ it("bounds tool output in the card and copies the entire output", async () => {
 
 const LONG = "START" + "x".repeat(2 * 1024 * 1024) + "END";
 it.each([
+  ["a shell command", { type: "command_execution", input: LONG, output: null }, "Copy command", LONG],
   ["a named tool input", { type: "dynamic_tool", toolName: "write", input: { path: "a.txt", content: LONG }, output: null }, "Copy input", "path a.txt\ncontent " + LONG],
   ["a tool input that is JSON", { type: "dynamic_tool", toolName: "write", input: [1, LONG], output: null }, "Copy input", JSON.stringify([1, LONG], null, 2)],
   ["the error of a failed edit", { type: "file_change", status: "failed", fileName: "a.txt", diffStr: LONG }, "Copy output", LONG],

@@ -310,6 +310,7 @@ function ToolCallBody(
   const t = useWebT();
   const call = toolCallLines({ command: props.command, args: props.args });
   const command = call.command;
+  const shownCommand = command === null ? null : capToolOutput(command);
   // Copy what the card shows: the same key/value lines or the same formatted text.
   const inputText =
     call.argsText ?? call.args?.map(([key, value]) => `${key} ${value}`).join("\n") ?? "";
@@ -323,7 +324,8 @@ function ToolCallBody(
         <ToolOutputImages {...props} />
         {command !== null ? (
           <CopyRegion text={commandDisplayText(command)} label={t("threadView.copyCommand")}>
-            <ShellCommandLine command={command} />
+            {shownCommand?.truncated ? <TruncatedNotice size={shownCommand.totalBytes} /> : null}
+            <ShellCommandLine command={shownCommand?.truncated ? shownCommand.text : command} />
           </CopyRegion>
         ) : null}
         {inputText ? (

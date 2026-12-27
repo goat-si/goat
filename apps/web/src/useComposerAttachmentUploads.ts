@@ -387,6 +387,7 @@ export function useComposerAttachmentUploads({
         next = {
           ...current,
           preparing: false,
+          ...(result.reason === "not-loaded" ? { compressorMissing: true } : {}),
           error:
             result.reason === "not-loaded"
               ? webT("app.chunkLoadFailed")
@@ -472,7 +473,14 @@ export function useComposerAttachmentUploads({
 
   const retry = (id: string) => {
     const found = read().find(({ attachment }) => attachment.id === id);
-    if (!found || found.error || found.preparing) return;
+    if (!found || found.preparing) return;
+    if (found.compressorMissing && found.attachment.file) {
+      const { error: _error, compressorMissing: _missing, ...entry } = found;
+      write(read().map((other) => (other === found ? { ...entry, preparing: true } : other)));
+      void prepareImages([{ id, file: found.attachment.file }]);
+      return;
+    }
+    if (found.error) return;
     retryAttachmentUpload({
       environmentId: GOAT2_ENVIRONMENT_ID,
       image: found.attachment,
@@ -528,7 +536,7 @@ export function useComposerAttachmentUploads({
   // a fresh uploads value that re-rendered the whole composer each time (Perf-R9, timelineStreamingRenders.browser.test.tsx).
   const [shareItems] = useState(createItemsSharer);
   const items: ComposerUploadItem[] = useRenderPhase(() => shareItems(
-    entries.map(({ attachment, previewUrl, error, snapShotContext, preparing, pasteChipId }) => {
+    entries.map(({ attachment, previewUrl, error, compressorMissing, snapShotContext, preparing, pasteChipId }) => {
       const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
       const status = error ? "failed" : preparing ? "uploading" : state?.status ?? "uploading";
       const resolvedPreviewUrl = attachment.type === "image" ? attachment.previewUrl : previewUrl;
@@ -543,7 +551,7 @@ export function useComposerAttachmentUploads({
         ...(pasteChipId ? { pasteChipId } : {}),
         status,
         ...(error
-          ? { reason: error }
+          ? { reason: error, ...(compressorMissing ? { retryable: true } : {}) }
           : state?.status === "failed"
             ? { reason: state.reason, retryable: true }
             : {}),

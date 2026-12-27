@@ -90,6 +90,9 @@ describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
         undo(' language="typescript" copyable={false} />', ' language="typescript" />');
         undo(" highlightJson copyable={false} />", " highlightJson />");
         undo("<InputValue value={value} />", "value");
+        undo("  const shownCommand = command === null ? null : capToolOutput(command);\n", "");
+        undo("            {shownCommand?.truncated ? <TruncatedNotice size={shownCommand.totalBytes} /> : null}\n", "");
+        undo("command={shownCommand?.truncated ? shownCommand.text : command}", "command={command}");
       }
       if (f.file === "V2ItemInspector.tsx") {
         expect(source.split(ROLLBACK_IMPORT).length - 1).toBe(1);
