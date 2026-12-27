@@ -59,8 +59,10 @@ NOT RUN: macOS and Windows, a packaged desktop app, a signed extension build, th
 
 ## Open Gaps
 
-- `the_setting_decides_what_real_captures_hide` fails with full Chromium on the baseline too, and passes with the headless
-  shell. With full Chromium a secret in use that shows in a frame of another site does not cover the screenshot. Next step:
+- `the_setting_decides_what_real_captures_hide` fails with full Chromium on the baseline too. With full Chromium a secret in
+  use that shows in a frame of another site does not cover the screenshot. With the headless shell it passes, but once in
+  five full runs of this change it failed at another place: a page whose stylesheet adds the secret gave a picture. Four
+  full runs of the baseline did not show that, which is too few to tell. This change does not touch that code. Next step:
   the owner of screenshot redaction.
 - A press the agent sends into a frame never reaches the watcher of the page. A person's press on the page in the 200 ms
   after it is taken for the agent's. The next one is noticed.
