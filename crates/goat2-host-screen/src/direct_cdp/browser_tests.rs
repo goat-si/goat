@@ -50,6 +50,7 @@ impl CdpTransport for FakeCdp {
         Ok(match method {
             "Target.createBrowserContext" => {
                 // Long enough for every open of the test to ask for its context meanwhile.
+                // discipline-allow: test-fixed-sleep the fake browser's answer time; nothing is read back after it
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 json!({"browserContextId": format!("ctx-{id}")})
             }
