@@ -38,6 +38,32 @@
   } catch (e) {
     return null;
   }
+  // Nothing in the page itself: look into open shadow roots and same-origin frames, the outer ones first.
+  var MAX_DEPTH = 5;
+  var MAX_ELEMENTS = 50000;
+  function rootInside(el) {
+    if (el.shadowRoot) return el.shadowRoot;
+    if (el.tagName !== "IFRAME" && el.tagName !== "FRAME") return null;
+    try {
+      return el.contentDocument && el.contentDocument.defaultView ? el.contentDocument : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  var roots = [{ root: document, depth: 0 }];
+  var looked = 0;
+  for (var i = 0; !found && i < roots.length; i += 1) {
+    if (roots[i].depth >= MAX_DEPTH) break;
+    var elements = roots[i].root.querySelectorAll("*");
+    for (var j = 0; !found && j < elements.length; j += 1) {
+      looked += 1;
+      if (looked > MAX_ELEMENTS) return null;
+      var inside = rootInside(elements[j]);
+      if (!inside) continue;
+      found = inside.querySelector(selector);
+      roots.push({ root: inside, depth: roots[i].depth + 1 });
+    }
+  }
   if (!found || !found.isConnected) return null;
   return getOrAssignId(found);
 })

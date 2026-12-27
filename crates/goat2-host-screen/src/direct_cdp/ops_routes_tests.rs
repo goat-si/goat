@@ -114,7 +114,7 @@ fn commands_name_the_browsers_reasons_and_merge_headers() {
 }
 
 fn paused(id: &str, url: &str, frame: &str) -> Value {
-    json!({"requestId": id, "frameId": frame, "resourceType": "Fetch", "request": {"url": url, "headers": {}}})
+    json!({"requestId": id, "networkId": format!("net-{id}"), "frameId": frame, "resourceType": "Fetch", "request": {"url": url, "headers": {}}})
 }
 
 /// The Fetch answers sent for one paused request.
@@ -192,12 +192,14 @@ async fn a_held_request_is_released_and_judged_again_when_routes_go() {
     let hold = json!({"pattern": "*", "action": {"kind": "delay", "ms": 10_000}});
     browser.with_tab("tab-1", |t| t.routes.add(spec(hold.clone()), expires));
     let pause = |id: &str, url: &str| {
+        let mut params = paused(id, url, "main-frame-1");
+        params["request"]["headers"]["Referer"] = json!("http://127.0.0.1:4000/");
         handle_transport_event(
             &browser,
             TransportEvent::Cdp {
                 target: CdpTarget::session("sess-1"),
                 method: "Fetch.requestPaused".to_owned(),
-                params: paused(id, url, "main-frame-1"),
+                params,
             },
         );
     };

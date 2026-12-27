@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import { HostClient, localStorageCache } from "./client.ts";
+import { HostClient } from "./client.ts";
+import { localStorageCache } from "./client/cache.ts";
 import { memoryStorage } from "./outbox.ts";
 import { BotChatTestTransport } from "../bot-home/botChatTestHarness.tsx";
 import type { Project } from "@goat2/contracts-rs";

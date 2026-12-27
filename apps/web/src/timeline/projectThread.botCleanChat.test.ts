@@ -26,6 +26,20 @@ describe("bot working notes and leaked directives", () => {
     expect(texts([...head, said(3, "a", LEAK, "commentary"), said(4, "b", "Looking.", "commentary"), said(5, "c", "It is", "partial_answer"), said(6, "d", LEAK)])).toEqual([]);
   });
 
+  // Owner report 2026-12-26: files such as docx and hwp did not show under the bot's message.
+  it("keeps the files of a reply whose words are hidden, and only its files", () => {
+    const hwp = { type: "file", id: "att-1", name: "3. 팀 서약서_작성본.hwp", mimeType: "application/octet-stream", sizeBytes: 112_640 };
+    const withFile = (seq: number, id: string, text: string, phase?: string): LogLine =>
+      line(seq, at(seq), { type: "item.completed", runId: "r-1", engineLocator: null, item: item("t", "r-1", id, at(seq), { type: "assistant_message", messageId: id, text, streaming: false, attachments: [hwp], ...(phase ? { phase } : {}) } as never) });
+    const shown = (lines: LogLine[]) =>
+      projectGoat2Thread({ threadId: "t", lines, streaming: {}, isBotThread: true })
+        .visibleTurnItems.flatMap((r) => (r.item.type === "assistant_message" ? [[r.item.text.trimEnd(), (r.item.attachments ?? []).map((file) => file.name)]] : []));
+    const told = line(3, at(3), { type: "user.notified", runId: "r-1", kind: "result", text: "Here it is.", source: "session" } as never);
+    expect(shown([...head, withFile(3, "a", "Here it is.")])).toEqual([["Here it is.", [hwp.name]]]);
+    expect(shown([...head, told, withFile(4, "a", "Sent.")])).toEqual([["Here it is.", []], ["", [hwp.name]]]);
+    expect(shown([started(2, "r-1", []), withFile(3, "a", "NO_REPLY", "final_answer")])).toEqual([["", [hwp.name]]]);
+  });
+
   it("stays empty for a heartbeat that ends with NO_REPLY", () => {
     expect(texts([started(2, "r-1", []), said(3, "a", "Reading the readable journal for the remaining window.", "commentary"), said(4, "b", "NO_REPLY", "final_answer"), finished(5, "r-1")])).toEqual([]);
   });

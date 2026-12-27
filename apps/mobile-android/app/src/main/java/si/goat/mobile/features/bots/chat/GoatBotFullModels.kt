@@ -161,6 +161,8 @@ sealed interface GoatBotEntry {
         /** Closed without an answer. */
         val isWithdrawn: Boolean = false,
         val failure: GoatBotFailure? = null,
+        /** Files the bot delivered with this reply. */
+        val attachments: List<GoatBotUserAttachment> = emptyList(),
         /** What the computer calls the message in its log. */
         val hostMessageId: String? = null,
     ) : GoatBotEntry {

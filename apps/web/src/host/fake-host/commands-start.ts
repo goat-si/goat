@@ -256,7 +256,9 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         // newest; an engine may reuse an item id in later runs.
         const copies = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId && (frame.runId === undefined || l.runId === frame.runId) ? [l.item] : []));
         const runningMatch = t.running?.find((r) => r.item.id === frame.itemId && (frame.runId === undefined || r.item.runId === frame.runId))?.item;
-        const item = copies.at(-1) ?? runningMatch;
+        // A task that outlived its turn keeps its running row on the host.
+        const outlived = t.liveWork?.items.some((work) => work.itemId === frame.itemId) ? t.details?.[frame.itemId] : undefined;
+        const item = copies.at(-1) ?? runningMatch ?? outlived;
         if (!item && frame.runId !== undefined) return this.unavailable("request_not_found", "not_found", "That run has no such item.");
         if (!item) return this.unavailable("item_not_found", "not_found", "No such item.");
         // As the real host: an omitted output it cannot read back (no engine detail) is not available.

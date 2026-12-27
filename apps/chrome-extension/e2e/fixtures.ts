@@ -169,6 +169,45 @@ export async function startFixtureServers(): Promise<FixtureServers> {
       return;
     }
 
+    if (pathname === "/shadow-field") {
+      // One focused field two open shadow roots deep; "tampered" replaces the DOM functions an inspection would use.
+      const query = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+      const fields: Record<string, string> = {
+        password: '<input type="password">',
+        korean: "<label>비밀번호 확인 <input></label>",
+        passcode: '<input placeholder="패스코드">',
+        dots: '<input style="-webkit-text-security: disc">',
+      };
+      sendHtml(
+        res,
+        `<!doctype html>
+<html lang="ko"><head><meta charset="utf-8" /><title>Profile</title></head>
+<body>
+  <h1>Profile</h1>
+  <div id="host"></div>
+  <script>
+    const outer = document.getElementById("host").attachShadow({ mode: "open" });
+    outer.innerHTML = "<section><div></div></section>";
+    const inner = outer.querySelector("div").attachShadow({ mode: "open" });
+    inner.innerHTML = ${JSON.stringify(fields[query.get("field") ?? ""] ?? "<label>Display name <input></label>")};
+    window.field = inner.querySelector("input");
+    window.field.focus();
+    const box = window.field.getBoundingClientRect();
+    window.fieldPoint = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    if (${query.has("tampered")}) {
+      for (const proto of [Document.prototype, DocumentFragment.prototype, Element.prototype]) proto.querySelectorAll = () => [];
+      Element.prototype.getAttribute = () => "";
+      Document.prototype.elementsFromPoint = ShadowRoot.prototype.elementsFromPoint = () => [];
+      for (const [proto, name] of [[Element.prototype, "shadowRoot"], [Document.prototype, "activeElement"], [HTMLInputElement.prototype, "type"]]) {
+        Object.defineProperty(proto, name, { get: () => null });
+      }
+    }
+  </script>
+</body></html>`,
+      );
+      return;
+    }
+
     if (pathname === "/framed-secret") {
       // A page whose focus sits in an iframe: same origin (readable) or another site (not readable from here).
       const frame = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("frame");

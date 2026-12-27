@@ -1,6 +1,7 @@
 // Keeps the keyboard of the person at this machine out of a tab an agent holds. An agent's click moves the window's focus into the
 // tab's guest, so the next key the person types in the app would land in the agent's page. The keyboard opens only when the
-// person clicks into that page or takes the tab over, and closes again with the agent's next step.
+// person clicks into that page or takes the tab over. What a click opened closes again when the page loses the focus and
+// with the agent's next step.
 import type { DesktopPreviewTabState } from "./previewContracts.ts";
 import type { TabStore } from "./TabLife.ts";
 
@@ -18,7 +19,7 @@ export const createAgentKeyboardShield = (deps: {
   readonly isPersonActive: (tabId: string) => boolean;
 }) => {
   const { store } = deps;
-  /** Tabs whose page the person clicked into since the agent's last step. */
+  /** Tabs whose page the person clicked into and has not left, with no step of the agent since. */
   const clickedIn = new Set<string>();
   const closedAt = new Map<string, number>();
   /** The value the renderer last received per tab. */
@@ -50,6 +51,12 @@ export const createAgentKeyboardShield = (deps: {
 
   return {
     shields,
+    /**
+     * A scroll past an agent's page, to watch it, takes nothing over. Right after a person's click it is part of what they
+     * do there; once the tab went back to the agent it is not, though they may still type where they clicked.
+     */
+    letsScroll: (tabId: string): boolean =>
+      shields(tabId) || (deps.isHeldByAgent(tabId) && !deps.isTakenOver(tabId) && !deps.isPersonActive(tabId)),
     sync,
     isHeldByAgent: deps.isHeldByAgent,
     /** A key the guest saw at `seenAt` is no person's: main had already stopped theirs, so it is a late echo of the agent's. */
@@ -68,6 +75,7 @@ export const createAgentKeyboardShield = (deps: {
       if (shields(tabId)) deliver(tabId);
     },
     handedBack: close,
+    pageBlurred: close,
     forget: (tabId: string): void => {
       clickedIn.delete(tabId);
       closedAt.delete(tabId);

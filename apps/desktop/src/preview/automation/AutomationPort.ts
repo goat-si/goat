@@ -354,7 +354,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
       readonly maxWidth?: number;
       readonly quality?: number;
       readonly maxBytes?: number;
-      readonly allowHumanOwner?: boolean;
+      readonly allowHumanOwner?: boolean; readonly frameCap?: import("./AutomationLiveFrameAction.ts").LiveFrameCap;
     },
   ): Promise<CapturePngResult | AutomationRefusal>;
   /** Host-only paired-person live-view takeover (`human_take_control` op). */

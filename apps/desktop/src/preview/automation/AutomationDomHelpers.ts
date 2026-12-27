@@ -6,7 +6,7 @@ import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import { createCredentialFillHelpers } from "./AutomationCredentialFill.ts";
 import { tabFetchExpression } from "./AutomationTabFetchScript.ts";
 import { DRAGGABLE_AT_POINT_SCRIPT, probeDraggableInIsolatedWorld } from "./DragProbe.ts";
-import { probeClickTargetAcrossFrames, type ClickTargetState, type FrameSendLookup } from "./ClickTargetProbe.ts";
+import { probeClickTargetAcrossFrames, scrollClearOfStickyInIsolatedWorld, type ClickTargetState, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { evaluateProvenReadOnly } from "./ReadOnlyEvaluate.ts";
 import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
 import {
@@ -331,7 +331,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         readonly selection?: "text" | "cursor_before" | "cursor_after";
         readonly frameId?: string;
       },
-    ): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
+    ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, opts.frameId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
@@ -359,12 +359,14 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             return null;
           };
           if (typeof this.setSelectionRange === "function" && typeof this.value === "string") {
+            // An email, number or date input has no text selection: this is null there, and setSelectionRange throws.
+            if (this.selectionStart === null) return "no_selection";
             const found = findMatch(this.value);
             if (!found) return "not_found";
             if (typeof this.focus === "function") this.focus();
             const start = mode === "cursor_after" ? found.end : found.start;
             const end = mode === "cursor_before" ? found.start : found.end;
-            this.setSelectionRange(start, end);
+            try { this.setSelectionRange(start, end); } catch { return "no_selection"; }
             return "ok";
           }
           const walker = document.createTreeWalker(this, NodeFilter.SHOW_TEXT);
@@ -410,7 +412,8 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           ],
           returnByValue: true,
         })) as { result?: { value?: unknown } };
-        return response.result?.value === "ok" ? "ok" : "params_not_allowed";
+        const outcome = response.result?.value;
+        return outcome === "ok" ? "ok" : outcome === "no_selection" ? "field_mismatch" : "params_not_allowed";
       } catch {
         return mapSessionError(found);
       } finally {
@@ -707,6 +710,17 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         return await probeClickTargetAcrossFrames(frameSendLookup(tabId), { backendNodeId, ...(opts.frameId !== undefined ? { frameId: opts.frameId } : {}) }, opts.point ?? null);
       } catch {
         return mapSessionError(top);
+      }
+    },
+
+    /** Scrolls a target out from under a sticky bar of its own document; false when no such bar covers it. */
+    async scrollClearOfSticky(tabId: string, backendNodeId: number, frameId?: string): Promise<boolean | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId, frameId);
+      if (found === null || typeof found === "string") return found;
+      try {
+        return await scrollClearOfStickyInIsolatedWorld(found.send, { backendNodeId, ...(frameId !== undefined ? { frameId } : {}) });
+      } catch {
+        return mapSessionError(found);
       }
     },
   };

@@ -301,7 +301,10 @@ fn an_overlay_points_bundled_plugins_at_its_own_tmp() {
         .collect();
     let source = dir
         .path()
-        .join("instance/.tmp/bundled-marketplaces/openai-bundled");
+        .join("instance")
+        .join(".tmp")
+        .join("bundled-marketplaces")
+        .join("openai-bundled");
     assert_eq!(
         args,
         vec![

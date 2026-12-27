@@ -672,3 +672,64 @@ fn host_object_analysis_does_not_rescan_nested_groups() {
         );
     }
 }
+
+/// Wave 3: a worker, a service worker or a peer connection runs or reaches out beyond the guarded page.
+/// Mirrored in packages/secret-redaction/test/evaluateGuard.test.ts case for case.
+const BACKGROUND_CONTEXT_BLOCKED: &[&str] = &[
+    "new Worker(URL.createObjectURL(new Blob([atob('ZmV0Y2goIi8iKQ==')])))",
+    "new Worker('/w.js')",
+    "window[\"Worker\"]",
+    "new window['Wor' + 'ker']('/w.js')",
+    "new (frame.contentWindow?.Worker)('/w.js')",
+    "const W = Worker; new W('/w.js')",
+    "const { Worker } = window; new Worker('/w.js')",
+    "const { Worker: W } = window; new W('/w.js')",
+    "Reflect.construct(Worker, ['/w.js'])",
+    "Reflect.get(window, 'Worker')",
+    "new SharedWorker('/w.js')",
+    "window['SharedWorker']",
+    "navigator.serviceWorker",
+    "navigator.serviceWorker.register('/sw.js')",
+    "navigator?.serviceWorker?.controller?.postMessage('x')",
+    "navigator['serviceWorker'].ready",
+    "const { serviceWorker: s } = navigator; s.register('/sw.js')",
+    "Object.getOwnPropertyDescriptor(Navigator.prototype, 'serviceWorker').get.call(navigator)",
+    "Navigator.prototype.__lookupGetter__('serviceWorker').call(navigator)",
+    "new RTCPeerConnection()",
+    "new RTCPeerConnection({ iceServers: [{ urls: 'stun:a.example' }] })",
+    "new webkitRTCPeerConnection()",
+    "window['RTCPeerConnection']",
+    "Reflect.get(window, 'RTCPeerConnection')",
+    "new WebTransport('https://a.example')",
+    "self['Web' + 'Transport']",
+    "Reflect.get(window, 'WebTransport')",
+];
+
+const BACKGROUND_CONTEXT_ALLOWED: &[&str] = &[
+    "document.body.innerText.includes('Worker')",
+    "document.querySelector('.service-worker')?.textContent",
+    "['Worker', 'RTCPeerConnection'].length",
+    "'serviceWorker' in navigator",
+    "JSON.stringify({ Worker: 'Jane', WebTransport: false })",
+    "const row = { Worker: 'Jane' }; row.Worker",
+    "/SharedWorker|WebTransport/.test(document.title)",
+    "document.querySelectorAll('[data-worker]').length",
+];
+
+#[test]
+fn workers_service_workers_peer_connections_and_webtransport_are_refused() {
+    let missed: Vec<&str> = BACKGROUND_CONTEXT_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = BACKGROUND_CONTEXT_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}

@@ -31,6 +31,8 @@ export type ComposerAttachmentDraftEntry = {
   error?: string;
   snapShotContext?: DesktopSnapShotContext;
   preparing?: boolean;
+  /** The image compressor did not load, so the error can be tried again. */
+  compressorMissing?: boolean;
   /** When set, this upload backs a collapsed pasted-text `.txt` chip shown in LargePasteStrip. */
   pasteChipId?: string;
   /** Synchronous 53-bit content hash (cyrb53) for duplicate paste / attachment detection. */

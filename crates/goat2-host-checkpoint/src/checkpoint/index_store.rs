@@ -1,5 +1,6 @@
 //! The thread's checkpoint files: the index, revert markers and gated writes.
 
+use super::lifecycle::lock_in;
 use super::*;
 
 impl CheckpointService {
@@ -164,10 +165,7 @@ impl CheckpointService {
         thread: &ThreadId,
         change: impl FnOnce(&mut reverts::Reverts) -> bool,
     ) {
-        let lock = {
-            let mut locks = self.index_locks.lock().unwrap_or_else(|e| e.into_inner());
-            locks.entry(thread.clone()).or_default().clone()
-        };
+        let lock = lock_in(&self.index_locks, thread.clone());
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut markers = self.read_reverts(thread);
         if !change(&mut markers) {
@@ -203,10 +201,7 @@ impl CheckpointService {
         thread: &ThreadId,
         change: impl FnOnce(&mut ThreadIndex) -> R,
     ) -> R {
-        let lock = {
-            let mut locks = self.index_locks.lock().unwrap_or_else(|e| e.into_inner());
-            locks.entry(thread.clone()).or_default().clone()
-        };
+        let lock = lock_in(&self.index_locks, thread.clone());
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut index = self.read_index_file(thread).unwrap_or(ThreadIndex {
             v: INDEX_VERSION,

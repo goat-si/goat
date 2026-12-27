@@ -222,6 +222,7 @@ impl AcpFlavor for Fx {
     fn capabilities(&self) -> ProviderCapabilities {
         let mut c = acp_base_capabilities();
         c.sessions.supports_model_switch_in_session = true;
+        c.sessions.supports_runtime_mode_switch_in_session = true;
         c.threads.can_read_thread_snapshot = true;
         c.tools.supports_mcp_tools = true;
         c.checkpointing.provider_can_read_conversation_snapshot = true;
@@ -274,6 +275,9 @@ impl AcpFlavor for Fx {
             .map(|m| m.available.iter().map(|(id, _)| id.clone()).collect())
             .unwrap_or_default();
         Some(fx_mode_id(requested, &advertised).unwrap_or_else(|| requested.to_owned()))
+    }
+    fn writes_session_modes(&self) -> bool {
+        true
     }
     /// v1 `withFxSessionMode` (acpSupport.ts:100-157): fx 0.0.13 reports `ask` on a new or loaded
     /// session but enforces its saved default until a client writes the mode, so the first write

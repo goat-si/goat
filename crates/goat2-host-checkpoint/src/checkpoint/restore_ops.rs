@@ -365,7 +365,7 @@ impl CheckpointService {
         self.issued
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(thread);
+            .forget(thread);
         self.live_snapshots
             .lock()
             .unwrap_or_else(|e| e.into_inner())

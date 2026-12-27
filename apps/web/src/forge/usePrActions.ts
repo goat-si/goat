@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MachineRef, PullRequestActionWireInput, PullRequestPermissionsResult, PullRequestRef, PullRequestUpdateWireInput } from "@goat2/contracts-rs";
 import { useWebT, webT } from "../i18n/index.ts";
 import "../i18n/groups/prDetail.ts";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import type { ForgePort } from "./forgePort.ts";
 import { localizeForgeError } from "./localizeForgeError.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
@@ -27,12 +27,11 @@ export function usePrActions({ port, enabled, visible, version, refreshTick, cwd
   const scopeKey = JSON.stringify([machineNodeId, cwd, threadId, reference.host, reference.repository, reference.number]);
   const scopeRef = useRef(scopeKey);
   const scopeEpoch = useRef(0);
-  // Scope refs are written during render on purpose (an in-flight action compares its epoch after a scope switch).
-  useRenderPhase(() => { if (scopeRef.current !== scopeKey) { scopeRef.current = scopeKey; scopeEpoch.current++; } });
   const busy = useRef<string | null>(null);
+  // Scope refs are written during render on purpose (an in-flight action compares its epoch after a scope switch).
+  useRenderPhase(() => { if (scopeRef.current !== scopeKey) { scopeRef.current = scopeKey; scopeEpoch.current++; busy.current = null; } });
   const [seenScope, setSeenScope] = useState(scopeKey);
   const scopeSwitched = seenScope !== scopeKey;
-  useRenderPhase(() => { if (scopeSwitched) busy.current = null; });
   if (scopeSwitched) { setSeenScope(scopeKey); setPending(false); setMessage(null); setUncertain(null); setOwnerUnavailable(null); }
   const permissions = permissionSnapshot?.scope === scopeKey && permissionSnapshot.version === version ? permissionSnapshot.value : null;
   const scope: PrActionScope | null = cwd ? { cwd, pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) } : null;

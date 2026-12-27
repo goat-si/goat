@@ -2,6 +2,7 @@ import { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 import type { EncodedTurnItem } from "./childSubagentRows.ts";
+import { withWorkflowFacts } from "./workflowItems.ts";
 
 // v1 wire JSON (ISO date strings) -> v1 types, the same codec v1 uses for JSON payloads.
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ProjectedTurnItem));
@@ -58,8 +59,9 @@ export function decodeInto(
     }
     const exit = decode({ position, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item });
     if (exit._tag === "Success") {
-      visibleTurnItems.push(exit.value);
-      cache?.set(item.id, { encoded: item, sourceThreadId: threadId, value: exit.value });
+      const value = withWorkflowFacts(item, exit.value);
+      visibleTurnItems.push(value);
+      cache?.set(item.id, { encoded: item, sourceThreadId: threadId, value });
     } else {
       cache?.delete(item.id);
       undecodable.push({ itemId: item.id, message: String(exit.cause) });

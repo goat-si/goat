@@ -22,16 +22,19 @@ export const desktopPreviewAction = (action: string) => desktopActions.get(actio
 
 const EVENT_NAME = "goat:preview-action";
 
-export function dispatchPreviewAction(action: PreviewAction): void {
+interface PreviewActionDetail { readonly action: PreviewAction; readonly tab: string | undefined }
+
+/** Sends an action to the visible Browser tab, or to one of several by its runtime id. */
+export function dispatchPreviewAction(action: PreviewAction, tab?: string): void {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent<PreviewAction>(EVENT_NAME, { detail: action }));
+  window.dispatchEvent(new CustomEvent<PreviewActionDetail>(EVENT_NAME, { detail: { action, tab } }));
 }
 
-export function subscribePreviewAction(listener: (action: PreviewAction) => void): () => void {
+export function subscribePreviewAction(listener: (action: PreviewAction, tab: string | undefined) => void): () => void {
   if (typeof window === "undefined") return () => {};
   const handler = (event: Event) => {
-    const detail = (event as CustomEvent<PreviewAction>).detail;
-    if (typeof detail === "string") listener(detail);
+    const { action, tab } = (event as CustomEvent<PreviewActionDetail>).detail;
+    listener(action, tab);
   };
   window.addEventListener(EVENT_NAME, handler);
   return () => window.removeEventListener(EVENT_NAME, handler);

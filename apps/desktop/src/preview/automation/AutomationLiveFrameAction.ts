@@ -45,6 +45,8 @@ interface NegotiatedLiveFrameParams {
   readonly maxWidth: number;
   readonly quality: number;
   readonly maxBytes: number;
+  /** Set when the viewer sent a frameCap: the capture may use this many device pixels per CSS pixel. */
+  readonly dpr?: number;
 }
 
 function byteBudgetMaxWidth(maxBytes: number): number {
@@ -126,7 +128,7 @@ function negotiateLiveFrameParams(
 
   const budgetCeiling = Math.min(byteBudgetMaxWidth(maxBytes), fpsBudgetMaxWidth(rawCap.maxFps));
   const maxWidth = Math.max(MIN_LIVE_FRAME_WIDTH, Math.min(desiredWidth, budgetCeiling));
-  return { maxWidth, quality, maxBytes };
+  return { maxWidth, quality, maxBytes, dpr };
 }
 
 /**
@@ -146,7 +148,7 @@ export function createCaptureLiveFrameAction(ctx: ActionContext) {
     if ("kind" in checked) return checked;
     const negotiated = negotiateLiveFrameParams(options);
     if ("kind" in negotiated) return negotiated;
-    const { maxWidth, quality, maxBytes } = negotiated;
+    const { maxWidth, quality, maxBytes, dpr } = negotiated;
     if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
       return refusal("expired", "The deadline passed before the browser acted.");
     }
@@ -157,6 +159,7 @@ export function createCaptureLiveFrameAction(ctx: ActionContext) {
       maxWidth,
       quality,
       maxBytes,
+      ...(dpr !== undefined ? { dpr } : {}),
       ...(options?.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt } : {}),
     });
     if (captured === "image_too_large") return refusal("image_too_large", "The live frame exceeded the byte budget.");

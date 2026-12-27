@@ -1,5 +1,5 @@
-// The v1 contract fields (ThreadPullRequestLink, ThreadLinkedPullRequest) these helpers read; the v1 shim
-// (packages/shared/src/threadPullRequests.ts) checks the contract types still fit them.
+// The v1 contract fields (ThreadPullRequestLink, ThreadLinkedPullRequest) these helpers read;
+// runtime/shared/contractFit.test.ts checks the contract types still fit them.
 export interface ThreadPullRequestLinkFields {
   readonly number: number;
   readonly repository: string;

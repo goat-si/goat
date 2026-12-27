@@ -123,8 +123,11 @@ pub struct BekkoModelManager {
     manifest: BekkoModelManifest,
     source: Arc<dyn BekkoByteSource>,
     enabled: AtomicBool,
+    /// Held for a whole [Self::set_enabled], so the last of two toggles decides the state too.
+    toggle_lock: Mutex<()>,
     active_sessions: AtomicUsize,
     metered_override: Mutex<Option<bool>>,
+    /// Whether the embedder holds a loaded model. Changes only under the embedder lock.
     loaded: AtomicBool,
     last_used_at: Mutex<Instant>,
     reaper_wake: Arc<Notify>,
@@ -133,8 +136,8 @@ pub struct BekkoModelManager {
     idle_unload_after: Duration,
     download_lock: tokio::sync::Mutex<()>,
     cancel_tx: Mutex<watch::Sender<bool>>,
+    /// The status itself: changed and published in one step ([Self::update_status]).
     status_tx: watch::Sender<MemorySemanticStatus>,
-    status_state: Mutex<MemorySemanticStatus>,
     pub vector_build_lock: Mutex<()>,
     /// Attached ONNX inference backend, if configured via [`Self::set_inference_backend`].
     backend: Mutex<Option<Arc<dyn BekkoInferenceBackend>>>,
@@ -226,7 +229,7 @@ impl BekkoModelManager {
             error: None,
         };
 
-        let (status_tx, _) = watch::channel(initial_status.clone());
+        let (status_tx, _) = watch::channel(initial_status);
         let (cancel_tx, _) = watch::channel(false);
 
         let embedder_config = BekkoOnnxConfig {
@@ -240,6 +243,7 @@ impl BekkoModelManager {
             manifest,
             source,
             enabled: AtomicBool::new(enabled),
+            toggle_lock: Mutex::new(()),
             active_sessions: AtomicUsize::new(0),
             metered_override: Mutex::new(None),
             loaded: AtomicBool::new(false),
@@ -251,7 +255,6 @@ impl BekkoModelManager {
             download_lock: tokio::sync::Mutex::new(()),
             cancel_tx: Mutex::new(cancel_tx),
             status_tx,
-            status_state: Mutex::new(initial_status),
             vector_build_lock: Mutex::new(()),
             backend: Mutex::new(None),
             embedder: Mutex::new(BekkoOnnxEmbedder::unverified(embedder_config, None)),
@@ -273,11 +276,46 @@ impl BekkoModelManager {
             enabled: self.is_enabled(),
             model_id: self.manifest.model_id.clone(),
         };
-        let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-        guard.unload();
+        let mut guard = self.lock_embedder();
+        if self.loaded.load(Ordering::SeqCst) {
+            self.unload_locked(&mut guard);
+        }
         *guard = BekkoOnnxEmbedder::unverified(config, Some(backend));
-        drop(guard);
+    }
+
+    fn lock_embedder(&self) -> std::sync::MutexGuard<'_, BekkoOnnxEmbedder> {
+        self.embedder.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Unloads the model and publishes the state that is left. The caller holds the embedder lock, so no
+    /// load can finish between the two.
+    fn unload_locked(&self, embedder: &mut BekkoOnnxEmbedder) -> MemorySemanticStatus {
         self.loaded.store(false, Ordering::SeqCst);
+        embedder.unload();
+        let installed = self.is_installed_on_disk();
+        self.update_status(|st| {
+            st.ram_bytes = 0;
+            st.state = self.state_from_flags(installed, MemorySemanticState::NotDownloaded);
+        })
+    }
+
+    /// The state the switch, the files and the loaded model give. Writers that do not hold the embedder
+    /// lock call it inside [Self::update_status]: both flags change before their state is published, so
+    /// the last writer always publishes the current one.
+    fn state_from_flags(
+        &self,
+        installed: bool,
+        not_installed: MemorySemanticState,
+    ) -> MemorySemanticState {
+        if !self.is_enabled() {
+            MemorySemanticState::Disabled
+        } else if !installed {
+            not_installed
+        } else if self.loaded.load(Ordering::SeqCst) {
+            MemorySemanticState::ReadyWarm
+        } else {
+            MemorySemanticState::ReadyUnloaded
+        }
     }
 
     /// The model identity from the pinned manifest. [`Self::prewarm`] refuses a model file with another
@@ -319,8 +357,7 @@ impl BekkoModelManager {
         {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-        self.run_with_embedder(guard, f)
+        self.run_with_embedder(self.lock_embedder(), f)
     }
 
     /// Search's form of [`Self::with_ready_embedder`]: waits at most `wait` for the embedder (a
@@ -382,11 +419,9 @@ impl BekkoModelManager {
         // drop to ReadyUnloaded so the next search rewarms it in the background, and search keeps
         // the Exact + FTS5 lanes meanwhile.
         if self.loaded.load(Ordering::SeqCst) && !guard.is_ready() {
-            self.loaded.store(false, Ordering::SeqCst);
-            guard.unload();
+            self.unload_locked(&mut guard);
             drop(guard);
             goat2_host_kit::heap::release_free_heap();
-            self.mark_unloaded_status();
         }
         out
     }
@@ -446,7 +481,8 @@ impl BekkoModelManager {
     /// watchdog hook without blocking `pressure::Monitor`.
     pub fn trigger_pressure_unload(self: &Arc<Self>, suppress_for: Duration) {
         self.suppress_prewarm_for(suppress_for);
-        if !self.loaded.load(Ordering::SeqCst) {
+        // A held embedder can be a load in progress: the unload then waits for it.
+        if !self.loaded.load(Ordering::SeqCst) && self.embedder.try_lock().is_ok() {
             return;
         }
         if self
@@ -465,7 +501,7 @@ impl BekkoModelManager {
                 }
             }
             let _guard = ResetGuard(&mm.pressure_unload_in_flight);
-            let _ = mm.unload();
+            mm.unload_if_loaded();
         };
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn_blocking(run_unload);
@@ -476,23 +512,17 @@ impl BekkoModelManager {
         {
             self.pressure_unload_in_flight
                 .store(false, Ordering::SeqCst);
-            let _ = self.unload();
+            self.unload_if_loaded();
         }
     }
 
-    fn mark_unloaded_status(&self) {
-        let enabled = self.is_enabled();
-        let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
-        self.update_status(|st| {
-            st.ram_bytes = 0;
-            st.state = if !enabled {
-                MemorySemanticState::Disabled
-            } else if installed {
-                MemorySemanticState::ReadyUnloaded
-            } else {
-                MemorySemanticState::NotDownloaded
-            };
-        });
+    fn unload_if_loaded(&self) {
+        let mut embedder = self.lock_embedder();
+        if self.loaded.load(Ordering::SeqCst) {
+            self.unload_locked(&mut embedder);
+            drop(embedder);
+            goat2_host_kit::heap::release_free_heap();
+        }
     }
 
     /// Moves a failed state (`Error` / `FallbackFtsOnly`) back to `ReadyUnloaded` when the attached
@@ -516,11 +546,18 @@ impl BekkoModelManager {
         if !backend.is_some_and(|b| b.can_retry_load()) || !self.is_installed_on_disk() {
             return false;
         }
-        self.update_status(|st| {
+        self.status_tx.send_if_modified(|st| {
+            let failed = matches!(
+                st.state,
+                MemorySemanticState::Error | MemorySemanticState::FallbackFtsOnly
+            );
+            if !failed || !self.is_enabled() || self.loaded.load(Ordering::SeqCst) {
+                return false;
+            }
             st.state = MemorySemanticState::ReadyUnloaded;
             st.error = None;
-        });
-        true
+            true
+        })
     }
 
     /// Returns `<data_dir>/models/bekko-embedding-v1-a8m/<rev>/`.
@@ -533,54 +570,48 @@ impl BekkoModelManager {
         &self.manifest
     }
 
-    /// Enables or disables local semantic search. Disabling unloads RAM immediately.
+    /// Enables or disables local semantic search. Disabling stops a download and unloads the model; a
+    /// load in progress is unloaded when it ends.
     pub fn set_enabled(&self, enabled: bool) {
+        let _toggle = self.toggle_lock.lock().unwrap_or_else(|p| p.into_inner());
         self.enabled.store(enabled, Ordering::SeqCst);
         if !enabled {
-            self.loaded.store(false, Ordering::SeqCst);
-            self.embedder
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .unload();
             self.cancel_download();
+            let mut embedder = self.lock_embedder();
+            self.loaded.store(false, Ordering::SeqCst);
+            embedder.unload();
             self.update_status(|st| {
                 st.enabled = false;
                 st.state = MemorySemanticState::Disabled;
                 st.ram_bytes = 0;
                 st.error = None;
             });
-        } else {
-            let backend = self
-                .backend
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            {
-                let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-                if !guard.config().enabled {
-                    let config = BekkoOnnxConfig {
-                        model_dir: self.model_dir.clone(),
-                        expected_sha256: manifest_onnx_sha256(&self.manifest),
-                        enabled: true,
-                        model_id: self.manifest.model_id.clone(),
-                    };
-                    *guard = BekkoOnnxEmbedder::unverified(config, backend);
-                }
-            }
-            let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
-            self.update_status(|st| {
-                st.enabled = true;
-                st.error = None;
-                st.state = if installed {
-                    MemorySemanticState::ReadyUnloaded
-                } else {
-                    MemorySemanticState::NotDownloaded
-                };
-                if installed {
-                    st.download_percent = Some(100);
-                }
-            });
+            return;
         }
+        let backend = self
+            .backend
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut embedder = self.lock_embedder();
+        if !embedder.config().enabled {
+            let config = BekkoOnnxConfig {
+                model_dir: self.model_dir.clone(),
+                expected_sha256: manifest_onnx_sha256(&self.manifest),
+                enabled: true,
+                model_id: self.manifest.model_id.clone(),
+            };
+            *embedder = BekkoOnnxEmbedder::unverified(config, backend);
+        }
+        let installed = self.is_installed_on_disk();
+        self.update_status(|st| {
+            st.enabled = true;
+            st.error = None;
+            st.state = self.state_from_flags(installed, MemorySemanticState::NotDownloaded);
+            if installed {
+                st.download_percent = Some(100);
+            }
+        });
     }
 
     /// Returns whether semantic search is currently enabled.
@@ -669,13 +700,15 @@ impl BekkoModelManager {
     /// Transitions status to `Downloading` immediately (if enabled and not already installed on
     /// disk) and broadcasts via `status_tx` before a background download starts fetching bytes.
     pub fn mark_download_starting(&self) -> MemorySemanticStatus {
-        if !self.is_enabled() || self.is_installed_on_disk() {
+        if self.is_installed_on_disk() {
             return self.status();
         }
         self.update_status(|st| {
-            st.state = MemorySemanticState::Downloading;
-            st.download_percent = st.download_percent.filter(|&p| p < 100).or(Some(0));
-            st.error = None;
+            if self.is_enabled() {
+                st.state = MemorySemanticState::Downloading;
+                st.download_percent = st.download_percent.filter(|&p| p < 100).or(Some(0));
+                st.error = None;
+            }
         })
     }
 
@@ -687,10 +720,7 @@ impl BekkoModelManager {
 
     /// Returns the latest status snapshot.
     pub fn status(&self) -> MemorySemanticStatus {
-        self.status_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.status_tx.borrow().clone()
     }
 
     /// Subscribes to live status transitions (download progress, warm/unloaded, errors).
@@ -733,17 +763,17 @@ impl BekkoModelManager {
     /// Records an inference/indexing failure without publishing a partial vector index. Search
     /// continues through the exact and FTS5 lanes, and the status states that fallback explicitly.
     pub fn record_semantic_failure(&self, err: &MemoryError) {
+        let mut embedder = self.lock_embedder();
         self.loaded.store(false, Ordering::SeqCst);
-        self.embedder
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .unload();
+        embedder.unload();
         self.update_status(|st| {
-            st.state = MemorySemanticState::FallbackFtsOnly;
             st.ram_bytes = 0;
-            st.error = Some(format!(
-                "semantic indexing unavailable; using Exact+FTS5 fallback: {err}"
-            ));
+            if self.is_enabled() {
+                st.state = MemorySemanticState::FallbackFtsOnly;
+                st.error = Some(format!(
+                    "semantic indexing unavailable; using Exact+FTS5 fallback: {err}"
+                ));
+            }
         });
     }
 
@@ -755,108 +785,73 @@ impl BekkoModelManager {
         if !self.is_enabled() {
             return self.status();
         }
-        if check_manifest_installed_sync(&self.model_dir, &self.manifest) {
-            let loaded = {
-                let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-                // Two callers can find the model cold at once; the second must not load it again.
-                let loaded = if guard.is_ready() {
-                    Ok(())
-                } else {
-                    guard.prewarm().inspect(|()| self.touch_used())
+        let status = self.prewarm_locked(&mut self.lock_embedder());
+        // Parsing tokenizer.json peaks near 400 MB and glibc keeps that heap after the parse.
+        goat2_host_kit::heap::release_free_heap();
+        status
+    }
+
+    fn prewarm_locked(&self, embedder: &mut BekkoOnnxEmbedder) -> MemorySemanticStatus {
+        if !self.is_installed_on_disk() {
+            self.loaded.store(false, Ordering::SeqCst);
+            embedder.unload();
+            return self.update_status(|st| {
+                st.ram_bytes = 0;
+                if self.is_enabled() && st.state != MemorySemanticState::Downloading {
+                    st.state = MemorySemanticState::FallbackFtsOnly;
+                }
+            });
+        }
+        // Two callers can find the model cold at once; the second must not load it again.
+        let result = if !self.is_enabled() || embedder.is_ready() {
+            Ok(())
+        } else {
+            embedder.prewarm().inspect(|()| self.touch_used())
+        };
+        // Turned off before the lock or during the load.
+        if !self.is_enabled() {
+            return self.unload_locked(embedder);
+        }
+        self.loaded.store(result.is_ok(), Ordering::SeqCst);
+        match result {
+            Ok(()) => self.update_status(|st| {
+                st.state = MemorySemanticState::ReadyWarm;
+                st.download_percent = Some(100);
+                st.ram_bytes = match embedder.ram_bytes() {
+                    0 => BEKKO_ESTIMATED_RAM_BYTES,
+                    bytes => bytes,
                 };
-                match loaded {
-                    Ok(()) => Ok(guard.ram_bytes()),
-                    Err(err) => Err((guard.semantic_state(), err.to_string())),
-                }
-            };
-            // Parsing tokenizer.json peaks near 400 MB and glibc keeps that heap after the parse.
-            goat2_host_kit::heap::release_free_heap();
-            return match loaded {
-                Ok(ram_bytes) => {
-                    self.loaded.store(true, Ordering::SeqCst);
-                    self.update_status(|st| {
-                        st.state = MemorySemanticState::ReadyWarm;
-                        st.download_percent = Some(100);
-                        st.ram_bytes = if ram_bytes > 0 {
-                            ram_bytes
-                        } else {
-                            BEKKO_ESTIMATED_RAM_BYTES
-                        };
-                        st.error = None;
-                    })
-                }
-                Err((embedder_state, err)) => {
-                    self.loaded.store(false, Ordering::SeqCst);
-                    let next_state = if self.has_inference_backend()
-                        && embedder_state == MemorySemanticState::Error
-                    {
+                st.error = None;
+            }),
+            Err(err) => {
+                let broken = self.has_inference_backend()
+                    && embedder.semantic_state() == MemorySemanticState::Error;
+                self.update_status(|st| {
+                    st.state = if broken {
                         MemorySemanticState::Error
                     } else {
                         MemorySemanticState::FallbackFtsOnly
                     };
-                    self.update_status(|st| {
-                        st.state = next_state;
-                        st.download_percent = Some(100);
-                        st.ram_bytes = 0;
-                        st.error = Some(err);
-                    })
-                }
-            };
-        }
-
-        self.loaded.store(false, Ordering::SeqCst);
-        self.update_status(|st| {
-            st.ram_bytes = 0;
-            if st.state != MemorySemanticState::Downloading {
-                st.state = MemorySemanticState::FallbackFtsOnly;
+                    st.download_percent = Some(100);
+                    st.ram_bytes = 0;
+                    st.error = Some(err.to_string());
+                })
             }
-        })
+        }
     }
 
-    /// Unloads the model from memory (`ReadyUnloaded`, `ram_bytes = 0`).
+    /// Unloads the model from memory (`ReadyUnloaded`, `ram_bytes = 0`). Waits for a load or an
+    /// embedding in progress, so async callers run it on the blocking pool.
     pub fn unload(&self) -> MemorySemanticStatus {
-        self.loaded.store(false, Ordering::SeqCst);
-        self.embedder
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .unload();
+        let status = self.unload_locked(&mut self.lock_embedder());
         goat2_host_kit::heap::release_free_heap();
-        let enabled = self.is_enabled();
-        let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
-        self.update_status(|st| {
-            st.ram_bytes = 0;
-            st.state = if !enabled {
-                MemorySemanticState::Disabled
-            } else if installed {
-                MemorySemanticState::ReadyUnloaded
-            } else {
-                MemorySemanticState::NotDownloaded
-            };
-        })
+        status
     }
 
-    /// Unloads the model ONLY when loaded and `idle_unload_after` has elapsed since the last
-    /// embedding use, active engine sessions or not. Returns `true` if the model was unloaded.
+    /// Unloads the model ONLY when loaded and `idle_unload_after` has elapsed since the last embedding
+    /// use, active engine sessions or not. Returns `true` if the model was unloaded. Skips a contended
+    /// embedder lock (e.g. a vector rebuild in progress): it is in use, and the caller must not wait.
     pub fn maybe_unload_if_idle(&self) -> bool {
-        if !self.loaded.load(Ordering::SeqCst) {
-            return false;
-        }
-        let elapsed = self
-            .last_used_at
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .elapsed();
-        if elapsed < self.idle_unload_after {
-            return false;
-        }
-        let _ = self.unload();
-        true
-    }
-
-    /// Non-blocking variant of [`Self::maybe_unload_if_idle`] used by the async idle reaper task:
-    /// if the embedder lock is currently contended (e.g. a vector rebuild is in progress), skips
-    /// unloading immediately instead of stalling a Tokio worker thread.
-    pub fn maybe_unload_if_idle_nonblocking(&self) -> bool {
         if !self.loaded.load(Ordering::SeqCst) {
             return false;
         }
@@ -880,22 +875,9 @@ impl BekkoModelManager {
         if elapsed < self.idle_unload_after {
             return false;
         }
-        self.loaded.store(false, Ordering::SeqCst);
-        guard.unload();
+        self.unload_locked(&mut guard);
         drop(guard);
         goat2_host_kit::heap::release_free_heap();
-        let enabled = self.is_enabled();
-        let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
-        self.update_status(|st| {
-            st.ram_bytes = 0;
-            st.state = if !enabled {
-                MemorySemanticState::Disabled
-            } else if installed {
-                MemorySemanticState::ReadyUnloaded
-            } else {
-                MemorySemanticState::NotDownloaded
-            };
-        });
         true
     }
 
@@ -965,7 +947,7 @@ impl BekkoModelManager {
                         let unloaded = if unload_due || rearm_due {
                             let mgr_blocking = Arc::clone(&mgr);
                             match tokio::task::spawn_blocking(move || {
-                                let unloaded = mgr_blocking.maybe_unload_if_idle_nonblocking();
+                                let unloaded = mgr_blocking.maybe_unload_if_idle();
                                 mgr_blocking.maybe_rearm_after_backend_failure();
                                 unloaded
                             })
@@ -1023,5 +1005,7 @@ mod manifest;
 mod metered;
 mod source;
 
+#[cfg(test)]
+mod state_order_tests;
 #[cfg(test)]
 mod tests;

@@ -28,7 +28,8 @@ import type {
 import type { AtomCommand, AtomCommandResult } from "~/lib/atomCommands.ts";
 import type { ClientFrame } from "@goat2/contracts-rs";
 
-import type { HostClient, WorkspaceFileScope } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
+import type { WorkspaceFileScope } from "@goat2/client";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   listWorkspaceEntries,

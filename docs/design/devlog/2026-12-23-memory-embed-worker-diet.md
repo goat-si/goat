@@ -125,7 +125,7 @@ NOT RUN: Linux and Windows worker runs (nice value, `BELOW_NORMAL_PRIORITY_CLASS
 NOT RUN: `cargo test --workspace` (crate-scoped).
 
 ## Open Gaps
-- Turning semantic search off in the moment a model load finishes can show `ready_warm` until the idle unload, about 2
-  minutes later (older race in `model_manager.rs` `prewarm`). Next step: publish the state under the embedder lock.
 - The first change after the update embeds the whole vault once, because older indexes have no checksum.
-- An external edit still rebuilds the whole FTS index (SQLite only, no model).
+
+Closed in `2026-12-27-host-memory-perf-closeout.md`: the `ready_warm` race when semantic search is turned off during a
+load, and the full FTS rebuild after an external edit.

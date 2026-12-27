@@ -16,7 +16,18 @@ export interface CaptureClip {
 
 interface LayoutMetrics {
   readonly cssContentSize?: { width: number; height: number; x: number; y: number };
+  readonly cssLayoutViewport?: { pageX: number; pageY: number };
   readonly cssVisualViewport?: { pageX: number; pageY: number; offsetX?: number; offsetY?: number; scale: number };
+}
+
+/**
+ * Whether the document begins left of or above the place where its scroll offset is 0, as a wide page does that reads
+ * from right to left. Chrome moves its elements while it takes a full-page picture, so masks cannot be placed there.
+ */
+export function startsBeforeOrigin(raw: unknown): boolean {
+  const { cssLayoutViewport: layout, cssVisualViewport: visual } = (raw ?? {}) as LayoutMetrics;
+  // The layout viewport is reported in whole pixels, so less than one is only rounding.
+  return !!layout && !!visual && (Math.abs(layout.pageX - visual.pageX) > 1 || Math.abs(layout.pageY - visual.pageY) > 1);
 }
 
 // Use page coordinates on the redacted CDP surface. A guest's compositor bounds
@@ -30,7 +41,7 @@ export function screenshotClip(raw: unknown, viewport: EmulatedViewport | undefi
   }
   if (fullPage) {
     const doc = metrics?.cssContentSize;
-    if (!doc || doc.x !== 0 || doc.y !== 0 || visual.pageX !== 0 || visual.pageY !== 0 ||
+    if (!doc || doc.x !== 0 || doc.y !== 0 ||
         !Number.isFinite(doc.width) || !Number.isFinite(doc.height) || doc.width <= 0 || doc.height <= 0) {
       throw new Error("Full-page capture requires a document at its origin");
     }

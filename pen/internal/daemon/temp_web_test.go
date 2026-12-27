@@ -175,7 +175,22 @@ func TestTempWebAdmissionV2IdentityLineReconnectAndRevoke(t *testing.T) {
 
 	// Advance clock past initial 120s window (5 min later, still within 30m idle and 2h TTL):
 	// same-session reconnect MUST succeed!
+	var closeWaits []chan struct{}
+	a.d.mu.Lock()
+	for _, l := range a.d.sessions {
+		if l.client && l.tempWeb != nil {
+			closeWaits = append(closeWaits, l.closed)
+		}
+	}
+	a.d.mu.Unlock()
 	sec.Close(wire.CodeNormal)
+	for _, ch := range closeWaits {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for closed temp web session cleanup")
+		}
+	}
 	clk.ms.Add(5 * 60 * 1000)
 	sec2, err := dialAs(ctx, rs, web, a, payload)
 	if err != nil {

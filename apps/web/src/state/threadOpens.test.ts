@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { foldSearchQuery, scoreThreadSearch } from "@goat2/shared/paletteSearch";
+import { foldSearchQuery } from "@goat2/client/runtime/shared/paletteSearch";
+import { scoreThreadSearch } from "@goat2/client/runtime/shared/paletteRanking";
 import { threadSearchSubject } from "~/threads/threadSearch.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

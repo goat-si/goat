@@ -16,6 +16,8 @@ const MIN_REASON_LENGTH = 12;
 
 /** Modules that read assistant replies, forge bodies, file and attachment previews, channel messages or paths. */
 const SCOPE_DIRS = [
+  "apps/web/src/lib/composerContext/",
+  "apps/web/src/lib/markdown/",
   "packages/goat2-client/src/shared/",
   "packages/goat2-client/src/genui/",
 ];
@@ -27,15 +29,17 @@ const SCOPE_FILES = new Set([
   "packages/goat2-client/runtime/shared/attachmentOnlyPrompt.ts",
   "packages/goat2-client/runtime/shared/composerContextLink.ts",
 ]);
+/** Folders that mix text modules with others: only files with one of these names are scanned there. */
+const NAMED_SCOPE_DIRS = new Set(["packages/shared/src", "packages/goat2-client/runtime/shared"]);
 const SHARED_TEXT_NAME =
-  /markdown|assistant|threadLink|threadFind|threadText|composerContext|codexMarkdown|codexFile|chartJson|delimited|citation|htmlRender|fileLinks|goatBotPreview|promptLinks|proposedPlan|textDirection|paletteSearch/iu;
+  /markdown|assistant|threadLink|threadFind|threadText|composerContext|codexMarkdown|codexFile|chartJson|chartLayout|delimited|citation|htmlRender|fileLinks|goatBotPreview|promptLinks|proposedPlan|textDirection|paletteSearch|paletteRanking/iu;
 
 export function isRegexLinearSource(file: string): boolean {
   if (!/\.tsx?$/u.test(file) || /\.d\.ts$|\.(?:test|spec|stories)\.|\/__tests__\/|\/node_modules\//u.test(file)) return false;
   const base = NodePath.posix.basename(file);
   if (SCOPE_FILES.has(file) || SCOPE_DIRS.some((dir) => file.startsWith(dir))) return true;
   if (file.startsWith("apps/web/src/") && /markdown|find/iu.test(base)) return true;
-  return NodePath.posix.dirname(file) === "packages/shared/src" && SHARED_TEXT_NAME.test(base);
+  return NAMED_SCOPE_DIRS.has(NodePath.posix.dirname(file)) && SHARED_TEXT_NAME.test(base);
 }
 
 export function listRegexLinearFiles(repoRoot: string): string[] {

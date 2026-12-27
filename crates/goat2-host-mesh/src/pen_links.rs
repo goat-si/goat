@@ -43,8 +43,7 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::remote_links::{
-    HelloCheck, HelloError, PeerHello, RemoteLinks, WsConn, read_hello, reports_rollups,
-    start_cards_with,
+    CardsAsk, HelloCheck, HelloError, PeerHello, RemoteLinks, WsConn, read_hello, start_cards_with,
 };
 use crate::ws::peer::{
     LiveHeadsSince, MESH_CAP_MUX, PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH,
@@ -390,6 +389,8 @@ pub struct PenCardSource {
     device: String,
     link_gen: u64,
     pen_links: Weak<PenLinks>,
+    /// See [CardsAsk::text_only].
+    text_only: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Per-peer relay/direct transport telemetry state.
