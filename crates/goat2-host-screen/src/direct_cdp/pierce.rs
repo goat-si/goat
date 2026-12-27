@@ -35,13 +35,17 @@ pub(crate) fn walk(node: &Value, depth: usize, visit: &mut dyn FnMut(&Value) -> 
     parts(node).all(|child| walk(child, depth + 1, visit))
 }
 
+/// The nodes right below `node`, its generated texts where they are drawn: ::after behind everything else.
 fn parts(node: &Value) -> impl Iterator<Item = &Value> {
-    ["children", "shadowRoots", "pseudoElements"]
-        .into_iter()
-        .filter_map(|key| node[key].as_array())
-        .flatten()
+    let all = |key: &str| node[key].as_array().into_iter().flatten();
+    let is_last = |pseudo: &&Value| pseudo["pseudoType"] == "after";
+    all("pseudoElements")
+        .filter(move |pseudo| !is_last(pseudo))
+        .chain(all("children"))
+        .chain(all("shadowRoots"))
         .chain(node.get("contentDocument"))
         .chain(node.get("templateContent"))
+        .chain(all("pseudoElements").filter(is_last))
 }
 
 /// The browser's answer to DOM.getContentQuads for a node without layout (it paints nothing).

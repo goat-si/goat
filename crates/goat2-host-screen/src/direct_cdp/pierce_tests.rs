@@ -271,3 +271,19 @@ fn the_fenced_hosts_are_the_desktops() {
         );
     }
 }
+
+/// A secret can be split over generated texts that stand next to each other on screen.
+#[test]
+fn generated_texts_come_in_the_order_they_are_drawn() {
+    let pseudo = |id: i64, kind: &str| json!({"nodeType": 1, "nodeId": id, "backendNodeId": id, "pseudoType": kind});
+    let root = json!({"nodeType": 9, "children": [
+        {"nodeType": 1, "nodeId": 1, "backendNodeId": 1,
+         "pseudoElements": [pseudo(10, "before"), pseudo(40, "after")],
+         "children": [{"nodeType": 1, "nodeId": 2, "backendNodeId": 2, "pseudoElements": [pseudo(20, "before")]}],
+         "shadowRoots": [{"nodeType": 11, "children": [{"nodeType": 1, "nodeId": 3, "backendNodeId": 3, "pseudoElements": [pseudo(30, "after")]}]}]},
+    ]});
+    let drawn = pseudo_elements(&root, &|_| true).unwrap();
+    let ids: Vec<i64> = drawn.into_iter().filter_map(Result::ok).collect();
+    assert_eq!(ids, [10, 20, 30, 40]);
+    assert_eq!(strings_and_pseudos(&root, 100).unwrap().2, [10, 20, 30, 40]);
+}

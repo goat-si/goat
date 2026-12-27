@@ -177,6 +177,9 @@ pub(super) async fn race_with_dialog<T>(
     }
 }
 
+/// Elements read past the most that is delivered, so that a secret split over the edge is still recognised.
+const CONTEXT_ELEMENTS: usize = 256;
+
 async fn observe_value_filtered(
     handle: &TabHandle,
     limits: &redact::ObserveLimits,
@@ -187,11 +190,13 @@ async fn observe_value_filtered(
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
     let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
-    // Everything is read up to the default cap and redacted before anything is taken away: a secret split over elements is
-    // only recognised while all of them are there. The filters, the query and the caller's limits come after.
+    // Everything is read a little past the default cap and redacted before anything is taken away: a secret split over
+    // elements is only recognised while all of them are there. The filters, the query and the caller's limits come after.
+    let most = redact::lower_limits(None);
     let whole = redact::ObserveLimits {
+        max_elements: most.max_elements + CONTEXT_ELEMENTS,
         max_text_chars: usize::MAX,
-        ..redact::lower_limits(None)
+        ..most
     };
     let walk_cap = whole.max_elements;
     let mut kept = None;
@@ -246,25 +251,24 @@ async fn observe_value_filtered(
                         handle.with_tab(|t| remember_secrets(t, &closed.secrets));
                         secrets.sensitive_values.extend(closed.secrets);
                     }
-                    if filters.scope.is_none() {
-                        if !closed.admitted_backend_ids.is_empty() {
-                            handle.with_tab(|t| {
-                                t.pierced_closed_nodes =
-                                    closed.admitted_backend_ids.into_iter().collect();
-                            });
-                        }
-                        if !closed.elements.is_empty()
-                            && let Some(arr) = raw["elements"].as_array_mut()
-                        {
-                            arr.extend(closed.elements);
-                        }
+                    // A scope selects within the main document: it delivers no element of a closed root.
+                    if filters.scope.is_none() && !closed.admitted_backend_ids.is_empty() {
+                        handle.with_tab(|t| {
+                            t.pierced_closed_nodes =
+                                closed.admitted_backend_ids.into_iter().collect();
+                        });
+                    }
+                    if !closed.elements.is_empty()
+                        && let Some(arr) = raw["elements"].as_array_mut()
+                    {
+                        arr.extend(closed.elements);
                     }
                 }
                 None => interrupted_by_dialog = true,
             }
         }
-        // A scope selects within the main document, which no cross-origin frame is part of.
-        if !interrupted_by_dialog && filters.scope.is_none() {
+        // Also for a scope, which no cross-origin frame is part of: their fields hold values the page may repeat.
+        if !interrupted_by_dialog {
             let merged = race_with_dialog(handle, async {
                 Ok(super::oopif::merge_frames(handle, &mut raw, None, walk_cap).await)
             })
@@ -295,7 +299,10 @@ async fn observe_value_filtered(
     }
     let (mut observation, _) = redact::finalize_observation(&raw, &whole, &secrets);
     if let Some(kept) = &kept {
-        keep_elements(&mut observation, kept);
+        redact::ObserveLimits::retain(&mut observation, |el| {
+            let id = el["backendNodeId"].as_u64();
+            id.is_some_and(|id| kept.contains(&id))
+        });
     }
     if let Some(query) = query {
         filter_observation_by_query(&mut observation, query);
@@ -478,35 +485,6 @@ async fn filtered_ids(
         .filter_map(id_of)
         .filter(|id| in_scope.as_ref().is_none_or(|allowed| allowed.contains(id)))
         .collect())
-}
-
-/// Drops every other element, and what the observation counted as omitted for it.
-fn keep_elements(observation: &mut Value, kept: &HashSet<u64>) {
-    let mut dropped: Vec<String> = Vec::new();
-    if let Some(elements) = observation["elements"].as_array_mut() {
-        elements.retain(|el| {
-            let keep = el["backendNodeId"]
-                .as_u64()
-                .is_some_and(|id| kept.contains(&id));
-            if !keep && let Some(reason) = el["omitted"].as_str() {
-                dropped.push(reason.to_owned());
-            }
-            keep
-        });
-    }
-    let omitted = &mut observation["omitted"];
-    for reason in dropped {
-        let total = omitted["total"].as_u64().unwrap_or(0);
-        omitted["total"] = json!(total.saturating_sub(1));
-        match omitted["byReason"][&reason].as_u64() {
-            Some(count) if count > 1 => omitted["byReason"][&reason] = json!(count - 1),
-            _ => {
-                if let Some(reasons) = omitted["byReason"].as_object_mut() {
-                    reasons.remove(&reason);
-                }
-            }
-        }
-    }
 }
 
 fn parse_scope_selector(raw_scope: Option<&Value>) -> Result<Option<&str>, Value> {

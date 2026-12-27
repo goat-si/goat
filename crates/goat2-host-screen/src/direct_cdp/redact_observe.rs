@@ -35,10 +35,44 @@ impl Default for ObserveLimits {
 }
 
 impl ObserveLimits {
+    /// Drops the elements `keep` refuses from a finalized observation, and what it counted as omitted for them.
+    pub(crate) fn retain(observation: &mut Value, mut keep: impl FnMut(&Value) -> bool) {
+        let mut dropped: Vec<String> = Vec::new();
+        if let Some(elements) = observation["elements"].as_array_mut() {
+            elements.retain(|el| {
+                let kept = keep(el);
+                if !kept && let Some(reason) = el["omitted"].as_str() {
+                    dropped.push(reason.to_owned());
+                }
+                kept
+            });
+        }
+        let omitted = &mut observation["omitted"];
+        for reason in dropped {
+            let total = omitted["total"].as_u64().unwrap_or(0);
+            omitted["total"] = json!(total.saturating_sub(1));
+            match omitted["byReason"][&reason].as_u64() {
+                Some(count) if count > 1 => omitted["byReason"][&reason] = json!(count - 1),
+                _ => {
+                    if let Some(reasons) = omitted["byReason"].as_object_mut() {
+                        reasons.remove(&reason);
+                    }
+                }
+            }
+        }
+    }
+
     /// Cuts an observation that was finalized without lower limits to these, as [finalize_observation] does. What the
     /// caller's limits leave out has been there for the redaction. Returns whether the observation is cut.
     pub(crate) fn cut(&self, observation: &mut Value) -> bool {
         let limits = self;
+        let count = observation["elements"].as_array().map_or(0, Vec::len);
+        let extra = count.saturating_sub(limits.max_elements);
+        let mut at = 0;
+        Self::retain(observation, |_| {
+            at += 1;
+            at <= limits.max_elements
+        });
         let mut truncated = observation["truncated"] == true;
         let mut budget = limits.max_text_chars;
         let mut clip = |value: &mut Value, cap: usize| {
@@ -53,10 +87,7 @@ impl ObserveLimits {
                 clip(url, limits.max_url_chars);
             }
         }
-        let mut extra = 0;
         if let Some(elements) = observation["elements"].as_array_mut() {
-            extra = elements.len().saturating_sub(limits.max_elements);
-            elements.truncate(limits.max_elements);
             for element in elements.iter_mut().filter_map(Value::as_object_mut) {
                 for (key, cap) in [
                     ("name", limits.max_name_chars),

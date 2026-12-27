@@ -256,6 +256,35 @@ async fn every_narrower_read_returns_rows_of_the_plain_observation() {
     page.port.shutdown().await;
 }
 
+/// What a scope leaves out, and what comes right after the last element that fits, still tells that a text is one half of
+/// a secret.
+#[tokio::test]
+async fn a_secret_is_recognised_across_the_edge_of_what_is_read() {
+    let field = "<input type=password value=zebrafish>";
+    let closed = "<div id=s>zebra</div><div id=host></div><script>host.attachShadow({mode: 'closed'}).innerHTML = 'fish'</script>";
+    let rows = "<i>x</i>".repeat(4094);
+    for (body, request, count) in [
+        (format!("{field}{closed}"), json!({"scope": "#s"}), 1),
+        (
+            format!("{rows}{field}<div>zebra</div><p>fish</p>"),
+            json!({}),
+            4096,
+        ),
+    ] {
+        let Some(page) = Page::open(&body).await else {
+            return;
+        };
+        let mut asked = request.clone();
+        asked["op"] = json!("observe");
+        let seen = page.op(asked).await;
+        assert_eq!(elements(&seen).len(), count, "{request}");
+        let last = elements(&seen).last().unwrap();
+        assert_eq!(last["text"], "[REDACTED]", "{request}: {last}");
+        assert_eq!(seen["truncated"] == true, count == 4096, "{request}");
+        page.port.shutdown().await;
+    }
+}
+
 /// The parts of an editor that cannot be edited are still what a secret editor holds.
 #[tokio::test]
 async fn no_label_is_read_out_of_a_sensitive_editor() {
