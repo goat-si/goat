@@ -6,4 +6,8 @@
     <string name="b34_question_answered">You answered: %1$s</string>
     <string name="b34_question_send_own">Send answer</string>
     <string name="b34_question_already_answered">This question was already answered.</string>
+    <string name="b34_approval_cut">This text may be incomplete. You can approve it once the whole request is shown.</string>
+    <string name="b34_approval_load">Load the whole request</string>
+    <string name="b34_approval_load_failed">The whole request could not be loaded. Open it on your computer.</string>
+    <string name="b34_cell_arguments_cut">The arguments are cut short. The call may hold more than what is shown here.</string>
 </resources>

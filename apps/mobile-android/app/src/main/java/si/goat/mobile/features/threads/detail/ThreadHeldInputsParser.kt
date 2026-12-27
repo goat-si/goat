@@ -14,7 +14,7 @@ import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.UserInputOption
 import si.goat.mobile.features.threads.UserInputQuestion
-import si.goat.mobile.features.threads.approvalDetails
+import si.goat.mobile.features.threads.openedApproval
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
 import java.util.UUID
@@ -386,7 +386,6 @@ internal object ThreadHeldInputsParser {
                 if (reqId.isEmpty()) continue
                 if (req.optNonNull("origin").trim().equals("agent", ignoreCase = true)) continue
                 val kind = req.optNonNull("kind").trim().lowercase()
-                CodeCellApprovals.record(reqId, req)
                 val nestedItem = req.optJSONObject("item")
                 val isInRunWithoutPayload = req.optNonNull("runId").trim().isNotEmpty() &&
                     nestedItem == null &&
@@ -438,12 +437,7 @@ internal object ThreadHeldInputsParser {
                         if (isInRunWithoutPayload) continue
                         val providerKind = (nestedItem ?: req).optNonNull("requestKind").trim().lowercase()
                         if (providerKind == "codex-hooks") continue
-                        val summary = req.optNonNull("summary").trim()
-                        val context = req.optNonNull("context").trim()
-                        val prompt = context.ifEmpty {
-                            nestedItem?.optNonNull("prompt").orEmpty().trim().ifEmpty { summary }
-                        }
-                        approvalsById[reqId] = (nestedItem ?: req).approvalDetails(reqId, prompt)
+                        approvalsById[reqId] = req.openedApproval(reqId)
                     }
                 }
             }

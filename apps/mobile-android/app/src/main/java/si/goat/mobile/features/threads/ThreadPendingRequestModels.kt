@@ -23,9 +23,26 @@ data class PendingApproval(
     val responseCapability: RequestResponseCapability = RequestResponseCapability.LIVE,
     /** The app an agent asks to control (`request.opened` `computerUseApp`). */
     val computerUseApp: String? = null,
+    /** The request came without the item that has its text, its reason and its answers. */
+    val isItemMissing: Boolean = false,
+    /** The log left out a part of the item, and the computer still has all of it. */
+    val isItemShortened: Boolean = false,
+    /** [detail] is the request's own explanation, and not the text of its item. */
+    val hasOwnText: Boolean = false,
+    /** That explanation is cut itself, and the computer has no more of it. */
+    val isContextCut: Boolean = false,
+    /** The summary of the request may be cut. It counts only for an item that has no text. */
+    val isSummaryCut: Boolean = false,
+    /** A part of what is asked may be missing. Nobody may allow what is not on screen. */
+    val isTextCut: Boolean = false,
     /** One blocked call of a script (`codeCellApproval`), which can only be allowed once. */
     val isSingleCall: Boolean = false,
-)
+    /** Which call of the script that is, and with what. */
+    val codeCell: CodeCellApproval? = null,
+) {
+    /** The computer still has all of the text (`get_turn_item`). */
+    val canLoadWhole: Boolean get() = isItemMissing || isItemShortened
+}
 
 /** RN `features/threads/PendingUserInputBody.tsx:110-161`. */
 data class UserInputOption(val label: String, val value: String? = null, val description: String? = null, val preview: String? = null)

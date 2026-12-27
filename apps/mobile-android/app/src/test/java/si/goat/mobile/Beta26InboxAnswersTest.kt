@@ -293,6 +293,64 @@ class Beta26InboxAnswersTest {
         assertTrue("rm -r build" in "${pc.item().detail} ${pc.item().approvalReason}")
     }
 
+    /** The computer names an item for a sign-in that it never writes. */
+    @Test
+    fun a3_aSignInDoesNotWaitForItsItem() = runTest {
+        val pc = opened(
+            "signin", "Claude needs a sign-in",
+            line(5, "request.opened") { put("requestId", "sig-1").put("itemId", "signin:sig-1").put("kind", "signin").put("runId", "run-1").put("summary", "Claude needs a sign-in") },
+        )
+        assertEquals("sig-1" to InboxResponseCapability.LIVE, pc.item().requestId to pc.item().responseCapability)
+        assertTrue("${pc.item().handoffActions}", InboxHandoffAction.COMPLETED in pc.item().handoffActions)
+        assertFalse(pc.item().isTextCut)
+    }
+
+    /** The computer can use an id again. The list of a checkpoint then stands for the newer request. */
+    @Test
+    fun a3_theOpenListReplacesAnOlderRequestWithTheSameId() {
+        fun asked(run: String, text: String, seq: Long) = line(seq, "request.opened") { put("requestId", "req-1").put("kind", "approval").put("runId", run).put("itemId", "item-1").put("summary", text) }
+        fun known() = DirectInboxUniFfi.openRequests(ThreadLogNotes.openRequestLines("thr-r")).single().texts.first()
+        ThreadLogNotes.record("thr-r", listOf(asked("run-1", "Push", 2)))
+        assertEquals("Push", known())
+        ThreadLogNotes.recordFold("thr-r", JSONObject().put("openRequests", JSONArray().put(asked("run-2", "List the files", 7))), 9)
+        assertEquals("List the files", known())
+        ThreadLogNotes.record("thr-r", listOf(asked("run-1", "Push", 2)))
+        assertEquals("an older page changes nothing", "List the files", known())
+    }
+
+    @Test
+    fun a3_anApprovalWithAContextAndNoItemCannotBeAllowed() = runTest {
+        val pc = opened(
+            "approval", "Run a command",
+            line(5, "request.opened") {
+                put("requestId", "req-9").put("itemId", "item-9").put("kind", "approval").put("runId", "run-1").put("summary", "Run a command").put("context", "The build folder is stale.")
+            },
+        )
+        fun canAllow() = pc.item().approvalOptions.orEmpty().any { it.decision == "accept" }
+        assertEquals("req-9" to true, pc.item().requestId to pc.item().isTextCut)
+        assertFalse("The command is not known", canAllow())
+        pc.lines(
+            "thr-r",
+            line(6, "item.completed") {
+                put("runId", "run-1").put(
+                    "item",
+                    JSONObject().put("id", "item-9").put("type", "approval_request").put("requestId", "codex:9").put("requestKind", "command").put("prompt", "rm -r build"),
+                )
+            },
+            machine = REMOTE,
+        )
+        assertTrue("rm -r build" in "${pc.item().detail} ${pc.item().approvalReason}")
+        assertTrue("Now it can be read", canAllow() && !pc.item().isTextCut)
+    }
+
+    /** Also when the thread was read: the summary and the explanation are whole, and the command is not. */
+    @Test
+    fun a3_aCommandWithoutItsMiddleCannotBeAllowed() = runTest {
+        val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "tar cf a\n… [70000 bytes left out] …\nrm -r build").put("context", "The build folder is stale."))
+        assertEquals("req-1" to true, pc.item().requestId to pc.item().isTextCut)
+        assertEquals(listOf("decline"), pc.item().approvalOptions?.map { it.decision })
+    }
+
     @Test
     fun a3_afterAnAnswerTheNextRequestDoesNotSlideUnderTheFinger() = runTest {
         val pc = opened("approval", "Run a command", approval("req-1", "Run a command", "ls", seq = 5), approval("req-2", "Run a command", "rm -r build", seq = 6))
