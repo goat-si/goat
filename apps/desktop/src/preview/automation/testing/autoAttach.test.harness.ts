@@ -10,6 +10,8 @@ export interface FakeOopif {
   readonly ownerBackendNodeId?: number;
   /** The iframe's content box in its parent session's viewport: x, y, width, height. Undefined: not rendered. */
   readonly box?: readonly [number, number, number, number];
+  /** What a CSS transform scales the iframe by; box is the scaled one. */
+  readonly scale?: readonly [number, number];
 }
 
 type Listener = (event: unknown, method: string, params: unknown, sessionId?: string) => void;
@@ -72,10 +74,11 @@ export const makeAutoAttachDebugger = (options: {
       const frame = options.oopifs.find((each) => each.frameId === params["frameId"]);
       if (method === "DOM.getFrameOwner" && frame) return { backendNodeId: frame.ownerBackendNodeId ?? 0 };
       if (method === "DOM.getBoxModel") {
-        const box = options.oopifs.find((each) => each.ownerBackendNodeId === params["backendNodeId"])?.box;
+        const { box, scale: [scaleX, scaleY] = [1, 1] } = options.oopifs.find((each) => each.ownerBackendNodeId === params["backendNodeId"]) ?? {};
         if (!box) throw new Error("Could not compute box model.");
         const [x, y, width, height] = box;
-        return { model: { content: [x, y, x + width, y, x + width, y + height, x, y + height] } };
+        const content = [x, y, x + width, y, x + width, y + height, x, y + height];
+        return { model: { content, border: content, width: Math.round(width / scaleX), height: Math.round(height / scaleY) } };
       }
       return options.answer?.(command) ?? {};
     },

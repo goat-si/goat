@@ -340,6 +340,22 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.equal(await helpers.probeClickTarget(TAB, target, { frameId, point: { x: 135, y: 105 } }), "occluded");
   });
 
+  it("finds the elements of an iframe a transform scales where the page draws them", async () => {
+    await openFrame();
+    for (const transform of ["scale(0.5)", "scale(1.5, 0.75)", "none"]) {
+      // Chrome sends a click to the frame that was drawn there last, so the new place is drawn first.
+      await evaluate(`f.style.transformOrigin = "0 0"; f.style.transform = "${transform}"; new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(1))))`);
+      const frameId = ((await page.sendCommand("DOM.describeNode", { backendNodeId: await nodeId("f") })) as { node: { frameId: string } }).node.frameId;
+      await evaluate("window.hits = 0; pick.onclick = () => { hits += 1; }; 1", frameId);
+      const { quads } = (await router.sendForFrame(TAB, page, "DOM.getContentQuads", { backendNodeId: await nodeId("pick", frameId) }, frameId)) as { quads: number[][] };
+      const [left = 0, top = 0, right = 0, , , bottom = 0] = quads[0] ?? [];
+      // The upper left and lower right corners of the button: a wrong scale misses one of them.
+      for (const [x, y] of [[left + 3, top + 3], [right - 3, bottom - 3]] as const)
+        for (const type of ["mousePressed", "mouseReleased"]) await page.sendCommand("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      assert.equal(await evaluate("hits", frameId), 2, transform);
+    }
+  });
+
   it("sees a parent dialog over an iframe, and answers from the frame when nothing covers it", async () => {
     const frameId = await openFrame();
     const target = await nodeId("pick", frameId);
