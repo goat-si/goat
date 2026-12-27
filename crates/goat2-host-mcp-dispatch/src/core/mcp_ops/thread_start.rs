@@ -424,6 +424,11 @@ impl McpSurface {
         let Some(parent_card) = self.store().card(&caller.thread_id) else {
             return internal("caller thread missing");
         };
+        if let Some(refusal) =
+            crate::mcp::remote_dispatch::local_nesting_refusal(self, &parent_card)
+        {
+            return refusal;
+        }
         let parent_is_plan = self.is_thread_in_plan_mode(&parent_card.id);
         // A new child: an attachment that cannot be sent refuses the start before it is made.
         if let Some(Err(refusal)) = admitted.take_if(|a| a.is_err()) {

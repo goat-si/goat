@@ -404,6 +404,13 @@ pub async fn thread_launch(
     let made = launch_id
         .as_ref()
         .is_some_and(|id| host.store().card(id).is_some());
+    if !made
+        && let Some(refusal) = caller_card
+            .as_ref()
+            .and_then(|c| local_nesting_refusal(host, c))
+    {
+        return refusal;
+    }
     let job_plan = match crate::mcp::external_jobs::plan(host, caller, &args, false, made).await {
         Ok(plan) => plan,
         Err(refused) => return refused,

@@ -42,6 +42,40 @@ use completion_gate::{
 };
 pub use goat2_host_core::mcp::remote_dispatch::*;
 
+/// The root is depth zero. A peer owns its own ancestry. Follow only local
+/// links, with a bounded walk so cycles and missing ancestors fail closed.
+pub(crate) fn local_nesting_refusal(host: &Host, caller: &ThreadCard) -> Option<SurfaceResult> {
+    const MAX_LOCAL_DEPTH: usize = 5;
+    let local_parent = |card: &ThreadCard| {
+        card.parent
+            .as_ref()
+            .map(|p| p.thread_id.clone())
+            .or_else(|| {
+                let launch = card
+                    .launched_by
+                    .as_ref()
+                    .filter(|link| link.environment_id.is_none())?;
+                Some(ThreadId::new(launch.thread_id.as_str()))
+            })
+    };
+    let mut parent = local_parent(caller);
+    for _ in 1..MAX_LOCAL_DEPTH {
+        let Some(card) = host.store().card(parent.as_ref()?) else {
+            break;
+        };
+        parent = local_parent(&card);
+    }
+    parent?;
+    Some(SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "nesting_depth_exceeded",
+        format!(
+            "Local thread ancestry is incomplete or exceeds the maximum depth of {MAX_LOCAL_DEPTH}."
+        ),
+        false,
+    ))
+}
+
 mod thread_launch;
 pub use thread_launch::*;
 
