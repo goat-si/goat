@@ -54,6 +54,9 @@ Round 3, independent and read-only, on `034616f67e`: 2 P0, inferred from reading
 - P0, clipped children: covered elements get no number, and a box is cut to its frame where the frame's box is known. The
   rest is listed under Open.
 
+Final round, independent and read-only, on `1c94e6944f`, for the desktop scroll offset: 0 findings. The reviewer checked
+fixed and sticky element positions in a live Chromium.
+
 ## Open
 - Clipped children can still get a number over another control: an element scrolled out of a same-origin iframe on the
   desktop, and a child cut off by an `overflow: hidden` ancestor in the direct browser. Neither is called `offscreen` today.
