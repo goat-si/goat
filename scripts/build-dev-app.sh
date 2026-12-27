@@ -864,6 +864,10 @@ rm -f target/release/goat2-host.form
 if [[ "$FAT_LTO_HOST" == "on" ]]; then
   RELEASE_PROFILE_ARGS=(--config 'profile.release.codegen-units=1')
   FIRST_STEP_ARGS=(--bin goat2 --bin goat2-acp-mcp-bridge --bin goat2-screen-cell --bin goat2-sandbox-exec)
+  # Both steps need much memory. They share one wait for normal memory pressure.
+  GATE_START=$SECONDS
+  bash "$REPO/scripts/release/build-mac-host.sh" --channel "$CHANNEL" --gate-only
+  GATE_WAITED=$((SECONDS - GATE_START))
 fi
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 # Scope size optimization to the macOS host package (goat2-host and goat2).
@@ -882,7 +886,7 @@ GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build -
   ${RELEASE_PROFILE_ARGS[@]+"${RELEASE_PROFILE_ARGS[@]}"} ${FIRST_STEP_ARGS[@]+"${FIRST_STEP_ARGS[@]}"}
 if [[ "$FAT_LTO_HOST" == "on" ]]; then
   echo "==> goat2-host with fat LTO (scripts/release/build-mac-host.sh)"
-  GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" bash "$REPO/scripts/release/build-mac-host.sh" --channel "$CHANNEL" -- \
+  GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" bash "$REPO/scripts/release/build-mac-host.sh" --channel "$CHANNEL" --waited "$GATE_WAITED" -- \
     --config 'profile.release.package.goat2-host.opt-level="s"' \
     --config 'profile.release.package.goat2-host.strip="symbols"' \
     "${RELEASE_PROFILE_ARGS[@]}"

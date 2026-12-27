@@ -2,7 +2,12 @@
 # Builds the macOS arm64 release goat2-host with fat LTO. scripts/build-dev-app.sh calls it for Nightly and Stable, after it
 # built the other binaries with thin LTO. Why, sizes and samples: docs/design/devlog/2026-12-27-host-fat-lto-macos.md.
 #
-#   bash scripts/release/build-mac-host.sh --channel nightly|stable [-- <extra cargo arguments>]
+#   bash scripts/release/build-mac-host.sh --channel nightly|stable --gate-only
+#       only waits for normal memory pressure, before the first step. That step peaks at 24 to 31 GB, the sum of several
+#       compilers, and fewer cargo jobs do not help much: goat2-contracts alone took 17.6 GB. When the wait ends without
+#       success, Nightly goes on and the host step decides again.
+#   bash scripts/release/build-mac-host.sh --channel nightly|stable [--waited <seconds>] [-- <extra cargo arguments>]
+#       builds goat2-host. --waited is what --gate-only already used of the one wait.
 #
 # Run from the repository root with the environment of the first step (RUSTFLAGS, GOAT2_BUILD_*, CARGO_PROFILE_*) and the
 # same profile arguments, so that the dependencies are not built twice. Cargo has no LTO setting per package. cargo rustc
@@ -36,11 +41,13 @@ JOB_LIMIT_MINUTES=120
 # as the measuring Mac) and 15 for the rest of the job (12 to 14 in three nightlies).
 FALLBACK_MINUTES=25
 
-channel=''
+channel='' gate_only='' waited=0
 extra=()
 while [ "$#" -gt 0 ]; do
   case $1 in
     --channel) [ "$#" -ge 2 ] || { echo "build-mac-host.sh: --channel needs a value" >&2; exit 2; }; channel=$2; shift 2 ;;
+    --gate-only) gate_only=1; shift ;;
+    --waited) [[ "${2:-}" =~ ^[0-9]{1,6}$ ]] || { echo "build-mac-host.sh: --waited needs whole seconds" >&2; exit 2; }; waited=$((10#$2)); shift 2 ;;
     --) shift; extra=("$@"); break ;;
     *) echo "build-mac-host.sh: unknown argument $1" >&2; exit 2 ;;
   esac
@@ -88,6 +95,10 @@ thin_or_fail() {
     echo "::error::goat2-host was not built with fat LTO: $1. Stable does not ship the thin build: run it again when this Mac is less busy." >&2
     exit 1
   fi
+  if [ -n "$gate_only" ]; then
+    echo "::warning::The first step starts although $1. The goat2-host step decides again about fat LTO."
+    exit 0
+  fi
   ran="$(job_minutes)"
   if [ "$ran" = unknown ]; then
     echo "::warning::The start of this job is unknown, so the time left for the thin build is not checked."
@@ -102,13 +113,14 @@ thin_or_fail() {
 }
 
 start_level="$(pressure_level)"
-echo "goat2-host with fat LTO: memory pressure level $start_level, $(free_percent)% free, swap $(swap_used_mb) MB"
+echo "${gate_only:+before the first step of }goat2-host with fat LTO: memory pressure level $start_level, $(free_percent)% free, swap $(swap_used_mb) MB"
 SECONDS=0
 while [ "$(pressure_level)" != 1 ]; do
-  [ "$SECONDS" -lt "$WAIT_SECONDS" ] || thin_or_fail "memory pressure did not become normal within $WAIT_SECONDS s (level $(pressure_level))"
+  [ $((waited + SECONDS)) -lt "$WAIT_SECONDS" ] || thin_or_fail "memory pressure did not become normal within $WAIT_SECONDS s (level $(pressure_level))"
   sleep "$POLL_SECONDS"
 done
 [ "$start_level" = 1 ] || echo "memory pressure is normal after $SECONDS s"
+[ -z "$gate_only" ] || exit 0
 
 # Its own process group (set -m), so that stopping it also ends the rustc below cargo and the compiler wrapper.
 set -m

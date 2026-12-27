@@ -14,6 +14,8 @@ const read = (path: string) => NodeFS.readFileSync(NodePath.join(ROOT, path), "u
 
 type Fakes = {
   readonly channel?: string;
+  /** Arguments after the channel. */
+  readonly args?: readonly string[];
   /** Shell that prints the pressure level. "$W/started" exists once the fat build runs. */
   readonly level?: string;
   readonly swap?: string;
@@ -42,7 +44,7 @@ function run(fakes: Fakes) {
     NodeFS.mkdirSync(NodePath.join(work, "target/release"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(work, "target/release/goat2-host"), "stale\n");
     NodeFS.writeFileSync(NodePath.join(work, "target/release/goat2-host.form"), "fat 6\n");
-    const result = NodeChild.spawnSync("bash", [SCRIPT, "--channel", fakes.channel ?? "nightly", "--", "--config", "profile.release.codegen-units=1"], {
+    const result = NodeChild.spawnSync("bash", [SCRIPT, "--channel", fakes.channel ?? "nightly", ...(fakes.args ?? []), "--", "--config", "profile.release.codegen-units=1"], {
       cwd: work, encoding: "utf8", timeout: 60_000,
       env: {
         PATH: bin + ":/usr/bin:/bin", HOME: work, W: work, RUSTFLAGS: "-Cunwind-example", GITHUB_STEP_SUMMARY: NodePath.join(work, "summary"),
@@ -176,6 +178,36 @@ NodeTest.test("the thin fallback starts only with enough of the job left, and sa
   NodeAssert.equal(run({ jobMinutes: 97 }).host, "fat", "the check is only for the fallback");
 });
 
+NodeTest.test("the gate before the first step only waits, and Nightly goes on when it does not help", { skip }, () => {
+  for (const channel of ["nightly", "stable"]) {
+    const normal = run({ channel, args: ["--gate-only"] });
+    NodeAssert.equal(normal.status, 0, normal.out);
+    NodeAssert.deepEqual(normal.calls, [], "it builds nothing");
+    NodeAssert.equal(normal.summary, null);
+  }
+  const eased = run({ args: ["--gate-only"], level: 'n=$(cat "$W/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$W/n"; [ "$n" -lt 4 ] && echo 4 || echo 1', env: { GOAT2_FAT_LTO_WAIT_SECONDS: "30" } });
+  NodeAssert.equal(eased.status, 0, eased.out);
+  NodeAssert.match(eased.out, /memory pressure is normal after/);
+  // Late in the job as well: only the thin build of the host needs the time that is left.
+  const nightly = run({ args: ["--gate-only"], level: "echo 2", jobMinutes: 119 });
+  NodeAssert.equal(nightly.status, 0, nightly.out);
+  NodeAssert.deepEqual(nightly.calls, []);
+  NodeAssert.match(nightly.out, /::warning::The first step starts although memory pressure did not become normal/);
+  const stable = run({ args: ["--gate-only"], level: "echo 2", channel: "stable" });
+  NodeAssert.equal(stable.status, 1, stable.out);
+  NodeAssert.match(stable.out, /::error::goat2-host was not built with fat LTO/);
+});
+
+NodeTest.test("both steps share one wait", { skip }, () => {
+  // With 1000 s allowed, only the seconds that were already used can end this wait before the test's own time limit.
+  const env = { GOAT2_FAT_LTO_WAIT_SECONDS: "1000" };
+  const used = run({ args: ["--waited", "1000"], level: "echo 2", env });
+  NodeAssert.equal(used.status, 0, used.out);
+  NodeAssert.deepEqual(used.calls, [THIN]);
+  NodeAssert.deepEqual(run({ args: ["--waited", "1000"], env }).calls, [FAT], "normal pressure starts at once, whatever was used");
+  for (const bad of ["", "-1", "1.5", "x"]) NodeAssert.equal(run({ args: ["--waited", bad] }).status, 2, bad);
+});
+
 NodeTest.test("the job limit is the one of the macOS release job", () => {
   const workflow = read(".github/workflows/goat2-release.yml");
   const job = workflow.slice(workflow.indexOf("\n  desktop_mac:\n"));
@@ -213,7 +245,7 @@ NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev 
       if (fat === "maybe") return ran.status;
       NodeAssert.ok(!NodeFS.existsSync(NodePath.join(work, "target/release/goat2-host.form")), "no record of an earlier build stays");
       NodeAssert.equal(ran.status, 0, ran.stderr);
-      return ran.stdout.trim().split("\n").filter((line) => !line.startsWith("==>"));
+      return ran.stdout.trim().split("\n").filter((line) => !line.startsWith("==>")).map((line) => line.replace(/--waited \d+ /, "--waited <s> "));
     };
     const profile = '--config profile.release.package.goat2-host.opt-level="s" --config profile.release.package.goat2-host.strip="symbols"';
     const first = "cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox " + profile;
@@ -227,8 +259,9 @@ NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev 
     NodeAssert.equal(calls("nightly", "arm64", "maybe"), 2);
     for (const channel of ["nightly", "stable"]) {
       NodeAssert.deepEqual(calls(channel), [
+        "host   --channel " + channel + " --gate-only",
         first + one + " --bin goat2 --bin goat2-acp-mcp-bridge --bin goat2-screen-cell --bin goat2-sandbox-exec",
-        "host v1 abc --channel " + channel + " -- " + profile + one,
+        "host v1 abc --channel " + channel + " --waited <s> -- " + profile + one,
       ]);
     }
   } finally {
