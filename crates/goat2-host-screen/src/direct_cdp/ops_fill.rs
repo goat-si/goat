@@ -278,8 +278,16 @@ async fn note_script(handle: &TabHandle, thread: &str) {
 /// Keeps fills away while an op that runs the agent's script or adds a route is under way.
 pub(crate) struct ScriptGuard {
     _gate: OwnedRwLockReadGuard<()>,
-    /// The thread of a script.
-    script: Option<String>,
+    thread: String,
+    under_way: UnderWay,
+}
+
+enum UnderWay {
+    Script,
+    /// `first_served`: this route put its tab among the served ones.
+    Route {
+        first_served: bool,
+    },
 }
 
 fn runs_script(op: &str) -> bool {
@@ -336,14 +344,15 @@ pub(crate) async fn admit(
         return Err(refusal);
     }
     if op == "route" {
-        if request["route"]["action"]["kind"] == "fulfill" {
-            handle.browser.fills.with(&thread, |fills| {
-                fills.served.insert(handle.tab_id.clone());
-            });
-        }
+        let first_served = request["route"]["action"]["kind"] == "fulfill"
+            && handle
+                .browser
+                .fills
+                .with(&thread, |fills| fills.served.insert(handle.tab_id.clone()));
         return Ok(Some(ScriptGuard {
             _gate: gate,
-            script: None,
+            thread,
+            under_way: UnderWay::Route { first_served },
         }));
     }
     let expression = request.get("expression").and_then(Value::as_str);
@@ -356,14 +365,24 @@ pub(crate) async fn admit(
     note_script(handle, &thread).await;
     Ok(Some(ScriptGuard {
         _gate: gate,
-        script: Some(thread),
+        thread,
+        under_way: UnderWay::Script,
     }))
 }
 
-/// Ends a script op: a script that moved the page ran in the new one too.
-pub(crate) async fn finish(handle: &TabHandle, guard: Option<ScriptGuard>) {
-    if let Some(thread) = guard.as_ref().and_then(|guard| guard.script.as_ref()) {
-        note_script(handle, thread).await;
+/// Ends an op [admit] gave a guard for.
+pub(crate) async fn finish(handle: &TabHandle, guard: Option<ScriptGuard>, outcome: &Value) {
+    let Some(guard) = guard else { return };
+    match guard.under_way {
+        // A script that moved the page ran in the new one too.
+        UnderWay::Script => note_script(handle, &guard.thread).await,
+        // A refused route was never added.
+        UnderWay::Route { first_served: true } if outcome["kind"] == "refused" => {
+            handle.browser.fills.with(&guard.thread, |fills| {
+                fills.served.remove(&handle.tab_id);
+            });
+        }
+        UnderWay::Route { .. } => {}
     }
 }
 

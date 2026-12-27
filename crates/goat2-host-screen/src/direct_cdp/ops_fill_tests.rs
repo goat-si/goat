@@ -524,6 +524,16 @@ async fn no_fill_goes_to_a_page_the_agents_routes_could_answer() {
     let fill = |tab: &Value| send(&port, login(tab, &origin(&address)));
     let unroute = |tab: &Value| send(&port, json!({"op": "unroute", "tabRef": tab}));
 
+    // A route that was refused leaves nothing behind.
+    let refused = open(&port, &address).await;
+    let content = json!({"kind": "fulfill", "status": 200, "body": "x"});
+    let host = "https://accounts.google.com/*";
+    let reason = route(&port, &refused, host, content).await;
+    assert_eq!(reason.as_deref(), Some("blocked_host"));
+    let (_, value) = ok_parts(fill(&refused).await);
+    assert_eq!(value.unwrap()["delivery"], "complete");
+    ok_parts(send(&port, json!({"op": "close", "tabRef": refused})).await);
+
     // A route waiting for a request that names the secret: only while it is there.
     let first = open(&port, &address).await;
     let abort = json!({"kind": "abort"});

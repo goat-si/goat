@@ -83,7 +83,7 @@ pub(crate) async fn dispatch(
         dispatch_core(handle, op, request, upload_roots),
     )
     .await;
-    super::ops_fill::finish(handle, script).await;
+    super::ops_fill::finish(handle, script, &outcome).await;
     outcome
 }
 
