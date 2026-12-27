@@ -5,7 +5,7 @@
 
 use super::{
     AntigravityMidTurnFailure, AntigravityRecoveryPlan, MAX_SCAN_BYTES, answer, bounded_slice,
-    error_text, history, is_credits_depleted, quotes_a_tool, truncate_chars,
+    history, is_credits_depleted, quotes_a_tool, truncate_chars,
 };
 use crate::flavor::PromptError;
 use crate::stderr::sanitize_error_text;
@@ -18,7 +18,7 @@ enum Class {
     ModelUnavailable,
 }
 
-/// Reasons and error codes, matched whole against the error's own code fields ([codes_of]).
+/// Reasons and error codes, matched whole against the error's own code fields ([Own]).
 const CODES: &[(Class, &str)] = &[
     (Class::Tls, "certificate_verify_failed"),
     (Class::Tls, "cert_has_expired"),
@@ -109,43 +109,56 @@ fn class_of_words(own: &str) -> Option<Class> {
         .map(|(class, _)| *class)
 }
 
-/// The error's own code fields. Other strings of its data can repeat a request or a tool's output.
-fn codes_of(error: &PromptError) -> Vec<&str> {
-    let Some(data) = error.data.as_ref() else {
-        return Vec::new();
-    };
-    let own = [
-        Some(data),
-        data.get("error"),
-        data.get("cause"),
-        data.pointer("/error/cause"),
-    ];
-    own.into_iter()
-        .flatten()
-        .flat_map(|object| {
-            let details = object.get("details").and_then(Value::as_array);
-            std::iter::once(object).chain(details.into_iter().flatten())
-        })
-        .flat_map(|object| [object.get("reason"), object.get("code")])
-        .filter_map(|code| code?.as_str())
-        .collect()
+/// What the error says itself: its words with the violated quotas Google lists, and its code fields. Other
+/// strings of its data can repeat a request or a tool's output, and count for nothing here.
+struct Own<'a> {
+    words: String,
+    codes: Vec<&'a str>,
+}
+
+impl<'a> Own<'a> {
+    fn of(error: &'a PromptError) -> Self {
+        let mut words: Vec<&str> = history::error_texts(error)
+            .map(|text| bounded_slice(text, MAX_SCAN_BYTES))
+            .collect();
+        let mut codes = Vec::new();
+        let data = error.data.as_ref();
+        for path in ["", "/error", "/cause", "/error/cause"] {
+            let Some(object) = data.and_then(|data| data.pointer(path)) else {
+                continue;
+            };
+            let items = |object: &'a Value, name: &str| {
+                let list = object.get(name).and_then(Value::as_array);
+                list.into_iter().flatten()
+            };
+            for object in std::iter::once(object).chain(items(object, "details")) {
+                let named = [object.get("reason"), object.get("code")];
+                codes.extend(named.into_iter().filter_map(|code| code?.as_str()));
+                words.extend(
+                    items(object, "violations")
+                        .filter_map(|violation| violation.get("description")?.as_str())
+                        .map(|text| bounded_slice(text, MAX_SCAN_BYTES)),
+                );
+            }
+        }
+        Self {
+            words: words.join("\n").to_ascii_lowercase(),
+            codes,
+        }
+    }
 }
 
 fn class_of(error: &PromptError) -> Option<Class> {
-    if states_account_quota(&error_text(error, &[]).to_ascii_lowercase()) {
+    let own = Own::of(error);
+    let codes = own.codes.join("\n").to_ascii_lowercase();
+    if states_account_quota(&own.words) || states_account_quota(&codes) {
         return None;
     }
-    let codes = codes_of(error);
     CODES
         .iter()
-        .find(|(_, code)| codes.iter().any(|own| own.eq_ignore_ascii_case(code)))
+        .find(|(_, code)| own.codes.iter().any(|own| own.eq_ignore_ascii_case(code)))
         .map(|(class, _)| *class)
-        .or_else(|| {
-            let own: Vec<&str> = history::error_texts(error)
-                .map(|text| bounded_slice(text, MAX_SCAN_BYTES))
-                .collect();
-            class_of_words(&own.join("\n").to_ascii_lowercase())
-        })
+        .or_else(|| class_of_words(&own.words))
 }
 
 fn user_message(class: Class, detail: &str) -> String {
@@ -345,6 +358,44 @@ mod tests {
             };
             assert!(!spares_the_account(&error), "{limit}");
         }
+    }
+
+    /// What the error repeats of a request decides nothing, in either direction. Google's own list of
+    /// violated quotas does.
+    #[test]
+    fn only_the_errors_own_fields_name_the_accounts_quota() {
+        let capacity = |extra: Value| {
+            let mut data = json!({"error": {"details": [{"reason": "MODEL_CAPACITY_EXHAUSTED"}]}});
+            data["request"] = extra;
+            plan("RESOURCE_EXHAUSTED", Some(data)).map(|plan| plan.failure)
+        };
+        for text in [
+            "why did I hit my usage limit?",
+            "rate limit",
+            "quota exceeded",
+        ] {
+            assert!(
+                matches!(
+                    capacity(json!({"text": text, "reason": "QUOTA_EXHAUSTED"})),
+                    Some(AntigravityMidTurnFailure::ModelCapacityExhausted { .. })
+                ),
+                "{text}"
+            );
+        }
+        let violated = json!({"error": {"details": [
+            {"violations": [{"description": "Quota exceeded for requests per day"}]}
+        ]}});
+        let plan = plan(
+            "RESOURCE_EXHAUSTED: the model is overloaded",
+            Some(violated),
+        );
+        assert!(
+            matches!(
+                plan.as_ref().map(|plan| &plan.failure),
+                Some(AntigravityMidTurnFailure::QuotaExhausted { .. })
+            ),
+            "{plan:?}"
+        );
     }
 
     #[test]
