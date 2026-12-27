@@ -2,12 +2,7 @@
 //! clients lanes on a scratch home, a fake goat2 registration (lane P2-E's port) with a loopback program that records
 //! each identity line and echoes the stream, a fake account (lane P2-G's port) bound to a test login key, a Rust phone
 //! that runs the phone's Noise initiator (`goat2-pen-proto`'s `InitiatorHandshake`, the code
-//! `goat2-mobile-transport` re-exports since X-1) and Pen stream records over an in-memory link, and the Go reference
-//! phone: P1-A's Go initiator built with a `go build -overlay` file that adds a mode running
-//! `pen/internal/phoneoracle`'s account phone exchange with a known Noise key (no file under `pen/` changes).
-//!
-//! Every home is a fresh temporary folder; every Go child runs with the host's variables scrubbed, proves it started
-//! (its ready line) before any deadline, and is killed and reaped on drop.
+//! `goat2-mobile-transport` re-exports since X-1) and Pen stream records over an in-memory link.
 #![allow(dead_code)]
 #![cfg(unix)]
 
@@ -15,15 +10,12 @@
 pub mod p2d;
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use goat2_pen_net::conn::{BoxConn, Conn, Inbox, Link, LinkError, pipe};
+use goat2_pen_net::conn::{BoxConn, LinkError, pipe};
 use goat2_pen_node::clients::{
     AccountLock, AccountPort, Bound, Clients, ClientsConfig, ClientsLane, CommitFn, Delivered,
     DeniedPhone, Goat2Reg, Holder, Registrations, SignIn,
@@ -739,203 +731,6 @@ impl RustPhone {
                 Err(e) => return e.code(),
             }
         }
-    }
-}
-
-// ---- the Go reference phone ----
-
-const OVERLAY: &str = include_str!("p2h_phone_record_overlay.txt");
-
-/// The Go initiator with the P2-H overlay, built once per test binary.
-pub fn go_phone_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        let src = tmp.join("p2h_zz_phone.go");
-        std::fs::write(&src, OVERLAY).unwrap();
-        let target = p2d::pen_dir()
-            .canonicalize()
-            .unwrap()
-            .join("conformance-vectors/host/cmd/initiator/zz_p2h_phone.go");
-        let overlay = tmp.join("p2h_overlay.json");
-        std::fs::write(
-            &overlay,
-            serde_json::json!({"Replace": {target.to_str().unwrap(): src.to_str().unwrap()}})
-                .to_string(),
-        )
-        .unwrap();
-        let out = tmp.join("p2h-go-phone");
-        let mut build = Command::new("go");
-        build.current_dir(p2d::pen_dir()).args([
-            "build",
-            &format!("-overlay={}", overlay.display()),
-            "-o",
-            out.to_str().unwrap(),
-            "./conformance-vectors/host/cmd/initiator",
-        ]);
-        goat2_engine_api::process::scrub_host_runtime_env(&mut build);
-        assert!(
-            build.status().expect("invoke go build").success(),
-            "go build of the Go phone failed"
-        );
-        out
-    })
-    .clone()
-}
-
-const CLOSE_MARK: u32 = 0xFFFF_FFFF;
-
-/// A link to the Go phone over its framed stdio.
-pub struct GoLink {
-    inbox: Inbox,
-    stdin: Mutex<ChildStdin>,
-    closed: AtomicBool,
-}
-
-impl GoLink {
-    fn write(&self, head: u32, body: &[u8]) {
-        let mut w = self.stdin.lock().unwrap();
-        let _ = w
-            .write_all(&head.to_be_bytes())
-            .and_then(|()| w.write_all(body))
-            .and_then(|()| w.flush());
-    }
-}
-
-impl Link for GoLink {
-    fn send<'a>(&'a self, p: &'a [u8]) -> BoxFuture<'a, Result<(), LinkError>> {
-        Box::pin(async move {
-            if self.closed.load(Ordering::SeqCst) {
-                return Err(LinkError::LocalClosed);
-            }
-            self.write(u32::try_from(p.len()).unwrap(), p);
-            Ok(())
-        })
-    }
-    fn recv(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
-        Box::pin(self.inbox.recv())
-    }
-    fn close(&self, code: u16) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            if !self.closed.swap(true, Ordering::SeqCst) {
-                self.write(CLOSE_MARK, &code.to_be_bytes());
-                self.inbox.fail(LinkError::LocalClosed);
-            }
-        })
-    }
-}
-
-impl Conn for GoLink {
-    fn set_queue_limit(&self, n: usize) {
-        self.inbox.set_limit(n);
-    }
-}
-
-/// One Go phone child.
-pub struct GoPhone {
-    _child: p2d::Reaped,
-    pub noise_pub: [u8; 32],
-    pub conn: BoxConn,
-    stderr: std::sync::mpsc::Receiver<String>,
-}
-
-impl GoPhone {
-    /// Spawns the Go phone in `mode` ("client" or "admit") with Noise key `noise_priv`, for `case` (P1-A's JSON).
-    pub fn spawn(
-        mode: &str,
-        noise_priv: &[u8; 32],
-        case: &serde_json::Value,
-        env: &[(&str, &str)],
-    ) -> Self {
-        let mut cmd = p2d::peer_command(&go_phone_bin(), &std::env::temp_dir());
-        let hex: String = noise_priv.iter().map(|b| format!("{b:02x}")).collect();
-        cmd.env("P2H_PHONE", mode)
-            .env("P2H_NOISE_PRIV", hex)
-            .env("P2H_CASE", case.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        let mut child = p2d::Reaped(cmd.spawn().expect("spawn the Go phone"));
-        let stdin = child.0.stdin.take().unwrap();
-        let mut stdout = child.0.stdout.take().unwrap();
-        let stderr = child.0.stderr.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let ready = rx
-            .recv_timeout(Duration::from_secs(120))
-            .expect("Go phone ready line");
-        let noise_pub = goat2_pen_proto::identity::decode_key_32(
-            ready.strip_prefix("initiator-ready ").expect("ready line"),
-        )
-        .unwrap();
-        let conn = Arc::new(GoLink {
-            inbox: Inbox::new(),
-            stdin: Mutex::new(stdin),
-            closed: AtomicBool::new(false),
-        });
-        let reader = Arc::clone(&conn);
-        std::thread::spawn(move || {
-            loop {
-                let mut head = [0u8; 4];
-                if stdout.read_exact(&mut head).is_err() {
-                    reader.inbox.fail(LinkError::closed(1006));
-                    return;
-                }
-                let n = u32::from_be_bytes(head);
-                if n == CLOSE_MARK {
-                    let mut code = [0u8; 2];
-                    let code = stdout
-                        .read_exact(&mut code)
-                        .map_or(1006, |()| u16::from_be_bytes(code));
-                    reader.inbox.fail(LinkError::closed(code));
-                    return;
-                }
-                let mut body = vec![0u8; n as usize];
-                if stdout.read_exact(&mut body).is_err() {
-                    reader.inbox.fail(LinkError::closed(1006));
-                    return;
-                }
-                reader.inbox.push(body);
-            }
-        });
-        GoPhone {
-            _child: child,
-            noise_pub,
-            conn,
-            stderr: rx,
-        }
-    }
-
-    /// The phone's result JSON.
-    pub async fn result(self) -> serde_json::Value {
-        let GoPhone { _child, stderr, .. } = self;
-        tokio::task::spawn_blocking(move || {
-            loop {
-                let line = stderr.recv_timeout(WAIT).expect("Go phone result line");
-                if let Some(json) = line.strip_prefix("initiator-result ") {
-                    if let Some(path) = std::env::var_os("PEN_GO_RECORD") {
-                        let mut file = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(path)
-                            .unwrap();
-                        writeln!(file, "{json}").unwrap();
-                    }
-                    return serde_json::from_str(json).unwrap();
-                }
-            }
-        })
-        .await
-        .unwrap()
     }
 }
 

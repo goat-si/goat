@@ -1,8 +1,4 @@
-//! Go versus Rust for host keys: one founded home copied to two folders, a Go daemon on one and a Rust node with the
-//! dashboard lane on the other, both reading the same sshd key folder (one key readable, one not) and publishing the
-//! ssh login `ubuntu`. Each signs a `hostkeys` record; `ls` then shows the same keys, login and `hostKeysError`, the
-//! `known_hosts` files are byte-equal, and the ssh config each found in place is rewritten to the same text (homes
-//! masked). Every folder is scratch; nothing touches the user's `~/.ssh` or `/etc/ssh`.
+//! Host key publication, known_hosts and ssh config answers recorded from Go `pen/` at `2b747c0bf5`.
 #![cfg(unix)]
 
 mod common;
@@ -15,11 +11,8 @@ use std::path::Path;
 use common::*;
 use goat2_pen_node::dashboard::{DashboardLane, DashboardOptions, SshEnv};
 use goat2_pen_proto::identity::PenIdentity;
-use goat2_pen_proto::mesh::record;
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
-use goat2_pen_store::config::Config;
-use goat2_pen_store::mesh_file::MeshFile;
 use p2i_support::*;
 use serde_json::Value;
 
@@ -36,8 +29,14 @@ fn has_keys(v: &Value) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_keys_and_known_hosts_match_go() {
     // SAFETY: getuid has no preconditions.
-    let read_both = std::env::var_os("PEN_GO_RECORD_READABLE").is_some();
-    let root_user = unsafe { libc::getuid() } == 0 || read_both;
+    let root_user = unsafe { libc::getuid() } == 0;
+    check_host_keys(0o000, root_user).await;
+    if !root_user {
+        check_host_keys(0o644, true).await;
+    }
+}
+
+async fn check_host_keys(rsa_permissions: u32, both_readable: bool) {
     let keys = tempfile::Builder::new()
         .prefix("p2i-keys-")
         .tempdir_in("/tmp")
@@ -54,56 +53,25 @@ async fn host_keys_and_known_hosts_match_go() {
     .unwrap();
     std::fs::set_permissions(
         keys.path().join("ssh_host_rsa_key.pub"),
-        std::fs::Permissions::from_mode(if read_both { 0o644 } else { 0o000 }),
+        std::fs::Permissions::from_mode(rsa_permissions),
     )
     .unwrap();
     let glob = format!("{}/ssh_host_*_key.pub", keys.path().display());
 
-    let g = tempfile::Builder::new()
-        .prefix("p2i-hg-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let recordings: Value =
+        serde_json::from_str(include_str!("go_recorded/p2i_hostkeys.json")).unwrap();
+    let recording = if both_readable {
+        &recordings["readable"]
+    } else {
+        &recordings["unreadable"]
+    };
     let r = tempfile::Builder::new()
         .prefix("p2i-hr-")
         .tempdir_in("/tmp")
         .unwrap();
-    let home =
-        Home::open_dir_with(ChannelTag::Release, &g.path().join("pen"), Some(g.path())).unwrap();
-    let suite = if root_user {
-        "p2i_hostkeys_root"
-    } else {
-        "p2i_hostkeys"
-    };
-    if let Some(seed) = previous_recording(suite) {
-        restore_home(&g.path().join("pen"), &seed["home"]);
-    } else {
-        let (id, _) = home.ensure_identity().unwrap();
-        let mut c = Config {
-            name: "hk".into(),
-            ..Config::default()
-        };
-        c.set_relays(&["https://relay.example".to_owned()]);
-        home.save_config(&c).unwrap();
-        MeshFile::found(&home, record::EPOCH_SHARED, &id, "hk", 1_700_000_000_000).unwrap();
-    }
-    let before = capture_home(&g.path().join("pen"));
-    std::fs::create_dir_all(r.path().join("pen")).unwrap();
-    for f in ["channel", "identity.json", "config.json", "mesh.json"] {
-        std::fs::copy(g.path().join("pen").join(f), r.path().join("pen").join(f)).unwrap();
-    }
-    for root in [g.path(), r.path()] {
-        std::fs::create_dir_all(root.join("ssh/goat2-pen")).unwrap();
-        std::fs::write(root.join("ssh/goat2-pen/config"), "# old\n").unwrap();
-    }
-
-    let _go = GoDaemon::start(
-        g.path(),
-        &[],
-        &[
-            ("GOAT2_PEN_HOSTKEYS", glob.clone()),
-            ("GOAT2_PEN_SSH_USER", "ubuntu".into()),
-        ],
-    );
+    restore_home(&r.path().join("pen"), &recording["home"]);
+    std::fs::create_dir_all(r.path().join("ssh/goat2-pen")).unwrap();
+    std::fs::write(r.path().join("ssh/goat2-pen/config"), "# old\n").unwrap();
     let rhome =
         Home::open_dir_with(ChannelTag::Release, &r.path().join("pen"), Some(r.path())).unwrap();
     let rid: PenIdentity = rhome.load_identity().unwrap().unwrap();
@@ -122,26 +90,24 @@ async fn host_keys_and_known_hosts_match_go() {
         dir: ssh.to_str().unwrap().to_owned(),
         known_hosts: ssh.join("known_hosts").to_str().unwrap().to_owned(),
         home_env: s.dir.path().join("pen").to_str().unwrap().to_owned(),
-        exe: go_pen().to_str().unwrap().to_owned(),
+        exe: "/test-bin/goat2-pen".to_owned(),
     });
     let lane = DashboardLane::new(opts);
     let rust = start(&s, s.options(), &[&lane]).await;
     assert_eq!(lane.ssh_user().as_deref(), Some("ubuntu"));
 
-    let gsock = g.path().join("pen/control.sock");
-    until(|| has_keys(&ls(&ask_go(&gsock, b"{\"op\":\"ls\"}\n")))).await;
     until(|| has_keys(&ls(&goat2_pen_node::control::status::ls_line(&rust.core)))).await;
-    let (gl, rl) = (
-        ls(&ask_go(&gsock, b"{\"op\":\"ls\"}\n")),
-        ls(&goat2_pen_node::control::status::ls_line(&rust.core)),
-    );
+    let rl = ls(&goat2_pen_node::control::status::ls_line(&rust.core));
     for k in ["hostKeys", "user", "name", "nodeId"] {
-        assert_eq!(rl["members"][0][k], gl["members"][0][k], "{k}");
+        assert_eq!(rl["members"][0][k], recording[k], "{k}");
     }
     assert_eq!(rl["members"][0]["user"], "ubuntu");
-    assert_eq!(rl["hostKeysError"], gl["hostKeysError"]);
-    if !root_user {
-        let e = gl["hostKeysError"].as_str().unwrap();
+    let error = rl["hostKeysError"]
+        .as_str()
+        .map(|s| s.replace(keys.path().to_str().unwrap(), "KEYS"));
+    assert_eq!(serde_json::json!(error), recording["hostKeysError"]);
+    if !both_readable {
+        let e = error.as_deref().unwrap();
         assert!(
             e.starts_with("cannot read ") && e.contains("(permission denied)"),
             "{e}"
@@ -150,43 +116,30 @@ async fn host_keys_and_known_hosts_match_go() {
 
     let kh =
         |root: &Path| std::fs::read_to_string(root.join("ssh/known_hosts")).unwrap_or_default();
-    until(|| !kh(g.path()).is_empty() && !kh(s.dir.path()).is_empty()).await;
-    assert_eq!(kh(s.dir.path()), kh(g.path()));
+    until(|| !kh(s.dir.path()).is_empty()).await;
+    let actual = kh(s.dir.path());
+    assert_eq!(actual, recording["knownHosts"]);
     let node = rust.core.keys().node_id.clone();
     let ed = format!("goat2-pen-hk,goat2-pen-{node} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk\n");
-    if root_user {
-        // root reads the 000 key too
-        assert!(kh(g.path()).contains(&ed), "{}", kh(g.path()));
+    if both_readable {
+        assert!(actual.contains(&ed), "{actual}");
     } else {
-        assert_eq!(kh(g.path()), ed);
+        assert_eq!(actual, ed);
     }
-
-    let cfg = |root: &Path| {
-        std::fs::read_to_string(root.join("ssh/goat2-pen/config"))
+    let cfg = || {
+        std::fs::read_to_string(s.dir.path().join("ssh/goat2-pen/config"))
             .unwrap_or_default()
-            .replace(root.to_str().unwrap(), "ROOT")
+            .replace(s.dir.path().to_str().unwrap(), "ROOT")
+            .replace("/test-bin/goat2-pen", "EXE")
     };
-    until(|| cfg(g.path()).contains("User ubuntu") && cfg(s.dir.path()).contains("User ubuntu"))
-        .await;
-    assert_eq!(cfg(s.dir.path()), cfg(g.path()));
+    until(|| cfg().contains("User ubuntu")).await;
+    assert_eq!(cfg(), recording["config"]);
     let mode = std::fs::metadata(ssh.join("known_hosts"))
         .unwrap()
         .permissions()
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
-    let expected = |key| gl["members"][0][key].clone();
-    let mask = |s: String| {
-        s.replace(go_pen().to_str().unwrap(), "EXE")
-            .replace(keys.path().to_str().unwrap(), "KEYS")
-    };
-    save_recording(
-        suite,
-        &serde_json::json!({"home": before,
-        "hostKeys": expected("hostKeys"), "user": expected("user"), "name": expected("name"),
-        "nodeId": expected("nodeId"), "hostKeysError": gl["hostKeysError"].as_str().map(|s| mask(s.to_owned())),
-        "knownHosts": kh(g.path()), "config": mask(cfg(g.path()))}),
-    );
     rust.core.stop(goat2_pen_node::StopReason::Signal);
 }
 

@@ -37,20 +37,20 @@
       "{\"error\":\"bad request\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m1\",\"expiresAt\":1798333770947,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
-      "{\"token\":\"token\",\"relay\":\"https://relay.example\",\"expiresAt\":1798333770947,\"command\":\"command\",\"windowsCommand\":\"windowsCommand\",\"id\":\"m1\",\"mintId\":\"m1\"}\n"
+      "{\"op\":\"invite\",\"mintId\":\"m1\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"token\":\"token\",\"relay\":\"https://relay.example\",\"expiresAt\":1798331302509,\"command\":\"command\",\"windowsCommand\":\"windowsCommand\",\"id\":\"m1\",\"mintId\":\"m1\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m1\",\"expiresAt\":1798333770947,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"m1\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"this mintId already made an invite\"}\n"
     ],
     [
       "{\"op\":\"invite.status\",\"mintId\":\"m1\"}\n",
-      "{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"live\",\"expiresAt\":1798333770947}\n"
+      "{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"live\",\"expiresAt\":1798331302509}\n"
     ],
     [
       "{\"op\":\"invite.status\",\"inviteId\":\"ID\"}\n",
-      "{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"live\",\"expiresAt\":1798333770947}\n"
+      "{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"live\",\"expiresAt\":1798331302509}\n"
     ],
     [
       "{\"op\":\"invite.ack\",\"mintId\":\"m1\"}\n",
@@ -101,7 +101,7 @@
       "{\"t\":\"invite-status\",\"mintId\":\"m2\",\"state\":\"cancelled\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m2\",\"expiresAt\":1798333770947,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"m2\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"this mintId was cancelled before its invite was made\"}\n"
     ],
     [
@@ -109,15 +109,15 @@
       "{\"t\":\"invite-ack\",\"mintId\":\"m2\",\"state\":\"acked\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m2\",\"expiresAt\":1798333770947,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
-      "{\"token\":\"token\",\"relay\":\"https://relay.example\",\"expiresAt\":1798333770947,\"command\":\"command\",\"windowsCommand\":\"windowsCommand\",\"id\":\"m2\",\"mintId\":\"m2\"}\n"
+      "{\"op\":\"invite\",\"mintId\":\"m2\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"token\":\"token\",\"relay\":\"https://relay.example\",\"expiresAt\":1798331302509,\"command\":\"command\",\"windowsCommand\":\"windowsCommand\",\"id\":\"m2\",\"mintId\":\"m2\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m3\",\"expiresAt\":1798330170947,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"m3\",\"expiresAt\":1798331242509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"the invite would expire before it is made\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m4\",\"expiresAt\":1798420170947,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"m4\",\"expiresAt\":1798421242509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"expiresAt is more than 24 hours ahead\"}\n"
     ],
     [
@@ -125,19 +125,19 @@
       "{\"error\":\"mintId and expiresAt go together\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m6\",\"expiresAt\":1798333770947,\"ttlMs\":60000,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"m6\",\"expiresAt\":1798331302509,\"ttlMs\":60000,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"expiresAt replaces ttlMs; send one of them\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m7\",\"expiresAt\":1798333770947}\n",
+      "{\"op\":\"invite\",\"mintId\":\"m7\",\"expiresAt\":1798331302509}\n",
       "{\"error\":\"bad request\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m8\",\"expiresAt\":1798333770947,\"ttlMs\":0,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"m8\",\"expiresAt\":1798331302509,\"ttlMs\":0,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"expiresAt replaces ttlMs; send one of them\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"m9\",\"expiresAt\":1798333770947,\"ttlMs\":null,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"m9\",\"expiresAt\":1798331302509,\"ttlMs\":null,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"bad request\"}\n"
     ],
     [
@@ -157,11 +157,11 @@
       "{\"error\":\"mintId and expiresAt go together\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"\",\"expiresAt\":1798333770947,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"bad request\"}\n"
     ],
     [
-      "{\"op\":\"invite\",\"mintId\":\"bad mint\",\"expiresAt\":1798333770947,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
+      "{\"op\":\"invite\",\"mintId\":\"bad mint\",\"expiresAt\":1798331302509,\"subject\":{\"signPub\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"noisePub\":\"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\"name\":\"j\"}}\n",
       "{\"error\":\"bad request\"}\n"
     ],
     [
@@ -257,11 +257,11 @@
       "{\"t\":\"expired\"}\n"
     ]
   ],
-  "at": 1798330170947,
+  "at": 1798331242509,
   "home": {
     "channel": "release\n",
     "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"node-a\"\n}\n",
-    "identity.json": "{\n  \"signSeed\": \"1NHGKt3c12BRkHvjYhrTJc14DgGbv5BqHgIp9A9kmOw\",\n  \"noisePriv\": \"qdSU8pXCpzeJi2GMWrbShTq_k6fQ5IUN1GC4Zy5mCXg\"\n}\n",
-    "mesh.json": "{\n  \"meshId\": \"ipodnqxvvqhxexyyfvtsyhbdne\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiWWQ4WC1NU25HNmRnVEszYTFyU1VScm5MZXBYZ05kTzlaOU04ZVdqbVc3VSIsIm4iOjEsInByZXYiOltdLCJhdCI6MTc5ODMzMDE3MDgzMywiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSm5kMHh5V1dkblVFa3laVEJIUW5kVVJEZDFZblYzSWl3aWJtOWtaVWxrSWpvaWRqTnRjbUpvWlhWeGVXYzFhV0UzY3pZMWVYQnZkSGxtYVdVaUxDSnphV2R1VUhWaUlqb2lXV1E0V0MxTlUyNUhObVJuVkVzellURnlVMVZTY201TVpYQllaMDVrVHpsYU9VMDRaVmRxYlZjM1ZTSXNJbTV2YVhObFVIVmlJam9pT0dNNWJ6ZHdPRGR5VWtsRVNqWndlV1p4YVVoVE1sWXpXRmN6TFc0M01FcHFZMHB1ZDJsRmJHOVdZeUlzSW01aGJXVWlPaUp1YjJSbExXRWlmUSIsInNpZyI6ImJpWG1NUWRuakdIZGNPbDZZem9XSW5GdzZBM0kxazJsV19NcWdfdkxPMGpHUjJSWk1pTllfZE1NSVQ0SW93ODJ1ODZfT3NJTng0NmNGWUtTV3hYSUNBIn19\",\n      \"sig\": \"4bnkwt3MHw91CSiP95MyFFTnMAHGpNChhZDane_VNxq_7P0B-TmD0VriLoaEnWSWBnaIHOGuGFVLduS1SICKCQ\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 1,\n  \"selfLast\": \"Q9w2wvWsD3JfGC1nLBwjaaoh46W2atF5-foENuLYpuI\",\n  \"shares\": true\n}\n"
+    "identity.json": "{\n  \"signSeed\": \"un80RYNHb5vChYzkmNrjiX_ii4jtKZtpO2M2x1_Ctsw\",\n  \"noisePriv\": \"VlxGHzfXrOvIeLoXyOHbg4FOa4M_6eHG2xi1CzjxlD8\"\n}\n",
+    "mesh.json": "{\n  \"meshId\": \"gsgeecryzqbosdvgn6xfnmwjsa\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiWUhZLVJLeWpEdmlTYXBQZ1JCUUREYUxMZHJ4TlF4Rl9HUjVXS0taNEZ1TSIsIm4iOjEsInByZXYiOltdLCJhdCI6MTc5ODMzMTI0MjM5NSwiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSktZVWR3VURaYVEyOTJhMDV5VURRMVNsbFNZMFpuSWl3aWJtOWtaVWxrSWpvaWEzSjBkSHBzYVRSa2FHTnJaRzVuYW5rM05IUm9kVGQwYTNraUxDSnphV2R1VUhWaUlqb2lXVWhaTFZKTGVXcEVkbWxUWVhCUVoxSkNVVVJFWVV4TVpISjRUbEY0Umw5SFVqVlhTMHRhTkVaMVRTSXNJbTV2YVhObFVIVmlJam9pVEdnelJGQkNSeTAzUkVkSFkxQkxSVzFtY1daUWJYbzVSVlpYUTFoelYwWlFNR3hsUjI1Uk1WOVVZeUlzSW01aGJXVWlPaUp1YjJSbExXRWlmUSIsInNpZyI6InNLTlFCVWl0RjdIREluSGpIbkRIYjJRMFNrcjkybDlwcGZRVl9KY01IRmpvRUFTUzdZUFBacHlfTmFuaVFKUjFPdDVaV3lsc3IzZGc2SktNeF92SUJRIn19\",\n      \"sig\": \"of4j4g2vjceXIz5qdD7a8D6qLO9qSgfBpdpklWiWv25_GwGQIzz8GOk2DcY2KcI-Qb601YjiiCZFqtEdAThuDQ\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 1,\n  \"selfLast\": \"NIxCCjjMAukOpm-uVrLJkNpo63Mm9d5QO6lisAAjLcI\",\n  \"shares\": true\n}\n"
   }
 }

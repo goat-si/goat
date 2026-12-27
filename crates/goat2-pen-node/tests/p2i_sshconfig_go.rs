@@ -1,8 +1,5 @@
-//! Go versus Rust for `ssh-config`: the Go oracle's `goat2-pen ssh-config [--write|--install|--uninstall]` and the Rust
-//! verb (`goat2_pen_node::dashboard::verbs::ssh_config`, which `goat2-pen-cli` calls after its flags) run on the same
-//! scratch home and ssh folder, one after the other from the same starting files; exit code, stdout, stderr and every
-//! file left under the ssh folder (contents, symlinks and modes) must be equal. The Rust verb is given the Go binary as
-//! its own path, so the `ProxyCommand` lines compare byte for byte. Nothing touches the user's `~/.ssh`.
+//! SSH config command and filesystem answers recorded from Go `pen/` at `2b747c0bf5`.
+//! The Rust verb runs from the same seeded homes and compares exit codes, output, files, symlinks and modes.
 #![cfg(unix)]
 
 #[path = "p2i_support.rs"]
@@ -11,23 +8,20 @@ mod p2i_support;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use goat2_pen_node::dashboard::sshconfig::{self, SshEnv, SshHost};
 use goat2_pen_node::dashboard::verbs::{self, Io, SshConfigFlags};
-use goat2_pen_proto::mesh::record::{self, RecordFields, TYPE_HOST_KEYS};
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
-use goat2_pen_store::mesh_file::MeshFile;
-use p2i_support::{capture_home, go_pen, previous_recording, restore_home, save_recording};
-use serde_json::json;
+use p2i_support::restore_home;
+use serde_json::Value;
 
-const SUITE: &str = "p2i_sshconfig";
+const EXE: &str = "/test-bin/goat2-pen";
 
 fn normalized(outcome: Outcome, root: &Path) -> Outcome {
     let mask = |s: String| {
         s.replace(root.to_str().unwrap(), "ROOT")
-            .replace(go_pen().to_str().unwrap(), "EXE")
+            .replace(EXE, "EXE")
     };
     (
         outcome.0,
@@ -105,35 +99,6 @@ fn write(p: &Path, s: &str) {
     std::fs::write(p, s).unwrap();
 }
 
-fn go(root: &Path, s: &Scenario, home: &Path) -> Outcome {
-    let mut cmd = Command::new(go_pen());
-    cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", root)
-        .env("GOAT2_PEN_SSH_DIR", root.join("ssh"))
-        .arg("ssh-config");
-    if s.home_env {
-        cmd.env("GOAT2_PEN_HOME", home);
-    }
-    for (on, f) in [
-        (s.flags.write, "--write"),
-        (s.flags.install, "--install"),
-        (s.flags.uninstall, "--uninstall"),
-    ] {
-        if on {
-            cmd.arg(f);
-        }
-    }
-    let o = cmd.output().unwrap();
-    let files = snapshot(root, &["ssh", "dotfiles"]);
-    (
-        o.status.code().unwrap_or(-1),
-        String::from_utf8(o.stdout).unwrap(),
-        String::from_utf8(o.stderr).unwrap(),
-        files,
-    )
-}
-
 fn rust(root: &Path, s: &Scenario, home: &Path) -> Outcome {
     let ssh = root.join("ssh").to_str().unwrap().to_owned();
     let env = SshEnv {
@@ -152,7 +117,7 @@ fn rust(root: &Path, s: &Scenario, home: &Path) -> Outcome {
     let open = move || {
         Home::open_dir_with(ChannelTag::Release, &home, Some(root)).map_err(|e| e.to_string())
     };
-    let exe = go_pen().to_str().unwrap().to_owned();
+    let exe = EXE.to_owned();
     let code = verbs::ssh_config(
         s.flags,
         &env,
@@ -172,29 +137,6 @@ fn rust(root: &Path, s: &Scenario, home: &Path) -> Outcome {
     )
 }
 
-/// A home with a founded mesh whose member published a host key and an ssh login.
-fn founded(dir: &Path, root: &Path) {
-    let home = Home::open_dir_with(ChannelTag::Release, dir, Some(root)).unwrap();
-    let (id, _) = home.ensure_identity().unwrap();
-    let mut mf = MeshFile::found(
-        &home,
-        record::EPOCH_SHARED,
-        &id,
-        "studio",
-        1_700_000_000_000,
-    )
-    .unwrap();
-    let fields = RecordFields {
-        keys: Some(vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey".into()]),
-        user: "ubuntu".into(),
-        ..RecordFields::default()
-    };
-    mf.set
-        .append(&id, TYPE_HOST_KEYS, 1_700_000_000_001, &fields)
-        .unwrap();
-    mf.save(&home).unwrap();
-}
-
 #[test]
 fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
     let tmp = tempfile::Builder::new()
@@ -204,16 +146,16 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let meshed = root.join("pen");
     let default_home = root.join(".goat2/pen");
-    if let Some(seed) = previous_recording(SUITE) {
-        restore_home(&meshed, &seed["home"]);
-        restore_home(&default_home, &seed["defaultHome"]);
-    } else {
-        founded(&meshed, &root);
-        founded(&default_home, &root);
-    }
-    let mut recording =
-        json!({"home": capture_home(&meshed), "defaultHome": capture_home(&default_home)});
-    let mut answers = Vec::new();
+    let recorded: Value =
+        serde_json::from_str(include_str!("go_recorded/p2i_sshconfig.json")).unwrap();
+    restore_home(&meshed, &recorded["home"]);
+    restore_home(&default_home, &recorded["defaultHome"]);
+    let mut answers = recorded["scenarios"].as_array().unwrap().iter();
+    let mut expected = |name| {
+        let row = answers.next().unwrap();
+        assert_eq!(row[0], name);
+        serde_json::from_value::<Outcome>(row[1].clone()).unwrap()
+    };
     let empty = root.join("empty");
     let scenarios = [
         Scenario {
@@ -311,19 +253,16 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
         let home = if s.home_env { &meshed } else { &default_home };
         reset(&root);
         (s.setup)(&root);
-        let g = go(&root, s, home);
-        reset(&root);
-        (s.setup)(&root);
-        let r = rust(&root, s, home);
+        let g = expected(s.name);
+        let r = normalized(rust(&root, s, home), &root);
         assert_eq!(r, g, "{}", s.name);
         assert_eq!(g.0, 0, "{}: {}", s.name, g.2);
-        answers.push(json!([s.name, normalized(g, &root)]));
         compared += 1;
     }
     assert_eq!(compared, scenarios.len());
     // what was compared: the member's two blocks and the fallback, and an install that kept a backup
     reset(&root);
-    let printed = go(&root, &scenarios[0], &meshed).1;
+    let printed = rust(&root, &scenarios[0], &meshed).1;
     assert!(
         printed.contains("Host goat2-pen-studio\n    User ubuntu\n"),
         "{printed}"
@@ -336,7 +275,7 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
     );
     reset(&root);
     (scenarios[4].setup)(&root);
-    let installed = go(&root, &scenarios[4], &meshed);
+    let installed = rust(&root, &scenarios[4], &meshed);
     assert!(
         installed.1.contains("previous config kept in"),
         "{}",
@@ -351,10 +290,9 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
         setup: |_| {},
     };
     reset(&root);
-    let (g, r) = (go(&root, &s, &empty), rust(&root, &s, &empty));
+    let (g, r) = (expected(s.name), normalized(rust(&root, &s, &empty), &root));
     assert_eq!(r, g);
     assert_eq!(g.1.matches("Host ").count(), 1, "{}", g.1);
-    answers.push(json!([s.name, normalized(g, &root)]));
     std::fs::write(empty.join("mesh.json"), "{").unwrap();
     let s = Scenario {
         name: "write, broken mesh",
@@ -363,7 +301,7 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
         setup: |_| {},
     };
     reset(&root);
-    let (g, r) = (go(&root, &s, &empty), rust(&root, &s, &empty));
+    let (g, r) = (expected(s.name), normalized(rust(&root, &s, &empty), &root));
     assert_eq!(
         (r.0, &r.1, &r.3),
         (g.0, &g.1, &g.3),
@@ -378,9 +316,7 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
         r.2,
         g.2
     );
-    answers.push(json!([s.name, normalized(g, &root)]));
-    recording["scenarios"] = json!(answers);
-    save_recording(SUITE, &recording);
+    assert!(answers.next().is_none());
 }
 
 #[test]

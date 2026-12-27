@@ -1,17 +1,9 @@
-//! Gate G2b for temporary web grants, from Go's side. Go's own `decodeLine` and `rekeyOf` (a `go test -overlay` file in
-//! `pen/internal/session`; no file under `pen/` changes) read each message 1 line, and the Go reference initiator
-//! (P2-H's Go phone, sending the line as its raw payload) offers the same line to the Rust node. A line Go reads into
-//! this node's payload reaches the clients desk, whose decision stands (admitted with the temporary web identity line,
-//! or refused 4401); a line Go refuses closes 4400 before admission, as Go's `respond` does (`session.go:503-508`).
-//! Two shapes Go reads and this node does not follow are pinned as they are (P1-A-D3): a case-variant member that
-//! changes a value, and a repeated top-level member.
+//! Go `decodeLine`, `rekeyOf` and initiator results recorded from `pen/` at `2b747c0bf5`.
+//! The Rust initiator sends those same raw grant lines to a node whose clock and home match the recording.
 #![cfg(unix)]
 
 #[path = "p2h_support.rs"]
 mod support;
-
-use std::process::Command;
-use std::sync::OnceLock;
 
 use goat2_pen_node::clients::grant::{TEMP_WEB_SCOPE, transcript};
 use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
@@ -19,97 +11,6 @@ use goat2_pen_proto::login::TempWebGrantV1;
 use goat2_pen_proto::noise::{KIND_SESSION, SessionPayload};
 use serde_json::{Value, json};
 use support::*;
-
-const GO_ORACLE: &str = r#"package session
-
-import (
-	"encoding/json"
-	"fmt"
-	"os"
-	"testing"
-)
-
-func TestZZP2H3(t *testing.T) {
-	var lines []string
-	if err := json.Unmarshal([]byte(os.Getenv("P2H3_LINES")), &lines); err != nil {
-		t.Fatal(err)
-	}
-	out := []map[string]any{}
-	for _, l := range lines {
-		var p Payload
-		r := map[string]any{"ok": false}
-		err := decodeLine([]byte(l), &p)
-		_, badRekey := rekeyOf([]byte(l))
-		if err != nil {
-			r["error"] = err.Error()
-		} else if p.V != 1 {
-			r["error"] = fmt.Sprintf("v %d", p.V)
-		} else if badRekey {
-			r["error"] = "rekey"
-		} else if b, err := EncodePayload(p); err != nil {
-			r["error"] = err.Error()
-		} else {
-			r["ok"] = true
-			r["out"] = string(b)
-		}
-		out = append(out, r)
-	}
-	b, _ := json.Marshal(out)
-	fmt.Printf("P2H3-RESULT %s\n", b)
-}
-"#;
-
-/// Go's verdict on each line: `None` when Go's respond closes 4400 before admission, else the payload Go admits on,
-/// written by Go's `EncodePayload`.
-fn go_reads(lines: &[String]) -> Vec<Option<String>> {
-    static OVERLAY: OnceLock<std::path::PathBuf> = OnceLock::new();
-    let overlay = OVERLAY.get_or_init(|| {
-        let tmp = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-        let src = tmp.join("p2h3_zz_oracle_test.go");
-        std::fs::write(&src, GO_ORACLE).unwrap();
-        let target = support::p2d::pen_dir()
-            .canonicalize()
-            .unwrap()
-            .join("internal/session/zz_p2h3_test.go");
-        let overlay = tmp.join("p2h3_overlay.json");
-        std::fs::write(
-            &overlay,
-            json!({"Replace": {target.to_str().unwrap(): src.to_str().unwrap()}}).to_string(),
-        )
-        .unwrap();
-        overlay
-    });
-    let mut cmd = Command::new("go");
-    cmd.current_dir(support::p2d::pen_dir()).args([
-        "test",
-        "-count=1",
-        &format!("-overlay={}", overlay.display()),
-        "-run",
-        "TestZZP2H3",
-        "-v",
-        "./internal/session/",
-    ]);
-    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-    cmd.env("P2H3_LINES", serde_json::to_string(lines).unwrap());
-    let out = cmd.output().expect("invoke go test");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let result = stdout
-        .lines()
-        .find_map(|l| l.strip_prefix("P2H3-RESULT "))
-        .unwrap_or_else(|| panic!("Go oracle output: {stdout}"));
-    let rows: Vec<Value> = serde_json::from_str(result).unwrap();
-    if let Some(path) = std::env::var_os("PEN_GO_RECORD") {
-        let recording = json!({"lines": lines, "verdicts": rows});
-        std::fs::write(
-            std::path::PathBuf::from(path).with_extension("verdicts.json"),
-            serde_json::to_vec_pretty(&recording).unwrap(),
-        )
-        .unwrap();
-    }
-    rows.into_iter()
-        .map(|r| r["out"].as_str().map(str::to_owned))
-        .collect()
-}
 
 fn grant(h: &H, phone: &PenIdentity, browser: &PenIdentity, n: usize) -> TempWebGrantV1 {
     let now = u64::try_from(h.node.core.now_ms()).unwrap();
@@ -238,17 +139,28 @@ async fn grant_lines_go_admits_reach_the_desk_and_lines_go_refuses_close_4400() 
         lines.push(line + "\n");
         browsers.push((k, browser));
     }
-    let verdicts = go_reads(&lines);
+    let recording: Value =
+        serde_json::from_str(include_str!("go_recorded/p2h3_grants.json")).unwrap();
+    assert_eq!(
+        json!(lines),
+        recording["lines"],
+        "the exact lines fed to Go"
+    );
+    let verdicts = recording["verdicts"].as_array().unwrap();
+    let results = recording["results"].as_array().unwrap();
+    assert_eq!(verdicts.len(), lines.len());
+    assert_eq!(results.len(), lines.len());
     let mut admitted = 0;
     // Every case runs, and every mismatch is reported together.
     let mut wrong = Vec::new();
-    for (((name, _, go, want), line), ((k, browser), verdict)) in shapes
+    for (index, (((name, _, go, want), line), ((k, browser), verdict))) in shapes
         .iter()
         .zip(&lines)
-        .zip(browsers.iter().zip(&verdicts))
+        .zip(browsers.iter().zip(verdicts))
+        .enumerate()
     {
         let parsed = serde_json::from_str::<SessionPayload>(line.trim_end()).ok();
-        let read = match verdict {
+        let read = match verdict["out"].as_str() {
             None => Go::Refuses,
             Some(out) => match (
                 serde_json::from_str::<SessionPayload>(out.trim_end()),
@@ -262,18 +174,13 @@ async fn grant_lines_go_admits_reach_the_desk_and_lines_go_refuses_close_4400() 
             wrong.push(format!("Go read {name} as {read:?}: {verdict:?}"));
         }
 
-        let mut case = case(&h, KIND_SESSION, json!({}), None);
-        case.as_object_mut().unwrap().remove("payload");
-        let case = case.to_string();
-        let spec = format!(
-            r#"{},"rawPayload":{}}}"#,
-            &case[..case.len() - 1],
-            line.trim_end()
-        );
-        let p = GoPhone::spawn("client", k, &json!({}), &[("P2H_CASE", spec.as_str())]);
+        let case = case(&h, KIND_SESSION, json!({}), None);
+        let local = PenIdentity::from_phone_noise_key(*k).unwrap();
+        let p = p2d::TestInitiator::start(&case, local, Some(line));
         assert_eq!(p.noise_pub, *browser.noise_pub(), "{name}");
         assert!(h.node.sessions.accept_queue().put(p.conn.clone()).await);
         let r = p.result().await;
+        p2d::check_result(&r, &results[index]);
         let got = if r["ok"] == true {
             let j = h.program.line(admitted).await;
             admitted += 1;
