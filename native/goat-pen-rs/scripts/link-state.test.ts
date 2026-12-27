@@ -99,8 +99,8 @@ describe("goat-pen-rs link state", () => {
     assert.ok(inputs.includes("crates/goat2-client-ffi/src/lib.rs"));
     assert.ok(inputs.includes("crates/goat2-client-ffi/uniffi.toml"));
     assert.ok(inputs.includes("Cargo.lock"));
-    assert.ok(inputs.includes("pen/internal/relays/dev.txt"));
-    assert.ok(inputs.includes("pen/internal/relays/release.txt"));
+    assert.ok(inputs.includes("crates/goat2-pen-proto/src/pen/relays/dev.txt"));
+    assert.ok(inputs.includes("crates/goat2-pen-proto/src/pen/relays/release.txt"));
     assert.ok(inputs.includes("packages/contracts-rs/dict/goat2-hostframe-v1.dict"));
     assert.ok(inputs.includes("native/goat-pen-rs/scripts/build-goat-pen-rs.sh"));
     assert.equal(inputs.some((file) => file.includes("/tests/")), false);
