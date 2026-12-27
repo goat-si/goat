@@ -24,6 +24,15 @@ extension Build32InlineSelectionTests {
         screen.elements.filter { $0.accessibilityLabel == "More options" }
     }
 
+    private func labelled(_ label: String, in screen: Build23Screen) -> [NSObject] {
+        screen.elements.filter { $0.accessibilityLabel == label }
+    }
+
+    /// VoiceOver does not see actions that SwiftUI puts around a text view, only the ones on the words.
+    private func spokenActions(_ words: UIView) -> [String] {
+        (words.accessibilityCustomActions ?? []).map(\.name)
+    }
+
     // MARK: Quote reply
 
     func testTheEditMenuQuotesExactlyTheSelectedWords() async throws {
@@ -206,8 +215,9 @@ extension Build32InlineSelectionTests {
         XCTAssertFalse(isEvaluated)
     }
 
-    /// The question, a finished reply in a turn that goes on, and the last reply.
-    func testEveryThreadMessageHasItsMenuAlsoWhileTheTurnRuns() async throws {
+    /// A finished reply in a turn that goes on has no ellipsis of its own. A long press still selects and quotes its words, and
+    /// VoiceOver still offers Copy and Select text on them. The questions and the last reply keep their menus.
+    func testAFinishedReplyInARunningTurnHasNoMenuButKeepsItsWords() async throws {
         let thread = try await thread(1)
         XCTAssertEqual(moreButtons(in: thread.screen).count, 2)
         thread.add("run.started", run: "live")
@@ -220,19 +230,29 @@ extension Build32InlineSelectionTests {
         try await settle(0.6)
         let words = try XCTUnwrap(text(holding: "First I look", in: thread.screen.window))
         let buttons = moreButtons(in: thread.screen)
-        XCTAssertEqual(buttons.count, 4)
-        // The menu right below these words leaves all of them to the long press.
+        XCTAssertEqual(buttons.count, 3, "the first question, its answer and the new question")
         let ends = words.convert(words.bounds, to: nil).maxY
-        let below = try XCTUnwrap(buttons.map(\.accessibilityFrame.minY).min { abs($0 - ends) < abs($1 - ends) })
-        XCTAssertGreaterThanOrEqual(below, ends - 0.5)
-        XCTAssertLessThan(below, ends + 4)
+        XCTAssertFalse(buttons.contains { (ends - 0.5..<ends + 44).contains($0.accessibilityFrame.minY) }, "no ellipsis right under the words")
         for button in buttons {
             XCTAssertGreaterThanOrEqual(button.accessibilityFrame.width, 43.9)
             XCTAssertGreaterThanOrEqual(button.accessibilityFrame.height, 43.9)
         }
+        XCTAssertTrue(words.isSelectable)
+        // The edit menu of the selected words quotes them, and holds the actions of the message.
+        thread.vm.draftText = ""
+        let copy = UIAction(title: "Copy") { _ in }, lookUp = UIAction(title: "Look Up") { _ in }
+        let menu = try XCTUnwrap(words.delegate?.textView?(words, editMenuForTextIn: range(of: "look at", in: words), suggestedActions: [copy, lookUp]))
+        XCTAssertEqual(menu.children.map(\.title), ["Copy", "Quote reply", "Message actions", "Look Up"])
+        let actions = try XCTUnwrap(menu.children[2] as? UIMenu).children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(actions.map(\.title), ["Copy", "Select text", "Share", "Quote reply", "Report a problem"])
+        try XCTUnwrap(menu.children[1] as? UIAction).performWithSender(nil, target: nil)
+        XCTAssertEqual(thread.vm.composerQuote?.selectedText, "look at")
+        // VoiceOver finds the same actions on the words.
+        XCTAssertEqual(spokenActions(words), ["Copy", "Select text", "Share", "Quote reply", "Report a problem"])
     }
 
-    func testASystemMessageHasItsMenu() async throws {
+    /// A system message without a footer has no lone ellipsis either.
+    func testASystemMessageWithoutAFooterHasNoMenu() async throws {
         let message = ThreadMessageItem(id: "sys", role: .system, authorLabel: "System", body: "A report.", timestampLabel: "", isStreaming: false)
         let screen = Build23Screen(ThreadMessageCardView(
             message: message, streamingTail: nil, askDraftText: .constant(""), showsAssistantMeta: false,
@@ -240,7 +260,31 @@ extension Build32InlineSelectionTests {
         ))
         defer { screen.close() }
         try await settle(0.4)
+        let words = try XCTUnwrap(all(GoatSelectableProseUITextView.self, in: screen.window).first { $0.textStorage.string.contains("A report.") })
+        XCTAssertEqual(moreButtons(in: screen).count, 0)
+        XCTAssertEqual(spokenActions(words), ["Copy", "Select text", "Share"])
+    }
+
+    /// The settled last reply of a turn keeps its whole footer: Copy, Fork, the ellipsis and the time.
+    func testTheLastReplyKeepsItsWholeFooter() async throws {
+        let at = Date()
+        let message = ThreadMessageItem(
+            id: "reply", role: .assistant, authorLabel: "Codex", body: "All done.", timestampLabel: "", isStreaming: false, createdAt: at, updatedAt: at
+        )
+        let screen = Build23Screen(ThreadMessageCardView(
+            message: message, streamingTail: nil, askDraftText: .constant(""), showsAssistantMeta: true,
+            onResolveApproval: { _, _ in }, onAnswerAsk: { _, _ in }
+        ).environment(\.threadMessageForkAction, {}))
+        defer { screen.close() }
+        try await settle(0.4)
         XCTAssertEqual(moreButtons(in: screen).count, 1)
+        XCTAssertEqual(labelled("Copy message", in: screen).count, 1)
+        XCTAssertEqual(labelled("Fork from this response", in: screen).count, 1)
+        let time = ThreadMessageTimestamp.label(for: message)
+        XCTAssertFalse(time.isEmpty)
+        XCTAssertTrue(screen.elements.contains { $0.accessibilityLabel == time }, "the time \(time)")
+        let words = try XCTUnwrap(all(GoatSelectableProseUITextView.self, in: screen.window).first { $0.textStorage.string.contains("All done.") })
+        XCTAssertEqual(spokenActions(words), [], "the footer has the actions")
     }
 
     /// The footer of a reply appears when it is finished. The feed stays at its end, and a reader further up stays where they are.

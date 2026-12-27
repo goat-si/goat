@@ -71,6 +71,10 @@ class Beta33InlineSelectionTest {
     private fun rows(vararg items: ThreadFeedItem): List<ThreadFeedRow> =
         ThreadFeedPresenter.rows(ThreadFeedSourceResolver.resolve(null, items.toList().asReversed(), false), ThreadFeedDisclosure())
 
+    /** A finished reply of a turn that goes on: it is not the last reply, so it has no footer. */
+    private fun middleOfATurn(): List<ThreadFeedRow> =
+        rows(prompt("Go"), reply(WORDS)).map { if (it is ThreadFeedRow.Message && it.message.item.id == "reply") it.copy(showsAssistantMeta = false) else it }
+
     private val actions = ThreadFeedActions(
         onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = { copied += it }, onRetryLoad = null,
         onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null, onQuoteReply = { _, _, selected -> quoted += selected },
@@ -366,19 +370,78 @@ class Beta33InlineSelectionTest {
     }
 
     @Test
-    fun aFinishedReplyInTheMiddleOfATurnHasTheMenuAndAGrowingOneHasNot() {
-        val middle = rows(prompt("Go"), reply(WORDS)).map { if (it is ThreadFeedRow.Message && it.message.item.id == "reply") it.copy(showsAssistantMeta = false) else it }
-        screen({ Feed(middle) }) {
+    fun aReplyInTheMiddleOfATurnHasNoMenuButtonAndKeepsItsSelection() {
+        screen({ Feed(middleOfATurn()) }) {
             assertFalse("no footer of a whole turn", has("Copy response"))
-            assertEquals("the prompt and the reply", 2, count(MORE))
+            assertEquals("only the prompt has a menu button: ${descriptions()}", 1, count(MORE))
+            longPress(placeOf("bravo"))
+            assertEquals("the two handles", 2, handles())
+            assertTrue("${toolbarItems()}", listOf("Copy", "Quote reply", MORE).all { it in toolbarItems() })
+            toolbarClick("Quote reply")
+            assertEquals(listOf<String?>("bravo"), quoted)
+        }
+        screen({ Feed(middleOfATurn()) }) {
+            longPress(placeOf("bravo"))
+            toolbarClick("Copy")
+            assertEquals("bravo", clipboard())
+        }
+        // Without a "..." the toolbar over the words and TalkBack open the actions of the whole message.
+        screen({ Feed(middleOfATurn()) }) {
+            longPress(placeOf("bravo"))
+            toolbarClick(MORE)
+            for (action in listOf("Copy", "Select text", "Share", "Quote reply")) assertTrue("$action in ${texts()}", has(action))
+        }
+        screen({ Feed(middleOfATurn()) }) {
+            assertEquals(listOf(MORE), spokenActions(WORDS))
+            speakAction(WORDS, MORE)
+            click("Quote reply")
+            assertEquals(listOf<String?>(null), quoted.takeLast(1))
         }
         feed(prompt("Go"), reply(WORDS, streaming = true)) { assertEquals("only the prompt", 1, count(MORE)) }
     }
 
     @Test
+    fun aSystemMessageInTheMiddleOfATurnHasNoMenuButton() {
+        // The feed folds a note of a settled turn into its work log. Shown on its own, it is drawn like a reply without a footer.
+        val middle = middleOfATurn().map { row ->
+            if (row is ThreadFeedRow.Message && row.message.item.id == "reply") {
+                row.copy(message = row.message.copy(item = row.message.item.copy(kind = ThreadMessageKind.SYSTEM, body = "Context was compacted")))
+            } else {
+                row
+            }
+        }
+        screen({ Feed(middle) }) {
+            assertTrue("${texts()}", has("Context was compacted"))
+            assertEquals("only the prompt has a menu button: ${descriptions()}", 1, count(MORE))
+            assertEquals(listOf(MORE), spokenActions("Context was compacted"))
+        }
+    }
+
+    @Test
+    fun theLastReplyOfATurnKeepsItsWholeFooter() {
+        val forked = mutableListOf<String>()
+        val withFork = actions.copy(onFork = { forked += it })
+        screen({
+            ThreadFeedList(
+                rows = rows(prompt("Go"), reply(WORDS)), presentation = ThreadContentPresentation.Ready(), listState = rememberLazyListState(),
+                streamingState = mutableStateOf(""), actions = withFork, hasFloatingChips = false,
+            )
+        }) {
+            for (label in listOf("Copy response", "Fork")) assertTrue("$label in ${descriptions()}", has(label))
+            assertEquals("the prompt and the last reply", 2, count(MORE))
+            assertTrue("the time of the reply: ${texts()}", has("9:41"))
+            assertEquals("the footer has the actions", emptyList<String>(), spokenActions(WORDS))
+            click("Fork")
+            assertEquals(listOf("run-1"), forked)
+            click("Copy response")
+            assertEquals(listOf(WORDS), copied)
+        }
+    }
+
+    @Test
     fun theButtonAnswersAFingerAnywhereInItsFullSize() {
-        val middle = rows(prompt("Go"), reply(WORDS)).map { if (it is ThreadFeedRow.Message && it.message.item.id == "reply") it.copy(showsAssistantMeta = false) else it }
-        val shown = mapOf<String, @Composable () -> Unit>("reply in a turn" to { Feed(middle.takeLast(1)) }, "bot reply" to { Chat { BotReply(WORDS) } }, "bot prompt" to { Chat { BotPrompt(WORDS) } })
+        val last = rows(prompt("Go"), reply(WORDS)).takeLast(1)
+        val shown = mapOf<String, @Composable () -> Unit>("last reply of a turn" to { Feed(last) }, "bot reply" to { Chat { BotReply(WORDS) } }, "bot prompt" to { Chat { BotPrompt(WORDS) } })
         for ((name, message) in shown) for ((dx, dy) in listOf(-23f to 0f, 23f to 0f, 0f to -23f, 0f to 23f, -21f to -21f, 21f to 21f)) screen(message) {
             tap(boundsOf(MORE).center.let { Offset((it.x + dx) * density, (it.y + dy) * density) })
             assertTrue("$name at $dx, $dy dp from the middle: ${texts()}", has("Select text"))
